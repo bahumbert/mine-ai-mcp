@@ -6,6 +6,7 @@ import { planPen, type PenPlan } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { placeText } from "#src/world/place-text.js";
 
 export type PenStep = Extract<Step, { skill: "pen" }>;
 
@@ -14,7 +15,7 @@ export const PEN_LABEL = "pen";
 export const NO_PEN = "you have no pen: pen build first";
 
 export const fail = (detail: string): SkillResult => ({ status: "failed", detail });
-export const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
+export const cellText = placeText;
 export const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 
 /** The plan of a note: one gate for a note saved before the two-gate pens (`gates` absent), else the gates it has. */

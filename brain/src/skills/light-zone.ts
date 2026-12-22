@@ -2,6 +2,7 @@
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carried } from "../gathering/stacks.ts";
+import { placeText } from "#src/world/place-text.js";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotRuntime, BotSnapshot, CarriedStack, Position } from "../runtime-client.ts";
 import type { LightOutcome, SkillContext, SkillResult } from "../skills.ts";
@@ -16,7 +17,6 @@ export interface LightBlock {
   readonly emitLight: number;
 }
 
-const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
 
 /** One read of the boxes, merged: every box one row lower than its lowest cell, so the block under the lowest cells is read too (a cell whose below block was not read is no spot). */
 async function readBoxes(runtime: BotRuntime, boxes: readonly LightBox[], rowsBelow: number): Promise<BlockArea> {
@@ -84,9 +84,9 @@ const LIGHT_ZONE_WORKS = "light_zone lights your home, never elsewhere";
  */
 export function homeOutOfReach(home: HomeRecord | null, status: Pick<BotSnapshot, "position" | "dimension">, works: string): string | null {
   if (home === null) return "you have no home: build one or set_home first";
-  if (!sameDimension(home.dimension, status.dimension)) return `your home is in another dimension (door ${cellText(home.door)}): ${works}; go there and send it there`;
+  if (!sameDimension(home.dimension, status.dimension)) return `your home is in another dimension (door ${placeText(home.door)}): ${works}; go there and send it there`;
   const away = Math.round(Math.hypot(status.position.x - home.door.x, status.position.z - home.door.z));
-  return away > HOME_LIGHT_RANGE ? `your home is ${away} blocks away (door ${cellText(home.door)}): ${works}; go there and send it there` : null;
+  return away > HOME_LIGHT_RANGE ? `your home is ${away} blocks away (door ${placeText(home.door)}): ${works}; go there and send it there` : null;
 }
 
 /**

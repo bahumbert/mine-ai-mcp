@@ -793,8 +793,8 @@ const homeContext = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) =>
 
 test("with no plot yet, a new farm the home cannot hold is refused and submits nothing: 49 blocks from the home, a home in another dimension, no home (e, f, g)", async () => {
   const rows: { position: Position; extra: Partial<SkillContext>; detail: string }[] = [
-    { position: { x: 0.5, y: 64, z: 45 }, extra: { home: () => HOME }, detail: "your home is 49 blocks away (door 0 64 -4): a farm is made close to your home, never elsewhere; go there and send it there" },
-    { position: { x: 0.5, y: 64, z: 0.5 }, extra: { home: () => ({ ...HOME, dimension: "the_nether" }) }, detail: "your home is in another dimension (door 0 64 -4): a farm is made close to your home, never elsewhere; go there and send it there" },
+    { position: { x: 0.5, y: 64, z: 45 }, extra: { home: () => HOME }, detail: "your home is 49 blocks away (door x=0 y=64 z=-4): a farm is made close to your home, never elsewhere; go there and send it there" },
+    { position: { x: 0.5, y: 64, z: 0.5 }, extra: { home: () => ({ ...HOME, dimension: "the_nether" }) }, detail: "your home is in another dimension (door x=0 y=64 z=-4): a farm is made close to your home, never elsewhere; go there and send it there" },
     { position: { x: 0.5, y: 64, z: 0.5 }, extra: { home: () => null, ownHouses: () => ownHousesOf([HUT], null) }, detail: "you have no home: build one or set_home first" },
   ];
   for (const { position, extra, detail } of rows) {

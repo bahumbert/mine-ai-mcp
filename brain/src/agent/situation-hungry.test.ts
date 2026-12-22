@@ -71,7 +71,7 @@ test("a chest that holds less than 5 is asked for what it holds; a sighting name
   assert.equal(few.options[1]!.label, "take 3 bread from a chest 40 blocks away (it holds 3)");
   assert.equal(few.options[1]!.form, '{"skill":"get_items","items":[{"item":"bread","count":3}]}');
   const kept = menu([{ kind: "sighting", item: "cooked_beef", held: null, mob: "cow", at: { x: 120.4, y: 70, z: -8.5 }, distance: 121 }], { snapshot: { mobs: [] } });
-  assert.equal(kept.options[1]!.label, "hunt the nearest food animal: cow seen lately 121 blocks away at 120 70 -9 (cooked_beef)");
+  assert.equal(kept.options[1]!.label, "hunt the nearest food animal: cow seen lately 121 blocks away at x=120 y=70 z=-9 (cooked_beef)");
   assert.equal(kept.options[1]!.form, FOOD_FORM, "a kept place is asked as food: the only form that walks to it");
   assert.deepEqual(menu([]).options.map(({ form }) => form).slice(1), [EXPLORE_FORM, '{"skill":"go_to","x":30,"y":64,"z":0}']);
   assert.deepEqual(menu(undefined).options.map(({ form }) => form).slice(1), [EXPLORE_FORM, '{"skill":"go_to","x":30,"y":64,"z":0}']);
@@ -498,7 +498,7 @@ test("a loaded animal keeps its named item; a kept place is asked as food, which
   assert.equal(loaded.options[1]!.label, "hunt the nearest food animal: 9 pig 19 blocks away (cooked_porkchop)");
   assert.equal(loaded.options[1]!.form, '{"skill":"get_items","items":[{"item":"cooked_porkchop","count":5}]}');
   const near = menu([sighting(30), pigs(80)], { snapshot: { mobs: [{ name: "pig", kind: "animal", hostile: false, count: 9, distance: 80, position: { x: 80, y: 64, z: 0 } }] } });
-  assert.deepEqual(near.options.map(({ label }) => label).slice(1, 3), ["hunt the nearest food animal: cow seen lately 30 blocks away at 30 64 0 (cooked_beef)", "look for food in new land"], "one living option: the pigs get none");
+  assert.deepEqual(near.options.map(({ label }) => label).slice(1, 3), ["hunt the nearest food animal: cow seen lately 30 blocks away at x=30 y=64 z=0 (cooked_beef)", "look for food in new land"], "one living option: the pigs get none");
   assert.equal(near.options[1]!.form, FOOD_FORM);
   const chest = menu([stored(12), sighting(121)], { snapshot: { mobs: [] } });
   assert.equal(chest.options[1]!.form, CHEST_FORM, "the chest keeps its named item");

@@ -80,9 +80,9 @@ test("refusals before any read: no home, a home in another dimension, a door 49 
   const none = rig([carry("torch", 5)], { home: null });
   assert.deepEqual(await none.run({ zone: "interior" }), { status: "failed", detail: "you have no home: build one or set_home first" });
   const nether = rig([carry("torch", 5)], { home: homeOf("small", "the_nether") });
-  assert.deepEqual(await nether.run({ zone: "interior" }), { status: "failed", detail: "your home is in another dimension (door 0 64 0): light_zone lights your home, never elsewhere; go there and send it there" });
+  assert.deepEqual(await nether.run({ zone: "interior" }), { status: "failed", detail: "your home is in another dimension (door x=0 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there" });
   const far = rig([carry("torch", 5)], { position: at(0, 64, -49) });
-  assert.deepEqual(await far.run({ zone: "interior" }), { status: "failed", detail: "your home is 49 blocks away (door 0 64 0): light_zone lights your home, never elsewhere; go there and send it there" });
+  assert.deepEqual(await far.run({ zone: "interior" }), { status: "failed", detail: "your home is 49 blocks away (door x=0 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there" });
   assert.deepEqual(builds(far.runtime), []);
   const edge = rig([carry("torch", 5)], { position: at(0, 64, -48) });
   assert.equal((await edge.run({ zone: "interior" })).status, "done", "48 blocks away is in range");

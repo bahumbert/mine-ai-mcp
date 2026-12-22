@@ -12,6 +12,7 @@ import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { keepLastOfKind } from "./drop-items.ts";
+import { placeText } from "#src/world/place-text.js";
 import type { ActOutcome } from "../body.ts";
 import { GO_TO_RANGE, navigateInput } from "./positions.ts";
 
@@ -46,7 +47,6 @@ interface Placement {
 }
 
 const carriedOf = (inventory: readonly CarriedStack[], item: string): number => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
-const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
 const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 const listItems = (counts: ReadonlyMap<string, number>): string => [...counts].filter(([, count]) => count > 0).map(([item, count]) => `${count} ${item}`).join(", ");
 
@@ -144,9 +144,9 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
 function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[]): SkillResult {
   const stored = listItems(ledger.moved);
   const left = listItems(remainingOf(ledger));
-  const chests = ledger.into.length === 1 ? `in your home chest at ${cellText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(cellText).join(", ")}`;
+  const chests = ledger.into.length === 1 ? `in your home chest at ${placeText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(placeText).join(", ")}`;
   const placed = placement.at !== null && ledger.into.some((cell) => sameCell(cell, placement.at!));
-  const empty = placement.at !== null && !placed ? [`the chest you placed stands empty at ${cellText(placement.at)}`] : [];
+  const empty = placement.at !== null && !placed ? [`the chest you placed stands empty at ${placeText(placement.at)}`] : [];
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
   if (stored === "" || placement.error !== null || ledger.interrupted) {
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
@@ -175,7 +175,7 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
   }
   const walk = await context.body.act("navigate", navigateInput(home.door, GO_TO_RANGE), why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  if (walk.status !== "succeeded") return { status: "failed", detail: `could not walk to your home (door ${cellText(home.door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
+  if (walk.status !== "succeeded") return { status: "failed", detail: `could not walk to your home (door ${placeText(home.door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
   const ledger: Ledger = { target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false };
   for (const chest of chests.usable) {
     if (await depositAt(context, ledger, chest, why) === "stopped") return { status: "stopped" };

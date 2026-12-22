@@ -133,7 +133,7 @@ test("a build step of a size outside the offer, built by hand past the schema, i
 test("builds a size 5 pen with two gates: the note first, then protect, then the ring and its two gates, then the note ready", async () => {
   const rigged = rig();
   const result = await rigged.run(penStep(5));
-  assert.deepEqual(result, { status: "done", detail: "pen of size 5 built at gate 0 64 -1; the gates were not read" });
+  assert.deepEqual(result, { status: "done", detail: "pen of size 5 built at gate x=0 y=64 z=-1; the gates were not read" });
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [{ min: PAIR.box.min, max: PAIR.box.max, label: "pen", reason: "Keep digging out of my animal pen." }]);
   const cells = builtCells(rigged.runtime);
   assert.equal(cells.length, 24);
@@ -150,7 +150,7 @@ test("builds a size 5 pen with two gates: the note first, then protect, then the
 });
 
 /** The fresh build's gate read and walk (plan 2026-12-20-ranching-r1-fixes Task R3) is written on PAIR. */
-const SIZE_5_BUILT = "pen of size 5 built at gate 0 64 -1";
+const SIZE_5_BUILT = "pen of size 5 built at gate x=0 y=64 z=-1";
 const SIZE_5_TOOLS = ["protect_region", "build_structure"];
 
 /** Each row: the gates' read after the build, the bot's start, what the walk does, and the answer and tools it must give. */
@@ -275,8 +275,8 @@ test("two fence kinds: the larger stack is the one built with", async () => {
 test("the home's texts: none, another dimension, 49 blocks away; 48 is in reach", async () => {
   const rows: { name: string; options: { home?: HomeRecord | null; position?: Position }; dimension?: string; detail: string | null }[] = [
     { name: "no home", options: { home: null }, detail: "you have no home: build one or set_home first" },
-    { name: "49 away", options: { position: at(49, 64, 0) }, detail: "your home is 49 blocks away (door 0 64 0): a pen is built close to your home, never elsewhere; go there and send it there" },
-    { name: "another dimension", options: {}, dimension: "minecraft:the_nether", detail: "your home is in another dimension (door 0 64 0): a pen is built close to your home, never elsewhere; go there and send it there" },
+    { name: "49 away", options: { position: at(49, 64, 0) }, detail: "your home is 49 blocks away (door x=0 y=64 z=0): a pen is built close to your home, never elsewhere; go there and send it there" },
+    { name: "another dimension", options: {}, dimension: "minecraft:the_nether", detail: "your home is in another dimension (door x=0 y=64 z=0): a pen is built close to your home, never elsewhere; go there and send it there" },
     { name: "48 away", options: { position: at(48, 64, 0) }, detail: null },
   ];
   for (const row of rows) {
@@ -339,7 +339,7 @@ test("a new pen inside the bot's own home area is built and protected; the area 
   const rigged = rig();
   rigged.runtime.areas.push(OWN_CUBE);
   const result = await rigged.run(penStep(5));
-  assert.deepEqual(result, { status: "done", detail: "pen of size 5 built at gate 0 64 -1; the gates were not read" });
+  assert.deepEqual(result, { status: "done", detail: "pen of size 5 built at gate x=0 y=64 z=-1; the gates were not read" });
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [{ min: PAIR.box.min, max: PAIR.box.max, label: "pen", reason: "Keep digging out of my animal pen." }]);
   assert.equal(lastSave(rigged)?.state, "ready");
   const penArea = rigged.runtime.areas.find((area) => area.label === PEN_LABEL)!;
@@ -453,7 +453,7 @@ test("crash after a partial build mends it: the next pen step (whatever size it 
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "building");
   rigged.runtime.snapshot = { ...rigged.runtime.snapshot, inventory: [FENCES(23), GATE()] };
   const result = await rigged.run(penStep(9));
-  assert.deepEqual(result, { status: "done", detail: `pen of size 3 built at gate 0 64 -1; the gates were not read${KEPT_SIZE_CLAUSE_3}` });
+  assert.deepEqual(result, { status: "done", detail: `pen of size 3 built at gate x=0 y=64 z=-1; the gates were not read${KEPT_SIZE_CLAUSE_3}` });
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "no second region");
   assert.deepEqual(builtCells(rigged.runtime).map(keyOf).sort(), gone.map(keyOf).sort());
   assert.equal(lastSave(rigged)?.state, "ready");
@@ -481,12 +481,12 @@ test("a whole ring with a note still building only saves it ready: the next step
   rigged.failSave.when = (pen) => pen?.state === "ready";
   const first = await rigged.run(penStep(5));
   assert.equal(first.status, "done", "a failed save leaves the step done");
-  assert.match(detailOf(first), /pen of size 5 built at gate 0 64 -1; the note of your pen could not be saved/u);
+  assert.match(detailOf(first), /pen of size 5 built at gate x=0 y=64 z=-1; the note of your pen could not be saved/u);
   assert.equal(rigged.kept.pen?.state, "building");
   rigged.failSave.when = null;
   const builds = calls(rigged.runtime, "build_structure").length;
   const second = await rigged.run(penStep(5));
-  assert.deepEqual(second, { status: "done", detail: "pen of size 5 built at gate 0 64 -1; the gates were not read" });
+  assert.deepEqual(second, { status: "done", detail: "pen of size 5 built at gate x=0 y=64 z=-1; the gates were not read" });
   assert.equal(calls(rigged.runtime, "build_structure").length, builds, "no second build");
   assert.equal(calls(rigged.runtime, "protect_region").length, 1, "no second region");
   assert.equal(rigged.kept.pen?.state, "ready");
@@ -505,7 +505,7 @@ test("a cancel in the middle of the build keeps the region and the building note
   assert.deepEqual(rigged.saves.map((save) => save.pen?.state), ["building"]);
   rigged.runtime.placesBuiltBlocks();
   const next = new AbortController();
-  assert.deepEqual(await rigged.run(penStep(5), { signal: next.signal }), { status: "done", detail: "pen of size 5 built at gate 0 64 -1; the gates were not read" });
+  assert.deepEqual(await rigged.run(penStep(5), { signal: next.signal }), { status: "done", detail: "pen of size 5 built at gate x=0 y=64 z=-1; the gates were not read" });
   assert.equal(calls(rigged.runtime, "protect_region").length, 1, "the same region");
   assert.equal((calls(rigged.runtime, "build_structure")[1]!.blocks as unknown[]).length, 16, "only the cells that were not placed");
   assert.equal(lastSave(rigged)?.state, "ready");
@@ -534,7 +534,7 @@ test("an unloaded ring is not guessed: the resume says to go there", async () =>
   rigged.runtime.world.set(keyOf(SIZE_5.ring[2]!), "unloaded");
   const result = await rigged.run(penStep(5));
   assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /^the ring of your pen at 0 64 -1 is not loaded: go there first$/u);
+  assert.match(detailOf(result), /^the ring of your pen at x=0 y=64 z=-1 is not loaded: go there first$/u);
   assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
 });
 
@@ -542,7 +542,7 @@ test("a pen of another dimension is answered, never replaced: release frees it, 
   const rigged = rig();
   rigged.kept.pen = { ...noteOf(SIZE_5, "ready", 4), dimension: "minecraft:the_nether" };
   rigged.runtime.areas.push(ownRegion(4, SIZE_5));
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: 'your pen at 0 64 -1 is in minecraft:the_nether; pen do:"release" frees it' });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: 'your pen at x=0 y=64 z=-1 is in minecraft:the_nether; pen do:"release" frees it' });
   assert.deepEqual(rigged.runtime.submitted, []);
   assert.deepEqual(rigged.saves, []);
   assert.equal((await rigged.run(releaseStep)).status, "done");
@@ -569,7 +569,7 @@ test("a ready pen inside the own cube is mended, then released: the pen's own re
   assert.equal((await rigged.run(penStep(5))).status, "done");
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "mend keeps the pen's region, no second one");
   assert.equal(lastSave(rigged)?.regionId, 42);
-  assert.deepEqual(await rigged.run(releaseStep), { status: "done", detail: "released your pen at gate 0 64 -1: its fences stay where they are, and you may build another pen" });
+  assert.deepEqual(await rigged.run(releaseStep), { status: "done", detail: "released your pen at gate x=0 y=64 z=-1: its fences stay where they are, and you may build another pen" });
   assert.deepEqual(calls(rigged.runtime, "unprotect_region"), [{ region_id: 42 }]);
   assert.equal(rigged.kept.pen, null);
   assert.deepEqual(rigged.runtime.areas.map((area) => area.regionId), [41], "the own cube is still there and no other region is left");
@@ -606,7 +606,7 @@ test("a short of fences names the exact miss and builds nothing; a stone in the 
     walled.kept.pen = noteOf(SIZE_5, state, 7);
     const result = await walled.run(penStep(5));
     assert.equal(result.status, "failed", `${state}: stone`);
-    assert.match(detailOf(result), new RegExp(`ring cell ${stone.x} ${stone.y} ${stone.z} holds stone`, "u"), `${state}: stone named by its coordinates`);
+    assert.match(detailOf(result), new RegExp(`ring cell x=${stone.x} y=${stone.y} z=${stone.z} holds stone`, "u"), `${state}: stone named by its coordinates`);
     assert.equal(walled.runtime.world.get(keyOf(stone)), "stone", `${state}: never dug`);
     assert.ok(!builtCells(walled.runtime).some((cell) => keyOf(cell) === keyOf(stone)), `${state}: stone not built over`);
     assert.equal(walled.kept.pen?.state, state, `${state}: stone`);
@@ -681,7 +681,7 @@ test("a mend is in reach at 48 blocks and refused at 49, for a ready and a build
     standRing(far.runtime, SIZE_5);
     far.runtime.areas.push(ownRegion(7, SIZE_5));
     far.kept.pen = noteOf(SIZE_5, state, 7);
-    assert.deepEqual(await far.run(penStep(5)), { status: "failed", detail: "your pen at 0 64 -1 is 49 blocks away: go there first" }, `${state} at 49`);
+    assert.deepEqual(await far.run(penStep(5)), { status: "failed", detail: "your pen at x=0 y=64 z=-1 is 49 blocks away: go there first" }, `${state} at 49`);
     assert.deepEqual(far.runtime.submitted, [], `${state} at 49`);
     assert.deepEqual(far.saves, [], `${state} at 49`);
   }
@@ -692,7 +692,7 @@ test("a build of another size on a known pen that is refused for its distance ke
   standRing(far.runtime, SIZE_3_KEPT);
   far.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   far.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
-  assert.deepEqual(await far.run(penStep(5)), { status: "failed", detail: "your pen at 0 64 -1 is 49 blocks away: go there first" });
+  assert.deepEqual(await far.run(penStep(5)), { status: "failed", detail: "your pen at x=0 y=64 z=-1 is 49 blocks away: go there first" });
   assert.deepEqual(far.runtime.submitted, []);
   assert.deepEqual(far.saves, []);
 });
@@ -810,11 +810,11 @@ test("L3: release frees a size 3 note, its old ring stays, and the next build ma
   standRing(rigged.runtime, SIZE_3_KEPT);
   rigged.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
-  assert.deepEqual(await rigged.run(releaseStep), { status: "done", detail: "released your pen at gate 0 64 -1: its fences stay where they are, and you may build another pen" });
+  assert.deepEqual(await rigged.run(releaseStep), { status: "done", detail: "released your pen at gate x=0 y=64 z=-1: its fences stay where they are, and you may build another pen" });
   assert.equal(rigged.kept.pen, null);
   assert.deepEqual(calls(rigged.runtime, "unprotect_region"), [{ region_id: 7 }]);
   for (const cell of SIZE_3_KEPT.ring) assert.equal(rigged.runtime.world.get(keyOf(cell)), SIZE_3_KEPT.gates.some((gate) => keyOf(gate) === keyOf(cell)) ? "oak_fence_gate" : "oak_fence", `old ring cell ${keyOf(cell)} stays`);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: "pen of size 5 built at gate -3 64 0; the gates were not read" });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: "pen of size 5 built at gate x=-3 y=64 z=0; the gates were not read" });
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [{ min: { x: -9, y: 63, z: -3 }, max: { x: -3, y: 65, z: 3 }, label: "pen", reason: "Keep digging out of my animal pen." }]);
   const oldRing = new Set(SIZE_3_KEPT.ring.map(keyOf));
   assert.deepEqual(builtCells(rigged.runtime).filter((cell) => oldRing.has(keyOf(cell))), [], "the new pen builds on no cell of the old ring");
@@ -841,23 +841,23 @@ test("L5: release of a size 3 pen whose old ring takes the only room: a size 5 b
   freed.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   freed.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
   assert.equal((await freed.run(releaseStep)).status, "done", "control: the same ground, the old ring gone");
-  assert.deepEqual(await freed.run(penStep(5)), { status: "done", detail: "pen of size 5 built at gate 0 64 -1; the gates were not read" }, "control: with no ring the size 5 site is the ground");
+  assert.deepEqual(await freed.run(penStep(5)), { status: "done", detail: "pen of size 5 built at gate x=0 y=64 z=-1; the gates were not read" }, "control: with no ring the size 5 site is the ground");
 });
 
 test("a moved home is answered, with the way out", async () => {
   const moved: HomeRecord = { ...HOME, door: at(30, 64, -1), min: at(28, 63, -1), max: at(32, 68, 3), house: { ...HOME.house, door: at(30, 64, -1) } };
   const rigged = rig([FENCES(23), GATE()], { home: moved, position: at(30, 64, -1) });
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: 'your pen at 0 64 -1 is 30 blocks from your home; pen do:"release" frees it' });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: 'your pen at x=0 y=64 z=-1 is 30 blocks from your home; pen do:"release" frees it' });
   rigged.kept.pen = noteOf(SIZE_5, "building", 7);
-  assert.equal(detailOf(await rigged.run(penStep(5))), 'your pen at 0 64 -1 is 30 blocks from your home; pen do:"release" frees it');
+  assert.equal(detailOf(await rigged.run(penStep(5))), 'your pen at x=0 y=64 z=-1 is 30 blocks from your home; pen do:"release" frees it');
   assert.deepEqual(calls(rigged.runtime, "protect_region"), []);
 });
 
 test("release then build anew: the region goes, the note goes, a new pen gets a new region", async () => {
   const rigged = rig([FENCES(44), GATE(4)]);
   assert.equal((await rigged.run(penStep(5))).status, "done");
-  assert.deepEqual(await rigged.run(releaseStep), { status: "done", detail: "released your pen at gate 0 64 -1: its fences stay where they are, and you may build another pen" });
+  assert.deepEqual(await rigged.run(releaseStep), { status: "done", detail: "released your pen at gate x=0 y=64 z=-1: its fences stay where they are, and you may build another pen" });
   assert.deepEqual(calls(rigged.runtime, "unprotect_region"), [{ region_id: 1 }]);
   assert.equal(rigged.kept.pen, null);
   assert.equal((await rigged.run(penStep(5))).status, "done");
@@ -1061,7 +1061,7 @@ test("a building two-gate note resumed: the build finishes, then both gates are 
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("building", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: "pen of size 5 built at gate 0 64 -1; gate shut" });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: "pen of size 5 built at gate x=0 y=64 z=-1; gate shut" });
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["build_structure", "navigate", "use_gate", "use_gate"]);
   assert.equal(builtCells(rigged.runtime).length, 24);
 });
@@ -1263,14 +1263,14 @@ test("no pen, a pen of another dimension, a pen too far, no keep and a pen with 
   assert.deepEqual(await nether.run(cullStep("cow", 2)), { status: "failed", detail: "you have no pen: pen build first" });
   const far = culling(5);
   far.runtime.snapshot = { ...far.runtime.snapshot, position: at(60, 64, -1) };
-  assert.deepEqual(await far.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is 60 blocks away (gate 0 64 -1): go there first" });
+  assert.deepEqual(await far.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is 60 blocks away (gate x=0 y=64 z=-1): go there first" });
   const edge = culling(5);
   edge.runtime.snapshot = { ...edge.runtime.snapshot, position: at(48, 64, -1) };
   assert.deepEqual(await edge.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go to its gate" }, "48 blocks away is not too far: the read is made, and the tool's own reach says not loaded");
   assert.equal(edge.runtime.animalCalls.length, 1);
   const past = culling(5);
   past.runtime.snapshot = { ...past.runtime.snapshot, position: at(49, 64, -1) };
-  assert.deepEqual(await past.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is 49 blocks away (gate 0 64 -1): go there first" });
+  assert.deepEqual(await past.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is 49 blocks away (gate x=0 y=64 z=-1): go there first" });
   assert.equal(past.runtime.animalCalls.length, 0, "49 blocks: no read");
   const regionless = culling(5);
   regionless.runtime.areas.length = 0;
@@ -1575,10 +1575,10 @@ const refusedLead = (error: string, nearest: Position | null) => ({ status: "fai
 
 test("bring refused for no animal near: the text says where the nearest is and whether a bring from this pen reaches it", async () => {
   const cases = [
-    [at(30, 74, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 30.2, at: { x: 30, y: 74, z: -1 } }, 0), "; it stands 30 blocks from your pen's gate (gate 0 64 -1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
-    [at(95, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 95, at: { x: 95, y: 64, z: -1 } }, 0), "; it stands 95 blocks from your pen's gate (gate 0 64 -1), beyond the 58 a bring from this pen reaches"],
-    [at(58, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 58, at: { x: 58, y: 64, z: -1 } }, 0), "; it stands 58 blocks from your pen's gate (gate 0 64 -1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
-    [at(59, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 59, at: { x: 59, y: 64, z: -1 } }, 0), "; it stands 59 blocks from your pen's gate (gate 0 64 -1), beyond the 58 a bring from this pen reaches"],
+    [at(30, 74, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 30.2, at: { x: 30, y: 74, z: -1 } }, 0), "; it stands 30 blocks from your pen's gate (gate x=0 y=64 z=-1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
+    [at(95, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 95, at: { x: 95, y: 64, z: -1 } }, 0), "; it stands 95 blocks from your pen's gate (gate x=0 y=64 z=-1), beyond the 58 a bring from this pen reaches"],
+    [at(58, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 58, at: { x: 58, y: 64, z: -1 } }, 0), "; it stands 58 blocks from your pen's gate (gate x=0 y=64 z=-1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
+    [at(59, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 59, at: { x: 59, y: 64, z: -1 } }, 0), "; it stands 59 blocks from your pen's gate (gate x=0 y=64 z=-1), beyond the 58 a bring from this pen reaches"],
   ] as const;
   for (const [nearest, error, clause] of cases) {
     const rigged = bringing5();
@@ -1615,7 +1615,7 @@ test("no pen, a pen of another dimension and a pen still being built are answere
   assert.deepEqual(await nether.run(bringStep()), { status: "failed", detail: "you have no pen: pen build first" });
   const building = bringing();
   building.kept.pen = pairOf("building", 7);
-  assert.deepEqual(await building.run(bringStep()), { status: "failed", detail: "your pen at 0 64 -1 is still being built: pen build finishes it" });
+  assert.deepEqual(await building.run(bringStep()), { status: "failed", detail: "your pen at x=0 y=64 z=-1 is still being built: pen build finishes it" });
   for (const rigged of [none, nether, building]) assert.deepEqual(rigged.runtime.submitted, [], "nothing submitted");
 });
 
@@ -1626,7 +1626,7 @@ test("a pen 48 blocks away is in reach and one 49 away is answered with its gate
   assert.equal((await edge.run(bringStep())).status, "done", "48 blocks away is not too far");
   const past = bringing();
   past.runtime.snapshot = { ...past.runtime.snapshot, position: at(49, 64, -1) };
-  assert.deepEqual(await past.run(bringStep()), { status: "failed", detail: "your pen is 49 blocks away (gate 0 64 -1): go there first" });
+  assert.deepEqual(await past.run(bringStep()), { status: "failed", detail: "your pen is 49 blocks away (gate x=0 y=64 z=-1): go there first" });
   assert.deepEqual(past.runtime.submitted, []);
 });
 

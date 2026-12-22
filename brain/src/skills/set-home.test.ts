@@ -46,7 +46,7 @@ test("outside every box the nearest door within 16 blocks is the home, and 17 bl
   assert.equal(at16.homes[0]?.name, "house A");
   const far = houseAt("house A", { x: 17, y: 64, z: 0 });
   const at17 = setUp({ x: 0, y: 64, z: 0 }, [far]);
-  assert.deepEqual(await runStep({ skill: "set_home" }, at17.context), { status: "failed", detail: "no house of yours within 16 blocks; the nearest is house A 17 blocks away (door 17 64 0)" });
+  assert.deepEqual(await runStep({ skill: "set_home" }, at17.context), { status: "failed", detail: "no house of yours within 16 blocks; the nearest is house A 17 blocks away (door x=17 y=64 z=0)" });
   assert.deepEqual(at17.homes, []);
   const two = setUp({ x: 0, y: 64, z: 0 }, [houseAt("far one", { x: 14, y: 64, z: 0 }), houseAt("near one", { x: 10, y: 64, z: 0 })]);
   assert.equal((await runStep({ skill: "set_home" }, two.context)).status, "done");
@@ -97,7 +97,7 @@ test("the house already home is said done without a new record", async () => {
 
 test("a door just over 16 blocks away is refused with a distance over 16, never 16", async () => {
   const { context, homes } = setUp({ x: -0.4, y: 64, z: 0.5 }, [houseAt("house A", { x: 16, y: 64, z: 0 })]);
-  assert.deepEqual(await runStep({ skill: "set_home" }, context), { status: "failed", detail: "no house of yours within 16 blocks; the nearest is house A 17 blocks away (door 16 64 0)" });
+  assert.deepEqual(await runStep({ skill: "set_home" }, context), { status: "failed", detail: "no house of yours within 16 blocks; the nearest is house A 17 blocks away (door x=16 y=64 z=0)" });
   assert.deepEqual(homes, []);
 });
 

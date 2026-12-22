@@ -10,6 +10,7 @@ import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { placeText } from "#src/world/place-text.js";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
 import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
@@ -286,7 +287,7 @@ function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boo
   }
   if (has("get_items") && living?.mob != null) {
     const seen = living.kind === "animal" ? inSight.get(living.mob) : undefined;
-    const where = living.kind === "sighting" && living.at !== null ? ` at ${coordinates(living.at)}` : "";
+    const where = living.kind === "sighting" && living.at !== null ? ` at ${placeText({ x: Math.floor(living.at.x), y: Math.floor(living.at.y), z: Math.floor(living.at.z) })}` : "";
     const animal = seen ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
     const form = living.kind === "sighting" ? getItemsForm(FOOD, HUNGRY_FETCH_COUNT) : getItemsForm(living.item, HUNGRY_FETCH_COUNT);
     const parentheses = [living.item, seen ? waterClause(seen) : ""].filter((part) => part !== "").join("; ");

@@ -77,7 +77,7 @@ test("an open gate with the bot outside and next to it is shut: one walk, then o
   const { result, lines } = await shutAt(runtime, new PenGateWatch(), [FENCED], OUTSIDE);
   assert.equal(result, "walked");
   assert.deepEqual(tools(runtime), ["navigate", "use_gate"]);
-  assert.deepEqual(lines, ["shut a gate of your pen at 0 64 -1 after the step"]);
+  assert.deepEqual(lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
 });
 
 test("a pen whose gate reads shut costs one read and no call", async () => {
@@ -163,7 +163,7 @@ test("two pens: the first gate is shut, the second gate open and in reach is shu
   assert.deepEqual(tools(runtime), ["navigate", "use_gate"]);
   assert.equal(runtime.submitted[1]?.input.x, NEAR_GATE.x, "the use is at the second pen's gate");
   assert.equal(readsOf(runtime, GATE), 1, "the first pen is read once");
-  assert.deepEqual(lines, ["shut a gate of your pen at 5 64 -1 after the step"]);
+  assert.deepEqual(lines, ["shut a gate of your pen at x=5 y=64 z=-1 after the step"]);
 });
 
 test("a watch whose signal is already aborted walks nowhere and reads nothing", async () => {
@@ -194,7 +194,7 @@ test("a stop that comes with a shut use ends the watch at the next pen's check: 
   };
   const { result, lines } = await shutAt(runtime, new PenGateWatch(), [FENCED, NEAR_PEN], OUTSIDE, { signal: controller.signal });
   assert.equal(result, "walked");
-  assert.deepEqual(lines, ["shut a gate of your pen at 0 64 -1 after the step"]);
+  assert.deepEqual(lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
   assert.equal(readsOf(runtime, NEAR_GATE), 0);
 });
 
@@ -230,7 +230,7 @@ test("a shut that failed is not tried again at the next step end while the gate 
   runtime.failNext.navigate = { error: WALK_ERROR };
   const watch = new PenGateWatch();
   const first = await shutAt(runtime, watch, [FENCED], REFUSED);
-  assert.deepEqual(first.lines, [`could not shut a gate of your pen at 0 64 -1 after the step: ${WALK_ERROR}`]);
+  assert.deepEqual(first.lines, [`could not shut a gate of your pen at x=0 y=64 z=-1 after the step: ${WALK_ERROR}`]);
   const second = await shutAt(runtime, watch, [FENCED], REFUSED);
   assert.deepEqual(second.lines, [], "no new walk and no new line");
   assert.deepEqual(tools(runtime), ["navigate"]);

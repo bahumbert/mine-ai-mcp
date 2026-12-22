@@ -16,6 +16,7 @@ import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
+import { placeText } from "#src/world/place-text.js";
 import { answered, partDoneDetail, stepOf } from "./step-outcome.ts";
 
 /**
@@ -90,7 +91,7 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   if (step.y !== undefined) {
     const outcome = await context.body.act("navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, { signal: context.signal });
     if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-    const result = resultOf("navigate", outcome, `reached ${step.x} ${step.y} ${step.z}`, losses);
+    const result = resultOf("navigate", outcome, `reached ${placeText({ x: step.x, y: step.y, z: step.z })}`, losses);
     // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
     // decides, never its text (as claim-sign.ts `signOutcome`).
     if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
@@ -107,7 +108,7 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   if (context.signal.aborted) return { status: "stopped" };
   const doneDetail = (result: unknown): string => {
     const end = navigationEndSchema.safeParse(result);
-    return end.success ? `reached ${Math.floor(end.data.navigation.end.x)} ${Math.floor(end.data.navigation.end.y)} ${Math.floor(end.data.navigation.end.z)}` : `reached the ground at ${step.x} ${step.z}`;
+    return end.success ? `reached ${placeText({ x: Math.floor(end.data.navigation.end.x), y: Math.floor(end.data.navigation.end.y), z: Math.floor(end.data.navigation.end.z) })}` : `reached the ground at ${step.x} ${step.z}`;
   };
   return await once(context, "navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE }, why, doneDetail, losses);
 }

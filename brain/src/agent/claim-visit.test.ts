@@ -187,7 +187,7 @@ for (const failure of ["read", "action", "unknown"] as const) test(`${failure} f
   if (failure === "read") f.runtime.readSigns = async () => { f.calls.readSigns += 1; throw new Error("read unavailable"); };
   if (failure === "action") { f.runtime.signs = [sign(["", "", "", ""])]; f.runtime.throwNext.place_sign = "action unavailable"; }
   const run = await f.run();
-  assert.deepEqual(run.result, { status: "done", detail: "reached 0 64 0" });
+  assert.deepEqual(run.result, { status: "done", detail: "reached x=0 y=64 z=0" });
   for (let i = 0; i < 20; i += 1) await f.run();
   assert.equal(f.calls.readSigns, 1);
   f.runtime.snapshot = { ...f.runtime.snapshot, position: { ...DOOR, z: 13 } };

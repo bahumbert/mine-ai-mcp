@@ -84,7 +84,7 @@ const endAt = (x: number, y: number, z: number) => ({ navigation: { end: { x, y,
 
 // Rows: the feet height, the near_y sent (its floor, truncation would give -40 for -40.3), the floor walked to, the detail.
 test("go_to x z sends the feet height's floor as near_y, above ground and underground", async () => {
-  const rows = [[71.9, 71, 66, "reached 40 66 12"], [-40.3, -41, -41, "reached 40 -41 12"]] as const;
+  const rows = [[71.9, 71, 66, "reached x=40 y=66 z=12"], [-40.3, -41, -41, "reached x=40 y=-41 z=12"]] as const;
   for (const [feetY, nearY, endY, detail] of rows) {
     const runtime = new FakeRuntime();
     runtime.snapshot = { ...runtime.snapshot, position: { x: 3.7, y: feetY, z: -2.2 } };
@@ -145,9 +145,9 @@ test("go_to x z that ends underground is followed by a go_to with y from there",
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 3.7, y: -40.3, z: -2.2 } };
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, -41, 12.5) } };
-  assert.deepEqual(await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached 40 -41 12" });
+  assert.deepEqual(await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached x=40 y=-41 z=12" });
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 66, 12.5) } };
-  assert.deepEqual(await runStep({ skill: "go_to", x: 40, y: 66, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached 40 66 12" });
+  assert.deepEqual(await runStep({ skill: "go_to", x: 40, y: 66, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached x=40 y=66 z=12" });
 });
 
 // Plan 2026-12-20-goal-met-reads-done Task 5: a walk that answered before the stop is done (it read stopped); the stops before it ran are covered above.
@@ -156,7 +156,7 @@ test("go_to x z whose walk answered while the signal aborted is done", async () 
   const controller = new AbortController();
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 66, 12.5) }, effect: () => controller.abort() };
   const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { signal: controller.signal }));
-  assert.deepEqual(result, { status: "done", detail: "reached 40 66 12" });
+  assert.deepEqual(result, { status: "done", detail: "reached x=40 y=66 z=12" });
 });
 
 test("go_to x z refused for water keeps the refusal code", async () => {
@@ -275,7 +275,7 @@ test("go_to with y: a walk that answered succeeded while the signal aborted is d
   const answered = new FakeRuntime();
   const during = new AbortController();
   answered.succeedNext.navigate = { result: { status: "succeeded" }, effect: aborts(during) };
-  assert.deepEqual(await runStep({ skill: "go_to", x: 12, y: 60, z: 2 }, contextFor(answered, { signal: during.signal })), { status: "done", detail: "reached 12 60 2" });
+  assert.deepEqual(await runStep({ skill: "go_to", x: 12, y: 60, z: 2 }, contextFor(answered, { signal: during.signal })), { status: "done", detail: "reached x=12 y=60 z=2" });
   const before = new AbortController();
   before.abort();
   assert.deepEqual(await runStep({ skill: "go_to", x: 12, y: 60, z: 2 }, contextFor(new FakeRuntime(), { signal: before.signal })), { status: "stopped" });

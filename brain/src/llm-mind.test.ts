@@ -834,11 +834,11 @@ test("a request around the speaker's home is written with the home's box, middle
   const act = { spoken_to: ["Ayla"], say: "On my way!", route: "act", request: "protect the area around your house", place: "home" };
   chat.reply(act, act, act, act);
   const here = await mind.chat(input({ home }), signal);
-  assert.deepEqual([here.request, here.place], ["protect the area around your house (around your home: the house from 6 63 -13 to 14 70 -5, its middle 10 66 -9, door 10 64 -5)", "home"]);
+  assert.deepEqual([here.request, here.place], ["protect the area around your house (around your home: the house from x=6 y=63 z=-13 to x=14 y=70 z=-5, its middle x=10 y=66 z=-9, door x=10 y=64 z=-5)", "home"]);
   assert.equal((await mind.chat(input({ home: null }), signal)).request, "protect the area around your house (you have no home yet)");
   assert.equal((await mind.chat(input(), signal)).request, "protect the area around your house (you have no home yet)", "a home not wired is no home");
   const away = await mind.chat(input({ home, snapshot: { ...crowded(), dimension: "the_nether" } }), signal);
-  assert.equal(away.request, "protect the area around your house (your home is in another dimension: door 10 64 -5)");
+  assert.equal(away.request, "protect the area around your house (your home is in another dimension: door x=10 y=64 z=-5)");
 });
 
 test("the chat prompt names the home as the place of the speaker's words for the bot's own house", () => {
