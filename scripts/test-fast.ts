@@ -179,6 +179,14 @@ function unescapeXml(text: string): string {
   });
 }
 
+/** The words a summary uses for its run: `test:fast` over shards; `check` over test parts. */
+export interface SummaryNames {
+  readonly label: string;
+  readonly unit: string;
+}
+
+const TEST_FAST_NAMES: SummaryNames = { label: "test:fast", unit: "shards" };
+
 /**
  * The summary of the shards: the first line counts the tests of the reports; then each failed case as
  * `(fail) <file> > <name>` and each shard that did not run clean. `ok` is false on any of those.
@@ -190,6 +198,7 @@ export function summaryLines(
   filtered = false,
   slotWaitS?: number,
   leftOut: readonly string[] = [],
+  names: SummaryNames = TEST_FAST_NAMES,
 ): { lines: string[]; ok: boolean } {
   const problems: string[] = [];
   let ok = true;
@@ -234,10 +243,12 @@ export function summaryLines(
   }
   const waited = slotWaitS === undefined ? "" : `, slot wait ${slotWaitS.toFixed(1)} s`;
   const summary =
-    `test:fast: ${tests} tests, ${pass} pass, ${failures} fail, ${skipped} skip in ${(wallMs / 1000).toFixed(1)} s ` +
-    `(${shards.length} shards, slowest ${slowest.toFixed(1)} s, load ${load.toFixed(2)}${waited})`;
+    `${names.label}: ${tests} tests, ${pass} pass, ${failures} fail, ${skipped} skip in ${(wallMs / 1000).toFixed(1)} s ` +
+    `(${shards.length} ${names.unit}, slowest ${slowest.toFixed(1)} s, load ${load.toFixed(2)}${waited})`;
   const serialLine =
-    leftOut.length === 0 ? [] : [`test:fast: left out ${leftOut.length} serial file(s), run by bun run test: ${leftOut.join(", ")}`];
+    leftOut.length === 0
+      ? []
+      : [`${names.label}: left out ${leftOut.length} serial file(s), run by bun run test: ${leftOut.join(", ")}`];
   return { lines: [summary, ...serialLine, ...problems], ok };
 }
 
@@ -303,7 +314,8 @@ export function nextTimes(
   return filtered ? old : fileTimes(cases);
 }
 
-function readTimes(path: string): Record<string, number> {
+/** The seconds per file of the last run (`{}` when there is none or it cannot be read). */
+export function readTimes(path: string): Record<string, number> {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (typeof parsed !== "object" || parsed === null) return {};
@@ -313,7 +325,7 @@ function readTimes(path: string): Record<string, number> {
   }
 }
 
-function writeTimes(path: string, times: Record<string, number>): void {
+export function writeTimes(path: string, times: Record<string, number>): void {
   const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, `${JSON.stringify(times, null, 2)}\n`);
   renameSync(temp, path);
@@ -322,6 +334,77 @@ function writeTimes(path: string, times: Record<string, number>): void {
 function logTail(path: string): string {
   if (!existsSync(path)) return "";
   return readFileSync(path, "utf8").split("\n").slice(-LOG_TAIL_LINES).join("\n");
+}
+
+/** Runs one child: its argv, the file its output goes to, and its folder. Resolves to the exit code when it ends. */
+export type StartJob = (argv: readonly string[], logFile: string, cwd: string) => Promise<number>;
+
+/** The default `StartJob`: a child with its stdout and stderr in `logFile`, awaited to its exit code. */
+export async function startToLog(argv: readonly string[], logFile: string, cwd: string): Promise<number> {
+  const log = openSync(logFile, "w");
+  try {
+    return await Bun.spawn([...argv], { cwd, stdout: log, stderr: log }).exited;
+  } finally {
+    closeSync(log);
+  }
+}
+
+export interface ShardsOptions {
+  readonly root: string;
+  /** The test files (`./` paths) to split, each read for its size. */
+  readonly files: readonly string[];
+  readonly shards: number;
+  readonly passThrough: readonly string[];
+  /** The folder the shard logs and junit reports go to; it exists already. */
+  readonly runDir: string;
+  /** The seconds per file of a past run, which plan the shards (`planShards`). */
+  readonly times: Readonly<Record<string, number>>;
+  readonly start?: StartJob;
+}
+
+export interface ShardsRun {
+  readonly shards: ShardResult[];
+  readonly wallMs: number;
+}
+
+/**
+ * The shards in parallel, each a `bun test` with a junit report `shard-<i>.xml` and a log `shard-<i>.log` in `runDir`;
+ * resolves when all have ended. `start` runs each child (`startToLog` by default).
+ */
+export async function runShards(options: ShardsOptions): Promise<ShardsRun> {
+  const sized = options.files.map((file) => ({ file, bytes: statSync(join(options.root, file)).size }));
+  const plan = planShards(sized, options.times, options.shards);
+  const start = options.start ?? startToLog;
+  const started = performance.now();
+  const exits = await Promise.all(
+    plan.map((bin, index) =>
+      start(
+        [
+          process.execPath,
+          "test",
+          ...bin,
+          "--reporter=junit",
+          `--reporter-outfile=${join(options.runDir, `shard-${index}.xml`)}`,
+          ...shardArguments(options.passThrough),
+        ],
+        join(options.runDir, `shard-${index}.log`),
+        options.root,
+      ),
+    ),
+  );
+  const wallMs = performance.now() - started;
+  const shards = plan.map((bin, index): ShardResult => {
+    const report = join(options.runDir, `shard-${index}.xml`);
+    const log = join(options.runDir, `shard-${index}.log`);
+    return {
+      exit: exits[index],
+      given: bin.length,
+      report: existsSync(report) ? readJunit(readFileSync(report, "utf8")) : null,
+      logFile: log,
+      logTail: logTail(log),
+    };
+  });
+  return { shards, wallMs };
 }
 
 /** One run: the shards in parallel, each a `bun test` with a junit report, then the summary and the times. */
@@ -349,36 +432,18 @@ export async function main(argv: readonly string[]): Promise<number> {
     console.log("test:fast: no test file under the projects present");
     return 1;
   }
-  const sized = files.map((file) => ({ file, bytes: statSync(join(root, file)).size }));
   const oldTimes = readTimes(join(root, TIMES_FILE));
   const filtered = isFiltered(options.passThrough);
-  const plan = planShards(sized, oldTimes, options.shards);
   mkdirSync(join(root, RUNS_DIR), { recursive: true });
   const runDir = mkdtempSync(join(root, RUNS_DIR, "run-"));
   const load = os.loadavg()[0];
-  const started = performance.now();
-  const procs = plan.map((bin, index) => {
-    const log = openSync(join(runDir, `shard-${index}.log`), "w");
-    const report = join(runDir, `shard-${index}.xml`);
-    const proc = Bun.spawn(
-      [process.execPath, "test", ...bin, "--reporter=junit", `--reporter-outfile=${report}`, ...shardArguments(options.passThrough)],
-      { cwd: root, stdout: log, stderr: log },
-    );
-    return { proc, log };
-  });
-  const exits = await Promise.all(procs.map(({ proc }) => proc.exited));
-  for (const { log } of procs) closeSync(log);
-  const wallMs = performance.now() - started;
-  const shards: ShardResult[] = plan.map((bin, index) => {
-    const report = join(runDir, `shard-${index}.xml`);
-    const log = join(runDir, `shard-${index}.log`);
-    return {
-      exit: exits[index],
-      given: bin.length,
-      report: existsSync(report) ? readJunit(readFileSync(report, "utf8")) : null,
-      logFile: log,
-      logTail: logTail(log),
-    };
+  const { shards, wallMs } = await runShards({
+    root,
+    files,
+    shards: options.shards,
+    passThrough: options.passThrough,
+    runDir,
+    times: oldTimes,
   });
   const { lines, ok } = summaryLines(shards, wallMs, load, filtered, slotWait, serial);
   for (const line of lines) console.log(line);

@@ -9,25 +9,21 @@
  * `bun run test` (`--all`): every project present in this checkout (the monitor is not in every one); arguments after
  * `--all` go to its `bun test` call (`bun run test -- --coverage`). It queues for the unit slot as `test:fast` does
  * (the same lock; `--no-slot` skips the queue).
+ * `bun run check --wide`: the same selection, run side by side: the typechecks a few at a time (memory allowing), then
+ * the test files in parts (`runShards`, `test-fast.ts`), then the `*.serial.test.ts` files alone; each phase starts
+ * after the one before it. Its own lock (`MINE_AI_CHECK_WIDE_LOCK`, else `~/.cache/mine-ai/check-wide.lock`), never the
+ * `test:fast` one. The test-fast module loads only on this path.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import * as os from "node:os";
 import { join, resolve } from "node:path";
 import { enforceModules } from "./modules-guard.ts";
-import {
-  aliasesFromPackageJson,
-  buildReverseGraph,
-  IMPORTER_DEPTH,
-  IMPORTER_TEST_CAP,
-  projectsImporting,
-  testsReachedBy,
-  type ReverseGraph,
-  type TestsReached,
-} from "./import-graph.js";
+import { aliasesFromPackageJson, buildReverseGraph, IMPORTER_DEPTH, IMPORTER_TEST_CAP, projectsImporting, testsReachedBy, type ReverseGraph, type TestsReached } from "./import-graph.js";
 import { dataReadReport, malformedReport, planDataReads, unmatchedReport, type DataReadPlan } from "./data-readers.js";
 import { configFiles, configTypechecks, TSCONFIG_FILE, tsconfigExtends } from "./tsconfig-selection.js";
 import { DEFAULT_TEST_TIMEOUT_MS } from "./test-limit.js";
-import { needsSlot, releaseHolder, runInSlot, slotLockPath, writeHolder } from "./test-fast-slot.js";
+import { needsSlot, releaseHolder, runInSlot, slotLockPath, TEST_FAST_SLOT, writeHolder, type SlotNames } from "./test-fast-slot.js";
+import { WIDE_RUNS_DIR, WIDE_SLOT, WIDE_TIMES_FILE, availableGb, runWideChecks, wideLockPath } from "./check-wide.js";
 
 export const PROJECTS: readonly { readonly dir: string; readonly typecheck: string; readonly tests: readonly string[] }[] = [
   { dir: "src/", typecheck: "typecheck", tests: ["./src"] },
@@ -57,20 +53,42 @@ export function missingGitMessage(program: string): string {
   return `check: cannot run ${program}. This worktree's .git file holds a Windows gitdir that WSL git cannot read, so the Windows git (git.exe) is needed on the WSL PATH; refusing to report "no changed file".`;
 }
 
-/** `check [<base>] [--depth <n>]`; throws on a `--depth` that is not a whole number. */
-export function parseCheckArgs(args: readonly string[]): { base: string | undefined; depth: number } {
+export interface ParsedCheckArgs {
+  readonly base: string | undefined;
+  readonly depth: number;
+  readonly wide: boolean;
+}
+
+/** `check [<base>] [--depth <n>] [--wide]`; throws on a `--depth` that is not a whole number and on any other `--x`, by name. */
+export function parseCheckArgs(args: readonly string[]): ParsedCheckArgs {
   let base: string | undefined;
   let depth = IMPORTER_DEPTH;
+  let wide = false;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] !== "--depth") {
-      base = args[i];
-      continue;
+    const arg = args[i];
+    if (arg === "--wide") {
+      wide = true;
+    } else if (arg === "--depth") {
+      const value = args[++i];
+      if (value === undefined || !/^\d+$/u.test(value)) throw new Error(`check: --depth needs a whole number, got ${value ?? "nothing"}`);
+      depth = Number(value);
+    } else if (arg.startsWith("--")) {
+      throw new Error(`check: unknown argument ${arg} (use --wide, --depth <n> or a base)`);
+    } else {
+      base = arg;
     }
-    const value = args[++i];
-    if (value === undefined || !/^\d+$/u.test(value)) throw new Error(`check: --depth needs a whole number, got ${value ?? "nothing"}`);
-    depth = Number(value);
   }
-  return { base, depth };
+  return { base, depth, wide };
+}
+
+/**
+ * The line for a run that found no changed file: with a base that is HEAD itself (and no uncommitted work, which
+ * this line does not check) it says the check checked nothing; otherwise the old line.
+ */
+export function nothingToCheckLine(base: string | undefined, head: string, mergeBase: string, changedCount: number): string | undefined {
+  if (changedCount > 0) return undefined;
+  if (base !== undefined && mergeBase === head) return `check: ${base} is at HEAD and nothing is uncommitted: NOTHING CHECKED`;
+  return "check: no changed TypeScript file";
 }
 
 /** The lines `check` prints about the importer tests before running them. */
@@ -256,25 +274,39 @@ function runAllHere(testArgs: readonly string[]): number {
 
 export interface AllRunSlot {
   readonly slot: boolean;
+  /** The slot the run queues for: `test:fast`'s for `--all`, `--wide`'s own. */
+  readonly names: SlotNames;
   readonly env: NodeJS.ProcessEnv;
   readonly lock: string;
   readonly say: (line: string) => void;
   /** The command that runs the suite in the slot: this script again, which runs it with the slot held. */
   readonly queued: readonly string[];
-  /** The suite run in this process. */
-  readonly here: () => number;
+  /** The run in this process (the suite, or `--wide`). */
+  readonly here: () => number | Promise<number>;
 }
 
 /**
- * `bun run test` queues for the unit slot as `test:fast` does (`runInSlot`, the same lock); its exit is the run's exit.
- * `--no-slot`, and a run already holding the slot (`MINE_AI_TEST_SLOT_HELD=1`), run `here` at once.
+ * `bun run test` queues for the unit slot as `test:fast` does (`runInSlot`, the same lock); `--wide` queues for its own
+ * slot the same way. Its exit is the run's exit. `--no-slot`, and a run already holding its slot (its flag set to 1),
+ * run `here` at once.
  */
 export function runAllInSlot(options: AllRunSlot): Promise<number> {
-  if (!needsSlot(options.slot, options.env)) return Promise.resolve(options.here());
-  return runInSlot(options.queued, options.lock, options.env, options.say);
+  if (!needsSlot(options.slot, options.env, options.names)) return Promise.resolve(options.here());
+  return runInSlot(options.queued, options.lock, options.env, options.say, options.names);
 }
 
-function parsedArgsOrExit(): ReturnType<typeof parseCheckArgs> {
+/** `run`, naming this process in the lock's holder file first when it is the queued run (so a waiter says whom it waits for). */
+function holdingSlot(lock: string, root: string, slot: boolean, names: SlotNames, run: () => number | Promise<number>): () => number | Promise<number> {
+  return () => {
+    if (slot && process.env[names.held] === "1") {
+      writeHolder(lock, root);
+      process.once("exit", () => releaseHolder(lock));
+    }
+    return run();
+  };
+}
+
+function parsedArgsOrExit(): ParsedCheckArgs {
   try {
     return parseCheckArgs(process.argv.slice(2));
   } catch (error) {
@@ -283,30 +315,22 @@ function parsedArgsOrExit(): ReturnType<typeof parseCheckArgs> {
   }
 }
 
-async function main(): Promise<never> {
-  if (!enforceModules(resolve(import.meta.dir, ".."))) process.exit(1);
-  const allRun = checkRun(process.argv.slice(2));
-  if (allRun.mode === "all") {
-    const root = join(import.meta.dir, "..");
-    const lock = slotLockPath(process.env, os.homedir());
-    const here = (): number => {
-      // a queued run names itself in the holder file, so a waiter says whom it waits for (as test:fast does)
-      if (allRun.slot && process.env.MINE_AI_TEST_SLOT_HELD === "1") {
-        writeHolder(lock, root);
-        process.once("exit", () => releaseHolder(lock));
-      }
-      return runAllHere(allRun.testArgs);
-    };
-    process.exit(
-      await runAllInSlot({ slot: allRun.slot, env: process.env, lock, say: console.log, queued: [process.execPath, import.meta.path, "--all", ...allRun.testArgs], here }),
-    );
-  }
-  const args = parsedArgsOrExit();
+/** What a run checks: its typechecks and test files (`tests` relative), the count for the last line, and whether the no-test line is left out. */
+export interface Selection {
+  readonly typechecks: readonly { readonly script: string; readonly reason: string }[];
+  readonly tests: string[];
+  readonly changedCount: number;
+  readonly quietWithoutTests: boolean;
+}
+
+/** The selection of the quick loop and `--wide`: the lines printed while choosing; undefined when nothing to check (its line printed). */
+function selectChecks(args: ParsedCheckArgs): Selection | undefined {
   const base = args.base === undefined ? "HEAD" : git("merge-base", "HEAD", args.base)[0] ?? "HEAD";
   const changedRaw = changedPaths(base);
-  if (changedRaw.length === 0) {
-    console.log("check: no changed TypeScript file");
-    process.exit(0);
+  const idle = nothingToCheckLine(args.base, git("rev-parse", "HEAD")[0] ?? "", base, changedRaw.length);
+  if (idle !== undefined) {
+    console.log(idle);
+    return undefined;
   }
   const files = repositoryFiles();
   const dataReads = dataReadsOrExit(changedRaw, files);
@@ -316,7 +340,7 @@ async function main(): Promise<never> {
   const config = configSelection(changedRaw, present);
   if (changedAll.length === 0 && config.reasons.size === 0 && dataReads.reads.length === 0) {
     console.log("check: no changed TypeScript file");
-    process.exit(0);
+    return undefined;
   }
   if (config.pointer !== undefined) console.log(config.pointer);
   const graph = changedAll.length === 0 && dataReads.reads.length === 0 ? undefined : timedRepositoryGraph(files, changedAll);
@@ -325,15 +349,89 @@ async function main(): Promise<never> {
   const importerTestFiles = graph === undefined ? [] : importerTests([...changedAll, ...dataReads.starts], graph, args.depth, testRoots);
   const tests = [...new Set([...siblingTests([...changed, ...dataReads.starts], testRoots), ...importerTestFiles])].filter(existsSync);
   const importing = graph === undefined ? new Map<string, string>() : projectsImporting(changedAll, graph, PROJECTS.map((project) => project.dir));
-  const typechecks = typecheckPlan(changed, importing, config.reasons);
-  let ok = true;
-  for (const typecheck of typechecks) {
-    if (typecheck.reason !== "changed") console.log(`check: ${typecheck.script}: ${typecheck.reason}`);
-    ok = run(["bun", "run", "--silent", typecheck.script]) && ok;
+  return {
+    typechecks: typecheckPlan(changed, importing, config.reasons),
+    tests,
+    changedCount: new Set([...changedAll, ...configFiles(changedRaw), ...dataReads.reads.map((read) => read.data)]).size,
+    quietWithoutTests: config.pointer !== undefined,
+  };
+}
+
+function finalLine(selection: Selection, testCount: number, ok: boolean): string {
+  return `check: ${selection.changedCount} changed file(s), ${testCount} test file(s): ${ok ? "OK" : "FAILED"}`;
+}
+
+/** The quick loop's commands in order: each typecheck (`bun run --silent <script>`), then the one `bun test` over the selected test files. */
+export function quickCommands(selection: Pick<Selection, "typechecks" | "tests">): string[][] {
+  const typechecks = selection.typechecks.map((check) => ["bun", "run", "--silent", check.script]);
+  return selection.tests.length === 0 ? typechecks : [...typechecks, importerTestCommand(selection.tests)];
+}
+
+/** The line a run with no test file prints, unless the config pointer already said why. */
+function noTestsSay(selection: Selection): void {
+  if (!selection.quietWithoutTests) console.log("check: no test file next to or importing the changed files (bun run test for everything)");
+}
+
+/** Why a typecheck runs, unless its project simply holds a changed file. */
+function sayReason(typecheck: Selection["typechecks"][number]): void {
+  if (typecheck.reason !== "changed") console.log(`check: ${typecheck.script}: ${typecheck.reason}`);
+}
+
+/** `--wide` in this process: the selection of the quick loop, run side by side. */
+async function runWideHere(args: ParsedCheckArgs, root: string): Promise<number> {
+  const selection = selectChecks(args);
+  if (selection === undefined) return 0;
+  selection.typechecks.forEach(sayReason);
+  if (selection.tests.length === 0) noTestsSay(selection);
+  const fast = await import("./test-fast.js");
+  mkdirSync(join(root, WIDE_RUNS_DIR), { recursive: true });
+  const result = await runWideChecks({
+    root,
+    runDir: mkdtempSync(join(root, WIDE_RUNS_DIR, "run-")),
+    typechecks: selection.typechecks,
+    tests: selection.tests.map((file) => `./${file}`),
+    times: fast.readTimes(join(root, WIDE_TIMES_FILE)),
+    cores: os.availableParallelism(),
+    freeGb: availableGb(),
+    start: fast.startToLog,
+    typecheckArgv: (script) => ["bun", "run", "--silent", script],
+    say: console.log,
+    timesPath: join(root, WIDE_TIMES_FILE),
+  });
+  console.log(finalLine(selection, selection.tests.length, result.ok));
+  return result.ok ? 0 : 1;
+}
+
+async function main(): Promise<never> {
+  if (!enforceModules(resolve(import.meta.dir, ".."))) process.exit(1);
+  const root = join(import.meta.dir, "..");
+  const allRun = checkRun(process.argv.slice(2));
+  if (allRun.mode === "all") {
+    const lock = slotLockPath(process.env, os.homedir());
+    const here = holdingSlot(lock, root, allRun.slot, TEST_FAST_SLOT, () => runAllHere(allRun.testArgs));
+    process.exit(
+      await runAllInSlot({ slot: allRun.slot, names: TEST_FAST_SLOT, env: process.env, lock, say: console.log, queued: [process.execPath, import.meta.path, "--all", ...allRun.testArgs], here }),
+    );
   }
-  if (tests.length > 0) ok = run(importerTestCommand(tests)) && ok;
-  else if (config.pointer === undefined) console.log("check: no test file next to or importing the changed files (bun run test for everything)");
-  console.log(`check: ${new Set([...changedAll, ...configFiles(changedRaw), ...dataReads.reads.map((read) => read.data)]).size} changed file(s), ${tests.length} test file(s): ${ok ? "OK" : "FAILED"}`);
+  const args = parsedArgsOrExit();
+  if (args.wide) {
+    const lock = wideLockPath(process.env, os.homedir());
+    const here = holdingSlot(lock, root, true, WIDE_SLOT, () => runWideHere(args, root));
+    process.exit(
+      await runAllInSlot({ slot: true, names: WIDE_SLOT, env: process.env, lock, say: console.log, queued: [process.execPath, import.meta.path, ...process.argv.slice(2)], here }),
+    );
+  }
+  const selection = selectChecks(args);
+  if (selection === undefined) process.exit(0);
+  let ok = true;
+  // The typechecks come first in the list, so a typecheck's reason prints just before its own command.
+  for (const [index, command] of quickCommands(selection).entries()) {
+    const typecheck = selection.typechecks[index];
+    if (typecheck !== undefined) sayReason(typecheck);
+    ok = run(command) && ok;
+  }
+  if (selection.tests.length === 0) noTestsSay(selection);
+  console.log(finalLine(selection, selection.tests.length, ok));
   process.exit(ok ? 0 : 1);
 }
 

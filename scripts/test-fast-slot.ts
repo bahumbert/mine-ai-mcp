@@ -11,9 +11,18 @@ export function slotLockPath(env: NodeJS.ProcessEnv, home: string): string {
   return env.MINE_AI_TEST_SLOT_LOCK || join(home, ".cache/mine-ai/test-fast.lock");
 }
 
-/** A run queues for the slot unless `--no-slot` was given or it already runs in the slot (`MINE_AI_TEST_SLOT_HELD=1`). */
-export function needsSlot(slot: boolean, env: NodeJS.ProcessEnv): boolean {
-  return slot && env.MINE_AI_TEST_SLOT_HELD !== "1";
+/** The names of one slot: the environment flag a run in it carries, and the label its messages start with. */
+export interface SlotNames {
+  readonly held: string;
+  readonly label: string;
+}
+
+/** The `test:fast` unit slot (`MINE_AI_TEST_SLOT_HELD=1` in the run that holds it). */
+export const TEST_FAST_SLOT: SlotNames = { held: "MINE_AI_TEST_SLOT_HELD", label: "test:fast" };
+
+/** A run queues for the slot unless `--no-slot` was given or it already runs in that slot (its own flag set to 1). */
+export function needsSlot(slot: boolean, env: NodeJS.ProcessEnv, names: SlotNames = TEST_FAST_SLOT): boolean {
+  return slot && env[names.held] !== "1";
 }
 
 const FLOCK_BUSY = 75;
@@ -100,6 +109,7 @@ export async function runInSlot(
   lock: string,
   env: NodeJS.ProcessEnv,
   say: (line: string) => void,
+  names: SlotNames = TEST_FAST_SLOT,
 ): Promise<number> {
   const run: SlotRun = { group: undefined, cancelled: false };
   const onInterrupt = (): void => cancelRun(run, "SIGINT");
@@ -107,7 +117,7 @@ export async function runInSlot(
   process.on("SIGINT", onInterrupt);
   process.on("SIGTERM", onTerminate);
   try {
-    const code = await runSlotCommand(command, lock, env, say, run);
+    const code = await runSlotCommand(command, lock, env, say, run, names);
     return run.cancelled ? 1 : code;
   } finally {
     process.off("SIGINT", onInterrupt);
@@ -122,12 +132,13 @@ async function runSlotCommand(
   env: NodeJS.ProcessEnv,
   say: (line: string) => void,
   run: SlotRun,
+  names: SlotNames,
 ): Promise<number> {
   const reaper = [process.execPath, join(import.meta.dir, "test-slot-reaper.ts"), "--", ...command];
   const flock = Bun.which("flock", { PATH: env.PATH ?? "" });
   if (flock === null) {
-    say("test:fast: no flock here, running without the unit slot");
-    const standalone: NodeJS.ProcessEnv = { ...env, MINE_AI_TEST_SLOT_HELD: "1" };
+    say(`${names.label}: no flock here, running without the unit slot`);
+    const standalone: NodeJS.ProcessEnv = { ...env, [names.held]: "1" };
     delete standalone.MINE_AI_TEST_SLOT_PARENT;
     if (run.cancelled) return 1;
     const alone = await runGroup(reaper, standalone, run);
@@ -136,22 +147,22 @@ async function runSlotCommand(
   try {
     mkdirSync(dirname(lock), { recursive: true });
   } catch (error) {
-    say(`test:fast: cannot make the unit slot folder ${dirname(lock)}: ${(error as Error).message}`);
+    say(`${names.label}: cannot make the unit slot folder ${dirname(lock)}: ${(error as Error).message}`);
     return 1;
   }
   const probe = await runGroup([flock, "--nonblock", "--conflict-exit-code", String(FLOCK_BUSY), lock, "true"], env, run);
   if (run.cancelled) return 1;
   if (probe.code !== 0 && probe.code !== FLOCK_BUSY) {
-    say(`test:fast: flock failed (exit ${probe.code ?? probe.signal ?? "unknown"})`);
+    say(`${names.label}: flock failed (exit ${probe.code ?? probe.signal ?? "unknown"})`);
     return 1;
   }
   const queued: NodeJS.ProcessEnv = {
     ...env,
-    MINE_AI_TEST_SLOT_HELD: "1",
+    [names.held]: "1",
     MINE_AI_TEST_SLOT_ASKED_NS: slotClockNs().toString(),
     MINE_AI_TEST_SLOT_PARENT: String(process.pid),
   };
-  const waiting = probe.code === FLOCK_BUSY ? `test:fast: waiting for the unit slot, held by ${holderOf(lock)}` : undefined;
+  const waiting = probe.code === FLOCK_BUSY ? `${names.label}: waiting for the unit slot, held by ${holderOf(lock)}` : undefined;
   if (run.cancelled) return 1;
   const result = runGroup([flock, "--no-fork", lock, ...reaper], queued, run);
   try {
