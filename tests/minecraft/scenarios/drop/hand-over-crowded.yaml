@@ -1,0 +1,42 @@
+template: ../../templates/spectator.yaml
+
+name: hand-over-crowded
+tags: [regression]
+description: >-
+  Ticket 27: players stand on all four sides of the recipient, one block away, so any toss is in someone's reach. The giver
+  must refuse with [DROP_RECIPIENT_CROWDED] and keep its logs.
+minecraft: { version: "1.21.4" }
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+players:
+  - name: Giver
+    pos: [0.5, -60, 4.5]
+    inventory:
+      - { item: oak_log, count: 3 }
+  - name: Receiver
+    pos: [0.5, -60, 0.5]
+  - name: North
+    pos: [0.5, -60, -0.5]
+  - name: South
+    pos: [0.5, -60, 1.5]
+  - name: East
+    pos: [1.5, -60, 0.5]
+  - name: West
+    pos: [-0.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hand-over.ts]
+params: { giver: 0, receiver: 1, item_name: oak_log, count: 3, giver_expects: crowded }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: hasItem, who: Giver, item: oak_log, count: 3 }
+    - { kind: completion, who: Receiver }
+    - { kind: completion, who: Giver }

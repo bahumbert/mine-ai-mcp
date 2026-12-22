@@ -171,7 +171,7 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     // The partner may end the trade while an item is on its way: the next item stays in the bag.
     if (back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: nothing ${left[0]?.item === item ? "" : "more "}given` };
     const before = shownOf(witness, item);
-    const { result, taken, settled, droppedAt } = await giveTo(context, partner, item, count);
+    const { result, taken, settled, droppedAt, others } = await giveTo(context, partner, item, count);
     if (result.status !== "done") {
       tellUnreachable(result, witness);
       return result;
@@ -204,7 +204,7 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     if (seen + shown > 0) credit?.({ item, count: seen + shown });
     if (context.signal.aborted) return { status: "stopped" };
     if (back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: ${partner}'s record shows ${shown} of the ${count - seen} ${item} not seen taken` };
-    if (seen + shown < count) return notSeenTaken(partner, { item, count: count - seen - shown });
+    if (seen + shown < count) return notSeenTaken(partner, { item, count: count - seen - shown }, others);
   }
   const doubt = sure ? "none of it came back" : "the server had not said whether they took it";
   return { status: "done", detail: `gave ${sideText(items)} to ${partner}${unconfirmed.length > 0 ? ` (${sideText(unconfirmed)} not confirmed taken: ${doubt})` : ""}` };
@@ -239,8 +239,8 @@ function sightingOutcomes(result: Readonly<Record<string, unknown>> | undefined)
   return Array.isArray(sightings) ? sightings.map((s) => String((s as { outcome?: unknown }).outcome)) : null;
 }
 
-const notSeenTaken = (partner: string, left: ItemCount): SkillResult =>
-  ({ status: "failed", detail: `${partner} has not got ${sideText([left])}: the toss was not seen taken`, reason: "not_taken" });
+const notSeenTaken = (partner: string, left: ItemCount, others: readonly string[] = []): SkillResult =>
+  ({ status: "failed", detail: `${partner} has not got ${sideText([left])}: ${others.length > 0 ? `${others.join(" and ")} picked up the toss` : "the toss was not seen taken"}`, reason: "not_taken" });
 
 const notTaken = (partner: string, left: ItemCount): SkillResult =>
   ({ status: "failed", detail: `${partner} did not take ${sideText([left])}`, reason: "not_taken" });

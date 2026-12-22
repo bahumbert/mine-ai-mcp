@@ -607,6 +607,15 @@ test("a drop refused because the recipient is moving ends busy, not failed", asy
   assert.match(ended.detail, /DROP_RECIPIENT_MOVING/u);
 });
 
+test("a drop refused because other players crowd the recipient ends busy: nothing was tossed, no try is counted", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  runtime.failures.drop_item = "[DROP_RECIPIENT_CROWDED] Lena stands so close to Theo that they could pick the items up first, and I reached no side where only Theo could; nothing was tossed. Hand over again once there is room around Theo.";
+  const ended = handoffOutcome(await runHandoff(contextFor(runtime), { kind: "give", tradeId: "t", partner: "Theo", items: [{ item: "bread", count: 1 }] }));
+  assert.equal(ended.outcome, "busy");
+  assert.match(ended.detail, /DROP_RECIPIENT_CROWDED\] Lena/u);
+});
+
 test("a plain give_item step to a moving recipient returns the failed detail unchanged", async () => {
   const runtime = new FakeRuntime();
   near(runtime);

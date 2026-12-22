@@ -1,0 +1,39 @@
+template: ../../templates/spectator.yaml
+
+name: hand-over-bystander-three
+tags: [regression]
+description: >-
+  Ticket 27, live t27c 2026-12-22 (Finn to Lena, 4 apples): three players stood 1.3, 1.9 and 1.6 blocks from the recipient, and
+  one of them picked the toss up. Only a toss thrown short of the receiver from the free side is out of their reach.
+minecraft: { version: "1.21.4" }
+world:
+  type: flat
+  time: noon
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0 }
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+players:
+  - name: Giver
+    pos: [0.5, -60, 4.5]
+    inventory:
+      - { item: oak_log, count: 3 }
+  - name: Receiver
+    pos: [0.5, -60, 0.5]
+  - name: Theo
+    pos: [1.75, -60, 0.9]
+  - name: Bruno
+    pos: [0.1, -60, 2.35]
+  - name: Ayla
+    pos: [1.5, -60, 1.75]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hand-over.ts]
+params: { giver: 0, receiver: 1, item_name: oak_log, count: 3, only_receiver_reaches: true }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: hasItem, who: Receiver, item: oak_log, count: 3 }
+    - { kind: completion, who: Giver }

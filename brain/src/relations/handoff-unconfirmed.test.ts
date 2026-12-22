@@ -54,6 +54,18 @@ test("an unconfirmed toss the partner's record shows at 4.9 s is credited in ful
   assert.equal(dropCalls(runtime), 1);
 });
 
+test("a toss another player picked up ends not_taken and says who has the items", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  nothingBack(runtime);
+  runtime.dropOutcomes.push({ ...tossed("oak_log", 4), recipient: { collected: false, collectedCount: 0, settled: true, takenByOthers: ["Lena"] } });
+  const taken: ItemCount[] = [];
+  const ended = handoffOutcome(await give(runtime, [{ item: "oak_log", count: 4 }], taken, witnessOf(fakeClock(), () => [])));
+  assert.equal(ended.outcome, "not_taken");
+  assert.equal(ended.detail, "Theo has not got 4 oak_log: Lena picked up the toss");
+  assert.deepEqual(taken, []);
+});
+
 test("an unconfirmed toss the partner's record never shows ends not_taken after the wait, credits nothing and tells what was not seen taken", async () => {
   const runtime = new FakeRuntime();
   near(runtime);

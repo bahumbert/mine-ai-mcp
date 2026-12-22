@@ -185,6 +185,8 @@ dropTest("hand-over: another player takes it all -> not the recipient's, and the
   assert.equal(result.drop.recipient?.collectedCount, 0);
   assert.equal(result.drop.recipient?.collected, false);
   assert.equal(result.drop.recipient?.settled, true);
+  assert.deepEqual(result.drop.recipient?.takenByOthers, ["Other"]);
+  assert.match(formatDropItemResult(result), /Left at \*\*Dev\*\*'s feet: they took 0 of 3.*Other picked up what they did not\./);
 });
 
 dropTest("hand-over: another player takes part of it -> the recipient took nothing, settled at 100 ticks", async ({ clock, run }) => {

@@ -66,7 +66,7 @@ export type { FallRule } from "../world/fall-damage.js";
 
 // Goals: what a route is asked to satisfy.
 export type { Goal } from "./goals/goal.js";
-export type { EntityStance } from "./goals/index.js";
+export type { EntityStance, StanceCondition } from "./goals/index.js";
 export {
   ASCENT_TICKS_PER_BLOCK,
   DESCENT_TICKS_PER_BLOCK,
@@ -89,6 +89,7 @@ export {
 // whose dark-step-price reads HORIZONTAL_TICKS_PER_BLOCK while goals/index is still loading.
 export { outsideRegionsGoal } from "./goals/outside-regions.js";
 export { packKey, unpackKey, type BlockPosition, type LoadedBlock, type WorldView } from "./world/world.js";
+export { withinItemPickupReach } from "./world/item-geometry.js";
 
 // Movement policy: what a route may do, and what it costs.
 export { STANDARD_SCAFFOLD_ITEMS, TERRAIN_BREAK_PENALTY } from "./mineflayer/movement-policy.js";

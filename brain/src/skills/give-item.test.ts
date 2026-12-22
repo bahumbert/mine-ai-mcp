@@ -28,6 +28,15 @@ test("a hand-over to a recipient on a ledge out of reach is a failed give with r
   assert.equal(result.status === "failed" ? result.detail : "", error);
 });
 
+test("a give another player picked up says who has it, not that it still lies there", async () => {
+  const step = stepSchema.parse({ skill: "give_item", player: "Steve", item: "crafting_table", count: 1 });
+  const runtime = new FakeRuntime();
+  stevesFeet(runtime, 1);
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "crafting_table", dropped: 1 }], recipient: { collected: false, collectedCount: 0, settled: true, takenByOthers: ["Lena"] } });
+  const result = await runStep(step, contextFor(runtime));
+  assert.equal(result.status === "done" ? result.detail : "", "tossed 1 crafting_table to Steve, but Lena picked it up (Steve took 0)");
+});
+
 test("a recipient on a pillar the walk cannot reach still gets the drop's own answer: recipient_unreachable, not the walk's error (F3)", async () => {
   const step = stepSchema.parse({ skill: "give_item", player: "Steve", item: "oak_log", count: 3 });
   const pillar = new FakeRuntime();
