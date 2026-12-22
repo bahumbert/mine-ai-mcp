@@ -173,7 +173,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   const replacement = await chooseReplacement(runtime, [...tally.collect.values()].map(({ block }) => block).concat(furnaceNeedsTool ? [FURNACE] : []), inventory, knowledge);
   // A placed table she would walk to is used instead of making one (live 2026-10-07: a table was crafted, and lost,
   // beside one already standing).
-  const tableFirst = (toolFirst !== null || replacement?.tool != null || tally.crafted.size > 0) && await needsTable(runtime, inventory);
+  const tableFirst = (toolFirst !== null || replacement?.tool != null || tally.crafted.size > 0) && await needsTable(runtime, inventory, knowledge.refusedTables);
   return {
     collect: tally.collect,
     forItems: tally.forItems,
@@ -199,10 +199,13 @@ async function standingFurnaceServes(tally: RoundTally, inventory: Stacks): Prom
   return (await tally.placed(FURNACE, stationRange(inventory, FURNACE))) !== undefined;
 }
 
-/** Whether crafting needs a new table instead of one carried or placed nearby. */
-export async function needsTable(runtime: BotRuntime, inventory: Stacks): Promise<boolean> {
+/**
+ * Whether crafting needs a new table instead of one carried or placed nearby. The cells of `refused` are placed tables no
+ * walk reached (`refusedTables`): they are not a table to use (plan 2026-12-22-live-run5-fixes Task T5).
+ */
+export async function needsTable(runtime: BotRuntime, inventory: Stacks, refused?: ReadonlySet<string>): Promise<boolean> {
   return carried(inventory, TABLE.item) === 0
-    && (await placedStation(runtime, TABLE.item, STATION_RANGE_NONE_CARRIED)) === undefined;
+    && (await placedStation(runtime, TABLE.item, STATION_RANGE_NONE_CARRIED, refused)) === undefined;
 }
 
 /** A ready family member nearest to, but preferably no better than, the observed lost item (gathering D5, 2026-12-04). */
@@ -213,7 +216,7 @@ async function readyFamilyReplacement(runtime: BotRuntime, kind: string, invento
     knowledge.lostItems.delete(kind);
     return null;
   }
-  const table = await needsTable(runtime, inventory) ? [TABLE] : [];
+  const table = await needsTable(runtime, inventory, knowledge.refusedTables) ? [TABLE] : [];
   const ready: string[] = [];
   for (const item of members) {
     if ((await runtime.craftingNeeds([...table, { item, count: 1 }])).status === "ready") ready.push(item);
@@ -280,7 +283,7 @@ class RoundTally {
     const key = `${block}:${range}`;
     let found = this.placedLookups.get(key);
     if (found === undefined) {
-      found = placedStation(this.runtime, block, range, block === FURNACE ? this.knowledge.refusedFurnaces : undefined);
+      found = placedStation(this.runtime, block, range, block === FURNACE ? this.knowledge.refusedFurnaces : block === TABLE.item ? this.knowledge.refusedTables : undefined);
       this.placedLookups.set(key, found);
     }
     return found;

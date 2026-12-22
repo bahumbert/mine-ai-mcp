@@ -226,16 +226,16 @@ for (const suitable of [true, false]) test(`a lower carried spare ${suitable ? "
   assert.equal(context.toolsLost?.has("pickaxe"), !suitable);
 });
 
-for (const fails of [false, true]) test(`placed replacement table: ${fails ? "failed walk starts no craft" : "walk, craft, collect"}`, async () => {
+for (const fails of [false, true]) test(`placed replacement table: ${fails ? "a failed walk to it is recorded and the tool is made at home" : "walk, craft, collect"}`, async () => {
   const runtime = replacementRuntime(); loseTool(runtime);
   runtime.world.set("44,30,-20", "crafting_table");
   if (fails) runtime.failNext.navigate = { error: "[NAVIGATION_FAILED] no route to the table" };
   const context = gathering(runtime);
   const result = await gatherMaterials(context, STONE, "supplies", HOME);
   if (fails) {
-    assert.equal(failedDetail(result), "[NAVIGATION_FAILED] no route to the table");
-    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate"]);
-    await nextEquip(context);
+    // The table no walk reached is not used: the tool is made at home, at the carried table set down there (plan 2026-12-22-live-run5-fixes Task T5).
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate", "navigate", "craft wooden_pickaxe at table", "collect stone"]);
   } else {
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate", "craft wooden_pickaxe", "collect stone"]);
