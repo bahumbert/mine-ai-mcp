@@ -345,7 +345,7 @@ export class Agent {
 
   /**
    * Reacts to one incoming message. Returns once the reply is queued, not spoken, so "stop" is never stuck behind work.
-   * `heard`: the message as the inbox gave it; when its speaker has said something since, the reply is dropped unspoken
+   * `heard`: the message as the inbox gave it; when its speaker has said something since, see `replyFate`
    * (a "stop" still stops: only its line is dropped).
    */
   async handle(message: PlayerMessage, heard?: Heard): Promise<void> {

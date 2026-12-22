@@ -210,6 +210,56 @@ test("a line the caller does not supersede leaves its speaker's earlier message 
   assert.equal(inbox.superseded("Tom", heard.seq), true);
 });
 
+test("a message put back is read once more, in front of its speaker's newer lines and within the caps; with none waiting it is not", () => {
+  const { clock, inbox } = inboxAt(1_500, { maxLines: 3 });
+  inbox.push(line("Tom", "Ayla, get wood", { addressed: true }));
+  clock.now += 1_500;
+  const heard = inbox.next()!;
+  assert.deepEqual([heard.readAgain, inbox.putBack(heard)], [false, false]);
+  inbox.push(line("tom", "please"));
+  assert.equal(inbox.putBack(heard), true);
+  clock.now += 1_500;
+  const again = inbox.next();
+  assert.deepEqual([again?.message.message, again?.message.addressed, again?.lines, again?.readAgain, inbox.next()], ["Ayla, get wood please", true, 2, true, null]);
+
+  for (const text of ["a", "b", "c"]) inbox.push(line("Tom", text));
+  inbox.putBack(heard);
+  const full = inbox.next();
+  assert.deepEqual([full?.message.message, full?.dropped], ["a b c", 1], "the newest lines are kept");
+});
+
+test("what a speaker says to others is not joined to what they say to her; a line naming nobody goes with their line before it (live t27p: \"give me 2 bread\" read with Theo's question was not given)", () => {
+  const { clock, inbox } = inboxAt();
+  inbox.push(line("Tom", "Ayla, 2 bread"), "her");
+  inbox.push(line("Tom", "please"));
+  inbox.push(line("Tom", "Theo, got iron?"), "others");
+  inbox.push(line("Tom", "how much?"));
+  assert.deepEqual(inbox.waitingLines("Tom").map((entry) => entry.message), ["Ayla, 2 bread", "please", "Theo, got iron?", "how much?"]);
+  inbox.push(line("Tom", "Ayla, and be quick"), "her");
+  assert.equal(inbox.waitingLines("Tom").at(-1)?.message, "Ayla, and be quick", "the newest line is last");
+  clock.now += 1_500;
+  assert.deepEqual([inbox.next()?.message.message, inbox.next()?.message.message, inbox.next()], ["Ayla, 2 bread please Ayla, and be quick", "Theo, got iron? how much?", null]);
+  inbox.push(line("Tom", "Ayla, wait"), "her");
+  inbox.push(line("Tom", "Theo, wait"), "others");
+  assert.deepEqual([inbox.dropWaitingFrom("Tom"), inbox.hasFrom("Tom")], [2, false], "a stop word drops both");
+});
+
+test("a line that names only others is not the speaker going on; a stop word counts for what was taken before it", () => {
+  const { clock, inbox } = inboxAt();
+  inbox.push(line("Tom", "Ayla, get wood"), "her");
+  clock.now += 1_500;
+  const { seq } = inbox.next()!;
+  inbox.push(line("Tom", "Theo, get stone"), "others");
+  inbox.push(line("Tom", "be quick"));
+  assert.deepEqual([inbox.superseded("Tom", seq), inbox.wentOn("Tom", seq)], [true, false]);
+  inbox.push(line("Tom", "Ayla, quickly"), "her");
+  assert.deepEqual([inbox.wentOn("TOM", seq), inbox.stoppedSince("Tom", seq)], [true, false]);
+  inbox.dropWaitingFrom("Tom");
+  inbox.push(line("Tom", "stop"));
+  clock.now += 1_500;
+  assert.deepEqual([inbox.stoppedSince("tom", seq), inbox.stoppedSince("Tom", inbox.next()!.seq)], [true, false]);
+});
+
 test("it says how long until the next message is ready", () => {
   const { clock, inbox } = inboxAt();
   assert.equal(inbox.readyIn(), null);

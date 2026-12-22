@@ -16,6 +16,10 @@ export interface Heard {
   readonly lastLine: string;
   /** How long the message was ready and skipped because its speaker had no token (ms; 0 when never skipped). */
   readonly heldMs: number;
+  /** The lines as they came, for {@link Inbox.putBack}. */
+  readonly parts?: readonly PlayerMessage[];
+  /** It holds a line put back once: it is answered now, so a speaker who never pauses is answered too. */
+  readonly readAgain?: boolean;
 }
 
 /** The caps of one waiting message (persona `settings.chat`, spec 2026-11-18-chat-flood-bounds D1). */
@@ -34,6 +38,10 @@ export function burstLimitsOf(chat: { readonly burstMaxLines: number; readonly b
 
 interface Burst {
   readonly speaker: string;
+  /** Its lines are said to others than her. */
+  readonly toOthers: boolean;
+  /** The sequence number of its newest line. */
+  lastSeq: number;
   /** The kept lines, oldest first (within the caps). */
   lines: PlayerMessage[];
   /** When its first line arrived. */
@@ -47,6 +55,8 @@ interface Burst {
   filledAt: number | null;
   /** When {@link Inbox.next} first skipped it for lack of a token. */
   heldSince: number | null;
+  /** Holds a line {@link Inbox.putBack} gave back. */
+  readAgain: boolean;
 }
 
 /** The characters of lines joined with a space. */
@@ -56,7 +66,8 @@ function joinedLength(lines: readonly PlayerMessage[]): number {
 
 /**
  * The lines a character hears, before the chat tier reads them (spec 2026-10-09-chat-handling, A; bounds: spec
- * 2026-11-18-chat-flood-bounds D1, D2). A speaker has at most one waiting message: their lines join it whatever the
+ * 2026-11-18-chat-flood-bounds D1, D2). A speaker has at most two waiting messages, what they say to her and what they
+ * say to others (ticket 27): their lines join it whatever the
  * pause, it is ready when the speaker paused `burstMs`, or it is full, or its first line is `maxMs` old, and it keeps
  * at most `maxLines` lines and `maxChars` characters, the newest. Pure: the clock is injected. It never reads what a
  * line says: `supersedes` (the caller's test, default: every line) says whether a line counts as the speaker saying
@@ -66,6 +77,11 @@ export class Inbox {
   private readonly bursts: Burst[] = [];
   /** The sequence number of each speaker's (lower case) latest superseding line, and the count so far. */
   private readonly latest = new Map<string, number>();
+  /** The same for the latest line that may be hers, and for the latest stop word that was. */
+  private readonly latestHers = new Map<string, number>();
+  private readonly latestStop = new Map<string, number>();
+  /** Whether each speaker's latest line naming someone named only others. */
+  private readonly lastToOthers = new Map<string, boolean>();
   private seq = 0;
   /** Speakers (lower case) whose line was taken and is being decided: a count each. */
   private readonly held = new Map<string, number>();
@@ -77,22 +93,45 @@ export class Inbox {
     private readonly supersedes: (message: PlayerMessage) => boolean = () => true,
   ) {}
 
-  push(message: PlayerMessage): void {
+  /**
+   * `names`: whether the line names her, or only others; absent: nobody, it goes with its speaker's line before it. What
+   * they say to others is kept apart: it neither joins what they say to her nor takes it back (see {@link wentOn}).
+   */
+  push(message: PlayerMessage, names?: "her" | "others"): void {
     const at = this.now();
     const speaker = message.username.toLowerCase();
+    if (names !== undefined) this.lastToOthers.set(speaker, names === "others");
+    const toOthers = this.lastToOthers.get(speaker) === true;
     this.seq += 1;
     if (this.supersedes(message)) this.latest.set(speaker, this.seq);
-    const waiting = this.bursts.find((burst) => burst.speaker === speaker);
+    if (!toOthers) this.latestHers.set(speaker, this.seq);
+    const waiting = this.bursts.find((burst) => burst.speaker === speaker && burst.toOthers === toOthers);
     if (waiting === undefined) {
-      const burst: Burst = { speaker, lines: [message], first: at, last: at, lastLine: message.message, dropped: 0, filledAt: null, heldSince: null };
+      const burst: Burst = { speaker, toOthers, lines: [message], first: at, last: at, lastSeq: this.seq, lastLine: message.message, dropped: 0, filledAt: null, heldSince: null, readAgain: false };
       this.bursts.push(burst);
       this.keepWithinCaps(burst, at);
       return;
     }
     waiting.lines.push(message);
     waiting.last = at;
+    waiting.lastSeq = this.seq;
     waiting.lastLine = message.message;
     this.keepWithinCaps(waiting, at);
+  }
+
+  /**
+   * Gives back a message whose reply was not said because its speaker went on: it is read again in front of their waiting
+   * lines, as one message ({@link Heard.readAgain}). False: the newer lines were read already, none waits to join it.
+   */
+  putBack(heard: Heard): boolean {
+    const speaker = heard.message.username.toLowerCase();
+    const waiting = this.bursts.find((burst) => burst.speaker === speaker && !burst.toOthers);
+    if (waiting === undefined) return false;
+    waiting.lines.unshift(...(heard.parts ?? [heard.message]));
+    waiting.dropped += heard.dropped;
+    waiting.readAgain = true;
+    this.keepWithinCaps(waiting, this.now());
+    return true;
   }
 
   /** Drops the oldest lines until the burst fits (counting them), cuts a single line over the characters, and notes when it filled. */
@@ -146,6 +185,8 @@ export class Inbox {
       dropped: burst.dropped,
       lastLine: burst.lastLine,
       heldMs,
+      parts: burst.lines,
+      readAgain: burst.readAgain,
     };
   }
 
@@ -173,16 +214,16 @@ export class Inbox {
   /** The lines of `speaker` that wait to be taken, oldest first (the chat tier has not read them: only the inbox knows them). */
   waitingLines(speaker: string): readonly PlayerMessage[] {
     const name = speaker.toLowerCase();
-    return this.bursts.find((burst) => burst.speaker === name)?.lines.slice() ?? [];
+    return this.bursts.filter((burst) => burst.speaker === name).sort((a, b) => a.lastSeq - b.lastSeq).flatMap((burst) => burst.lines);
   }
 
-  /** Removes the message of `speaker` that waits to be taken (a stop word overrules it); returns how many lines it held. A message being decided is not touched. */
+  /** Removes the message of `speaker` that waits to be taken (a stop word, pushed next, overrules it); returns how many lines it held. A message being decided is not touched, but {@link stoppedSince} tells of it. */
   dropWaitingFrom(speaker: string): number {
     const name = speaker.toLowerCase();
-    const index = this.bursts.findIndex((burst) => burst.speaker === name);
-    if (index === -1) return 0;
-    const [burst] = this.bursts.splice(index, 1);
-    return burst!.lines.length;
+    this.latestStop.set(name, this.seq + 1);
+    const dropped = this.waitingLines(name).length;
+    for (let index = this.bursts.length - 1; index >= 0; index -= 1) if (this.bursts[index]!.speaker === name) this.bursts.splice(index, 1);
+    return dropped;
   }
 
   /** Whether a line of `speaker` waits to be taken or is being decided. */
@@ -194,6 +235,16 @@ export class Inbox {
   /** Whether `speaker` said something after the message `since` (its {@link Heard.seq}) was taken. */
   superseded(speaker: string, since: number): boolean {
     return (this.latest.get(speaker.toLowerCase()) ?? 0) > since;
+  }
+
+  /** The same, for a line that may be hers: one naming only others does not count. */
+  wentOn(speaker: string, since: number): boolean {
+    return (this.latestHers.get(speaker.toLowerCase()) ?? 0) > since;
+  }
+
+  /** Whether a stop word of `speaker` came after the message `since` was taken. */
+  stoppedSince(speaker: string, since: number): boolean {
+    return (this.latestStop.get(speaker.toLowerCase()) ?? 0) > since;
   }
 
   /** Whether any of `speakers` said something after the message `seq` (its {@link Heard.seq}) was taken. */

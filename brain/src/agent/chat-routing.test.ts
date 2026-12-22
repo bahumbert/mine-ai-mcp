@@ -296,7 +296,7 @@ test("a line after the burst window is a message of its own", async (t) => {
   assert.equal(chat.requests.length, 2);
 });
 
-test("a reply whose speaker said something since is dropped unspoken; the newest line is read with the older one in history", async (t) => {
+test("the yes to an order whose speaker said something since is dropped unspoken; the order is read again with the newest line", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, chat, events } = journaledAgent(t, runtime);
   const release = chat.hold();
@@ -313,10 +313,10 @@ test("a reply whose speaker said something since is dropped unspoken; the newest
   // One answer, to the latest state: the stale "On it!" was never spoken and nothing was taken on.
   assert.deepEqual(runtime.said, ["Stopping."]);
   assert.equal(chat.requests.length, 2);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /Steve to Ayla: "Ayla build a house"/u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /naming you: "Ayla build a house Ayla no wait, stop"/u);
   assert.equal(agent.activity, "idle");
   assert.deepEqual(events.filter((event) => event.kind === "objective"), []);
-  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla no wait, stop", false]]);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla build a house Ayla no wait, stop", false]]);
 });
 
 test("a nameless line right after a line to Ayla supersedes her pending reply", async (t) => {
