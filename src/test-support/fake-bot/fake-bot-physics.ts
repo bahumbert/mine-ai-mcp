@@ -146,6 +146,7 @@ export function attachFakePhysics(bot: FakeBot, clock: FakeClock, simulate = fal
   // client-fed one (`resumePhysics`, `vehicle-sync.ts`) both come this way (contract boat-get-off-by-shift).
   bot._client.on("position", (packet: PositionPacket) => {
     bot.entity.position.set(packet.x, packet.y, packet.z); // in place, as `pos.set` does: holders see the move
+    bot.entity.velocity.set(0, 0, 0); // an absolute teleport stops the body (`physics.js:388-392`); no packet here is relative
     bot.entity.onGround = false;
     bot._client.write("teleport_confirm", { teleportId: packet.teleportId });
     const sinceDeathMs = diedAtMs === null ? null : clock.now() - diedAtMs;

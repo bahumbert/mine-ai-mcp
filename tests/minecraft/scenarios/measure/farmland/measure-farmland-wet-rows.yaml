@@ -1,0 +1,96 @@
+template: ../../../templates/flat-single-action.yaml
+name: measure-farmland-wet-rows
+tags: [acceptance]
+description: >-
+  Game facts G1 and G2 (plan 2026-12-21-land-plots-w2-a2 Task F0): farmland is hydrated by water within 4 blocks
+  sideways, on its own row or one row below the water (the water one block above it), and not one row above the water.
+  A water source at W with stone on its four sides, six farmland cells around it (expected moisture 7 at two, 0 at
+  four), and a second source at x 10: the driver checks that its water is at x 11 (same row) and that the cell 5 blocks
+  away on the other row stays dry. The driver reads every cell after 1200 server ticks with server-confirmed queries
+  and fails unless each reading is exact. Water row W is -57; every coordinate is arena-local.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    # Dry farmland turns to dirt on a random tick; 300 makes a 1200-tick wait certain to see every cell tick (300/4096 per tick).
+    randomTickSpeed: 300
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+
+setup:
+  - "weather clear"
+  - "gamerule doWeatherCycle false"
+
+geometry:
+  # First source at (0, W, 0), stone on its floor and its four sides so it cannot flow.
+  - fill: { block: stone, from: [0, -58, 0], to: [0, -58, 0] }
+  - fill: { block: water, from: [0, -57, 0], to: [0, -57, 0] }
+  - fill: { block: stone, from: [1, -57, 0], to: [1, -57, 0] }
+  - fill: { block: stone, from: [-1, -57, 0], to: [-1, -57, 0] }
+  - fill: { block: stone, from: [0, -57, 1], to: [0, -57, 1] }
+  - fill: { block: stone, from: [0, -57, -1], to: [0, -57, -1] }
+  # Six measured cells, each on a stone support and with wheat at age 0 above (dry farmland with no crop turns to dirt).
+  # (4, W+1, 0): one row above the water; expected 0.
+  - fill: { block: stone, from: [4, -57, 0], to: [4, -57, 0] }
+  - fill: { block: "farmland[moisture=0]", from: [4, -56, 0], to: [4, -56, 0] }
+  - fill: { block: "wheat[age=0]", from: [4, -55, 0], to: [4, -55, 0] }
+  # (-4, W, 0): same row, 4 blocks west; expected 7.
+  - fill: { block: stone, from: [-4, -58, 0], to: [-4, -58, 0] }
+  - fill: { block: "farmland[moisture=0]", from: [-4, -57, 0], to: [-4, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-4, -56, 0], to: [-4, -56, 0] }
+  # (0, W-1, 4): one row below the water, 4 blocks south; expected 7 (the water is one row above it).
+  - fill: { block: stone, from: [0, -59, 4], to: [0, -59, 4] }
+  - fill: { block: "farmland[moisture=0]", from: [0, -58, 4], to: [0, -58, 4] }
+  - fill: { block: "wheat[age=0]", from: [0, -57, 4], to: [0, -57, 4] }
+  # (0, W-2, -4): two rows below the water, 4 blocks north; expected 0.
+  - fill: { block: stone, from: [0, -60, -4], to: [0, -60, -4] }
+  - fill: { block: "farmland[moisture=0]", from: [0, -59, -4], to: [0, -59, -4] }
+  - fill: { block: "wheat[age=0]", from: [0, -58, -4], to: [0, -58, -4] }
+  # (5, W, 1): same row, 5 blocks east; expected 0.
+  - fill: { block: stone, from: [5, -58, 1], to: [5, -58, 1] }
+  - fill: { block: "farmland[moisture=0]", from: [5, -57, 1], to: [5, -57, 1] }
+  - fill: { block: "wheat[age=0]", from: [5, -56, 1], to: [5, -56, 1] }
+  # (1, W-1, 5): one row below, 5 blocks south; expected 0.
+  - fill: { block: stone, from: [1, -59, 5], to: [1, -59, 5] }
+  - fill: { block: "farmland[moisture=0]", from: [1, -58, 5], to: [1, -58, 5] }
+  - fill: { block: "wheat[age=0]", from: [1, -57, 5], to: [1, -57, 5] }
+  # Second source (G2): stone floor, stone on its west and north and south sides; (11, W, 0) is open over stone, so its
+  # flow reaches (11, W, 0) and cannot reach (5, W, 1), 5 blocks away.
+  - fill: { block: stone, from: [10, -58, 0], to: [10, -58, 0] }
+  - fill: { block: water, from: [10, -57, 0], to: [10, -57, 0] }
+  - fill: { block: stone, from: [9, -57, 0], to: [9, -57, 0] }
+  - fill: { block: stone, from: [10, -57, 1], to: [10, -57, 1] }
+  - fill: { block: stone, from: [10, -57, -1], to: [10, -57, -1] }
+  - fill: { block: stone, from: [11, -58, 0], to: [11, -58, 0] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../../..
+  args:
+    - client-host.ts
+    - drivers/measure-farmland.ts
+
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  part: wet
+
+goal:
+  kind: all
+  timeout: 300
+  # S1: longest passing still span 1205 ticks (spans 1194-1205, 3 runs at 20 and 3 at 10 tps, 2026-12-22); twice it is
+  # 2410, rounded up to 100: 2500.
+  stillTicks: 2500
+  goals:
+    - { kind: completion, who: Actor }
