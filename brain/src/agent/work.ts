@@ -105,6 +105,8 @@ export interface StepRun {
   readonly stalled: string | null;
   /** Why the death watch ended the step (`you died during this step at x y z ("cause")`), or null. */
   readonly died: string | null;
+  /** The gate a step left open inside its pen, named at the end away from it (the record's last words), when one is named. */
+  readonly leftOpen?: string;
 }
 
 /** What is carried, as `name:count` sorted (totals per name): compared to tell whether the inventory changed. */

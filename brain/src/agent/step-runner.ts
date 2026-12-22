@@ -98,6 +98,22 @@ function wireBody(body: Body, death: DeathWatch, gain: GainWatch, actions: Actio
   };
 }
 
+/**
+ * The record a step's run ends in: a death or the no-gain watch ends it, a stop is set aside, else its result. A gate the step left open
+ * is the detail's last words (the watch's `leftOpen`, named at an end away from the pen).
+ */
+function recordOf(label: string, run: StepRun): StepRecord {
+  const { result, stalled, died } = run;
+  const record: StepRecord = died !== null
+    ? { step: label, outcome: "interrupted", detail: died }
+    : stalled !== null && (result.status !== "done" || result.partly === true)
+      ? { step: label, outcome: "failed", detail: stalled }
+      : result.status === "stopped"
+        ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
+        : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }) };
+  return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };
+}
+
 export class StepRunner {
   private readonly lives = new WeakMap<StepRun, number>();
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
@@ -149,6 +165,7 @@ export class StepRunner {
     let sealed = false;
     let result: SkillResult;
     let after: BotSnapshot | null = null;
+    let left: string | null = null;
     const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick }, (receipt) => {
       if (!sealed) evidence.record(receipt);
     });
@@ -163,11 +180,10 @@ export class StepRunner {
         await this.checkVisit(context, after);
         // The visit's own awaits (a sign read, a model call, a placement) can change the snapshot: read it again once.
         after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
-        // A step's end with no situation on the stack: an open gate of a pen the bot stands next to, or in, is shut.
-        // A walk to the gate moved the bot: its place is read again, so the step's end is where the bot stands.
-        if (work.situation === null && after !== null && await this.gates.shut(context, this.host.memory.pens, after, options.log) === "walked") {
-          after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
-        }
+        // A step's end with no situation on the stack: the gates at the bot are shut, and a gate left open in a pen is named (`endGates`).
+        const ends = await this.endGates(context, work, after);
+        after = ends.after;
+        left = ends.left;
       }
     } catch (error) {
       result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };
@@ -189,9 +205,24 @@ export class StepRunner {
     if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();
     const run = { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
-      ...(caves !== undefined && { caves: Object.freeze(caves) }) };
+      ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }) };
     this.lives.set(run, life);
     return run;
+  }
+
+  /**
+   * A step's end with no situation on the stack: an open gate of a pen the bot stands next to, or in, is shut (the watch's `shut`). A walk
+   * to it moved the bot, so its place is read again and the step ends where the bot stands. Then the gate a step left open inside its pen
+   * is named (the watch's `leftOpen`). Returns that place and the line.
+   */
+  private async endGates(context: SkillContext, work: Work, after: BotSnapshot | null): Promise<{ after: BotSnapshot | null; left: string | null }> {
+    const { options } = this.host;
+    if (work.situation !== null || after === null) return { after, left: null };
+    let at: BotSnapshot | null = after;
+    if (await this.gates.shut(context, this.host.memory.pens, after, options.log) === "walked") {
+      at = await options.runtime.status().then((current) => this.recordReading(current), () => at);
+    }
+    return { after: at, left: at === null ? null : await this.gates.leftOpen(context, this.host.memory.pens, at, options.log) };
   }
 
   /** The step's pen, picked from the status at its start (spec D3), logged once: `step pen: <key> (<kind>)` or `step pen: none`. */
@@ -308,7 +339,7 @@ export class StepRunner {
    */
   async recordStep(work: Work, decision: StepDecision, run: StepRun, snapshot: BotSnapshot): Promise<StepRecord | null> {
     const { options, memory } = this.host;
-    const { label, result, started, stalled, died } = run;
+    const { label, result, started, stalled } = run;
     const ended = monotonicNow();
     const endedAt = new Date().toISOString();
     const ms = Math.round(ended - started);
@@ -331,13 +362,7 @@ export class StepRunner {
     if (memory.activityNotesDue()) await memory.rotateActivityNotes();
     // A death ended the step: interrupted, not failed (it is not the step's fault, the same step may be sent again at once).
     // Else stopped for gaining nothing (not by an order or a "stop"): it failed, and the model is told how far it got.
-    let record: StepRecord = died !== null
-      ? { step: label, outcome: "interrupted", detail: died }
-      : stalled !== null && (result.status !== "done" || result.partly === true)
-        ? { step: label, outcome: "failed", detail: stalled }
-        : result.status === "stopped"
-          ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
-          : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }) };
+    let record = recordOf(label, run);
     // A refused build or improve keeps its bill on the work `neededWork` names: a situation's refusal is kept by the objective
     // beneath it, an order keeps its own (neededWork maps an order to itself); a build or improve that is done releases it
     // (plan 2026-12-22-house-climb-and-bill Task 1).
