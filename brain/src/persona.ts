@@ -51,7 +51,7 @@ const fixedNow = (key: FixedSettingName) =>
   z.never({ error: `${key} is fixed at ${ENGINE_SETTINGS[key]} for every character now: delete the line` }).optional();
 
 /** A setting that became a fixed value: a file may repeat the fixed value; any other is refused with the reason. */
-const repeatedOnly = <T extends number | boolean>(value: T, error: string) => z.literal(value, { error }).optional();
+const repeatedOnly = <T extends number | boolean | string>(value: T, error: string) => z.literal(value, { error }).optional();
 
 /** A feeling's multiplier became a fixed value: the file may repeat it (`engine-settings.ts`). */
 const feelingFixed = (name: keyof EngineSettings["feelingMultipliers"]) => repeatedOnly(
@@ -74,8 +74,8 @@ const temperamentSchema = z.strictObject({
 });
 /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
 const trustedSchema = z.array(z.string().min(1).max(16)).max(16);
-/** The block `light_zone` places when the step names none, and the block the caring hint offers to craft. */
-const lightBlockSchema = z.string().min(1);
+/** The light block is fixed (`engine-settings.ts`): a file may repeat `torch`; any other value is refused with the reason. */
+const lightBlockSchema = repeatedOnly(ENGINE_SETTINGS.light.block, "lightBlock is torch for every character now: delete the line");
 
 /** A value a file may give at the top level or at its old nested place, never both: the old place is named in the refusal. */
 const FLAT_PAIRS = [
@@ -135,8 +135,8 @@ export const personaSchema = z.strictObject({
   temperament: temperamentSchema.optional(),
   /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
   trusted: trustedSchema.optional(),
-  /** The block `light_zone` places when the step names none, and the block the caring hint offers to craft (default `torch`). */
-  lightBlock: lightBlockSchema.optional(),
+  /** The light block is `torch` for every character (`engine-settings.ts`): a file may repeat it. */
+  lightBlock: lightBlockSchema,
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
     /** Fixed for every character (`engine-settings.ts`): the stance it starts on is `balanced`; a file that names one is refused with the reason. */
@@ -194,8 +194,8 @@ export const personaSchema = z.strictObject({
      * parameterise the spacing later (O2, 2026-12-11), so the strict object refuses one.
      */
     light: z.strictObject({
-      /** The old place of `lightBlock`: parses with the same meaning. */
-      block: lightBlockSchema.optional(),
+      /** The old place of `lightBlock`: a file may repeat `torch` here too; a value given at both places is refused. */
+      block: lightBlockSchema,
     }).prefault({}),
   }).prefault({}),
   /** Removed (owner 2026-12-22): models are the process's. An empty object parses, and the parsed persona holds one; anything else is refused. */
@@ -226,7 +226,7 @@ export const personaSchema = z.strictObject({
   if (shown !== undefined && (!shown.success || shown.data.trim() !== file.username)) {
     ctx.addIssue({ code: "custom", path: ["displayName"], message: `displayName is the username ("${file.username}") now: delete the line` });
   }
-}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, sociability, temperament, trusted, lightBlock, ...persona }) => {
+}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, sociability, temperament, trusted, lightBlock: _lightBlock, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
@@ -245,7 +245,6 @@ export const personaSchema = z.strictObject({
       safety: { ...safety, ...settings.safety, ...(trustedNow !== undefined && { trusted: trustedNow }) },
       conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
       relations: { ...relations, ...settings.relations, temperament: temperament ?? settings.relations.temperament ?? temperamentSchema.parse({}) },
-      light: { block: lightBlock ?? settings.light.block ?? "torch" },
     },
   };
 });

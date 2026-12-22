@@ -9,14 +9,14 @@ import { loadPersona, personaSchema } from "./persona.ts";
 
 const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 
-const flat = { ...base, sociability: 0.6, temperament: { firstImpression: -30 }, trusted: ["Mia"], lightBlock: "lantern" };
+const flat = { ...base, sociability: 0.6, temperament: { firstImpression: -30 }, trusted: ["Mia"], lightBlock: "torch" };
 const nested = {
   ...base,
   settings: {
     conversation: { sociability: 0.6 },
     relations: { temperament: { firstImpression: -30 } },
     safety: { trusted: ["Mia"] },
-    light: { block: "lantern" },
+    light: { block: "torch" },
   },
 };
 
@@ -27,7 +27,7 @@ test("flat values reach the places the nested form reaches, with or without empt
     assert.equal(parsed.settings.conversation.sociability, 0.6);
     assert.deepEqual(parsed.settings.relations.temperament, { firstImpression: -30, sensitivity: 1, forgiveness: 5 });
     assert.deepEqual(parsed.settings.safety.trusted, ["Mia"]);
-    assert.deepEqual(parsed.settings.light, { block: "lantern" });
+    assert.deepEqual(parsed.settings.light, { block: "torch" });
     for (const key of ["sociability", "temperament", "trusted", "lightBlock"]) {
       assert.equal(key in parsed, false, `${key} is not a top-level key of the parsed persona`);
     }
@@ -70,7 +70,7 @@ test("a value given at both places is refused through loadPersona: lightBlock", 
   const folder = await mkdtemp(join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "persona-layout-"));
   try {
     const path = join(folder, "xena.json");
-    await writeFile(path, JSON.stringify({ ...base, lightBlock: "lantern", settings: { light: { block: "torch" } } }));
+    await writeFile(path, JSON.stringify({ ...base, lightBlock: "torch", settings: { light: { block: "torch" } } }));
     await assert.rejects(loadPersona(path), (error: Error) => {
       assert.match(error.message, /\[PERSONA_INVALID\]/u);
       assert.match(error.message, /lightBlock is set twice: delete settings\.light\.block/u);
@@ -89,6 +89,7 @@ test("the bounds hold at the top level", () => {
     [{ temperament: { sensitivity: 0.1 } }, "temperament"],
     [{ temperament: { mood: 1 } }, "temperament"],
     [{ lightBlock: "" }, "lightBlock"],
+    [{ lightBlock: "lantern" }, "lightBlock"],
     [{ trusted: Array.from({ length: 17 }, (_, index) => `Name${index % 10}`) }, "trusted"],
     [{ temperament: { firstImpression: 31 } }, "temperament"],
     [{ temperament: { firstImpression: -31 } }, "temperament"],
@@ -113,7 +114,7 @@ test("the bounds include their edges at the top level", () => {
 });
 
 test("a flat value and an old value of another key mix", () => {
-  const parsed = personaSchema.parse({ ...base, sociability: 0.9, settings: { light: { block: "lantern" } } });
+  const parsed = personaSchema.parse({ ...base, sociability: 0.9, settings: { relations: { temperament: { firstImpression: 10 } } } });
   assert.equal(parsed.settings.conversation.sociability, 0.9);
-  assert.equal(parsed.settings.light.block, "lantern");
+  assert.equal(parsed.settings.relations.temperament.firstImpression, 10);
 });

@@ -45,6 +45,8 @@ export const engineSettingsSchema = z.strictObject({
   goalCallsPerMinute: z.number().int().min(1).max(120).default(6),
   /** Players never dig the block under their feet: routes then descend by staircase (runtime survival policy). */
   digStraightDown: z.boolean().default(false),
+  /** The block `light_zone` places when the step names none, and the one the caring hint offers to craft (owner 2026-12-22: the base torch; a house style gets its own field the day one needs another lamp). */
+  light: z.strictObject({ block: z.string().default("torch") }).prefault({}),
   /** The combat stance every character starts on; in game it picks among the three built-in stances (`combat_stance`). */
   combatStance: z.string().default("balanced"),
   /**

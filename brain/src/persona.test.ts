@@ -266,12 +266,18 @@ test("a persona with no stance fields starts balanced", () => {
   assert.equal(parsed.settings.combatStance, "balanced");
 });
 
-test("the block that lights a home defaults to torch, may be another, and takes no spacing key (plan 2026-12-11-l6-light-at-home Task 3, owner O2)", () => {
+test("the block that lights a home is torch for every character, and takes no spacing key (plan 2026-12-11-l6-light-at-home Task 3, owner O2; plan 2026-12-22-persona-fourth-cut Task 1)", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   assert.deepEqual(personaSchema.parse(base).settings.light, { block: "torch" });
   assert.deepEqual(personaSchema.parse({ ...base, settings: {} }).settings.light, { block: "torch" });
-  assert.deepEqual(personaSchema.parse({ ...base, settings: { light: { block: "lantern" } } }).settings.light, { block: "lantern" });
-  assert.equal(personaSchema.safeParse({ ...base, settings: { light: { block: "" } } }).success, false, "an empty block name");
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { light: { block: "torch" } } }).settings.light, { block: "torch" });
+  for (const block of ["lantern", ""]) {
+    const parsed = personaSchema.safeParse({ ...base, settings: { light: { block } } });
+    assert.equal(parsed.success, false, `a light block of "${block}" is refused`);
+    assert.equal(parsed.error?.issues.length, 1, `a light block of "${block}" gives one issue`);
+    assert.deepEqual(parsed.error?.issues[0]?.path, ["settings", "light", "block"]);
+    assert.equal(parsed.error?.issues[0]?.message, "lightBlock is torch for every character now: delete the line");
+  }
   assert.equal(personaSchema.safeParse({ ...base, settings: { light: { spacingInterior: 6 } } }).success, false, "no interior spacing key");
   assert.equal(personaSchema.safeParse({ ...base, settings: { light: { spacingArea: 6 } } }).success, false, "no area spacing key");
 });
@@ -287,10 +293,10 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
   return path.reduceRight<unknown>((inner, key) => ({ [key]: inner }), value) as Record<string, unknown>;
 }
 
-test("a persona file names no fixed value but the seven it may repeat", () => {
+test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 59);
-  const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
+  assert.equal(paths.length, 60);
+  const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {
     const pick = path.reduce<unknown>((inner, key) => (inner as Record<string, unknown>)[key], ENGINE_SETTINGS);
@@ -298,7 +304,7 @@ test("a persona file names no fixed value but the seven it may repeat", () => {
     assert.equal(parses, repeatable.has(path.join(".")), `a file naming ${path.join(".")} is ${repeatable.has(path.join(".")) ? "accepted" : "refused"}`);
     if (parses) accepted += 1;
   }
-  assert.equal(accepted, 7);
+  assert.equal(accepted, 8);
 });
 
 test("a file that names a budget that became fixed is told so", () => {
