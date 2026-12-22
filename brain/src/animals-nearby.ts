@@ -11,6 +11,20 @@ export function animalMobs(mobs: readonly NearbyMob[]): NearbyMob[] {
 }
 
 /**
+ * A loaded species as the bot may hunt it, its animals outside the bot's protected areas: `count` is how many they are,
+ * `distance` and `position` are the nearest one's; null when every loaded one is protected (a penned animal is no food the
+ * bot may take). The one reader of `protected` and `free`: whatever offers, names or counts animals to hunt goes through it.
+ * The runtime's water count covers the penned ones too, so it is left out when some are protected.
+ */
+export function freeAnimals(mob: NearbyMob): NearbyMob | null {
+  const { protected: penned = 0, free, inWater, ...species } = mob;
+  if (penned <= 0) return mob;
+  const count = mob.count - penned;
+  if (count <= 0) return null;
+  return { ...species, count, ...(free === undefined ? {} : { distance: free.distance, position: free.position }) };
+}
+
+/**
  * What the bot learned a use gives, by animal kind: the newest use of the kind that gave something, its first gained item
  * (`shears gave white_wool`). `uses` is oldest first, as the agent keeps them; a kind with no use that gave something has no clause.
  */

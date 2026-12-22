@@ -15,7 +15,7 @@ import type { LastDeath } from "../last-death.ts";
 import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
 import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
-import { animalMobs, waterClause } from "../animals-nearby.ts";
+import { animalMobs, freeAnimals, waterClause } from "../animals-nearby.ts";
 import { FOOD, type FoodSource } from "../gathering/food-source.ts";
 import { HUNGRY_FETCH_COUNT } from "./hunger-watch.ts";
 
@@ -272,22 +272,24 @@ const getItemsForm = (item: string, count: number): string => JSON.stringify({ s
 /**
  * The hungry menu's food options (spec D5), after carry on: the nearest chest that holds food and the nearest animal that gives
  * some (loaded, or a kept place), each a `get_items` of the source's own item, except a kept place, which is asked as `food`, the only form that walks to it (`get-items.ts:210`), then a look for food in new land. Each is
- * offered only when the persona has the skill; a read that found nothing leaves the explore alone.
+ * offered only when the persona has the skill; a read that found nothing leaves the explore alone. A loaded species is counted by
+ * its animals outside protected areas, and one in sight with none of them is passed over.
  */
 function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boolean): SituationOption[] {
   const chest = (input.foods ?? []).find(({ kind }) => kind === "stored");
-  const living = (input.foods ?? []).find(({ kind }) => kind === "animal" || kind === "sighting");
+  const inSight = new Map(animalMobs(input.snapshot.mobs).map((mob) => [mob.name, freeAnimals(mob)]));
+  const living = (input.foods ?? []).find(({ kind, mob }) => kind === "sighting" || (kind === "animal" && inSight.get(mob ?? "") !== null));
   const result: SituationOption[] = [];
   if (has("get_items") && chest !== undefined) {
     const count = Math.min(HUNGRY_FETCH_COUNT, chest.held ?? HUNGRY_FETCH_COUNT);
     result.push({ label: `take ${count} ${chest.item} from a chest ${Math.round(chest.distance)} blocks away (it holds ${chest.held})`, form: getItemsForm(chest.item, count) });
   }
   if (has("get_items") && living?.mob != null) {
-    const seen = animalMobs(input.snapshot.mobs).find(({ name }) => name === living.mob);
+    const seen = living.kind === "animal" ? inSight.get(living.mob) : undefined;
     const where = living.kind === "sighting" && living.at !== null ? ` at ${coordinates(living.at)}` : "";
-    const animal = living.kind === "animal" && seen !== undefined ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
+    const animal = seen ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
     const form = living.kind === "sighting" ? getItemsForm(FOOD, HUNGRY_FETCH_COUNT) : getItemsForm(living.item, HUNGRY_FETCH_COUNT);
-    const parentheses = [living.item, living.kind === "animal" && seen !== undefined ? waterClause(seen) : ""].filter((part) => part !== "").join("; ");
+    const parentheses = [living.item, seen ? waterClause(seen) : ""].filter((part) => part !== "").join("; ");
     result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${parentheses})`, form });
   }
   if (has("explore")) result.push({ label: "look for food in new land", form: step({ skill: "explore", toward: "<compass words>" }) });

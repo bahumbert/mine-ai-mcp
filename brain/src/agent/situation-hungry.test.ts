@@ -50,6 +50,22 @@ test("the hungry menu's food animal says how many of its group are in water, aft
   assert.equal(wet.options[1]!.form, '{"skill":"get_items","items":[{"item":"cooked_porkchop","count":5}]}', "the step is unchanged");
 });
 
+const herd = (name: string, count: number, penned: number) => ({ name, kind: "animal" as const, hostile: false, count, distance: 5, position: { x: 5, y: 64, z: 0 }, inWater: 4, protected: penned, ...(penned < count ? { free: { distance: 19, position: { x: 19, y: 64, z: 0 } } } : {}) });
+
+test("the hungry menu's food animal counts only the animals outside protected areas, with no water count that covers the penned ones", () => {
+  const view = menu([pigs()], { snapshot: { mobs: [herd("pig", 9, 6)] } });
+  assert.equal(view.options[1]!.label, "hunt the nearest food animal: 3 pig 19 blocks away (cooked_porkchop)");
+});
+
+test("an animal with every loaded one protected is not offered: the next food source is, else none", () => {
+  const cows: FoodSource = { kind: "animal", item: "cooked_beef", held: null, mob: "cow", at: { x: 30, y: 64, z: 0 }, distance: 30 };
+  const cow = { name: "cow", kind: "animal" as const, hostile: false, count: 2, distance: 30, position: { x: 30, y: 64, z: 0 } };
+  const next = menu([pigs(), cows], { snapshot: { mobs: [herd("pig", 9, 9), cow] } });
+  assert.equal(next.options[1]!.label, "hunt the nearest food animal: 2 cow 30 blocks away (cooked_beef)");
+  const none = menu([pigs()], { snapshot: { mobs: [herd("pig", 9, 9)] } });
+  assert.deepEqual(none.options.map(({ form }) => form).slice(1), [EXPLORE_FORM, '{"skill":"go_to","x":30,"y":64,"z":0}']);
+});
+
 test("a chest that holds less than 5 is asked for what it holds; a sighting names the kept place; no source leaves carry on, new land and home", () => {
   const few = menu([stored(3)]);
   assert.equal(few.options[1]!.label, "take 3 bread from a chest 40 blocks away (it holds 3)");

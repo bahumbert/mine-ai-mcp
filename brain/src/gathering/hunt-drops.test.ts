@@ -248,6 +248,12 @@ test("a refused hunt names how many of the other food animals are in water, afte
   assert.equal(detailOf(wet), "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (other food near: 9 pig 19 blocks away (cooked_porkchop; 9 in water); hunted cow for beef; no other mob drops it)");
 });
 
+test("other food near counts only the animals outside protected areas, names the nearest of them, and drops the water count that covers the penned ones", async () => {
+  const penned = { ...animal("pig", 5, 9), protected: 6, free: { distance: 19, position: { x: 19, y: 64, z: 0 } }, inWater: 4 };
+  const result = await assess(pigsNear({ mobs: [penned] }), "beef", "cow");
+  assert.equal(detailOf(result), "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (other food near: 3 pig 19 blocks away (cooked_porkchop); hunted cow for beef; no other mob drops it)");
+});
+
 test("a raw food the eaters avoid, asked for, counts as a food: it smelts into one", async () => {
   const detail = detailOf(await assess(pigsNear(), "chicken", "chicken", { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded chicken remained." }));
   assert.match(detail, /\(other food near: 9 pig 19 blocks away \(cooked_porkchop\); hunted chicken for chicken/u);

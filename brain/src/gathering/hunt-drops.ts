@@ -1,7 +1,7 @@
 // Hunts one source per item and tells the model where the alternatives can be met and fought.
 import { describePlaces, exploredLead } from "#src/world/sighting-words.js";
 import { listBiomes } from "#src/world/spawn-biome-words.js";
-import { waterClause } from "../animals-nearby.ts";
+import { freeAnimals, waterClause } from "../animals-nearby.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownHerd } from "../memory.ts";
 import { minutesAgo } from "../minutes-ago.ts";
@@ -176,8 +176,9 @@ async function otherFoodNear(runtime: GatherContext["runtime"], signal: AbortSig
       const distance = Math.round(source.distance);
       if (source.kind !== "animal") return `${source.mob} seen ${distance} blocks away (${source.item})`;
       const group = snapshot.mobs.find(({ name }) => name === source.mob);
-      const parentheses = [source.item, group === undefined ? "" : waterClause(group)].filter((part) => part !== "").join("; ");
-      return `${group === undefined ? "" : `${group.count} `}${source.mob} ${distance} blocks away (${parentheses})`;
+      const free = group === undefined ? null : freeAnimals(group);
+      const parentheses = [source.item, free === null ? "" : waterClause(free)].filter((part) => part !== "").join("; ");
+      return `${free === null ? "" : `${free.count} `}${source.mob} ${distance} blocks away (${parentheses})`;
     }).join("; ")}`;
   } catch {
     return null;

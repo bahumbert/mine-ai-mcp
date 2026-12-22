@@ -65,6 +65,25 @@ test("pigs 19 blocks away and bread in a chest 40 away: the pigs lead; a chest a
   assert.deepEqual(shape(await sourcesOf(closer)), ["stored bread - 10", "animal cooked_porkchop pig 19"]);
 });
 
+test("a pig source takes the place and distance of the free pig, not the protected one's; a species with none free is no source", async () => {
+  const pigs = { protected: 1, free: { distance: 30, position: { x: 30, y: 64, z: 0 } } };
+  const mixed = bot({ mobs: [mobAt("pig", 19, { count: 2, ...pigs })], whereabouts: [PIG] });
+  const [source] = await sourcesOf(mixed);
+  assert.deepEqual(shape([source!]), ["animal cooked_porkchop pig 30"]);
+  assert.deepEqual(source?.at, { x: 30, y: 64, z: 0 });
+  const penned = bot({ mobs: [mobAt("pig", 19, { count: 2, protected: 2 })], whereabouts: [PIG] });
+  assert.deepEqual(await sourcesOf(penned), []);
+});
+
+test("pigs loaded but all protected do not hide the kept place of free pigs", async () => {
+  const runtime = bot({
+    mobs: [mobAt("pig", 8, { count: 2, protected: 2 })],
+    whereabouts: [whereaboutsOf("pig", dropsOf("porkchop"), { loaded: 0 })],
+    snapshot: { sightings: [{ species: "pig", places: [{ x: 60, y: 64, z: 0, distance: 60, minutesAgo: 1, count: 2 }] }] },
+  });
+  assert.deepEqual(shape(await sourcesOf(runtime)), ["sighting cooked_porkchop pig 60"]);
+});
+
 test("two chests of bread are one source: the nearest place, what both hold", async () => {
   const runtime = bot({ rows: [[30, 64, 0, "chest", "bread", 4], [10, 70, 5, "barrel", "bread", 12], [20, 64, 0, "chest", "apple", 3]] });
   const sources = await sourcesOf(runtime);

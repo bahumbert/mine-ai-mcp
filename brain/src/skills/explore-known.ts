@@ -1,6 +1,6 @@
 // What an explore tells instead of walking on: a kept sighting of the creatures it looks for, told before the walk (spec 2026-12-16-l6-explore-enough D5), and animals in sight that give what the bot lacks, told at a leg's end (D6).
 import { describePlaces } from "#src/world/sighting-words.js";
-import { animalMobs } from "../animals-nearby.ts";
+import { animalMobs, freeAnimals } from "../animals-nearby.ts";
 import { lostToolDetail, type lostTools } from "../gathering/gather-action.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
@@ -52,12 +52,13 @@ const noAnswer = (): Readonly<Record<string, string>> => ({});
  * when a pen clause is named and the home has no pen (`penBill`), and the same explore sent again walks on. A species with a use is
  * offered under its name, a species with a pen clause under `pen:<species>`, so each is offered once per objective and kind. Null (the
  * walk goes on) for a context with no uses or no offered set (an order, a situation), no new animal, none with a use or a pen clause,
- * or a read that fails. The tools the walk lost (`toolsLost`) are told after it, as a report tells them.
+ * or a read that fails. The tools the walk lost (`toolsLost`) are told after it, as a report tells them. Only animals outside
+ * protected areas are in it (`freeAnimals`): their count and the nearest one's place; a species with none free is left out.
  */
 export async function animalStop(context: Pick<SkillContext, "animalUses" | "animalPen" | "penBill" | "animalsOffered">, snapshot: BotSnapshot, here: Position, toolsLost: ReturnType<typeof lostTools> = []): Promise<SkillResult | null> {
   const { animalUses, animalPen, penBill, animalsOffered } = context;
   if (animalUses === undefined || animalsOffered === undefined) return null;
-  const mobs = animalMobs(snapshot.mobs);
+  const mobs = animalMobs(snapshot.mobs).flatMap((mob) => freeAnimals(mob) ?? []);
   const fresh = mobs.filter((mob) => !animalsOffered.has(mob.name));
   if (fresh.length === 0) return null;
   const penFresh = fresh.filter((mob) => !animalsOffered.has(penKey(mob.name)));

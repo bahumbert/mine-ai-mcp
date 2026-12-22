@@ -1,6 +1,7 @@
 // Walking one compass way to see new land and find a block, a creature, a creature's drop or a biome (explore), in legs, with its refusals and report.
 import minecraftData from "minecraft-data";
 import { COMPASS_HEADINGS } from "../actions.ts";
+import { freeAnimals } from "../animals-nearby.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
 import { describeWay, isWet, knownPlaces, notOpen } from "../gathering/fetch-farther.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
@@ -10,7 +11,7 @@ import { describeWhereabouts } from "../gathering/hunt-drops.ts";
 import type { MobSource, NameFacts } from "../gathering/mob-source.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-registry.ts";
-import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotSnapshot, NearbyMob, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, readWhereabouts, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
 import { animalStop, offerSeenAnimals, toldPlaceAnswer } from "./explore-known.ts";
@@ -60,13 +61,33 @@ function isCreature(name: string): boolean {
 export async function explore(context: SkillContext, step: ExploreStep, why: string): Promise<SkillResult> {
   const looking = await exploreRefusal(context, step);
   if ("status" in looking) return looking;
+  const setOut = await context.runtime.status();
+  const result = await exploreFrom(context, step, why, looking, setOut);
+  // The creature sought is in sight only inside protected areas: whatever the explore then says, the prompt says why it is not hunted (analysis 2026-12-22, run 5: "already in sight" for a penned sheep in 15 of 15 such answers).
+  const onlyProtected = protectedOnly(new Set(looking.creatures), setOut.mobs);
+  if (onlyProtected === undefined || result.status === "stopped") return result;
+  return { ...result, detail: `${result.detail}; the ${onlyProtected} in sight where you started are inside protected areas` };
+}
+
+/** The wanted creature loaded outside protected areas nearest the bot, as the explore words it; undefined when none is. */
+function nearestWanted(creatures: ReadonlySet<string>, mobs: readonly NearbyMob[]): NearbyMob | undefined {
+  return mobs.filter((mob) => creatures.has(mob.name)).flatMap((mob) => freeAnimals(mob) ?? []).sort((a, b) => a.distance - b.distance)[0];
+}
+
+/** The first wanted creature loaded, when every loaded one of the wanted kinds lies inside protected areas (the explore names it); else nothing. */
+function protectedOnly(creatures: ReadonlySet<string>, mobs: readonly NearbyMob[]): string | undefined {
+  const wanted = mobs.filter((mob) => creatures.has(mob.name));
+  return wanted.length === 0 || wanted.some((mob) => freeAnimals(mob) !== null) ? undefined : wanted[0]!.name;
+}
+
+/** The explore after the loaded mobs are read: the walk, its refusals and its report, as the explore of the sought creatures says them. */
+async function exploreFrom(context: SkillContext, step: ExploreStep, why: string, looking: Sought, setOut: BotSnapshot): Promise<SkillResult> {
   const { block, drop, biome } = looking;
   const creatures = new Set(looking.creatures);
-  const setOut = await context.runtime.status();
   const start = setOut.position;
   offerSeenAnimals(context, setOut.mobs);
-  // A creature already loaded needs no walk: it is hunted where it stands.
-  const loaded = setOut.mobs.find((mob) => creatures.has(mob.name));
+  // A creature already loaded outside protected areas needs no walk: it is hunted where it stands.
+  const loaded = nearestWanted(creatures, setOut.mobs);
   if (loaded !== undefined) {
     return { status: "done", detail: `${loaded.name} already in sight, ${creatureWhere(start, loaded)}: ${await creatureTail(context, loaded, drop)}`, explored: reachedOutcome(step, exploreTarget(creatures, block, biome)) };
   }
@@ -316,7 +337,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     const after = await context.runtime.status();
     here = after.position;
     // A creature loaded by this leg ends the walk, whatever else the leg did.
-    const mob = after.mobs.find((candidate) => creatures.has(candidate.name));
+    const mob = nearestWanted(creatures, after.mobs);
     if (mob !== undefined) {
       sighted = { mob, from: here };
       break;

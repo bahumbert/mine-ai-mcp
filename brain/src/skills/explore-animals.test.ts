@@ -93,6 +93,90 @@ test("a read that fails and animals all inside protected areas stop nothing", as
   assert.deepEqual([...offered], [], "a species that may not be hunted is not offered either");
 });
 
+test("the stop counts only the animals outside protected areas, places them at the nearest free one and orders by it", async () => {
+  const penned = { ...SHEEP, protected: 1, free: { distance: 40, position: { x: 96, y: 64, z: 40 } } };
+  const result = await exploreFor(ownContext(walkingPast(penned, COW), new Set<string>()), "pig");
+  assert.equal(textOf(result), `stopped for 2 cow 30 blocks south, around 96 30 (beef: you carry no food); 2 sheep 40 blocks south, around 96 40 (${FOOD_LINE}): get_items what you want from it hunts it there; this explore sent again walks on`);
+});
+
+test("a species with every loaded animal protected is not in the stop, whatever the separate read of its drops still counts", async () => {
+  const offered = new Set<string>();
+  const result = await exploreFor(ownContext(walkingPast({ ...SHEEP, protected: 3 }, COW), offered), "pig");
+  assert.equal(textOf(result), "stopped for 2 cow 30 blocks south, around 96 30 (beef: you carry no food): get_items what you want from it hunts it there; this explore sent again walks on");
+  assert.deepEqual([...offered], ["cow"]);
+});
+
+/** Sheep loaded where the explore starts, at every place it goes; the sheep is not hunted (its whereabouts read 0 loaded), so no stop of another kind is made. */
+function loadedAtStart(...mobs: NearbyMob[]): FakeRuntime {
+  const runtime = knowing([], new MobsLoadAt(0, mobs));
+  runtime.notBlocks = new Set(["sheep", "cow", "pig"]);
+  runtime.whereabouts = { sheep: { ...SHEEP_ANSWER, loaded: 0 } };
+  return runtime;
+}
+const PROTECTED_SHEEP = { ...animal("sheep", 1, 96, -20, 20), protected: 1 };
+
+test("sheep in sight only inside protected areas: the explore walks on (not already in sight) and its end says so", async () => {
+  const runtime = loadedAtStart(PROTECTED_SHEEP);
+  const result = await exploreFor(ownContext(runtime, new Set<string>()), "sheep");
+  assert.equal(navigations(runtime) > 0, true, "the walk is sent");
+  assert.equal(textOf(result), "explored east: no sheep seen on the way; sheep: none loaded, no spawn data for this version; now 128 blocks east from where you started, at 128 64 0; unseen land from here: north 11 blocks, north-east 11 blocks, east 11 blocks, south-west 11 blocks, west 11 blocks, north-west 11 blocks, south 25 blocks, south-east 34 blocks; the sheep in sight where you started are inside protected areas");
+});
+
+test("a way refused with sheep in sight only inside protected areas: the refusal carries the clause", async () => {
+  const runtime = loadedAtStart(PROTECTED_SHEEP);
+  runtime.unseenAlong = async () => null;
+  const result = await exploreFor(ownContext(runtime, new Set<string>()), "sheep");
+  assert.equal(result.status, "failed");
+  assert.equal(textOf(result), "sheep: none loaded, no spawn data for this version; every way from here is land you have seen as far as 512 blocks: go_to a place farther than that first, then explore from there; the sheep in sight where you started are inside protected areas");
+});
+
+test("a stopped explore carries no clause", async () => {
+  const runtime = loadedAtStart(PROTECTED_SHEEP);
+  const controller = new AbortController();
+  runtime.unseenAlong = async () => { controller.abort(); return 0; };
+  const result = await exploreFor(contextFor(runtime, { signal: controller.signal }), "sheep");
+  assert.deepEqual(result, { status: "stopped" });
+});
+
+test("sheep in sight, 2 with 1 protected: already in sight at the free one's place, not the protected one's", async () => {
+  const free = { ...animal("sheep", 2, 96, -20, 20), protected: 1, free: { distance: 60, position: { x: 0, y: 64, z: 60 } } };
+  const result = await exploreFor(ownContext(loadedAtStart(free), new Set<string>()), "sheep");
+  assert.equal(result.status, "done");
+  assert.equal(textOf(result), "sheep already in sight, 60 blocks south, around 0 60: get_items what you want from it hunts it there");
+});
+
+test("a mixed group in sight, free and protected sheep: no clause", async () => {
+  const free = { ...animal("sheep", 2, 96, -20, 20), protected: 1, free: { distance: 60, position: { x: 0, y: 64, z: 60 } } };
+  const result = await exploreFor(ownContext(loadedAtStart(free), new Set<string>()), "sheep");
+  assert.equal(textOf(result).includes("inside protected areas"), false, textOf(result));
+});
+
+test("a drop explore names the nearest free source, not the first species listed", async () => {
+  const runtime = knowing([], new MobsLoadAt(0, [
+    { ...animal("cow", 2, 3, 0, 3), protected: 1, free: { distance: 200, position: { x: 200, y: 64, z: 0 } } },
+    animal("horse", 1, 10, 0, 10),
+  ]));
+  runtime.names = { leather: { name: "leather", block: false, creature: false, mob: false, item: true, biome: false, biomeDimension: null, biomeCategory: null, closest: [] } };
+  runtime.mobDrops = { leather: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }, { mob: "horse", chance: 1, hostile: false, loaded: 1 }] };
+  const result = await exploreFor(ownContext(runtime, new Set<string>()), "leather");
+  assert.equal(textOf(result), "horse already in sight, 10 blocks east, around 10 0: a hunt step takes leather from it: hunt horse for leather");
+});
+
+test("after a walk, sheep 2 with 1 protected: the report names the free one's place, not the protected one's", async () => {
+  const free = { ...animal("sheep", 2, 96, -20, 20), protected: 1, free: { distance: 4, position: { x: 100, y: 64, z: 30 } } };
+  const runtime = walkingPast(free);
+  const result = await exploreFor(ownContext(runtime, new Set<string>()), "sheep");
+  assert.equal(textOf(result), "explored east: now 96 blocks east from where you started, at 96 64 0; found sheep 30 blocks south, around 100 30: get_items what you want from it hunts it there; unseen land from here: north 11 blocks, north-east 11 blocks, east 11 blocks, south-west 11 blocks, west 11 blocks, north-west 11 blocks, south 25 blocks, south-east 34 blocks");
+});
+
+test("after a walk, only a protected sheep loaded: not found, the walk goes its whole way", async () => {
+  const runtime = walkingPast({ ...animal("sheep", 1, 96, -20, 20), protected: 1 });
+  runtime.whereabouts = { sheep: { ...SHEEP_ANSWER, loaded: 0 } };
+  const result = await exploreFor(ownContext(runtime, new Set<string>()), "sheep");
+  assert.notEqual(exploredOf(result)?.found, true, textOf(result));
+  assert.equal(exploredOf(result)?.complete, true, "the walk went its whole way");
+});
+
 test("the creature the explore looks for, in sight in the same leg, wins over the stop", async () => {
   const runtime = walkingPast(COW, SHEEP);
   const offered = new Set<string>();

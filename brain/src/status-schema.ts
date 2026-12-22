@@ -51,6 +51,10 @@ export const viewStatusSchema = z.object({
           breedable: z.object({ food: z.string(), carried: z.number(), adults: z.number() }).optional(),
           /** How many of the group's loaded animals have their feet in water (`view_status`'s `inWater`); unset when none, or from an older runtime. */
           inWater: z.number().optional(),
+          /** How many of the group's loaded animals lie in a protected area of the bot's own (`view_status`'s `protected`); unset when none, or from an older runtime. */
+          protected: z.number().optional(),
+          /** The nearest of the group's animals outside protected areas (`view_status`'s `free`, the shape of `nearest`); unset when all are protected. */
+          free: z.object({ distance: z.number(), position: positionSchema.optional() }).optional(),
           nearest: z.object({ distance: z.number(), position: positionSchema.optional() }),
         })).default([]),
       }),

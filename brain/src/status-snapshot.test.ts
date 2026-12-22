@@ -25,3 +25,30 @@ test("parseStatus keeps the kept sighting places of the situation", () => {
 test("parseStatus leaves sightings unset when the runtime sends none", () => {
   assert.equal(parseStatus(statusReply()).sightings, undefined);
 });
+
+test("a species with a protected adult and a baby outside: protected is the adults, free is the baby's nearest", () => {
+  const baby = { name: "sheep", kind: "animal", hostile: false, count: 1, age: "baby", nearest: { distance: 5, position: { x: 5, y: 64, z: 0 } } };
+  const adults = { name: "sheep", kind: "animal", hostile: false, count: 2, age: "adult", protected: 2, nearest: { distance: 3, position: { x: 3, y: 64, z: 0 } } };
+  const [sheep] = parseStatus(statusReply({ nearby: { players: [], mobs: [baby, adults] } })).mobs;
+  assert.deepEqual(sheep, {
+    name: "sheep", kind: "animal", hostile: false, count: 3, distance: 3, position: { x: 3, y: 64, z: 0 }, young: 1,
+    protected: 2, free: { distance: 5, position: { x: 5, y: 64, z: 0 } },
+  });
+  // A species with no protected animal has neither fact.
+  const plain = { name: "sheep", kind: "animal", hostile: false, count: 2, age: "adult", nearest: { distance: 4 } };
+  const [unprotected] = parseStatus(statusReply({ nearby: { players: [], mobs: [plain] } })).mobs;
+  assert.equal("protected" in unprotected!, false);
+  assert.equal("free" in unprotected!, false);
+});
+
+test("free is the nearest free animal of all age groups, whichever group is listed first; protected sums the groups", () => {
+  const group = (age: string, free: number) => ({
+    name: "sheep", kind: "animal", hostile: false, count: 2, age, protected: 1,
+    nearest: { distance: 3, position: { x: 3, y: 64, z: 0 } }, free: { distance: free, position: { x: free, y: 64, z: 0 } },
+  });
+  for (const mobs of [[group("adult", 30), group("baby", 10)], [group("baby", 10), group("adult", 30)]]) {
+    const [sheep] = parseStatus(statusReply({ nearby: { players: [], mobs } })).mobs;
+    assert.equal(sheep?.protected, 2);
+    assert.deepEqual(sheep?.free, { distance: 10, position: { x: 10, y: 64, z: 0 } });
+  }
+});

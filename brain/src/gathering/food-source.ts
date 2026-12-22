@@ -1,5 +1,5 @@
 // The food sources the bot knows, nearest first: what it carries to cook, the chests it knows, the animals loaded and the places it saw some (spec 2026-12-16-l6-food-first D2).
-import { animalMobs } from "../animals-nearby.ts";
+import { animalMobs, freeAnimals } from "../animals-nearby.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import type { Food } from "../world-reads.ts";
 import { chestsHolding, type HeldStock } from "./chest-stock.ts";
@@ -72,18 +72,20 @@ async function chestSources(runtime: BotRuntime, snapshot: BotSnapshot, foods: r
 /** The animals loaded the bot may hunt and beat, and the kept places of the animal species with none loaded. */
 async function livingSources(runtime: BotRuntime, snapshot: BotSnapshot, foods: readonly Food[]): Promise<FoodSource[]> {
   const animals = animalMobs(snapshot.mobs);
-  const loaded = new Set(animals.map(({ name }) => name));
-  const kept = (snapshot.sightings ?? []).filter(({ species, places }) => !loaded.has(species) && places.length > 0);
-  const names = [...loaded, ...kept.map(({ species }) => species)];
+  // A species with a free animal loaded is read from its loaded ones; a penned-only species keeps its sightings (the runtime sends them for it).
+  const hunted = new Set(animals.filter((animal) => freeAnimals(animal) !== null).map(({ name }) => name));
+  const kept = (snapshot.sightings ?? []).filter(({ species, places }) => !hunted.has(species) && places.length > 0);
+  const names = [...new Set([...animals.map(({ name }) => name), ...kept.map(({ species }) => species)])];
   if (names.length === 0) return [];
   const read = await runtime.mobWhereabouts(names);
   const item = foodItemOf(runtime, foods, rawAllowedNow(snapshot));
   const sources: FoodSource[] = [];
   for (const animal of animals) {
+    const free = freeAnimals(animal);
     const whereabouts = read[animal.name];
-    if (whereabouts === undefined || whereabouts.hostile || (whereabouts.loaded ?? 0) <= 0 || !canFight(whereabouts)) continue;
+    if (free === null || whereabouts === undefined || whereabouts.hostile || (whereabouts.loaded ?? 0) <= 0 || !canFight(whereabouts)) continue;
     const asked = await item(whereabouts);
-    if (asked !== null) sources.push({ kind: "animal", item: asked, held: null, mob: animal.name, at: animal.position ?? null, distance: animal.distance });
+    if (asked !== null) sources.push({ kind: "animal", item: asked, held: null, mob: animal.name, at: free.position ?? null, distance: free.distance });
   }
   for (const { species, places } of kept) {
     const whereabouts = read[species];

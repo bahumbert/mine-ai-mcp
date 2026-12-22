@@ -60,6 +60,14 @@ test("hunting needs an animal in sight and mob combat a hostile mob, both with t
   assert.deepEqual(availableActivities(withoutHunt, snapshot([cow, zombie])).filter((activity) => activity === "hunting" || activity === "mob_combat"), []);
 });
 
+test("hunting is not drawn when every animal in sight is inside protected areas, ranching still is; one free animal brings hunting back", () => {
+  const penned: NearbyMob = { name: "sheep", hostile: false, count: 3, distance: 8, protected: 3 };
+  const drawn = (mobs: readonly NearbyMob[]) => availableActivities(SKILL_NAMES, snapshot(mobs)).filter((activity) => activity === "hunting" || activity === "ranching");
+  assert.deepEqual(drawn([penned]), ["ranching"]);
+  assert.deepEqual(new Set(drawn([{ ...penned, protected: 2 }])), new Set(["hunting", "ranching"]));
+  assert.deepEqual(new Set(drawn([penned, cow])), new Set(["hunting", "ranching"]));
+});
+
 test("caring needs both a need and a capable skill", () => {
   assert.ok(!availableActivities(SKILL_NAMES, snapshot(), 0).includes("caring"));
   assert.ok(availableActivities(SKILL_NAMES, snapshot(), 1).includes("caring"));
