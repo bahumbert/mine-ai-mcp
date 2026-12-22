@@ -558,6 +558,125 @@ test("a call the starting host refuses with 503 is a restarted body, reopen refu
   assert.equal(reopens, 3);
 });
 
+// A closed brain's call (`close()`): it never reopens its session, and it says the call may or may not have been done.
+const brainClosed = (name: string) => `[BRAIN_CLOSED] the brain closed its session: ${name} may or may not have been done`;
+
+/** A session whose call waits until the session is closed, then fails as the SDK does when its connection closes. */
+function closingSession(): ToolClient {
+  let cut!: () => void;
+  const gone = new Promise<never>((_, reject) => {
+    cut = () => reject(new McpError(ErrorCode.ConnectionClosed, "Connection closed"));
+  });
+  return {
+    callTool: () => gone,
+    close: async () => {
+      cut();
+    },
+  };
+}
+
+/** Counts how many times a session's close is called. */
+function countCloses(client: ToolClient): { readonly closes: () => number } {
+  let closes = 0;
+  const close = client.close;
+  client.close = async () => {
+    closes += 1;
+    await close();
+  };
+  return { closes: () => closes };
+}
+
+test("a call cut by close() rejects as a closed brain and reopens nothing", async () => {
+  const old = closingSession();
+  let reopens = 0;
+  const runtime = McpBotRuntime.over(old, async () => {
+    reopens += 1;
+    return sessionClient([]);
+  });
+  const pending = runtime.blockSources(["wheat"]).then(() => "", (thrown: Error) => thrown.message);
+  await runtime.close();
+  assert.equal(await pending, brainClosed("view_block_drops"));
+  assert.equal(reopens, 0);
+});
+
+test("a call made after close() rejects as a closed brain and sends nothing", async () => {
+  const client = sessionClient([async () => dropsReply()]);
+  let reopens = 0;
+  const runtime = McpBotRuntime.over(client, async () => {
+    reopens += 1;
+    return sessionClient([]);
+  });
+  await runtime.close();
+  await assert.rejects(runtime.blockSources(["wheat"]), (thrown: Error) => thrown.message === brainClosed("view_block_drops"));
+  assert.equal(client.calls, 0);
+  assert.equal(reopens, 0);
+});
+
+// `close()` while a reopen is pending: the call rejects as a closed brain; a session the reopen then opens is closed once and never kept.
+const closedWhileReopening = [
+  { name: "a call that finds its session lost, reopen succeeds", primed: false, reopenFails: false },
+  { name: "a call that finds its session lost, reopen fails", primed: false, reopenFails: true },
+  { name: "a call that starts on a lost session, reopen fails", primed: true, reopenFails: true },
+] as const;
+
+for (const row of closedWhileReopening) {
+  test(`close() while a reopen is pending rejects as a closed brain: ${row.name}`, async () => {
+    let attempts = 0;
+    let reopening!: () => void;
+    const reopenStarted = new Promise<void>((resolve) => {
+      reopening = resolve;
+    });
+    let finishReopen!: (client: ToolClient) => void;
+    let failReopen!: (error: Error) => void;
+    const fresh = sessionClient([async () => dropsReply()]);
+    const freshCloses = countCloses(fresh);
+    const runtime = McpBotRuntime.over(sessionClient([lost]), () => {
+      attempts += 1;
+      if (row.primed && attempts === 1) return Promise.reject(new Error("connection refused"));
+      reopening();
+      return new Promise<ToolClient>((resolve, reject) => {
+        finishReopen = resolve;
+        failReopen = reject;
+      });
+    });
+    if (row.primed) await assert.rejects(runtime.blockSources(["wheat"]), /404 session not found/u);
+    const pending = runtime.blockSources(["wheat"]).then(() => "", (thrown: Error) => thrown.message);
+    await reopenStarted;
+    await runtime.close();
+    if (row.reopenFails) failReopen(new Error("connection refused"));
+    else finishReopen(fresh);
+    assert.equal(await pending, brainClosed("view_block_drops"));
+    assert.equal(freshCloses.closes(), row.reopenFails ? 0 : 1, "the session opened after close() is closed, once, and not kept");
+    assert.equal(fresh.calls, 0, "the closed brain sends no call on it");
+  });
+}
+
+test("close() while the old session is closing keeps no new session", async () => {
+  let release!: () => void;
+  const oldClosing = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started!: () => void;
+  const closingStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const old = sessionClient([lost]);
+  old.close = () => {
+    started();
+    return oldClosing;
+  };
+  const fresh = sessionClient([]);
+  const freshCloses = countCloses(fresh);
+  const runtime = McpBotRuntime.over(old, async () => fresh);
+  const pending = runtime.blockSources(["wheat"]).then(() => "", (thrown: Error) => thrown.message);
+  await closingStarted;
+  const closing = runtime.close();
+  release();
+  await closing;
+  assert.equal(await pending, brainClosed("view_block_drops"));
+  assert.equal(freshCloses.closes(), 1, "the session opened while the old one closed is closed, once, and not kept");
+});
+
 test("a rationale longer than the contract's 200 characters is cut before it is sent", async () => {
   // Run 12: `[MCP_CALL_FAILED] craft_item: ... Too big: expected string to have <=200 characters at rationale`.
   const sent: Record<string, unknown>[] = [];
