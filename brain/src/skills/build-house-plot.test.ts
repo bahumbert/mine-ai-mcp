@@ -10,8 +10,10 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { KnownPlace } from "../mind.ts";
+import { planHouse, styleOrDefault } from "../building/plan.ts";
 import { runStep, type SkillContext, type SkillResult, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
+import { houseBox } from "./build-house.ts";
 import { contextFor, refusedBuild } from "./skill-fixtures.test.ts";
 
 /** Where the bot's house goes when it builds standing at the origin. */
@@ -104,6 +106,9 @@ async function givenUpAtOnce(extra: Partial<SkillContext> = {}, before: Unfinish
 
 const knownHouse = (dimension: string): KnownPlace => ({ name: "the house you built", detail: "a house", own: true, house: { size: "small", style: "medieval", door: { ...DOOR, x: 5 }, facing: "north", materials: {}, dimension } });
 
+/** A noted house that keeps an earlier one (its `previous`): both notes are put back whole. */
+const NOTED_KEEPING_EARLIER: UnfinishedHouse = { ...noted(40), previous: noted(80, "large") };
+
 // A house given up at its first call: the note that stood before comes back, and only another house's door (not one of
 // another dimension) keeps the plot.
 const GIVEN_UP = [
@@ -111,6 +116,7 @@ const GIVEN_UP = [
   { name: "another unfinished house's door in the plot: the plot is kept", extra: {}, before: noted(5, "large"), plots: 1 },
   { name: "a known house's door in the plot: the plot is kept", extra: { ownHouses: () => [knownHouse("overworld")] }, before: noted(40), plots: 1 },
   { name: "a known house of another dimension: the plot goes", extra: { ownHouses: () => [knownHouse("the_nether")] }, before: noted(40), plots: 0 },
+  { name: "a noted house that keeps an earlier one: both are back", extra: {}, before: NOTED_KEEPING_EARLIER, plots: 0 },
 ];
 
 for (const row of GIVEN_UP) {
@@ -139,11 +145,11 @@ for (const row of ENDED_AT_LEVELING) {
       return submit(tool, input);
     };
     const { context } = brain(runtime, { signal: controller.signal });
-    context.building!.unfinished = noted(40);
+    context.building!.unfinished = NOTED_KEEPING_EARLIER;
     assert.equal((await runStep(BUILD, context)).status, row.status);
     assert.deepEqual(labels(runtime), []);
-    assert.deepEqual(context.building!.unfinished, noted(40));
-    assert.deepEqual(await recalledUnfinished(runtime), noted(40));
+    assert.deepEqual(context.building!.unfinished, NOTED_KEEPING_EARLIER);
+    assert.deepEqual(await recalledUnfinished(runtime), NOTED_KEEPING_EARLIER);
   });
 }
 
@@ -315,4 +321,170 @@ test("a finished house keeps its plot when a later build elsewhere is given up",
   assert.equal(homePlots(runtime), 1, "the finished house's");
   const release = await runStep({ skill: "release_area", area: 1 }, context);
   assert.equal(release.status, "failed", detailOf(release));
+});
+
+/** Aborts the build at its `count`-th `build_structure` submit: the house stays noted where it stopped. */
+function abortAtBuild(runtime: FakeRuntime, controller: AbortController, count: number): void {
+  const submit = runtime.submit.bind(runtime);
+  let calls = 0;
+  runtime.submit = (tool, input) => {
+    if (tool === "build_structure" && (calls += 1) === count) controller.abort();
+    return submit(tool, input);
+  };
+}
+
+/** The same brain's context with a signal no earlier abort reached, and the given overrides. */
+const fresh = (context: SkillContext, extra: Partial<SkillContext> = {}): SkillContext => ({ ...context, signal: new AbortController().signal, ...extra });
+
+/** The bot's inventory refilled with a small house's materials. */
+function refill(runtime: FakeRuntime): void {
+  runtime.snapshot = { ...runtime.snapshot, inventory: builder().snapshot.inventory };
+}
+
+/** A house's box as a build takes it: its door at `x` (`DOOR.z`), facing north, medieval. */
+const boxAt = (size: "small" | "medium", x: number) => houseBox(planHouse(styleOrDefault("medieval"), size, { door: { ...DOOR, x }, facing: "north" }, {}, {}, []).batches.flat());
+
+/** Where Tom's house goes (its door at x 40): the cell a refusal names is one inside it. */
+const TOM = { ...BUILD, x: 40, y: 64, z: 2 } as const;
+const TOM_REFUSED = { x: 41, y: 64, z: 1, detail: "refused", cause: "policy" } as const;
+
+test("a house finished elsewhere leaves the first house's note, and the next build there resumes it", async () => {
+  const runtime = builder();
+  const controller = new AbortController();
+  abortAtBuild(runtime, controller, 4);
+  const { context } = brain(runtime, { signal: controller.signal });
+  assert.equal((await runStep(BUILD, context)).status, "stopped");
+  const first = structuredClone(context.building!.unfinished!);
+  refill(runtime);
+  assert.equal((await runStep(TOM, fresh(context, { requester: "Tom" }))).status, "done");
+  assert.deepEqual(context.building!.unfinished, first);
+  assert.deepEqual(await recalledUnfinished(runtime), first);
+  refill(runtime);
+  const next = await runStep({ ...BUILD, x: 0, y: 64, z: 2 }, fresh(context));
+  assert.equal(next.status, "done", detailOf(next));
+  assert.match(detailOf(next), /resumed your unfinished small medieval house/u);
+  assert.equal(context.building!.unfinished, null);
+});
+
+test("a house finished elsewhere leaves the note of a house stopped by a refused cell, with that cell", async () => {
+  const runtime = builder();
+  runtime.failNext.build_structure = refusedBuild([{ x: 1, y: 64, z: 1, detail: "refused", cause: "policy" }]);
+  const { context } = brain(runtime);
+  assert.notEqual((await runStep(BUILD, context)).status, "done");
+  const first = structuredClone(context.building!.unfinished!);
+  assert.deepEqual(first.refused?.map(({ x, y, z }) => ({ x, y, z })), [{ x: 1, y: 64, z: 1 }]);
+  refill(runtime);
+  assert.equal((await runStep(TOM, fresh(context, { requester: "Tom" }))).status, "done");
+  assert.deepEqual(context.building!.unfinished, first);
+  assert.deepEqual(await recalledUnfinished(runtime), first);
+});
+
+test("a finished house drops the note of an overlapping house in the same dimension", async () => {
+  // Guard: passes on the unchanged code (its done build clears every note); planting the fault of dropping the overlap check turns it red.
+  const runtime = builder();
+  const { context } = brain(runtime);
+  context.building!.unfinished = { ...noted(0, "medium"), part: 0 };
+  assert.equal((await runStep(BUILD, context)).status, "done");
+  assert.equal(context.building!.unfinished, null);
+  assert.equal(await recalledUnfinished(runtime), null);
+});
+
+test("a finished house keeps a note of another dimension, even when its box overlaps", async () => {
+  const runtime = builder();
+  const { context } = brain(runtime);
+  const note = { ...noted(0, "medium"), part: 0, dimension: "the_nether" };
+  context.building!.unfinished = note;
+  assert.equal((await runStep(BUILD, context)).status, "done");
+  assert.deepEqual(context.building!.unfinished, note);
+  assert.deepEqual(await recalledUnfinished(runtime), note);
+});
+
+// The bound of the overlap: a box sharing one column with the finished house's box is superseded; one block farther, which
+// shares none, is kept. The medium house's door x is computed from the two boxes.
+// Guard: the "shares one column" row passes on the unchanged code too (its done build clears every note); planting the
+// overlap fault (always keep) turns it red. The "touches" row is red on the unchanged code.
+const SMALL_BOX = boxAt("small", 0);
+const MEDIUM_MIN_X = boxAt("medium", 0).min.x;
+for (const [where, gap, kept] of [["shares one column with the finished house's box", 0, false], ["touches the finished house's box and shares no column", 1, true]] as const) {
+  test(`a finished house ${kept ? "keeps" : "drops"} a note whose house box ${where}`, async () => {
+    const runtime = builder();
+    const { context } = brain(runtime);
+    const note = { ...noted(SMALL_BOX.max.x - MEDIUM_MIN_X + gap, "medium"), part: 0 };
+    context.building!.unfinished = note;
+    assert.equal((await runStep(BUILD, context)).status, "done");
+    assert.deepEqual(context.building!.unfinished, kept ? note : null);
+    assert.deepEqual(await recalledUnfinished(runtime), kept ? note : null);
+  });
+}
+
+for (const [how, reread] of [["in the same brain", false], ["in a new brain, recalled between the two steps", true]] as const) {
+  test(`a house stopped by a refused cell, built again ${how}, puts back the note of the house it replaced`, async () => {
+    const runtime = builder();
+    const controller = new AbortController();
+    abortAtBuild(runtime, controller, 4);
+    const { context } = brain(runtime, { signal: controller.signal });
+    assert.equal((await runStep(BUILD, context)).status, "stopped");
+    const own = structuredClone(context.building!.unfinished!);
+    refill(runtime);
+    runtime.failNext.build_structure = refusedBuild([TOM_REFUSED]);
+    assert.notEqual((await runStep(TOM, fresh(context, { requester: "Tom" }))).status, "done");
+    refill(runtime);
+    const again = reread ? brain(runtime) : undefined;
+    if (again !== undefined) await again.memory.recallMemory();
+    const ctx = again?.context ?? context;
+    assert.equal((await runStep(TOM, fresh(ctx, { requester: "Tom" }))).status, "done");
+    assert.deepEqual(ctx.building!.unfinished, own);
+    assert.deepEqual(await recalledUnfinished(runtime), own);
+  });
+}
+
+/** A first house stopped and noted, then a second house (Tom's, refused at a cell) noted over it: the second keeps the first. */
+async function secondHouseNoted(): Promise<{ readonly runtime: FakeRuntime; readonly context: SkillContext; readonly second: UnfinishedHouse }> {
+  const runtime = builder();
+  const controller = new AbortController();
+  abortAtBuild(runtime, controller, 4);
+  const { context } = brain(runtime, { signal: controller.signal });
+  assert.equal((await runStep(BUILD, context)).status, "stopped");
+  refill(runtime);
+  runtime.failNext.build_structure = refusedBuild([TOM_REFUSED]);
+  assert.notEqual((await runStep(TOM, fresh(context, { requester: "Tom" }))).status, "done");
+  const second = structuredClone(context.building!.unfinished!);
+  assert.notEqual(second.previous, undefined, "the second house keeps the first note");
+  refill(runtime);
+  return { runtime, context, second };
+}
+
+test("a third house finishing puts back the second house's note as it stood, its own earlier note with it", async () => {
+  const { runtime, context, second } = await secondHouseNoted();
+  assert.equal((await runStep({ ...BUILD, x: 80, y: 64, z: 2 }, fresh(context, { requester: "Carol" }))).status, "done");
+  assert.deepEqual(context.building!.unfinished, second);
+  assert.deepEqual(await recalledUnfinished(runtime), second);
+});
+
+test("a third house stopped before it ends keeps the second house's note as its own previous, one level", async () => {
+  const { runtime, context, second } = await secondHouseNoted();
+  const third = new AbortController();
+  abortAtBuild(runtime, third, 4);
+  assert.equal((await runStep({ ...BUILD, x: 80, y: 64, z: 2 }, fresh(context, { requester: "Carol", signal: third.signal }))).status, "stopped");
+  const { previous, ...secondAlone } = second;
+  void previous;
+  assert.deepEqual(context.building!.unfinished!.previous, secondAlone);
+});
+
+test("a house given up on its resume puts back the note it replaced", async () => {
+  const runtime = builder();
+  const controller = new AbortController();
+  abortAtBuild(runtime, controller, 4);
+  const { context } = brain(runtime, { signal: controller.signal });
+  assert.equal((await runStep(BUILD, context)).status, "stopped");
+  const own = structuredClone(context.building!.unfinished!);
+  refill(runtime);
+  runtime.failNext.build_structure = refusedBuild([TOM_REFUSED]);
+  assert.notEqual((await runStep(TOM, fresh(context, { requester: "Tom" }))).status, "done");
+  refill(runtime);
+  runtime.failNext.build_structure = refusedBuild([TOM_REFUSED]);
+  const given = await runStep(TOM, fresh(context, { requester: "Tom" }));
+  assert.match(detailOf(given), /build somewhere else, or clear that cell first/u);
+  assert.deepEqual(context.building!.unfinished, own);
+  assert.deepEqual(await recalledUnfinished(runtime), own);
 });

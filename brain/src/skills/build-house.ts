@@ -7,7 +7,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { carriedDoor, checkMaterials, cheapHouseBlocks, roleCells, rolesFromBlocks, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
 import { builderStand, chooseSite, planHouse, siteAt, styleOrDefault, type HousePlan, type Materials, type Site } from "../building/plan.ts";
 import type { Style } from "../building/styles.ts";
-import type { HouseSize } from "../building/house.ts";
+import { HOUSE_SIZES, type HouseSize } from "../building/house.ts";
 import { levelBox } from "../building/terrain.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { homePlotClash, type Plot } from "../land/plots.ts";
@@ -111,8 +111,18 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const identity = resumed === null
     ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: context.requester }), dimension: snapshot.dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
-  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), (release) => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity, release })).then(said);
+  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), (release) => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity, previous: resumed === null ? withoutPrevious(context.building?.unfinished) : resumed.previous ?? null, release })).then(said);
 }
+
+/** The note the house replaced, keeping its own `previous` out: one level of history (null: none). */
+function withoutPrevious(note: UnfinishedHouse | null | undefined): PreviousNote | null {
+  if (note === null || note === undefined) return null;
+  const { previous: _replaced, ...kept } = note;
+  return kept;
+}
+
+/** An unfinished note without its own `previous`: the one a house keeps of the note it replaced. */
+type PreviousNote = NonNullable<UnfinishedHouse["previous"]>;
 
 /** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
 function resumedClause(resumed: UnfinishedHouse, kind: string, step: Extract<Step, { skill: "build" }>): string {
@@ -226,6 +236,8 @@ interface SitePlan {
   readonly resumed: UnfinishedHouse | null;
   readonly plan: HousePlan;
   readonly identity: Pick<UnfinishedHouse, "owner" | "dimension">;
+  /** The note this house keeps of the one it replaced (`withoutPrevious`), or of the resumed note's `previous`. */
+  readonly previous: PreviousNote | null;
   /** Gives the bill's blocks back to the scaffold list once no part still places them (`withMaterialsKept`). */
   readonly release: Release;
 }
@@ -260,11 +272,14 @@ interface Held {
   /** How many parts stand: 0 means nothing does yet (the resume's part, then whatever the build left). */
   standing: number;
   /**
-   * The note that stood before a new house's build, put back when the build ends with nothing kept (there is one slot):
-   * not after parts were refused or stopped, whose answer and half-placed blocks keep this house's note for a resume.
-   * Null for a resumed house: the note there is this house's own.
+   * The note that stood before a new house's build, put back whole when the build ends with nothing kept (there is one
+   * slot): not after parts were refused or stopped, whose answer and half-placed blocks keep this house's note for a
+   * resume. Null for a resumed house (giving up then puts back its `previous`), and for a new one when no note stood (it has
+   * no `previous`).
    */
   readonly before: UnfinishedHouse | null;
+  /** The note this house keeps of the one it replaced (one level): what a give-up leaves when `before` is null. */
+  readonly previous: PreviousNote | null;
   /** The house's dimension, the plot's (an old note has none). */
   readonly dimension: string | undefined;
   /** The house is given up: the plot on its door goes, whether this call made it or not. */
@@ -304,12 +319,35 @@ function restoreNoteBefore(context: SkillContext, held: Held): void {
 function giveUp(context: SkillContext, held: Held): void {
   held.standing = 0;
   held.givenUp = true;
-  noteUnfinished(context, held.before);
+  noteUnfinished(context, held.before ?? held.previous);
 }
 
 /** The note of the house a build works on: `part` parts stand, its site `prepared` or still to level. */
-function unfinishedNote({ kind, plan, identity }: SitePlan, { part, prepared, claim, refused }: Pick<UnfinishedHouse, "part" | "prepared" | "claim" | "refused">): UnfinishedHouse {
-  return { kind, site: plan.site, part, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }), ...(refused !== undefined && refused.length > 0 && { refused }) };
+function unfinishedNote({ kind, plan, identity, previous }: SitePlan, { part, prepared, claim, refused }: Pick<UnfinishedHouse, "part" | "prepared" | "claim" | "refused">): UnfinishedHouse {
+  return { kind, site: plan.site, part, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }), ...(refused !== undefined && refused.length > 0 && { refused }), ...(previous !== null && { previous }) };
+}
+
+/**
+ * The note a finished house leaves in the slot: the note it replaced (`held.before` whole, else the one it kept as
+ * `previous`), unless that note's house is this one, which is superseded: the same dimension (or none known) and an
+ * overlapping box. Null when nothing is left.
+ */
+function noteAfterFinish(context: SkillContext, { plan, identity }: SitePlan, previous: UnfinishedHouse | null): UnfinishedHouse | null {
+  if (previous === null) return null;
+  const otherDimension = identity.dimension !== undefined && previous.dimension !== undefined && !sameDimension(identity.dimension, previous.dimension);
+  if (otherDimension) return previous;
+  const replacedBox = houseBox(unfinishedPlan(context, previous).batches.flat());
+  return boxesOverlap(replacedBox, houseBox(plan.batches.flat())) ? null : previous;
+}
+
+/**
+ * The plan of an unfinished note, the blueprint a build and a visit resume: the same blueprint as build, without surveying
+ * the world between visits.
+ */
+export function unfinishedPlan(context: SkillContext, house: UnfinishedHouse): HousePlan {
+  const size = house.kind.split(" ")[0] as HouseSize;
+  if (!(size in HOUSE_SIZES)) throw new Error(`Unknown unfinished house size: ${size}`);
+  return planHouse(styleOrDefault(context.style), size, house.site, house.materials ?? {}, house.shapes ?? {}, house.plainRoles ?? []);
 }
 
 /**
@@ -323,7 +361,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   const reserved = own ? await protectPlot(context, "home", plan.site.door, kind, `Keep my home plot of the ${kind} I am building.`, context.self) : undefined;
   if (reserved !== undefined && "refused" in reserved && resumed === null) return { status: "failed", detail: `could not reserve the home plot of ${what}: ${reserved.refused}` };
   const before = resumed === null ? context.building?.unfinished ?? null : null;
-  const held: Held = { plot: reserved !== undefined && !("refused" in reserved) ? reserved : undefined, standing: resumed?.part ?? 0, before, dimension: sitePlan.identity.dimension, givenUp: false };
+  const held: Held = { plot: reserved !== undefined && !("refused" in reserved) ? reserved : undefined, standing: resumed?.part ?? 0, before, previous: sitePlan.previous, dimension: sitePlan.identity.dimension, givenUp: false };
   // Noted and saved before the site is touched: a brain killed from here on leaves a house the next build finishes.
   if (resumed === null) noteUnfinished(context, unfinishedNote(sitePlan, { part: 0, prepared: false }));
   try {
@@ -409,8 +447,9 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   }
   const { door, facing } = plan.site;
   await rememberHouse(context, sitePlan, claimRecord);
-  // Cleared only once the house is remembered: a brain killed in between still has its note.
-  noteUnfinished(context, null);
+  // Changed only once the house is remembered: a brain killed in between still has its note. The slot then holds the
+  // note this house replaced (one level), unless that note's house is this one.
+  noteUnfinished(context, noteAfterFinish(context, sitePlan, held.before ?? held.previous));
   return { status: "done", built: true, detail: `built ${what}, door at ${placeText(door)} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }
 

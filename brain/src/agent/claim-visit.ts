@@ -1,12 +1,11 @@
 // One claim check on arrival at a remembered house, rearmed only by a departure.
 import type { MaterialCount } from "../building/blueprint.ts";
-import { HOUSE_SIZES, type HouseSize } from "../building/house.ts";
 import { planHouse, styleOrDefault, type HousePlan } from "../building/plan.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import type { SkillContext, UnfinishedHouse } from "../skills.ts";
-import { RESUME_RANGE } from "../skills/build-house.ts";
+import type { SkillContext } from "../skills.ts";
+import { RESUME_RANGE, unfinishedPlan } from "../skills/build-house.ts";
 import { ensureClaimSign, type ClaimResult } from "../skills/claim-sign.ts";
 import { distanceBetween } from "../skills/positions.ts";
 
@@ -18,13 +17,6 @@ export interface VisitHouse {
   readonly claim: ClaimResult["claim"];
   readonly plan: () => HousePlan;
   readonly remember: (claim: NonNullable<ClaimResult["claim"]>) => void;
-}
-
-/** Resume the same blueprint as build, without surveying the world between visits. */
-function unfinishedPlan(context: SkillContext, house: UnfinishedHouse): HousePlan {
-  const size = house.kind.split(" ")[0] as HouseSize;
-  if (!(size in HOUSE_SIZES)) throw new Error(`Unknown unfinished house size: ${size}`);
-  return planHouse(styleOrDefault(context.style), size, house.site, house.materials ?? {}, house.shapes ?? {}, house.plainRoles ?? []);
 }
 
 /** Keep only the newest house notes; legacy ownership is safe only for an explicitly own house. */

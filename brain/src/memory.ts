@@ -245,23 +245,25 @@ const claimFields = {
   claim: z.strictObject({ position, facing, attach: z.enum(["ground", "wall"]), placed: z.boolean() }).optional(),
 };
 const plainRoles = z.array(z.enum(BUILD_ROLES));
+// The unfinished note's fields; its `previous` is one more such note without a `previous` (a note keeps one level).
+const unfinishedFields = {
+  kind: z.string().min(1),
+  site: z.object({ door: position, facing }),
+  part: z.number().int().min(0),
+  prepared: z.boolean().optional(),
+  materials: materials.optional(),
+  shapes: shapes.optional(),
+  plainRoles: plainRoles.optional(),
+  refused: z.array(position).optional(),
+  ...claimFields,
+};
 const houseSchema = z.object({ size: z.enum(Object.keys(HOUSE_SIZES) as [HouseSize, ...HouseSize[]]), style: z.string().min(1), door: position, facing, materials, shapes: shapes.optional(), plainRoles: plainRoles.optional(), ...claimFields });
 const memorySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("place"), place: z.object({ name: z.string().min(1), detail: z.string(), own: z.boolean().optional(), house: houseSchema.optional() }) }),
   z.object({ kind: z.literal("own_objective"), outcome: z.string().min(1) }),
   z.object({
     kind: z.literal("unfinished_house"),
-    house: z.object({
-      kind: z.string().min(1),
-      site: z.object({ door: position, facing }),
-      part: z.number().int().min(0),
-      prepared: z.boolean().optional(),
-      materials: materials.optional(),
-      shapes: shapes.optional(),
-      plainRoles: plainRoles.optional(),
-      refused: z.array(position).optional(),
-      ...claimFields,
-    }).nullable(),
+    house: z.object({ ...unfinishedFields, previous: z.object(unfinishedFields).optional() }).nullable(),
   }),
   z.object({
     kind: z.literal("farm"),

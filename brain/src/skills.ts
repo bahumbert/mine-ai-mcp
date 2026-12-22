@@ -185,6 +185,11 @@ export interface UnfinishedHouse {
    * resume is refused at one of these cells again.
    */
   readonly refused?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
+  /**
+   * The note this house replaced, kept one level (an older note has none): a house finished elsewhere puts it back, so
+   * the unfinished house it replaced is still resumed there. Its own `previous` is dropped, never kept further.
+   */
+  readonly previous?: Omit<UnfinishedHouse, "previous">;
 }
 
 /** What a `light_zone` step found after its call: the cells now holding the block and the spots still without light (spec 2026-12-11-l6-light-at-home D4); the journal keeps it. */
