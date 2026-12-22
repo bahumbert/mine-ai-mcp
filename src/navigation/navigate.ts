@@ -43,11 +43,13 @@ export const DEFAULT_CONTINUATION_SEARCH_LIMITS = Object.freeze({
 
 export type NavigationResult =
   | { readonly status: "completed"; readonly elapsedMs: number; readonly escapeRelaxed?: readonly string[];
-      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"] }
+      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"]; readonly farmlandLanding?: BlockPosition }
   | {
       readonly status: "stopped";
       readonly reason: string;
       readonly elapsedMs: number;
+      /** The farmland block the route came down on as its last resort; absent when none. */
+      readonly farmlandLanding?: BlockPosition;
       /** The relaxed rules (`dig_straight_down`, `dig_next_to_flowing_water`) this route's digs used in an escape; absent when none. */
       readonly escapeRelaxed?: readonly string[];
       /** Confirmed hurting landings, including those before a later failure. */
@@ -109,8 +111,9 @@ export interface NavigateOptions {
   /** Starts the route as an escape (see `NavigationRequest.escape`): the caller knows the bot is pinned. */
   readonly escape?: boolean;
   /**
-   * Defer the escape's hurting retry when a caller still has a zero-damage alternative to try. A function is read when the
-   * retry would arm (its answer then, not at the start of the run); `false` or a function returning `false` refuses it.
+   * Defer the run's costly last resorts (the escape's hurting drop, a landing on farmland) when a caller still has a
+   * harmless alternative to try. A function is read when one would arm (its answer then, not at the start of the run);
+   * `false` or a function returning `false` refuses them.
    */
   readonly hurtingDropRetry?: boolean | (() => boolean);
   /**
@@ -229,6 +232,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
   const escapeEvidence = {
     ...(outcome.evidence.escapeRelaxed?.length && { escapeRelaxed: outcome.evidence.escapeRelaxed }),
     ...(outcome.evidence.hurtingDrops?.length && { hurtingDrops: outcome.evidence.hurtingDrops }),
+    ...(outcome.evidence.farmlandLanding && { farmlandLanding: outcome.evidence.farmlandLanding }),
   };
   if (outcome.kind === "completed") return { status: "completed", elapsedMs, ...escapeEvidence };
   const failedBreak = failedBreakOf(outcome);

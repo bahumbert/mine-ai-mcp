@@ -367,6 +367,18 @@ export function landsOnFarmland(policy: MovementPolicy, support: BlockObservatio
   return support.kind === "loaded" && policy.noLandingOn.has(support.stateId);
 }
 
+/** What a search is told when it leaves a move out because it would land on farmland: a run with no route may allow it. */
+export interface FarmlandRefusals {
+  readonly refusedFarmland?: () => void;
+}
+
+/** Whether a move is left out because it lands on farmland, telling the search that one was. */
+export function refusesFarmlandLanding(context: FarmlandRefusals & { readonly policy: MovementPolicy }, support: BlockObservation): boolean {
+  if (!landsOnFarmland(context.policy, support)) return false;
+  context.refusedFarmland?.();
+  return true;
+}
+
 function grown<T extends Int32Array | Int8Array | Uint8Array | Float64Array>(column: T, capacity: number): T {
   const wider = new (column.constructor as new (length: number) => T)(capacity);
   wider.set(column);

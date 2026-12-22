@@ -172,6 +172,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .array(z.strictObject({ blocks: z.number().nonnegative(), damage: z.number().nonnegative() }))
     .optional()
     .describe("Confirmed escape landings beyond the ordinary dry drop limit, in order, with estimated health cost at takeoff; absent when none landed."),
+  farmlandLandings: z
+    .array(positionSchema)
+    .optional()
+    .describe("The farmland blocks the bot came down on, each taken only when no other route was found; a crop there may be lost; absent when none."),
   toolsLost: z
     .array(z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }))
     .optional()

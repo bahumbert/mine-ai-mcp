@@ -138,7 +138,8 @@ export interface MovementPolicy {
   readonly maximumBucketDrop?: number;
   /**
    * Block state ids no route lands on from above or by a jump: farmland, whose landing tramples the crop it holds. The
-   * production policy fills it with every farmland state unless its caller allows the landing (`farmlandLanding`).
+   * production policy fills it with every farmland state unless its caller allows the landing (`farmlandLanding`). A
+   * run whose search finds no route because of it empties it for its one last resort (`FarmlandLastResort`).
    */
   readonly noLandingOn: ReadonlySet<number>;
   /** One last-resort dry fall, armed only after an escape's ordinary searches fail. */

@@ -27,6 +27,7 @@ import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
 import { destinationGoal } from "./destination-goal.js";
+import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, takeWalkBaseline, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
@@ -203,7 +204,7 @@ function startLeg(
   const leg: NavigateLeg = {
     bot,
     request,
-    dependencies,
+    dependencies: { ...dependencies, navigate: recordingFarmlandLandings(dependencies.navigate, lifetime) },
     lifetime,
     crossings: options.crossings ?? 0,
     climbed: options.climbed ?? false,
@@ -265,11 +266,10 @@ function arrivedAt(leg: NavigateLeg): boolean {
 /** The evidence of the leg as it stands, measured against its resolved destination once there is one. */
 function legEvidence(leg: NavigateLeg): NavigationEvidence {
   const request = leg.destination ? { ...leg.request, ...leg.destination } : leg.request;
-  return navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
-    scaffoldBefore: leg.scaffoldInventoryBefore,
-    bucketBefore: leg.bucketBefore,
+  return { ...farmlandLandingsOf(leg.lifetime), ...navigationEvidence(leg.bot, request, leg.start, leg.startDimension, leg.elapsedMs, {
+    scaffoldBefore: leg.scaffoldInventoryBefore, bucketBefore: leg.bucketBefore,
     digs: digCounterOf(leg.bot, leg.lifetime).facts(),
-  });
+  }) };
 }
 
 /** Why the destination itself refuses entry: an active portal is entered by its own action. */
@@ -609,7 +609,7 @@ export function formatNavigateResult(result: NavigateResult): string {
     `- End: \`${navigation.end.x.toFixed(2)}, ${navigation.end.y.toFixed(2)}, ${navigation.end.z.toFixed(2)}\``,
     ...(navigation.afloat ? ["- Arrived, afloat in its boat at " + Math.round(navigation.end.x) + " " + Math.round(navigation.end.z)] : []),
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
-    ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops)] : []),
+    ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length || navigation.farmlandLandings ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops, navigation.farmlandLandings)] : []),
     ...describeToolsLost(navigation.toolsLost),
     ...(navigation.landLeg ? [`- Swam to land first: \`${navigation.landLeg.x}, ${navigation.landLeg.y}, ${navigation.landLeg.z}\``] : []),
     `- Pathfinder elapsed: ${navigation.elapsedMs} ms`,

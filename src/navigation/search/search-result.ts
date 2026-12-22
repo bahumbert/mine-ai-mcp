@@ -61,8 +61,25 @@ export interface PartialRouteCheckpoint {
   };
 }
 
+/** What one search left out that a later one might allow, as the catalogue tells it and the evidence reports it. */
+export class SearchRefusals {
+  #drop: RefusedDrop | undefined;
+  #farmland = false;
+  /** The least damaging drop the search saw and refused. */
+  readonly refusedDrop = (drop: RefusedDrop): void => {
+    if (!this.#drop || drop.damage < this.#drop.damage) this.#drop = drop;
+  };
+  readonly refusedFarmland = (): void => { this.#farmland = true; };
+
+  evidence(): Pick<SearchEvidence, "refusedDrop" | "refusedFarmland"> {
+    return { ...(this.#drop && { refusedDrop: this.#drop }), ...(this.#farmland && { refusedFarmland: true }) };
+  }
+}
+
 export interface SearchEvidence {
   readonly refusedDrop?: RefusedDrop;
+  /** Set when a move was left out because it would land on farmland. */
+  readonly refusedFarmland?: true;
   readonly queued: number;
   readonly visited: number;
   /** The largest distance in blocks (Chebyshev, feet cells) from the root of any visited node; 0 when only the root was visited. */

@@ -70,6 +70,8 @@ export interface NavigationEvidence {
   readonly goalRevision: string;
   /** The relaxed rules (`dig_straight_down`, `dig_next_to_flowing_water`) that this run's committed routes used to leave a pocket, empty when they used none. */
   readonly escapeRelaxed?: readonly string[];
+  /** The farmland block this run came down on as its last resort; absent when it came down on none. */
+  readonly farmlandLanding?: BlockPosition;
   readonly searches: number;
   readonly searchSlices: number;
   readonly plans: number;

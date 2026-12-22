@@ -67,8 +67,9 @@ export interface NavigationRequest {
    */
   readonly escape?: boolean;
   /**
-   * After an escape's ordinary searches fail, admit one surviving dry fall per segment unless disabled. A function is read
-   * when the retry would arm, so a caller can decide from the state its first searches left.
+   * The run's costly last resorts: after an escape's ordinary searches fail, one surviving dry fall per segment, and beside
+   * farmland one landing on it, unless disabled. A function is read when one would arm, so a caller can decide from the
+   * state its first searches left.
    */
   readonly hurtingDropRetry?: boolean | (() => boolean);
   /** Stops the run; the abort reason becomes the stopped outcome's reason. */

@@ -459,6 +459,11 @@ When digging is enabled, the route continues after a selected tool's tier is los
 `navigation.toolsLost`. If progress slows to a crawl, the slow-walk window
 ends the route with `[NAVIGATION_SLOW]`.
 
+No route drops, jumps or digs down onto farmland, since the landing tramples the crop. Only when a search finds no
+route at all is it allowed: one more search, before the bot's own regions are opened, and one landing. A bot that
+carries only fallback building stock first tries to bridge with it. A walk that took that landing says
+`came down on farmland at x y z: a crop there may be lost` (`navigation.farmlandLandings`, the farmland blocks).
+
 Routes never set off across deep open water (water at least three deep, nine or more blocks across both ways: the
 sea, wide lakes; rivers and coasts are swum), for every action that moves the bot; a bot already out on it swims
 back. When a `navigate` route stops short and the straight way on crosses deep open water, it fails with
