@@ -48,7 +48,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
 
 export type GatherResult =
   | { readonly status: "done"; readonly detail: string }
-  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true; /** The hunt's source refused (`isHuntSourceFailure`): another source of the same item may do (`get_items food` reads this field, never the text). */ readonly sourceFailure?: true; /** The items whose source refused in a round of several hunts, in order (`huntAll`); the detail leads with what was got. */ readonly refused?: readonly string[] }
+  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true; /** The hunt's source refused (`isHuntSourceFailure`): another source of the same item may do (`get_items food` reads this field, never the text). */ readonly sourceFailure?: true; /** The items whose source refused in a round of several hunts, in order (`huntAll`); the detail leads with what was got. */ readonly refused?: readonly string[]; /** A restock's near-only collect found no usable source (`collectAll` nearOnly): the restock ends, the bill goes on. */ readonly restockMiss?: true }
   | { readonly status: "stopped" };
 
 export type FailedGather = Extract<GatherResult, { readonly status: "failed" }>;
@@ -131,6 +131,17 @@ interface RoundInput {
   readonly site: Site;
   readonly knowledge: Knowledge;
   readonly spent: Spent;
+  /** A restock is pending (`restockPending`): its collects are near only. */
+  readonly restock: boolean;
+}
+
+/**
+ * The kept stock a craft raised `wanted` above the bill and that is still short: the restock still to do. Only raised
+ * items count, so a kept item a smelt or a meal burns (coal, food) is not restocked by a craft's raise.
+ */
+function restockShort(wanted: readonly ItemCount[], bill: readonly ItemCount[], keep: readonly ItemCount[], inventory: Stacks): ItemCount[] {
+  const raised = new Set(wanted.filter((entry) => !bill.some((asked) => asked.item === entry.item && asked.count >= entry.count)).map(({ item }) => item));
+  return shortfall(keep.filter(({ item }) => raised.has(item)), inventory);
 }
 
 /** The result and whether this step actually attempted a replacement craft or its table prerequisite. */
@@ -177,11 +188,11 @@ function brokenToolDetail(kind: string, inventory: Stacks, knowledge: Knowledge)
 
 /** Collects, hunts, crafts or smelts once replacement and its prerequisites have been settled. */
 async function workRound(input: RoundInput): Promise<GatherResult | string | null> {
-  const { context, plan, inventory, missing, purpose, site, knowledge, spent } = input;
+  const { context, plan, inventory, missing, purpose, site, knowledge, spent, restock } = input;
   const replacement = plan.replacement;
   const ungated = [...plan.collect].filter(([, entry]) => !requiresTool(entry.block, inventory, knowledge));
   const gated = [...plan.collect].filter(([, entry]) => requiresTool(entry.block, inventory, knowledge));
-  if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems);
+  if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems, restock);
   if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge);
   if (plan.tableFirst) return craft(context, [TABLE], purpose, false, spent);
   // A harvest tool short of an input a carried furnace job makes (raw iron for the ingots) waits: the crafts and the
@@ -193,7 +204,7 @@ async function workRound(input: RoundInput): Promise<GatherResult | string | nul
     toolWaits = (await context.runtime.craftingNeeds([{ item, count: 1 }])).status !== "ready";
     if (!toolWaits) return craftAtHome(context, [{ item, count: 1 }], purpose, site, countToolRemake(input, item, kind));
   }
-  if (gated.length > 0 && !toolWaits) return collectAll(context, gated, purpose, knowledge, plan.forItems);
+  if (gated.length > 0 && !toolWaits) return collectAll(context, gated, purpose, knowledge, plan.forItems, restock);
   const ready = await readyCrafts(context.runtime, plan.craft);
   const job = plan.smelt.find((candidate) => smeltReady(candidate, inventory));
   if (ready.length > 0) return craftAtHome(context, ready, purpose, site, spent);
@@ -259,7 +270,8 @@ async function gatherRounds(
       state.wanted = keepWhatCraftingUsed(state.wanted, keep, before, after);
     };
     const lossesBefore = toolLossCount(knowledge);
-    const work = await roundStep({ context, plan, inventory, missing, purpose: why, site, knowledge, spent });
+    const restock = restockShort(state.wanted, bill, keep, inventory).length > 0;
+    const work = await roundStep({ context, plan, inventory, missing, purpose: why, site, knowledge, spent, restock });
     const stepped = work.result;
     if (stepped === null) {
       // No action and nothing planning reads changed: the next round would plan and skip the same work (run 53).
@@ -439,7 +451,8 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   if (worn !== null && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
     return { status: "failed", detail: `${worn}: stopping here; ${step.detail}` };
   }
-  if (step.status === "failed" && step.sealedBlock !== undefined) {
+  // A restock's near-only miss is no walled-in block to make a tool for: the drop below ends that restock instead.
+  if (step.status === "failed" && step.sealedBlock !== undefined && step.restockMiss !== true) {
     const seal = knowledge.sealedBy.get(step.sealedBlock);
     const inventory = (await context.runtime.status()).inventory;
     if (seal !== undefined && !seal.retried && !seal.tools.some((tool) => carried(inventory, tool) > 0)) {
@@ -465,9 +478,9 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   // What a craft took from her own items is replaced only from what is near: when the replacement is out of range,
   // she goes on with what was asked for and says what she used (live 2026-10-03: a wooden pickaxe used one of Vex's
   // own dark oak logs, and replacing it walked 700 blocks; with the range, it ended the fetch instead).
-  if (step.status === "failed" && /^no \S+ within /u.test(step.detail)) {
-    const used = shortfall(keep, (await context.runtime.status()).inventory);
-    if (used.length > 0 && state.wanted.some((entry) => !bill.some((asked) => asked.item === entry.item && asked.count >= entry.count))) {
+  if (step.status === "failed" && (step.restockMiss === true || /^no \S+ within /u.test(step.detail))) {
+    const used = restockShort(state.wanted, bill, keep, (await context.runtime.status()).inventory);
+    if (used.length > 0) {
       state.wanted = [...bill];
       state.usedOwn.push(...used);
       setback(state, step, false);

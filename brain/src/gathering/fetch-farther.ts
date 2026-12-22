@@ -21,7 +21,11 @@ function caveInput(policy: GatherContext["cavePolicy"]): Record<string, unknown>
   return policy.caveBoldness === undefined ? { cave_caution: policy.caveCaution } : { cave_boldness: policy.caveBoldness };
 }
 
-export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map()): Promise<GatherResult> {
+/**
+ * `nearOnly` (a restock of what a craft used up, a3-6): no walk to a far place; a near miss or a missing source comes
+ * back with `restockMiss`, whatever its words, so the gathering ends that restock and says what was used.
+ */
+export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map(), nearOnly = false): Promise<GatherResult> {
   const done: string[] = [];
   for (const [key, target] of targets) {
     const { block, drop, count: total } = typeof target === "number" ? { block: key, drop: null, count: target } : target;
@@ -46,7 +50,8 @@ export async function collectAll(context: GatherContext, targets: readonly (read
       let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, knowledge, countBroken);
       if (step?.status === "failed") step = await checkToolReach(context, block, step, collection);
       const nearOutOfReach = step?.status === "failed" && step.toolOutOfReach === true;
-      if (step?.status === "failed" && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, collection);
+      if (step?.status === "failed" && nearOnly && (noneUsableNear(step) || (SOURCE_MISS_CODES.includes(failedCode(step)) && step.toolRefused !== true))) step = { ...step, restockMiss: true };
+      else if (step?.status === "failed" && !nearOnly && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, collection);
       // The blocks broken, as the runtime counts them, not the drops that came (a rare drop comes from few of them).
       if (rare !== undefined) rare.broken += broken;
       // After a near tool out of reach, a plain far miss is worded too; any other far failure keeps its own words.
