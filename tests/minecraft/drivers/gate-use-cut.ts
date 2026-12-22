@@ -10,6 +10,9 @@
 // shut is cut on the write of its use, and a second shut is asked at once while the answer is held back as in phase 2. It must send no use of
 // its own (the server would open the gate again). Witnesses: G the cut shut sent its use and ended cancelled, H the second shut succeeds,
 // I it sent no use, J the gate reads shut.
+// Phase 4 (plan 2026-12-22-gate-owed Task T2, review 2026-12-22-p4-level6-e s11 F5): from the same cell, a `use_gate` opening cut on its use, the
+// answer held as before. K: a shut asked at once succeeds with one use of its own and the gate reads shut. L: cut again, a walk to `away` through
+// the gate succeeds with no use and leaves the gate open. Then a walk back with no use, and a shut from there with one use.
 import { z } from "zod";
 import { viewBlocksResultSchema } from "@aibengineering/mine-ai-mcp";
 import type { ClientCompletion } from "mine-labs/client";
@@ -75,6 +78,7 @@ function sceneOf(context: ScenarioContext, gate: Cell) {
     gate,
     client: (context.bot as unknown as { _client: Client })._client,
     walk: (target: Cell, signal?: AbortSignal) => context.call("navigate", { ...target, range: 0, dig: false, scaffold: false }, { signal }),
+    useGate: (open: boolean, signal?: AbortSignal) => context.call("use_gate", { ...gate, open }, { signal }),
     gateOpen: async (): Promise<boolean | undefined> => {
       const output = await context.call("view_blocks", { cells: [gate] });
       return viewBlocksResultSchema.parse(output.result).blocks.cells[0]?.open;
@@ -85,34 +89,40 @@ function sceneOf(context: ScenarioContext, gate: Cell) {
 
 type Scene = ReturnType<typeof sceneOf>;
 
+/** Runs `act`: what it gave, and the uses of the gate the client sent meanwhile. */
+async function runCountingUses<Output>(scene: Scene, act: () => Promise<Output>) {
+  let uses = 0;
+  using _count = watchUses(scene.client, scene.gate, () => { uses += 1; });
+  return { output: await act(), uses };
+}
+
 /**
  * Runs `act` while the client has not read the answer to a cut use, released `STATE_TICKS` later: what `act` gave, the uses of the gate sent
  * meanwhile, how the wait ended and how many updates it had held.
  */
 async function whileAnswerHeld<Output>(scene: Scene, updates: ReturnType<typeof slowBlockUpdates>, act: () => Promise<Output>) {
-  let uses = 0;
-  using _count = watchUses(scene.client, scene.gate, () => { uses += 1; });
   const released = scene.answered().then((waited) => ({ waited, held: updates.release() }));
-  const output = await act();
-  const { waited, held } = await released;
-  return { output, uses, waited, held };
+  const counted = await runCountingUses(scene, act);
+  return { ...counted, ...(await released) };
+}
+
+/** A `use_gate` cut on the write of its use, the answer held from that write: whether it sent one and ended cancelled, and its summary. */
+async function cutUseGate(scene: Scene, updates: ReturnType<typeof slowBlockUpdates>, open: boolean) {
+  const cut = new AbortController();
+  using _cut = watchUses(scene.client, scene.gate, () => { updates.start(); cut.abort("cut at the use_gate's use"); });
+  const { result, summary } = await scene.useGate(open, cut.signal);
+  return { summary, cut: cut.signal.aborted && result.status === "cancelled" };
 }
 
 /** Phase 3: `use_gate` from beside the gate opens it, a shut is cut on its use, and a second shut is asked at once (witnesses G to J). */
 async function cutShutThenShutAgain(scene: Scene, updates: ReturnType<typeof slowBlockUpdates>, beside: Cell): Promise<ClientCompletion> {
   const near = await scene.walk(beside);
   if (near.result.status !== "succeeded") return { status: "failed", detail: `phase 3: the walk beside the gate failed; ${near.summary}` };
-  const useGate = (open: boolean, signal?: AbortSignal) => scene.context.call("use_gate", { ...scene.gate, open }, { signal });
-  const opened = await useGate(true);
+  const opened = await scene.useGate(true);
   if (opened.result.status !== "succeeded") return { status: "failed", detail: `phase 3: the gate did not open; ${opened.summary}` };
-  const cut = new AbortController();
-  let cutShut: Awaited<ReturnType<typeof useGate>>;
-  {
-    using _cut = watchUses(scene.client, scene.gate, () => { updates.start(); cut.abort("cut at the shut's use"); });
-    cutShut = await useGate(false, cut.signal);
-  }
-  if (!cut.signal.aborted || cutShut.result.status !== "cancelled") return { status: "failed", detail: `witness G: expected a use and a cancel; ${cutShut.summary}` };
-  const { output: again, uses, waited, held } = await whileAnswerHeld(scene, updates, () => useGate(false));
+  const cutShut = await cutUseGate(scene, updates, false);
+  if (!cutShut.cut) return { status: "failed", detail: `witness G: expected a use and a cancel; ${cutShut.summary}` };
+  const { output: again, uses, waited, held } = await whileAnswerHeld(scene, updates, () => scene.useGate(false));
   if (waited !== "moved") return { status: "failed", detail: `phase 3: the server clock stood still while the answer was held; ${again.summary}` };
   if (held === 0) return { status: "failed", detail: `phase 3 met no held answer: the case did not occur; ${again.summary}` };
   if (again.result.status !== "succeeded") return { status: "failed", detail: `witness H: the second shut expected succeeded after ${uses} uses of its own; ${again.summary}` };
@@ -123,6 +133,45 @@ async function cutShutThenShutAgain(scene: Scene, updates: ReturnType<typeof slo
     return { status: "failed", detail: `witness J: the gate reads ${reads(openAtEnd)} after the second shut, expected shut; ${again.summary}` };
   }
   return { status: "succeeded", detail: again.summary };
+}
+
+type Held = Awaited<ReturnType<typeof whileAnswerHeld<{ readonly result: { readonly status: string }; readonly summary: string }>>>;
+
+/** Judges a phase 4 step: it succeeded with `uses` uses of its own and the gate then reads `open`; the failure, or null. */
+async function judgeStep(scene: Scene, step: string, { output, uses }: Pick<Held, "output" | "uses">, expected: { readonly uses: number; readonly open: boolean }): Promise<ClientCompletion | null> {
+  const fail = (what: string): ClientCompletion => ({ status: "failed", detail: `${step}: ${what}; ${output.summary}` });
+  if (output.result.status !== "succeeded") return fail(`expected succeeded after ${uses} uses of its own`);
+  if (uses !== expected.uses) return fail(`used the gate ${uses} times, expected ${expected.uses}`);
+  if (await scene.answered() !== "moved") return fail("the server clock stood still before the gate read");
+  const open = await scene.gateOpen();
+  return open === expected.open ? null : fail(`the gate reads ${reads(open)}, expected ${reads(expected.open)}`);
+}
+
+/** Cuts an opening, runs `act` while its answer is held and judges it (`judgeStep`); a run that held no answer is no case. */
+async function judgeStepAfterCutOpening(scene: Scene, updates: ReturnType<typeof slowBlockUpdates>, step: string, act: () => Promise<Held["output"]>, expected: { readonly uses: number; readonly open: boolean }) {
+  const opening = await cutUseGate(scene, updates, true);
+  if (!opening.cut) return { status: "failed", detail: `${step}: expected a use and a cancel of the opening; ${opening.summary}` } satisfies ClientCompletion;
+  const after = await whileAnswerHeld(scene, updates, act);
+  if (after.waited !== "moved" || after.held === 0) {
+    return { status: "failed", detail: `${step}: no answer was held while the server's clock moved (${after.waited}, ${after.held} updates); ${after.output.summary}` } satisfies ClientCompletion;
+  }
+  return await judgeStep(scene, step, after, expected);
+}
+
+/**
+ * Phase 4 (plan 2026-12-22-gate-owed Task T2, review 2026-12-22-p4-level6-e s11 F5), from beside the shut gate: a `use_gate` opening cut on its use
+ * is known and not owed. A shut asked at once waits for it and shuts the gate (witness K). Cut again, a walk through at once uses no gate and
+ * leaves it open (witness L); so does the walk back, and a shut from there sends its one use.
+ */
+async function cutOpenThenShutOrWalk(scene: Scene, updates: ReturnType<typeof slowBlockUpdates>, beside: Cell, away: Cell): Promise<ClientCompletion> {
+  const shutAtOnce = await judgeStepAfterCutOpening(scene, updates, "witness K", () => scene.useGate(false), { uses: 1, open: false });
+  if (shutAtOnce !== null) return shutAtOnce;
+  const walkThrough = await judgeStepAfterCutOpening(scene, updates, "witness L", () => scene.walk(away), { uses: 0, open: true });
+  if (walkThrough !== null) return walkThrough;
+  const back = await judgeStep(scene, "phase 4: the walk back", await runCountingUses(scene, () => scene.walk(beside)), { uses: 0, open: true });
+  if (back !== null) return back;
+  const shut = await runCountingUses(scene, () => scene.useGate(false));
+  return (await judgeStep(scene, "phase 4: the shut after the walk back", shut, { uses: 1, open: false })) ?? { status: "succeeded", detail: shut.output.summary };
 }
 
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
@@ -175,5 +224,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
 
   const phaseThree = await cutShutThenShutAgain(scene, updates, beside);
   if (phaseThree.status !== "succeeded") return phaseThree;
-  return { status: "succeeded", detail: `both cuts opened the gate; run 2 ${second.summary}; run 4 ${fourth.summary} with one use; a cut shut, then ${phaseThree.detail} with no use; the gate reads shut` };
+  const phaseFour = await cutOpenThenShutOrWalk(scene, updates, beside, away);
+  if (phaseFour.status !== "succeeded") return phaseFour;
+  return { status: "succeeded", detail: `both cuts opened the gate; run 2 ${second.summary}; run 4 ${fourth.summary} with one use; a cut shut, then ${phaseThree.detail} with no use; cut openings, then ${phaseFour.detail}; the gate reads shut` };
 }

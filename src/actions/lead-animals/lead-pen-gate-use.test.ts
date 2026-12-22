@@ -11,7 +11,7 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { createNavigateAction } from "../navigate/navigate.js";
 import { createUseGateAction } from "../use-gate/index.js";
 import { RATES, lead } from "./lead-fixtures.test.js";
-import { GATES, gateOpen, penRequest, penYard } from "./lead-pen-fixtures.test.js";
+import { GATES, gateOpen, penCells, penRequest, penYard } from "./lead-pen-fixtures.test.js";
 import { leadIntoPen } from "./lead-pen.js";
 
 /** What the call tells a model while a gate use of its own has no answer. */
@@ -23,10 +23,15 @@ const SAYS_SHUT = /gates (read )?shut/u;
 type Pen = ReturnType<typeof lead>;
 type Handed = Parameters<NavigationRuntime["keepLeftOpen"]>[0];
 
+/** A gate that reads open before the bring (a player or an earlier step left it). */
+const OPEN_BEFORE = { name: "oak_fence_gate", properties: { facing: "south", open: true, powered: false, in_wall: false } } as const;
+const openBefore = (gates: readonly { readonly x: number; readonly z: number }[]) =>
+  ({ ...penCells(), ...Object.fromEntries(gates.map(({ x, z }) => [`${x},64,${z}`, OPEN_BEFORE])) });
+
 /** The pen with the real navigator behind the fixture's `keepLeftOpen`. */
-function navigatedPen(tps: number) {
+function navigatedPen(tps: number, extra: Record<string, unknown> = {}) {
   const forward: { navigation?: NavigationRuntime } = {};
-  const f = penYard(tps, { leftOpen: (gates: Handed) => forward.navigation!.keepLeftOpen(gates) });
+  const f = penYard(tps, { ...extra, leftOpen: (gates: Handed) => forward.navigation!.keepLeftOpen(gates) });
   forward.navigation = createNavigationRuntime(f.harness.bot);
   Object.assign(f.navigation, {
     awaitsUse: (cell: Parameters<NavigationRuntime["awaitsUse"]>[0]) => forward.navigation!.awaitsUse(cell),
@@ -79,6 +84,20 @@ async function brainShuts(f: Pen, navigation: NavigationRuntime): Promise<void> 
 }
 
 const usesSent = (f: Pen) => f.harness.server.packets.filter(({ name }) => name === "block_place").length;
+const usesOfGate = (f: Pen, gate: { readonly x: number; readonly z: number }) =>
+  f.harness.server.packets.filter(({ name, data }) => {
+    const at = (data as { readonly location?: { readonly x: number; readonly z: number } }).location;
+    return name === "block_place" && at?.x === gate.x && at.z === gate.z;
+  }).length;
+
+/** `use_gate` shut at once on each gate that reads open, from where the bot stands. */
+async function shutsOpenGates(f: Pen, navigation: NavigationRuntime): Promise<void> {
+  for (const gate of GATES) {
+    if (!gateOpen(f, gate)) continue;
+    const shut = await f.harness.clock.settle(new ActionRunner().run(createUseGateAction(f.harness.bot, navigation), { ...gate, open: false }), 120_000);
+    assert.equal(shut.result.status, "succeeded", JSON.stringify(shut.result));
+  }
+}
 
 /** Run the bring until it reports `phase`. */
 async function untilPhase(f: Pen, phase: string): Promise<void> {
@@ -103,7 +122,8 @@ for (const tps of RATES) {
       assert.doesNotMatch(result.error, SAYS_SHUT);
       if (says !== null) {
         assert.equal(result.error, `reflex takeover; 2 following; ${says}`);
-        assert.deepEqual(f.leftOpen, [[{ ...GATES[0]!, unanswered: "opening" }]]);
+        // The use's own hand-over (owed no close), then the call's: the merge keeps the awaited opening and owes the close.
+        assert.deepEqual(f.leftOpen, [[{ ...GATES[0]!, unanswered: "opening", owed: false }], [{ ...GATES[0]!, unanswered: "opening" }]]);
       }
       await walkAway(f, navigation);
       assert.deepEqual(shutGates(f), [false, false]);
@@ -117,8 +137,71 @@ for (const tps of RATES) {
     assert.equal(result.status, "failed", JSON.stringify(result));
     assert.match(result.error, /^\[GATE_STATE_UNKNOWN\]/u);
     assert.doesNotMatch(result.error, SAYS_SHUT);
-    assert.deepEqual(f.leftOpen, [[{ ...GATES[0]!, unanswered: "opening" }]]);
+    assert.deepEqual(f.leftOpen, [[{ ...GATES[0]!, unanswered: "opening", owed: false }], [{ ...GATES[0]!, unanswered: "opening" }]]);
   });
+
+  // Plan 2026-12-22-gate-owed T2 (review 2026-12-22-p4-level6-e s11 F1): the bring shuts a gate it did not open, and that shut's answer is awaited.
+  for (const lagMs of [500, 1_000]) {
+    test(`a gate open before the bring, its inside shut cut, lag ${lagMs} ms, then use_gate: no second use of it and every gate ends shut ${rate}`, async () => {
+      await using pen = navigatedPen(tps, { cells: openBefore([GATES[0]!]) });
+      const { f, navigation } = pen;
+      const cancel = new AbortController();
+      // Use 1 opens the second gate; use 2 is the first gate's shut from inside.
+      using _cut = atUse(f, 2, () => cancel.abort(new Error("reflex takeover")));
+      const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
+      await untilPhase(f, "shutting the gates");
+      f.harness.server.setLag(lagMs);
+      assert.equal((await pending).status, "cancelled");
+      assert.deepEqual([usesOfGate(f, GATES[0]!), gateOpen(f, GATES[0]!)], [1, true], "the cut shut is on its way");
+      await shutsOpenGates(f, navigation);
+      f.harness.server.setLag(0);
+      await f.advance(200);
+      assert.deepEqual(shutGates(f), [false, false]);
+      assert.equal(usesOfGate(f, GATES[0]!), 1, "a second use of the shut on its way");
+    });
+  }
+
+  // Row R6 (review 2026-12-22-p4-level6-e s13 "Without T2"): the navigator already owes the gate an answered use opened, so only the record of the
+  // bring's shut keeps the next walk from sending a second use.
+  for (const lagMs of [300, 1_000]) {
+    for (const pauseMs of [0, 200]) {
+      test(`an owed gate open before the bring, its shut cut, lag ${lagMs} ms, a walk in reach ${pauseMs} ms later: one use of it and it ends shut ${rate}`, async () => {
+        await using pen = navigatedPen(tps, { cells: openBefore([GATES[0]!]) });
+        const { f, navigation } = pen;
+        assert.equal(navigation.keepLeftOpen([GATES[0]!]), 1);
+        const cancel = new AbortController();
+        using _cut = atUse(f, 2, () => cancel.abort(new Error("reflex takeover")));
+        const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
+        await untilPhase(f, "shutting the gates");
+        f.harness.server.setLag(lagMs);
+        assert.equal((await pending).status, "cancelled");
+        assert.deepEqual([usesOfGate(f, GATES[0]!), gateOpen(f, GATES[0]!)], [1, true], "the cut shut is on its way");
+        await f.harness.clock.advance(pauseMs);
+        const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 10, range: 0 }), 120_000);
+        assert.equal(walked.result.status, "succeeded", JSON.stringify(walked.result));
+        f.harness.server.setLag(0);
+        await f.advance(100);
+        assert.deepEqual([usesOfGate(f, GATES[0]!), gateOpen(f, GATES[0]!)], [1, false]);
+      });
+    }
+  }
+
+  for (const late of [60, 80]) {
+    test(`both gates open before the bring, the shut answered ${late} ticks late, then use_gate at once: no second use of it and both end shut ${rate}`, async () => {
+      await using pen = navigatedPen(tps, { cells: openBefore(GATES) });
+      const { f, navigation } = pen;
+      const pending = f.runWith(leadIntoPen, penRequest());
+      await untilPhase(f, "waiting in the lane");
+      f.harness.server.setLag((late * 1_000) / tps);
+      assert.equal((await pending).status, "failed");
+      f.harness.server.setLag(0);
+      assert.deepEqual([usesOfGate(f, GATES[0]!), gateOpen(f, GATES[0]!)], [1, true], "the shut is still on its way when the call ends");
+      await shutsOpenGates(f, navigation);
+      await f.advance(200);
+      assert.deepEqual(shutGates(f), [false, false]);
+      assert.equal(usesOfGate(f, GATES[0]!), 1, "a second use of the shut on its way");
+    });
+  }
 
   for (const late of [45, 60]) {
     for (const [phase, name] of [["opening the gates", "on the way in"], ["opening the gate", "at the way-out open"], ["shutting the gate", "at the way-out shut"]] as const) {
@@ -195,8 +278,8 @@ for (const tps of RATES) {
       if (holding) assert.deepEqual([usesSent(f), navigation.awaitsUse(GATES[0]!)], [2, true], "the stop is inside the hold");
       stop.abort(new Error("reflex takeover"));
       await pending;
-      // A plain open gate handed over here would replace the shut the navigator waits for.
-      if (holding) assert.deepEqual(f.leftOpen, []);
+      // The gate the call meant to open is handed plain: the merge keeps the shut the navigator waits for and adds the close owed.
+      if (holding) assert.deepEqual([f.leftOpen, navigation.awaitsUse(GATES[0]!)], [[[GATES[0]]], true]);
       f.harness.server.setLag(0);
       // At once: the walk's run starts while the answer is still due when the bring was stopped in its hold.
       const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 7 }), 120_000);

@@ -55,7 +55,7 @@ export type GateCentring = (cell: Vec3, signal: AbortSignal) => Promise<boolean>
 
 /**
  * What the navigation knows of gate uses: one still unanswered (`awaitsUse`), the answered ones to drop before a new use (`settle`), and where the
- * call's own unanswered shut goes (`keepLeftOpen`). Each does nothing by default.
+ * call's own unanswered use goes (`keepLeftOpen`). Each does nothing by default.
  */
 export type GateUses = Partial<Pick<NavigationRuntime, "awaitsUse" | "settle" | "keepLeftOpen">>;
 
@@ -259,12 +259,14 @@ function afterThrow(call: GateCall, signal: AbortSignal | undefined, cause: unkn
 }
 
 /**
- * The call's own shut whose answer never came goes to the navigator, which lets no second use of it out while it may still be queued. An opening
- * does not: the next walk would shut a gate somebody asked to be open. Only in the call's own dimension (`keepLeftOpen` reads the bot's).
+ * The call's own use whose answer never came goes to the navigator, which lets no second use of the gate out while it may still be queued. A shut
+ * is owed a close; an opening is not (`owed: false`): the next walk would shut a gate somebody asked to be open. Only in the call's own dimension
+ * (`keepLeftOpen` reads the bot's).
  */
-function handUnansweredShut(call: GateCall, result: UseGateResult): void {
-  if (!call.sent || call.request.open || result.open !== null || call.bot.game.dimension !== call.dimension) return;
-  call.uses.keepLeftOpen([{ x: call.cell.x, y: call.cell.y, z: call.cell.z, unanswered: "closing" }]);
+function handUnanswered(call: GateCall, result: UseGateResult): void {
+  if (!call.sent || result.open !== null || call.bot.game.dimension !== call.dimension) return;
+  const gate = { x: call.cell.x, y: call.cell.y, z: call.cell.z };
+  call.uses.keepLeftOpen([call.request.open ? { ...gate, unanswered: "opening", owed: false } : { ...gate, unanswered: "closing" }]);
 }
 
 /**
@@ -277,7 +279,7 @@ export async function useGate(bot: Bot, request: UseGateRequest, context: Action
   const call: GateCall = { bot, request, cell: new Vec3(request.x, request.y, request.z), dimension: bot.game.dimension, uses, lastRead: null, sent: false, phase: "checking" };
   context.observeProgress?.(() => progressOf(call));
   const result = await checkAndSend(call, context.signal, centre).catch((cause: unknown) => afterThrow(call, context.signal, cause));
-  handUnansweredShut(call, result);
+  handUnanswered(call, result);
   return result;
 }
 

@@ -25,13 +25,21 @@ const LOST_MS = 600_000;
 const HOLD_WALL_MS = 9_000;
 const SETTLE_MS = 120_000;
 
-/** The bot west of a shut or open gate in a fence line, the other gate open, the real navigator. `timePacketYet` false: no world age is known. */
-function gateYard(tps: number, open = true, timePacketYet = true) {
+/** A wall across the whole way with the gate its one gap (the other gate walled up too): a walk to the east side goes through the gate or not at all. */
+const WALL = Object.fromEntries(
+  Array.from({ length: 25 }, (_, index) => index - 12).filter((z) => z !== 0).flatMap((z) => [64, 65, 66].map((y) => [`2,${y},${z}`, "stone"])),
+);
+
+/**
+ * The bot west of a shut or open gate in a fence line, the other gate open, the real navigator. `timePacketYet` false: no world age is known.
+ * `walled`: the wall in place of the fence line.
+ */
+function gateYard(tps: number, open = true, timePacketYet = true, walled = false) {
   const clock = createFakeClock({ mode: "mocked" });
   const installed = clock.install();
   const h = createFakeBot({
     clock, position: new Vec3(0.5, 64, 0.5), groundY: 63, simulatePhysics: true, server: { ticksPerSecond: tps, timePacketYet },
-    cells: { "2,64,0": gateCell(open), "2,64,2": gateCell(true), "2,64,1": "oak_fence", "2,64,-1": "oak_fence" },
+    cells: { "2,64,0": gateCell(open), "2,64,2": gateCell(true), "2,64,1": "oak_fence", "2,64,-1": "oak_fence", ...(walled ? WALL : {}) },
   });
   const navigation = createNavigationRuntime(h.bot);
   const added = listenersAddedSince(h.bot._client);
@@ -63,8 +71,15 @@ function gateYard(tps: number, open = true, timePacketYet = true) {
       h.server.setLag(LOST_MS);
       const off = h.server.onPacket("block_place", () => { h.server.setLag(0); off(); });
     },
+    /** The gates of each `keepLeftOpen` call from here on, in order; the navigator still keeps them. */
+    handOvers(): unknown[] {
+      const calls: unknown[] = [];
+      const keep = navigation.keepLeftOpen;
+      Object.assign(navigation, { keepLeftOpen: (gates: Parameters<typeof keep>[0]) => { calls.push(gates); return keep(gates); } });
+      return calls;
+    },
     async walk(x: number): Promise<void> {
-      const walked = await clock.settle(runner.run(createNavigateAction(h.bot, navigation), { x, y: 64, z: 0, range: 0 }), SETTLE_MS);
+      const walked = await clock.settle(runner.run(createNavigateAction(h.bot, navigation), { x, y: 64, z: 0, range: 0, dig: false, scaffold: false }), SETTLE_MS);
       assert.equal(walked.result.status, "succeeded", JSON.stringify(walked.result));
     },
     // T6: every test ends with no listener of the server's block packets and no timer left.
@@ -122,6 +137,7 @@ for (const tps of RATES) {
     await using y = gateYard(tps);
     const off = y.h.server.onPacket("block_place", () => { y.h.server.stop(); off(); });
     assert.match(errorOf(await y.run(false)), UNKNOWN);
+    const calls = y.handOvers();
     for (const call of ["second", "third"]) {
       const from = y.clock.now();
       const result = await y.run(false);
@@ -130,6 +146,7 @@ for (const tps of RATES) {
       assert.equal(y.uses(), 1, `the ${call} call sent a use to a stopped server`);
       assert.ok(y.clock.now() - from <= HOLD_WALL_MS + 100, `the ${call} call took ${y.clock.now() - from} ms`);
     }
+    assert.deepEqual(calls, [], "a call that sent nothing handed a use over");
     y.h.server.resume();
     await y.advance(200);
     assert.equal(y.open(), false, "the late answer shut it");
@@ -237,18 +254,46 @@ for (const tps of RATES) {
     assert.deepEqual(y.h.server.packets.map(({ name }) => name), ["block_dig", "entity_action", "block_place", "arm_animation"]);
   });
 
-  test(`a cancel during the hold ends cancelled with nothing sent ${at}`, async () => {
-    await using y = gateYard(tps);
-    y.h.server.setLag(5_000);
-    await y.cut(false);
-    const cancel = new AbortController();
-    const held = y.start(false, cancel.signal);
-    await y.advance(10);
-    cancel.abort(new Error("stop it"));
-    const result = await y.clock.settle(held, SETTLE_MS);
-    assert.deepEqual(receiptOf(result), { status: "cancelled", open: true, changed: false });
-    assert.equal(errorOf(result), "stop it", "nothing was sent: no GATE_STATE_UNKNOWN");
-    assert.equal(y.uses(), 1);
+  for (const asked of [false, true]) {
+    test(`a cancel during the hold of ${asked ? "an open" : "a shut"} ends cancelled with nothing sent and nothing handed over ${at}`, async () => {
+      await using y = gateYard(tps);
+      y.h.server.setLag(5_000);
+      await y.cut(false);
+      const calls = y.handOvers();
+      const cancel = new AbortController();
+      const held = y.start(asked, cancel.signal);
+      await y.advance(10);
+      cancel.abort(new Error("stop it"));
+      const result = await y.clock.settle(held, SETTLE_MS);
+      assert.deepEqual(receiptOf(result), { status: "cancelled", open: true, changed: false });
+      assert.equal(errorOf(result), "stop it", "nothing was sent: no GATE_STATE_UNKNOWN");
+      assert.equal(y.uses(), 1);
+      assert.deepEqual(calls, []);
+    });
+  }
+
+  // Plan 2026-12-22-gate-owed T2 (review 2026-12-22-p4-level6-e s11 F5): an opening with no answer is known to the navigator too.
+  test(`an open cut after its packet, then a shut at once: the shut waits for the opening and the gate ends shut ${at}`, async () => {
+    await using y = gateYard(tps, false);
+    y.h.server.setLag(1_000);
+    assert.equal((await y.cut(true)).status, "cancelled");
+    const shut = await y.run(false);
+    y.h.server.setLag(0);
+    await y.advance(200);
+    assert.deepEqual(receiptOf(shut), { status: "succeeded", open: false, changed: true });
+    assert.equal(y.uses(), 2);
+    assert.equal(y.open(), false, "a shut that says succeeded leaves the gate shut");
+  });
+
+  test(`an open cut after its packet, then a walk through the gate: the one use, and the gate stays open ${at}`, async () => {
+    await using y = gateYard(tps, false, true, true);
+    y.h.server.setLag(1_000);
+    await y.cut(true);
+    await y.walk(4);
+    y.h.server.setLag(0);
+    await y.advance(200);
+    assert.equal(y.uses(), 1, "the walk used a gate whose opening was on its way, or shut a gate somebody asked to be open");
+    assert.equal(y.open(), true);
   });
 
   test(`another gate's unanswered use, and one of another dimension, hold nothing ${at}`, async () => {
@@ -277,24 +322,29 @@ for (const tps of RATES) {
     assert.equal(y.uses(), 1);
   });
 
-  for (const [asked, from, handed] of [[false, true, 1], [true, false, 0]] as const) {
-    test(`an unanswered ${asked ? "opening is not handed to the navigator" : "shut is handed to the navigator once"} ${at}`, async () => {
+  for (const [asked, from, name, handed] of [
+    [false, true, "shut is handed to the navigator once", { ...GATE, unanswered: "closing" }],
+    [true, false, "opening is handed to the navigator once, owed no close", { ...GATE, unanswered: "opening", owed: false }],
+  ] as const) {
+    test(`an unanswered ${name} ${at}`, async () => {
       await using y = gateYard(tps, from);
-      const calls: unknown[] = [];
-      const keep = y.navigation.keepLeftOpen;
-      Object.assign(y.navigation, { keepLeftOpen: (gates: Parameters<typeof keep>[0]) => { calls.push(gates); return keep(gates); } });
+      const calls = y.handOvers();
       y.loseNextAnswer();
       assert.match(errorOf(await y.run(asked)), UNKNOWN);
-      assert.deepEqual(calls, handed === 1 ? [[{ ...GATE, unanswered: "closing" }]] : []);
+      assert.deepEqual(calls, [[handed]]);
     });
   }
 
-  for (const [name, end] of [["ends unanswered", "lost"], ["is cancelled", "cut"]] as const) {
-    test(`a shut that ${name} in another dimension is not handed over ${at}`, async () => {
-      await using y = gateYard(tps);
+  for (const [asked, name, end] of [
+    [false, "a shut that ends unanswered", "lost"],
+    [false, "a shut that is cancelled", "cut"],
+    [true, "an open that ends unanswered", "lost"],
+  ] as const) {
+    test(`${name} in another dimension is not handed over ${at}`, async () => {
+      await using y = gateYard(tps, !asked);
       y.h.server.setLag(LOST_MS);
       const off = y.h.server.onPacket("block_place", () => { y.h.bot.game.dimension = "the_nether"; off(); });
-      const result = end === "lost" ? await y.run(false) : await y.cut(false);
+      const result = end === "lost" ? await y.run(asked) : await y.cut(asked);
       assert.match(errorOf(result), UNKNOWN);
       assert.equal(y.navigation.awaitsUse(GATE), false, "the gate of another dimension was kept where the bot is now");
       y.h.bot.game.dimension = "overworld";

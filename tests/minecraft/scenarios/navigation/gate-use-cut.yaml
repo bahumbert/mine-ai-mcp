@@ -13,6 +13,9 @@ description: >-
   Then (plan 2026-12-22-level6-e-fixes Task T1) a `use_gate` shut cut on its use, and a second shut at once while the answer is held: G the
   cut sent its use, H the second succeeds, I it sends no use, J the gate reads shut. Red on the code before Task T1 (the second sends a use,
   which opens the gate again).
+  Then (plan 2026-12-22-gate-owed Task T2) a `use_gate` opening cut on its use: K a shut asked at once while the answer is held succeeds with
+  one use of its own and the gate reads shut; cut again, L a walk through at once sends no use and leaves the gate open; then a walk back with no
+  use and a shut from there with one. Red on the code before Task T2 (K: the shut sends none and the gate ends open).
 
 reset:
   # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
@@ -37,11 +40,12 @@ client:
   args: [client-host.ts, drivers/gate-use-cut.ts]
 
 params:
-  # Arena-local cells. Runs 1, 3 and 4 walk through the gate; run 2 walks back, within reach of the gate at its first step.
+  # Arena-local cells. Runs 1, 3 and 4 walk through the gate; run 2 walks back, within reach of the gate at its first step; phase 4 walks to
+  # `away` from `beside`, through the gate.
   gate: { x: 0, y: -60, z: 0 }
   through: { x: 4, y: -60, z: 0 }
   away: { x: -5, y: -60, z: 0 }
-  # Within reach of the gate and clear of its cell, for `use_gate` (phase 3).
+  # Within reach of the gate and clear of its cell, for `use_gate` (phases 3 and 4).
   beside: { x: 2, y: -60, z: 0 }
 
 # The scene's two waits on purpose (each held answer, about 40 server ticks at most) are far under the joined 520-tick guard, which stays (S1);
