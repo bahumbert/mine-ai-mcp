@@ -55,6 +55,13 @@ export function bedPocketWorld(h: FakeHarness, { floorY, dir }: { floorY: number
   return { feet, foot, head };
 }
 
+/** Stone on every side of the red bed at 2,64,0 (head 3,64,0) and over it: no standing place sees it. */
+export function shelledBed(): Record<string, FakeCell> {
+  const cells: Record<string, FakeCell> = {};
+  for (let x = 1; x <= 4; x += 1) for (let z = -1; z <= 1; z += 1) for (const y of [64, 65]) cells[`${x},${y},${z}`] = "stone";
+  return { ...cells, ...bedCells("red_bed", new Vec3(2, 64, 0)) };
+}
+
 /** Stone walls around a bot standing at the origin: every cell of x, z in -5..5 and y 64..66, but its own two cells. */
 export function walledCells(): Record<string, string> {
   const cells: Record<string, string> = {};

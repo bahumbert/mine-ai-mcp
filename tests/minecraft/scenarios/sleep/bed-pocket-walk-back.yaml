@@ -2,9 +2,9 @@ template: ../../templates/flat-single-action.yaml
 name: sleep-bed-pocket-walk-back
 tags: [regression, exclusive]
 description: >-
-  An own pocket bed 6 blocks off at night, with no bed carried: the sleep walks back to it and either fails as
-  unreachable, or sleeps to the morning and takes the bed back. The real server takes the bed use through the pocket
-  wall and wakes the sleeper inside the pocket, so the take-back succeeds.
+  An own pocket bed 6 blocks off at night, with no bed carried, the pocket left closed by the teleport: the sleep walks
+  back to it and either fails as unreachable, or sleeps to the morning and takes the bed back. The server would take a
+  bed use through the pocket wall; `sleep` does not send one from where the bed is not seen (owner 2026-12-21).
 client:
   command: bun
   cwd: ../..

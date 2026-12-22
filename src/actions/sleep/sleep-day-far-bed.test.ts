@@ -91,7 +91,7 @@ for (const [timeOfDay, walks] of [[BEDTIME_START_TICK - 1, false], [BEDTIME_STAR
   });
 }
 
-// The line is `approachBed`'s own: a bed within 3.2 blocks is used with no walk, one farther needs it (BED_USE_DISTANCE).
+// The line is `approachBed`'s own: a bed within 3.2 blocks and in sight is used with no walk, one farther needs it (BED_USE_DISTANCE).
 // A day thunderstorm walks too: the `bed-walk.test.ts` rows run it at both rates.
 for (const [footX, used] of [[3, true], [4, false]] as const) {
   test(`by day a free bed ${footX} blocks off is ${used ? "used from where the bot stands" : "named, not walked to"}`, async () => {

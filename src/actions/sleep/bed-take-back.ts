@@ -17,7 +17,7 @@ import { isBedBlock } from "./bed-placement.js";
 import { type BedTakeBack, type SleepEvidence, type SleepResult, sleepOutcomes } from "./contract.js";
 import { type OwnBed, bedCells, forgetOwnBed, ownBedAt, whileTakingBackBed } from "./own-beds.js";
 import { sleepingPositionOf } from "./sleeper-metadata.js";
-import { BED_ROUTE_TICKS_PER_BLOCK, approachBed } from "./sleep.js";
+import { BED_ROUTE_TICKS_PER_BLOCK, walkToBed } from "./bed-walk.js";
 
 // Real 1.21.4 at 20 and 10 tps, 2026-12-07 (facts "Bed break", "Bed occupied at wake").
 /** The half dug. Either half's break takes both and drops one bed item at the head cell (contract check `bed-break`). */
@@ -330,7 +330,8 @@ async function digBed(bot: Bot, navigation: NavigationRuntime, state: TakeBackSt
 async function walkBackToBed(bot: Bot, navigation: NavigationRuntime, bed: OwnBed, signal?: AbortSignal): Promise<string | null> {
   const block = bot.blockAt(bed.head);
   if (!block || bot.entity.position.distanceTo(bed.head) <= WALK_BACK_DISTANCE) return null;
-  const routeFailure = await approachBed(bot, navigation, block, signal);
+  // A take-back digs and uses nothing: near is enough, seen or not.
+  const routeFailure = await walkToBed(bot, navigation, block, signal);
   return routeFailure === null ? null : `could not walk back to the bed: ${routeFailure}`;
 }
 

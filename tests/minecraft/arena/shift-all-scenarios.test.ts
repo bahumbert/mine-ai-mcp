@@ -74,6 +74,9 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/sleep/bed-day-taken-back.yaml", /exclusive/u],
   ["scenarios/sleep/bed-pocket-walk-back.yaml", /exclusive/u],
   ["scenarios/sleep/bed-pocket-walk-back-underground.yaml", /exclusive/u],
+  // A bed behind a house wall or in the next room, used at night: the time, the daylight cycle and the sleeping share are the whole server's.
+  ["scenarios/sleep/bed-behind-house-wall.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-in-next-room.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded-10.yaml", /exclusive/u],
   ["scenarios/drop/recover-old-pile.yaml", /exclusive/u],
