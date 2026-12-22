@@ -293,11 +293,13 @@ test("a leg's expect.error is a regular expression source the scene reads, and a
 
 test("a leg's answer is held to the scene's expect.error, and a wrong leg keeps the whole answer in its detail", async () => {
   const answering = (summary: string): ScenarioContext["call"] => async (action) => ({ action, durationMs: 0, result: { status: "failed", error: summary } as const, summary });
+  // No scene expects a failure now, so the leg's expectation is the case's own, on the door scene's first leg.
+  const wantsSlow = <Leg extends { expect: object }>(leg: Leg) => ({ ...leg, expect: { ...leg.expect, status: "failed" as const, error: "\\[NAVIGATION_SLOW\\]" } });
   const slow = await legRig("door-over-pit", { call: answering("[NAVIGATION_SLOW] x") });
-  assert.equal((await runLeg(slow.context, slow.params, slow.leg)).ok, true);
+  assert.equal((await runLeg(slow.context, slow.params, wantsSlow(slow.leg))).ok, true);
   const summary = `${"x".repeat(400)} [NAVIGATION_TARGET_UNSUPPORTED]`;
   const other = await legRig("door-over-pit", { call: answering(summary) });
-  const outcome = await runLeg(other.context, other.params, other.leg);
+  const outcome = await runLeg(other.context, other.params, wantsSlow(other.leg));
   assert.equal(outcome.ok, false);
   assert.deepEqual(outcome.detail.wrong, ["the answer does not match /\\[NAVIGATION_SLOW\\]/"]);
   assert.equal(outcome.detail.summary, summary);

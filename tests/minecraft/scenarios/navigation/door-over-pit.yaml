@@ -4,9 +4,9 @@ tags: [regression]
 description: >-
   Plan 2026-12-21-walk-hang Task 2, the live shape of run 4 (analysis 2026-12-21-walk-hang). Lena's door on the natural terrain
   (x -442..-428, z 170..184 of the start world, shifted by x +440, y -126, z -179), a closed door over a 4-block pit, a water
-  bucket and no building block. Proves: the walk to the door ends by itself after a reflex loop, as `[NAVIGATION_SLOW]`, and the
-  next call from where it ended finishes. Leg 1's `expect.status: failed` flips if a later change makes the door reachable: then
-  leg 1 becomes `succeeded` and loses its `error` (O3).
+  bucket and no building block. Proves: the jump onto the door, whose head grazes the wall for a tick, is not read as a fall
+  while the route holds forward: the walk to the door arrives, and the next call from where it ended finishes (amendment
+  2026-12-21-walk-hang-a1; before it, leg 1 ended `[NAVIGATION_SLOW]` after a loop of fall saves).
 reset:
   - "fill -16 -56 -16 20 -40 16 air"
   - "fill -16 -63 -16 20 -58 16 dirt"
@@ -221,8 +221,7 @@ params:
       call: { action: navigate, input: { x: 4, z: -1, near_y: -56, range: 1, dig: true, scaffold: true } }
       openFloor: true
       expect:
-        status: failed
-        error: "\\[NAVIGATION_SLOW\\]"
+        status: succeeded
     - name: out-of-the-pit
       call: { action: navigate, input: { x: 4, z: -8, near_y: -56, range: 1, dig: true, scaffold: true } }
       openFloor: true
@@ -232,6 +231,6 @@ params:
         endWithin: { at: [4, -56, -8], radius: 1.6 }
 goal:
   kind: all
-  timeout: 320
+  timeout: 120
   goals:
     - { kind: completion, who: Actor }

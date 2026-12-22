@@ -55,7 +55,7 @@ export function observeFall(context: ScenarioContext) {
   const sources = new Map<string, { cell: Vec3; opened: Stamp; closed?: Stamp }>();
   const water = new Set<string>();
   const witness = {
-    blasts: 0, velocities: 0, fallHits: 0, wet: false, armed: false, death: death.signal, sources, water,
+    blasts: 0, dropped: false, velocities: 0, fallHits: 0, wet: false, armed: false, death: death.signal, sources, water,
     drained: undefined as Stamp | undefined,
     approach: undefined as ReturnType<typeof fallPose> | undefined,
     pour: undefined as (Stamp & ReturnType<typeof fallPose> & { rotation: unknown }) | undefined,
@@ -66,7 +66,7 @@ export function observeFall(context: ScenarioContext) {
   };
   const onDeath = () => death.abort(new Error("Actor died during the native fall rescue."));
   const physics = () => {
-    if (!witness.blasts) return;
+    if (!witness.blasts && !witness.dropped) return;
     if (!witness.pour && !bot.entity.onGround && bot.entity.velocity.y < 0) witness.approach = fallPose(bot);
     sampleWetLanding(bot, witness, stamp);
   };
@@ -108,13 +108,15 @@ export function observeFall(context: ScenarioContext) {
     .on("block_change", change).on("multi_block_change", multiChange);
   const write = client.write;
   client.write = function(name, data) {
-    if (witness.blasts && name === "use_item") {
+    if ((witness.blasts || witness.dropped) && name === "use_item") {
       if (bot.heldItem?.name === "water_bucket") witness.pour ??= { ...stamp(), ...fallPose(bot), rotation: data.rotation };
       if (bot.heldItem?.name === "bucket") witness.scoop ??= stamp();
     }
     return write.call(this, name, data);
   };
-  return { witness, [Symbol.dispose]() {
+  /** A fall the scene starts itself (no blast): arms the same sends and samples as a blast does. */
+  const drop = () => { witness.dropped = true; };
+  return { witness, drop, [Symbol.dispose]() {
     client.write = write;
     bot.off("death", onDeath).off("physicsTick", physics);
     client.off("explosion", blast).off("entity_velocity", velocity).off("damage_event", damage)

@@ -126,6 +126,8 @@ const OWN_TEST = new Set([
   "bamboo-offset-stance.ts", // its cell follows the lane's absolute coordinates, so no zero run shifts into it; bamboo-offset-stance.test.ts runs it in a lane.
   "footing-cooldown-fight.ts", // takes no coordinate: the pedestal, the landing and the zombie are `~`-relative to the actor (@s) and its params hold none; the stand-in actor holds no starting weapon, which the driver asserts before its first chat.
   "evade-measure.ts", // evade-measure.test.ts runs it in a lane: framed order target and summons, with the resistance effect the stand-in cannot give.
+  "floor-drop-rescue.ts", // floor-drop-rescue.test.ts reads its params in lane (64, 1536) (arenaPoint, arenaActionInput) and refuses a typo; the stand-in cannot fall.
+  "wall-graze-jump.ts", // wall-graze-jump.test.ts reads its params in lane (64, 1536) (arenaPoint, arenaActionInput) and refuses a typo and gap 3; the stand-in cannot fall.
   "measure-farmland.ts", // measure-farmland.test.ts runs both parts in a lane to their end on a fake clock, with a chat stand-in that answers its queries; this census stand-in answers none of the chat queries, so it cannot see them.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
