@@ -43,7 +43,7 @@ for (const tps of RATES) {
     assert.match(failure(result), /^\[BED_OUT_OF_REACH_BY_DAY\] /);
     assert.match(failure(result), /It is day, so no one sleeps; you carry no bed and none is within reach\./);
     assert.match(failure(result), /The nearest free bed stands at 12,64,0, 12\.0 blocks away and at your height\./);
-    assert.match(failure(result), /Your respawn point is unchanged\. At night, or in a thunderstorm, this call walks to the nearest free bed itself\. By day, go there and call sleep again: it then sets that bed as your respawn point, or takes it back if sleep itself placed it outside a protected region\.$/);
+    assert.match(failure(result), /Your respawn point is unchanged\. At night, or in a thunderstorm, this call walks to the nearest free bed itself\. By day, go there and call sleep again: it then sets that bed as your respawn point, or takes it back if sleep itself placed it outside every safe zone\.$/);
   });
 }
 

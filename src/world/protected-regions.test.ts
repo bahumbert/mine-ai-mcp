@@ -12,6 +12,7 @@ import {
   regionChangeRefusal,
   regionIndexSize,
   regionRefusalText,
+  safeZoneRegionAt,
   setProtectedRegionsProvider,
   withoutOwnPlots,
   type ProtectedRegion,
@@ -76,6 +77,20 @@ test("cells outside every region come first, the bot's own region's next, a fore
   const bot = botWith([own, foreign]);
   const cells = [{ x: 20, y: 65, z: 1 }, { x: 11, y: 65, z: 1 }, { x: 0, y: 65, z: 1 }, { x: 1, y: 65, z: 1 }];
   assert.deepEqual(cellsOutsideRegionsFirst(bot, cells).map((cell) => cell.x), [0, 1, 11, 20]);
+});
+
+test("safeZoneRegionAt skips the bot's own farm and pen plots, still finds a built box inside one, and keeps the home plot and the others' regions", () => {
+  const plot = (kind: "home" | "farm" | "pen", regionId: number, owner = "Ayla"): ProtectedRegion =>
+    ({ ...house, regionId, owner, label: kind, plot: { kind, centre: { x: 3, y: 64, z: 2 } }, landId: null });
+  const builtBox: ProtectedRegion = { ...house, regionId: 5, label: "built box", min: { x: 2, y: 64, z: 1 }, max: { x: 4, y: 66, z: 3 } };
+  for (const kind of ["farm", "pen"] as const) {
+    assert.equal(safeZoneRegionAt(botWith([plot(kind, 4)]), insideHouse), null, `own ${kind} plot`);
+    assert.equal(safeZoneRegionAt(botWith([plot(kind, 4), builtBox]), insideHouse), builtBox, `built box inside own ${kind} plot, listed after it`);
+    assert.equal(safeZoneRegionAt(botWith([plot(kind, 4, "Tom")]), insideHouse)?.regionId, 4, `${kind} plot of another owner`);
+  }
+  assert.equal(safeZoneRegionAt(botWith([plot("home", 6)]), insideHouse)?.regionId, 6, "own home plot");
+  assert.equal(safeZoneRegionAt(botWith([builtBox]), insideHouse), builtBox, "own built box");
+  assert.equal(safeZoneRegionAt(botWith([]), insideHouse), null);
 });
 
 /** A reference walk: the first region in array order that holds the cell, skipping the exempt owner's. */

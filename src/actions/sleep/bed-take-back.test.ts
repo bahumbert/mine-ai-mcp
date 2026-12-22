@@ -5,16 +5,17 @@ import { Vec3 } from "vec3";
 import { createNavigationRuntime, type NavigationRuntime } from "../../navigation/index.js";
 import type { FakeHarness } from "../../test-support/fake-bot/index.js";
 import { startOwnPlacement } from "../../world/index.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { personalRespawnObservation, retainRespawnKnowledge } from "../portal-entry/respawn-knowledge.js";
-import { BED_WAKE_OCCUPIED_TICKS, pickupTimeoutMs } from "./bed-take-back.js";
+import { BED_WAKE_OCCUPIED_TICKS, bedTakeBackOperations, finishTakeBack, pickupTimeoutMs, takeBackStateOf } from "./bed-take-back.js";
 import { SLEEP_DESCRIPTION, type SleepResult, sleepOutcomes } from "./contract.js";
 import { ownBedAt } from "./own-beds.js";
 import { executeSleep, type SleepMemory } from "./sleep.js";
 import {
   AT_HEAD, BED, DAY, FOOT, HEAD, NIGHT, RATES, REGION_TEXT, SETTLE_MS, type Facing,
   assertBrokenNotTaken, assertNotBroken, assertStayed, assertTaken, bedCells, bedPocketWorld, breakBedAtWake, carried, digStarts, freeAfter,
-  holdDrop, itemsLying, leftoverCheck, names, night, oneSleep, ownBedNight, region, sentToCells, setBed, sleepOnce, watchedTakeBack,
+  holdDrop, itemsLying, leftoverCheck, names, night, oneSleep, ownBedNight, ownPlot, region, sentToCells, setBed, sleepOnce, watchedTakeBack,
 } from "./sleep-fixtures.test.js";
 import { DROP_BOUND } from "./bed-take-back-fixtures.test.js";
 
@@ -77,6 +78,37 @@ for (const tps of RATES) {
     assert.equal(personalRespawnObservation(h.bot), null);
     assert.equal(result.sleep?.respawnSet, false);
   });
+
+  test(`an own bed on the bot's own farm plot is taken back, not kept as in a region, at ${tps} tps`, async () => {
+    const h = ownBedNight(tps);
+    ownPlot(h, "farm");
+    assertTaken(h, await oneSleep(h), `own farm plot at ${tps} tps`);
+  });
+
+  for (const [what, block, height] of [["house wall", "oak_planks", 2], ["pen fence", "oak_fence", 1]] as const) {
+    test(`a take-back never digs the bot's own ${what} to reach its bed, at ${tps} tps`, async () => {
+      // The bot inside its own built box (x -7 to 0), its bed just outside the east wall at x 0, the box open on the west side only.
+      const wall: Record<string, string> = {};
+      const put = (x: number, z: number) => { for (let y = 64; y < 64 + height; y += 1) wall[`${x},${y},${z}`] = block; };
+      for (let z = -4; z <= 4; z += 1) { put(0, z); if (z !== 0) put(-7, z); }
+      for (let x = -6; x <= -1; x += 1) { put(x, -4); put(x, 4); }
+      const h = ownBedNight(tps, { cells: wall, position: { x: -1, y: 64, z: 0 } });
+      setProtectedRegionsProvider(h.bot, () => [{
+        regionId: 2, dimension: "overworld", owner: h.bot.username, label: "box", min: { x: -7, y: 63, z: -4 }, max: { x: 0, y: 67, z: 4 },
+        landId: null,
+      }]);
+      using _timers = h.clock.install();
+      await using navigation = createNavigationRuntime(h.bot);
+      const state = takeBackStateOf(h.bot, h.bot.blockAt(HEAD)!)!;
+      const done = await h.clock.settle(finishTakeBack(h.bot, state, bedTakeBackOperations(h.bot, navigation), {}), SETTLE_MS);
+      assert.equal(done.takeBack.outcome, "taken", JSON.stringify(done.takeBack));
+      const broken = Object.keys(wall).filter((key) => {
+        const [x, y, z] = key.split(",").map(Number);
+        return h.bot.blockAt(new Vec3(x!, y!, z!))?.name !== block;
+      });
+      assert.deepEqual(broken, [], "the own built box stands");
+    });
+  }
 
   test(`the answer is the morning sentence then the taken sentence, with no collect_block request, at ${tps} tps`, async () => {
     const h = ownBedNight(tps);
@@ -520,6 +552,6 @@ for (const tps of RATES) {
 
 test("the sleep description says a bed outside every protected region is taken back by day too, not that it stays", () => {
   assert.match(SLEEP_DESCRIPTION, /after a night slept to the morning, or when a later sleep call by day would use it \(it is then taken back, not used\)/);
-  assert.match(SLEEP_DESCRIPTION, /A bed inside a protected region stays\./);
+  assert.match(SLEEP_DESCRIPTION, /A bed inside a safe zone stays\./);
   assert.doesNotMatch(SLEEP_DESCRIPTION, /by day, or inside a protected region, the bed stays/);
 });

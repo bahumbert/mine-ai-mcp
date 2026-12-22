@@ -129,7 +129,7 @@ function noFootprintError(search: BedSearch, radius: number): string {
   return (
     `No nearby supported 2-block flat ground found to place a bed (of ${search.origins} footprints within ${radius} blocks ` +
     `along each axis and 1 up or down: ${describeBedMisses(search.misses)}): go_to two dry clear cells side by side on ` +
-    "full blocks inside a protected region you may build in, and call sleep again."
+    "full blocks inside a safe zone (a protected region you may build in, not your own farm or pen plot), and call sleep again."
   );
 }
 
@@ -191,6 +191,6 @@ export async function placeCarriedBed(
   return {
     kind: "failed",
     reason: "placement_failed",
-    error: `Failed to place bed in nearby candidate locations: ${lastError}; move to another spot a bed may go (a protected region you may build in, or a closed pocket) and call sleep again.`,
+    error: `Failed to place bed in nearby candidate locations: ${lastError}; move to another spot a bed may go (a safe zone: a protected region you may build in, not your own farm or pen plot; or a closed pocket) and call sleep again.`,
   };
 }

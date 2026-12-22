@@ -1,4 +1,4 @@
-/** A bed `sleep` placed outside every protected region is broken and carried again, after a night slept to the morning or by day (specs 2026-12-07-l4b-bed-take-back D1-D3 and -shelter-bed D3, owner exceptions to Rule #0). */
+/** A bed `sleep` placed outside every safe zone (`safe-zone.ts`) is broken and carried again, after a night slept to the morning or by day (specs 2026-12-07-l4b-bed-take-back D1-D3 and -shelter-bed D3, owner exceptions to Rule #0). */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
@@ -312,7 +312,9 @@ async function digBed(bot: Bot, navigation: NavigationRuntime, state: TakeBackSt
   const { bed } = state;
   const { x, y, z } = bed[BED_DROP_HALF];
   state.digStarted = true;
-  const request = { ...parseCollectBlockRequest({ block_name: bed.name, x, y, z, scaffold: false }), maxBreaks: 1 };
+  // The bed may stand on the bot's own farm or pen plot (no safe zone there, so it is taken back): the dig and its route
+  // open those plots only, never the built boxes on them (no hole in its own house or pen fence).
+  const request = { ...parseCollectBlockRequest({ block_name: bed.name, x, y, z, scaffold: false }), maxBreaks: 1, openOwnPlots: true };
   try {
     // With one break allowed the collect ends before the drop can be picked up: its `partial` is no verdict here.
     const collected = await collectBlock(bot, navigation, request, context);

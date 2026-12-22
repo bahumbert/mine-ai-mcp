@@ -45,7 +45,7 @@ function inUsableSafeZone(bot: Bot, foot: Vec3, head: Vec3): boolean {
   return usableSafeZoneAt(bot, foot) !== null && usableSafeZoneAt(bot, head) !== null;
 }
 
-/** Whether a standing bed, from either of its halves, lies wholly in a safe zone the bot may build in. */
+/** Whether a standing bed, from either of its halves, lies wholly in a safe zone (not the bot's own farm or pen plot). */
 export function standsInUsableSafeZone(bot: Bot, bed: WorldBlock): boolean {
   const { foot, head } = bedCells(bed);
   return inUsableSafeZone(bot, foot, head);

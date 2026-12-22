@@ -9,6 +9,7 @@ import { type FakeBotOptions, type FakeCell, type FakeHarness, createFakeBot, cr
 import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
 import { useNativeDigging } from "../../test-support/fake-bot/native-digging.js";
 import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
+import { plotBox } from "../../world/plots.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { personalRespawnObservation } from "../portal-entry/respawn-knowledge.js";
@@ -147,6 +148,16 @@ export const itemsLying = (h: FakeHarness) => Object.values(h.bot.entities).filt
 export const region = (h: FakeHarness, min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }) =>
   setProtectedRegionsProvider(h.bot, () => [{ regionId: 7, dimension: "overworld", owner: h.bot.username, label: "camp", min, max }]);
 export const REGION_TEXT = "protected region #7 'camp' (owner TestBot)";
+
+/** A plot of the bot's own land, centred four cells off the bot (the store's row: a plot, no built box). */
+const PLOT_CENTRE = { x: 4, y: 64, z: 4 };
+export function ownPlot(h: FakeHarness, kind: "home" | "farm" | "pen"): void {
+  const box = plotBox(kind, PLOT_CENTRE);
+  setProtectedRegionsProvider(h.bot, () => [{
+    regionId: 1, dimension: "overworld", owner: h.bot.username, label: kind, min: box.min, max: box.max,
+    plot: { kind, centre: PLOT_CENTRE }, landId: null,
+  }]);
+}
 
 /**
  * Both halves are broken by someone else as she wakes. The server stops with it: the fake clears `occupied` a tick after

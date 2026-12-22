@@ -1312,14 +1312,15 @@ with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
 `[BED_NIGHT_NOT_OVER]`: still in bed when the wait ended). The wait counts
 server ticks, so a slow server gets the same game time.
 A carried bed is placed only inside a
-protected region you may build in or in a closed pocket underground; elsewhere the call uses a free bed standing in
-such a region, else answers `[BED_NO_SAFE_ZONE]`. Before it sleeps in a bed it placed outside every protected region, it
+safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground;
+elsewhere the call uses a free bed standing in a safe zone, else answers `[BED_NO_SAFE_ZONE]`. Before it sleeps in a bed
+it placed outside every safe zone, it
 closes a roof opened over its head with a carried building block, if it has one (only that one cell, and only when the
 rest of the pocket around the bed is closed). The answer then names that block and its cell in `roofClosed`, and says
 so in a sentence (a cancelled call carries no evidence, so it names neither). After a night slept to the morning, a bed that `sleep` itself placed
-outside every protected region is broken and carried again (`bedTakeBack` says the outcome). A later `sleep` call by
+outside every safe zone is broken and carried again (`bedTakeBack` says the outcome). A later `sleep` call by
 day that would use such a bed standing in reach takes it back instead where possible (`succeeded` whatever the outcome, which `bedTakeBack` says; `respawnSet` false). A bed inside a
-protected region, or placed another way, stays.
+safe zone, or placed another way, stays.
 Defined in [src/actions/sleep/contract.ts](../../src/actions/sleep/contract.ts).
 
 ### `raw_action`

@@ -262,6 +262,11 @@ export interface CollectBlockRequest {
    * crafting table left in a zone she was leveling).
    */
   ignoreOwnRegions?: boolean;
+  /**
+   * Internal, never from the tool input: the route may dig and step in the bot's own plots, but never in the boxes built
+   * on them (a bed take-back that must reach a bed on its own farm, not a hole in its house).
+   */
+  openOwnPlots?: boolean;
 }
 
 export function parseCollectBlockRequest(input: unknown): CollectBlockRequest {

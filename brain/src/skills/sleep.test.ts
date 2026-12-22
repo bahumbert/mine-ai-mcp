@@ -5,6 +5,7 @@ import test from "node:test";
 import { sleepOutcomes, type SleepEvidence } from "#src/actions/sleep/contract.js";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
+import { plotBox } from "../../../src/world/plots.ts";
 import { SERVER_CLOCK_STOPPED_MS } from "../../../src/world/world-age.ts";
 import type { ShelterHole } from "../shelter/resume.ts";
 import { runStep, type SkillContext } from "../skills.ts";
@@ -13,7 +14,7 @@ import { homePlot, shelterRuntime } from "./dig-shelter-fixture.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 /** The runtime's refusal outside every safe zone (spec 2026-12-07-l4b-shelter-bed D2; part 2 sends it). */
-const NO_SAFE_ZONE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a protected region you may build in or in a closed pocket underground.";
+const NO_SAFE_ZONE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground.";
 
 /** The step's detail when a refused `sleep` starts no shelter: the refusal, then what this step does at night. */
 const NOT_DUG = `${NO_SAFE_ZONE} At night, sleep digs a pocket for your carried bed itself where the ground allows.`;
@@ -192,9 +193,21 @@ test("the bed shelter keeps out of the step's protected areas", async () => {
   assert.deepEqual(tools(runtime), ["sleep"]);
 });
 
-test("the bed shelter is dug on her own home plot", async () => {
+// The runtime answers the home plot as it does on level ground with no room (`bed-placement.ts`): a placement failure, the
+// home rule's words, not BED_NO_SAFE_ZONE (review 2026-12-22 SF1: the fake answers what the runtime answers there).
+const HOME_REFUSAL = "[BED_PLACEMENT_FAILED] No bed footprint within 4 blocks is allowed (of 9: 9 refused at home). At home a bed never goes by the door or where it would cut a room off: step further inside, or to another part of your home, and call sleep again.";
+test("on her own home plot with no room the refusal is the placement failure: no shelter dig", async () => {
   const runtime = bedRuntime(13_000);
-  assert.deepEqual(await untilFirstDig(runtime, undefined, { self: "Ayla", areas: [homePlot("Ayla")] }), { status: "stopped" });
+  runtime.failNext.sleep = { error: HOME_REFUSAL };
+  assert.deepEqual(await runSleep(runtime, { self: "Ayla", areas: [homePlot("Ayla")] }), { status: "failed", detail: HOME_REFUSAL });
+  assert.deepEqual(tools(runtime), ["sleep"]);
+});
+
+test("on her own farm plot the bed shelter is dug: the runtime refuses a bed there with BED_NO_SAFE_ZONE", async () => {
+  const runtime = bedRuntime(13_000);
+  const centre = { x: 0, y: 64, z: 0 };
+  const farm = { regionId: 1, label: "farm", owner: "Ayla", plot: { kind: "farm" as const, centre }, ...plotBox("farm", centre) };
+  assert.deepEqual(await untilFirstDig(runtime, undefined, { self: "Ayla", areas: [farm] }), { status: "stopped" });
   assert.deepEqual(tools(runtime), ["sleep", "raw_action"]);
 });
 

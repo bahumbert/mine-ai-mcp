@@ -185,6 +185,15 @@ export function anyRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null
 }
 
 /**
+ * The first row holding the cell that is a bed's safe zone: any row but the bot's own farm and pen plots, whose open
+ * ground is no shelter (review 2026-12-22 SF1). Their built boxes, the home plot and other owners' rows still count.
+ */
+export function safeZoneRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
+  return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
+    (region) => isOwnPlot(region, bot.username) && region.plot?.kind !== "home");
+}
+
+/**
  * The first row holding the cell that blocks the bot there: another owner's row of any kind, or the bot's own row with
  * no plot (a built box). The bot's own plot never blocks, so its animals and its water are free on its own land.
  */

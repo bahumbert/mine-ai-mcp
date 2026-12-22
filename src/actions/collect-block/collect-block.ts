@@ -33,7 +33,7 @@ import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
 import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
 import { showTargets } from "./collection-highlights.js";
-import { createCollectionMovements } from "./collection-movements.js";
+import { createCollectionMovements, ownRegionOptions } from "./collection-movements.js";
 import {
   caveCollectionLines, createCollectionCaves, endOnCaveRefusal, createCollectionSubstitutes, finishCollectionCaveRun, recordCollectionBreak,
   type CollectionCaves,
@@ -123,7 +123,7 @@ function collectionMovements(bot: Bot, request: CollectBlockRequest, target: Col
     },
     exactTarget: request.exactTarget,
     scaffolding: request.scaffolding,
-    ...(request.ignoreOwnRegions === true && { ignoreRegionsOwnedBy: bot.username }),
+    ...ownRegionOptions(request, bot.username),
   });
 }
 
