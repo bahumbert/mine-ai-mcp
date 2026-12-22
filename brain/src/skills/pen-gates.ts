@@ -1,4 +1,4 @@
-// pen-gates: shuts a pen's gates from outside it (plan 2026-12-19 l6-review-b-fixes Task 1; the walk of plan 2026-12-19 animal-farm-capture-a2 b0).
+// pen-gates: shuts a pen's gates from outside it (plan 2026-12-19 l6-review-b-fixes Task 1; the walk of plan 2026-12-19 animal-farm-capture-a2 b0), or from where a bot inside it stands (plan 2026-12-22-level6-d-fixes-brain Task B14).
 import { GATE_REACH } from "#src/actions/use-gate/contract.js";
 import { STANDING_EYE_HEIGHT } from "#src/world/block-visibility.js";
 import { FACING_VECTOR, type Facing } from "../building/blueprint.ts";
@@ -87,6 +87,26 @@ async function useOpenGates(context: SkillContext, plan: PenPlan, cells: readonl
   return { kind: "done", allShut };
 }
 
+/** What a round of uses that was not refused for the bot's body leaves to say: every gate shut, one unread, or the round's own stop or failure. */
+function roundResult(round: Exclude<UseRound, { readonly kind: "doorway" }>): ShutResult {
+  if (round.kind !== "done") return round;
+  return round.allShut ? { kind: "shut" } : { kind: "unread" };
+}
+
+/**
+ * The open gates of `cells` (the pen's gates as just read, in its plan's order) shut from where the bot stands, with no walk, when each of
+ * them is in use reach: the bot stays where it is. Null when `shutGates` has to walk out first: an open gate out of reach, or a use refused
+ * for the bot's own body.
+ */
+export async function shutGatesInPlace(context: SkillContext, pen: KnownPen, cells: readonly BlockCell[]): Promise<ShutResult | null> {
+  const plan = planOf(pen);
+  for (const [index, gate] of plan.gates.entries()) {
+    if (cells[index]?.open === true && !(await inUseReach(context, gate))) return null;
+  }
+  const round = await useOpenGates(context, plan, cells);
+  return round.kind === "doorway" ? null : roundResult(round);
+}
+
 /** The cell behind the first gate along the facing (one out, the cell beyond the gate's cell): where a step out of the gate cell goes. */
 function stepOutCell(plan: PenPlan, facing: Facing): Position {
   const [dx, dz] = FACING_VECTOR[facing];
@@ -136,6 +156,5 @@ export async function shutGates(context: SkillContext, pen: KnownPen): Promise<S
     round = await useOpenGates(context, plan, await context.runtime.cellsAt(plan.gates));
     if (round.kind === "doorway") return { kind: "failed", text: round.text };
   }
-  if (round.kind === "done") return round.allShut ? { kind: "shut" } : { kind: "unread" };
-  return round;
+  return roundResult(round);
 }

@@ -1,10 +1,10 @@
-// The gate watch: at a step's end the bot shuts an open gate of a pen it stands next to, from outside (plan 2026-12-21-ranching-r3-fixes-a2 Task a2-2), and walks out of a pen of its own it stands in with no food of its animals in hand (plan 2026-12-22-level6-d-fixes-brain Task B3b).
+// The gate watch: at a step's end the bot shuts an open gate of a pen it stands next to, from outside (plan 2026-12-21-ranching-r3-fixes-a2 Task a2-2), and, standing in a pen of its own with no food of its animals in hand, shuts it from there or walks out for it (plan 2026-12-22-level6-d-fixes-brain Tasks B3b, B14).
 import { GATE_REACH } from "#src/actions/use-gate/contract.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { endsInPen, shutGates } from "../skills/pen-gates.ts";
+import { endsInPen, shutGates, shutGatesInPlace } from "../skills/pen-gates.ts";
 import { cellText, planOf } from "../skills/pen-note.ts";
 
 /** A gate is read from this far (in three dimensions, to the middle of the gate cell at its floor): the use's reach plus 2 blocks for the bot's own step. */
@@ -88,9 +88,12 @@ export class PenGateWatch {
   }
 
   /**
-   * A step that ended inside a ready pen of its own (a stop or a reflex cut the visit): with an item in hand that its animals follow,
-   * nothing is done and a line says so; else the bot walks out and the gates are shut ({@link shutGates}). Tried at each such end: a
-   * bot still inside has nothing else that gets it out with the gates shut.
+   * A step that ended inside a ready pen of its own, whatever the step: with an item in hand that its animals follow, nothing is done
+   * and a line says so. Else an open gate is shut from where the bot stands ({@link shutGatesInPlace}) and the bot stays; with a gate out
+   * of reach, or the bot in its doorway, it walks out and shuts them ({@link shutGates}). With no gate reading open nothing is called:
+   * the bot stays. A later walk out opens the gate it passes: the navigator shuts it when it can, the watch only when that step ends
+   * within {@link WATCH_RANGE} of it. Tried at each such end: a shut that failed is not remembered, as a bot inside has nothing else
+   * that shuts the gate.
    */
   private async shutAround(context: SkillContext, around: readonly KnownPen[], after: BotSnapshot, log: (line: string) => void, trace: WalkTrace): Promise<PenOutcome> {
     const ready = around.filter((pen) => pen.state === "ready");
@@ -104,13 +107,17 @@ export class PenGateWatch {
       return "next";
     }
     if (stopped(context)) return "stop";
-    const wasOpen = (await context.runtime.cellsAt(planOf(pen).gates)).some((cell) => cell?.open === true);
-    trace.walked = true;
-    const result = await shutGates(context, pen);
+    const cells = await context.runtime.cellsAt(planOf(pen).gates);
+    if (!cells.some((cell) => cell?.open === true)) return "next";
+    let result = await shutGatesInPlace(context, pen, cells);
+    if (result === null) {
+      if (stopped(context)) return "stop";
+      trace.walked = true;
+      result = await shutGates(context, pen);
+    }
     if (result.kind === "shut") {
       this.failed.delete(penKey(pen));
-      if (result.stillInside !== undefined) log(`could not walk out of your pen at ${at} after the step: ${result.stillInside}`);
-      else log(wasOpen ? `shut a gate of your pen at ${at} after the step` : `walked out of your pen at ${at} after the step: its gates read shut`);
+      log(result.stillInside === undefined ? `shut a gate of your pen at ${at} after the step` : `could not walk out of your pen at ${at} after the step: ${result.stillInside}`);
     } else if (result.kind === "failed" && !stopped(context)) {
       log(`could not shut a gate of your pen at ${at} after the step: ${result.text}`);
     }

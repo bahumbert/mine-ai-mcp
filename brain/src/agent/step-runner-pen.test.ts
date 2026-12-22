@@ -253,7 +253,7 @@ test("a bring, then a breed with no in that walks into the pen: its gate is shut
   runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
   runtime.succeedNext.lead_animals = { result: { animal: "cow", food: "wheat", followed: 2, inside: 2, lost: 0, gateOpen: false, at: { x: 0, y: 64, z: 0 } } };
   runtime.succeedNext.breed_animals = {
-    result: { animal: "cow", food: "wheat", fed: 2, foodUnconfirmed: 0, foodHeld: false, young: { entityId: 41, position: { x: 0.5, y: 64, z: -2.5 } }, parents: [], dimension: "minecraft:overworld", adultsNear: 2, youngNear: 1 },
+    result: { status: "succeeded", animal: "cow", food: "wheat", fed: 2, foodUnconfirmed: 0, foodHeld: false, young: { entityId: 41, position: { x: 0.5, y: 64, z: -2.5 } }, parents: [], dimension: "minecraft:overworld", adultsNear: 2, youngNear: 1 },
     effect: () => { runtime.openCells.set(gateKey, true); runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -2.5 } }; },
   };
   const { runner, memory } = penRunner(runtime, []);
@@ -264,6 +264,39 @@ test("a bring, then a breed with no in that walks into the pen: its gate is shut
   assert.equal(bred.result.status, "done");
   assert.equal(runtime.openCells.get(gateKey), false, "the gate the walk in opened is shut");
   assert.deepEqual(bred.after?.position, { x: 0, y: 64, z: 0 }, "the step ends outside, behind the gate");
+});
+
+// A player in the pen calls the bot: it comes, stays with the gate shut, serves them, then leaves (plan 2026-12-22-level6-d-fixes-brain Task B14).
+test("go_to_player into the pen: the gate is shut and the bot stays; give_item ends done inside; go_to outside ends outside with the gate shut", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = fencedRuntime(false);
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, players: [{ username: "Steve", position: { x: 0.5, y: 64, z: -2.5 } }] };
+  runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
+  // A walk that crosses the gate line (z -1) opens the gate it passes and leaves it open, as the navigator may.
+  runtime.succeedEffects.navigate = (input) => {
+    if ((runtime.snapshot.position!.z < -1) !== (Number(input.z) < -1)) runtime.openCells.set(gateKey, true);
+  };
+  const { runner, memory } = penRunner(runtime, []);
+  memory.keepSeen(FENCED);
+  const run = async (step: Step) => clock.settle(runner.runChosenStep(newWork({ text: "come here", requester: "Steve", purpose: null }), decision(step), await runtime.status()), 1_000);
+  const inBox = (position: { z: number } | null | undefined) => position !== null && position !== undefined && position.z <= -1 && position.z >= FENCED.box.min.z;
+
+  const came = await run({ skill: "go_to_player", player: "Steve" });
+  assert.equal(came.result.status, "done");
+  assert.ok(inBox(came.after?.position), "the bot stays in the pen");
+  assert.equal(runtime.openCells.get(gateKey), false, "the gate is shut");
+
+  const gave = await run({ skill: "give_item", player: "Steve", item: "oak_log", count: 1 });
+  assert.equal(gave.result.status, "done");
+  assert.ok(inBox(gave.after?.position), "the bot is still in the pen");
+  assert.equal(runtime.openCells.get(gateKey), false);
+
+  const left = await run({ skill: "go_to", x: 0, y: 64, z: 3 });
+  assert.equal(left.result.status, "done");
+  assert.ok(!inBox(left.after?.position), "the bot is outside");
+  assert.equal(runtime.openCells.get(gateKey), false, "the gate the walk out opened is shut");
 });
 
 test("a body stop during the watch's use ends the step with the stop: the step rejects with BodyStopped", async () => {

@@ -1,4 +1,4 @@
-// The gate watch at a step's end: an open gate of a pen the bot stands next to is shut from outside, a shut that failed is not tried again (plan 2026-12-21-ranching-r3-fixes-a2 Task a2-2, D2).
+// The gate watch at a step's end: an open gate of a pen the bot stands next to is shut from outside, a shut that failed is not tried again (plan 2026-12-21-ranching-r3-fixes-a2 Task a2-2, D2); a bot inside its pen with no food in hand shuts an open gate from where it stands and walks out only for one out of reach (plan 2026-12-22-level6-d-fixes-brain Task B14).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
@@ -26,6 +26,14 @@ const NETHER = "minecraft:the_nether";
 /** A second gate of FENCED's pen when the pen has two gates: (1, 64, -1). */
 const SECOND_GATE_CELL: Position = { x: 1, y: 64, z: -1 };
 const TWO_GATES: KnownPen = { ...FENCED, gates: 2 };
+
+/** A size-7 pen at FENCED's gate (box x -4 to 4, z -9 to -1): its far half is past the use's reach of the gate (the eye 4.5 from the gate's middle). */
+const BIG_PEN: KnownPen = { ...FENCED, box: planPen(GATE, "north", 7, 1).box, size: 7 };
+const BIG_TWO_GATES: KnownPen = { ...BIG_PEN, gates: 2 };
+/** Inside BIG_PEN, 6.1 from its gate's middle with the eye: out of the use's reach. */
+const FAR_IN: Position = { x: 0.5, y: 64, z: -6.5 };
+/** Inside BIG_PEN: the eye 4.44 from the first gate's middle and 5.07 from the second's, so one is in reach and one not. */
+const SIDE_IN: Position = { x: -2, y: 64, z: -4 };
 
 /** A second ready pen, 5 blocks east of FENCED's gate, its gate in reach of `OUTSIDE` and outside `OUTSIDE`'s box. */
 const NEAR_GATE: Position = { x: 5, y: 64, z: -1 };
@@ -159,38 +167,122 @@ const HANDS_FREE: ReadonlyArray<readonly [string, readonly string[], readonly st
   ["wheat in hand by a kind that follows no item", ["wheat"], null],
 ];
 for (const [name, held, tempts] of HANDS_FREE) {
-  test(`a step's end inside its pen with ${name}: the bot walks out and the gate is shut, the other pen is left for the next end`, async () => {
+  test(`a step's end inside its pen with ${name}: the gate in reach is shut from where the bot stands, the other pen is left for the next end`, async () => {
     const runtime = holding(withNearPen(fencedRuntime(true), true), held, tempts);
     shutOnUse(runtime);
     runtime.walkOnNavigate = true;
     const { result, lines } = await shutAt(runtime, new PenGateWatch(), [COW_PEN, NEAR_PEN], INSIDE);
-    assert.equal(result, "walked");
-    assert.deepEqual(tools(runtime), ["navigate", "use_gate"]);
-    assert.deepEqual(runtime.submitted[0]?.input, { x: 0, y: 64, z: 0, range: 0 }, "the walk goes to the cell behind the gate");
+    assert.equal(result, "done", "no walk: the runner keeps its place read");
+    assert.deepEqual(tools(runtime), ["use_gate"]);
+    assert.deepEqual(runtime.submitted[0]?.input, { ...GATE, open: false });
     assert.equal(runtime.openCells.get(GATE_KEY), false);
     assert.deepEqual(lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
     assert.equal(readsOf(runtime, NEAR_GATE), 0);
   });
 }
 
-test("a step's end inside its pen whose gates read shut still walks the bot out, and says so without claiming a shut", async () => {
-  const runtime = holding(fencedRuntime(false), []);
+/** A gate that is not read is left as it is and not claimed shut: with nothing open nothing is called, as with every gate shut. */
+const NOTHING_OPEN: ReadonlyArray<readonly [string, boolean]> = [["read shut", false], ["are not read", true]];
+for (const [name, unread] of NOTHING_OPEN) {
+  test(`a step's end inside its pen whose gates ${name} calls nothing: the bot stays`, async () => {
+    const runtime = holding(fencedRuntime(false), []);
+    if (unread) runtime.openCells.delete(GATE_KEY);
+    const { result, lines } = await shutAt(runtime, new PenGateWatch(), [COW_PEN], INSIDE);
+    assert.deepEqual([result, runtime.submitted, lines, readsOf(runtime, GATE)], ["done", [], [], 1]);
+  });
+}
+
+test("an open gate out of reach of a bot inside: it walks out to the cell behind the gate and shuts it", async () => {
+  const runtime = holding(fencedRuntime(true), []);
+  shutOnUse(runtime);
   runtime.walkOnNavigate = true;
-  const { result, lines } = await shutAt(runtime, new PenGateWatch(), [COW_PEN], INSIDE);
+  const { result, lines } = await shutAt(runtime, new PenGateWatch(), [BIG_PEN], FAR_IN);
   assert.equal(result, "walked");
-  assert.deepEqual(tools(runtime), ["navigate"]);
-  assert.deepEqual(lines, ["walked out of your pen at x=0 y=64 z=-1 after the step: its gates read shut"]);
+  assert.deepEqual(tools(runtime), ["navigate", "use_gate"]);
+  assert.deepEqual(runtime.submitted[0]?.input, { x: 0, y: 64, z: 0, range: 0 });
+  assert.equal(runtime.openCells.get(GATE_KEY), false);
+  assert.deepEqual(lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
 });
 
-test("a walk out refused inside a pen with shut gates says the bot is still inside, and the next step's end tries again", async () => {
-  const runtime = holding(fencedRuntime(false), []);
-  runtime.failNext.navigate = { error: WALK_ERROR };
-  const watch = new PenGateWatch();
-  const first = await shutAt(runtime, watch, [COW_PEN], INSIDE);
-  assert.deepEqual(first.lines, [`could not walk out of your pen at x=0 y=64 z=-1 after the step: ${WALK_ERROR}`]);
+test("a walk out refused after the gate was shut meanwhile says the bot is still inside", async () => {
+  const runtime = holding(fencedRuntime(true), []);
+  runtime.failNext.navigate = { error: WALK_ERROR, effect: () => { runtime.openCells.set(GATE_KEY, false); } };
+  const { lines } = await shutAt(runtime, new PenGateWatch(), [BIG_PEN], FAR_IN);
+  assert.deepEqual(lines, [`could not walk out of your pen at x=0 y=64 z=-1 after the step: ${WALK_ERROR}`]);
+});
+
+/** Two gates from inside: which is open, where the bot stands, and the calls that follow. Each ends with both gates shut. */
+const TWO_FROM_INSIDE: ReadonlyArray<readonly [string, Position, readonly [boolean, boolean], readonly string[]]> = [
+  ["both open and in reach are each used from there", INSIDE, [true, true], ["use_gate", "use_gate"]],
+  ["both open, the second out of reach: the bot walks out and shuts both", SIDE_IN, [true, true], ["navigate", "use_gate", "use_gate"]],
+  ["the one in reach open, the other shut and out of reach: used from there", SIDE_IN, [true, false], ["use_gate"]],
+];
+for (const [name, at, [first, second], calls] of TWO_FROM_INSIDE) {
+  test(`two gates from inside, ${name}`, async () => {
+    const runtime = holding(withSecondGate(fencedRuntime(first), second), []);
+    shutOnUse(runtime);
+    runtime.walkOnNavigate = true;
+    await shutAt(runtime, new PenGateWatch(), [at === INSIDE ? TWO_GATES : BIG_TWO_GATES], at);
+    assert.deepEqual(tools(runtime), calls);
+    assert.deepEqual([GATE, SECOND_GATE_CELL].map((gate) => runtime.openCells.get(areaKey(gate.x, gate.y, gate.z))), [false, false]);
+  });
+}
+
+test("a use from inside refused for the bot's body in the doorway: the bot walks out and shuts the gate from behind it", async () => {
+  const runtime = holding(fencedRuntime(true), []);
+  shutOnUse(runtime);
   runtime.walkOnNavigate = true;
-  await shutAt(runtime, watch, [COW_PEN], INSIDE);
-  assert.deepEqual(tools(runtime), ["navigate", "navigate"]);
+  runtime.failNext.use_gate = { error: useGateOutcomes.doorwayOccupied(GATE) };
+  const { result, lines } = await shutAt(runtime, new PenGateWatch(), [COW_PEN], { x: 0.5, y: 64, z: -0.5 });
+  assert.equal(result, "walked");
+  assert.deepEqual(tools(runtime), ["use_gate", "navigate", "use_gate"]);
+  assert.equal(runtime.openCells.get(GATE_KEY), false);
+  assert.deepEqual(lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
+});
+
+/** A use from inside cut short: what the watch answers and logs, and no walk follows it. The next step's end shuts the gate. */
+const CUT_USES: ReadonlyArray<readonly [string, (runtime: PenReadRuntime, controller: AbortController) => void, string, readonly string[], readonly string[]]> = [
+  ["a cancel that lands during it", (runtime, controller) => { runtime.failNext.use_gate = { error: "cancelled by caller", effect: () => controller.abort() }; }, "stopped", [], ["use_gate"]],
+  ["a reflex that takes the body", (runtime) => { runtime.failNext.use_gate = { error: "cancelled by caller", status: "partial" }; }, "done", ["could not shut a gate of your pen at x=0 y=64 z=-1 after the step: cancelled by caller"], ["use_gate"]],
+  ["the body stopped", (runtime) => { runtime.stopBodyOn("use_gate"); }, "stopped", [], []],
+];
+for (const [name, cut, answer, logged, sent] of CUT_USES) {
+  test(`a use from inside cut by ${name} claims no shut and walks nowhere, and the next step's end shuts the gate`, async () => {
+    const controller = new AbortController();
+    const runtime = holding(fencedRuntime(true), []);
+    shutOnUse(runtime);
+    cut(runtime, controller);
+    const watch = new PenGateWatch();
+    const first = await shutAt(runtime, watch, [COW_PEN], INSIDE, { signal: controller.signal });
+    assert.deepEqual([first.result, first.lines, tools(runtime), runtime.openCells.get(GATE_KEY)], [answer, logged, sent, true]);
+    runtime.restoreBody();
+    await shutAt(runtime, watch, [COW_PEN], INSIDE);
+    assert.equal(runtime.openCells.get(GATE_KEY), false);
+  });
+}
+
+test("a stop that lands during the reach read of a gate out of reach: no walk follows", async () => {
+  const controller = new AbortController();
+  const runtime = holding(fencedRuntime(true), []);
+  const status = runtime.status.bind(runtime);
+  let reads = 0;
+  // The first read is the step's end the watch is given; the second is the watch's own, for the gate's reach.
+  runtime.status = async () => {
+    if (++reads === 2) controller.abort();
+    return status();
+  };
+  const { result } = await shutAt(runtime, new PenGateWatch(), [BIG_PEN], FAR_IN, { signal: controller.signal });
+  assert.deepEqual([result, runtime.submitted, reads], ["stopped", [], 2]);
+});
+
+test("two gates from inside, one unread and one open: the open one is shut and no shut of the pen is claimed", async () => {
+  const runtime = holding(withSecondGate(fencedRuntime(true), true), []);
+  runtime.openCells.delete(GATE_KEY);
+  shutOnUse(runtime);
+  const { lines } = await shutAt(runtime, new PenGateWatch(), [TWO_GATES], INSIDE);
+  assert.deepEqual(tools(runtime), ["use_gate"]);
+  assert.equal(runtime.submitted[0]?.input.x, SECOND_GATE_CELL.x);
+  assert.deepEqual(lines, []);
 });
 
 const KINDS_HELD: ReadonlyArray<readonly [string, KnownPen, boolean]> = [
@@ -204,12 +296,12 @@ for (const [name, pen, left] of KINDS_HELD) {
     shutOnUse(runtime);
     runtime.walkOnNavigate = true;
     await shutAt(runtime, new PenGateWatch(), [pen], INSIDE);
-    assert.deepEqual(tools(runtime), left ? [] : ["navigate", "use_gate"]);
+    assert.deepEqual(tools(runtime), left ? [] : ["use_gate"]);
   });
 }
 
 test("an any-kind pen with no census: the animals in sight count, so wheat beside a cow leaves the gates, wheat with none shuts them", async () => {
-  for (const [mobs, expected] of [[[{ name: "cow", kind: "animal" as const, hostile: false, count: 1, distance: 3 }], []], [[], ["navigate", "use_gate"]]] as const) {
+  for (const [mobs, expected] of [[[{ name: "cow", kind: "animal" as const, hostile: false, count: 1, distance: 3 }], []], [[], ["use_gate"]]] as const) {
     const runtime = holding(fencedRuntime(true), ["wheat"]);
     runtime.snapshot = { ...runtime.snapshot, mobs };
     shutOnUse(runtime);
@@ -240,10 +332,10 @@ test("the body away during the walk out, then back: the next step's end shuts th
   runtime.walkOnNavigate = true;
   runtime.stopBodyOn("navigate");
   const watch = new PenGateWatch();
-  const first = await shutAt(runtime, watch, [COW_PEN], INSIDE);
+  const first = await shutAt(runtime, watch, [BIG_PEN], FAR_IN);
   assert.deepEqual([first.result, first.lines, runtime.openCells.get(GATE_KEY)], ["walked", [], true]);
   runtime.restoreBody();
-  await shutAt(runtime, watch, [COW_PEN], INSIDE);
+  await shutAt(runtime, watch, [BIG_PEN], FAR_IN);
   assert.equal(runtime.openCells.get(GATE_KEY), false);
 });
 
@@ -259,6 +351,7 @@ test("inside its pen with an aborted signal the watch reads and calls nothing", 
 const CUT_WALKS: ReadonlyArray<readonly [string, (runtime: PenReadRuntime, controller: AbortController) => void, readonly string[]]> = [
   ["a cancel that lands during it", (runtime, controller) => { runtime.succeedEffects.navigate = () => controller.abort(); }, []],
   ["a reflex that takes the body", (runtime) => { runtime.failNext.navigate = { error: "cancelled by caller", status: "partial" }; }, ["could not shut a gate of your pen at x=0 y=64 z=-1 after the step: cancelled by caller"]],
+  ["a refusal of the walk", (runtime) => { runtime.failNext.navigate = { error: WALK_ERROR }; }, [`could not shut a gate of your pen at x=0 y=64 z=-1 after the step: ${WALK_ERROR}`]],
 ];
 for (const [name, cut, logged] of CUT_WALKS) {
   test(`a walk out from inside cut by ${name} claims no shut, and the next step's end shuts the gate`, async () => {
@@ -267,10 +360,10 @@ for (const [name, cut, logged] of CUT_WALKS) {
     shutOnUse(runtime);
     cut(runtime, controller);
     const watch = new PenGateWatch();
-    const first = await shutAt(runtime, watch, [COW_PEN], INSIDE, { signal: controller.signal });
+    const first = await shutAt(runtime, watch, [BIG_PEN], FAR_IN, { signal: controller.signal });
     assert.deepEqual([first.result, first.lines, tools(runtime), runtime.openCells.get(GATE_KEY)], ["walked", logged, ["navigate"], true]);
     delete runtime.succeedEffects.navigate;
-    await shutAt(runtime, watch, [COW_PEN], INSIDE);
+    await shutAt(runtime, watch, [BIG_PEN], FAR_IN);
     assert.equal(runtime.openCells.get(GATE_KEY), false);
   });
 }
