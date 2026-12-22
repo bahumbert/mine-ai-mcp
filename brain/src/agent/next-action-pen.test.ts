@@ -42,6 +42,29 @@ test("a work call at home carrying fences and gates shows the pen line and runs 
   } finally { await h.stop(); }
 });
 
+test("after a pen built at a named place, the next step's bring leads animals into that pen (plan 2026-12-21-land-plots-w2 Task 10)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new PenReadRuntime();
+  runtime.placesBuiltBlocks();
+  runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
+  const h = setup(clock, {}, runtime);
+  h.agent["memory"].setHome(HOME_AT_DOOR);
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "oak_fence", count: 40 }, { name: "oak_fence_gate", count: 2 }, { name: "wheat", count: 4 }] };
+  // The receipt of a lead into a pen, shaped as the runtime's (`LeadAnimalsReceipt`): two cows followed in, the gates read shut.
+  h.runtime.succeedNext.lead_animals = { result: { animal: "cow", food: "wheat", followed: 2, inside: 2, lost: 0, gateOpen: false, at: { x: 18, y: 64, z: 0 } } };
+  const work = ordinary(h);
+  h.action.reply({ step: { skill: "pen" as const, do: "build" as const, size: 5, beside: "home", side: "east" as const } }, { step: { skill: "pen" as const, do: "bring" as const, animal: "cow" } }, { done: "carry on" });
+  try {
+    await h.start();
+    await reaches(clock, () => work.steps.length > 1);
+    assert.deepEqual(work.steps.map((step) => step.outcome), ["done", "done"], work.steps.map((step) => step.detail).join(" | "));
+    const lead = runtime.submitted.find((call) => call.tool === "lead_animals");
+    const plan = planPen({ x: 15, y: 64, z: 0 }, "east", 5);
+    assert.deepEqual([lead?.input.gates, lead?.input.box], [plan.gates, plan.inside], "led through the new pen's gates into its inside");
+  } finally { await h.stop(); }
+});
+
 test("a work call at a home beside a pen of two grown cows carrying wheat shows the breed line and runs the breed step to its outcome within a bound (plan 2026-12-20-ranching-sooner Task 4)", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

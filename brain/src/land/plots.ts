@@ -141,6 +141,12 @@ export function landNear(plots: readonly Plot[], at: Position): Plot[] {
   return plots.filter((plot) => plot.landId === landId);
 }
 
+/** The plots of this home's land: the land of the home plot that holds `door`; none while this home has no plot. */
+export function homeLand(plots: readonly Plot[], door: Position): Plot[] {
+  const home = plots.find((plot) => plot.kind === "home" && insideColumns({ min: door, max: door }, plot));
+  return home === undefined ? [] : plots.filter((plot) => plot.landId === home.landId);
+}
+
 /**
  * Why the bot is too far from `land` (plots of its dimension, `ownPlots`) for `works`, or null: within HOME_LIGHT_RANGE
  * blocks, horizontally, of the box of one of its plots (0 inside it).
@@ -375,7 +381,7 @@ export async function findPlot(
   context: SkillContext,
   kind: Exclude<PlotKind, "home">,
   wish: PlotWish,
-  choose: (spots: readonly Position[]) => Promise<{ readonly centre: Position } | { readonly refused: string }>,
+  choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string }>,
 ): Promise<{ readonly centre: Position; readonly land: readonly Plot[] } | { readonly refused: string }> {
   const status = await context.runtime.status();
   const self = context.self ?? "";
@@ -384,8 +390,9 @@ export async function findPlot(
   let own = ownPlots(areas, self, status.dimension);
   // A home of another dimension is no land here: its door is a cell of that dimension (the store keeps a plot where the bot is).
   const homeHere = home !== null && sameDimensionName(home.dimension, status.dimension) ? home : null;
-  if (own.length === 0 && homeHere !== null) {
-    const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON);
+  // A pen goes on this home's land, never another house's: its home gets a plot first, whatever other land the bot has.
+  if (homeHere !== null && (kind === "pen" ? homeLand(own, homeHere.door).length === 0 : own.length === 0)) {
+    const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON, context.self);
     if ("refused" in reserved) {
       const wayOut = homeWayOut(areas, self, status.dimension, homeHere.door);
       return { refused: `your home has no plot: ${reserved.refused}${wayOut === null ? "" : `; ${wayOut}`}` };
@@ -393,7 +400,7 @@ export async function findPlot(
     areas = await context.runtime.protectedRegions();
     own = ownPlots(areas, self, status.dimension);
   }
-  const land = landNear(own, kind === "pen" && homeHere !== null ? homeHere.door : status.position);
+  const land = kind === "pen" && homeHere !== null ? homeLand(own, homeHere.door) : landNear(own, status.position);
   if (land.length === 0) return { refused: "build a house first: a farm or a pen goes beside your land" };
   const here = areas.filter((area) => sameDimension(area, status.dimension));
   const places = plotPlaces(kind, land, here, status.position, self);
@@ -411,7 +418,7 @@ export async function findPlot(
   // No free spot: the unnoted farm plot is still offered.
   if ("refused" in wished && offered.length === 0) return wished;
   const spots = "refused" in wished ? [] : wished.spots;
-  const chosen = await choose([...offered, ...spots]);
+  const chosen = await choose([...offered, ...spots], land);
   if ("refused" in chosen) {
     const [first] = spots;
     // A stopped step judged nothing: no place is held for it.

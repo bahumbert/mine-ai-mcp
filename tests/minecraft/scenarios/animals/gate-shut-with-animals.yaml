@@ -2,28 +2,30 @@ template: ../../templates/flat-single-action.yaml
 name: gate-shut-with-animals
 tags: [acceptance]
 description: >-
-  The real Agent builds a size 5 pen with two gates side by side by its home (the pen skill, asked by a scripted model),
-  the bot opens both gates from outside, a NoAI cow stands in each gate's cell and each gate is shut on its cow. Witnesses:
-  A the ring built whole and shut; B both gates read shut after the shut; C where the cows stand at least 600 server ticks
-  later, not outside the pen; D both gates opened again and the pen step asked for again: both read shut after it (the second
-  gate shut in game, through the real skill).
+  The real Agent builds a size 5 pen with two gates side by side on its own plot beside its home's plot (the pen skill,
+  asked by a scripted model), the bot opens both gates from outside, a NoAI cow stands in each gate's cell and each gate is
+  shut on its cow. Witnesses: A the ring built whole and shut; E one home plot and one pen plot that touch, the fence box in
+  the pen plot, both gates on the side of the home; B both gates read shut after the shut; C where the cows stand at least
+  600 server ticks later, not outside the pen; D both gates opened again and the pen step asked for again: both read shut
+  after it (the second gate shut in game, through the real skill).
   Not proven: the model's own choice to ask for a pen (it is scripted); the home is a seeded record over unbuilt
   ground, not a built house.
 
+# The arena: the home plot reaches 10 blocks from the door, a pen plot beside it 15 more, so the floor and the clearing
+# reach 26 blocks from the door (x -26..26, z -24..28): every place the pen can take, and the ring a previous run left
+# there. The bot's regions, plots and pen note are in its temporary storage: each run starts with none.
 reset:
-  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
-  - "fill -16 -59 -16 20 -40 16 air"
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "fill -26 -60 -24 26 -50 28 air"
   - "kill @e[type=!minecraft:player]"
-  # The pen is built by the skill during the scene: this clears a ring a previous run left, at y -60.
-  - "fill -6 -60 -6 6 -60 6 air"
 
 geometry:
-  - fill: { block: grass_block, from: [-6, -61, -6], to: [6, -61, 6] }
+  - fill: { block: grass_block, from: [-26, -61, -24], to: [26, -61, 28] }
 
 players:
   - name: Actor
     op: true
-    # Stands north of where the pen goes: outside its box whichever cells the skill picks.
+    # Stands on the home plot: a pen is at least 14 blocks from the door, so this is outside its box wherever it goes.
     pos: [0.5, -60, -5.5]
     inventory:
       # A size 5 pen takes 22 fences and 2 gates (pen.ts planPen: the ring minus its two gates, 4 x size + 2 fences).
@@ -36,23 +38,23 @@ client:
   args: [client-host.ts, drivers/pen-gate-shut.ts, --without-runtime]
 
 params:
-  # Arena-local cells. The house's north face holds the door; the pen goes north of the door.
+  # Arena-local cells. The house's north face holds the door; the home plot (21 x 21) is centred on it and the pen's plot
+  # goes beside that plot, its middle 18 blocks from the door on one axis.
   home:
     door: { x: 0, y: -60, z: 2 }
     facing: north
     min: { x: -2, y: -60, z: 2 }
     max: { x: 2, y: -56, z: 6 }
 
-# Measured spans (runs of this scene with a size 5 pen, both gates shut on a cow each, then the pen step shutting both
-# again; the bot's own waits; plan 2026-12-14-animal-farm-pen-a6 Task p4; 6 runs at 20 tps, 6 at 10): the longest span
-# without goal progress is 758 server ticks at 20 tps (the spans: 755, 750, 745, 738, 758, 750) and 716 at 10 tps (703,
-# 700, 716, 686, 703, 699). A run lasts 959 to 979 ticks at 20 tps and 820 to 836 at 10 (first goal progress to the end;
-# the pen is built in 199 to 200 ticks at 20 tps, 100 to 115 at 10). stillTicks 1520 is 2 x the longest span (758 = 1516)
-# rounded up to 20: the default 520 ended a run that was only waiting (t00051). timeout 98 game seconds (1960 ticks) is
-# 2 x the longest run (979 = 1958) rounded up to a second.
+# Measured spans (server ticks, world age; the pen on its plot beside the home's, 2026-12-22, shared server, 7 runs at
+# 20 tps and 6 at 10): the longest span without goal progress is 757 at 20 tps and 718 at 10. A run lasts 1055 to 1089
+# ticks at 20 tps and 864 to 879 at 10 (first goal progress to the last); the pen is built in 260 to 280 ticks at 20 tps,
+# 120 to 140 at 10. stillTicks 1520 is 2 x the longest span (757 = 1514) rounded up to 20: the default 520 ended a run
+# that was only waiting (the cows' 600 ticks). timeout 109 game seconds (2180 ticks) is 2 x the longest run (1089 = 2178)
+# rounded up to a second.
 goal:
   kind: all
   stillTicks: 1520
-  timeout: 98
+  timeout: 109
   goals:
     - { kind: completion, who: Actor }

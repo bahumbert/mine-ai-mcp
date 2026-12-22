@@ -3,6 +3,7 @@ import type { Step } from "../actions.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
+import { ownPlots, type Plot } from "../land/plots.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -12,6 +13,7 @@ export type PenStep = Extract<Step, { skill: "pen" }>;
 
 /** The label of the region a pen protects: the monitor and the herd stage find the pen's region by its note, this word tells a person what it is. */
 export const PEN_LABEL = "pen";
+export const PEN_REASON = "Keep digging out of my animal pen.";
 export const NO_PEN = "you have no pen: pen build first";
 
 export const fail = (detail: string): SkillResult => ({ status: "failed", detail });
@@ -34,6 +36,12 @@ export async function save(context: SkillContext, pen: KnownPen | null): Promise
 export function regionOf(regions: readonly ProtectedArea[], pen: KnownPen, self: string | undefined): ProtectedArea | undefined {
   const onBox = regions.filter((region) => region.owner === self && sameCell(region.min, pen.box.min) && sameCell(region.max, pen.box.max));
   return onBox.find((region) => region.regionId === pen.regionId) ?? onBox.find((region) => region.label === PEN_LABEL);
+}
+
+/** The pen's plot: the bot's own pen plot centred on the middle of the note's box, never one found by its label. */
+export function penPlotOf(regions: readonly ProtectedArea[], pen: KnownPen, self: string | undefined): Plot | undefined {
+  const middle = { x: (pen.box.min.x + pen.box.max.x) / 2, y: pen.gate.y, z: (pen.box.min.z + pen.box.max.z) / 2 };
+  return ownPlots(regions, self ?? "", pen.dimension).find((plot) => plot.kind === "pen" && sameCell(plot.centre, middle));
 }
 
 /** The pen note when the pen is in the bot's dimension and its gate within the pen's read range, else the refusal that tells the bot to build or go there (the cull and the bring ask the pen first). */

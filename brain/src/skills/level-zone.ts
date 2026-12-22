@@ -17,19 +17,23 @@ const LEVEL_TOOL_LOSSES = { perClass: 6, total: 6 };
 const FILL_MARGIN = 4;
 const FILL_MARGIN_BELOW = 8;
 
+/** How a zone is levelled; `onGroundRefused` is told when the failure is the ground's own, not a tool or a block not got. */
+export type ZoneOptions = LevelOptions & { readonly fillWith?: string; readonly onGroundRefused?: () => void };
+
 /**
  * Makes `zone` flat with its walking level at `level` (feet height), the way a player would: carries the right tool
  * for every kind of block to dig (owner, 2026-10-02: "ALWAYS use tools, the corresponding best one available"), fills
  * the liquid above the level, digs from the top down, then fills the holes from the bottom up with what the dig
  * brought, fetching only what is still short (`terrain.ts`).
  */
-export async function levelZone(context: SkillContext, zone: Zone, level: number, what: string, options: LevelOptions & { readonly fillWith?: string } = {}, reserved: readonly { readonly item: string; readonly count: number }[] = [], ownRegions: readonly number[] = []): Promise<SkillResult> {
+export async function levelZone(context: SkillContext, zone: Zone, level: number, what: string, options: ZoneOptions = {}, reserved: readonly { readonly item: string; readonly count: number }[] = [], ownRegions: readonly number[] = []): Promise<SkillResult> {
   const { min, max } = levelBox(zone, level);
   // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
   // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
   // Her own plots are her land to level (ADR-035): the boxes built on them still refuse.
   const overlapping = withoutOwnPlots(overlapsOf(await context.runtime.protectedRegions(), { min, max }, ownRegions), context.self);
   if (overlapping.length > 0) {
+    options.onGroundRefused?.();
     return { status: "failed", detail: `${what} ${describeOverlaps(context, overlapping)}: choose another zone clear of ${overlapping.length === 1 ? "it" : "them"}, or ask whoever asked you` };
   }
   // Her own region while she works, with a margin: fill is dug a safe distance away, never at the zone's edge or
@@ -50,17 +54,23 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
 }
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */
-async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelOptions & { readonly fillWith?: string }, reserved: readonly { readonly item: string; readonly count: number }[]): Promise<SkillResult> {
+async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: ZoneOptions, reserved: readonly { readonly item: string; readonly count: number }[]): Promise<SkillResult> {
   const inventory = (await context.runtime.status()).inventory;
   const spare = spareOf(inventory, reserved);
   // The plan and its read, as the survey counts them (`planLevelFor`): a platform in the air is read again further down.
   const { plan, area, floating } = await planLevelFor(context.runtime, zone, level, options, (count) => fillBlockFor(count, spare, options.fillWith));
-  if (floating) return { status: "failed", detail: `leveling ${what} would build a platform in the air with no solid ground within ${SUPPORT_REACH} blocks under it: choose a nearer height` };
+  if (floating) {
+    options.onGroundRefused?.();
+    return { status: "failed", detail: `leveling ${what} would build a platform in the air with no solid ground within ${SUPPORT_REACH} blocks under it: choose a nearer height` };
+  }
   if (plan.batches.length === 0) return { status: "done", detail: `${what} is already level` };
   const moved = plan.dug + plan.filled;
   // A pit is told whatever the count (run 13: a cellar dug by repeated small levels passed silently under the budget).
   const pitNote = plan.pit > 0 ? ` (this digs a pit ${plan.pit} deep)` : "";
-  if (options.budget !== undefined && moved > options.budget) return overBudget(what, plan, pitNote, moved, options.budget);
+  if (options.budget !== undefined && moved > options.budget) {
+    options.onGroundRefused?.();
+    return overBudget(what, plan, pitNote, moved, options.budget);
+  }
   const needs = toolsMissing(plan, inventory, reserved);
   const first = cellCount(plan.phases.fillFirst);
   const firstFill = plan.phases.fillFirst[0]?.[0]?.block;
@@ -71,7 +81,7 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
   }
   // Cells it may not touch (someone's crafting table, a block under water) are left and leveled around, as a player
   // would (live 2026-10-02: one table on a treetop stopped a whole site); anything else stops the job.
-  const levelRun: LevelRun = { context, what, plan, area, reserved, toolLosses: new ToolLosses(LEVEL_TOOL_LOSSES), counts: { left: 0, done: 0 } };
+  const levelRun: LevelRun = { context, what, plan, area, reserved, onGroundRefused: options.onGroundRefused, toolLosses: new ToolLosses(LEVEL_TOOL_LOSSES), counts: { left: 0, done: 0 } };
   const run = (batches: readonly (readonly TerrainCell[])[]) => buildLevelBatches(levelRun, batches);
   context.progress?.(`leveling ${what}: ${plan.dug > 0 ? "digging what stands above it" : "filling it"}`);
   const dug = await run([...plan.phases.fillFirst, ...plan.phases.dig]);
@@ -141,6 +151,7 @@ interface LevelRun {
   readonly plan: LevelPlan;
   readonly area: LevelArea;
   readonly reserved: Reserved;
+  readonly onGroundRefused: (() => void) | undefined;
   readonly toolLosses: ToolLosses;
   /** The cells left undug because they may not be touched, and the batches sent so far. */
   readonly counts: { left: number; done: number };
@@ -180,6 +191,8 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
       continue;
     }
     const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
+    // A worn tool not replaced is no fault of the ground.
+    if (why === "") levelRun.onGroundRefused?.();
     return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}` };
   }
   return null;

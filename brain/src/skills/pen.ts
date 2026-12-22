@@ -1,24 +1,25 @@
-// pen: build a fenced pen with two gates beside the home from the fences and the gates the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6; two gates plan 2026-12-19 animal-farm-capture-a2 b0). The cull and the bring are in pen-cull.ts and pen-bring.ts.
+// pen: build a fenced pen with two gates on a plot beside the home's land from the fences and the gates the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6; two gates plan 2026-12-19 animal-farm-capture-a2 b0; plots plan 2026-12-21-land-plots-w2 Task 10). The plot is in pen-plot.ts, the cull and the bring in pen-cull.ts and pen-bring.ts.
+import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { PEN_SIZES, penState, planPen, type PenPlan } from "../building/pen.ts";
-import { choosePenSite, isFree, penReadBox } from "../building/pen-site.ts";
+import { isFree } from "../building/pen-site.ts";
+import { homeLand, landOutOfReach, ownPlots, protectBuilt } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { KnownPen } from "../memory.ts";
-import { areaKey, type BotRuntime, type CarriedStack, type Position, type ProtectedArea } from "../runtime-client.ts";
+import { areaKey, type BotRuntime, type BotSnapshot, type CarriedStack, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { carriedParts as carriedPenParts, type PenParts } from "../building/pen-parts.ts";
 import { HOME_LIGHT_RANGE } from "./light-plan.ts";
 import { homeOutOfReach } from "./light-zone.ts";
-import { PEN_LABEL, cellText, fail, planOf, regionOf, save, sameCell, type PenStep } from "./pen-note.ts";
+import { PEN_LABEL, PEN_REASON, cellText, fail, penPlotOf, planOf, regionOf, save, sameCell, type PenStep } from "./pen-note.ts";
+import { findPenSite, freePen, prepareGround, reservePen, type PenSite } from "./pen-plot.ts";
 import { bringPen } from "./pen-bring.ts";
 import { cullPen } from "./pen-cull.ts";
 import { shutGates, type ShutResult } from "./pen-gates.ts";
 import { notShutClause, stillInsideClause } from "./pen-visit.ts";
-import { releaseArea } from "./protect-area.ts";
 import { noteArea } from "./protected-areas.ts";
 
 export { PEN_LABEL };
-const PEN_REASON = "Keep digging out of my animal pen.";
 const NO_HOUSE = "you have no house; a pen is built by a house";
 /** The `pen` clause of {@link homeOutOfReach}: what the skill does at the home. */
 const PEN_WORKS = "a pen is built close to your home, never elsewhere";
@@ -60,54 +61,67 @@ async function readRing(runtime: BotRuntime, plan: PenPlan): Promise<RingRead> {
   return { missing, foreign, unread: state.unread };
 }
 
-/** Frees the pen's region and drops its note; the fences stay where they are. The only way to a new pen. */
+/** Frees the pen's plot and fence box and drops its note; the fences stay where they are. The only way to a new pen. */
 async function releasePen(context: SkillContext): Promise<SkillResult> {
   const kept = context.pen?.() ?? null;
   if (kept === null) return fail("you have no pen to release");
-  const region = regionOf(await context.runtime.protectedRegions(), kept, context.self);
-  if (region !== undefined) {
-    const released = await releaseArea(context, region.regionId);
-    if (released.status !== "done") return released;
-  }
+  const released = await freePen(context, kept);
+  if (released.status !== "done") return released;
   if (!await save(context, null)) return fail('could not save that your pen is released; send pen do:"release" again');
   return { status: "done", detail: `released your pen at gate ${cellText(kept.gate)}: its fences stay where they are, and you may build another pen` };
 }
 
-/** The sizes that fit around the home, read once over the biggest pen's box: a refusal that says which ones, not "try a smaller size". */
-async function sizesThatFit(runtime: BotRuntime, home: HomeRecord, regions: readonly ProtectedArea[], self: string | undefined): Promise<number[]> {
-  const box = penReadBox(home, PEN_SIZES.max);
-  const area = await runtime.blocksIn(box.min, box.max);
-  const sizes = Array.from({ length: PEN_SIZES.max - PEN_SIZES.min + 1 }, (_, index) => PEN_SIZES.min + index);
-  return sizes.filter((size) => "plan" in choosePenSite(home, size, area, regions, self));
-}
-
-/** A pen not made yet: the bill, the site, then its note `building` before anything is protected or placed. */
-async function newPen(context: SkillContext, home: HomeRecord, status: { dimension: string; inventory: readonly CarriedStack[] }, size: number): Promise<SkillResult> {
+/** A pen not made yet: the bill, the place on the land, its plot and fence box, then its note, its ground and its fences. */
+async function newPen(context: SkillContext, home: HomeRecord, status: { dimension: string; inventory: readonly CarriedStack[] }, step: PenStep & { size: number }): Promise<SkillResult> {
   const { runtime } = context;
+  const { size } = step;
+  if (size % 2 === 0) return fail("a new pen is 5, 7 or 9 wide inside: an even size has no middle block");
   const parts = await carriedParts(runtime, status.inventory);
   // The counts of a new pen (two gates) do not depend on the site: any plan of this size holds them.
   const counts = planPen(home.door, "north", size);
   const bill = shortBill(`a size ${size} pen`, { fences: counts.fences, gates: counts.gates.length }, parts);
   if (bill !== null) return fail(bill);
-  const regions = await runtime.protectedRegions();
-  const reading = penReadBox(home, size);
-  const site = choosePenSite(home, size, await runtime.blocksIn(reading.min, reading.max), regions, context.self);
-  if ("refused" in site) {
-    const fits = await sizesThatFit(runtime, home, regions, context.self);
-    return fail(`size ${size} does not fit here: ${site.refused}; sizes that fit: ${fits.length === 0 ? "none" : fits.join(", ")}`);
-  }
+  const site = await findPenSite(context, { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) }, size);
+  if ("refused" in site) return fail(site.refused);
+  const reserved = await reservePen(context, site);
+  if ("refused" in reserved) return fail(`could not protect the site of a size ${size} pen: ${reserved.refused}`);
   const { plan } = site;
-  const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door };
-  if (!await save(context, pen)) return fail("could not save the note of your pen: nothing was protected or built");
-  const built = await finishPen(context, pen, true);
-  return built.status === "done" ? shutGate(context, { ...pen, state: "ready" }, built.detail) : built;
+  const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door, regionId: reserved.regionId };
+  const built = await buildOnPlot(context, pen, site, [reserved.plot.regionId, reserved.regionId]);
+  if (built.status !== "done") return built;
+  context.landSurvey?.clearHold("pen", site.land, site.middle);
+  return shutGate(context, { ...pen, state: "ready" }, built.detail);
 }
 
-/** The pen's region: the one it has, else a new one over its box (protected before the first fence, ADR-012). */
+/**
+ * The note, the ground, then the fences of a reserved new pen. A stop or a failure before the fences (the note unsaved, the
+ * ground not made flat) gives the plot and fence box back and drops the note; a give-back the runtime refuses keeps the
+ * note, the only way `release` finds them. Once the fences go in the pen keeps them, and a stop leaves a `building` pen to resume.
+ */
+async function buildOnPlot(context: SkillContext, pen: KnownPen, site: PenSite, ownRegions: readonly number[]): Promise<SkillResult> {
+  let groundReady = false;
+  let noted = false;
+  try {
+    noted = await save(context, pen);
+    if (!noted) return fail("could not save the note of your pen: nothing was built; send pen build again");
+    const unfit = await prepareGround(context, site, ownRegions);
+    if (unfit !== null) return unfit;
+    groundReady = true;
+    return await finishPen(context, pen);
+  } finally {
+    if (!groundReady && (await freePen(context, pen)).status === "done" && noted) await save(context, null);
+  }
+}
+
+/** The pen's region: the one it has, else a new one over its box, in its plot when it has one (protected before the first fence, ADR-012). */
 async function ensureRegion(context: SkillContext, pen: KnownPen, plan: PenPlan): Promise<{ regionId: number } | { failure: string }> {
-  const existing = regionOf(await context.runtime.protectedRegions(), pen, context.self);
+  const regions = await context.runtime.protectedRegions();
+  const existing = regionOf(regions, pen, context.self);
   if (existing !== undefined) return { regionId: existing.regionId };
-  const protection = await context.runtime.protectRegion({ min: plan.box.min, max: plan.box.max, label: PEN_LABEL, reason: PEN_REASON });
+  const plot = penPlotOf(regions, pen, context.self);
+  const protection = plot === undefined
+    ? await context.runtime.protectRegion({ min: plan.box.min, max: plan.box.max, label: PEN_LABEL, reason: PEN_REASON })
+    : await protectBuilt(context, plot, plan.box, PEN_LABEL, PEN_REASON, context.self);
   if (protection.status === "failed") return { failure: `could not protect the site of a size ${pen.size} pen: ${protection.error}` };
   noteArea(context, protection.area);
   return { regionId: protection.area.regionId };
@@ -130,13 +144,10 @@ function foreignText(read: RingRead): string {
  * block), reads it again, and only a whole ring with a gate saves the note `ready`. A pen that is stopped, cancelled or
  * crashed in between keeps its `building` note and its region, and the next `pen` step comes here again (a resume).
  */
-async function finishPen(context: SkillContext, pen: KnownPen, fresh: boolean, mended: Mended | null = null): Promise<SkillResult> {
+async function finishPen(context: SkillContext, pen: KnownPen, mended: Mended | null = null): Promise<SkillResult> {
   const plan = planOf(pen);
   const region = await ensureRegion(context, pen, plan);
-  if ("failure" in region) {
-    if (fresh) await save(context, null);
-    return fail(region.failure);
-  }
+  if ("failure" in region) return fail(region.failure);
   if (context.signal.aborted) return { status: "stopped" };
   const before = await readRing(context.runtime, plan);
   if (before.unread.length > 0) return fail(`the ring of your pen at ${cellText(pen.gate)} is not loaded: go there first`);
@@ -174,10 +185,10 @@ async function settlePen(context: SkillContext, pen: KnownPen, plan: PenPlan, re
   if (after.unread.length > 0) return fail(`the ring of your pen at ${cellText(pen.gate)} is not loaded: go there first`);
   if (after.missing.length === 0) return readyPen(context, pen, regionId, mended);
   if (standing === 0) {
-    const given = await releaseArea(context, regionId);
-    await save(context, null);
+    const given = await freePen(context, { ...pen, regionId });
+    if (given.status === "done") await save(context, null);
     const cause = error !== null && error !== "" ? error : "build_structure reported success but no fence stands in the ring";
-    return fail(`could not build the pen: ${cause}${given.status === "done" ? "; its region is released" : ""}`);
+    return fail(`could not build the pen: ${cause}; ${given.status === "done" ? "its region is released" : 'pen do:"release" frees its site'}`);
   }
   const why = error === null || error === "" ? "" : ` (${error})`;
   return fail(`the pen is half built: ${standing} of ${plan.ring.length} ring cells stand${why}; send pen build again to finish it`);
@@ -241,7 +252,7 @@ async function mendPen(context: SkillContext, kept: KnownPen): Promise<SkillResu
   // A resumed build (a `building` note) keeps its "built" answer; only a ready pen whose ring lost cells is reported as mended.
   const gates = todo.filter((cell) => isGateCell(plan, cell)).length;
   const mended: Mended | null = kept.state === "building" ? null : { fences: todo.length - gates, gates };
-  const built = await finishPen(context, { ...kept, state: "building" }, false, mended);
+  const built = await finishPen(context, { ...kept, state: "building" }, mended);
   return built.status === "done" ? shutGate(context, kept, built.detail) : built;
 }
 
@@ -262,8 +273,19 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
 }
 
 /**
- * Builds a pen by the home like a player: the ring of fences and two gates side by side from what is carried, in its own protected
- * region, with its note kept `building` until the ring is read whole. When to build and how big are the model's choices
+ * Why a pen is not worked from where the bot stands: no home, a home in another dimension, or farther than
+ * HOME_LIGHT_RANGE from the home's land (from its door while an old home has no plot); null when it is in reach.
+ */
+async function penOutOfReach(context: SkillContext, home: HomeRecord | null, status: BotSnapshot): Promise<string | null> {
+  if (home === null || !sameDimension(home.dimension, status.dimension)) return homeOutOfReach(home, status, PEN_WORKS);
+  const land = homeLand(ownPlots(await context.runtime.protectedRegions(), context.self ?? "", status.dimension), home.door);
+  if (land.length === 0) return homeOutOfReach(home, status, PEN_WORKS);
+  return landOutOfReach(land, status, PEN_WORKS) === null ? null : `your pen goes by your home: go there (door ${placeText(home.door)})`;
+}
+
+/**
+ * Builds a pen on the home's land like a player: the ring of fences and two gates side by side from what is carried, on its
+ * own plot, with its note kept `building` until the ring is read whole. When to build, how big and where are the model's choices
  * (Rule #0). A bot with no house of its own builds none (owner rule 2026-12-14); `release` frees the pen it has.
  */
 export async function pen(context: SkillContext, step: PenStep): Promise<SkillResult> {
@@ -277,8 +299,8 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
   if (kept?.state !== "ready" && context.ownHouses?.().length === 0) return fail(NO_HOUSE);
   const home = context.home?.() ?? null;
   const status = await context.runtime.status();
-  const outOfReach = homeOutOfReach(home, status, PEN_WORKS);
+  const outOfReach = await penOutOfReach(context, home, status);
   if (home === null || outOfReach !== null) return fail(outOfReach ?? "");
   if (kept !== null) return knownPen(context, kept, home, status.dimension, step.size);
-  return newPen(context, home, status, step.size);
+  return newPen(context, home, status, { ...step, size: step.size });
 }

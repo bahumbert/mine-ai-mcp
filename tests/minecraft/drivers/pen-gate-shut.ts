@@ -1,10 +1,14 @@
-// The gate-shut scene: the real Agent builds a pen with two gates side by side by its home (a scripted model asks for the pen
-// skill), the bot opens both gates, a NoAI cow stands in each gate's cell and each gate is shut on its cow. Witnesses: A the
-// ring built whole and shut, B both gates read shut after the shut, C where the cows stand at least 600 server ticks later
-// (`pen-witness.ts`), D the pen skill's own shut: both gates opened again, the pen step asked for again, both read shut.
+// The pen scenes: the real Agent builds a pen with two gates side by side on a plot beside its home's (a scripted model asks
+// for the pen skill). Both scenes witness A the ring built whole and shut and E the pen's plot touching the home's, the
+// fence box in it and both gates toward home. The gate-shut scene then has the bot open both gates, stands a NoAI cow in
+// each gate's cell and shuts each gate on its cow: B both gates read shut after the shut, C where the cows stand at least
+// 600 server ticks later, D the pen skill's own shut (both gates opened again, the pen step asked for again, both read
+// shut). The uneven-ground scene (`uneven: true`) builds only: the pen's place was uneven before and is flat after, no block
+// outside the pen's plot changed, and the bot does not stand in a hole. The pure witnesses are in `pen-witness.ts`.
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import type { Entity } from "prismarine-entity";
+import { Vec3 } from "vec3";
 import { z } from "zod";
 import type { ClientCompletion } from "mine-labs/client";
 import type { ScriptedModel } from "../../../brain/src/testing-model.ts";
@@ -15,7 +19,7 @@ import { navigateInput } from "../../../brain/src/skills/positions.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { arenaCell } from "../arena/params.ts";
 import { createBedtimeAgent } from "../bedtime/agent.ts";
-import { cowPlace, overlapsCell, stepOf, type CowPlace } from "./pen-witness.ts";
+import { changedOutside, cowPlace, overlapsCell, penPlotFault, stepOf, unevenCells, type Cell, type CowPlace } from "./pen-witness.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 /** Bounds in server ticks, each a stall backstop of `waitServerTicks`: the agent's start-up (its listening line), the pen step's end, the summoned cow's appearance. */
@@ -26,6 +30,12 @@ const SUMMON_TICKS = 200;
 const COW_TICKS = 600;
 /** A cow within this many blocks of the first gate's centre is one of the scene's cows (the second gate is one block beside it). */
 const COW_NEAR = 4;
+/**
+ * The blocks watched for a change: this far from the door on x and z (a pen's plot beside the home's ends 25 blocks from the
+ * door: 10 of the home plot, 15 of its own; one more) and this many rows under and over it (bedrock to over the fences).
+ */
+const WATCHED_HALF = 26;
+const WATCHED_ROWS = 4;
 
 type Scene = Awaited<ReturnType<typeof createBedtimeAgent>>;
 type Gate = { x: number; y: number; z: number };
@@ -210,6 +220,56 @@ async function shutByPenStep(scene: Scene, bot: Bot, built: Built, signal: Abort
   await assertGatesShut(scene, bot, built.plan, "witness D", signal);
 }
 
+/** A block's name as the client holds the server's answer, or undefined in a chunk not loaded. */
+function nameAt(bot: Bot): (cell: Cell) => string | undefined {
+  return ({ x, y, z }) => bot.blockAt(new Vec3(x, y, z))?.name;
+}
+
+/** Every block around the door before the build: what the uneven-ground witnesses compare against. */
+function watch(bot: Bot, door: Gate): (Cell & { readonly name: string })[] {
+  const read = nameAt(bot);
+  const cells: (Cell & { name: string })[] = [];
+  for (let x = door.x - WATCHED_HALF; x <= door.x + WATCHED_HALF; x += 1) {
+    for (let z = door.z - WATCHED_HALF; z <= door.z + WATCHED_HALF; z += 1) {
+      for (let y = door.y - WATCHED_ROWS; y <= door.y + WATCHED_ROWS; y += 1) {
+        const name = read({ x, y, z });
+        assert.ok(name !== undefined, `the watched block ${x} ${y} ${z} is loaded before the build`);
+        cells.push({ x, y, z, name });
+      }
+    }
+  }
+  return cells;
+}
+
+/** Witness E: the pen's plot beside the home's, the fence box in it, both gates toward home. Returns the pen plot. */
+async function assertPenPlot(scene: Scene, plan: PenPlan): Promise<{ readonly min: Gate; readonly max: Gate }> {
+  const areas = await scene.runtime.protectedRegions();
+  const fault = penPlotFault(areas, plan);
+  assert.equal(fault, null, `witness E: ${fault}`);
+  return areas.find((area) => area.plot?.kind === "pen")!;
+}
+
+/**
+ * The uneven-ground scene's witnesses, once the server has answered the build: the pen's place was uneven before it and is
+ * flat now (F), no block outside the pen's plot changed (G), and the bot stands neither under the pen's row nor inside the
+ * shut pen (H).
+ */
+async function assertLevelledPen(bot: Bot, built: Built, before: readonly (Cell & { readonly name: string })[], plot: { readonly min: Gate; readonly max: Gate }, signal: AbortSignal): Promise<string> {
+  const settled = await waitServerTicks(bot, 40, { signal });
+  assert.equal(settled, "moved", `the server answers the build: ${settled}`);
+  const names = new Map(before.map((cell) => [`${cell.x} ${cell.y} ${cell.z}`, cell.name]));
+  const was = unevenCells(built.plan, ({ x, y, z }) => names.get(`${x} ${y} ${z}`), false);
+  assert.ok(was.length > 0, "the pen's place was uneven before the build, or the scene levels nothing");
+  const uneven = unevenCells(built.plan, nameAt(bot), true);
+  assert.deepEqual(uneven, [], `witness F: the ground of the pen is flat (before the build: ${was.join("; ")})`);
+  const outside = changedOutside(before, nameAt(bot), plot);
+  assert.deepEqual(outside, [], "witness G: no block outside the pen's plot changed");
+  const { x, y, z } = bot.entity.position;
+  assert.ok(y > built.gate.y - 0.5, `witness H: the bot does not stand in a hole: ${x.toFixed(2)} ${y.toFixed(2)} ${z.toFixed(2)}`);
+  assert.equal(cowPlace(bot.entity.position, built.plan), "outside", `witness H: the bot is not shut in its pen: ${x.toFixed(2)} ${y.toFixed(2)} ${z.toFixed(2)}`);
+  return `${was.length} uneven cells levelled (${was.join("; ")}); no block changed outside the pen's plot; bot at ${x.toFixed(1)} ${y.toFixed(1)} ${z.toFixed(1)}`;
+}
+
 /** Runs the scene on the bare bot with the real Agent, its runtime and a scripted model. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const { bot } = context;
@@ -221,7 +281,10 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
       min: arenaCell(context.arena),
       max: arenaCell(context.arena),
     }),
+    uneven: z.boolean().default(false),
   }).parse(context.scenario.params);
+  const before = params.uneven ? watch(bot, params.home.door) : null;
+  // The bot's data is in temporary storage: each run starts with no region, plot or note of an earlier one.
   const scene = await createBedtimeAgent(bot, process.env.MINE_LABS_ARTIFACTS_DIR ?? tmpdir(), signal, {}, { quitBot: false });
   const spent = answerSpentScript(scene.action);
   let gate: Gate | undefined;
@@ -230,11 +293,18 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     const built = await buildPen(scene, bot, params.home, signal);
     gate = built.gate;
     await assertRingShut(scene, built.plan);
+    const plot = await assertPenPlot(scene, built.plan);
+    const place = `pen ${built.size} ${built.facing} gate ${built.gate.x} ${built.gate.y} ${built.gate.z} (${built.plan.gates.length} gates), build ${built.buildTicks} ticks`;
+    if (before !== null) {
+      const levelled = await assertLevelledPen(bot, built, before, plot, signal);
+      context.log?.(`${place}; ${levelled}; extra replies ${spent.extra()}`);
+      return { status: "succeeded", detail: `${place}; ${levelled}` };
+    }
     await shutOnCows(scene, bot, built, signal);
     await freeCows(bot, built, signal);
     const witnessed = await witnessCows(scene, bot, built);
     cowText = witnessed.cowText;
-    context.log?.(`pen ${built.size} ${built.facing} gate ${built.gate.x} ${built.gate.y} ${built.gate.z} (${built.plan.gates.length} gates); build ${built.buildTicks} ticks; ${witnessed.cowText}; gates open ${JSON.stringify(witnessed.shutAfter)}; extra replies ${spent.extra()}`);
+    context.log?.(`${place}; ${witnessed.cowText}; gates open ${JSON.stringify(witnessed.shutAfter)}; extra replies ${spent.extra()}`);
     assert.equal(witnessed.cows, built.plan.gates.length, "witness C: a cow per gate stands within reach of the gates after the wait");
     assert.deepEqual(witnessed.shutAfter, built.plan.gates.map(() => false), `witness C: both gates still read shut ${COW_TICKS} ticks on`);
     assert.ok(witnessed.places.every((place) => place !== "outside"), `witness C: no cow is outside the pen: ${witnessed.cowText}`);

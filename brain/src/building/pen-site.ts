@@ -1,23 +1,17 @@
-// Choosing a flat, dry site for a pen beside a home.
+// Choosing where a pen stands among the spots of its plot: the facing toward the land, the flat, dry ground.
 import { isAir } from "../../../src/world/block-classification.ts";
-import type { HomeRecord } from "../mind.ts";
-import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { blockingRegions, HOME_AREA_REACH, isInHomeArea } from "../skills/light-plan.ts";
-import { boxesOverlap } from "../skills/protected-areas.ts";
+import type { Plot } from "../land/plots.ts";
+import { areaKey, type BlockArea, type Position } from "../runtime-client.ts";
 import { FACING_VECTOR, type Facing } from "./blueprint.ts";
-import { planPen, type PenPlan } from "./pen.ts";
+import { planPen, planPenAround, type PenPlan } from "./pen.ts";
 
-export const PEN_HOME_GAP = HOME_AREA_REACH;
+/** How far above and below an unjudged spot's row its ground is looked for. */
 const PEN_SITE_RISE = 2;
 
-/** The complete survey, including ground and headroom outside the gate. */
-export function penReadBox(home: HomeRecord, size: number): { min: Position; max: Position } {
-  const reach = PEN_HOME_GAP + size + 2;
-  return {
-    min: { x: home.min.x - reach, y: home.door.y - 3, z: home.min.z - reach },
-    max: { x: home.max.x + reach, y: home.door.y + 3, z: home.max.z + reach },
-  };
-}
+/** Which spots the survey judged: their ground is levelled after the reserve, so no flat test refuses them. */
+export type IsJudged = (spot: Position) => boolean;
+
+type Box = { min: Position; max: Position };
 
 /** A known dry, replaceable cell (shared with the `pen` skill's ring read). */
 export function isFree(area: BlockArea, cell: Position): boolean {
@@ -36,8 +30,14 @@ function hasGround(area: BlockArea, cell: Position): boolean {
     && kind.fluid !== true && kind.tags?.includes("leaves") !== true;
 }
 
+/** The cell outside a gate: the one the bot stands in to shut it. */
+function outsideOf(plan: PenPlan, gate: Position): Position {
+  const [dx, dz] = FACING_VECTOR[plan.facing];
+  return { x: gate.x - dx, y: gate.y, z: gate.z - dz };
+}
+
 /** Every footprint column is flat and free; the ring cells and the outside of each gate also have headroom. */
-function isFlatSite(area: BlockArea, plan: PenPlan): boolean {
+export function isFlatSite(area: BlockArea, plan: PenPlan): boolean {
   const ring = new Set(plan.ring.map(({ x, y, z }) => areaKey(x, y, z)));
   for (let x = plan.box.min.x; x <= plan.box.max.x; x++) {
     for (let z = plan.box.min.z; z <= plan.box.max.z; z++) {
@@ -46,55 +46,61 @@ function isFlatSite(area: BlockArea, plan: PenPlan): boolean {
       if (ring.has(areaKey(x, cell.y, z)) && !isFree(area, { ...cell, y: cell.y + 1 })) return false;
     }
   }
-  const [dx, dz] = FACING_VECTOR[plan.facing];
   return plan.gates.every((gate) => {
-    const outside = { x: gate.x - dx, y: gate.y, z: gate.z - dz };
+    const outside = outsideOf(plan, gate);
     return hasGround(area, outside) && isFree(area, outside) && isFree(area, { ...outside, y: outside.y + 1 });
   });
 }
 
-/** A candidate points away from the face of the home on which its gate stands. */
-function facesAway(home: HomeRecord, gate: Position, facing: Facing): boolean {
-  switch (facing) {
-    case "north": return gate.z < home.min.z;
-    case "south": return gate.z > home.max.z;
-    case "west": return gate.x < home.min.x;
-    case "east": return gate.x > home.max.x;
-  }
+/** From the nearest plot of the land toward the middle, on the larger axis (a tie: the x axis). */
+export function penFacing(land: readonly Plot[], middle: Position): Facing {
+  const from = (plot: Plot) => Math.hypot(plot.centre.x - middle.x, plot.centre.z - middle.z);
+  const [nearest] = [...land].sort((left, right) => from(left) - from(right));
+  const dx = middle.x - (nearest?.centre.x ?? middle.x);
+  const dz = middle.z - (nearest?.centre.z ?? middle.z);
+  if (Math.abs(dx) >= Math.abs(dz)) return dx > 0 ? "east" : "west";
+  return dz > 0 ? "south" : "north";
 }
 
-/** The refusal's cause, by the furthest check a candidate passed: 0 the facing or the area, 1 the home or a region, 2 the ground. */
-const REFUSAL_CAUSES = [
-  `no spot within ${PEN_HOME_GAP} blocks of your home lies inside its area`,
-  `every spot within ${PEN_HOME_GAP} blocks of your home is covered by your home or a protected area`,
-  `the ground within ${PEN_HOME_GAP} blocks of your home is not flat, dry, clear and loaded`,
-] as const;
+/** The pen of `size` around `middle`, its gates on the side of the land. */
+export function penPlanBeside(land: readonly Plot[], middle: Position, size: number): PenPlan {
+  return planPenAround(middle, penFacing(land, middle), size);
+}
 
-/** Choose the nearest safe pen gate, breaking horizontal distance ties by x, z, then y. A region of `self` that holds the home box is the home's own area and blocks nothing. */
-export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, regions: readonly ProtectedArea[], self: string | undefined): { plan: PenPlan } | { refused: string } {
-  planPen(home.door, "north", size);
-  const blocking = blockingRegions(home, regions, self);
-  const bounds = penReadBox(home, size);
-  const gates: Position[] = [];
-  for (let x = bounds.min.x; x <= bounds.max.x; x++) {
-    for (let z = bounds.min.z; z <= bounds.max.z; z++) {
-      for (let y = home.door.y - PEN_SITE_RISE; y <= home.door.y + PEN_SITE_RISE; y++) gates.push({ x, y, z });
-    }
+/** The box a flat test of these plans reads: each pen's box and its gates' outside cells (undefined for no plan). */
+export function penSitesBox(plans: readonly PenPlan[]): Box | undefined {
+  if (plans.length === 0) return undefined;
+  const cells = plans.flatMap((plan) => [plan.box.min, plan.box.max, ...plan.gates.map((gate) => outsideOf(plan, gate))]);
+  // The outside cells are on the gate's row; the box's rows (one below, one above) cover their ground and headroom.
+  const xs = cells.map((cell) => cell.x);
+  const ys = cells.map((cell) => cell.y);
+  const zs = cells.map((cell) => cell.z);
+  return { min: { x: Math.min(...xs), y: Math.min(...ys), z: Math.min(...zs) }, max: { x: Math.max(...xs), y: Math.max(...ys), z: Math.max(...zs) } };
+}
+
+/** The plans an unjudged spot is tried as: each row from `PEN_SITE_RISE` under it to as far over it, lowest first. */
+function rowPlans(land: readonly Plot[], spot: Position, size: number): PenPlan[] {
+  const rows = Array.from({ length: 2 * PEN_SITE_RISE + 1 }, (_, index) => spot.y - PEN_SITE_RISE + index);
+  return rows.map((y) => penPlanBeside(land, { ...spot, y }, size));
+}
+
+/** The box to read before choosing: the unjudged spots ahead of the first judged one, at every row; null when none is. */
+export function penSpotsReadBox(spots: readonly Position[], land: readonly Plot[], size: number, isJudged: IsJudged): Box | null {
+  const firstJudged = spots.findIndex(isJudged);
+  const unjudged = firstJudged === -1 ? spots : spots.slice(0, firstJudged);
+  return penSitesBox(unjudged.flatMap((spot) => rowPlans(land, spot, size))) ?? null;
+}
+
+/**
+ * The first of the spots, in the order given, that takes a pen: a judged one at its own level, with no flat test; an
+ * unjudged one at the lowest of its rows where `area` shows flat, dry, clear ground. `middle` is the spot at that row.
+ */
+export function choosePenSite(spots: readonly Position[], land: readonly Plot[], size: number, area: BlockArea, isJudged: IsJudged): { plan: PenPlan; middle: Position; judged: boolean } | { refused: string } {
+  planPen({ x: 0, y: 0, z: 0 }, "north", size); // a size no pen has throws, spots or none
+  for (const spot of spots) {
+    if (isJudged(spot)) return { plan: penPlanBeside(land, spot, size), middle: spot, judged: true };
+    const plan = rowPlans(land, spot, size).find((candidate) => isFlatSite(area, candidate));
+    if (plan !== undefined) return { plan, middle: { ...spot, y: plan.gate.y }, judged: false };
   }
-  const distance = (gate: Position) => (gate.x - home.door.x) ** 2 + (gate.z - home.door.z) ** 2;
-  gates.sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z || a.y - b.y);
-  const facings: readonly Facing[] = ["north", "south", "east", "west"];
-  let furthest = 0;
-  for (const gate of gates) for (const facing of facings) {
-    if (!facesAway(home, gate, facing)) continue;
-    const plan = planPen(gate, facing, size);
-    if (!isInHomeArea(home, plan.box)) continue;
-    if (boxesOverlap(home, plan.box) || blocking.some((region) => boxesOverlap(region, plan.box))) {
-      furthest = Math.max(furthest, 1);
-      continue;
-    }
-    if (isFlatSite(area, plan)) return { plan };
-    furthest = 2;
-  }
-  return { refused: REFUSAL_CAUSES[furthest]! };
+  return { refused: "the ground at the places tried is not flat, dry, clear and loaded" };
 }
