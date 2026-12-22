@@ -294,11 +294,11 @@ test("every known place refused circularly: the walk stops at FAR_TRIES and the 
 
 test("a circular walk that ends on a failed navigation is worded with the places", async () => {
   const runtime = circularRuntime(1);
-  runtime.failNext.navigate = { error: "[NO_PATH] no path" };
+  runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: noPath." };
   const result = await fetch(runtime);
   assert.equal(result.status, "failed", JSON.stringify(result));
   if (result.status !== "failed") return;
-  assert.match(result.detail, /^no oak_log within 64 blocks.*\(\[NO_PATH\] no path\)$/u);
+  assert.match(result.detail, /^no oak_log within 64 blocks.*\(\[NAVIGATION_STOPPED\] Pathfinder stopped: noPath\.\)$/u);
 });
 
 test("a far collect that fails for another reason after a circular refusal is passed on as it is", async () => {
@@ -326,9 +326,9 @@ test("a flagged walk's words forget no place she never searched", async () => {
   // Every walk fails on the way, ending beside the sixth place, which is never tried.
   const stopShort = (): void => {
     runtime.snapshot = { ...runtime.snapshot, position: { x: 1090, y: 64, z: 8 } };
-    runtime.failNext.navigate = { error: "[NO_PATH] no path", effect: stopShort };
+    runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: noPath.", effect: stopShort };
   };
-  runtime.failNext.navigate = { error: "[NO_PATH] no path", effect: stopShort };
+  runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: noPath.", effect: stopShort };
   await fetch(runtime);
   assert.deepEqual((await knownPlaces(runtime, "oak_log", home)).map(({ x }) => x), [1100]);
 });
@@ -379,7 +379,7 @@ test("wet, across-water and failed far actions remain unresolved even before lat
       const next = kind === "underwater" ? { error: "[TARGETS_UNDER_WATER] never mines under water" } : kind === "tool" ? collectRefusal("all sealed, tool") : { error: "[OTHER] failed" };
       runtime.failNext.collect_block = { error: MISS, effect: () => { runtime.failNext.collect_block = next; } };
     }
-    if (["navigate", "slow", "deep"].includes(kind)) runtime.failNext.navigate = { error: kind === "slow" ? "[NAVIGATION_SLOW] slow" : kind === "deep" ? "[NAVIGATION_DEEP_WATER] deep" : "[NO_PATH] blocked" };
+    if (["navigate", "slow", "deep"].includes(kind)) runtime.failNext.navigate = { error: kind === "slow" ? "[NAVIGATION_SLOW] slow" : kind === "deep" ? "[NAVIGATION_DEEP_WATER] deep" : "[NAVIGATION_STOPPED] Pathfinder stopped: noPath." };
     if (["death", "dimension", "abort"].includes(kind)) runtime.failNext.collect_block = { error: MISS, effect: () => {
       runtime.failNext.collect_block = { error: MISS, effect: () => {
         if (kind === "abort") controller.abort();
@@ -453,7 +453,7 @@ test("opaque tried history never becomes current source-miss evidence", async ()
       runtime.snapshot = { ...runtime.snapshot, dimension: "the_nether" };
       runtime.alsoSeen = { oak_log: [{ ...place(300), dimension: "the_nether" }] };
     }
-    if (history === "navigation") runtime.failures.navigate = "[NO_PATH] blocked";
+    if (history === "navigation") runtime.failures.navigate = "[NAVIGATION_STOPPED] Pathfinder stopped: noPath.";
     if (history === "underwater") runtime.failures.collect_block = "[TARGETS_UNDER_WATER] never mines under water";
     await fetch(runtime, block);
     delete runtime.failures.navigate;

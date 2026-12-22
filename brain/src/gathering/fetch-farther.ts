@@ -22,14 +22,16 @@ function caveInput(policy: GatherContext["cavePolicy"]): Record<string, unknown>
 }
 
 /**
- * `nearOnly` (a restock of what a craft used up, a3-6): no walk to a far place; a near miss or a missing source comes
- * back with `restockMiss`, whatever its words, so the gathering ends that restock and says what was used.
+ * `askedCollects` (while a restock of what a craft used up is pending, a3-6; else null): the collects the asked items need
+ * (`askedCollectsWhileRestocking`). Any other is the restock's and is near only: no walk to a far place; a near miss or a missing source
+ * comes back with `restockMiss`, whatever its words, so the gathering ends that restock and says what was used.
  */
-export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map(), nearOnly = false): Promise<GatherResult> {
+export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map(), askedCollects: ReadonlySet<string> | null = null): Promise<GatherResult> {
   const done: string[] = [];
   for (const [key, target] of targets) {
     const { block, drop, count: total } = typeof target === "number" ? { block: key, drop: null, count: target } : target;
     const forItem = drop === null ? forItems.get(block) : undefined;
+    const nearOnly = askedCollects !== null && !askedCollects.has(key);
     const recipeInput = drop !== null ? { drop, allow_same_need: false } : forItem === undefined ? { allow_same_need: false } : { for_item: forItem, allow_same_need: true };
     const gained = new Map<string, number>();
     const source = drop === null ? block : `${drop} from ${block}`;

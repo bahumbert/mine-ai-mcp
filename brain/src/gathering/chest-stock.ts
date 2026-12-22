@@ -112,7 +112,7 @@ export async function takeFromChests(context: SkillContext, stops: readonly Ches
   return { clauses, stopped: false };
 }
 
-/** The end of a detail for the chests a fetch left behind (`; note: you have 200 cobblestone in a chest 1442 blocks away at 1200 64 800`), empty for none. */
+/** The end of a detail for the chests a fetch left behind (`; note: you have 200 cobblestone in a chest 1442 blocks away at x=1200 y=64 z=800`), empty for none. */
 export function chestNote(farther: readonly HeldStock[]): string {
   if (farther.length === 0) return "";
   return `; note: you have ${farther.map((chest) => `${chest.count} ${chest.item} in a ${chest.blockName} ${Math.round(chest.distance)} blocks away at ${placeText(chest)}`).join(", ")}`;

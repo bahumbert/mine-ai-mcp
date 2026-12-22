@@ -689,6 +689,13 @@ export class FakeRuntime implements BotRuntime {
 
   async close(): Promise<void> {}
 
+  /** Whether the bot stands inside its home's plot (a seeded land's home row, or a plot row of kind home). */
+  private onHomePlot(): boolean {
+    const { x, y, z } = this.snapshot.position;
+    return this.areas.some((area) => area.plot?.kind === "home"
+      && x >= area.min.x && x <= area.max.x && y >= area.min.y && y <= area.max.y && z >= area.min.z && z <= area.max.z);
+  }
+
   private carried(item: string): number {
     return this.snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
   }
@@ -789,6 +796,13 @@ export class FakeRuntime implements BotRuntime {
       this.addItem(input_, -count);
       this.addItem(fuel, -Math.ceil(count / (this.fuels[fuel] ?? 1)));
       this.addItem(output, count);
+      // A carried furnace set down for a temporary smelt on the home plot is kept there, not picked up again
+      // (src/actions/temporary-workstation.ts; spec l6d-s8 F5).
+      if (input.temporary_workstation === true && this.carried("furnace") > 0 && this.onHomePlot()) {
+        this.addItem("furnace", -1);
+        const at = this.snapshot.position;
+        this.world.set(`${at.x + 1},${at.y},${at.z}`, "furnace");
+      }
     }
     if (tool === "craft_item") {
       for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) {

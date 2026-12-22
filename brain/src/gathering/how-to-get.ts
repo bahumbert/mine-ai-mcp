@@ -51,6 +51,10 @@ export interface Knowledge {
   woods: readonly string[] | null;
   /** Per block>item fetched for a rare drop, the breaks so far without gaining that item. */
   readonly rare: Map<string, RareFetch>;
+  /** The cells of the standing furnaces that refused a smelt or could not be reached: the rest of the gathering passes them over. */
+  readonly refusedFurnaces: Set<string>;
+  /** Why the last of them was not used, while something is left to smelt: a failed gathering names it. */
+  furnaceRefusal?: string | undefined;
 }
 
 interface RareFetch {
@@ -82,7 +86,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), refusedItems: new Set(), cropOnly: new Set(), woods: null, rare: new Map() };
+  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), refusedItems: new Set(), cropOnly: new Set(), woods: null, rare: new Map(), refusedFurnaces: new Set() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */

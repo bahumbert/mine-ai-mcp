@@ -1,4 +1,5 @@
 // Plans one round of a gathering: what to collect, hunt, craft and smelt, and which tools to make first.
+import { SMELTING_STATION } from "#src/world/workstations.js";
 import { describeMaterials, shortfall } from "../building/blueprint.ts";
 import { toolToMake } from "../building/tool-loss.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -24,6 +25,8 @@ export interface SmeltJob {
   readonly fuelCount: number;
   /** Items one fuel item smelts. */
   readonly fuelWorth: number;
+  /** A placed furnace in reach serves the job, so no furnace is carried for it (spec l6d-s8 F5). */
+  readonly furnaceStands?: boolean;
 }
 
 /** A source block and the exact drop wanted from it; null asks for the block itself. */
@@ -71,7 +74,7 @@ export interface RoundFacts {
 }
 
 export const TABLE = { item: "crafting_table", count: 1 } as const;
-const FURNACE = "furnace";
+export const FURNACE = SMELTING_STATION;
 
 /** The input a furnace job uses: the one it carries most of, else the game's first that is not an ore block. */
 function chooseInput(recipes: readonly SmeltingRecipe[], inventory: Stacks): string {
@@ -98,10 +101,11 @@ function chooseFuel(count: number, input: string, inventory: Stacks, coming: rea
   return { fuel, fuelCount: Math.ceil(count / fuelWorth), fuelWorth };
 }
 
-/** The furnace, the input and the fuel the job's next furnace load takes. */
+/** The furnace (unless a placed one serves the job), the input and the fuel the job's next furnace load takes. */
 export function smeltNeeds(job: SmeltJob): ItemCount[] {
   const load = Math.min(job.count, MAX_SMELT);
-  return [{ item: FURNACE, count: 1 }, { item: job.input, count: load }, { item: job.fuel, count: Math.ceil(load / job.fuelWorth) }];
+  const furnace: ItemCount[] = job.furnaceStands === true ? [] : [{ item: FURNACE, count: 1 }];
+  return [...furnace, { item: job.input, count: load }, { item: job.fuel, count: Math.ceil(load / job.fuelWorth) }];
 }
 
 /** Whether it carries all of the job's next furnace load. */
@@ -148,7 +152,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     const jobProblem = await addSmeltJobs(tally, inventory, missing, facts);
     if (jobProblem !== null) return jobProblem;
     if (tally.jobs.size > 0 && furnaceNeedsTool === undefined) {
-      furnaceNeedsTool = (await placedStation(runtime, FURNACE, stationRange(inventory, FURNACE))) === undefined;
+      furnaceNeedsTool = (await tally.placed(FURNACE, stationRange(inventory, FURNACE))) === undefined;
     }
     missingToolList = await missingTools(runtime, [...tally.collect.values(), ...tally.leaves.values()].map(({ block }) => block).concat(furnaceNeedsTool ? [FURNACE] : []), inventory, knowledge);
     tools = missingToolList.map(({ item }) => item);
@@ -184,6 +188,15 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     smelt: [...tally.jobs.values()],
     refused: [...tally.refused.values()][0],
   };
+}
+
+/**
+ * Whether a placed furnace in reach smelts the job, so no furnace is carried for it (spec l6d-s8 F5): one not refused this
+ * gathering (`tally.placed` passes those over; a carried furnace is then wanted, as the table is).
+ */
+async function standingFurnaceServes(tally: RoundTally, inventory: Stacks): Promise<boolean> {
+  // The reach the smelt walks to a placed furnace by (`stationRange`), so the plan and the walk agree.
+  return (await tally.placed(FURNACE, stationRange(inventory, FURNACE))) !== undefined;
 }
 
 /** Whether crafting needs a new table instead of one carried or placed nearby. */
@@ -261,6 +274,17 @@ class RoundTally {
   readonly crafted = new Map<string, number>();
   readonly smelts = new Map<string, number>();
   readonly jobs = new Map<string, SmeltJob>();
+  private readonly placedLookups = new Map<string, ReturnType<typeof placedStation>>();
+  /** A placed station's lookup, read once per block and range while this round is planned (each read is a world query). */
+  placed(block: string, range: number): ReturnType<typeof placedStation> {
+    const key = `${block}:${range}`;
+    let found = this.placedLookups.get(key);
+    if (found === undefined) {
+      found = placedStation(this.runtime, block, range, block === FURNACE ? this.knowledge.refusedFurnaces : undefined);
+      this.placedLookups.set(key, found);
+    }
+    return found;
+  }
   /** Smelted outputs with no job, their input's source having refused, with that refusal. */
   readonly refused = new Map<string, FailedGather>();
   readonly runtime: BotRuntime;
@@ -312,10 +336,11 @@ async function addSmeltJobs(tally: RoundTally, inventory: Stacks, missing: reado
       continue;
     }
     const fuel = chooseFuel(count, input, inventory, missing, knowledge.fuels);
-    jobs.set(output, { output, count, input, ...fuel });
+    const furnaceStands = await standingFurnaceServes(tally, inventory);
+    jobs.set(output, { output, count, input, ...fuel, furnaceStands });
     for (const [item, wantedCount] of [[input, count], [fuel.fuel, fuel.fuelCount], [FURNACE, 1]] as const) {
       const short = wantedCount - carried(inventory, item);
-      if (short <= 0 || (item === FURNACE && crafted.has(FURNACE))) continue;
+      if (short <= 0 || (item === FURNACE && (crafted.has(FURNACE) || furnaceStands))) continue;
       if (item !== FURNACE) tally.exactItems.add(item);
       const problem = await tally.need(item, short);
       if (problem !== null) return problem;

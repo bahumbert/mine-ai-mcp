@@ -26,6 +26,9 @@ export function lostToolDetail(loss: ReturnType<typeof lostTools>[number]): stri
   return `${loss.item} broke on the way; ${loss.remaining === null ? `no ${loss.class}` : loss.remaining} remains`;
 }
 
+/** A fight or a broken tool tier is survival as usual: a setback, not why a source or a station is refused. */
+export const SURVIVAL_SETBACKS: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST"];
+
 /** Stops a gathering once a tool class has been lost too often, including between a walk and its craft. */
 export function wornOutTool(knowledge: Knowledge | undefined, remakes?: ReadonlyMap<string, number>): string | null {
   const worn = [...(knowledge?.losses ?? [])].find(([, count]) => count >= MAX_TOOL_LOSSES);
