@@ -31,6 +31,11 @@ export class LeftOpenPassages {
     this.#entries.push(...entries);
   }
 
+  /** The entries of `dimension` as they are, for a run that takes none of them but must not send a use one of them still waits for. */
+  peek(dimension: string): readonly LeftOpenEntry[] {
+    return this.#entries.filter((entry) => entry.dimension === dimension);
+  }
+
   take(dimension: string): LeftOpenEntry[] {
     const taken = this.#entries.filter((entry) => entry.dimension === dimension);
     this.#entries = this.#entries.filter((entry) => entry.dimension !== dimension);

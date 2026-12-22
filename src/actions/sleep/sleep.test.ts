@@ -110,9 +110,10 @@ test("does not claim a daytime respawn point when activation is rejected", async
   const h = sleeper({
     server: { timeOfDay: DAY },
     cells: bedCells("white_bed", new Vec3(2, 64, 0)),
-    overrides: { activateBlock: async () => { throw new Error("server refused interaction"); } },
   });
   using _installed = h.clock.install();
+  // The use's send step (`_sendBlockUse`) is the one the bed use reaches after its look.
+  (h.bot as unknown as { _sendBlockUse: () => void })._sendBlockUse = () => { throw new Error("server refused interaction"); };
 
   const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 10_000);
 

@@ -139,10 +139,21 @@ export class OpenedPassages {
   }
 
   /** A use sent and not answered: the gate does not read what it asked, and its deadline has not passed. */
-  #awaited({ passage, state, due }: Tracked): boolean {
+  #awaited(entry: Tracked | LeftOpenEntry): boolean {
+    const { passage, state, due } = entry;
     if (due === undefined) return false;
     const answered = state === "opening" ? this.#someOpen(passage) : passage.cells.every((cell) => this.#reads(passage, cell, false));
     return !answered && !due.passed(monotonicNow());
+  }
+
+  /**
+   * A use of the passage at `position` was sent and its answer is still waited for, by this run or one whose gate this run has not taken: a run
+   * sends no use of it meanwhile (the server toggles a door on every use, so a second one shuts what the first opened).
+   */
+  awaitsUse(position: BlockPosition): boolean {
+    const own = [...this.#opened.values()];
+    const handed = this.#leftOpen?.peek(this.dimension) ?? [];
+    return [...own, ...handed].some((entry) => this.#required(entry.passage, [position]) && this.#awaited(entry));
   }
 
   #reads(passage: OpenedPassage, cell: BlockPosition, open: boolean): boolean {

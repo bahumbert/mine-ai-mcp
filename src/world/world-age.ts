@@ -147,7 +147,11 @@ function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** Resolve when `until` is true, the world age moved `ticks` past its value now, the age stood still for `stallMs`, or `wallMs` passed. */
-export async function waitForWorldAge(bot: Pick<Bot, "time">, ticks: number, options: WorldAgeOptions): Promise<WorldAgeWait> {
+export async function waitForWorldAge(
+  bot: { readonly time?: { readonly age?: number } },
+  ticks: number,
+  options: WorldAgeOptions,
+): Promise<WorldAgeWait> {
   const now = options.now ?? (() => performance.now());
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   const sleep = options.sleep ?? ((ms: number) => sleepFor(ms, options.signal));
