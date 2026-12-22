@@ -16,6 +16,7 @@ import { BodyStopped } from "./runtime-stopped.ts";
 import { BodyWait } from "./agent/body-wait.ts";
 import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
+import { keptFarmsText } from "./farming/farm-take-up.ts";
 import { offersOf, RoomSurvey } from "./land/room-survey.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
@@ -428,8 +429,10 @@ export class Agent {
       const farmOffered = this.memory.farmOffered();
       const skills = personaSkills(persona, farmOffered);
       // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
+      // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
+      const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime: this.options.runtime, soil: this.soil, self: persona.username, farms: this.memory.farms }, this.memory.areas, snapshot).catch(() => null) : null;
       const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
-        farm: skills.includes("farm"),
+        farm: skills.includes("farm") && farmsKept === null,
         pen: offersPen({ hasHome: this.memory.home !== null, situation: work.situation ?? undefined }) && skills.includes("pen"),
       });
       this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);

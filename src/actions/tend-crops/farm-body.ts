@@ -14,6 +14,7 @@ import { ripeState, seedOf } from "../../world/block-drops.js";
 import { tagsOf } from "../../world/block-tags.js";
 import { droppedItemName, isItemEntity, pickupObservedItem, snapshotEntityIds } from "../../world/item-pickup.js";
 import { tilledSoilNames } from "../../world/farmland.js";
+import { isGroundCoverTags } from "../../world/ground-cover.js";
 import { useItemAt } from "../../world/item-use.js";
 import { regionChangeRefusal } from "../../world/protected-regions.js";
 import { snapshotTools } from "../../world/tool-tiers.js";
@@ -33,13 +34,11 @@ function message(cause: unknown): string {
 }
 
 /**
- * Ground cover is what the version's tags say a player clears off soil without a thought: the replaceable plants (grass,
- * ferns, snow layers) and the flowers, saplings never (the flowers tag holds the mangrove propagule too). A version
- * or a modded block with no shipped tag is no ground cover: it is left and reported.
+ * Ground cover by the version's tags ({@link isGroundCoverTags}). A version or a modded block with no shipped tag is no
+ * ground cover: it is left and reported.
  */
 export function isGroundCover(name: string, version: string): boolean {
-  const tags = tagsOf(name, version);
-  return !tags.includes("saplings") && (tags.includes("replaceable") || tags.includes("flowers"));
+  return isGroundCoverTags(tagsOf(name, version));
 }
 
 /** Tilled soil is a block whose state has moisture (registry states; farmland in 1.21.4): no block name needed. */

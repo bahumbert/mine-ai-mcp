@@ -273,12 +273,12 @@ test("n9b an abort while the growth of a full farm reads the land makes no new f
   assert.equal(runtime.submitted.length, 1);
 });
 
-test("n10 with four farms in mind no new one is made and none is pointed at", async () => {
+test("n10 with four farms in mind no new one is made and none is pointed at for room: they are named", async () => {
   const farms = [other(13, 0, 9), other(0, 13, 9), other(13, 13, 9)];
   const runtime = await fullScene(undefined, farms);
   const { result } = await fullStep(runtime, [FULL, ...farms]);
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(detailOf(result), /; you keep 4 farms in mind: tend those$/u);
+  assert.match(detailOf(result), /; you keep 4 farms in mind: tend those: wheat_seeds farm around 0 63 0, wheat_seeds farm around 13 63 0, wheat_seeds farm around 0 63 13, wheat_seeds farm around 13 63 13; go_to one, then farm$/u);
   assert.equal(runtime.submitted.length, 1);
   // The next step, at one of them, tends that one.
   runtime.snapshot = { ...runtime.snapshot, position: { x: 13.5, y: 64, z: 2.5 } };

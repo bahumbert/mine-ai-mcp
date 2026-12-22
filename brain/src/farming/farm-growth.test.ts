@@ -11,6 +11,7 @@ import test from "node:test";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import type { KnownFarm } from "../memory.ts";
 import { FakeRuntime } from "../testing.ts";
+import { STONE_HOE, calls, farmScene, farmStep } from "./farm-growth-scene.test.ts";
 import { tendPlot } from "./farm-skill.ts";
 import { farmPlot } from "./plot.ts";
 
@@ -59,6 +60,26 @@ for (const row of ROWS) {
     assert.equal(remembered.length, row.remembered);
   });
 }
+
+/** A dandelion's tags as the game ships them (1.21.4): ground cover, not `replaceable`. */
+const DANDELION = { dandelion: ["flowers", "small_flowers"] };
+
+test("a flower on the ring does not stop the growth: the leveling digs it and no new farm is made for the seeds (s11 S1 P2, C2)", async () => {
+  const runtime = await farmScene([STONE_HOE, { name: "wheat_seeds", count: 24 }, { name: "water_bucket", count: 1 }], [["2,64,0", "dandelion"]]);
+  runtime.dropSources = { wheat_seeds: [{ block: "wheat", chance: 0.5, planted: true, seed: "wheat_seeds" }] };
+  runtime.blockTags = { ...runtime.blockTags, ...DANDELION };
+  const { result } = await farmStep(runtime, { ownHouses: undefined });
+  assert.match(result.status === "done" ? result.detail : "", /; grew it to 5x5 /u, JSON.stringify(result));
+  assert.equal(runtime.plotRequests.length, 0);
+  assert.ok(calls(runtime, "build_structure").flatMap((call) => call.input.blocks as { x: number; y: number; z: number; block_name: string }[]).some((cell) => cell.x === 2 && cell.y === 64 && cell.z === 0 && cell.block_name === "air"));
+});
+
+test("the farmland the first tend found lost stays in the grown farm's note (s11 S4 C3)", async () => {
+  const runtime = await farmScene([STONE_HOE, { name: "wheat_seeds", count: 24 }]);
+  runtime.tendBeforeUntilled = 2;
+  const { remembered } = await farmStep(runtime);
+  assert.deepEqual(remembered.map((farm) => [farm.size, farm.state.lost]), [[3, 2], [5, 2]]);
+});
 
 test("a tend that stalled did not grow its ring, though it left no cell with another reason", async () => {
   const runtime = new FakeRuntime();

@@ -185,7 +185,7 @@ export function levelWork(plan: LevelPlan, area: BlockArea): number | null {
  * edge whose outside column is a walk-in: open at `level - 1` over solid at `level - 2`, or open at `level - 2` over
  * solid at `level - 3`. Keys are `x,z`.
  */
-function lowerColumns(zone: Zone, level: number, area: BlockArea, lower: NonNullable<LevelOptions["oneLower"]>, solid: (name: string) => boolean): Set<string> {
+export function lowerColumns(zone: Zone, level: number, area: BlockArea, lower: NonNullable<LevelOptions["oneLower"]>, solid: (name: string) => boolean): Set<string> {
   const water = { x: lower.water.x, y: level - 1, z: lower.water.z };
   // "unloaded" is no block: a cell that is not read decides nothing.
   const named = (x: number, y: number, z: number) => {

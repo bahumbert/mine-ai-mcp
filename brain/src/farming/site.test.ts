@@ -476,6 +476,37 @@ test("a ring cell with air at soil level over grass one block lower is a ring ce
   assert.match(await growthRefusalOf(lower, grown), /1 occupied \(torch\)/u);
 });
 
+/** A 3x3 farm whose corner (1, 1) is farmland one row lower, entered from (2, 1) with its ground at y 62; ground at 63 beyond. */
+function lowerCornerRuntime(): CountingRuntime {
+  const runtime = grownRuntime();
+  fill(runtime, { x: -4, y: 63, z: -4 }, { x: 4, y: 63, z: 4 }, "dirt");
+  fill(runtime, { x: -1, y: 63, z: -1 }, { x: 1, y: 63, z: 1 }, "farmland");
+  runtime.world.set("0,63,0", "water");
+  runtime.world.set("1,62,1", "farmland");
+  runtime.world.set("1,63,1", "wheat");
+  runtime.world.set("1,64,1", "air");
+  runtime.world.set("2,63,1", "air");
+  return runtime;
+}
+
+test("a ring that would close the only way in to farmland one row lower is refused; with the outside one lower too it fits (s11 S3 P4)", async () => {
+  assert.equal(await growthRefusalOf(lowerCornerRuntime(), grown), "the ring there is 1 lower farmland with no way in");
+  const open = lowerCornerRuntime();
+  open.world.set("3,63,1", "air");
+  const found = await growthSite(open, grown, undefined);
+  assert.ok("plot" in found, JSON.stringify(found));
+});
+
+test("a flower frees a ring cell; a sapling or a sign does not (s11 S1)", async () => {
+  for (const [block, tags, fits] of [["poppy", ["flowers", "small_flowers"], true], ["oak_sapling", ["saplings"], false], ["mangrove_propagule", ["flowers", "saplings"], false], ["oak_sign", ["signs", "standing_signs"], false]] as const) {
+    const runtime = grownRuntime();
+    runtime.world.set("2,64,0", block);
+    runtime.blockTags = { ...runtime.blockTags, [block]: tags };
+    runtime.blockKindOverrides = { [block]: { solid: false } };
+    assert.equal("plot" in (await growthSite(runtime, grown, undefined)), fits, block);
+  }
+});
+
 test("the growth box and the leveling zone of every size lie inside the farm's plot, the largest with one block spare each side (a8, spec D3)", () => {
   const centre = { x: 3, y: 63, z: -5 };
   const land = landPlotBox("farm", centre);

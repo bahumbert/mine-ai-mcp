@@ -6,7 +6,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { levelBox, LIQUIDS } from "../building/terrain.ts";
 import {
-  buildLevel, farmSoilTest, findPlot, insideColumns, landNear, landOutOfReach, ownPlots, protectBuilt, protectPlot, releasePlot, ruleRow,
+  buildLevel, farmSoilTest, findPlot, insideColumns, ownPlots, protectBuilt, protectPlot, releasePlot, ruleRow,
   sameCentre, sameDimension as inDimension, spotKey, type Plot, type PlotWish,
 } from "../land/plots.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -15,20 +15,16 @@ import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts"
 import { firstOfOwnSeed } from "../gathering/how-to-get.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone, planLevelFor } from "../skills/level-zone.ts";
-import { homeOutOfReach } from "../skills/light-zone.ts";
 import { navigateInput } from "../skills/positions.ts";
 import { answered } from "../skills/step-outcome.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { growFarm, growthNote, whenFull } from "./farm-growth.ts";
+import { newFarmRefusal, takeUpFarm, WALK_RANGE, type MadePlot } from "./farm-take-up.ts";
 import { cropStage, describeStage } from "./growth.ts";
 import { firstRipeIn, isWatered } from "./growth-rule.ts";
 import { FARM_SIZES, farmBox, farmPlot, type FarmPlot, type FarmSize } from "./plot.ts";
 import { chooseSite, farmStandsOnSoil, SITE_RADIUS, type TillFacts } from "./site.ts";
 
-/** Farther than this from a new farm's middle, she walks there before leveling it. */
-const WALK_RANGE = 8;
-/** The one clause the far texts of a new farm say (spec D2): what the farm skill does there. */
-export const FARM_WORKS = "a farm is made close to your home, never elsewhere";
 /** Seeds suggested when she carries none: enough to start, the farm grows from its own harvests. */
 const STARTING_SEEDS = 16;
 
@@ -146,8 +142,8 @@ export function farmsInReach(farms: readonly KnownFarm[], position: Position, di
 /**
  * Makes a crop farm the way a player starts one, or tends one she made (ADR-014): near a farm she knows (within
  * {@link FARM_RANGE} of its middle), and with no place named, that farm is tended, so ripe crops are harvested and
- * replanted; else a new plot beside her land is reserved, leveled, watered in its middle from a bucket, tilled and
- * planted. When to farm, where and what to plant are the model's choices (Rule #0).
+ * replanted; else a farm plot of hers with no note is taken up, or a new plot beside her land is reserved, leveled,
+ * watered in its middle from a bucket, tilled and planted. When to farm, where and what to plant are the model's choices (Rule #0).
  */
 export async function farm(context: SkillContext, step: Extract<Step, { skill: "farm" }>): Promise<SkillResult> {
   const snapshot = await context.runtime.status();
@@ -161,32 +157,24 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
 }
 
 /**
- * A new farm of `crop` on a new plot beside the land, at `wish` (empty: the place of least work): reserved, then made.
+ * A new farm of `crop` on a new plot beside the land, at `wish` (empty: a farm plot with no note is taken up first, else the place of least work): reserved, then made.
  * The farm step makes one when it knows no farm here, and a full farm with seeds left does (`whenFull`).
  */
 export async function newFarm(context: SkillContext, snapshot: BotSnapshot, crop: string | undefined, wish: PlotWish, asked: FarmSize | undefined): Promise<SkillResult> {
-  if (context.ownHouses?.().length === 0) return { status: "failed", detail: "a new farm needs a house of your own first: build one (a temporary one counts), then farm again" };
-  const far = await newFarmOutOfReach(context, snapshot);
-  if (far !== null) return { status: "failed", detail: far };
+  const refused = await newFarmRefusal(context, snapshot);
+  if (refused !== null) return { status: "failed", detail: refused };
   if (crop === undefined) return { status: "failed", detail: "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)" };
   // A new farm starts at the smallest size unless the step gives one (spec D2; growing it is a later step).
   const size = asked ?? FARM_SIZES[0];
   const found = await findPlot(context, "farm", wish, (spots) => chooseSpot(context, spots, size, snapshot.dimension));
   if (context.signal.aborted) return { status: "stopped" };
   if ("refused" in found) return { status: "failed", detail: found.refused };
-  return makeFarm(context, snapshot, farmPlot(found.centre, size), crop, found.land);
-}
-
-/**
- * Why a new farm cannot be made from where the bot stands: its nearest land is out of reach, or, with no plot yet, its
- * home is (a home not wired, as in a bare test context, is not checked). Asked before anything is reserved.
- */
-async function newFarmOutOfReach(context: SkillContext, snapshot: BotSnapshot): Promise<string | null> {
-  const areas = await context.runtime.protectedRegions();
-  const land = landNear(ownPlots(areas, context.self ?? "", snapshot.dimension), snapshot.position);
-  if (land.length > 0) return landOutOfReach(land, snapshot, FARM_WORKS);
-  const home = context.home?.();
-  return home === undefined ? null : homeOutOfReach(home, snapshot, FARM_WORKS);
+  // An own farm plot chosen here has no note (`findPlot` offers it first): its farm is taken up, never made over.
+  const own = found.land.find((plot) => plot.kind === "farm" && sameCentre(plot.centre, found.centre));
+  const taken = own === undefined ? null : await takeUpFarm(context, own, crop, found.land);
+  if (taken !== null) return taken;
+  // A take-up that found no farm walked there first: the bot is read again.
+  return makeFarm(context, own === undefined ? snapshot : await context.runtime.status(), farmPlot(found.centre, size), crop, found.land);
 }
 
 /**
@@ -202,7 +190,7 @@ async function soilRowAt(runtime: SkillContext["runtime"], spot: Position): Prom
 
 /**
  * The ground of a new farm among the spots `findPlot` offers, best first. A farm plot of the bot's own with no note is
- * made on its own middle, and a spot the survey counted is taken as it is (the count checked the soil after its digs).
+ * chosen on its own middle (`newFarm` then takes it up), and a spot the survey counted is taken as it is (the count checked the soil after its digs).
  * Any other spot gets the ground check of `chooseSite`, from its soil row, which moves the farm only to another spot of
  * the list.
  */
@@ -225,7 +213,8 @@ async function chooseSpot(context: SkillContext, spots: readonly Position[], siz
   return "refusal" in site ? { refused: site.refusal } : { centre: site.plot.water };
 }
 
-async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: FarmPlot, asked: string, land: readonly Plot[]): Promise<SkillResult> {
+/** The farm of `plot`: its items checked, the walk there, then its plot reserved and the farm made (`plot.keep`: a dry one again). */
+export async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: MadePlot, asked: string, land: readonly Plot[]): Promise<SkillResult> {
   const planting = await plantingItem(context.runtime, asked);
   if ("failure" in planting) return { status: "failed", detail: planting.failure };
   const crop = planting.item;
@@ -247,8 +236,8 @@ async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: Farm
   }
   // Named as the step that fetches them, as a build does: get_items adds to what she carries.
   if (missing.length > 0) return { status: "failed", detail: `${what} needs ${describeMaterials(missing)} (not carried): fetch exactly those with get_items, then farm again` };
-  // Water already in its middle: a farm stood here before this step (a plot whose note was lost).
-  const standing = middleBefore === "water";
+  // Water already in its middle, or farmland kept from a dry one: a farm stood here before this step.
+  const standing = middleBefore === "water" || plot.keep !== undefined;
 
   if (horizontal(snapshot.position, water) > WALK_RANGE) {
     context.progress?.(`walking to the site of ${what} at ${water.x} ${water.y} ${water.z}`);
@@ -265,7 +254,7 @@ async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: Farm
  * stopped the leveling, the plot stayed protected, and every new try from a step aside was refused over it), but never
  * those of a farm that stood before the step.
  */
-async function reserveAndMake(context: SkillContext, plot: FarmPlot, crop: string, what: string, land: readonly Plot[], standing: boolean): Promise<SkillResult> {
+async function reserveAndMake(context: SkillContext, plot: MadePlot, crop: string, what: string, land: readonly Plot[], standing: boolean): Promise<SkillResult> {
   const reason = `Keep my own digging out of the ${crop} farm I am making.`;
   let giveBack: Plot | undefined;
   let result: SkillResult = { status: "stopped" };
@@ -293,10 +282,10 @@ export function ownRegionsOf(areas: readonly ProtectedArea[], self: string, plot
  * The farm's ground leveled with the survey's own call (`buildLevel`); null once it is level. A ground that refuses it
  * (a protected area over it, or a platform in the air) holds the place out of the room line for a while.
  */
-async function levelFarm(context: SkillContext, plot: FarmPlot, what: string, held: Plot, land: readonly Plot[]): Promise<SkillResult | null> {
+async function levelFarm(context: SkillContext, plot: MadePlot, what: string, held: Plot, land: readonly Plot[]): Promise<SkillResult | null> {
   const { zone, level, options } = buildLevel("farm", plot.water, plot.size, farmSoilTest(context.soil));
   const ownRegions = ownRegionsOf(await context.runtime.protectedRegions(), context.self ?? "", held);
-  const leveled = await levelZone(context, zone, level, `the site of ${what}`, options, [], ownRegions);
+  const leveled = await levelZone(context, zone, level, `the site of ${what}`, { ...options, ...(plot.keep && { keep: plot.keep }) }, [], ownRegions);
   if (leveled.status === "done") return null;
   if (leveled.status === "stopped" || context.signal.aborted) return { status: "stopped" };
   // Read again rather than told from the text: a missing tool or fill is no refusal of the ground.
@@ -309,7 +298,7 @@ async function levelFarm(context: SkillContext, plot: FarmPlot, what: string, he
 }
 
 /** A reserved new plot leveled, watered in its middle, tilled and planted. */
-async function prepareAndPlant(context: SkillContext, plot: FarmPlot, crop: string, what: string, held: Plot, land: readonly Plot[]): Promise<SkillResult> {
+async function prepareAndPlant(context: SkillContext, plot: MadePlot, crop: string, what: string, held: Plot, land: readonly Plot[]): Promise<SkillResult> {
   const { water } = plot;
   const waterKey = `${water.x},${water.y},${water.z}`;
   context.progress?.(`making ${what}: leveling its ground`);
@@ -343,7 +332,8 @@ async function prepareAndPlant(context: SkillContext, plot: FarmPlot, crop: stri
 
   context.progress?.(`making ${what}: tilling and planting it`);
   const now = new Date().toISOString();
-  return tend(context, plot, crop, crop, { madeAt: now }, `made ${what} around ${water.x} ${water.y} ${water.z}`);
+  const done = plot.keep === undefined ? `made ${what}` : `found your ${crop} farm again`;
+  return tend(context, plot, crop, crop, { madeAt: now, standing: plot.keep !== undefined }, `${done} around ${water.x} ${water.y} ${water.z}`);
 }
 
 /**
@@ -367,7 +357,7 @@ async function tendKnown(context: SkillContext, snapshot: BotSnapshot, known: Kn
   if (!grows) return tended;
   // Read after the tend: the seeds the harvest gave count.
   const after = await context.runtime.status();
-  const grown = await growFarm(context, after, known, step.size);
+  const grown = await growFarm(context, after, known, step.size, first.state?.lost);
   const noted = withNote(tended, growthNote(grown));
   if ((grown.kind !== "full" && grown.kind !== "blocked") || carried(after, known.crop) === 0 || context.signal.aborted) return noted;
   return withNote(noted, await whenFull(context, after, known, grown.plot, grown.kind === "full" ? "largest" : "blocked"));
@@ -446,6 +436,9 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
 export interface TendMade {
   readonly madeAt: string;
   readonly previous?: KnownFarm;
+  readonly lost?: number;
+  /** A farm that stood before this step, with no note: its harvest is told, as a known farm's is. */
+  readonly standing?: boolean;
   readonly remember?: "always" | "if-grown";
 }
 
@@ -471,6 +464,8 @@ export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: stri
   }
   const tended = tendedSchema.safeParse(outcome.result).data?.tended;
   learnSoil(context.soil, plot, tended);
+  // Farmland lost since the last tend: only a known farm has one (a new farm's first tend has none); a grown ring's note takes its first tend's.
+  const lost = made.lost ?? (made.previous === undefined ? undefined : tended?.before?.untilled);
   const after = tended?.after;
   const crops = Object.entries(after?.crops ?? {});
   const growth = after === undefined || cropBlock === null ? null : cropStage(after.crops, after.ripeAge?.[cropBlock], cropBlock);
@@ -482,8 +477,7 @@ export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: stri
     // Farmland a tend that saw water finds is hydrated by it, not dry (a runtime that sends no water keeps its count).
     ...(after?.dryFarmland !== undefined && { dry: after.water !== undefined && isWatered(after) ? 0 : after.dryFarmland }),
     ...(after?.lower !== undefined && { lower: after.lower }),
-    // Farmland lost since the last tend: only a known farm has a last tend to lose it since (a new farm's first tend has none).
-    ...(made.previous !== undefined && tended?.before?.untilled !== undefined && { lost: tended.before.untilled }),
+    ...(lost !== undefined && { lost }),
   };
   const snapshot = await context.runtime.status();
   // Grown: the tend planted the whole ring, or an incomplete tend (not a stall) left out only seeds (spec D2). A partial tend that did not grow it is not remembered under "if-grown".
@@ -500,7 +494,7 @@ export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: stri
     : `${state.empty} farmland empty`;
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
-  const known = made.previous !== undefined;
+  const known = made.previous !== undefined || made.standing === true;
   return { result: stepResult({ outcome, tended, plot, crop, doneDetail, summary, known }), grown, state: after === undefined ? null : state };
 }
 

@@ -1,9 +1,11 @@
 import { soilRowOf, type SoilRowBlock } from "../../../src/world/farm-soil-row.ts";
-import { EMPTY, LIQUIDS } from "../building/terrain.ts";
+import { isGroundCoverTags } from "../../../src/world/ground-cover.ts";
+import { EMPTY, LIQUIDS, lowerColumns } from "../building/terrain.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { isFree } from "../building/pen-site.ts";
+import { buildLevel, farmSoilTest } from "../land/plots.ts";
 import { farmBox, farmPlot, type FarmPlot } from "./plot.ts";
 
 /** How far (blocks, per axis) from the first spot a new farm's middle may be moved to find tillable ground. */
@@ -261,15 +263,33 @@ export async function farmStandsOnSoil(runtime: BotRuntime, plot: FarmPlot, fact
 /** A grown farm checked in place: its plot (never moved) and the cells whose soil is farmland, or why it is not kept. */
 export type GrowthChoice = { readonly plot: FarmPlot; readonly farmland: ReadonlySet<string> } | { readonly refusal: string };
 
+/** Whether the cell holds ground cover (by its tags) that is no fluid: a flower or a plant the leveling clears. */
+function isCover(area: BlockArea, cell: Position): boolean {
+  const kind = area.kinds[area.blocks.get(areaKey(cell.x, cell.y, cell.z)) ?? UNLOADED];
+  return kind !== undefined && kind.known !== false && kind.fluid !== true && isGroundCoverTags(kind.tags ?? []);
+}
+
+/** How many `farmland` cells with their soil one under the water's row the leveling of `grown` would leave with no way in. */
+function cutOff(grown: FarmPlot, area: BlockArea, farmland: ReadonlySet<string>, facts: TillFacts | undefined): number {
+  const lower = [...farmland].filter((cell) => area.blocks.get(areaKey(Number(cell.split(",")[0]), grown.water.y, Number(cell.split(",")[1]))) !== "farmland");
+  if (lower.length === 0) return 0;
+  // The zone, level and lower-row rule of the leveling that will run (`buildLevel`), not a copy of them.
+  const { zone, level, options } = buildLevel("farm", grown.water, grown.size, farmSoilTest(facts));
+  const reached = lowerColumns(zone, level, area, options.oneLower!, (name) => area.kinds[name]?.solid ?? !EMPTY.has(name));
+  return lower.filter((cell) => !reached.has(cell)).length;
+}
+
 /**
  * Whether a planted farm can grow where it stands (spec 2026-12-21-farm-grows-design D4). Its soil is checked as a new
- * site's, then each cell whose soil is not farmland needs air, or a block the game tags replaceable that is no fluid
- * (lava and water carry that tag too, and a fluid is no free cell), over its soil; any other block there is counted
- * "occupied (name)", except water or a solid block, which the soil check already counts "roofed". Nothing is moved.
- * A cell not loaded is never taken for air.
+ * site's, then each cell whose soil is not farmland needs air, ground cover ({@link isGroundCoverTags}), or a block the
+ * game tags replaceable that is no fluid (lava and water carry that tag too, and a fluid is no free cell), over its soil;
+ * any other block there is counted "occupied (name)", except water or a solid block, which the soil check already counts
+ * "roofed". A farmland cell one row lower keeps a way in from the grown ring's edge, as the leveling reads it
+ * (`lowerColumns`), else the size is refused. Nothing is moved. A cell not loaded is never taken for air.
  */
 export async function growthSite(runtime: BotRuntime, grown: FarmPlot, facts?: TillFacts): Promise<GrowthChoice> {
-  const box = plotBox(grown, 0, -1, SKY_HEIGHT);
+  // One column beyond the ring and one row under the lower soil: where a lower cell's way in comes from.
+  const box = plotBox(grown, 1, -2, SKY_HEIGHT);
   const area = await runtime.blocksIn(box.min, box.max);
   const tags = await tagsOf(runtime, soilNames(area, grown));
   const found = problems(grown, area, tags, true, facts);
@@ -291,12 +311,13 @@ export async function growthSite(runtime: BotRuntime, grown: FarmPlot, facts?: T
       unknown += 1;
       continue;
     }
-    if (isFree(area, { x, y: y + 1, z })) continue;
+    if (isFree(area, { x, y: y + 1, z }) || isCover(area, { x, y: y + 1, z })) continue;
     // Water or a solid block over the soil is already counted "roofed" by problems: one fault, one count.
     if (above === "water" || area.kinds[above!]?.solid === true) continue;
     occupied.set(above!, (occupied.get(above!) ?? 0) + 1);
   }
-  const why = [...found.wrong, ...[...occupied].map(([block, count]) => `${count} occupied (${block})`), ...(unknown > 0 ? [`${unknown} not loaded`] : [])];
+  const closed = cutOff(grown, area, farmland, facts);
+  const why = [...found.wrong, ...[...occupied].map(([block, count]) => `${count} occupied (${block})`), ...(closed > 0 ? [`${closed} lower farmland with no way in`] : []), ...(unknown > 0 ? [`${unknown} not loaded`] : [])];
   if (why.length > 0) return { refusal: `the ring there is ${why.join(", ")}` };
   return { plot: grown, farmland };
 }

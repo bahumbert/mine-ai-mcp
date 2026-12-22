@@ -7,7 +7,6 @@
  * a farm that cannot grow further do (Task G2): another farm with room, or a new farm.
  */
 import { sameOwner } from "../../../src/world/protected-regions.ts";
-import { KNOWN_FARMS } from "../agent/agent-memory.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { LEVEL_LIMITS } from "../building/terrain.ts";
 import { buildLevel, farmSoilTest, ownPlots, protectBuilt, sameCentre, type Plot } from "../land/plots.ts";
@@ -19,6 +18,7 @@ import type { SkillContext } from "../skills.ts";
 import { levelZone } from "../skills/level-zone.ts";
 import { releaseArea } from "../skills/protect-area.ts";
 import { carried, newFarm, ownRegionsOf, tendPlot } from "./farm-skill.ts";
+import { keptFarmsText } from "./farm-take-up.ts";
 import { farmBox, farmPlot, FARM_SIZES, growSize, type FarmSize } from "./plot.ts";
 import { farmStandsOnSoil, growthSite, SITE_RADIUS } from "./site.ts";
 
@@ -52,15 +52,15 @@ function sizeOfBox(area: ProtectedArea, centre: Position): FarmSize | undefined 
 }
 
 /** The farm's built boxes: the bot's own rows with no plot, on its plot's land, each the box of one of the farm's sizes. */
-function builtBoxesOf(areas: readonly ProtectedArea[], self: string, plot: Plot, centre: Position): { readonly area: ProtectedArea; readonly size: FarmSize }[] {
+export function builtBoxesOf(areas: readonly ProtectedArea[], self: string, plot: Plot, centre: Position): { readonly area: ProtectedArea; readonly size: FarmSize }[] {
   return areas.flatMap((area) => {
     const size = area.plot === undefined && sameOwner(area.owner, self) && (area.landId ?? area.regionId) === plot.landId ? sizeOfBox(area, centre) : undefined;
     return size === undefined ? [] : [{ area, size }];
   });
 }
 
-/** The cells a grown ring keeps as they are while it is leveled: each farmland column from the water's row up. */
-function keptCells(farmland: ReadonlySet<string>, water: Position): Set<string> {
+/** The cells a farm's leveling keeps as they are (a grown ring, a dry farm taken up): each farmland column from the water's row up. */
+export function keptCells(farmland: ReadonlySet<string>, water: Position): Set<string> {
   const kept = new Set<string>();
   for (const cell of farmland) {
     const [x, z] = cell.split(",").map(Number) as [number, number];
@@ -107,10 +107,11 @@ function roomText({ farm, needs }: FarmRoom): string {
 /**
  * What a farm at its largest size, or one that cannot grow at any size, does with the seeds left (plan
  * 2026-12-21-farm-grows Task G2): it names another farm with room, or makes a new farm close by, unless the bot already
- * keeps {@link KNOWN_FARMS} in mind (one more would push the oldest out of memory while its plot stays reserved).
+ * keeps as many farms as it can (`keptFarmsText`).
  */
 export async function whenFull(context: SkillContext, snapshot: BotSnapshot, known: KnownFarm, plot: Plot, why: "largest" | "blocked"): Promise<string> {
-  if ((context.farms ?? []).length >= KNOWN_FARMS) return `you keep ${KNOWN_FARMS} farms in mind: tend those`;
+  const kept = await keptFarmsText(context, await context.runtime.protectedRegions(), snapshot);
+  if (kept !== null) return kept;
   const seeds = carried(snapshot, known.crop);
   const roomy = await farmWithRoom(context, snapshot.dimension, known, plot, seeds);
   if (roomy !== undefined) return roomText(roomy);
@@ -123,9 +124,10 @@ export async function whenFull(context: SkillContext, snapshot: BotSnapshot, kno
 /**
  * Grows a tended farm one ring (or more) when its seeds allow it, after its tend. `asked` is the size the step names
  * (larger than the farm's own size wins over the seeds); the seeds are those the bot carries now, after the tend. The
- * ring is the largest size that fits (`growthSite`); a farm with no plot of the bot's is tended only.
+ * ring is the largest size that fits (`growthSite`); a farm with no plot of the bot's is tended only. `lost`: the farmland
+ * the tend before found lost, kept in the grown farm's note.
  */
-export async function growFarm(context: SkillContext, snapshot: BotSnapshot, known: KnownFarm, asked: FarmSize | undefined): Promise<GrowthOutcome> {
+export async function growFarm(context: SkillContext, snapshot: BotSnapshot, known: KnownFarm, asked: FarmSize | undefined, lost?: number): Promise<GrowthOutcome> {
   const self = context.self;
   if (self === undefined) return { kind: "none" };
   const areas = await context.runtime.protectedRegions();
@@ -173,7 +175,7 @@ export async function growFarm(context: SkillContext, snapshot: BotSnapshot, kno
   if (leveled.status !== "done") return { kind: "failed", note: `could not level the new ring: ${leveled.detail.split(": choose another zone")[0]}` };
 
   // Seeds planted in the new ring: the farm's crop, from the seeds carried; its note remembers the farm only when grown.
-  const grew = await tendPlot(context, grownPlot, known.crop, known.crop, { madeAt: known.madeAt, remember: "if-grown" }, "tended the new ring");
+  const grew = await tendPlot(context, grownPlot, known.crop, known.crop, { madeAt: known.madeAt, remember: "if-grown", ...(lost !== undefined && { lost }) }, "tended the new ring");
   if (grew.result.status === "stopped") return { kind: "stopped", note: "growing it stopped" };
   if (!grew.grown) return { kind: "failed", note: `it stays ${known.size}x${known.size} for now: the new ring was tended part done (${grew.result.detail})` };
 

@@ -20,9 +20,9 @@ const HOME: HomeRecord = {
 };
 
 /** The agent standing at its home, whose plot the store holds, so a farm and a pen are offered. */
-function atHome(clock: FakeClock, persona: PersonaOverrides = {}) {
-  const runtime = new FakeRuntime();
-  runtime.seedLand({ home: DOOR, owner: "Ayla" });
+function atHome(clock: FakeClock, persona: PersonaOverrides = {}, seeded?: FakeRuntime) {
+  const runtime = seeded ?? new FakeRuntime();
+  if (seeded === undefined) runtime.seedLand({ home: DOOR, owner: "Ayla" });
   const h = setup(clock, { persona: testPersona(persona) }, runtime);
   h.agent["memory"].setHome(HOME);
   h.runtime.snapshot = { ...h.runtime.snapshot, position: DOOR };
@@ -116,6 +116,39 @@ for (const row of GUARDS) {
       await reaches(clock, () => inputs.length > 0);
       if (row.room === undefined) assert.equal(inputs[0]!.room, undefined);
       else assert.match(inputs[0]!.room ?? "no room", row.room);
+    } finally { await h.stop(); }
+  });
+}
+
+const KEPT: readonly { readonly name: string; readonly farms: number; readonly x: number; readonly farm: boolean }[] = [
+  { name: "four farms kept on this land: no farm place", farms: 4, x: 0, farm: false },
+  { name: "three farms kept on this land", farms: 3, x: 0, farm: true },
+  { name: "four farms kept on another land", farms: 4, x: 600, farm: true },
+];
+
+for (const row of KEPT) {
+  test(`no farm place is offered once as many farms are kept as can be: ${row.name} (s11 B1)`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const centres = [17, -17, 34, -34].slice(0, row.farms).map((x) => ({ x: row.x + x, y: 63, z: 0 }));
+    const runtime = new FakeRuntime();
+    // The farms on the home's own land, or with a home of their own far off.
+    if (row.x === 0) runtime.seedLand({ home: DOOR, farms: centres, owner: "Ayla" });
+    else {
+      runtime.seedLand({ home: DOOR, owner: "Ayla" });
+      runtime.seedLand({ home: { x: row.x, y: 64, z: 0 }, farms: centres, owner: "Ayla" });
+    }
+    const h = atHome(clock, {}, runtime);
+    // Pushed, not learned: a learned farm saves a note that the start then recalls a second time.
+    h.agent["memory"].farms.push(...centres.map((centre) => ({ crop: "wheat_seeds", size: 3, centre, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 }, dimension: DIM })));
+    const areas = await h.runtime.protectedRegions();
+    await h.survey.judge("farm", h.runtime, landNear(ownPlots(areas, "Ayla", DIM), DOOR), areas, DOOR, "Ayla");
+    h.action.reply({ done: "carry on" });
+    ordinary(h);
+    try {
+      await h.start();
+      await reaches(clock, () => h.action.requests.length === 1);
+      assert.equal(/- Room: [^\n]*room for a farm: /u.test(h.prompt(1)), row.farm, h.prompt(1));
     } finally { await h.stop(); }
   });
 }
