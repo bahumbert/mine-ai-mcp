@@ -110,7 +110,7 @@ function recordOf(label: string, run: StepRun): StepRecord {
       ? { step: label, outcome: "failed", detail: stalled }
       : result.status === "stopped"
         ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
-        : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }) };
+        : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }), ...(result.status === "failed" && result.bill !== undefined && { bill: result.bill }) };
   return run.leftOpen === undefined ? record : { ...record, detail: `${record.detail}; ${run.leftOpen}` };
 }
 
@@ -367,7 +367,7 @@ export class StepRunner {
     // beneath it, an order keeps its own (neededWork maps an order to itself); a build or improve that is done releases it
     // (plan 2026-12-22-house-climb-and-bill Task 1).
     const billed = this.host.neededWork(work).billed;
-    if (result.status === "failed" && result.bill !== undefined) for (const item of result.bill) billed.add(item);
+    if (result.status === "failed" && result.bill !== undefined) for (const { item } of result.bill) billed.add(item);
     if (result.status === "done" && (decision.step.skill === "build" || decision.step.skill === "improve_house")) billed.clear();
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {

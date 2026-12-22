@@ -176,7 +176,7 @@ test("a build names only its missing style or substitute items and the fetch ste
     const runtime = new FakeRuntime();
     runtime.snapshot = { ...runtime.snapshot, inventory: row.inventory };
     const result = await runStep({ skill: "build", structure: "house", size: "small", materials: row.materials }, contextFor(runtime, { style: "medieval" }));
-    assert.deepEqual(result, { status: "failed", detail: `missing ${row.missing} for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again`, bill: row.bill });
+    assert.deepEqual(result.status === "failed" ? { ...result, bill: result.bill?.map(({ item }) => item) } : result, { status: "failed", detail: `missing ${row.missing} for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again`, bill: row.bill });
     assert.equal(runtime.submitted.length, 0);
   }
 });
@@ -1226,7 +1226,7 @@ test("a list of blocks builds a temporary house of full blocks", async () => {
 
 test("a listed door is not needed: the style's door goes in the bill, a carried one is hung", async () => {
   const missing = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"] }, contextFor(listRuntime([{ name: "cobblestone", count: 140 }]), { style: "medieval" }));
-  assert.deepEqual(missing, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again", bill: ["cobblestone", "oak_door"] });
+  assert.deepEqual(missing, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again", bill: [{ item: "cobblestone", count: 125 }, { item: "oak_door", count: 1 }] });
   const spruce = listRuntime([{ name: "cobblestone", count: 140 }, { name: "spruce_door", count: 1 }]);
   const places: KnownPlace[] = [];
   const done = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"], own: true }, contextFor(spruce, { style: "medieval", remember: (next) => places.push(next) }));
@@ -1240,7 +1240,7 @@ test("a carried iron door is no door of the house: the style's door is asked for
   // The game tags the iron door `doors` but not `mob_interactable_doors`: nothing but redstone opens it.
   runtime.blockTags = { ...runtime.blockTags, iron_door: ["doors"] };
   const result = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"] }, contextFor(runtime, { style: "medieval" }));
-  assert.deepEqual(result, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again", bill: ["cobblestone", "oak_door"] });
+  assert.deepEqual(result, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again", bill: [{ item: "cobblestone", count: 125 }, { item: "oak_door", count: 1 }] });
   assert.equal(runtime.submitted.length, 0, "nothing is placed");
 });
 
@@ -1315,7 +1315,7 @@ test("a refusal for a small own house names the temporary house the carried bloc
   assert.equal(failedDetail(refused), `missing ${medievalMissing(30)}, 1 oak_door, 1 oak_sign for a small medieval house ${REFUSAL_TAIL}${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}; it also takes 1 oak_door, 1 oak_sign`);
   assert.equal(runtime.submitted.length, 0, "nothing is placed");
   // The refusal's bill names the sign it asks for, so a full inventory keeps that sign (plan 2026-12-22-house-climb-and-bill Task 1).
-  assert.ok(refused.status === "failed" && refused.bill?.includes("oak_sign"), `the bill lists the sign: ${JSON.stringify(refused)}`);
+  assert.ok(refused.status === "failed" && refused.bill?.some(({ item, count }) => item === "oak_sign" && count === 1), `the bill lists the sign: ${JSON.stringify(refused)}`);
   // The step's coordinates go into the ready step.
   const at = failedDetail(await runStep({ ...OWN_SMALL, x: 5, y: 64, z: 7 }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA })));
   assert.ok(at.endsWith(`${READY_LEAD}${JSON.stringify({ ...OWN_SMALL, materials: ["cobblestone"], x: 5, y: 64, z: 7 })}${READY_TRAIL}; it also takes 1 oak_door, 1 oak_sign`), at);

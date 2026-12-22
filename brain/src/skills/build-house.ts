@@ -89,12 +89,12 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
       return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}) ${describeOverlaps(context, blocked)}; ${where}` };
     }
     const sign = await signToFetch(context.runtime);
-    const missing = shortfall(sign === null ? plan.bill : [...plan.bill, { item: sign, count: 1 }], snapshot.inventory);
+    const missing = shortfall(signedBill(plan.bill, sign), snapshot.inventory);
     // Only what is missing, named as the step that fetches it: get_items adds to what she carries, so asking for the
     // whole bill fetched it twice and filled her inventory (live 2026-10-02).
     if (missing.length > 0) {
       const ready = own ? await readyHouseClause({ context, step, plan, inventory: snapshot.inventory, missing, sign, at }) : "";
-      return { status: "failed", detail: `missing ${describeMaterials(missing)} for ${what} (the rest is carried): fetch exactly the missing items with get_items, then build again${ready}`, bill: [...plan.bill.map((entry) => entry.item), ...(sign === null ? [] : [sign])] };
+      return { status: "failed", detail: `missing ${describeMaterials(missing)} for ${what} (the rest is carried): fetch exactly the missing items with get_items, then build again${ready}`, bill: signedBill(plan.bill, sign) };
     }
   }
   if (at !== null) {
@@ -180,6 +180,11 @@ async function signToFetch(runtime: BotRuntime): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** The house's whole bill: its blocks, and one of the sign to fetch when one must be. */
+function signedBill(bill: readonly MaterialCount[], sign: string | null): readonly MaterialCount[] {
+  return sign === null ? bill : [...bill, { item: sign, count: 1 }];
 }
 
 /**

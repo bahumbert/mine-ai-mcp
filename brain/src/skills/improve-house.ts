@@ -33,7 +33,7 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   const what = `your ${kind}`;
   const snapshot = await context.runtime.status();
   const missing = shortfall(bill, snapshot.inventory);
-  if (missing.length > 0) return { status: "failed", detail: `missing ${describeMaterials(missing)} to improve ${what} (the rest is carried): fetch exactly the missing items with get_items, then improve again`, bill: bill.map((entry) => entry.item) };
+  if (missing.length > 0) return { status: "failed", detail: `missing ${describeMaterials(missing)} to improve ${what} (the rest is carried): fetch exactly the missing items with get_items, then improve again`, bill };
   const { x, y, z } = house.door;
   context.progress?.(`walking to ${what} at ${x} ${y} ${z}`);
   const there = await context.body.act("navigate", navigateInput(builderStand(after.site), 1), `Walk to ${what}.`, { signal: context.signal });

@@ -1,7 +1,7 @@
 import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
-import type { BlockRole, Facing, Variants } from "./building/blueprint.ts";
+import type { BlockRole, Facing, MaterialCount, Variants } from "./building/blueprint.ts";
 import type { HouseSize } from "./building/house.ts";
 import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
@@ -154,6 +154,8 @@ export interface StepRecord {
   readonly told?: true;
   /** The step is done part way (`SkillResult` `partly`: the action answered `partial`): done, shown as part done, and a stalled repeat of it fails. */
   readonly partly?: true;
+  /** The whole bill of a refused build or improve (and its sign): a build is called ready only when all of it is carried. */
+  readonly bill?: readonly MaterialCount[];
 }
 
 /** How long a failed step is remembered, and how many failures in that time refuse it (owner, 2026-10-10: one retry). */

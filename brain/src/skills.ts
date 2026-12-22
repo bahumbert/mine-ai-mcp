@@ -2,7 +2,7 @@ import type { Activity } from "./activities.ts";
 import { describeStep, type Step } from "./actions.ts";
 import type { LandSurvey } from "./land/survey.ts";
 import type { Materials, Site } from "./building/plan.ts";
-import type { BlockRole, Variants } from "./building/blueprint.ts";
+import type { BlockRole, MaterialCount, Variants } from "./building/blueprint.ts";
 import type { PenBill } from "./building/pen-parts.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
@@ -218,8 +218,8 @@ export type SkillResult =
   | { readonly status: "done"; readonly detail: string; readonly partly?: true; readonly light?: LightOutcome; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
-  /** `bill`: a refused build or improve names the items of its bill (and sign), which its work keeps until a build is done (`Work.billed`). */
-  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly string[] }
+  /** `bill`: a refused build or improve gives its whole bill (and sign), which the step's record keeps; its work keeps the items' names until a build is done (`Work.billed`). */
+  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[] }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
   | { readonly status: "stopped"; readonly light?: LightOutcome };
 
