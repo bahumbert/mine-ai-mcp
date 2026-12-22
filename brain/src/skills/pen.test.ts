@@ -9,7 +9,7 @@ import { stepSchema } from "../actions.ts";
 import { PenReadRuntime, cowsRead } from "../agent/pen-census-fixtures.test.ts";
 import { censusNow } from "../agent/pen-census.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
-import { areaBoxes } from "./light-plan.ts";
+import { areaGrid } from "./light-plan.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { personaSkills } from "../persona.ts";
@@ -343,7 +343,7 @@ test("a new pen inside the bot's own home area is built and protected; the area 
   const penArea = rigged.runtime.areas.find((area) => area.label === PEN_LABEL && area.plot === undefined)!;
   // The home's land plot: a home reads its ring only when it has no land plot.
   const homePlot: ProtectedArea = { regionId: 42, label: "home plot", owner: "self", min: at(-10, 50, -10), max: at(10, 80, 10), plot: { kind: "home", centre: HOME.door }, landId: 1 };
-  assert.ok(areaBoxes(HOME, [OWN_CUBE, homePlot, penArea], "self", HOME.door).some((box) => inside(box, NEW_PAIR.box)), "the home's area holds the pen's box");
+  assert.ok(areaGrid(HOME, [OWN_CUBE, homePlot, penArea], "self", HOME.door).some((box) => inside(box, NEW_PAIR.box)), "the home's area holds the pen's box");
 });
 
 /** The ground of a size 8 pen on the home's west side, and the outside cells of its two gates: a 10 by 10 patch. */

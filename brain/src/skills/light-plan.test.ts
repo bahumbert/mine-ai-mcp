@@ -8,7 +8,10 @@ import type { BlockArea, BlockKind, Position, ProtectedArea } from "../runtime-c
 import { FakeRuntime } from "../testing.ts";
 import { plotBox } from "../../../src/world/plots.ts";
 import { houseBox } from "./build-house.ts";
-import { areaBoxes, boxCells, footprintOf, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots } from "./light-plan.ts";
+import { areaGrid, boxCells, footprintOf, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots } from "./light-plan.ts";
+
+/** The plain boxes of the home's area: `areaGrid` without its heights and fields (the cells only). */
+const areaBoxes = (...args: Parameters<typeof areaGrid>) => areaGrid(...args).map(({ min, max }) => ({ min, max }));
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
@@ -283,5 +286,43 @@ test("a grid point belongs to the zone only where a box of it stands: the gap be
 test("a spacing below one cell is a mistake of the caller, not an endless grid", () => {
   assert.throws(() => planLight([], [], 0, 14, 64, ZONE_13), /\[LIGHT_SPACING\]/u);
   assert.deepEqual(planLight(flat(0, 1), [], 1, 3, 64, [{ min: at(0, 64, 0), max: at(1, 64, 1) }]).points, 4, "spacing 1 is a cell each");
+});
+
+test("a grid point stands at the height of the box it lies in: a plot whose centre row is 56 is lit once, the door's 64 is not asked (review s10 S2)", () => {
+  const plot = [{ min: at(0, 50, 0), max: at(12, 62, 12), height: 56 }];
+  const spots = flat(0, 12).map((spot) => at(spot.x, 56, spot.z));
+  const first = planLight(spots, [], 6, 14, 64, plot);
+  assert.equal(first.uncovered.length, 5, "the five points of the open ground");
+  const lit = first.uncovered.map((where) => ({ at: where, emitLight: 14 }));
+  assert.deepEqual(planLight(spots, lit, 6, 14, 64, plot), { uncovered: [], noSpot: 0, points: 9 }, "nothing left on the replan");
+});
+
+test("a farm plot's 9 x 9 field takes no spot, and its centre point takes the nearest spot of the outer rows however far (review s11 S2)", async () => {
+  const plot = { min: at(10, 64, 10), max: at(22, 64, 22) };
+  const field = { min: at(12, 64, 12), max: at(20, 64, 20) };
+  const inField = (spot: Position) => spot.x >= 12 && spot.x <= 20 && spot.z >= 12 && spot.z <= 20;
+  const read = await readOf({}, at(10, 63, 10), at(22, 64, 22));
+  const spots = zoneSpots(read, boxCells([plot]), HOME, "area", [], [field]);
+  assert.equal(spots.length, 169 - 81, "the 169 cells of the plot less the 81 of the field");
+  assert.equal(spots.some(inField), false, "no spot in the field");
+  const plan = planLight(spots, [], 6, 14, 64, [{ ...plot, field }]);
+  assert.equal(plan.noSpot, 0, "the centre point (16, 16) finds a spot 5 blocks away in the outer rows");
+  assert.equal(plan.uncovered.some(inField), false, "no torch planned in the field");
+});
+
+test("a point takes a spot only if a torch there covers it: a spot in reach on x and z but 8 blocks away in all is no spot (review s10 blocking, the radius site)", () => {
+  // Point (0, 64, 0); the spot (3, 66, 3) is 3 + 3 across and 2 up: 8 > 7, so a torch there leaves no light at the point.
+  const column = [{ min: at(0, 58, 0), max: at(0, 70, 0), height: 64 }];
+  const spot = at(3, 66, 3);
+  assert.deepEqual(planLight([spot], [], 6, 14, 64, column), { uncovered: [], noSpot: 1, points: 1 });
+  assert.deepEqual(planLight([spot, at(3, 64, 3)], [], 6, 14, 64, column).uncovered, [at(3, 64, 3)], "a covering spot in the same reach is taken");
+});
+
+test("each box's grid starts at its own min corner, so a farm beside the home keeps its corner columns on the grid (review s10 S2, corner columns)", () => {
+  const home = { min: at(-10, 64, -10), max: at(10, 64, 10), height: 64 };
+  const farm = { min: at(11, 54, -6), max: at(23, 54, 6), height: 54 };
+  const spots: Position[] = [];
+  for (let x = 11; x <= 23; x += 1) for (let z = -6; z <= 6; z += 1) spots.push(at(x, 54, z));
+  assert.equal(planLight(spots, [], 6, 14, 64, [home, farm]).points, 16 + 9, "the home's 4 x 4 and the farm's own 3 x 3 grid points");
 });
 

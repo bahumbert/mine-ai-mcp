@@ -7,7 +7,7 @@ import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotRuntime, BotSnapshot, CarriedStack, Position } from "../runtime-client.ts";
 import type { LightOutcome, SkillContext, SkillResult } from "../skills.ts";
-import { areaBoxes, AREA_ROWS_BELOW, boxCells, footprintOf, HOME_LIGHT_RANGE, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots, type LightBox, type LightPlan, type LightZone } from "./light-plan.ts";
+import { areaGrid, AREA_ROWS_BELOW, boxCells, footprintOf, HOME_LIGHT_RANGE, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots, type LightBox, type LightPlan, type LightZone } from "./light-plan.ts";
 
 /** The most cells one `cellsAt` read answers (src/actions/view-blocks/contract.ts). */
 const CELLS_PER_READ = 32;
@@ -17,7 +17,6 @@ export interface LightBlock {
   readonly name: string;
   readonly emitLight: number;
 }
-
 
 /** One read of the boxes, merged: every box one row lower than its lowest cell, so the block under the lowest cells is read too (a cell whose below block was not read is no spot). */
 async function readBoxes(runtime: BotRuntime, boxes: readonly LightBox[], rowsBelow: number): Promise<BlockArea> {
@@ -37,10 +36,11 @@ async function readBoxes(runtime: BotRuntime, boxes: readonly LightBox[], rowsBe
  */
 export async function readZone(runtime: BotRuntime, home: HomeRecord, zone: LightZone, self: string, block: LightBlock, spacing: number, standing: Position): Promise<LightPlan> {
   const areas = await runtime.protectedRegions();
-  const boxes = zone === "interior" ? [roomBox(home)] : areaBoxes(home, areas, self, standing);
+  const boxes = zone === "interior" ? [roomBox(home)] : areaGrid(home, areas, self, standing);
   // The room's box starts at its floor row, the support of its cells; the area's boxes start at the lowest cell.
   const read = await readBoxes(runtime, boxes, zone === "interior" ? 0 : AREA_ROWS_BELOW);
-  const spots = zoneSpots(read, zone === "interior" ? roomCells(home) : boxCells(boxes), home, zone, areas.filter((area) => area.owner !== self));
+  const fields = boxes.flatMap((box) => box.field === undefined ? [] : [box.field]);
+  const spots = zoneSpots(read, zone === "interior" ? roomCells(home) : boxCells(boxes), home, zone, areas.filter((area) => area.owner !== self), fields);
   return planLight(spots, zoneLights(read, home, zone), spacing, block.emitLight, home.door.y, boxes, zone === "interior" ? [] : [footprintOf(home)]);
 }
 
