@@ -111,7 +111,7 @@ export const tendCropsOutcomes = {
   tooLarge: (width: number, depth: number) =>
     `[TEND_TOO_LARGE] The plot is ${width} x ${depth}; at most ${MAX_TEND_SIDE} x ${MAX_TEND_SIDE} cells per call.`,
   stalled: (seconds: number, ticks: number | null, walked: number) =>
-    `[TEND_STALLED] No cell changed for ${seconds} s and ${ticks ?? "unknown"} world ticks (walked ${walked} blocks meanwhile).`,
+    `[TEND_STALLED] No cell changed for ${seconds} s and ${ticks ?? "unknown"} world ticks (walked ${walked} blocks meanwhile). Tend the farm again for what is left.`,
   incomplete: (skipped: number) =>
     `[TEND_INCOMPLETE] ${skipped} cell${skipped === 1 ? "" : "s"} could not be farmed; see skipped.`,
 } as const;

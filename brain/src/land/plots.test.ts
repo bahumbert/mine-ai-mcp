@@ -8,27 +8,10 @@ import type { SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { protectRegionOutcomes } from "../../../src/actions/protect-region/contract.ts";
 import { PLOT_CONTACT, plotBox, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
-import {
-  buildLevel,
-  findPlot,
-  landNear,
-  ownPlots,
-  PLOT_SIDES,
-  plotName,
-  plotPlaces,
-  protectBuilt,
-  protectPlot,
-  releasePlot,
-  ROOM_PLACES,
-  roomLine,
-  sideOf,
-  unreadWork,
-  type Plot,
-  type PlaceWork,
-  type PlotPlace,
-  type PlotSide,
-  type PlotWish,
-} from "./plots.ts";
+import { buildLevel } from "./build-level.ts";
+import { findPlot, plotName, plotPlaces, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
+import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
+import { landNear, ownPlots, PLOT_SIDES, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
 import { LandSurvey } from "./survey.ts";
 import { TillFacts } from "../farming/site.ts";
 
@@ -352,7 +335,7 @@ test("no room touching the land when every spot is taken", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: ORIGIN });
   runtime.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: -40, y: 40, z: -40 }, max: { x: 40, y: 90, z: 40 } });
-  assert.deepEqual(await findPlot(contextFor(runtime), "farm", {}, firstSpot), { refused: "no room for a farm touching your land" });
+  assert.deepEqual(await findPlot(contextFor(runtime), "farm", {}, firstSpot), { refused: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there" });
 });
 
 test("a farm or a pen with no land is refused until a house is built", async () => {

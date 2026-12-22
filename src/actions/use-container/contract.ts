@@ -237,6 +237,12 @@ function itemList(items: readonly string[]): string {
 /** A block or a standing cell, printed as whole numbers in the outcome texts. */
 type Coordinates = { readonly x: number; readonly y: number; readonly z: number };
 
+/** One item of a batch as the batch text names it: its count, then its own error in brackets when it did not move everything. */
+function batchItemText(result: ContainerTransferResult): string {
+  const count = `${result.item} ${result.transferred}/${result.requested}`;
+  return result.status === "succeeded" ? count : `${count} (${result.error})`;
+}
+
 export const useContainerOutcomes = {
   unknownItems: (items: readonly string[]) =>
     `[UNKNOWN_CONTAINER_ITEMS] Minecraft has no item registry entries named: ${itemList(items)}.`,
@@ -256,8 +262,11 @@ export const useContainerOutcomes = {
     `[CONTAINER_TRANSFER_FAILED] Could not ${operation}: ${cause instanceof Error ? cause.message : String(cause)}`,
   transferIncomplete: (operation: "deposit" | "withdraw", transferred: number, requested: number) =>
     `[CONTAINER_TRANSFER_INCOMPLETE] Observed ${operation} transfer ${transferred}/${requested}.`,
+  /** Each item's count; an item that did not move everything carries its own error in brackets. */
   batchIncomplete: (items: readonly ContainerTransferResult[]) =>
-    `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(({ item, transferred, requested }) => `${item} ${transferred}/${requested}`).join(", ")}.`,
+    `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(batchItemText).join(", ")}.`,
+  itemWorn: (item: string, slot: string) =>
+    `[CONTAINER_ITEM_WORN] ${item} is worn in the ${slot} slot, and a worn item is never stored: leave it out of this call.`,
   compactionFailed: (cause: unknown) =>
     `[CONTAINER_COMPACTION_FAILED] Mineflayer could not compact the remaining container stacks after withdrawal: ${cause instanceof Error ? cause.message : String(cause)}`,
   itemOrderMismatch: (observed: readonly string[], requested: readonly string[]) =>

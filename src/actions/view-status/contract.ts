@@ -96,10 +96,10 @@ export const nearbyMobSchema = z.strictObject({
     .int()
     .positive()
     .optional()
-    .describe("How many of this group stand inside a protected area: hunts and leads leave them."),
+    .describe("How many of this group stand inside another owner's region or one of the bot's own built boxes (its own plots do not count): leads and hunts without region_id leave them."),
   free: nearbyMobEntitySchema
     .optional()
-    .describe("The nearest of the group outside every protected area; set only when `protected` is set and some are not."),
+    .describe("The nearest of the group outside those areas; set only when `protected` is set and some are not."),
   breedable: z
     .strictObject({
       food: z.string().min(1).describe("The food item the bot carries for this kind (the first of its food items it holds)."),

@@ -58,6 +58,7 @@ import { observeBotStatus } from "./bot-status.js";
 import type { ChatCommandRing } from "./chat-commands.js";
 import { openStoreListening } from "./open-store-listening.js";
 import { snapshotTools } from "../world/tool-tiers.js";
+import { carriedCounts } from "../session/reflex-inventory.js";
 import { attachReflexes } from "./attach-reflexes.js";
 import {
   notifySurvivalReceipt,
@@ -363,6 +364,7 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
       recoverPhysics(bot);
     },
     tools: () => snapshotTools(bot),
+    inventory: () => carriedCounts(bot),
     inWater: () => isInWater(bot),
     position,
   });

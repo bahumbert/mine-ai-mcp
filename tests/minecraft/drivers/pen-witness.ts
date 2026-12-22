@@ -2,9 +2,8 @@
 // areas and the journal's records.
 import { FACING_VECTOR } from "../../../brain/src/building/blueprint.ts";
 import type { PenPlan } from "../../../brain/src/building/pen.ts";
-import { insideColumns } from "../../../brain/src/land/plots.ts";
 import type { ProtectedArea } from "../../../brain/src/runtime-client.ts";
-import { PLOT_CONTACT, sharedSide } from "../../../src/world/plots.ts";
+import { insideColumns, PLOT_CONTACT, sharedSide } from "../../../src/world/plots.ts";
 
 export interface Cell {
   readonly x: number;

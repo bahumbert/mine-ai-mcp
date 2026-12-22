@@ -3,8 +3,10 @@ import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { columnKey, type SurfaceArea } from "../runtime-types.ts";
 import { FakeRuntime } from "../testing.ts";
-import { buildLevel, landNear, ownPlots, roomLine, type Plot } from "./plots.ts";
-import { estimateSpot, levelWorkAt, SURVEY_TILES } from "./spot-work.ts";
+import { buildLevel } from "./build-level.ts";
+import { roomLine } from "./places.ts";
+import { landNear, ownPlots, type Plot } from "./plots.ts";
+import { countSpot, estimateSpot, levelWorkAt, SURVEY_TILES } from "./spot-work.ts";
 import { LandSurvey, LAND_COUNTS } from "./survey.ts";
 import { levelWork } from "../building/terrain.ts";
 import { planLevelFor } from "../skills/level-zone.ts";
@@ -275,6 +277,17 @@ test("a tree column digs down from its top, and liquid at or above the level cou
   assert.equal(levelWorkAt("farm", FARM_CENTRE, flat, 64), 9);
 });
 
+for (const [kind, centre] of [["farm", { x: 0, y: 63, z: 0 }], ["pen", { x: 0, y: 64, z: 0 }]] as const) {
+  test(`a ${kind} spot with lava at its feet row is no counted spot: countSpot is null, and water there still counts (B2 T4)`, async () => {
+    const lava = new FakeRuntime();
+    lava.world.set("1,64,1", "lava");
+    assert.equal(await countSpot(lava, kind, centre, undefined), null);
+    const water = new FakeRuntime();
+    water.world.set("1,64,1", "water");
+    assert.equal(typeof (await countSpot(water, kind, centre, undefined)), "number");
+  });
+}
+
 test("a place past the 10th has a spot that is not judged", async () => {
   const runtime = new FakeRuntime();
   const { survey, land } = await judgedLand(runtime, FOUR_PLOTS);
@@ -320,6 +333,22 @@ test("work() of another land is empty", async () => {
   const { survey, landId } = await judgedHome(runtime);
   assert.ok(survey.work("farm", landId).length > 0);
   assert.deepEqual(survey.work("farm", landId + 1000), []);
+});
+
+test("heldSpot: a spot is held when every place it lies in is held, and not when none lies there", async () => {
+  const runtime = new FakeRuntime();
+  const { survey, land } = await judgedLand(runtime, HOME_AND_PEN);
+  const shared: Position = { x: 17, y: 64, z: -11 };
+  assert.equal(survey.heldSpot("farm", land, shared), false);
+  // A spot of the home's north-east place only, one of the two places `shared` lies in: `shared` is not held by it.
+  const homeOnly: Position = { x: 8, y: 64, z: -17 };
+  survey.hold("farm", land, homeOnly);
+  assert.equal(survey.heldSpot("farm", land, homeOnly), true);
+  assert.equal(survey.heldSpot("farm", land, shared), false);
+  survey.hold("farm", land, shared);
+  assert.equal(survey.heldSpot("farm", land, shared), true);
+  // No place of the land lies at this centre: not held.
+  assert.equal(survey.heldSpot("farm", land, { x: 200, y: 64, z: 200 }), false);
 });
 
 test("a counted spot is judged, spotOf gives it with judged true, and judged() finds its centre", async () => {

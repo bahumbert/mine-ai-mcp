@@ -16,6 +16,11 @@ export interface MovementSnapshot {
    * the real figure is what lets a movement inherit the speed it was handed.
    */
   readonly velocity: Position3;
+  /**
+   * The physics engine's vertical velocity: what the next tick moves the body by, before its jump. Not `velocity.y`, which
+   * is the last tick's displacement and lags a lift (a bank pushes a swimmer up after its move).
+   */
+  readonly verticalMomentum?: number;
   readonly onGround: boolean;
   readonly isInWater: boolean;
   /** The feet are in a ladder or vine, so physics is the climbable's, not free fall's. */

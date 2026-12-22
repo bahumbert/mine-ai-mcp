@@ -128,10 +128,11 @@ export async function prepareCraftingStation(
       if (await approach(table)) return { kind: "ready", craftingTable: table };
     }
   }
-  // Nothing in reach at home: a table left standing in the home plot is walked to, not placed again (plan 2026-12-21-land-plots-w3
-  // Task 14b), nearest first. Only when no table is in reach, so a table in reach that the walk did not reach is not replaced by one.
-  if (tables.length === 0 && approach) {
+  // No table in reach is seen: a table left standing in the home plot is walked to, not placed again (plan 2026-12-21-land-plots-w3
+  // Task 14b), nearest first. A table in reach that a walk did not see does not hide a home table, and is not asked again.
+  if (approach) {
     for (const home of standingStationsAtHome(bot, CRAFTING_TABLE_ITEM)) {
+      if (tables.some((table) => table.position.equals(home.position))) continue;
       if (await approach(home)) return { kind: "ready", craftingTable: home };
     }
   }

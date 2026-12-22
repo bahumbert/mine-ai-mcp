@@ -9,6 +9,7 @@ import test from "node:test";
 import { createNavigationRuntime, type NavigationRuntime } from "../../navigation/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { createNavigateAction } from "../navigate/navigate.js";
+import { createUseGateAction } from "../use-gate/index.js";
 import { RATES, lead } from "./lead-fixtures.test.js";
 import { GATES, gateOpen, penRequest, penYard } from "./lead-pen-fixtures.test.js";
 import { leadIntoPen } from "./lead-pen.js";
@@ -27,6 +28,10 @@ function navigatedPen(tps: number) {
   const forward: { navigation?: NavigationRuntime } = {};
   const f = penYard(tps, { leftOpen: (gates: Handed) => forward.navigation!.keepLeftOpen(gates) });
   forward.navigation = createNavigationRuntime(f.harness.bot);
+  Object.assign(f.navigation, {
+    awaitsUse: (cell: Parameters<NavigationRuntime["awaitsUse"]>[0]) => forward.navigation!.awaitsUse(cell),
+    settle: (cell: Parameters<NavigationRuntime["settle"]>[0]) => forward.navigation!.settle(cell),
+  });
   return {
     f,
     navigation: forward.navigation,
@@ -62,6 +67,24 @@ async function walkAway(f: Pen, navigation: NavigationRuntime): Promise<void> {
 }
 
 const shutGates = (f: Pen) => GATES.map((gate) => gateOpen(f, gate));
+
+/** What the brain's `useOpenGates` sends for the first gate: the walk to the cell outside it, then `use_gate` shut when it still reads open. */
+async function brainShuts(f: Pen, navigation: NavigationRuntime): Promise<void> {
+  const run = <T>(work: Promise<T>) => f.harness.clock.settle(work, 120_000);
+  const walked = await run(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 8, range: 0 }));
+  assert.equal(walked.result.status, "succeeded", JSON.stringify(walked.result));
+  if (!gateOpen(f, GATES[0]!)) return;
+  const shut = await run(new ActionRunner().run(createUseGateAction(f.harness.bot, navigation), { ...GATES[0]!, open: false }));
+  assert.equal(shut.result.status, "succeeded", JSON.stringify(shut.result));
+}
+
+const usesSent = (f: Pen) => f.harness.server.packets.filter(({ name }) => name === "block_place").length;
+
+/** Run the bring until it reports `phase`. */
+async function untilPhase(f: Pen, phase: string): Promise<void> {
+  for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== phase; step += 1) await f.advance(1);
+  assert.equal(f.progress()?.checkpoint.phase, phase);
+}
 
 for (const tps of RATES) {
   const rate = `at ${tps} tps`;
@@ -114,4 +137,93 @@ for (const tps of RATES) {
       });
     }
   }
+
+  // Review 2026-12-22-p4-level6-e s2 F1: the brain shuts with `use_gate` a gate whose bring's shut has no answer yet.
+  for (const late of [45, 60, 80]) {
+    test(`the way-out shut answered ${late} ticks late, then use_gate: the gate stays shut with that one use ${rate}`, async () => {
+      await using pen = navigatedPen(tps);
+      const { f, navigation } = pen;
+      const pending = f.runWith(leadIntoPen, penRequest());
+      await untilPhase(f, "shutting the gate");
+      using _late = answersLate(f, tps, late);
+      await pending;
+      await brainShuts(f, navigation);
+      await f.advance(200);
+      assert.deepEqual(shutGates(f), [false, false]);
+      assert.equal(usesSent(f), 6, "a second use of the way-out shut");
+    });
+  }
+
+  // 2000 ms at 20 tps is the deadline's 40 ticks: past them the block is the truth, so the rows stop under it.
+  for (const lagMs of [500, 1_000, 1_500]) {
+    test(`a bring cut as its way-out shut is sent, lag ${lagMs} ms, then use_gate: the gate ends shut ${rate}`, async () => {
+      await using pen = navigatedPen(tps);
+      const { f, navigation } = pen;
+      const cancel = new AbortController();
+      using _cut = atUse(f, 6, () => cancel.abort(new Error("reflex takeover")));
+      const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
+      await untilPhase(f, "shutting the gate");
+      f.harness.server.setLag(lagMs);
+      assert.equal((await pending).status, "cancelled");
+      await brainShuts(f, navigation);
+      await f.advance(200);
+      assert.deepEqual(shutGates(f), [false, false]);
+      assert.equal(usesSent(f), 6);
+    });
+  }
+
+  // A bring that starts while a `use_gate` shut of its first gate has no answer (task review 2026-12-22): the gate reads open, turns shut, and the
+  // bring's own use opens it. `"walking in"`: the bring is stopped with that gate open. `"opening the gates"`: it is stopped while it still holds.
+  for (const [phase, name] of [["walking in", "at the walk in: the gate it opened again ends shut"], ["opening the gates", "while it holds: the navigator keeps the one shut it waits for"]] as const) {
+    test(`a bring started while a use_gate shut is unanswered, stopped ${name} ${rate}`, async () => {
+      await using pen = navigatedPen(tps);
+      const { f, navigation } = pen;
+      const use = (open: boolean, signal?: AbortSignal) =>
+        f.harness.clock.settle(new ActionRunner().run(createUseGateAction(f.harness.bot, navigation), { ...GATES[0]!, open }, signal), 120_000);
+      f.harness.bot.entity.position.set(2.5, 64, 7.5);
+      await f.advance(20);
+      await use(true);
+      const cut = new AbortController();
+      using _cut = atUse(f, 1, () => cut.abort(new Error("reflex takeover")));
+      // 20 server ticks late at each rate: the bring reaches the gates before the answer.
+      f.harness.server.setLag((20 * 1_000) / tps);
+      await use(false, cut.signal);
+      const stop = new AbortController();
+      const pending = f.runWith(leadIntoPen, penRequest(), stop.signal);
+      await untilPhase(f, phase);
+      const holding = phase === "opening the gates";
+      if (holding) assert.deepEqual([usesSent(f), navigation.awaitsUse(GATES[0]!)], [2, true], "the stop is inside the hold");
+      stop.abort(new Error("reflex takeover"));
+      await pending;
+      // A plain open gate handed over here would replace the shut the navigator waits for.
+      if (holding) assert.deepEqual(f.leftOpen, []);
+      f.harness.server.setLag(0);
+      // At once: the walk's run starts while the answer is still due when the bring was stopped in its hold.
+      const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 7 }), 120_000);
+      assert.equal(walked.result.status, "succeeded", JSON.stringify(walked.result));
+      await walkAway(f, navigation);
+      await f.advance(100);
+      assert.deepEqual(shutGates(f), [false, false]);
+    });
+  }
+
+  test(`a bring cut as its first open is sent, then a second bring at once: one use opens the first gate and it walks through ${rate}`, async () => {
+    await using pen = navigatedPen(tps);
+    const { f } = pen;
+    const cancel = new AbortController();
+    using _cut = atUse(f, 1, () => {
+      f.harness.server.setLag(0);
+      cancel.abort(new Error("reflex takeover"));
+    });
+    f.harness.server.setLag(1_000);
+    assert.equal((await f.runWith(leadIntoPen, penRequest(), cancel.signal)).status, "cancelled");
+    const pending = f.runWith(leadIntoPen, penRequest());
+    await untilPhase(f, "walking in");
+    // Read now, asserted after the call: a failed assert with the call still running would be hidden by the disposal's own.
+    const walkingIn = { uses: usesSent(f), open: GATES.map((gate) => gateOpen(f, gate)) };
+    const second = await pending;
+    assert.deepEqual(walkingIn, { uses: 2, open: [true, true] }, "one use for each gate, the first gate's by the first call, and both open to walk through");
+    assert.equal(second.status, "succeeded", JSON.stringify(second));
+    assert.deepEqual(shutGates(f), [false, false]);
+  });
 }

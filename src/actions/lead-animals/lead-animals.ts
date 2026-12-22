@@ -150,6 +150,8 @@ export interface PenReading {
   others(): LeadCell[] | null;
   /** Whether a gate use of the call has no answer yet: the gate may still turn, so what the gates read may still change. */
   useUnanswered(): boolean;
+  /** Whether an animal stands inside the pen's fence line (`insideFenceLine`): a stop that names the nearest animal leaves it out, from every walk of the call. */
+  penned(entity: Entity): boolean;
 }
 
 /** What the call has done so far: the receipt it returns on every exit. `pen` is set by a call into a pen, once it has one to read. */
@@ -199,8 +201,8 @@ function receiptOf(bot: Bot, request: LeadAnimalsRequest, food: string | null, t
 const gapBetween = (a: Entity, b: Entity): number =>
   Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z);
 
-/** The census of the kind around the bot: the loaded followers near it, the nearest of any not protected (its distance and cell; null when none is loaded), how many protected ones are in range, and the group: the unprotected animal with the most of the kind within its range (itself counted; ties to the one nearest the bot), if two or more stand together. */
-function censusOf(bot: Bot, animal: string): {
+/** The census of the kind around the bot: the loaded followers near it, the nearest of any not protected (its distance and cell; null when none is loaded), how many protected ones are in range, and the group: the unprotected animal with the most of the kind within its range (itself counted; ties to the one nearest the bot), if two or more stand together. `leftOut` (a pen lead's fence line) drops an animal from the census altogether. */
+function censusOf(bot: Bot, animal: string, leftOut?: (entity: Entity) => boolean): {
   readonly near: readonly Entity[];
   readonly nearest: { readonly distance: number; readonly at: LeadCell } | null;
   readonly protectedCount: number;
@@ -212,6 +214,7 @@ function censusOf(bot: Bot, animal: string): {
   let protectedCount = 0;
   for (const entity of Object.values(bot.entities)) {
     if (entity === bot.entity || entity.name !== animal || !entity.isValid) continue;
+    if (leftOut?.(entity) === true) continue;
     const gap = gapTo(bot, entity);
     if (isProtectedAnimal(bot, entity)) {
       if (gap <= TEMPT_RANGE) protectedCount += 1;
@@ -229,6 +232,17 @@ function censusOf(bot: Bot, animal: string): {
   }
   const grouped = group !== null && group.size >= 2 ? { size: group.size, at: cellOf(group.anchor.position), atNearest: group.anchor === nearest?.entity } : null;
   return { near, nearest: nearest === null ? null : { distance: nearest.distance, at: nearest.at }, protectedCount, group: grouped };
+}
+
+/**
+ * The text of an all-lost stop: where the bot stands and the nearest loaded animal of the kind that is not protected (`censusOf`, after the loss), which the next step walks
+ * to. Once the call has a pen (`tally.pen`, set before its first walk into the pen), the animals inside the fence line are left out, on every walk of the call.
+ */
+export function allLostText(run: Run): string {
+  const { bot, request, tally } = run;
+  const pen = tally.pen;
+  const { nearest } = censusOf(bot, request.animal, pen === null ? undefined : (entity) => pen.penned(entity));
+  return leadAnimalsOutcomes.allLost(request.animal, whereOf(bot), lostOf(tally), nearest);
 }
 
 /** The food to hold, or the refusal: the first carried item of the kind's food tag, or the named one. */
@@ -353,7 +367,7 @@ async function walkLeg(run: Run, cell: LeadCell): Promise<Stop | null> {
 /** The wait for the followers and their assessment: the stop when the server's clock stopped in it, or null. */
 async function waitForLeg(run: Run): Promise<Stop | null> {
   const waited = await waitAndAssess(run, "waiting");
-  return waited.end === "stalled" || waited.end === "wall" ? { error: leadAnimalsOutcomes.stalled(whereOf(run.bot), followedOf(run.tally)) } : null;
+  return waited.end === "stalled" || waited.end === "wall" ? { error: leadAnimalsOutcomes.stalled(whereOf(run.bot), followedOf(run.tally)) + leadAnimalsOutcomes.stalledNext } : null;
 }
 
 /**
@@ -385,12 +399,12 @@ export async function waitAndAssess(run: Run, phase: string): Promise<FollowerWa
  * The wait ends at once when they are near, and the legs after the first start from the wait of the leg before.
  */
 export async function walkLegs(run: Run): Promise<Stop | null> {
-  const { bot, request, signal, tally } = run;
+  const { request, signal, tally } = run;
   const held = await holdFood(run);
   if (held !== null) return held;
   const gathered = await waitForLeg(run);
   if (gathered !== null) return gathered;
-  if (followedOf(tally) === 0) return { error: leadAnimalsOutcomes.allLost(request.animal, whereOf(bot), lostOf(tally)) };
+  if (followedOf(tally) === 0) return { error: allLostText(run) };
   let legs = 1;
   for (tally.leg = 0; tally.leg < legs; tally.leg += 1) {
     signal?.throwIfAborted();
@@ -404,7 +418,7 @@ export async function walkLegs(run: Run): Promise<Stop | null> {
     if (stopped !== null) return stopped;
     // At the point a follower that has not closed in over its last wait is no follower: the receipt says who came, so it is counted lost.
     if (last) dropStalledFollowers(tally);
-    if (followedOf(tally) === 0) return { error: leadAnimalsOutcomes.allLost(request.animal, whereOf(bot), lostOf(tally)) };
+    if (followedOf(tally) === 0) return { error: allLostText(run) };
     if (last) return null;
   }
   return { error: leadAnimalsOutcomes.unreachable(request.to, `${legs} legs did not bring you there`, followedOf(tally), lostOf(tally)) };

@@ -7,7 +7,7 @@ import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
-import { ROOM_PLACES } from "./land/plots.ts";
+import { ROOM_PLACES } from "./land/places.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
@@ -393,7 +393,12 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // characters shorter and moved the edge down 6 tokens, from 9364 to 9358 (a scan in steps of 1 from 9000); the budget stays 9378.
 // The "Your land" line of plan 2026-12-22-level6-d-fixes-brain Task B9 (spec s9 SF3: the own plots apart, the worst's areas
 // hold three plots with their boxes) moved the edge up 4 tokens, from 9358 to 9362 (a scan in steps of 1 from 9300); the budget stays 9378.
-const DEATH_TRIP_FACTS_EDGE = 9362;
+// The farm usage line of plan 2026-12-22-one-farm-per-order Task 1 (it drops "13 x 13" and "; none: its first", and its tend clause names `beside` by position)
+// is 8 characters shorter and moved the edge down 2 tokens, from 9362 to 9360 (a scan in steps of 1 from 9000, 2026-12-22);
+// the budget stays 9378.
+// The line of the same plan's a2 (the crop alone in the template, a farm named by `"beside":"farm"`) is 9 characters shorter
+// and moved the edge down 3 tokens, from 9360 to 9357 (a scan in steps of 1 from 9000, 2026-12-22); the budget stays 9378.
+const DEATH_TRIP_FACTS_EDGE = 9357;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 9378);
   const worst = workWorst();

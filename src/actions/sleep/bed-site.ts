@@ -28,7 +28,7 @@ export function findUnoccupiedBed(bot: Bot, accept: (block: WorldBlock) => boole
     for (let state = block.minStateId; state <= block.maxStateId; state += 1) stateIds.add(state);
   }
   // Mineflayer's nearest-section search missed a diagonal section containing the camp bed. Scan the loaded columns
-  // nearest first; the route to the bed (approachBed) has its own time bound.
+  // nearest first; each route to a bed (approachBed, one per bed tried) has its own time bound.
   const positions = findLoadedBlockPositions(bot, { center: bot.entity.position, stateIds, limit: BED_SCAN_BUDGET });
 
   for (const position of positions) {

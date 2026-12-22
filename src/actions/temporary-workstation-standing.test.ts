@@ -6,7 +6,9 @@ import type { NavigationRuntime } from "../navigation/index.js";
 import { craftingBot } from "../test-support/crafting.js";
 import { createFakeClock, type FakeClock } from "../test-support/fake-bot/index.js";
 import { setHomePlot } from "../test-support/home-plot.js";
+import { serverPacedWallMs } from "../world/world-age.js";
 import type { ActionContext, ActionResult } from "./action.js";
+import { WINDOW_OPEN_TICKS } from "./open-window.js";
 import { useTemporaryWorkstation, workstationOperations, type WorkstationOperations } from "./temporary-workstation.js";
 
 const failure = (error: string): ActionResult => ({ status: "failed", error });
@@ -164,9 +166,25 @@ test("a standing furnace in sight whose window never opens (the server stopped) 
     result.error,
     "[WORKSTATION_NOT_CARRIED] No furnace is carried for temporary use. Standing furnace at home not used: (-2, 64, 0): its window did not open. Carry a furnace.",
   );
-  // Mineflayer's own 20 s wait for the window ends it, with the world age still.
+  // The world age stands still, so the open's paced budget ends by its real-time backstop (`serverPacedWallMs`), not Mineflayer's 20 s.
   assert.equal(home.bot.time.age, ageAtStart);
-  assert.ok(clock.now() - startedAt >= 20_000 && clock.now() - startedAt < 21_000, `answered after ${clock.now() - startedAt} ms`);
+  const waited = clock.now() - startedAt;
+  assert.ok(waited >= serverPacedWallMs(WINDOW_OPEN_TICKS) && waited < serverPacedWallMs(WINDOW_OPEN_TICKS) + 1_000, `answered after ${waited} ms`);
+});
+
+test("a standing furnace collected while its window never opens (the server stopped) ends with the bound's message", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const home = homeFurnaces(clock, [{ x: -2, z: 0, full: false }]);
+  home.harness.server.stop();
+  const operations = workstationOperations(home.bot, {} as unknown as NavigationRuntime);
+
+  const collected = await clock.settle(
+    operations.collect("furnace", new Vec3(-2, 64, 0), { signal: new AbortController().signal }).then(() => null, (error: unknown) => error),
+    30_000,
+  );
+
+  assert.equal((collected as Error).message, `no window within ${WINDOW_OPEN_TICKS} server ticks`);
 });
 
 test("a standing crafting table no walk reaches: the refusal does not tell the bot to empty it", async () => {

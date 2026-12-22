@@ -246,8 +246,8 @@ test("memories an earlier run saved as notes come back: places, its own last obj
   const prompt = planner.requests[0]?.[1]?.content ?? "";
   assert.match(prompt, /the old hut \(door 1 64 1 facing south\); the small medieval house you built for Steve/u);
   assert.match(prompt, /collect 16 oak_log: done/u);
-  // The memories, then its activity notes, to forget those older than its last hour of play.
-  assert.equal(runtime.queries.length, 2);
+  // The memories, then the newest shelter note (none saved here), then its activity notes, to forget those older than its last hour of play.
+  assert.equal(runtime.queries.length, 3);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).unfinished, house);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).places.map((place) => place.name), ["the small medieval house you built for Steve"]);
 });
@@ -675,6 +675,15 @@ test("a home note comes back on a restart: recallMemory wires it in", async () =
   const restarted = memoryWith(runtime);
   await restarted.recallMemory();
   assert.deepEqual(restarted.home, homeA);
+});
+
+test("a restart brings back the hole it dug: recallMemory sets its shelter from the newest shelter note", async () => {
+  const runtime = new FakeRuntime();
+  const hole = { x: 0, y: 64, z: 0, depth: 3, roofed: true, at: "2026-12-22T10:00:00.000Z" };
+  runtime.notes = [memoryNote({ kind: "shelter", hole })];
+  const restarted = memoryWith(runtime);
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.shelter, hole);
 });
 
 test("the home cut from the places still counts as an own home: no 'no house of your own' line; temporary it is still to improve, finished it is not", async (t) => {

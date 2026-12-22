@@ -4,6 +4,7 @@ import { sleepMs } from "../wall-timers.ts";
 import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { holeWalkField } from "../shelter/resume.ts";
 import { distanceBetween, findPlayer, navigateInput, unseenPlayer } from "./positions.ts";
 import { answered, stepOf } from "./step-outcome.ts";
 
@@ -69,7 +70,7 @@ export async function follow(context: SkillContext, player: string, distance: nu
       continue;
     }
     const target = step.target;
-    const outcome = await body.act("navigate", navigateInput(target, distance), `Follow ${player}.`, {
+    const outcome = await body.act("navigate", { ...navigateInput(target, distance), ...holeWalkField(snapshot.position, context.shelter?.()) }, `Follow ${player}.`, {
       signal,
       interruptWhen: async () => {
         const now = findPlayer(await runtime.status(), player)?.position ?? null;
@@ -93,7 +94,8 @@ export async function come(context: SkillContext, player: string): Promise<Skill
   const snapshot = await context.runtime.status();
   const target = findPlayer(snapshot, player)?.position ?? null;
   if (target === null) return { status: "failed", detail: `cannot see ${player}: ${unseenPlayer(snapshot, player)}` };
-  const outcome = await context.body.act("navigate", navigateInput(target, COME_RANGE), `Go to ${player} who called me.`, { signal: context.signal });
+  const walk = { ...navigateInput(target, COME_RANGE), ...holeWalkField(snapshot.position, context.shelter?.()) };
+  const outcome = await context.body.act("navigate", walk, `Go to ${player} who called me.`, { signal: context.signal });
   // The answer first: a walk that arrived (or lost its tool in a portal, `partial`) is read before the stop that came after it.
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   return stepOf("navigate", outcome, `reached ${player}`);

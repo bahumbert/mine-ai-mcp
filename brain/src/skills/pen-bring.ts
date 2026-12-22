@@ -46,13 +46,14 @@ function nearestPart(result: unknown, gate: Position, named: string): readonly s
 }
 
 /**
- * The animals of the kind that stand outside the pen within a bring's reach of its gate, as the answer's text: the count and the nearest one's distance from the gate.
- * Empty when none is within reach (or the answer names none): then no clause.
+ * The animals of the kind that stand outside the pen within a bring's reach of its gate, as the answer's text: the count, the nearest one's distance from the gate,
+ * and its cell with the words of a bring that fetches them (plan 2026-12-22-live-run5-fixes T2). Empty when none is within reach (or the answer names none): then no clause.
  */
 function outsideText(receipt: LeadAnimalsReceipt, gate: Position, named: string): string {
-  const within = (receipt.others ?? []).map((cell) => blocksFrom(gate, cell)).filter((blocks) => blocks <= REACH);
+  const within = (receipt.others ?? []).map((cell) => ({ cell, blocks: blocksFrom(gate, cell) })).filter(({ blocks }) => blocks <= REACH);
   if (within.length === 0) return "";
-  return `; ${within.length} more ${receipt.animal} outside ${named}, the nearest ${Math.min(...within)} blocks from its gate at ${cellText(gate)}`;
+  const nearest = within.reduce((best, next) => (next.blocks < best.blocks ? next : best));
+  return `; ${within.length} more ${receipt.animal} outside ${named}, the nearest ${nearest.blocks} blocks from its gate at ${cellText(gate)}, at ${cellText(nearest.cell)}: pen do:"bring" sent again leads those within ${TEMPT_RANGE} blocks of you while you are within ${PEN_READ_RANGE} blocks of the gate`;
 }
 
 /** The pen's kind in brackets after a bring's answer, for a pen that has one (`your sheep pen`); a pen of any kind says nothing more than its `into the pen`. */

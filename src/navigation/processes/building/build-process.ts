@@ -29,7 +29,7 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { asVec3, monotonicNow } from "../../../utils/index.js";
+import { asVec3, cellIntersectsPlayerBody, monotonicNow } from "../../../utils/index.js";
 import type { TurnYieldOptions } from "../../../utils/turn-yield.js";
 import {
   findPlacementSupport,
@@ -59,6 +59,7 @@ import { endShortUnlessCellFreed } from "./build-body-cells.js";
 import { described, faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { enclosesBot } from "./build-enclosure.js";
 import { workInReach } from "./build-in-reach.js";
+import { placeableGoal } from "./build-placement-goal.js";
 import { StepOutWatch } from "./build-step-out.js";
 import { routeDigRecorder, type RouteDig } from "./route-digs.js";
 import { finishBuild, type HoleLeft } from "./build-end.js";
@@ -322,7 +323,10 @@ export class BuildTargeting {
   }
 
   canWorkFrom(cell: BuildCell, standing: Position3): boolean {
-    return this.stateOf(cell).kind !== "diggable" || this.request.canSeeDig(cell.position, standing);
+    const kind = this.stateOf(cell).kind;
+    // The server refuses a block placed into the body (live run 5: a door 0.02 into the bot's body, "still air").
+    if (kind === "placeable") return !cellIntersectsPlayerBody(cell.position, standing);
+    return kind !== "diggable" || this.request.canSeeDig(cell.position, standing);
   }
 
   wrong(): readonly BuildCell[] {
@@ -371,7 +375,11 @@ export class BuildTargeting {
     return {
       resolve: (observation) => {
         const spatial = approach.resolve(observation);
-        if (spatial.kind === "invalid" || this.stateOf(target).kind !== "diggable") return spatial;
+        if (spatial.kind === "invalid") return spatial;
+        if (this.stateOf(target).kind === "placeable") {
+          return placeableGoal(spatial, observation, target.position, (standing) => this.canWorkFrom(target, standing));
+        }
+        if (this.stateOf(target).kind !== "diggable") return spatial;
         // The bot's own cell is judged from where it really stands, as the
         // in-reach work will aim from there; the centre of that cell is not
         // where an off-centre bot is. The live house of 30 September idled out

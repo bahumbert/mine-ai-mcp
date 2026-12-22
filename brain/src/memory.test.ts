@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityNotesQuery, memoryNote, recall, recallQuery, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, recallShelter, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
 import type { HomeRecord } from "./mind.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
 
@@ -233,6 +233,14 @@ test("all but the newest shelter note are found to forget, whatever other notes 
   assert.deepEqual(staleShelterNotes(rows), [7, 4]);
   assert.deepEqual(staleShelterNotes([row(1, 0)]), []);
   assert.match(shelterNotesQuery("Ayla"), /bot_id = 'Ayla' AND substr\(context, 1, \d+\) = 'brain memory: shelter ' ORDER BY note_id DESC/u);
+});
+
+test("a restart recalls the newest shelter note's hole; no note, or a broken newest one, recalls none", () => {
+  const hole = { x: 0, y: 64, z: 0, depth: 3, roofed: true, at: "2026-12-22T10:00:00.000Z" };
+  const older = memoryNote({ kind: "shelter", hole: { ...hole, x: 9 } }).context;
+  assert.deepEqual(recallShelter([[7, memoryNote({ kind: "shelter", hole }).context], [4, older]]), hole);
+  assert.equal(recallShelter([]), null);
+  assert.equal(recallShelter([[7, "brain memory: shelter {broken"], [4, older]]), null);
 });
 
 test("a chosen combat stance is remembered as a sentence and as data the brain reads back", () => {

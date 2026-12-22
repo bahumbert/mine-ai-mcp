@@ -29,6 +29,24 @@ function ownPocketBed(tps: number, options: FakeBotOptions = {}): FakeHarness {
   return h;
 }
 
+/** Where she stands on the ground of `leftShelter`. */
+const GROUND_FEET = 67;
+
+/**
+ * The pocket as the night shelter leaves it (`brain/src/shelter/resume.ts` `climbOut`): underground, the ground level two
+ * blocks over the pocket's floor cells, and the one roof block over the shaft dug to climb out.
+ */
+function leftShelter(tps: number, options: FakeBotOptions = {}): FakeHarness {
+  const h = ownPocketBed(tps, options);
+  for (let x = -8; x <= 8; x += 1) {
+    for (let z = -4; z <= 4; z += 1) {
+      for (let y = 64; y < GROUND_FEET; y += 1) if (x < -1 || x > 3 || Math.abs(z) > 1) h.world.setCell(new Vec3(x, y, z), "stone");
+    }
+  }
+  h.world.setCell(new Vec3(0, GROUND_FEET - 1, 0), "air");
+  return h;
+}
+
 /** The answer of a day call that took its bed back instead of using it. */
 function assertDayTaken(h: FakeHarness, result: SleepResult, why: string): void {
   assertTaken(h, result, why);
@@ -203,14 +221,31 @@ for (const tps of RATES) {
     assert.equal(carried(h), 1);
   });
 
-  // Spec D9: the bed in a roofed pocket, the bot elsewhere with no bed carried. The walk's budget: `sleep.test.ts` "bed walk".
-  test(`next action: an own pocket bed 6 blocks off is walked to at night, slept in and taken back after the dawn wake, at ${tps} tps`, async () => {
-    // Late in the night and a share above 100: the wake is the measured dawn one (contract `bed-wake-position-pocket`), not the unmeasured skip.
-    const h = ownPocketBed(tps, { server: { timeOfDay: 23_300, playersSleepingPercentage: 101 } });
-    h.bot.entity.position = new Vec3(-4.5, 64, 0.5);
-    const result = await oneSleep(h);
-    assert.deepEqual([result.status, result.sleep?.morning, result.sleep?.bedTakeBack?.outcome], ["succeeded", true, "taken"], JSON.stringify(result));
-    assert.equal(carried(h), 1);
-    assert.deepEqual(names(h, FOOT, HEAD), ["air", "air"]);
+  test(`a day sleep on the ground over its own pocket bed names it and takes it back from down the hole, at ${tps} tps`, async () => {
+    const h = leftShelter(tps);
+    h.bot.entity.position = new Vec3(1.5, GROUND_FEET, 0.5);
+    using _timers = h.clock.install();
+    await using navigation = createNavigationRuntime(h.bot);
+    const named = await sleepOnce(h, navigation);
+    assert.match(named.status === "failed" ? named.error : "", /^\[BED_OUT_OF_REACH_BY_DAY\] .*behind blocks from where you stand/, JSON.stringify(named));
+    assert.equal(digStarts(h), 0, "not taken back through the ground");
+    h.bot.entity.position = new Vec3(0.5, 64, 0.5);
+    assertDayTaken(h, await sleepOnce(h, navigation), "beside it");
   });
+
+  // Spec D9: the bed in a roofed pocket, the bot elsewhere with no bed carried. The walk's budget: `sleep.test.ts` "bed walk".
+  for (const [where, x] of [["6 blocks off", -4.5], ["on the ground over its pocket", 1.5]] as const) {
+    test(`next action: an own pocket bed, the bot ${where}, is walked into sight at night, slept in and taken back after the dawn wake, at ${tps} tps`, async () => {
+      // Late in the night and a share above 100: the wake is the measured dawn one (contract `bed-wake-position-pocket`), not the unmeasured skip.
+      const h = leftShelter(tps, { server: { timeOfDay: 23_300, playersSleepingPercentage: 101 } });
+      h.bot.entity.position = new Vec3(x, GROUND_FEET, 0.5);
+      let clickedAtY = Number.NaN;
+      h.server.onPacket("block_place", () => { clickedAtY = h.bot.entity.position.y; });
+      const result = await oneSleep(h);
+      assert.deepEqual([result.status, result.sleep?.morning, result.sleep?.bedTakeBack?.outcome], ["succeeded", true, "taken"], JSON.stringify(result));
+      assert.ok(clickedAtY < GROUND_FEET, `clicked from down the hole, not through the ground: y ${clickedAtY}`);
+      assert.equal(carried(h), 1);
+      assert.deepEqual(names(h, FOOT, HEAD), ["air", "air"]);
+    });
+  }
 }

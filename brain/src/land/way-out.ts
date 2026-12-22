@@ -1,5 +1,5 @@
 // The way out a refused old home plot names (plan 2026-12-22-level6-d-fixes-brain Task B5b, S4), moved out of plots.ts.
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 
 /**

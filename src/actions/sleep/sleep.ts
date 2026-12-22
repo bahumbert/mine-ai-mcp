@@ -1,6 +1,6 @@
 import { sleepCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
-import { createMovements, nearGoal, type NavigationRuntime } from "../../navigation/index.js";
+import type { NavigationRuntime } from "../../navigation/index.js";
 import { raceSignal } from "../../utils/index.js";
 import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, type WorldAgeWait, waitForWorldAge } from "../../world/world-age.js";
 import {
@@ -20,12 +20,11 @@ import type { ObserveRequest } from "../../session/request.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { placingWalk } from "../placing-walk.js";
-import { describeNavigation } from "../navigation-result.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
-import { bedHead } from "./bed-head.js";
 import { describeBedMisses, isBedBlock, isBedItem, placeCarriedBed, type RefusedBedPlacement } from "./bed-placement.js";
 import { closePocketRoof, withRoofClosed, type RoofClose } from "./bed-roof.js";
 import { bedSiteAllowed, findUnoccupiedBed, isBedOccupied, standsInUsableSafeZone } from "./bed-site.js";
+import { BED_USE_DISTANCE, approachFreeBed, bedSeenFromHere, needsWalkTo, usableFromHere } from "./bed-walk.js";
 import { answerNightTakeBack, answerOwedTakeBack, bedSleptIn, bedTakeBackOperations, dayTakeBackOf, stillStands, takeBackStateOf } from "./bed-take-back.js";
 import type { BedTakeBackOperations, OwedTakeBack } from "./bed-take-back.js";
 import { useDayBedWithConfirmation } from "./day-bed-use.js";
@@ -45,19 +44,6 @@ import {
   type SleepRequest,
 } from "./contract.js";
 
-const BED_USE_DISTANCE = 3.2;
-/**
- * A free bed is used from where the bot stands when its head lies within this many blocks of the bot in x and z, and in
- * y. Mineflayer's click box (`node_modules/mineflayer/lib/plugins/bed.js`, clickRange [2, -3, -3, 2] by facing) holds at
- * least -3..+2 in x and z for every facing, and -2..+2 in y. The server measured 2.0 blocks above the bed: slept 3/3;
- * 2.5 above: refused 0/3 (`.agent/plans/2026-11-08-p4-10-upkeep-purpose-a6.md`, Cause; `.agent/reports/2026-11-29-sleep-far-bed-analysis.md`).
- * The x and z limits and the bot below the bed are not measured on the server **(unverified)**.
- */
-const BED_USABLE_RANGE = 2;
-const BED_ROUTE_TIMEOUT_MS = 30_000;
-/** Complete cave walks' worst ticks/block x 1.5, rounded up (bed-walks report, B1, 2026-12-05). */
-export const BED_ROUTE_TICKS_PER_BLOCK = 14.41;
-const BED_ROUTE_BACKSTOP_TPS = 5;
 const HOSTILE_SLEEP_HORIZONTAL_RANGE = 8;
 const HOSTILE_SLEEP_VERTICAL_RANGE = 5;
 
@@ -74,8 +60,13 @@ interface NearbySleepHostile {
   readonly position: { x: number; y: number; z: number };
 }
 
-/** `unreachedError` replaces the unreachable answer for a bed taken instead of a refused carried one. */
-type BedAvailability = { kind: "available"; bed: AvailableBed; unreachedError?: string } | { kind: "failed"; error: string };
+/**
+ * `otherBeds` takes the further free beds tried when this one is not reached. `unreachedError` replaces the unreachable
+ * answer for a bed taken instead of a refused carried one.
+ */
+type BedAvailability =
+  | { kind: "available"; bed: AvailableBed; otherBeds?: (block: WorldBlock) => boolean; unreachedError?: string }
+  | { kind: "failed"; error: string };
 
 function timeUntilNight(timeOfDay: number): Pick<SleepEvidence, "ticksUntilNight" | "minutesUntilNight"> {
   const ticks = ticksUntilNight(timeOfDay);
@@ -84,27 +75,6 @@ function timeUntilNight(timeOfDay: number): Pick<SleepEvidence, "ticksUntilNight
 
 function message(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
-}
-
-/**
- * A bed the bot can sleep in from where it stands: its head within BED_USABLE_RANGE in x, z and y, and the block itself
- * clickable (`bot.canDigBlock`, `digging.js`, which `bed.js` asks of the block it is given: the foot of a resumed sleep).
- */
-function usableFromHere(bot: Bot, block: WorldBlock): boolean {
-  const head = bedHead(block);
-  const feet = bot.entity.position;
-  const cell = feet.floored();
-  return (
-    Math.abs(cell.x - head.x) <= BED_USABLE_RANGE &&
-    Math.abs(cell.z - head.z) <= BED_USABLE_RANGE &&
-    Math.abs(feet.y - head.y) <= BED_USABLE_RANGE &&
-    bot.canDigBlock(block)
-  );
-}
-
-/** Whether using `bed` means walking first: it is neither usable from here nor within `BED_USE_DISTANCE` of the bot (`approachBed` walks only then). */
-function needsWalkTo(bot: Bot, bed: WorldBlock): boolean {
-  return !usableFromHere(bot, bed) && bot.entity.position.distanceTo(bed.position) > BED_USE_DISTANCE;
 }
 
 /** One request's placement: its sent cells, and which bed item left with how many of it carried at the send. */
@@ -135,16 +105,17 @@ function answerRefusedPlacement(bot: Bot, placement: RefusedBedPlacement): BedAv
   const refusal = fullZone
     ? sleepOutcomes.placementFailed(placement.error)
     : sleepOutcomes.noSafeZone(placement.origins, describeBedMisses(placement.misses), bedSleepsNow(bot));
-  const sheltered = findUnoccupiedBed(bot, (block) => standsInUsableSafeZone(bot, block));
+  const inZone = (block: WorldBlock) => standsInUsableSafeZone(bot, block);
+  const sheltered = findUnoccupiedBed(bot, inZone);
   if (!sheltered) return { kind: "failed", error: refusal };
   const unreachedError = refusal + sleepOutcomes.shelteredBedUnreached(sheltered.position);
-  return { kind: "available", bed: { block: sheltered, placed: false }, unreachedError };
+  return { kind: "available", bed: { block: sheltered, placed: false }, otherBeds: (block) => bedSleepsNow(bot) && inZone(block), unreachedError };
 }
 
 /**
  * The bed to sleep in: the request's own, a free one the bot can use from where it stands, one placed from the inventory
  * on an allowed site (at home a few steps first when that ground is out of sight; else `answerRefusedPlacement`), or, with no bed carried, the nearest free one however far at a
- * sleeping hour (approachBed walks to it), by day one out of reach is only named. `placed` is true only for a bed standing in the request's own cells: a free bed found instead
+ * sleeping hour (approachFreeBed walks to it, or to the next), by day one out of reach is only named. `placed` is true only for a bed standing in the request's own cells: a free bed found instead
  * is not ours, whatever the carried count says (review 2026-10-19: carried fewer beds because a reflex used one).
  */
 async function findOrPlaceBed(bot: Bot, navigation: NavigationRuntime, ownBed: SentBed, signal?: AbortSignal): Promise<BedAvailability> {
@@ -173,50 +144,20 @@ async function findOrPlaceBed(bot: Bot, navigation: NavigationRuntime, ownBed: S
   }
   forgetPlacement(ownBed); // no bed went down: a bed another player puts there later is not ours
   if (placement.reason !== "missing_bed") return answerRefusedPlacement(bot, placement);
-  // No bed carried: the nearest free bed, however far, is walked to at a sleeping hour (approachBed's route and its time bound).
+  // No bed carried: the nearest free bed, however far, is walked to at a sleeping hour (approachFreeBed: the next nearest when it is not reached).
   const nearest = findUnoccupiedBed(bot);
   // By day the walk would only set a respawn point there, wherever the bed stands (spawn 181 blocks and 93 below, run 55 set):
   // a bed that needs a walk is named, and going there is the model's choice (a bed in reach was taken above, before any placement).
   if (nearest && !bedSleepsNow(bot) && needsWalkTo(bot, nearest)) {
     const below = bot.entity.position.floored().y - nearest.position.y;
-    return { kind: "failed", error: sleepOutcomes.farBedByDay(nearest.position, bot.entity.position.distanceTo(nearest.position), below) };
+    const distance = bot.entity.position.distanceTo(nearest.position);
+    // Within use distance and still unseen: blocks are what hides it. Farther off, the distance alone is why.
+    const hidden = distance <= BED_USE_DISTANCE && !bedSeenFromHere(bot, nearest);
+    return { kind: "failed", error: sleepOutcomes.farBedByDay(nearest.position, distance, below, hidden) };
   }
-  if (nearest) return { kind: "available", bed: { block: nearest, placed: false } };
+  // Farther ones are walked to only while a bed sleeps: by day such a walk would only set a respawn point there.
+  if (nearest) return { kind: "available", bed: { block: nearest, placed: false }, otherBeds: () => bedSleepsNow(bot) };
   return { kind: "failed", error: sleepOutcomes.noBedFound };
-}
-
-/** Walk within use distance of the bed under a server-tick deadline; the reason it could not, or null. */
-export async function approachBed(
-  bot: Bot,
-  navigation: NavigationRuntime,
-  bed: WorldBlock,
-  signal?: AbortSignal,
-): Promise<string | null> {
-  if (!needsWalkTo(bot, bed)) return null;
-
-  const ticks = Math.ceil(bot.entity.position.distanceTo(bed.position) * BED_ROUTE_TICKS_PER_BLOCK);
-  const timeoutMs = Math.max(BED_ROUTE_TIMEOUT_MS, ticks * 1_000 / BED_ROUTE_BACKSTOP_TPS);
-  const stopped = new AbortController();
-  const deadline = waitForWorldAge(bot, ticks, { wallMs: timeoutMs, signal: stopped.signal }).then(
-    (result) => stopped.abort(result === "moved" ? `Bed walk exceeded ${ticks} server ticks.` : "Bed walk real-time backstop expired."),
-    () => undefined, // The route's finally aborts and joins this waiter on every exit.
-  );
-  try {
-    const route = await navigation.navigate({
-      movements: createMovements(bot),
-      goal: nearGoal({ x: bed.position.x, y: bed.position.y, z: bed.position.z }, 2),
-      timeoutMs,
-      stopSignal: stopped.signal,
-      signal,
-    });
-    return bot.entity.position.distanceTo(bed.position) <= BED_USE_DISTANCE ? null : describeNavigation(route);
-  } catch (cause) {
-    signal?.throwIfAborted();
-    return message(cause);
-  } finally {
-    stopped.abort();
-    await deadline;
-  }
 }
 
 function bedPosition(bed: AvailableBed) {
@@ -338,6 +279,9 @@ async function sleepInBed(
   if (observedHostiles) return observedHostiles;
 
   try {
+    // The bed is looked at before the use is sent: a cancel during the look sends nothing (Mineflayer's own look inside `bot.sleep` sends after it).
+    await raceSignal(bot.lookAt(bed.block.position.offset(0.5, 0.5, 0.5), false), signal);
+    signal?.throwIfAborted();
     await raceSignal(bot.sleep(bed.block), signal);
     // Mineflayer resolves only after the native entitySleep event.
     recordPersonalRespawn(bot, bedPosition(bed));
@@ -522,18 +466,19 @@ async function sleepSteps(
       error: availability.error,
     };
   }
-  const { bed } = availability;
+  const { bed: nearest, otherBeds, unreachedError } = availability;
 
-  const routeFailure = await approachBed(bot, navigation, bed.block, signal);
-  if (routeFailure !== null) {
+  const approach = await approachFreeBed(bot, navigation, nearest.block, otherBeds, signal);
+  if ("unreached" in approach) {
     return {
       status: "failed",
       error:
-        availability.unreachedError ??
-        sleepOutcomes.unreachable(bed.block.position, routeFailure, bot.entity.position.distanceTo(bed.block.position)),
+        unreachedError ??
+        sleepOutcomes.unreachable(nearest.block.position, approach.unreached, bot.entity.position.distanceTo(nearest.block.position)),
     };
   }
 
+  const bed = approach.reached === nearest.block ? nearest : { block: approach.reached, placed: false };
   return useReachedBed(bot, bed, memory, takeBack, context);
 }
 

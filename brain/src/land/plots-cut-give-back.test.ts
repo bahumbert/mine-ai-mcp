@@ -8,7 +8,7 @@ import { freePen } from "../skills/pen-plot.ts";
 import { releaseArea } from "../skills/protect-area.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
-import { protectBuilt, protectPlot, releasePlot } from "./plots.ts";
+import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
 import type { LandSurvey } from "./survey.ts";
 
 const DOOR = { x: 0, y: 64, z: 0 };

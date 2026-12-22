@@ -3,10 +3,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { nearestClearSpot } from "./protected-areas.ts";
+import type { SkillContext } from "../skills.ts";
+import { describeOverlaps, nearestClearSpot } from "./protected-areas.ts";
 
 const ORIGIN: Position = { x: 0, y: 64, z: 0 };
 const boxAt = (spot: Position) => ({ min: spot, max: spot });
+
+test("describeOverlaps: a region owned by the bot's name in another case is yours; another owner's is not", () => {
+  const area = (owner: string): ProtectedArea => ({ regionId: 4, owner, label: "small medieval house", min: ORIGIN, max: ORIGIN });
+  const self = { self: "Sana" } as SkillContext;
+  assert.equal(describeOverlaps(self, [area("sana")]), "overlaps protected area #4 'small medieval house' (yours: leveling would dig it up)");
+  assert.equal(describeOverlaps(self, [area("Tom")]), "overlaps protected area #4 'small medieval house' (owned by Tom)");
+});
 
 test("nearestClearSpot: without fits the nearest spot whose box overlaps no area is returned (ring 1, the side spots before the corners)", () => {
   assert.deepEqual(nearestClearSpot([], ORIGIN, boxAt), { x: -1, y: 64, z: 0 });

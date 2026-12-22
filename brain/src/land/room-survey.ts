@@ -7,7 +7,8 @@ import type { KnownFarm } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { TillFacts } from "../farming/site.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
-import { homeLand, ownPlots, landNear, landOutOfReach, plotPlaces, sameDimension as inDimension, type Plot } from "./plots.ts";
+import { plotPlaces } from "./places.ts";
+import { homeLand, ownPlots, landNear, landOutOfReach, sameDimension as inDimension, type Plot } from "./plots.ts";
 import { roomText, type RoomOffer } from "./room.ts";
 import type { LandSurvey } from "./survey.ts";
 
@@ -49,9 +50,10 @@ export class RoomSurvey {
   constructor(private readonly host: RoomHost) {}
 
   /**
-   * A step ended at `end`, begun at `start` (the bot's place when the step was chosen) with the farms known then. A farm step with
-   * no `beside` or `side` that tends a known farm (its dimension, within FARM_RANGE of `start`: farm-skill's rule) moves no ground
-   * outside the land's plots: a growth works inside the farm's plot, and a new farm's plot drops the counts when it is reserved.
+   * A step ended at `end`, begun at `start` (the bot's place when the step was chosen) with the farms known then. A farm step that
+   * tends a known farm moves no ground outside the land's plots: a growth works inside the farm's plot, and a new farm's plot
+   * drops the counts when it is reserved. Only a step with no `beside` and no `side` is counted as such a tend: one that names
+   * its farm by `beside` may take the new-farm path, so it drops the counts, at the cost of at most one extra re-count.
    */
   stepEnded(step: Step, start: { readonly position: Position; readonly dimension: string }, end: Position, farms: readonly KnownFarm[]): void {
     const tended = step.skill === "farm" && step.beside === undefined && step.side === undefined && farmsInReach(farms, start.position, start.dimension).length > 0;

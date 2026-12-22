@@ -70,5 +70,5 @@ export async function setHome(context: SkillContext): Promise<SkillResult> {
     const { min, max } = boxOfHouse(place.house);
     context.setHome?.({ name: place.name, door, facing, dimension, min, max, house: { ...place.house, dimension } });
   }
-  return { status: "done", detail: `this is your home now: ${place.name}, door ${door.x} ${door.y} ${door.z}` };
+  return { status: "done", detail: `this is your home now: ${place.name}, door ${placeText(door)}` };
 }

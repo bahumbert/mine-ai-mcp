@@ -3,7 +3,7 @@
  * contract arena (`ARENA`, a stone floor at -61, its top at -60) that the read answers has its feet level at -60. The rest
  * of the read is counted, not asserted: it is the template's world, not the arena. The arena sits in the lane's world, so
  * its columns are placed with the subject's `world`, never at the origin. The 50 ms bar of plan 2026-12-21-land-plots-w2
- * Task 3c is judged on this server run, by the master, which schedules it: this check is written, not yet run there.
+ * Task 3c is judged on this server run: it ran on 2026-12-21, 6 of 6, 3.9-10.0 ms (facts `land-plot-surface.md` "Measured").
  * The shared fake sends no heightmap, so a surface read answers null there (`waitsForFake`).
  */
 import assert from "node:assert/strict";

@@ -58,6 +58,8 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */
 async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: ZoneOptions, reserved: readonly { readonly item: string; readonly count: number }[]): Promise<SkillResult> {
+  // The progress wording of the level (the bot's own voice); `what` stays in the answers.
+  const progressName = options.progressName ?? what;
   const inventory = (await context.runtime.status()).inventory;
   const spare = spareOf(inventory, reserved);
   // The plan and its read, as the survey counts them (`planLevelFor`): a platform in the air is read again further down.
@@ -79,14 +81,13 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
   const firstFill = plan.phases.fillFirst[0]?.[0]?.block;
   if (firstFill !== undefined && spare(firstFill) < first) needs.push({ item: firstFill, count: first - Math.max(0, spare(firstFill)) });
   if (needs.length > 0) {
-    const got = await getItems(context, needs, `the tools${firstFill === undefined ? "" : " and fill"} to level ${what}`);
+    const got = await getItems(context, needs, `the tools${firstFill === undefined ? "" : " and fill"} to level ${progressName}`);
     if (got.status !== "done") return got;
   }
   // Cells it may not touch (someone's crafting table, a block under water) are left and leveled around, as a player
   // would (live 2026-10-02: one table on a treetop stopped a whole site); anything else stops the job.
-  const levelRun: LevelRun = { context, what, plan, area, reserved, onGroundRefused: options.onGroundRefused, toolLosses: new ToolLosses(LEVEL_TOOL_LOSSES), counts: { left: 0, done: 0 } };
+  const levelRun: LevelRun = { context, what, progressName, plan, area, reserved, onGroundRefused: options.onGroundRefused, toolLosses: new ToolLosses(LEVEL_TOOL_LOSSES), counts: { left: 0, done: 0 } };
   const run = (batches: readonly (readonly TerrainCell[])[]) => buildLevelBatches(levelRun, batches);
-  const progressName = options.progressName ?? what;
   context.progress?.(`leveling ${progressName}: ${plan.dug > 0 ? "digging what stands above it" : "filling it"}`);
   const dug = await run([...plan.phases.fillFirst, ...plan.phases.dig]);
   if (dug !== null) return dug;
@@ -152,6 +153,8 @@ function toolsDug(area: LevelArea, batches: Batches): Set<string | null | undefi
 interface LevelRun {
   readonly context: SkillContext;
   readonly what: string;
+  /** The name the progress lines and the fetches' purposes use (the bot's own voice). */
+  readonly progressName: string;
   readonly plan: LevelPlan;
   readonly area: LevelArea;
   readonly reserved: Reserved;
@@ -178,7 +181,7 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
     const lost = await toolLosses.handle(outcome.error, {
       reserved,
       inventory: async () => (await context.runtime.status()).inventory,
-      getItems: (items, purpose) => getItems(context, items, `${purpose}, leveling ${what}`),
+      getItems: (items, purpose) => getItems(context, items, `${purpose}, leveling ${levelRun.progressName}`),
       onLost: (toolClass) => context.toolsLost?.add(toolClass),
       stillNeeded: (toolClass) => (digging as ReadonlySet<string>).has(toolClass),
     });
@@ -215,7 +218,7 @@ async function fillHoles(
   const has = spareIn((await context.runtime.status()).inventory);
   const fill = fillFor(holes, has);
   if (has(fill) < holes) {
-    const got = await getItems(context, [{ item: fill, count: holes - Math.max(0, has(fill)) }], `filling the holes of ${what}`);
+    const got = await getItems(context, [{ item: fill, count: holes - Math.max(0, has(fill)) }], `filling the holes of ${progressName}`);
     if (got.status !== "done") return got;
   }
   context.progress?.(`filling the ${holes} holes of ${progressName} with ${fill}`);

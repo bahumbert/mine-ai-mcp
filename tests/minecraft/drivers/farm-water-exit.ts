@@ -1,4 +1,5 @@
-// One navigate out of a farm's water cell onto farmland: it fails on a hop, a landing that falls more than one block.
+// One navigate out of a farm's water cell onto farmland: it fails on a landing that falls more than half a block, the height
+// over which the server can trample farmland (a jump out of the water, or a hop on the field).
 import { z } from "zod";
 import { Vec3 } from "vec3";
 import type { ClientCompletion } from "mine-labs/client";
@@ -32,6 +33,6 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     bot.off("physicsTick", watch);
     context.log?.(`FARM_WATER_EXIT ${JSON.stringify(falls)}`);
   }
-  const bad = output.result.status !== "succeeded" || falls.length === 0 || falls.some((fall) => fall > 1);
+  const bad = output.result.status !== "succeeded" || falls.length === 0 || falls.some((fall) => fall > 0.5);
   return { status: bad ? "failed" : "succeeded", detail: `falls ${JSON.stringify(falls)}; ${output.summary}` };
 }

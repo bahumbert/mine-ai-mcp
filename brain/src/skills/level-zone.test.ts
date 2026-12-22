@@ -142,7 +142,7 @@ test("level_area says where markers out of range are, so the next step can walk 
   runtime.world.set("100,64,0", "gold_block");
   runtime.world.set("104,64,3", "gold_block");
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "failed", detail: "found no gold_block within 48 blocks: the zone needs two corners; the nearest farther ones are at 100 64 0 and 104 64 3: go near them first" });
+  assert.deepEqual(result, { status: "failed", detail: "found no gold_block within 48 blocks: the zone needs two corners; the nearest farther ones are at x=100 y=64 z=0 and x=104 y=64 z=3: go near them first" });
 });
 
 test("level_area around a player uses their level; it refuses a zone it cannot make out", async () => {

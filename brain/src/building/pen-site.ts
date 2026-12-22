@@ -52,6 +52,25 @@ export function isFlatSite(area: BlockArea, plan: PenPlan): boolean {
   });
 }
 
+/**
+ * Whether the ground under a pen's gate row holds it once levelling has run: each box column's cell on the gate row,
+ * and each gate's outside cell, needs a cell under it that levelling fills, that is unread, or that `hasGround` holds.
+ */
+export function supportsStay(area: BlockArea, plan: PenPlan, filled: ReadonlySet<string>): boolean {
+  const cells: Position[] = [];
+  for (let x = plan.box.min.x; x <= plan.box.max.x; x++) {
+    for (let z = plan.box.min.z; z <= plan.box.max.z; z++) cells.push({ x, y: plan.gate.y, z });
+  }
+  for (const gate of plan.gates) cells.push(outsideOf(plan, gate));
+  return cells.every((cell) => {
+    const under = { x: cell.x, y: cell.y - 1, z: cell.z };
+    if (filled.has(areaKey(under.x, under.y, under.z))) return true;
+    const name = area.blocks.get(areaKey(under.x, under.y, under.z));
+    if (name === undefined || name === "unloaded" || area.kinds[name] === undefined) return true;
+    return hasGround(area, cell);
+  });
+}
+
 /** From the nearest plot of the land toward the middle, on the larger axis (a tie: the x axis). */
 export function penFacing(land: readonly Plot[], middle: Position): Facing {
   const from = (plot: Plot) => Math.hypot(plot.centre.x - middle.x, plot.centre.z - middle.z);

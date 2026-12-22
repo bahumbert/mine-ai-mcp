@@ -1,9 +1,10 @@
 // Protecting another player's home from the bot's own digging and placing, and releasing protected areas (protect_area, release_area).
 import { placeText } from "../../../src/world/place-text.ts";
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
-import { homePlotClash, insideColumns, ownPlots, protectPlot, releasePlot, sameDimension } from "../land/plots.ts";
+import { homePlotClash, ownPlots, sameDimension } from "../land/plots.ts";
+import { protectPlot, releasePlot } from "../land/reserve.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { errorCode } from "../runtime-errors.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";

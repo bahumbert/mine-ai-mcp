@@ -324,6 +324,6 @@ export function attachFakePlacement(bot: FakeBot, parts: PlacementParts): void {
     // A block the server uses takes the click and nothing is placed against it: a bed (fake-bot-sleep.ts answers it), a fence gate (fake-bot-gates.ts) or a container (it opens its window, `fake-window-server.ts`).
     const clicked = parts.world.blockAt(click.location);
     if (clicked !== null && (bot.isABed(clicked as never) || isFenceGate(bot, clicked))) return;
-    if (face !== undefined && !parts.windows.opensWindowAt(click.location)) parts.server.answer(() => answerPlacement(bot, parts, click, face));
+    if (face !== undefined && !parts.windows.takesUseAt(click.location)) parts.server.answer(() => answerPlacement(bot, parts, click, face));
   });
 }

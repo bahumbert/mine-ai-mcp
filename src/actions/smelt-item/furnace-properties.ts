@@ -1,5 +1,6 @@
 // Opens a furnace with its fuel and cook counters read from the raw window property packets.
 import type { Bot } from "mineflayer";
+import { openWindow } from "../open-window.js";
 import type { FurnaceWindow } from "./furnace-cook.js";
 
 /** What the server says a furnace is doing, in ticks: its lit fuel and the item it is cooking. */
@@ -31,7 +32,11 @@ interface PropertyPacket {
  * was lit and cooking, which read as `SMELT_FUEL_STARVED` and `SMELT_STALLED`). The listener here is attached before the
  * window opens, so no packet of the burst is missed.
  */
-export async function openFurnaceWithProperties(bot: Bot, block: Parameters<Bot["openFurnace"]>[0]): Promise<FurnaceWindow> {
+export async function openFurnaceWithProperties(
+  bot: Bot,
+  block: Parameters<Bot["openFurnace"]>[0],
+  signal?: AbortSignal,
+): Promise<FurnaceWindow> {
   const byWindow = new Map<number, FurnaceProperties>();
   const onProperty = (packet: PropertyPacket) => {
     const field = PROPERTY_FIELDS[packet.property];
@@ -52,7 +57,8 @@ export async function openFurnaceWithProperties(bot: Bot, block: Parameters<Bot[
     if (closedWindow !== undefined) bot.removeListener("windowClose", closedWindow);
   };
   try {
-    const window = await bot.openFurnace(block);
+    // Bounded by `WINDOW_OPEN_TICKS` server ticks and cancelled by `signal` (open-window.ts): a furnace that answers no window gives up.
+    const window = await openWindow(bot, () => bot.openFurnace(block), signal);
     window.once("close", stop);
     closedWindow = (closed) => {
       if (closed === window) stop();

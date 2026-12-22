@@ -33,6 +33,7 @@ import {
 } from "../execution/movement-controller.js";
 import type { AttemptToken } from "../execution/mutations.js";
 import { OPEN_WATER_RISE } from "../execution/water-movement-controller.js";
+import { isTilledSoil } from "../../world/farmland.js";
 import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
 import {
   centerOnCell,
@@ -268,12 +269,11 @@ export class MineflayerBot implements NavigationBot {
     return observeMineflayerBlock(ceiling).collisionShapes.reduce((rise, box) => Math.min(rise, box.minY), OPEN_WATER_RISE);
   }
 
-  #stepUpCeilings(step: PlannedStep): Pick<MovementExecution, "stepUpHeadBonkClear" | "stepUpSideCeiling"> {
-    const { headBonkClear, sideCeiling } = stepUpCeilings(
-      step,
-      (cell) => this.bot.blockAt(new Vec3(cell.x, cell.y, cell.z)) as CeilingBlock,
-    );
-    return { stepUpHeadBonkClear: headBonkClear, stepUpSideCeiling: sideCeiling };
+  #stepUpSurroundings(step: PlannedStep): Pick<MovementExecution, "stepUpHeadBonkClear" | "stepUpSideCeiling" | "farmlandLanding"> {
+    const blockAt = (cell: Position3) => this.bot.blockAt(new Vec3(cell.x, cell.y, cell.z)) as MineflayerBlock | null;
+    const { headBonkClear, sideCeiling } = stepUpCeilings(step, (cell) => blockAt(cell) as CeilingBlock);
+    const farmlandLanding = isTilledSoil(blockAt({ ...step.to, y: step.to.y - 1 })) && !isSwimWater(blockAt(step.to));
+    return { stepUpHeadBonkClear: headBonkClear, stepUpSideCeiling: sideCeiling, farmlandLanding };
   }
 
   #gapTakeoff(step: PlannedStep): Pick<MovementExecution, "gapTakeoffPosition"> {
@@ -317,7 +317,7 @@ export class MineflayerBot implements NavigationBot {
       velocity: previous
         ? { x: position.x - previous.x, y: position.y - previous.y, z: position.z - previous.z }
         : { x: 0, y: 0, z: 0 },
-      onGround: this.bot.entity.onGround,
+      onGround: this.bot.entity.onGround, verticalMomentum: this.bot.entity.velocity?.y,
       isInWater: this.bot.entity.isInWater,
       climbing: feetBlock !== null && CLIMBABLES.has(feetBlock),
       yaw: this.bot.entity.yaw ?? 0,
@@ -463,7 +463,7 @@ export class MineflayerBot implements NavigationBot {
       {
         ...execution,
         ...this.#gapTakeoff(step),
-        ...(step.kind === "step_up" ? this.#stepUpCeilings(step) : {}),
+        ...(step.kind === "step_up" ? this.#stepUpSurroundings(step) : {}),
       },
       this.#waterRise(step),
     );

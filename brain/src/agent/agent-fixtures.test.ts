@@ -31,7 +31,7 @@ export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = 
   const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log),
     failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {},
     journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
-  return { runner, body, events };
+  return { runner, body, events, memory };
 }
 
 /** A running agent (chat handling and work loop) over a fake runtime; stopped when the test ends. */

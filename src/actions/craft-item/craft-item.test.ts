@@ -246,6 +246,49 @@ test("a temporary crafting table whose registry names a harvest tool is refused 
   assert.deepEqual(craftCalls, []);
 });
 
+/** Batches that need no table, with the temporary workstation asked for (plan 2026-12-22-live-run5-fixes T4 cases 1, 3). */
+const tablelessBatches = [
+  { name: "no table carried: 4 planks make one", carried: { oak_planks: 4 }, item: { item_name: "crafting_table", count: 1 } },
+  { name: "a carried table stays in the inventory, never placed", carried: { crafting_table: 1, oak_log: 1 }, item: { item_name: "oak_planks", count: 4 } },
+] as const;
+
+test("a batch that needs no table is crafted without one when a temporary workstation is asked for", async () => {
+  // The old path refuses with no table carried, or places the carried one and waits for the server on the fake clock:
+  // that wait ends the run in 2 s.
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  for (const row of tablelessBatches) {
+    const { bot, counts, craftCalls } = craftingBot({ ...row.carried }, false, [], { clock });
+    const request = parseCraftItemRequest({ temporary_workstation: true, items: [row.item] });
+    const result = await clock.settle(beginCraftItem(bot, navigation, request, () => {})({ signal: new AbortController().signal }), 2_000);
+
+    assert.equal(result.status, "succeeded", `${row.name}: ${result.status === "succeeded" ? "" : result.error}`);
+    assert.deepEqual(craftCalls, [row.item.item_name], row.name);
+    assert.equal(result.craft.items[0]!.gained, row.item.count, row.name);
+    assert.equal(result.workstation, undefined, `${row.name}: no workstation is set up for a batch that needs none`);
+    assert.equal(result.craft.craftingTablePlaced, undefined, row.name);
+    assert.equal(counts.get(bot.registry.itemsByName.crafting_table!.id), 1, row.name);
+  }
+});
+
+test("a batch that needs a table with one carried still sets it down and recovers it", async () => {
+  // Plan 2026-12-22-live-run5-fixes T4 case 4: the table is needed by the pickaxe, so today's path is kept.
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot, counts, harness } = craftingBot({ crafting_table: 1, oak_planks: 6, cobblestone: 3 }, false, [], { clock });
+  const calls: string[] = [];
+  const operations = tableOperations(bot, harness.world, counts, calls);
+  const request = parseCraftItemRequest({ temporary_workstation: true, items: [{ item_name: "crafting_table" }, { item_name: "stone_pickaxe" }] });
+  const result = await clock.settle(beginCraftItem(bot, navigation, request, () => {}, undefined, operations)({ signal: new AbortController().signal }), 2_000);
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(calls, ["place", "collect"], "the carried table is set down for the pickaxe and picked up after");
+  assert.equal(result.workstation?.recovered, true);
+  assert.deepEqual(result.craft.items.map(({ gained }) => gained), [1, 1]);
+  assert.equal(counts.get(bot.registry.itemsByName.crafting_table!.id), 2, "the carried table and the crafted one");
+  assert.equal(counts.get(bot.registry.itemsByName.stone_pickaxe!.id), 1);
+});
+
 test("a native crafting failure claims no output and still asks for the inventory window to close", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
@@ -282,22 +325,26 @@ test("a native crafting failure claims no output and still asks for the inventor
 });
 
 test("caller cancellation stops a recursive plan between recipe effects", async () => {
-  const { bot } = craftingBot({ oak_log: 1 });
-  const controller = new AbortController();
-  const originalCraft = bot.craft.bind(bot);
-  let calls = 0;
-  bot.craft = async (...argumentsValue) => {
-    await originalCraft(...argumentsValue);
-    calls += 1;
-    if (calls === 1) controller.abort(new Error("stop recursive crafting"));
-  };
+  // With a temporary workstation asked for too: sticks need no table, so the answer is the same (plan
+  // 2026-12-22-live-run5-fixes T4 case 6).
+  for (const temporary_workstation of [false, true]) {
+    const { bot } = craftingBot({ oak_log: 1 });
+    const controller = new AbortController();
+    const originalCraft = bot.craft.bind(bot);
+    let calls = 0;
+    bot.craft = async (...argumentsValue) => {
+      await originalCraft(...argumentsValue);
+      calls += 1;
+      if (calls === 1) controller.abort(new Error("stop recursive crafting"));
+    };
 
-  const output = await new ActionRunner().run(
-    createCraftItemAction(bot, navigation),
-    { items: [{ item_name: "stick", count: 4 }] },
-    controller.signal,
-  );
+    const output = await new ActionRunner().run(
+      createCraftItemAction(bot, navigation),
+      { items: [{ item_name: "stick", count: 4 }], temporary_workstation },
+      controller.signal,
+    );
 
-  assert.equal(output.result.status, "cancelled");
-  assert.equal(calls, 1);
+    assert.equal(output.result.status, "cancelled", `temporary_workstation ${temporary_workstation}`);
+    assert.equal(calls, 1, `temporary_workstation ${temporary_workstation}`);
+  }
 });

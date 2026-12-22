@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { Vec3 } from "vec3";
+import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { burningItems, furnaceObservation, settleBurnReport, type FurnaceWindow } from "./furnace-cook.js";
 import { openFurnaceWithProperties, type FurnaceProperties } from "./furnace-properties.js";
 
@@ -130,4 +131,36 @@ test("a window with no properties (a test double) is not waited for", async () =
   const clock = scriptedClock([]);
   await settleBurnReport({} as unknown as FurnaceWindow, clock);
   assert.equal(clock.now(), 0);
+});
+
+const FURNACE = new Vec3(0, 64, 0);
+
+/** A bot beside a furnace on a stopped server: the open is sent and never answered, as a server that sends no window does. */
+function silentFurnaceBot(clock: ReturnType<typeof createFakeClock>) {
+  const { bot, server } = createFakeBot({ clock, position: new Vec3(-2.5, 64, 0.5), cells: { "0,64,0": "furnace" } });
+  server.stop();
+  return bot;
+}
+
+test("a furnace that answers no window gives up within 40 server ticks, and its client listener goes with the give-up", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const bot = silentFurnaceBot(clock);
+  const listeners = bot._client.listenerCount("craft_progress_bar");
+  await assert.rejects(clock.settle(openFurnaceWithProperties(bot, bot.blockAt(FURNACE)!), 30_000), /no window within 40 server ticks/);
+  assert.equal(bot._client.listenerCount("craft_progress_bar"), listeners);
+});
+
+test("a cancel ends the furnace open at once with the signal's reason, and its client listener goes", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const bot = silentFurnaceBot(clock);
+  const listeners = bot._client.listenerCount("craft_progress_bar");
+  const controller = new AbortController();
+  const reason = new Error("the caller stopped the open");
+  const open = openFurnaceWithProperties(bot, bot.blockAt(FURNACE)!, controller.signal).then(() => "opened", (error: unknown) => error);
+  await clock.advance(500);
+  controller.abort(reason);
+  assert.equal(await clock.settle(open, 1_000), reason);
+  assert.equal(bot._client.listenerCount("craft_progress_bar"), listeners);
 });

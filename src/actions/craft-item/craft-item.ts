@@ -21,7 +21,7 @@ import {
   type TableWindowTally,
 } from "../../world/crafting.js";
 import { recipesFor } from "../../world/smelting.js";
-import { carriedCount, settledNow, settleInventoryMinimum, startOwnPlacement, type SettledInventoryCount } from "../../world/index.js";
+import { carriedCount, settledNow, settleInventoryMinimum, startOwnPlacement, type OwnPlacement, type SettledInventoryCount } from "../../world/index.js";
 import type { WorldBlock } from "../../world/placement.js";
 import { livingWaysOf } from "../../world/protected-animals.js";
 import { unknownItemAnswer } from "../../world/mob-drops.js";
@@ -159,10 +159,12 @@ function preparationFailureResult(
 
 /** What one craft request has done so far, kept across the attempts a reflex splits it into. */
 interface CraftProgress {
-  /** Carried counts when the request began, per target: every attempt measures its gains against these. */
+  /** Per target, what was carried (plus the tables set down) when first read: every attempt measures its gains against these. */
   readonly baselines: Map<string, number>;
   /** The table the request set down (not a temporary one) and the carried tables it used. */
   readonly table: TableHold;
+  /** Where the temporary workstation's table was sent: it is out of the carried count until it is collected. */
+  readonly temporaryTable: OwnPlacement;
   /** What this request's own craft calls produced, by item id: carried items it did not craft are never credited. */
   readonly crafted: Map<number, number>;
   /** Native craft calls an aborted attempt left running: the next attempt waits for them before it plans. */
@@ -175,6 +177,7 @@ function newCraftProgress(): CraftProgress {
   return {
     baselines: new Map(),
     table: startTableHold(),
+    temporaryTable: startOwnPlacement(),
     crafted: new Map(),
     pending: newPendingNativeCrafts(),
     tableWindow: newTableWindowTally(),
@@ -188,14 +191,21 @@ function recordCrafted(progress: CraftProgress) {
   };
 }
 
-/** Tables the request put down, as part of the carried change of a requested table. */
+/**
+ * Tables the request has set down and not taken back: the ones it used for good, and the temporary one until it is
+ * collected. Added to a baseline and to every later count, so a baseline read before a table was set down and one read
+ * after it credit the same crafts (an attempt that crafts without a table reads it before; a later one may set one down).
+ * A sent cell counts too: an attempt cut inside its placement returned nothing, yet the next one uses that table.
+ */
 function tablesUsedFor(name: string, progress: CraftProgress): number {
-  return name === CRAFTING_TABLE_ITEM ? progress.table.usedCarried : 0;
+  if (name !== CRAFTING_TABLE_ITEM) return 0;
+  const sent = (own: OwnPlacement) => (own.cells.length > 0 ? 1 : 0);
+  return Math.max(progress.table.usedCarried, sent(progress.table.own)) + sent(progress.temporaryTable);
 }
 
 /**
- * What of `item` this request made and still carries now: the carried change since the begin baseline (plus tables it
- * set down), capped by what its own craft calls produced.
+ * What of `item` this request made and still has now, carried or set down as a table: the change since the begin
+ * baseline, capped by what its own craft calls produced.
  */
 function creditedCraft(bot: Bot, { id, name, inventoryBefore }: ResolvedCraftItem, progress: CraftProgress): number {
   return creditedGain(carriedCount(bot, name) - inventoryBefore + tablesUsedFor(name, progress), progress.crafted.get(id) ?? 0);
@@ -220,7 +230,7 @@ interface CraftTargets {
   readonly unknownItems: string[];
 }
 
-/** The registry item of each requested name, with the carried count the request began from. */
+/** The registry item of each requested name, with the count (carried, plus tables set down) the request began from. */
 function resolveCraftTargets(bot: Bot, request: CraftItemRequest, progress: CraftProgress): CraftTargets {
   const items: ResolvedCraftItem[] = [];
   const requestedItems: CraftItemObservation[] = [];
@@ -232,7 +242,7 @@ function resolveCraftTargets(bot: Bot, request: CraftItemRequest, progress: Craf
       requestedItems.push({ item: requested.itemName, requested: requested.count, inventoryBefore: 0, crafted: 0 });
       continue;
     }
-    const inventoryBefore = progress.baselines.get(target.name) ?? carriedCount(bot, target.name);
+    const inventoryBefore = progress.baselines.get(target.name) ?? carriedCount(bot, target.name) + tablesUsedFor(target.name, progress);
     progress.baselines.set(target.name, inventoryBefore);
     const resolved = { id: target.id, name: target.name, count: requested.count, inventoryBefore };
     items.push(resolved);
@@ -411,6 +421,26 @@ async function craftBatch(
 }
 
 /**
+ * Whether the batch still to craft, planned from what is carried now, needs no table (plan 2026-12-22-live-run5-fixes T4).
+ * An abandoned attempt's native craft settles first, so its materials are counted. The baselines are read on a copy: a
+ * table path takes its own after placement, as before.
+ */
+async function batchNeedsNoTable(
+  bot: Bot,
+  request: CraftItemRequest,
+  progress: CraftProgress,
+  context: ActionContext,
+  seen?: (item: string) => SeenSource,
+): Promise<boolean> {
+  await settlePendingNativeCrafts(bot, progress.pending, context.signal);
+  const copy = { ...progress, baselines: new Map(progress.baselines) };
+  const { items, unknownItems } = resolveCraftTargets(bot, request, copy);
+  if (unknownItems.length > 0) return false;
+  const plan = planCraftingFromInventory(bot, stillToCraft(bot, items, copy), seen ? { seen } : {});
+  return plan.kind === "ready" && !plan.plan.requiresCraftingTable;
+}
+
+/**
  * Start a craft request: take the baselines once and return the executor the runner calls for each attempt. A reflex
  * that takes the body mid-craft aborts an attempt; the next crafts only what is left, on the same table.
  */
@@ -428,8 +458,13 @@ export function beginCraftItem(
     return (context) => craftBatch(bot, navigation, request, context, progress, undefined, seen);
   }
   const tablesBefore = carriedCount(bot, CRAFTING_TABLE_ITEM);
-  const hold = startOwnPlacement();
+  const hold = progress.temporaryTable;
   return async (context) => {
+    // A batch that needs no table is crafted as one without the flag: nothing is set down, spent or recovered. Once this
+    // request has set a table down, its attempts keep to the table path.
+    if (hold.cells.length === 0 && (await batchNeedsNoTable(bot, request, progress, context, seen))) {
+      return craftBatch(bot, navigation, request, context, progress, undefined, seen);
+    }
     const result = await useTemporaryWorkstation(
       bot,
       CRAFTING_TABLE_ITEM,
@@ -444,8 +479,8 @@ export function beginCraftItem(
         }),
       hold,
     );
-    // The batch's baseline was taken after placement. Restore the caller's baseline
-    // and final count without counting the recovered table as newly crafted output.
+    // The counts above were read while the table stood (`gained` allows for it). Restore the caller's count from
+    // before and the count now, without counting the recovered table as newly crafted output.
     // A station used where it stands was never carried: nothing was placed, spent or recovered.
     if (result.workstation) {
       const { standing, recovered, block, position } = result.workstation;

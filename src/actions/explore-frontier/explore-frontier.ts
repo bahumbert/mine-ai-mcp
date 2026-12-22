@@ -257,6 +257,12 @@ async function walkLegs(
       });
     } catch (cause) {
       context.signal?.throwIfAborted();
+      // The chunks the failed leg loaded count once the store has written them; a store failure leaves the walk's text.
+      try {
+        await waitForStore(frontier.idle(), context.signal, "read");
+      } catch {
+        context.signal?.throwIfAborted();
+      }
       return exploreOutcomes.executionFailed(cause);
     }
 

@@ -21,7 +21,7 @@ export interface BotDataWorkerOptions {
   readonly closeWaitMs: number;
   readonly replacementWaitMs: number;
   readonly timers: BotDataTimers;
-  /** The timer of the replacement's bound: real time by default, a test's recording pair to see it cleared. */
+  /** The timers of the bounds of a first open and of a replacement's open: real time by default, a test's recording pair to see them cleared. */
   readonly replacementTimers?: BotDataTimers;
   /** The time and timer of the no-reply limit: real time by default, a test's fake clock to pass it. */
   readonly callLimitClock?: CallLimitClock;
@@ -61,7 +61,8 @@ export class BotDataWorkerClient extends EventEmitter {
   private alarmArmed = true;
   private stopCause = "";
   private openWait: { resolve: () => void; reject: (error: Error) => void } | null = null;
-  private restartTimer: unknown = null;
+  /** The bound of a first open or of a replacement's open: armed while the worker is not ready, cleared by every exit of that. */
+  private boundTimer: unknown = null;
   /** Why the checkpoint worker fell back, once it has: every worker, a replacement too, restores SQLite's checkpoints. */
   private restoreCause: string | null = null;
   private closeSettle: (() => void) | null = null;
@@ -85,7 +86,20 @@ export class BotDataWorkerClient extends EventEmitter {
     return new Promise((resolve, reject) => {
       client.openWait = { resolve: () => resolve(client), reject };
       client.spawn();
+      client.armOpenBound();
     });
+  }
+
+  /**
+   * A first open that is not ready within `STORE_CALL_LIMIT_MS` rejects and stops the thread: the same timer pair as a
+   * replacement's bound (`replacementTimers`, real time). `ready`, a death and an open failure clear it.
+   */
+  private armOpenBound(): void {
+    const timers = this.options.replacementTimers ?? realBotDataTimers;
+    this.boundTimer = timers.setTimeout(() => {
+      this.boundTimer = null;
+      this.unready(new Error(`bot-data worker did not open within ${STORE_CALL_LIMIT_MS / 1000} s`));
+    }, STORE_CALL_LIMIT_MS);
   }
 
   /** Queues one named operation on the worker. A stopped store rejects at once; the args are cloned by the caller. */
@@ -147,7 +161,7 @@ export class BotDataWorkerClient extends EventEmitter {
     }
     if (this.closing !== null) return this.closing;
     // A replacement still opening is not waited for: its restart bound must not stop the store after close.
-    this.clearRestartTimer();
+    this.clearBoundTimer();
     this.callLimit.disarm();
     const worker = this.worker;
     const id = this.nextId++;
@@ -265,10 +279,8 @@ export class BotDataWorkerClient extends EventEmitter {
     this.info = message.info;
     this.phase = "running";
     this.callLimit.heard();
-    if (restarting) {
-      this.clearRestartTimer();
-      this.emit("restarted");
-    }
+    this.clearBoundTimer();
+    if (restarting) this.emit("restarted");
     const open = this.openWait;
     this.openWait = null;
     open?.resolve();
@@ -278,6 +290,7 @@ export class BotDataWorkerClient extends EventEmitter {
   private unready(error: Error): void {
     if (this.phase === "opening") {
       const worker = this.worker;
+      this.clearBoundTimer();
       this.phase = "stopped";
       this.stopCause = error.message;
       this.worker = null;
@@ -325,6 +338,7 @@ export class BotDataWorkerClient extends EventEmitter {
     this.terminate(worker);
     this.worker = null;
     if (this.phase === "opening") {
+      this.clearBoundTimer();
       this.phase = "stopped";
       this.stopCause = cause;
       this.openWait?.reject(new BotDataWorkerLost(`bot-data worker lost before it opened: ${cause}`));
@@ -343,12 +357,12 @@ export class BotDataWorkerClient extends EventEmitter {
     this.spawn();
     // `onReady`, `stop` and `close` clear this timer, so it fires only while the replacement is still opening.
     const timers = this.options.replacementTimers ?? realBotDataTimers;
-    this.restartTimer = timers.setTimeout(() => this.stop("not ready in time"), this.options.replacementWaitMs);
+    this.boundTimer = timers.setTimeout(() => this.stop("not ready in time"), this.options.replacementWaitMs);
   }
 
-  private clearRestartTimer(): void {
-    if (this.restartTimer !== null) (this.options.replacementTimers ?? realBotDataTimers).clearTimeout(this.restartTimer);
-    this.restartTimer = null;
+  private clearBoundTimer(): void {
+    if (this.boundTimer !== null) (this.options.replacementTimers ?? realBotDataTimers).clearTimeout(this.boundTimer);
+    this.boundTimer = null;
   }
 
   /** Stops the store for good: calls reject at once, the thread is stopped without waiting, `stopped` is emitted. */
@@ -356,7 +370,7 @@ export class BotDataWorkerClient extends EventEmitter {
     if (this.phase === "stopped" || this.phase === "closed" || this.phase === "closing") return;
     this.phase = "stopped";
     this.stopCause = cause;
-    this.clearRestartTimer();
+    this.clearBoundTimer();
     const worker = this.worker;
     this.worker = null;
     if (worker !== null) {

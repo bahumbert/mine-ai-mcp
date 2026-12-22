@@ -2,7 +2,8 @@
 // spot of each place is counted, how many counts a judge spends, and the record one kind keeps on one land.
 import type { TillFacts } from "../farming/site.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
-import { plotPlaces, ROOM_PLACES, spotKey, type Plot, type PlotPlace } from "./plots.ts";
+import { plotPlaces, ROOM_PLACES } from "./places.ts";
+import { spotKey, type Plot, type PlotPlace } from "./plots.ts";
 import { centreAt, countSpot, estimateSpot, readGround, zoneRead, type SurveyKind } from "./spot-work.ts";
 
 /** New counts a judge may make per kind: each is one level read (12 `view_blocks` calls). */

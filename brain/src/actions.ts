@@ -33,6 +33,10 @@ export const SET_HOME_RANGE = 16;
 export const FOLLOW_OWN_MINUTES = 5;
 /** A place a farm or a pen names by its plot ("home", "pen 1"): the model's own words, 1 to 24 characters. */
 const placeName = z.string().trim().min(1).max(24).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters");
+/** `"none"` in a farm's or a pen's `beside` or `side` reads as not given (plan 2026-12-22-one-farm-per-order Task 1 step 1); any other word is parsed as before. */
+const noneIsNotGiven = (value: unknown): unknown => (value === "none" ? undefined : value);
+const besideField = z.preprocess(noneIsNotGiven, placeName.optional()).optional();
+const sideField = z.preprocess(noneIsNotGiven, z.enum(PLOT_SIDES).optional()).optional();
 
 const SIZES = Object.keys(HOUSE_SIZES) as [HouseSize, ...HouseSize[]];
 
@@ -120,8 +124,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
     crop: minecraftId.optional(),
     size: z.literal(FARM_SIZES).optional(),
     grow: z.literal(false).optional(),
-    beside: placeName.optional(),
-    side: z.enum(PLOT_SIDES).optional(),
+    beside: besideField,
+    side: sideField,
   }),
   z.strictObject({
     skill: z.literal("build"),
@@ -149,7 +153,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   // `build` asks a size (the fences it takes) and takes an `animal` (its kind's pen, plan 2026-12-21-several-pens Task 4a); `release` frees the pen of that kind, or the one for any kind with none named (plan 2026-12-14-animal-farm-pen a6).
   // `cull` kills the grown animals of one kind beyond `keep`, the model's own number (no default, plan 2026-12-14-animal-farm-herd e5); a cull sent with no `keep` parses and the skill answers what it needs.
   // `bring` leads animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6): the kind only, the pen and the food are the bot's own.
-  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional(), beside: placeName.optional(), side: z.enum(PLOT_SIDES).optional() })
+  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional(), beside: besideField, side: sideField })
     .superRefine((step, ctx) => {
       const form = PEN_FORMS[step.do];
       const extra = (["size", "animal", "keep", "beside", "side"] as const).filter((field) => step[field] !== undefined && !form.allowed.includes(field));
@@ -248,7 +252,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "level_area": return `{"skill":"level_area","markers":"<block id>"}  flatten (level, terraform) the zone between the nearest 2-4 blocks of that kind a player placed as markers: it finds the markers itself (do not look for them first) and keeps them, digs everything above their level and fills holes below, with the right tool for each block (it fetches the tools and fill it needs); add "y":<walking level> for another height. Or {"skill":"level_area","around":"<username>","radius":<2-16>} for a square around a player at their level (your own name for around yourself, never the speaker's name for "around you"), or "x1","z1","x2","z2" corners with "y" (they keep no block: when a player placed markers, use "markers" so they stay, even after walking up to them); at most ${LEVEL_LIMITS.side} by ${LEVEL_LIMITS.side}; holes, water and drops get a one-block floor of dirt (or cobblestone), or of the block in "fill":"<block id>" when one is asked for; takes minutes`;
     case "protect_area": return `{"skill":"protect_area","player":"<username>","label":"<short name>"}  keep your own digging and placing out of another player's home: a 21 x 21 plot around where they stand; you can still walk there`;
     case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting another player's area, a box of yours that is no part of your land, or your home plot with no house, so you may dig and place blocks there again: what it protects can then be dug up; your other plots and boxes stay with their builds (a pen: pen do:"release"); another player's area is released only when they say so`;
-    case "farm": return `{"skill":"farm","crop":"<item to plant>","beside":"<plot>","side":"<direction>"}  make a crop farm like a player on a 13 x 13 plot touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first): leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; farming one of your farms again (within ${FARM_RANGE} blocks of its middle, with no "beside" or "side") harvests what is ripe and replants it, then grows it with the crop item left, then makes a new one close by (add "grow":false to only tend it)`;
+    case "farm": return `{"skill":"farm","crop":"<item to plant>"}  make a crop farm like a player on a plot touching your land: leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; farming one of your farms again harvests what is ripe and replants it, then grows it with the crop item left, then makes a new one close by (add "grow":false to only tend it): within ${FARM_RANGE} blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2"); a new farm somewhere else also takes "beside" and "side" of a place of the room line`;
     case "build": {
       const bills = SIZES.map((size) => `${size} = ${describeMaterials(planHouse(style, size, chooseSite({ x: 0, y: 64, z: 0 }, null)).bill)}`).join("; ");
       return `{"skill":"build","structure":"house","size":"<${SIZES.join("|")}>"}  build a house in your ${style.id} style where you stand, its door facing whoever asked; add "x","y","z" (the door, at walking level) to build it at a given place: it walks there itself; it levels its own site first (trees, slopes, holes); every block must be carried first (${bills}); add \"materials\":{\"<role>\":\"<block id>\"} (roles: ${BUILD_ROLES.join(", ")}) to build some parts with other blocks you carry (a full block for every role but window and door; window may be \"air\"); those parts are built with that block, and its own stairs and slabs where your style uses stairs and slabs (roof: oak_planks gives oak_stairs and oak_slab), and the house is then temporary: improve_house later swaps them for your style's; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or your style's; add \"own\":true when the house is to be yours (you were asked to build yourself a house, or it is for your own goal): it is then your own house, not the asker's`;
@@ -260,7 +264,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     // Shown only when a kind near is breedable and no situation event decides (`offersBreed`); it names no aim and no amount (spec 2026-12-14-animal-breeding D3).
     case "breed": return `{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you`;
     // One form per `do` (plan 2026-12-19-animal-farm-pen-a4 f2; the words of plan 2026-12-14-animal-farm-pen a8, the cull of herd e5, the bring of capture b6); `release` stays out. The prompt shows it only with a home (`offersPen`); its tests pin the length.
-    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and ${NEW_PEN_GATES} gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
+    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and ${NEW_PEN_GATES} gates you carry ("animal":"<id>": the pen for that kind only); {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
   }
 }
 

@@ -1,7 +1,8 @@
 // The protected regions a route may not dig, place or step in, and the own-region escape of one policy.
 import type { Bot } from "mineflayer";
 import type { OwnRegionEscape, PolicyDecision } from "../movements/policy.js";
-import { protectedRegionAt, readProtectedRegions, regionRefusalText, routeRefusingRegion, sameOwner } from "../../world/protected-regions.js";
+import { sameOwner } from "../../world/plots.js";
+import { protectedRegionAt, readProtectedRegions, regionRefusalText, routeRefusingRegion } from "../../world/protected-regions.js";
 import type { MineflayerMovementPolicyOptions } from "./movement-policy-options.js";
 
 /** Whether a route refuses the cell: its decision when a protected region owns it, else null. Not refused: rows of `ignoreRegionsOwnedBy`, the bot's own while the escape has them open, and with `openOwnPlots` its own plots (not the boxes on them). */

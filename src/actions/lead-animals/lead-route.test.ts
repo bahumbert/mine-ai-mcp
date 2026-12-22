@@ -10,7 +10,7 @@ import { Vec3 } from "vec3";
 import type { PlannedStep } from "../../navigation/index.js";
 import { legTarget, wayOf } from "./lead-animals.js";
 import { FOLLOW_NEAR, LEAD_GOAL_RANGE, LEAD_LEG } from "./lead-constants.js";
-import { COW_A, COW_B, RATES, TO, cellsAlong, cowAt, here, lead, stepsThrough, type PlanRoute } from "./lead-fixtures.test.js";
+import { COW_A, COW_B, RATES, TO, cellsAlong, cow, cowAt, here, lead, stepsThrough, type PlanRoute } from "./lead-fixtures.test.js";
 
 const ORIGIN = { x: 0, y: 64, z: 0 };
 
@@ -203,7 +203,7 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const stalled = await f.run({ animal: "cow", to: TO });
     assert.equal(stalled.status, "failed");
-    assert.match(stalled.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=0 y=64 z=0; 2 following/u);
+    assert.match(stalled.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=0 y=64 z=0; 2 following; the server is lagging: wait a moment, then lead again$/u);
     assert.equal(f.legs.length, 0);
     f.harness.server.resume();
     const next = await f.run({ animal: "cow", to: TO });
@@ -217,7 +217,17 @@ for (const tps of RATES) {
       f.harness.entities.remove(COW_B);
     }, (5 * 1_000) / tps);
     const result = await f.run({ animal: "cow", to: TO });
-    assert.equal(result.error, "[LEAD_ALL_LOST] the cow stopped following at x=0 y=64 z=0; 2 lost");
+    assert.equal(result.error, "[LEAD_ALL_LOST] the cow did not keep following; 2 lost. You are at x=0 y=64 z=0; no cow to lead is loaded near");
+    assert.equal(f.legs.length, 0);
+  });
+
+  test(`the one follower moves to 14.5 blocks during the wait before the first leg: lost there, named as the nearest, no leg ${rate}`, async () => {
+    using f = lead({ tps, entities: { [COW_A]: cowAt(-9.5, 0.5) } });
+    setTimeout(() => {
+      cow(f, COW_A).position.set(-14, 64, 0.5);
+    }, (5 * 1_000) / tps);
+    const result = await f.run({ animal: "cow", to: TO });
+    assert.equal(result.error, "[LEAD_ALL_LOST] the cow did not keep following; 1 lost. You are at x=0 y=64 z=0; the nearest cow is 14.5 away at x=-14 y=64 z=0: walk up to it, then call again");
     assert.equal(f.legs.length, 0);
   });
 

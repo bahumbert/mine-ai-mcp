@@ -104,7 +104,7 @@ export async function markToolOutOfReach(runtime: BotRuntime, knowledge: Knowled
   const name = drop ?? block;
   const sealed = [...knowledge.sealedBy.keys()];
   try {
-    const table = await needsTable(runtime, (await runtime.status()).inventory) ? [TABLE] : [];
+    const table = await needsTable(runtime, (await runtime.status()).inventory, knowledge.refusedTables) ? [TABLE] : [];
     if (await remakesLostTool(runtime, knowledge, block, table, step.sealTools!)) return step;
     const woods = await nearbyWoods(runtime, knowledge);
     // The round's own wood order and avoided names; the refused name goes last when the scan saw none.

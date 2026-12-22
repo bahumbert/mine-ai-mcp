@@ -302,6 +302,54 @@ test("two tables left at home that no walk sees: the carried one is placed, and 
   assert.deepEqual(placedTableAt(f.hold), { x: 3, y: 64, z: 1 }, "the placed table is the carried one, not one of those left");
 });
 
+/** A table in reach at -1,64,0 that a wall at x -2 hides from the bot at -3.5, and the home table at 5,64,0 (8.5 blocks away). */
+const nearWalledTable = new Vec3(-1, 64, 0);
+function walledNearTableCells(): Record<string, string> {
+  const cells: Record<string, string> = { "-1,64,0": "crafting_table", "5,64,0": "crafting_table" };
+  for (let z = -1; z <= 1; z += 1) for (const y of [64, 65]) cells[`-2,${y},${z}`] = "stone";
+  return cells;
+}
+
+// A walled-off table in reach does not mask the home table: both are walked to, nearest first, and each is asked once.
+const walledInReachAndHome = [
+  { name: "a walled-off table in reach does not mask the seen home table: the home table is used, none is placed", homeInSight: true, placed: [] as string[] },
+  { name: "a walled-off table in reach and a walled-off home table: the carried one is placed, and both were walked to first", homeInSight: false, placed: ["place"] },
+];
+for (const row of walledInReachAndHome) {
+  test(row.name, async () => {
+    const f = homeStationFixture({ crafting_table: 1 }, new Vec3(-3.5, 64, 0.5), walledNearTableCells());
+    const asked: Vec3[] = [];
+    const approach = async (found: WorldBlock) => {
+      asked.push(found.position);
+      return row.homeInSight && found.position.x === 5;
+    };
+
+    const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: f.place, approach });
+
+    assert.equal(station.kind, "ready");
+    if (row.homeInSight) {
+      assert.deepEqual(station.kind === "ready" ? station.craftingTable?.position : null, homeTable, "the craft uses the home table");
+    }
+    assert.deepEqual(asked, [nearWalledTable, homeTable], "the walled table in reach is walked to first, then the home table; the table in reach is not asked twice");
+    assert.deepEqual(f.placed, row.placed);
+  });
+}
+
+test("a table in reach seen from here is used, and no home table is walked to", async () => {
+  const f = homeStationFixture({ crafting_table: 1 }, new Vec3(-3.5, 64, 0.5), { "-1,64,0": "crafting_table", "5,64,0": "crafting_table" });
+  const asked: Vec3[] = [];
+  const approach = async (found: WorldBlock) => {
+    asked.push(found.position);
+    return true;
+  };
+
+  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: f.place, approach });
+
+  assert.deepEqual(station.kind === "ready" ? station.craftingTable?.position : null, nearWalledTable, "the seen table in reach is used, as today");
+  assert.deepEqual(asked, [], "no walk: the table in reach is seen, and the home table is not needed");
+  assert.deepEqual(f.placed, []);
+});
+
 test("no table in reach, seen or walkable, and the carried one cannot be placed: the refusal states the sight rule and the 4.5-block reach", async () => {
   const f = stationFixture({ crafting_table: 1 });
   const noPlace = (async () => ({ kind: "failed", error: "no free cell" })) as unknown as typeof placeCarriedBlockNearby;

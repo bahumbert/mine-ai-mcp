@@ -341,7 +341,7 @@ function roundMark(inventory: Stacks, wanted: readonly ItemCount[], knowledge: K
     inventory.map(({ name, count }) => `${name}:${count}`).sort(),
     wanted.map(({ item, count }) => `${item}:${count}`).sort(),
     [...knowledge.lost].sort(),
-    [...knowledge.refusedFurnaces],
+    [...knowledge.refusedFurnaces], [...knowledge.refusedTables],
   ]);
 }
 

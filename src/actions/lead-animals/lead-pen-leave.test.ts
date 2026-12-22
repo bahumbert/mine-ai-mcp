@@ -426,7 +426,7 @@ for (const tps of RATES) {
     const result = await pending;
     assert.equal(result.status, "failed", JSON.stringify(result));
     assert.match(result.error, /^\[LEAD_SERVER_STALLED\] /u);
-    assert.ok(result.error.endsWith(`; 2 following; ${GATES_OPEN_FOOD}`), result.error);
+    assert.ok(result.error.endsWith(`; 2 following; ${GATES_OPEN_FOOD}; the server is lagging: wait a moment, then lead again`), result.error);
     const waited = f.harness.clock.now() - stoppedAt;
     const bound = penWaitWallMs(PEN_SHUT_SETTLE);
     assert.ok(bound > serverPacedWallMs(PEN_SHUT_SETTLE) + 2_000, "the pen's wall for the short wait is the longer one");
@@ -444,7 +444,7 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const result = await pending;
     assert.equal(result.status, "failed");
-    assert.equal(result.error, `[LEAD_SERVER_STALLED] the server's clock stopped at x=4 y=64 z=10; 2 following; ${INSIDE_SHUT}`);
+    assert.equal(result.error, `[LEAD_SERVER_STALLED] the server's clock stopped at x=4 y=64 z=10; 2 following; ${INSIDE_SHUT}; the server is lagging: wait a moment, then lead again`);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     const waited = f.harness.clock.now() - stoppedAt;
     const bound = serverPacedWallMs(PEN_LEAVE_SETTLE + AGE_PACKET_TICKS);

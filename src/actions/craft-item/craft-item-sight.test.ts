@@ -90,18 +90,24 @@ for (const { name, walk, words, temporaryWorkstation, ticksPerSecond } of [
   });
 }
 
-test("a 2 x 2 craft in a temporary-workstation call is not refused for a table it does not use", async () => {
+test("a 2 x 2 craft left to a resumed temporary-workstation call is not refused for a table it does not use", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
-  const { bot, craftCalls } = craftingBot({ crafting_table: 1, oak_log: 1 }, false, [], { clock, groundY: null, cells: closedHouse() });
+  // The pickaxe needs the table, so it is set down inside the closed house; the planks of the same batch need none.
+  const { bot, craftCalls } = craftingBot({ crafting_table: 1, stick: 2, cobblestone: 3, oak_log: 1 }, false, [], { clock, groundY: null, cells: closedHouse() });
   setHomePlot(bot, new Vec3(0, 62, 0));
-  bot.entity.position = new Vec3(3.5, 62, 2.5);
+  bot.entity.position = INSIDE_THE_HOUSE.clone();
+  opensTableWindowDuringCraft(bot);
+  const [first] = reflexAfterCrafts(bot, [1]);
+  const request: CraftItemRequest = { items: [{ itemName: "stone_pickaxe", count: 1 }, { itemName: "oak_planks", count: 4 }], temporaryWorkstation: true };
+  const run = beginCraftItem(bot, stoppedWalk, request, () => {});
+  await assert.rejects(clock.settle(run(first!), 60_000), /reflex took the body/);
 
-  const run = beginCraftItem(bot, stoppedWalk, { items: [{ itemName: "oak_planks", count: 4 }], temporaryWorkstation: true }, () => {});
+  bot.entity.position = new Vec3(3.5, 62, 2.5); // the reflex left the bot outside the wall
   const result = await clock.settle(run({ signal: new AbortController().signal }), 60_000);
 
   assert.equal(result.status, "succeeded", failureTextOf(result));
-  assert.deepEqual(craftCalls, ["oak_planks"], "the recipe needs no table, so the walk to a table is not made");
+  assert.deepEqual(craftCalls, ["stone_pickaxe", "oak_planks"], "the recipe left needs no table, so the walk to the set one is not made");
 });
 
 for (const ticksPerSecond of [20, 10] as const) {

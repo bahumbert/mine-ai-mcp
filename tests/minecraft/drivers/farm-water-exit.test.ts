@@ -1,4 +1,4 @@
-// The farm water-exit driver: one navigate out of the water cell onto farmland passes with landings of at most one block, and it stops listening.
+// The farm water-exit driver: one navigate out of the water cell onto farmland passes with landings of at most half a block, and it stops listening.
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
@@ -75,7 +75,7 @@ async function drive(ticks: Tick[], options: DriveOptions = {}) {
   return { answer, calls, walks: calls.length, listenersLeft: bot.listenerCount("physicsTick") - listeners };
 }
 
-for (const [fall, status] of [[0.64, "succeeded"], [1, "succeeded"], [1.01, "failed"], [1.25, "failed"]] as const)
+for (const [fall, status] of [[0.5, "succeeded"], [0.51, "failed"], [1.25, "failed"]] as const)
   test(`one landing of ${fall} blocks is ${status}, the navigate is sent to the lane, and the listener is gone`, async () => {
     const { answer, calls, listenersLeft } = await drive(landing(fall));
     assert.deepEqual(calls, [{ action: "navigate", input: WATER_EXIT_INPUT }]);
@@ -84,8 +84,8 @@ for (const [fall, status] of [[0.64, "succeeded"], [1, "succeeded"], [1.01, "fai
     assert.equal(listenersLeft, 0);
   });
 
-test("a landing of 0.64 blocks passes at 10 tps too", async () => {
-  const { answer, listenersLeft } = await drive(landing(0.64), { tps: 10 });
+test("a landing of 0.5 blocks passes at 10 tps too", async () => {
+  const { answer, listenersLeft } = await drive(landing(0.5), { tps: 10 });
   assert.equal(answer.status, "succeeded", answer.detail ?? "");
   assert.equal(listenersLeft, 0);
 });

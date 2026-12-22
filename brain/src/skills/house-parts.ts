@@ -38,6 +38,8 @@ interface PartsOptions {
   readonly spare?: readonly Position[];
   /** Before each part, the house's bill blocks the bot carries spare come back on the scaffold list (see `withMaterialsKept`). */
   readonly release?: Release;
+  /** The progress wording of the parts and the final check, "my" form when the house is the bot's own; the answers keep `what`. */
+  readonly told?: string;
 }
 
 /** The chests of the bot's own within this many blocks of a house's door are read for its spare cells (as the home's chests, `agent-memory.ts`). */
@@ -119,7 +121,7 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     if (blocks.length === 0) continue;
     const auditing = index >= plan.batches.length;
     const part = auditing ? `final check ${index - plan.batches.length + 1}/${plan.batches.length}` : `part ${index + 1}/${plan.batches.length}`;
-    context.progress?.(auditing ? `checking every block of ${what} is right` : `building ${what}, ${part}`);
+    context.progress?.(auditing ? `checking every block of ${options.told ?? what} is right` : `building ${options.told ?? what}, ${part}`);
     // A bill block is spare to climb with when the bot carries what this part and the later ones place of it and, on top,
     // this part's climb (one at least): climbing does not eat what the house still needs. The final check counts as the last part.
     const toPlace = new Map(billOfMaterials(sent.slice(Math.min(index, plan.batches.length - 1)).flat()).map(({ item, count }) => [item, count]));

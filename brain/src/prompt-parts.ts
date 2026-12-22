@@ -1,6 +1,8 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
 import { boatMaterials } from "./boats.ts";
+import { shortfall } from "./building/blueprint.ts";
+import { shownOrder } from "./chat-place.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
@@ -309,17 +311,17 @@ function pausedPart(paused: WorkInput["paused"]): PromptPart {
 }
 
 /**
- * A build refused for missing materials, when all of them are carried now: said, since the model did not see it (live
- * 2026-10-04: given everything a house lacked, Ayla went on looking for logs for 20 more steps and never built).
+ * A build refused for missing materials, when its whole bill is carried now: said, since the model did not see it (live
+ * 2026-10-04: given everything a house lacked, Ayla went on looking for logs for 20 more steps and never built). The
+ * missing items alone are not enough: part of the rest may be used up since. A record with no bill has only those.
  */
 function nowCarried(input: WorkInput): string {
   const refused = input.steps.findLast((record) => record.outcome === "failed" && /^missing .+ for .+ \(the rest is carried\)/u.test(record.detail));
   if (refused === undefined) return "";
   const [, list = "", what = ""] = /^missing (.+?) for (.+?) \(the rest is carried\)/u.exec(refused.detail) ?? [];
-  const carried = new Map<string, number>();
-  for (const stack of input.snapshot.inventory) carried.set(stack.name, (carried.get(stack.name) ?? 0) + stack.count);
-  const needed = list.split(", ").map((part) => /^(\d+) ([a-z0-9_]+)$/u.exec(part.trim())).filter((match) => match !== null);
-  if (needed.length === 0 || needed.some((match) => (carried.get(match[2]!) ?? 0) < Number(match[1]))) return "";
+  const needed = list.split(", ").map((part) => /^(\d+) ([a-z0-9_]+)$/u.exec(part.trim())).filter((match) => match !== null)
+    .map((match) => ({ item: match[2]!, count: Number(match[1]) }));
+  if (needed.length === 0 || shortfall(refused.bill ?? needed, input.snapshot.inventory).length > 0) return "";
   return `Everything ${what} was missing (${list}) is carried now: build it again.`;
 }
 
@@ -506,7 +508,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     penPart(input),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
-    fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
+    fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
     stepsPart(input.steps),
     madePart(input.made),

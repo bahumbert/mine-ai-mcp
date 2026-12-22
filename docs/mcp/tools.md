@@ -152,7 +152,7 @@ loaded dropped item nearest first (up to sixteen), and a summary of every loaded
 species with its count, whether it is in the game's hostile category (the one `collect_mob_drop` refuses without
 a shield), and the nearest one's entity ID, distance and position, at any distance. A grown, not hostile animal species
 carries `breedable` (the food item, how many the bot carries, and how many grown ones are free to breed within sixteen blocks)
-when the bot holds two or more of its food and two or more such ones stand free. `protected` counts how many of a species stand inside a protected area (hunts and leads leave them), and `free` gives the nearest one of that species outside every protected area, set only when `protected` is set and some are not. Defined in
+when the bot holds two or more of its food and two or more such ones stand free. `protected` counts how many of a species stand inside another owner's region or one of the bot's own built boxes (its own plots do not count; leads and hunts without region_id leave them), and `free` gives the nearest one of that species outside those areas, set only when `protected` is set and some are not. Defined in
 [src/actions/view-status/contract.ts](../../src/actions/view-status/contract.ts).
 
 `situation.inCave` is a fresh observation at the bot's floored feet: `true` in a
@@ -240,7 +240,9 @@ from the server jar per version (`src/world/data/block-tags/`). Every block is r
 with its name and whether it is solid, open, or liquid, and a liquid's source or
 flowing level; a gate, door or trapdoor also carries `open` (true or false; the key is
 absent for any other block, an unloaded cell or an older runtime); the text reply says `opened` or `shut` beside
-the shape (a gate is `solid` in the game data either way). Success proves the report came from the live loaded world; a
+the shape (a gate is `solid` in the game data either way). `surface` reads, per column of an area up to 64 by 64,
+`[groundY, surfaceY, topY, flags]`: the feet levels of its ground and of its water or lava top, the top cell of the column,
+and its wet, lava and tree flags; `null` where the chunk is not loaded or has no height hint. Success proves the report came from the live loaded world; a
 name Minecraft has no block for fails the read. Defined in
 [src/actions/view-blocks/contract.ts](../../src/actions/view-blocks/contract.ts).
 
@@ -460,6 +462,9 @@ location. Primary arguments are `x`, `z`, optional feet coordinate `y` (omit to
 target ground level), acceptance `range`, `scaffold` to allow block placement,
 and `build` to deliberately scaffold into mid-air. Success proves the bot's
 feet arrived within the specified range of the destination.
+`open_own_plots` (default false) lets the route dig and place inside the bot's own plots from its first search, as the
+climb out of its own shelter needs; boxes built on those plots stay shut as on any route (opened only when no way out is
+found), and other owners' regions stay shut.
 When digging is enabled, the route continues after a selected tool's tier is lost (pickaxe, shovel, axe, hoe, sword). The result reports each loss and the remaining tool in
 `navigation.toolsLost`. If progress slows to a crawl, the slow-walk window
 ends the route with `[NAVIGATION_SLOW]`.
@@ -992,7 +997,7 @@ chests and barrels. Key arguments are `operation` (`"inspect"`, `"deposit"`,
 `"withdraw"`, or `"organize"`), block coordinates `x`, `y`, `z`, transfer list
 `items`, or target `item_order`. Success proves the container opened, the
 requested transfer or reorganization completed, and the resulting slot layout
-was committed to SQLite. Defined in
+was committed to SQLite. A container with no clear line from a standing place within reach (a wall or a closed door between them) is not opened: `CONTAINER_NOT_IN_SIGHT`. Defined in
 [src/actions/use-container/contract.ts](../../src/actions/use-container/contract.ts).
 
 ### `use_bucket`
@@ -1062,9 +1067,9 @@ the call. The result carries `used`, `gained` (confirmed in the inventory),
 `onGround` (dropped items still lying there, as with a full inventory),
 `unchanged`, `worn` and `unknown` (uses sent whose answer was not seen because
 the call was cancelled or the server stopped). Young animals, hostile mobs and
-animals in another player's protected region are left alone, and so are the
-animals in the bot's own regions unless `within` is the pen's inside box (a box
-lying inside one of the bot's own regions). Errors carry a code:
+animals inside another owner's region or one of the bot's own built boxes (its own
+plots do not count) are left alone. A `within` box lying inside one of the bot's own regions (the pen's inside
+box) opens the animals in the bot's own built boxes, never those in another owner's region. Errors carry a code:
 `USE_NOT_AN_ANIMAL`, `USE_NOT_CARRIED`, `USE_NONE_NEAR`, `USE_SKIPPED` (animals
 were near, but each died, moved off, could not be aimed at or lost the item from
 the hand before the use), `USE_UNREACHABLE`, `USE_ITEM_GONE` (the item broke or
@@ -1116,8 +1121,8 @@ an optional `food` (a carried item of the kind's food tag; the first carried one
 is used when it is left out). The bot holds the food and walks to `to` in legs of
 5 blocks with sprint off. Before the first leg and after each leg it waits until every
 follower is within 3.11 blocks of it or 60 world ticks pass (no wait when they are near). Followers are the loaded animals of that
-kind within 10.05 blocks of the bot at the start, except animals inside a
-protected region. A follower that is gone, farther than 10.05 blocks after a
+kind within 10.05 blocks of the bot at the start, except animals inside another
+owner's region or one of the bot's own built boxes (its own plots do not count). A follower that is gone, farther than 10.05 blocks after a
 wait, or has come less than 1 block nearer over two waits in a row (and is not
 within 3.11) is dropped and counted in `lost`; at the point, a follower that has not
 closed in over its last wait is counted lost too. The legs follow the route the
@@ -1190,9 +1195,10 @@ and a 543 s wall backstop. The result names both real seconds and observed world
 ### `craft_item`
 
 Set `temporary_workstation: true` to place a carried crafting table, execute the
-whole batch at that table, and collect it before returning. This mode requires
-a table already in inventory, even if one exists nearby; otherwise it returns
-`WORKSTATION_NOT_CARRIED`. The `workstation` receipt records the placed position
+whole batch at that table, and collect it before returning. While the bot stands in its
+home plot, a crafting table standing there is used where it stands (nothing is placed).
+Otherwise this mode requires a table already in inventory, even if one exists nearby;
+without one it returns `WORKSTATION_NOT_CARRIED`. The `workstation` receipt records the placed position
 and whether pickup was observed. Failed crafting also attempts pickup. If
 pickup fails, the result reports `WORKSTATION_NOT_RECOVERED`.
 Cancellation releases control promptly and can leave the table behind.
@@ -1203,8 +1209,8 @@ for later use. It is set down only against a face the bot can see, never through
 a wall or a shut door, after a few steps to a spot that sees it when needed. The
 receipt then carries `keptAtHome: true`.
 
-A temporary furnace also requires a carried harvest tool; otherwise
-`WORKSTATION_NO_HARVEST_TOOL` refuses before placement.
+A furnace placed for the call away from the home plot also requires a carried harvest tool; otherwise
+`WORKSTATION_NO_HARVEST_TOOL` refuses before placement. At home the furnace stays where it is set down, so no tool is needed.
 
 Use `craft_item` to craft finished goods through the recursive recipe
 planner. The argument is `items`, a list of target item names and counts. When
@@ -1230,10 +1236,10 @@ Arguments are `item_name`, input `count`, `fuel_item_name`, and furnace
 coordinates `x`, `y`, `z`. Success proves the input and fuel were inserted into
 an empty furnace, cooking completed, residual fuel was recovered, and the
 finished product entered inventory. Alternatively, omit all coordinates and
-set `temporary_workstation: true` to place and recover a carried furnace for
-the call. This has the same missing-workstation, cleanup, and cancellation
-outcomes as temporary crafting. Recovery uses normal block collection, so a
-furnace needs a suitable carried pickaxe. A furnace whose slots could not be
+set `temporary_workstation: true` to use, while the bot stands in its home plot, a furnace standing there
+where it stands (nothing is placed), else to place and recover a carried furnace for the call. This has the same missing-workstation, cleanup, and cancellation
+outcomes as temporary crafting. Away from the home plot, recovery uses normal block collection, so a
+furnace needs a suitable carried pickaxe. A furnace with no clear line from a standing place within reach is not used: `FURNACE_NOT_IN_SIGHT`. A furnace whose slots could not be
 emptied is left intact and reported as unrecovered. Smelting accepts one input
 type per call, with `count` selecting the batch size.
 

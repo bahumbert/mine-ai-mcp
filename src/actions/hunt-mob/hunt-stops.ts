@@ -3,6 +3,9 @@ import type { CombatOutcome } from "../../survival/index.js";
 import type { HuntResult } from "../../navigation/processes/hunting/hunt-process.js";
 import { huntMobOutcomes, type HuntMobRequest } from "./contract.js";
 
+/** The next step an `observation_exhausted` stop owes the caller; a protected-area count replaces it with its own. */
+export const HUNT_AGAIN_STEP = " Hunt somewhere else, or wait and hunt again.";
+
 /** The stop a fight that ended without a verdict on the target owes the caller. */
 export function fightStop(
   mob: string,
@@ -35,7 +38,8 @@ export function fightStop(
 export function withProtectedAreasAnswer<R extends { readonly termination: string }>(result: R, mob: string, count: number): R {
   if (count === 0 || !("error" in result) || typeof result.error !== "string") return result;
   if (result.termination !== "no_loaded_targets" && result.termination !== "observation_exhausted") return result;
-  return { ...result, error: `${result.error.endsWith(".") ? result.error.slice(0, -1) : result.error} (${count} more inside protected areas). They are never hunted; look for ${mob} elsewhere.` };
+  const base = result.error.endsWith(HUNT_AGAIN_STEP) ? result.error.slice(0, -HUNT_AGAIN_STEP.length) : result.error;
+  return { ...result, error: `${base.endsWith(".") ? base.slice(0, -1) : base} (${count} more inside protected areas). They are never hunted; look for ${mob} elsewhere.` };
 }
 
 /**

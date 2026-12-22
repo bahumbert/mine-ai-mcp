@@ -1,7 +1,7 @@
 import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
-import type { BlockRole, Facing, Variants } from "./building/blueprint.ts";
+import type { BlockRole, Facing, MaterialCount, Variants } from "./building/blueprint.ts";
 import type { HouseSize } from "./building/house.ts";
 import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
@@ -10,6 +10,7 @@ import type { SituationInfo } from "./agent/situations.ts";
 import type { MadeSoFar } from "./agent/made-so-far.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
+import type { KnownFarm, KnownPen } from "./memory.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
 import type { BotSnapshot, ItemCount, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
@@ -128,6 +129,8 @@ export interface ChatDecision {
   readonly to?: readonly string[];
   /** For `act` and `later`: where the request happens, as the chat tier read it (the request already carries the coordinates the code wrote). */
   readonly place?: Place;
+  /** The words the code wrote after the request for its place, as `request` ends; absent when it wrote none. */
+  readonly placeClause?: string;
   /** With `act`: the chat tier's judgment that its own line starts the work right now. */
   readonly startsNow?: boolean;
 }
@@ -143,6 +146,8 @@ export interface Objective {
   readonly purpose: Activity | null;
   /** For an order: where the chat tier read it happens ("you": around the bot itself; the request carries the coordinates). */
   readonly place?: Place;
+  /** The words the code wrote at the end of `text` for that place: the work turn drops them once the order has built. */
+  readonly placeClause?: string;
 }
 
 /** One step already taken for the current objective, as the work tier sees it. */
@@ -154,6 +159,8 @@ export interface StepRecord {
   readonly told?: true;
   /** The step is done part way (`SkillResult` `partly`: the action answered `partial`): done, shown as part done, and a stalled repeat of it fails. */
   readonly partly?: true;
+  /** The whole bill of a refused build or improve (and its sign): a build is called ready only when all of it is carried. */
+  readonly bill?: readonly MaterialCount[];
 }
 
 /** How long a failed step is remembered, and how many failures in that time refuse it (owner, 2026-10-10: one retry). */
@@ -201,10 +208,17 @@ export interface WorkInput {
   readonly places: readonly KnownPlace[];
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
+  /** The farms it keeps notes of, and its pens: what a farm or pen step is checked against before it runs (`plot-step-notice.ts`); absent: not checked. */
+  readonly farms?: readonly KnownFarm[];
+  readonly pens?: readonly KnownPen[];
+  /** Its home, with the pens: a pen notice is only for a pen the step would work from here. */
+  readonly home?: HomeRecord | null;
   /** The places a farm or a pen can take beside its land, as `roomText` says them; absent when no kind is offered or none has a place. */
   readonly room?: string;
   /** Steps taken for this objective, oldest first (the last few). */
   readonly steps: readonly StepRecord[];
+  /** A step of the order has made a farm, a pen or a house: its place is served, and the objective line no longer says it. */
+  readonly built?: boolean;
   /** Objectives set aside for this one, to resume afterwards. */
   readonly paused: readonly Objective[];
   /** Steps that failed lately for any of its objectives, most recent first: sent again once they run, after a second failure they are refused. */

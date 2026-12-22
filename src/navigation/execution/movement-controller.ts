@@ -11,8 +11,8 @@ import { type MovementControlIntent, type MovementSnapshot, recenterControls, re
 
 export type MovementExecution = Readonly<{
   /** Exact underwater feet height; omitted for existing surface/shore movement. */
-  swimDepth?: number;
-  swimGrounded?: boolean;
+  swimDepth?: number; swimGrounded?: boolean;
+  farmlandLanding?: boolean; // The step up ends on farmland with no water in it: a water exit keeps its fall short.
   end: "settled" | "continuous";
   /** Live equivalent of Baritone MovementAscend.headBonkClear(); a ceiling only beside the lane is `stepUpSideCeiling`. */
   stepUpHeadBonkClear?: boolean;

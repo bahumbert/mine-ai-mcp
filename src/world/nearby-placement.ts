@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { isPassable, observeMineflayerBlock } from "../navigation/index.js";
 import { cellIntersectsPlayerBody, cellKey } from "../utils/index.js";
 import { isAir, isDryPlacementSite, isLiquid, supportsFlatPlacement } from "./block-classification.js";
 import { tagsOf } from "./block-tags.js";
@@ -54,6 +55,8 @@ export interface HomeGround {
   readonly region: ProtectedRegion;
   readonly door: Vec3;
   readonly underRoof: (cell: Vec3) => boolean;
+  /** Whether the cell is walled in at its height: the plot's passable cells reachable from it stay inside its box. */
+  readonly enclosed: (cell: Vec3) => boolean;
   readonly doorRow: DoorRow;
   readonly sees: FaceSight;
 }
@@ -105,6 +108,52 @@ function oncePerCell<T>(answer: (cell: Vec3) => T): (cell: Vec3) => T {
   };
 }
 
+type LoadedOrUnloaded = ReturnType<Bot["blockAt"]>;
+
+/**
+ * The walls of a home plot around a cell, read at the cell's height: a flood over the passable cells that reach it,
+ * a door or a fence gate counted as a wall. It is enclosed when the flood reaches no cell on the plot's edge and no
+ * unloaded one. Every cell the flood met shares the answer, since they are one component of passable cells.
+ * It is not `walkColumns`: that flood runs over a dense column array with a bool per cell, and has no edge to stop at;
+ * this one walks unbounded cells and stops at the first edge or unloaded cell it reaches.
+ */
+function enclosureOf(bot: Bot, region: ProtectedRegion, read: (cell: Vec3) => LoadedOrUnloaded): (cell: Vec3) => boolean {
+  const known = new Map<string, boolean>();
+  const passable = (block: NonNullable<LoadedOrUnloaded>) =>
+    isPassable(observeMineflayerBlock(block)) && !tagsOf(block.name, bot.version).some((tag) => tag === "doors" || tag === "fence_gates");
+  const onEdge = (cell: Vec3) => cell.x === region.min.x || cell.x === region.max.x || cell.z === region.min.z || cell.z === region.max.z;
+  return (start) => {
+    const answered = known.get(cellKey(start));
+    if (answered !== undefined) return answered;
+    const first = read(start);
+    if (first === null || !passable(first)) return false;
+    const met = new Set<string>([cellKey(start)]);
+    const stack: Vec3[] = [start];
+    let sealed = true;
+    search: for (let cell = stack.pop(); cell !== undefined; cell = stack.pop()) {
+      if (onEdge(cell)) {
+        sealed = false;
+        break;
+      }
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const next = cell.offset(dx, 0, dz);
+        const key = cellKey(next);
+        if (met.has(key)) continue;
+        const block = read(next);
+        if (block === null) {
+          sealed = false;
+          break search;
+        }
+        if (!passable(block)) continue;
+        met.add(key);
+        stack.push(next);
+      }
+    }
+    for (const key of met) known.set(key, sealed);
+    return sealed;
+  };
+}
+
 /** The home plot holding the feet cell, its door's row walked; null when the feet are not in the bot's home plot. */
 export function homeGround(bot: Bot, feet: Vec3): HomeGround | null {
   const region = homePlotAt(bot, feet);
@@ -130,7 +179,10 @@ export function homeGround(bot: Bot, feet: Vec3): HomeGround | null {
     const cell = new Vec3(region.min.x + (column % width), door.y, region.min.z + Math.floor(column / width));
     return isAir(read(cell)) && isAir(read(cell.offset(0, 1, 0)));
   };
-  return { region, door, underRoof, doorRow: { width, starts, ...walkColumns(width, size, starts, walkable) }, sees: faceSight(bot) };
+  return {
+    region, door, underRoof, enclosed: enclosureOf(bot, region, read),
+    doorRow: { width, starts, ...walkColumns(width, size, starts, walkable) }, sees: faceSight(bot),
+  };
 }
 
 /**
@@ -150,21 +202,22 @@ function cutsOffFromDoor(ground: HomeGround, cells: readonly Vec3[]): boolean {
 }
 
 /**
- * The rank of cells (one cell, or the two of a bed) for a bot in its home plot: 0 under a roof, 1 in the open inside the
- * plot, 2 outside every region, 3 outside the plot in the bot's own region; null refuses them. Refused: a cell in the
- * door's 3 x 3 columns, a foreign region's cell, and a roofed cell whose filling cuts off a column the door reached
- * (plan 2026-12-21-land-plots-w3 Task 14a).
+ * The rank of cells (one cell, or the two of a bed) for a bot in its home plot: 0 under a roof and walled in, 1 under a
+ * roof but open to the plot (eaves, a gap in a wall), 2 in the open inside the plot, 3 outside every region, 4 outside
+ * the plot in the bot's own region; null refuses them. Refused: a cell in the door's 3 x 3 columns, a foreign region's
+ * cell, and a roofed cell whose filling cuts off a column the door reached (plan 2026-12-21-land-plots-w3 Task 14a).
  */
 export function homeRank(bot: Bot, ground: HomeGround, cells: readonly Vec3[]): number | null {
   if (cells.some((cell) => Math.abs(cell.x - ground.door.x) <= 1 && Math.abs(cell.z - ground.door.z) <= 1)) return null;
   // Asked inside the plot too: another owner's box may be made over it, and the placement core refuses that cell.
   if (cells.some((cell) => foreignRegionAt(bot, cell) !== null)) return null;
   if (!cells.every((cell) => regionHolds(ground.region, cell.x, cell.y, cell.z))) {
-    return cells.some((cell) => anyRegionAt(bot, cell) !== null) ? 3 : 2;
+    return cells.some((cell) => anyRegionAt(bot, cell) !== null) ? 4 : 3;
   }
   const roofed = cells.map((cell) => ground.underRoof(cell));
   if (roofed.some(Boolean) && cutsOffFromDoor(ground, cells)) return null;
-  return roofed.every(Boolean) ? 0 : 1;
+  if (!roofed.every(Boolean)) return 2;
+  return cells.every((cell) => ground.enclosed(cell)) ? 0 : 1;
 }
 
 /** A cell a carried block may fill, wherever the bot stands: dry, and it shuts no lid, its own or the one under it. */
@@ -248,7 +301,7 @@ function isHomeFurniture(bot: Bot, itemName: string): boolean {
 
 /**
  * The one rule for the cell a carried block goes to from a standing position. At home a table, a furnace or a chest goes
- * under the roof first, then in the open plot, then outside (plan 2026-12-21-land-plots-w3 Task 14a), and only against a
+ * walled in first, then under the roof, then in the open plot, then outside (plan 2026-12-21-land-plots-w3 Task 14a), and only against a
  * face in sight from there (plan 2026-12-22-level6-d-fixes-runtime R10). Elsewhere: outside every protected region first,
  * the bot's own included: a block put down there could not be taken back up (live 2026-10-02: a crafting table left in
  * the doorway of her own house). Inside its own region only when nothing else is free; inside another owner's never (the
@@ -343,8 +396,11 @@ function searchReaches(feet: Vec3, cell: Vec3): boolean {
   );
 }
 
-/** The roofed cells of the home plot a station or a chest could go to from some spot within `maxRadius`, seen or not. */
-function roofedFootprints(bot: Bot, itemName: string, ground: HomeGround, maxRadius: number): Footprint[] {
+/**
+ * The roofed cells of the home plot of home rank `rank` (0 walled in, 1 open to the plot) a station or a chest could go
+ * to from some spot within `maxRadius`, seen or not.
+ */
+function roofedFootprints(bot: Bot, itemName: string, ground: HomeGround, maxRadius: number, rank: 0 | 1): Footprint[] {
   const footprints: Footprint[] = [];
   for (const cell of cellsAround(bot.entity.position.floored(), maxRadius + NEARBY_SEARCH_RADIUS, STANDING_SPOT_HEIGHT + 1)) {
     // The roof is asked first: its reads are kept, and most cells of the box are under none.
@@ -355,19 +411,19 @@ function roofedFootprints(bot: Bot, itemName: string, ground: HomeGround, maxRad
       if (supportsFlatPlacement(block)) supports.push(block.position);
       return false;
     });
-    if (supports.length > 0 && homeRank(bot, ground, [cell]) === 0) {
+    if (supports.length > 0 && homeRank(bot, ground, [cell]) === rank) {
       footprints.push({ cells: [cell], seenFrom: (body) => supports.some((support) => ground.sees(body, cell, support)) });
     }
   }
   return footprints;
 }
 
-/** For a station or a chest of a bot at home: the nearest spot that sees a roofed cell for it; null when there is none. */
-function roofedViewingSpot(bot: Bot, itemName: string, maxRadius: number): Vec3 | null {
+/** For a station or a chest of a bot at home: the nearest spot that sees a roofed cell of home rank `rank`; null when there is none. */
+function roofedViewingSpot(bot: Bot, itemName: string, maxRadius: number, rank: 0 | 1): Vec3 | null {
   const feet = bot.entity.position.floored();
   const ground = isHomeFurniture(bot, itemName) ? homeGround(bot, feet) : null;
   if (ground === null) return null;
-  return findViewingSpot(bot, ground, roofedFootprints(bot, itemName, ground, maxRadius), searchReaches, maxRadius);
+  return findViewingSpot(bot, ground, roofedFootprints(bot, itemName, ground, maxRadius, rank), searchReaches, maxRadius);
 }
 
 /** The nearest standing spot, of those inside `within` when given, that the chooser takes any cell from. */
@@ -387,20 +443,27 @@ function nearestPlacingSpot(bot: Bot, maxRadius: number, itemName: string, withi
  * a player takes a few steps to open dry ground first. The caller walks there and places again.
  */
 export function findStandingSpot(bot: Bot, maxRadius = STANDING_SPOT_RADIUS, itemName: string = CRAFTING_STATION): Vec3 | null {
-  return roofedViewingSpot(bot, itemName, maxRadius) ?? nearestPlacingSpot(bot, maxRadius, itemName);
+  return (
+    roofedViewingSpot(bot, itemName, maxRadius, 0) ??
+    roofedViewingSpot(bot, itemName, maxRadius, 1) ??
+    nearestPlacingSpot(bot, maxRadius, itemName)
+  );
 }
 
 /**
- * The few steps before a station or a chest is put down at home: to a spot that sees a roofed cell when none is in sight
- * from here, then, with still nothing to take, to a spot that sees any cell. Spots of the home plot only: the home rule
- * is asked there.
+ * The few steps before a station or a chest is put down at home: to a spot that sees a walled-in cell when none is in
+ * sight from here; then, unless a roofed cell is in sight already, to a spot that sees a roofed cell open to the plot;
+ * then, with still nothing to take, to a spot that takes any cell. Spots of the home plot only: the home rule is asked
+ * there.
  */
 async function walkIntoSight(bot: Bot, itemName: string, maxRadius: number, walk: ViewWalk, signal?: AbortSignal): Promise<void> {
   const home = isHomeFurniture(bot, itemName) ? homePlotAt(bot, bot.entity.position.floored()) : null;
   if (home === null) return;
   const here = () => nearbyCellChooser(bot, itemName)(maxRadius);
+  const roofedInSight = () => (here()?.tier ?? Infinity) <= 1;
   if (here()?.tier === 0) return;
-  await walkToView(roofedViewingSpot(bot, itemName, STANDING_SPOT_RADIUS), walk, signal);
+  await walkToView(roofedViewingSpot(bot, itemName, STANDING_SPOT_RADIUS, 0), walk, signal);
+  if (!roofedInSight()) await walkToView(roofedViewingSpot(bot, itemName, STANDING_SPOT_RADIUS, 1), walk, signal);
   // A roofed spot no route reaches must not hide ground the bot can walk to.
   if (here() === null) await walkToView(nearestPlacingSpot(bot, STANDING_SPOT_RADIUS, itemName, home), walk, signal);
 }

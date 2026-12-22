@@ -10,6 +10,7 @@ import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith,
 import { observation } from "../../../test-support/navigation.js";
 import { routeDigWorld } from "../../../test-support/route-dig-world.js";
 import { cells } from "../../../test-support/build-cells.js";
+import { cellIntersectsPlayerBody } from "../../../utils/index.js";
 
 const goalTestWorld = new GoalTestWorld();
 
@@ -282,6 +283,148 @@ test("the bot's own cell is judged from where it stands, not from the cell's cen
   });
   assert.equal(result.status, "complete");
   assert.equal(result.dug, 1);
+});
+
+/**
+ * Live run 5, Ayla's house at 06:32Z: the door's cell was in reach and the bot
+ * stood 0.02 into it, so each placement was sent from there and the server
+ * refused it ("is still air"). A cell the body overlaps is placed only from a
+ * stance the body does not overlap, as `place-block.ts` does.
+ */
+test("a placement the bot's body overlaps waits for a stance clear of the body", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  const overlapping: boolean[] = [];
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  const result = await build(bot, {
+    ...physics,
+    place: async (placement) => {
+      overlapping.push(cellIntersectsPlayerBody(placement.expectedCells[0]!, bot.entity.position));
+      return physics.place(placement);
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.equal(routes.length, 1, "the body overlaps the cell where it stands: a route is asked first");
+  assert.deepEqual(placements, ["0,64,0"]);
+  assert.deepEqual(overlapping, [false], "the block is sent from a stance the body does not overlap");
+});
+
+test("a body 0.01 short of the cell places it from where it stands, with no route", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  bot.entity.position = new Vec3(0.5, 64, -0.31);
+  const result = await build(bot, { ...physics, cells: cells([[0, 64, 0]]), removeWrongBlocks: false });
+
+  assert.equal(result.status, "complete");
+  assert.deepEqual(routes, [], "the body clears the cell from here");
+  assert.deepEqual(placements, ["0,64,0"]);
+});
+
+test("a route that leaves the bot overlapping the cell ends the build within its idle passes, sending nothing", async () => {
+  const { bot, physics, placements } = structureWorld();
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  let routeCalls = 0;
+  const result = await build(bot, {
+    ...physics,
+    route: async () => {
+      routeCalls += 1;
+      bot.entity.position = new Vec3(0.52, 64, -0.28);
+      return { status: "completed", elapsedMs: 0 };
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(placements, []);
+  assert.ok(routeCalls <= 3, `bounded: ${routeCalls} routes`);
+});
+
+test("another cell in reach and clear is placed from the overlapping stance before any walk", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  const routesAtPlacement: number[] = [];
+  const result = await build(bot, {
+    ...physics,
+    place: async (placement) => {
+      routesAtPlacement.push(routes.length);
+      return physics.place(placement);
+    },
+    cells: cells([[0, 64, 0], [2, 64, -1]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.deepEqual(placements, ["2,64,-1", "0,64,0"]);
+  assert.deepEqual(routesAtPlacement, [0, 1], "the clear cell is placed before the walk that reaches the overlapped one");
+});
+
+/**
+ * The goal of a placeable cell is judged where the body really stands. On farmland
+ * (top at 63.9375) the body at y 63.9375 is in row 64 by `navigationFeet` (the floor's
+ * deficit is added): that row is the bot's own cell, so a stance there overlaps the
+ * target and is refused, one cell back works it, and the revision names the
+ * obstruction only while it holds.
+ */
+test("a farmland floor judges the bot's own cell where the body is, and the revision names an overlap", async () => {
+  const { bot, put, physics, placements } = structureWorld();
+  put(new Vec3(0, 63, -1), "farmland");
+  bot.entity.position = new Vec3(0.52, 63.9375, -0.28);
+  const result = await build(bot, {
+    ...physics,
+    route: async (request) => {
+      const resolveAt = (position: { x: number; y: number; z: number }) =>
+        request.goal.resolve({ ...observation(0, 63, -1), position });
+      const here = resolveAt({ x: 0.52, y: 63.9375, z: -0.28 });
+      const clear = resolveAt({ x: 0.5, y: 63.9375, z: -0.7 });
+      if (here.kind !== "active" || clear.kind !== "active") throw new Error("the target goal is not active");
+      const own = { feet: { x: 0, y: 64, z: -1 }, remainingScaffolds: 0, overlayId: "" };
+      assert.equal(here.isSatisfied(own, goalTestWorld), false, "the own cell overlaps the target: not a stance");
+      assert.equal(
+        here.isSatisfied({ ...own, feet: { x: 0, y: 64, z: -2 } }, goalTestWorld),
+        true,
+        "one cell back, the body is clear of the target and works it",
+      );
+      assert.ok(here.revision.includes("placement-clear:"), "an overlapped target's revision names the bot's cell");
+      assert.equal(clear.revision.includes("placement-clear:"), false, "a clear body keeps the spatial revision");
+      assert.notEqual(here.revision, clear.revision);
+      return physics.route(request);
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.deepEqual(placements, ["0,64,0"]);
+});
+
+test("a first arrival still 0.02 into the cell gets a second leg, and the clear stance places it", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  let legs = 0;
+  const result = await build(bot, {
+    ...physics,
+    route: async (request) => {
+      legs += 1;
+      if (legs === 1) {
+        // The first walk arrives still overlapping: its arrival places nothing and the route ends.
+        bot.entity.position = new Vec3(0.5, 64, -0.28);
+        assert.ok(request.onArrival, "the route reports its arrival");
+        assert.deepEqual(await request.onArrival({ signal: undefined } as never), { kind: "completed" });
+        assert.deepEqual(placements, [], "the overlapping arrival places nothing");
+        return { status: "completed", elapsedMs: 0 };
+      }
+      return physics.route(request);
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.equal(legs, 2, "the overlapping arrival did not count as done");
+  assert.deepEqual(placements, ["0,64,0"]);
+  assert.equal(routes.length, 1, "the second leg is the walk the fake route answers");
 });
 
 /**

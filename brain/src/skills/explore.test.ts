@@ -53,7 +53,7 @@ test("explore names a drowned or roofed nearest log and offers only the open one
     if (open) runtime.world.set("120,64,0", "oak_log");
     const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "oak_log" }), contextFor(runtime));
     const detail = "detail" in result ? result.detail : "";
-    assert.match(detail, new RegExp(`the nearest oak_log you know of lies ${situation === "under_water" ? "under water" : "roofed over"} at 80 60 0`, "u"));
+    assert.match(detail, new RegExp(`the nearest oak_log you know of lies ${situation === "under_water" ? "under water" : "roofed over"} at x=80 y=60 z=0`, "u"));
     if (open) assert.match(detail, /the nearest in the open is .*around 120 0: get_items oak_log goes there/u);
     else assert.doesNotMatch(detail, /get_items oak_log.*(?:goes there|fetches it)/u);
     assert.equal(runtime.snapshot.position.x, open ? 96 : 128, "only an open hit ends the walk early");
@@ -66,7 +66,7 @@ test("a refused explore names drowned logs without offering them as a get_items 
   runtime.situations = { "10,60,0": "under_water" };
   runtime.unseenAlong = async () => null;
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime));
-  assert.match("detail" in result ? result.detail : "", /lies under water at 10 60 0/u);
+  assert.match("detail" in result ? result.detail : "", /lies under water at x=10 y=60 z=0/u);
   assert.doesNotMatch("detail" in result ? result.detail : "", /get_items oak_log.*fetches it/u);
 });
 

@@ -63,6 +63,20 @@ const NO_TAKE_BACK: readonly { why: string; start: (tps: number) => FakeHarness;
 ];
 
 for (const tps of RATES) {
+  // A take-back digs and uses nothing: blocks between her and the bed do not keep her from walking up to dig.
+  test(`an own bed walled in with dirt while she was moved off is still dug and taken back, at ${tps} tps`, async () => {
+    const h = ownBedNight(tps, { server: { timeOfDay: 23_300, playersSleepingPercentage: 101 } });
+    h.bot.once("entityWake", () => {
+      h.bot.entity.position = new Vec3(8.5, 64, 0.5);
+      for (const [x, y] of [[0, 64], [0, 65], [3, 64], [3, 65], [1, 65], [2, 65]] as const) h.world.setCell(new Vec3(x, y, 0), "dirt");
+      for (const x of [1, 2]) for (const y of [64, 65]) for (const z of [-1, 1]) h.world.setCell(new Vec3(x, y, z), "dirt");
+    });
+    const result = await oneSleep(h);
+    assert.equal(result.sleep?.bedTakeBack?.outcome, "taken", JSON.stringify(result));
+    assert.equal(carried(h), 1);
+    assert.deepEqual(names(h, FOOT, HEAD), ["air", "air"]);
+  });
+
   test(`a night slept to the morning in a bed sleep placed in a closed pocket takes it back, at ${tps} tps`, async () => {
     // The pocket is the one site a carried bed may take outside a safe zone (spec D4); the morning takes it back all the same.
     const h = night(tps, { carried: { [BED]: 1 } });

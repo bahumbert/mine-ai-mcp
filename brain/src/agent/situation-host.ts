@@ -8,6 +8,7 @@ import type { BrainEvent, SituationLogEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { LastDeath } from "../last-death.ts";
+import { bodyAway } from "../runtime-errors.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { chosenOfferedForm, matchesOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
@@ -271,11 +272,10 @@ export class SituationDecisions implements SituationHost {
   /** Unavailability preserves the event; two unusable answers (a hidden pick counts as one) leave the running work alone. */
   private async decide(pending: PendingDecision): Promise<void> {
     const signal = AbortSignal.any([pending.controller.signal, this.host.runSignal()]);
-    if (pending.info.kind === "bedtime" && !await this.refreshBedtime(pending)) return;
-    let failures = 0;
-    let unusable = 0;
+    let failures = 0, unusable = 0, refreshed = pending.info.kind !== "bedtime";
     while (this.isCurrent(pending) && !signal.aborted) {
       try {
+        if (!refreshed && !(refreshed = await this.refreshBedtime(pending))) return;
         await this.foods.read(pending.info, this.latest ?? pending.input.snapshot, signal, pending.yielding.signal);
         this.refreshMenu(pending);
         this.refreshChosen(pending);
@@ -292,9 +292,10 @@ export class SituationDecisions implements SituationHost {
         if (++unusable >= 2) { this.decided(pending, "no usable answer"); return; }
       } catch (error) {
         if (!this.isCurrent(pending) || signal.aborted) return;
-        if (error instanceof ModelUnavailable) {
+        if (error instanceof ModelUnavailable || bodyAway(error)) {
           const delay = modelRetryDelay(++failures, this.host.options.pollMs ?? 500, this.random);
-          this.host.options.log(`situation model unavailable (${failures} times): ${error.message}`);
+          const message = error instanceof Error ? error.message : String(error);
+          this.host.options.log(error instanceof ModelUnavailable ? `situation model unavailable (${failures} times): ${message}` : `situation waits (${failures} times): ${message}`);
           await sleepMs(delay, signal).catch(() => undefined);
         } else if (++unusable >= 2) {
           this.decided(pending, "no usable answer");
@@ -336,9 +337,12 @@ export class SituationDecisions implements SituationHost {
     pending.offered = pending.input.situation!.view;
   }
 
+  /** A question's status read: a body away is thrown (the question waits and asks again); any other failure is no snapshot. */
+  private readStatus(): Promise<BotSnapshot | null> { return this.status().catch((error: unknown) => { if (bodyAway(error)) throw error; return null; }); }
+
   /** A queued bedtime uses the work and menu actually present when its model slot opens. */
   private async refreshBedtime(pending: PendingDecision): Promise<boolean> {
-    const snapshot = await this.status().catch(() => null);
+    const snapshot = await this.readStatus();
     if (!this.isCurrent(pending) || pending.controller.signal.aborted) return false;
     if (snapshot === null || !this.bedtimeStillEligible(snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return false; }
     const info = { ...pending.info, cause: bedtimeCause(snapshot) };
@@ -365,7 +369,7 @@ export class SituationDecisions implements SituationHost {
 
   private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
     if (pending.info.kind === "bedtime") {
-      const snapshot = await this.status().catch(() => null);
+      const snapshot = await this.readStatus();
       if (!this.isCurrent(pending) || pending.controller.signal.aborted) return;
       if (!this.validBedtime(pending, snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
     }

@@ -81,7 +81,10 @@ dropTest("never drops worn armour, and refuses the held item without allow_equip
   );
 
   assert.equal(result.status, "failed");
-  assert.match(result.drop.dropped[0]?.error ?? "", /\[DROP_WORN\].*torso/);
+  assert.equal(
+    result.drop.dropped[0]?.error,
+    '[DROP_WORN] iron_chestplate is worn in the torso slot and is never dropped; take it off first with equip items [{item_name: "iron_chestplate", source_slot: 6, destination: "hand"}].',
+  );
   assert.match(result.drop.dropped[1]?.error ?? "", /\[DROP_HELD\].*allow_equipped/);
   assert.equal(items().length, 2, "nothing was tossed");
 });

@@ -1,20 +1,22 @@
 import { z } from "zod";
 import { describeStep, describeStepError, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { bareStepAnswer } from "./bare-step-answer.ts";
 import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
-import type { ChatModel, ChatTurn } from "./chat-model.ts";
+import type { ChatModel } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, REFUSAL_LIFTS, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
-import { withPlace } from "./chat-place.ts";
+import { placedRequest } from "./chat-place.ts";
 import { answeredElsewhere, calledOthers, conversationGoingOn, describeConversation, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressees.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
-import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
+import { plotStepNotice } from "./land/plot-step-notice.ts";
+import { ask, SendBack } from "./model-ask.ts";
 import { chatSafetyRequestClause, chatSafetyRule, personaSkills, type Persona, type Stance } from "./persona.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
-import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
+import { signFlipped } from "./model-reply-checks.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 import { fetchablePlace } from "./skills/explore.ts";
 import { OWN_LAND_REFUSAL } from "./skills/protect-area.ts";
@@ -188,7 +190,7 @@ export class LlmMind implements Mind {
         ...(to.length > 0 && { to }),
         say: reply.say,
         route: reply.route,
-        request: acts ? withPlace(restated, reply.place, input) : restated,
+        ...(acts ? placedRequest(restated, reply.place, input) : { request: restated }),
         ...(input.persona.preferences !== undefined && { work: reply.work.trim() }),
         ...(acts && reply.place !== undefined && { place: reply.place }),
         ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }),
@@ -196,12 +198,19 @@ export class LlmMind implements Mind {
     });
   }
 
-  /** Steps already sent back as a repeat of one that just succeeded, per objective. */
+  /** Steps already sent back once (a repeat of one that just succeeded, a notice), per objective. */
   private readonly resends = new WeakMap<object, Set<string>>();
   private resent(input: WorkInput): Set<string> {
     let sent = input.sentBackSteps ?? this.resends.get(input.objective);
     if (sent === undefined) this.resends.set(input.objective, (sent = new Set()));
     return sent;
+  }
+
+  /** Sends the reply back once per objective under the notice's key: the same step sent again stands. */
+  private sendBackOnce(input: WorkInput, back: SendBack | null): void {
+    if (back === null || this.resent(input).has(back.key)) return;
+    this.resent(input).add(back.key);
+    throw back;
   }
 
   async next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision> {
@@ -219,8 +228,8 @@ export class LlmMind implements Mind {
         return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
       }
       // The carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers, plan 2026-12-19-day-dig-in Task 9).
-      const bare = z.strictObject({ done: z.string() }).safeParse(reply.step);
-      if (bare.success) return { kind: "done", summary: bare.data.done };
+      const bare = bareStepAnswer(reply.step);
+      if (bare !== null) return bare.kind === "done" ? { kind: "done", summary: bare.text } : { kind: "give_up", reason: bare.text };
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
         if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error, offeredUsage)}`);
@@ -263,9 +272,8 @@ export class LlmMind implements Mind {
         // "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains, the inventory changed).
         const label = describeStep(step.data);
         const last = input.steps.at(-1);
-        if (last !== undefined && last.outcome === "done" && last.told !== true && last.partly !== true && last.step === label && !this.resent(input).has(label)) {
-          this.resent(input).add(label);
-          throw new SendBack(`"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`, "just-succeeded");
+        if (last !== undefined && last.outcome === "done" && last.told !== true && last.partly !== true && last.step === label) {
+          this.sendBackOnce(input, new SendBack(`"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`, "just-succeeded", label));
         }
         const earlier = input.earlierFailures?.find((failure) => failure.key === key && failure.count >= MAX_STEP_FAILURES && !failure.changed);
         if (earlier !== undefined) {
@@ -277,6 +285,7 @@ export class LlmMind implements Mind {
           }
           throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused until ${REFUSAL_LIFTS}: choose a different step, or give this objective up`, "failed-lately");
         }
+        this.sendBackOnce(input, plotStepNotice(step.data, input));
         return { kind: "step", step: step.data, thought: reply.thought };
       }
       if (reply.done !== undefined) return { kind: "done", summary: reply.done };
@@ -307,79 +316,6 @@ export class LlmMind implements Mind {
   async narrate(input: NarrateInput, signal: AbortSignal): Promise<string> {
     const { news, tell } = narrateText(input);
     return this.ask("narrate", this.models.chat, narrateSystemPrompt(input.persona), narrateParts(input, news, tell), signal, (json) => narrateReplySchema.parse(json).say);
-  }
-}
-
-/**
- * One model call, plus up to {@link REPAIR_ROUNDS} repair rounds when the answer is not the JSON we asked for, and up to
- * {@link SEND_BACK_ROUNDS} more when a content check sends it back ({@link SendBack}): the checks do not eat the format budget (C21).
- */
-const REPAIR_ROUNDS = 2;
-const SEND_BACK_ROUNDS = 4;
-
-/** A content check refusing a well-formed reply: it goes back with its message, outside the format budget. `reason` is the check's stable id, kept in the call's record and never shown to the model. */
-class SendBack extends Error {
-  constructor(message: string, readonly reason: string) { super(message); }
-}
-/** `onFirstReply` hears the counts of the first reply only (a repair round's count is not a sample), whether `report` is set or not. */
-async function ask<T>(
-  model: ChatModel, system: string, request: string, signal: AbortSignal, read: (json: unknown, attempt: number) => T,
-  options: { report?: (call: Omit<ModelCall, "tier" | "budget">) => void; learn?: (promptTokens: number | null, contextTokens: number | null) => void; badReplyFallback?: T },
-): Promise<T> {
-  const turns: ChatTurn[] = [{ role: "system", content: system }, { role: "user", content: request }];
-  const replies: string[] = [];
-  const started = monotonicNow();
-  let promptTokens: number | null = null;
-  let contextTokens: number | null = null;
-  let replyTokens = 0;
-  let replyTokensKnown = true;
-  let problem = "";
-  let formatFailures = 0;
-  let sendBacks = 0;
-  const reasons: string[] = [];
-  let waitMs: number | null = null;
-  const done = (outcome: { result: unknown } | { error: string }) => options.report?.({
-    model: model.name, ms: elapsedSince(started), turns: [...turns], replies, promptTokens, contextTokens, replyTokens: replyTokensKnown ? replyTokens : null,
-    ...(waitMs === null ? {} : { waitMs }), ...(formatFailures + sendBacks === 0 ? {} : { rounds: { repairs: formatFailures, sendBacks, reasons: [...reasons] } }), ...outcome,
-  });
-  for (;;) {
-    let text: string;
-    try {
-      const reply = await model.complete(turns, signal);
-      if (typeof reply.waitMs === "number") waitMs = (waitMs ?? 0) + reply.waitMs;
-      if (typeof reply.replyTokens === "number") replyTokens += reply.replyTokens;
-      else replyTokensKnown = false;
-      if (replies.length === 0) options.learn?.(reply.promptTokens, reply.contextTokens ?? null);
-      text = reply.text;
-      if (reply.promptTokens !== null) promptTokens = Math.max(promptTokens ?? 0, reply.promptTokens);
-      contextTokens = reply.contextTokens ?? contextTokens;
-    } catch (error) {
-      // A call held for a slot and then aborted tells how long it was held (`track`).
-      const held = typeof error === "object" && error !== null && "waitMs" in error ? error.waitMs : undefined;
-      if (typeof held === "number") waitMs = (waitMs ?? 0) + held;
-      done({ error: error instanceof Error ? error.message : String(error) });
-      throw error;
-    }
-    replies.push(text);
-    try {
-      const result = read(JSON.parse(extractJsonObject(text)), replies.length);
-      done({ result });
-      return result;
-    } catch (error) {
-      if (options.badReplyFallback !== undefined && replies.length >= 2) {
-        done({ result: options.badReplyFallback });
-        return options.badReplyFallback;
-      }
-      problem = error instanceof z.ZodError ? z.prettifyError(error) : error instanceof Error ? error.message : String(error);
-      if (error instanceof SendBack) { sendBacks += 1; reasons.push(error.reason); }
-      else formatFailures += 1;
-      if (formatFailures > REPAIR_ROUNDS || sendBacks > SEND_BACK_ROUNDS) {
-        const failure = `[${formatFailures > REPAIR_ROUNDS ? "LLM_BAD_REPLY" : "LLM_SENT_BACK"}] ${model.name}: ${problem}`;
-        done({ error: failure });
-        throw new Error(failure);
-      }
-      turns.push({ role: "assistant", content: text }, { role: "user", content: `That was not valid (${problem}). Reply with only the corrected JSON object.` });
-    }
   }
 }
 

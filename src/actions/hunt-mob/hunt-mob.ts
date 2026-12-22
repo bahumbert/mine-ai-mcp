@@ -28,7 +28,7 @@ import {
 } from "../../world/item-pickup.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { huntAdmissionChecks, type HuntAdmissionDependencies, type HuntRefusal } from "./margin-gate.js";
-import { fightStop, pursuitStop, withProtectedAreasAnswer } from "./hunt-stops.js";
+import { fightStop, HUNT_AGAIN_STEP, pursuitStop, withProtectedAreasAnswer } from "./hunt-stops.js";
 import { withHuntTerrain } from "./hunt-terrain.js";
 import { engageTarget, positionOf, type TargetEngagement } from "./engage-target.js";
 export { engageTarget, type TargetEngagement };
@@ -665,7 +665,7 @@ class HuntCollection {
     });
     await waitInObservationWindow(bot, window, this.available, context.signal);
     return this.available() ? null : stoppedResult(
-      "[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed before the requested observation window ended.",
+      `[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed before the requested observation window ended.${HUNT_AGAIN_STEP}`,
       observation, "observation_exhausted",
     );
   }

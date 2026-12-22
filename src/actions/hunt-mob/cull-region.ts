@@ -2,7 +2,8 @@
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { isYoungAnimal } from "../../world/protected-animals.js";
-import { foreignRegionAt, readProtectedRegions, sameOwner, type BlockCorner, type ProtectedRegion } from "../../world/protected-regions.js";
+import { sameOwner } from "../../world/plots.js";
+import { foreignRegionAt, readProtectedRegions, type BlockCorner, type ProtectedRegion } from "../../world/protected-regions.js";
 
 /** This bot's own region of this id in its dimension, read now; null when it never existed, was released, is in another dimension or is someone else's. */
 export function ownRegionById(bot: Bot, regionId: number): ProtectedRegion | null {

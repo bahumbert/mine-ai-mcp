@@ -90,7 +90,7 @@ async function fallsOf(cells: Record<string, FakeCell>, start: Vec3, x: number, 
     if (!bot.entity.onGround) peak = ground ? y : Math.max(peak, y);
     else if (!ground && !wet) falls.push(Math.round((peak - y) * 100) / 100);
     ground = bot.entity.onGround;
-    if (cancelOver !== undefined && !ground && bot.entity.position.x > cancelOver) cancel.abort();
+    if (cancelOver !== undefined && !ground && !wet && bot.entity.position.x > cancelOver) cancel.abort();
   };
   bot.on("physicsTick", watch);
   const walk = await clock.settle(new ActionRunner().run(createNavigateAction(bot, runtime),
@@ -159,13 +159,14 @@ test(`out of the farm's water onto level farmland never falls over one block (to
   assert.deepEqual(walk.falls.filter((fall) => fall > 1), []);
 });
 
-// A cancel in the air over the farmland lands once, and the cancelled walk holds no control: on a step up from dry ground, and out of the water.
-for (const [how, cells, start, wet] of [
-  ["on a step up", () => twoRows("farmland"), new Vec3(0.5, 62.9375, 0.5), false],
-  ["out of the water", levelFarm, new Vec3(0.5, 63.4, 0.5), true],
+// A cancel in the air lands once, and the cancelled walk holds no control: on a step up from dry ground, and out of the water.
+// The water exit is released early, so its hop is low: the body overlaps the farmland column from x 0.7, the cancel there.
+for (const [how, cells, start, wet, cancelOver] of [
+  ["on a step up", () => twoRows("farmland"), new Vec3(0.5, 62.9375, 0.5), false, 1],
+  ["out of the water", levelFarm, new Vec3(0.5, 63.4, 0.5), true, 0.7],
 ] as const)
-test(`a cancel in the air over the farmland, ${how}, lands once and holds no control`, async () => {
-  const walk = await fallsOf(cells(), start, 3, 20, { cancelOver: 1, wet });
+test(`a cancel in the air, ${how}, lands once on the farmland and holds no control`, async () => {
+  const walk = await fallsOf(cells(), start, 3, 20, { cancelOver, wet });
   assert.equal(walk.status, "cancelled");
   assert.equal(walk.falls.length, 1, `landings ${JSON.stringify(walk.falls)}`);
   assert.ok(walk.falls[0] <= 1, `the landing fell ${walk.falls[0]}`);

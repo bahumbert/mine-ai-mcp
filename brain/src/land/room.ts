@@ -1,7 +1,7 @@
 // The room text of the work prompt (plan 2026-12-21-land-plots-w2 Task 13): the room line of each kind offered, joined.
 import type { PlotKind } from "../../../src/world/plots.ts";
 import type { PlaceWork, Plot } from "./plots.ts";
-import { roomLine } from "./plots.ts";
+import { roomLine } from "./places.ts";
 
 /** One kind offered to the model, with the places the survey gives it (`LandSurvey.work`) and the land they are on. */
 export interface RoomOffer {

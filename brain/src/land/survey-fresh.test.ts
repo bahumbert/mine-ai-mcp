@@ -8,7 +8,8 @@ import { REFUSAL_HOLD_MS } from "../farming/site.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { Step } from "../actions.ts";
 import { FakeRuntime } from "../testing.ts";
-import { landNear, ownPlots, plotPlaces, type Plot, type PlotSide } from "./plots.ts";
+import { plotPlaces } from "./places.ts";
+import { landNear, ownPlots, type Plot, type PlotSide } from "./plots.ts";
 import { LAND_COUNTS, LAND_JUDGE_MAX_MS, LAND_SURVEY_MS, LandSurvey } from "./survey.ts";
 
 const DIM = "minecraft:overworld";

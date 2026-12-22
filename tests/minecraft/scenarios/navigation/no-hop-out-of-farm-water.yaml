@@ -2,8 +2,9 @@ template: ../../templates/flat-single-action.yaml
 name: no-hop-out-of-farm-water
 tags: [regression]
 description: >-
-  Plan 2026-12-21-land-plots-w2-a4. A level farm with one water cell. The Actor starts in the water and navigates three
-  cells east on the farmland. It lands once after leaving the water and never hops on the farmland.
+  Plan 2026-12-21-land-plots-w2-a4, and plan 2026-12-22-level6-leftovers-runtime-w3 Task T1. A level farm with one water
+  cell. The Actor starts in the water and navigates three cells east on the farmland. Every landing after leaving the
+  water falls at most half a block, so it cannot trample, and it never hops on the farmland.
 reset:
   - "fill -8 -61 -8 10 -55 8 air"
 setup:

@@ -13,13 +13,14 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { AGE_PACKET_TICKS, serverPacedWallMs } from "../../world/world-age.js";
 import { createNavigateAction } from "../navigate/navigate.js";
+import { placeText } from "../../world/place-text.js";
 import { GATE_REACH } from "../use-gate/contract.js";
 import { createLeadAnimalsAction, waitForFollowers } from "./lead-animals.js";
 import { FOLLOW_WAIT, LEAD_LEG, LEAD_PEN_MAX_INSIDE } from "./lead-constants.js";
-import { PEN_MIN_INSIDE, parseLeadAnimalsRequest, penAdmission, penReach } from "./contract.js";
+import { PEN_MIN_INSIDE, cellOf, parseLeadAnimalsRequest, penAdmission, penReach } from "./contract.js";
 import { PEN_CORNER_WAIT, PEN_INSIDE_WAIT, PEN_LANE_WAIT, leadIntoPen } from "./lead-pen.js";
 import { PEN_STOP_SHORT, penWalk } from "./pen-walk.js";
-import { COW_A, COW_B, RATES, SETTLE_MS, WAIT_END_TICKS, cellsAlong, cow, cowAt, fenceRing, here, lead, stepsThrough, type PlanRoute } from "./lead-fixtures.test.js";
+import { COW_A, COW_B, COW_C, RATES, SETTLE_MS, WAIT_END_TICKS, cellsAlong, cow, cowAt, fenceRing, gapOf, here, lead, stepsThrough, type PlanRoute } from "./lead-fixtures.test.js";
 import { BOX, GATES, PEN_INPUT, SIDES, gateOpen, insideBox, penCells, penRequest, penYard } from "./lead-pen-fixtures.test.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 
@@ -307,9 +308,40 @@ for (const tps of RATES) {
     const result = await pending;
     assert.equal(result.status, "failed");
     // The food is still in the hand here (the stop comes before the walk out), so the text is the food form of the gates-open clause.
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=4 y=64 z=14; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=4 y=64 z=14; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen; the server is lagging: wait a moment, then lead again$/u);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     assert.equal(result.food, "wheat");
+  });
+
+  test(`a pen walk in that loses its only follower on the way to the gate names the nearest cow outside the fence line, not the penned one ${rate}`, async () => {
+    // The cow at (2.5, 12.5) is inside the box. At the loss, after the first leg, the bot stands about 8 blocks from it and about 12 from the cow at (-11.5, 0.5),
+    // which is outside the fence line: only leaving the penned cow out makes the text name the outside one.
+    // No gate is used on this stop (the gates open after the walk to the gate), so the fixture's gate-use listener is not expected: `blockUses` off.
+    using f = penYard(tps, { blockUses: false, entities: { [COW_A]: cowAt(-1.5, 0.5), [COW_B]: cowAt(2.5, 12.5), [COW_C]: cowAt(-11.5, 0.5) } });
+    const pending = f.runWith(leadIntoPen, penRequest());
+    for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "walking"; step += 1) await f.advance(1);
+    assert.equal(f.progress()?.checkpoint.phase, "walking");
+    f.harness.entities.remove(COW_A);
+    const result = await pending;
+    assert.equal(result.status, "failed");
+    assert.ok(insideBox(f, COW_B), "the cow at 2.5, 12.5 stands inside the pen");
+    assert.ok(gapOf(f, COW_B) < gapOf(f, COW_C), "the penned cow is the nearer one at the loss");
+    assert.equal(result.error, `[LEAD_ALL_LOST] the cow did not keep following; 1 lost. You are at ${placeText(cellOf(here(f)))}; the nearest cow is ${gapOf(f, COW_C).toFixed(1)} away at ${placeText(cellOf(cow(f, COW_C).position))}: walk up to it, then call again`);
+  });
+
+  test(`a pen walk in that loses its only follower names the nearest cow outside the fence line, not the one inside it ${rate}`, async () => {
+    // The cow at x 5.3 stands in the wall cell's fence line (x 5 is the wall), outside the box, and nearer than the cow at x -11.5, which is outside the
+    // fence line: the text names that one, never the penned one.
+    using f = penYard(tps, { entities: { [COW_A]: cowAt(-1.5, 0.5), [COW_B]: cowAt(5.3, 12.5), [COW_C]: cowAt(-11.5, 0.5) } });
+    const pending = f.runWith(leadIntoPen, penRequest());
+    for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting in the pen"; step += 1) await f.advance(1);
+    assert.equal(f.progress()?.checkpoint.phase, "waiting in the pen");
+    f.harness.entities.remove(COW_A);
+    const result = await pending;
+    assert.equal(result.status, "failed");
+    assert.ok(gapOf(f, COW_B) < gapOf(f, COW_C), "the cow in the fence line is the nearer one");
+    // The pen's state comes after the text (the gates read open, the food still in hand: the animals would follow through the open gates).
+    assert.equal(result.error, `[LEAD_ALL_LOST] the cow did not keep following; 1 lost. You are at ${placeText(cellOf(here(f)))}; the nearest cow is ${gapOf(f, COW_C).toFixed(1)} away at ${placeText(cellOf(cow(f, COW_C).position))}: walk up to it, then call again; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen`);
   });
 
   test(`a gate that cannot open stops the call with the gate's own text, before any walk in ${rate}`, async () => {
@@ -485,7 +517,7 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const result = await pending;
     assert.equal(result.status, "failed", JSON.stringify(result));
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at .*; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at .*; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen; the server is lagging: wait a moment, then lead again$/u);
     assert.ok(!uses.heard.some((use) => use.endsWith(" open")), "no shut use: no answer would come from a stopped server");
     assert.deepEqual(f.leftOpen, [GATES], "both gates the call opened are handed");
   });

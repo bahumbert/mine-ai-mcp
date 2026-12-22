@@ -4,7 +4,7 @@ import { bedtimeActive } from "../agent/situations.ts";
 import type { ActOutcome } from "../body.ts";
 import type { BlockKind, BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { digIn, digShelterFlow, endAfterDig, reachASpot, searchShelter, waitForDay, WHY, type DayWait, type ShelterSpent } from "./dig-in.ts";
+import { digIn, digShelterFlow, endAfterDig, reachASpot, reportOpenHole, searchShelter, tellHole, waitForDay, WHY, type DayWait, type ShelterSpent } from "./dig-in.ts";
 import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 import { DEPTH, describeNoSpot, isInHole, pocketCells, type ShelterSpot } from "./spot.ts";
 
@@ -49,7 +49,8 @@ interface Interruption {
 /** No column holds a bed pocket: the plain shelter instead, the bed still carried, on what this night already spent. */
 async function plainShelter(context: ShelterContext, spent: ShelterSpent, shouldFinish: (() => boolean) | undefined): Promise<SkillResult> {
   let dug = false;
-  const onHole: ShelterContext["onHole"] = (hole) => { dug = true; context.onHole?.(hole); };
+  // Dug only when the hole is roofed or reaches the full depth: a hole left open part way is "tried".
+  const onHole: ShelterContext["onHole"] = (hole) => { if (hole.roofed || hole.depth === DEPTH) dug = true; context.onHole?.(hole); };
   const result = await digShelterFlow({ ...context, onHole }, { spent }, shouldFinish);
   if (result.status === "stopped") return result;
   return { ...result, detail: `no room for a bed beside a hole here: ${dug ? "dug" : "tried"} a plain shelter; ${result.detail}` };
@@ -148,10 +149,9 @@ const bedClause = ({ at, seen }: LeftBed) => (seen ? `the bed stays at ${cellOf(
 
 /** Tells the hole as its roof step left it; a roof that is on closes the pocket. */
 function noteHole(context: ShelterContext, state: BedProgress): void {
-  const { x, y, z } = state.spot;
   const roofed = state.roof?.placed === true;
   if (roofed) state.openPocket = false;
-  context.onHole?.({ x, y, z, depth: state.depth, roofed });
+  tellHole(context, state, roofed);
 }
 
 /** Tries a missing roof again from the shaft floor, and tells the hole anew only when that put it on. */
@@ -262,7 +262,7 @@ async function stayTheNight(context: ShelterContext, { act, rawAct }: BedActs, s
 /** One pass from the depth reached: the shaft, its roof, then the pocket under cover, then the night. */
 async function shelterRound(context: ShelterContext, acts: BedActs, state: BedProgress): Promise<SkillResult | Interruption> {
   const { act, rawAct } = acts;
-  const dug = await digIn(context, act, state.spot, state.depth);
+  const dug = await digIn(context, act, state.spot, state.depth, (depth) => { state.depth = depth; });
   if ("status" in dug) return dug;
   state.depth = dug.depth; state.landed = dug.landed;
   const ended = await endAfterDig(context, rawAct, state, dug.failure, state.waitedMs);
@@ -301,7 +301,10 @@ async function bedLeftBehind(context: ShelterContext, state: BedProgress, { what
   return withResumes({ status: "failed", detail: `${what}: ${cause}; ${bedClause(bed)} (${next}); now at ${here}` }, state.causes);
 }
 
-/** Runs the shelter's rounds, retaining the dug depth, the bed, the night's answer and the causes across resumes. */
+/**
+ * Runs the shelter's rounds, retaining the dug depth, the bed, the night's answer and the causes across resumes. An open
+ * hole is told to the memory on every exit, a thrown error included (`reportOpenHole`).
+ */
 async function runBedShelter(context: ShelterContext, acts: BedActs, shouldFinish: (() => boolean) | undefined): Promise<SkillResult> {
   const spot = await findBedShelter(context, acts.act, { causes: [], waitedMs: 0 }, shouldFinish);
   if ("status" in spot) return spot;
@@ -309,6 +312,15 @@ async function runBedShelter(context: ShelterContext, acts: BedActs, shouldFinis
     spot, depth: 0, landed: true, roof: null, causes: [], night: null, cut: null, sleepSent: false, bed: null, bedGone: false,
     pocketDug: false, openPocket: false, waitedMs: 0, finishAsked: () => shouldFinish?.() === true,
   };
+  try {
+    return await bedRounds(context, acts, state, shouldFinish);
+  } finally {
+    reportOpenHole(context, state);
+  }
+}
+
+/** The rounds of {@link runBedShelter}: one pass from the depth reached, then the resume or the search for a new spot. */
+async function bedRounds(context: ShelterContext, acts: BedActs, state: BedProgress, shouldFinish: (() => boolean) | undefined): Promise<SkillResult> {
   for (;;) {
     const round = await shelterRound(context, acts, state);
     if ("status" in round) return endOfNight(context, state, round);
@@ -324,8 +336,10 @@ async function runBedShelter(context: ShelterContext, acts: BedActs, shouldFinis
       if (left !== null) return left;
       const next = await findBedShelter(context, acts.act, state, shouldFinish);
       if ("status" in next) return next;
+      // The old hole is told before the new spot replaces it (the finally of runBedShelter then sees the new one).
+      reportOpenHole(context, state);
       state.spot = next; state.depth = 0; state.landed = true; state.roof = null; state.pocketDug = false;
-      state.sleepSent = false; state.bed = null; state.bedGone = false; state.openPocket = false;
+      state.sleepSent = false; state.bed = null; state.bedGone = false; state.openPocket = false; state.reported = undefined;
     }
   }
 }

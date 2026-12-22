@@ -1,4 +1,5 @@
 // The home hint's site survey: the best house sites among the chunks a bot has seen, read from its own bot data, no walk.
+import { placeText } from "#src/world/place-text.js";
 import { homeHereSql, homeSitesSql } from "../bot-data-sql.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -89,12 +90,12 @@ export async function homeHere(runtime: BotRuntime, snapshot: BotSnapshot): Prom
 }
 
 /**
- * The home hint's sites clause (spec D6): `; best known sites: 37 blocks north-east at 120 70 -44 (flat within 1, dry, 3 of 100
+ * The home hint's sites clause (spec D6): `; best known sites: 37 blocks north-east at x=120 y=70 z=-44 (flat within 1, dry, 3 of 100
  * columns under trees, room to grow on 3 of 8 sides, 5 unexplored); ...`; empty when there are none.
  */
 export function sitesClause(sites: readonly HomeSite[], from: Position): string {
   if (sites.length === 0) return "";
-  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${site.door.x} ${site.door.y} ${site.door.z} (flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}, ${site.trees} of 100 columns under trees, ${roomText(site)})`);
+  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${placeText(site.door)} (flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}, ${site.trees} of 100 columns under trees, ${roomText(site)})`);
   return `; best known sites: ${parts.join("; ")}`;
 }
 

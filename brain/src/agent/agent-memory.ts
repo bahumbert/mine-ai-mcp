@@ -6,7 +6,7 @@ import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
-import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type ShelterHole } from "../memory.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, recallShelter, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
@@ -22,7 +22,9 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
-import { HOME_LIGHT_RANGE, lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
+import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import { readZone } from "../skills/light-zone.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
@@ -60,7 +62,7 @@ interface LightRead {
   /** The light block carried at the last goal call. */
   carried: number;
   craft: { readonly need: number; readonly text: string } | null;
-  /** Whether the bot was in the home's dimension and within {@link HOME_LIGHT_RANGE} of the door at the last goal call. */
+  /** Whether the last goal call found the bot in the home's dimension and within {@link HOME_LIGHT_RANGE} of the door, or (room lit) of the home's land. */
   inRange: boolean;
 }
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
@@ -121,7 +123,7 @@ export class AgentMemory {
   pens: readonly KnownPen[] = [];
   /** The pens notes being saved now (a count: one save at a time, see {@link writePens}). */
   penSaves = 0;
-  /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
+  /** The hole it last dug in (see {@link rememberShelter}); null until a dig-in, or a restart's recall of the newest shelter note. */
   shelter: ShelterHole | null = null;
   readonly lately: string[] = [];
   /** Each finished step's activity and time over the last hour of play, oldest first. */
@@ -215,16 +217,21 @@ export class AgentMemory {
     }
   }
 
-  /** What `light_zone` is about, read for the caring hint: spec D6 (the room each {@link HOME_LIGHT_READ_MS}, the area each {@link HOME_AREA_READ_MS} once the room is lit, within {@link HOME_LIGHT_RANGE} of the door, in the home's dimension). */
+  /** What `light_zone` is about, read for the caring hint: spec D6 (the room each {@link HOME_LIGHT_READ_MS}, the area each {@link HOME_AREA_READ_MS} once the room is lit, within {@link HOME_LIGHT_RANGE} of the door or of the home's land (the area only), in the home's dimension). */
   private async readHomeLight(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {
     const { home, light } = read;
     const block = this.options.persona.settings.light.block;
     light.carried = carriedCount(snapshot.inventory, block);
+    const inDimension = sameDimension(snapshot.dimension, home.dimension);
     const away = Math.round(Math.hypot(snapshot.position.x - home.door.x, snapshot.position.z - home.door.z));
-    light.inRange = sameDimension(snapshot.dimension, home.dimension) && away <= HOME_LIGHT_RANGE;
+    const doorNear = inDimension && away <= HOME_LIGHT_RANGE;
+    // The area is read from the land's reach once the room is lit: the area step (`light_zone area`) works from there too.
+    const land = inDimension && light.interior === 0 ? homeLand(ownPlots(this.areas, this.options.persona.username, home.dimension), home.door) : [];
+    const landNear = land.length > 0 && landOutOfReach(land, snapshot, "") === null;
+    light.inRange = doorNear || landNear;
     if (!light.inRange) return;
     let readNow = false;
-    if (now - light.interiorAt >= HOME_LIGHT_READ_MS) {
+    if (doorNear && now - light.interiorAt >= HOME_LIGHT_READ_MS) {
       light.interiorAt = now;
       readNow = true;
       await this.readLightZone(runtime, home, light, "interior", snapshot.position);
@@ -241,7 +248,7 @@ export class AgentMemory {
 
   /**
    * The light block the home's raised light need offers, for the needed set (`neededItems`): kept while the room, or the area
-   * once the room is lit, has an uncovered point the caring weight shows (spec D6), read at the home and within its range.
+   * once the room is lit, has an uncovered point the caring weight shows (spec D6), read at the home, within range of the door or (room lit) of the home's land.
    * Null otherwise: no home, no read there, or no need shown.
    */
   lightBlockKept(weight: number): string | null {
@@ -465,7 +472,7 @@ export class AgentMemory {
   }
 
   /**
-   * The hole it last dug in, for the monitor's map: a new one replaces the old, and the older notes are deleted once
+   * The hole it last dug in, for the monitor's map and the brain's walks after a restart (`recallShelter`): a new one replaces the old, and the older notes are deleted once
    * the new one is saved (one shelter note per bot). Never part of {@link knownPlaces}: the models learn of a hole from
    * the dig's own result.
    */
@@ -512,6 +519,7 @@ export class AgentMemory {
       this.building.unfinished = recalled.unfinished;
       this.savedUnfinished = JSON.stringify(recalled.unfinished);
       this.combatStance = recalled.combatStance;
+      this.shelter = recallShelter(await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username)));
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}`);
     } catch (error) {

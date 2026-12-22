@@ -7,7 +7,8 @@ import type { Step } from "../actions.ts";
 import { REFUSAL_HOLD_MS } from "../farming/site.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
-import { lineOrder, ROOM_PLACES, sameCentre, sideOf, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
+import { lineOrder, ROOM_PLACES, sideOf } from "./places.ts";
+import { sameCentre, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
 import { candidatesOf, countedOf, horizontalFrom, measureRecord, placeKey, refusedOf, roundsOrder, type Asked, type JudgeOptions, type KindRecord, type Place } from "./survey-counts.ts";
 import type { SurveyKind } from "./spot-work.ts";
 
@@ -182,6 +183,12 @@ export class LandSurvey {
   held(kind: SurveyKind, place: Place): boolean {
     const hold = this.#holds.get(`${kind}|${placeKey(place)}`);
     return hold !== undefined && monotonicNow() < hold.until;
+  }
+
+  /** A spot of `kind` at `centre` on `land` is held: it lies in some place, and every place it lies in is held. */
+  heldSpot(kind: SurveyKind, land: readonly Plot[], centre: Position): boolean {
+    const places = this.#placesAt(kind, land, centre);
+    return places.length > 0 && places.every((place) => this.held(kind, place));
   }
 
   /**

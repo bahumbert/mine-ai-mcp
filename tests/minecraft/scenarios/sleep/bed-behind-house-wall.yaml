@@ -1,0 +1,64 @@
+template: ../../templates/flat-single-action.yaml
+name: sleep-bed-behind-house-wall
+tags: [regression, exclusive]
+description: >-
+  Plan 2026-12-22-level6-leftovers-runtime-w2 Task T2 (owner 2026-12-21: nothing through walls and doors). A closed plank
+  house on the bot's own home plot, its only way in a shut oak door in the south wall (x 6, z 5). A bed stands inside
+  against the west wall; the Actor stands outside that wall, 2 blocks from the bed, at night. The old code uses the bed
+  through the wall (the server takes it). `sleep` walks round to the door, sleeps in that bed to the morning, breaks and
+  places nothing, and the door is shut again.
+reset:
+  - "fill -16 -60 -16 20 -40 16 air"
+  - "fill -16 -61 -16 20 -61 16 grass_block"
+  - "fill -16 -63 -16 20 -62 16 dirt"
+setup:
+  - "difficulty peaceful"
+  - "gamerule playersSleepingPercentage 100"
+  - "gamerule doDaylightCycle true"
+  - "time set 14000"
+geometry:
+  - fill: { block: oak_planks, from: [2, -61, -1], to: [8, -61, 5] }
+  - fill: { block: oak_planks, from: [2, -60, -1], to: [8, -58, 5] }
+  - fill: { block: air, from: [3, -60, 0], to: [7, -58, 4] }
+  - fill: { block: oak_planks, from: [2, -57, -1], to: [8, -57, 5] }
+  - fill: { block: "oak_door[half=lower,facing=north,open=false,hinge=left]", from: [6, -60, 5], to: [6, -60, 5] }
+  - fill: { block: "oak_door[half=upper,facing=north,open=false,hinge=left]", from: [6, -59, 5], to: [6, -59, 5] }
+  - fill: { block: "red_bed[part=foot,facing=south]", from: [3, -60, 1], to: [3, -60, 1] }
+  - fill: { block: "red_bed[part=head,facing=south]", from: [3, -60, 2], to: [3, -60, 2] }
+players:
+  - name: Actor
+    pos: [1.5, -60, 1.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/sleep-through-door.ts]
+params:
+  plotCentre: { x: 5, y: -60, z: 2 }
+  bed: [{ x: 3, y: -60, z: 1 }, { x: 3, y: -60, z: 2 }]
+  keepMin: { x: 1, y: -61, z: -2 }
+  keepMax: { x: 9, y: -57, z: 6 }
+  hour: night
+  start: [1, -60, 1]
+  air: [[3, -60, 0], [6, -60, 4], [6, -60, 6]]
+  solid: [[2, -60, 1], [2, -59, 1], [3, -60, 1], [3, -60, 2], [6, -57, 4]]
+  states:
+    - { at: [6, -60, 5], name: open, value: "false" }
+  ways:
+    door: [{ from: [6, -60, 5], to: [6, -59, 5] }]
+  settleTicks: 200
+  legs:
+    - name: sleep
+      call: { action: sleep, input: {} }
+      expect:
+        status: succeeded
+        way: door
+        wayBefore: ""
+        solidAfter: [[2, -60, 1], [2, -59, 1]]
+        statesAfter:
+          - { at: [6, -60, 5], name: open, value: "false" }
+goal:
+  kind: all
+  # goal.timeout counts game seconds (20 server ticks each): a hang bound of 1200 ticks, about 4 x a passing run (the call took under 300 ticks).
+  timeout: 60
+  goals:
+    - { kind: completion, who: Actor }

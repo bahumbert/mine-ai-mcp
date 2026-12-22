@@ -18,6 +18,7 @@ import type { AttemptToken, MutationResult } from "./mutations.js";
 import { markPhase } from "../../diagnostics/freeze-watch.js";
 import { executeWorldEffect } from "./world-effect.js";
 import { confirmationTicks } from "./confirmation-deadline.js";
+import { holdUse } from "./held-use.js";
 
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { armNoTickCancel } from "./no-tick-cancel.js";
@@ -333,16 +334,19 @@ export class RouteExecutor {
     const world = this.request.context.world;
     const targets = mutationTargets(world, step, operation, position, before, after);
     const { bot } = this.request.context;
+    const deadlineTicks = confirmationTicks({ expectedTicks: step.cost.expectedTicks, digMs: longestDigTime(bot, operation),
+      broughtBlocks: operation.kind === "break" ? operation.brings.length : 0 });
+    const stop = AbortSignal.any([this.request.context.signal, this.#invalidation.signal]);
+    const held = operation.kind === "activate"
+      ? await holdUse(this.request.passages, world, position, operation.after, bot, deadlineTicks, stop)
+      : "go";
+    if (held === "cancelled" || this.#invalidated) return { kind: this.request.context.signal.aborted ? "cancelled" : "invalidated" };
+    if (held === "wanted") return null;
     const noteUse = operation.kind === "activate" ? this.request.passages.useAt(position) : null;
     this.request.phase(step, "confirming");
-    const { result, issued } = await executeWorldEffect({
-      ...this.request.context,
-      token,
-      operation,
-      targets,
-      deadlineTicks: confirmationTicks({ expectedTicks: step.cost.expectedTicks, digMs: longestDigTime(bot, operation),
-        broughtBlocks: operation.kind === "break" ? operation.brings.length : 0 }),
-      invalidated: this.#invalidatedResult,
+    // An expired hold sent nothing and ends as an expired use does.
+    const { result, issued } = held === "expired" ? { result: { kind: "expired" as const }, issued: false } : await executeWorldEffect({
+      ...this.request.context, token, operation, targets, deadlineTicks, invalidated: this.#invalidatedResult,
     });
     if (issued) noteUse?.(result.kind !== "expired");
     if (result.kind === "cancelled" || result.kind === "invalidated") return result;

@@ -18,7 +18,8 @@ export { readStartupFights } from "./event-page.ts";
 export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
-import { craftingRequirementsSchema, foregroundDataSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
+import { foregroundState } from "./runtime-foreground.ts";
+import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 export { parsePlaceSign, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
 import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
@@ -191,6 +192,8 @@ export class McpBotRuntime implements BotRuntime {
   private readonly fights = new FightHistory();
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
+  /** Set by `close()`: the brain is done with this runtime, so no session is reopened or kept after it. */
+  private closed = false;
   /** The stop the body met, until a call is answered: `bodyStopped()` reads it, `onBodyBack` follows the answer. */
   private stopped: BodyStopped | null = null;
   /** Called once, when a call is answered after the body was stopped. */
@@ -493,6 +496,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     await this.client.close();
   }
 
@@ -503,7 +507,8 @@ export class McpBotRuntime implements BotRuntime {
 
   /** Calls a tool in JSON mode and returns `response.data`; refused and failed results are data, not exceptions. */
   private async call(name: string, args: Readonly<Record<string, unknown>>, rationale: string): Promise<unknown> {
-    if (this.lost !== null && !(await this.reconnect())) throw this.noSession(this.lost, name);
+    if (this.closed) throw brainClosedError(name);
+    if (this.lost !== null && !(await this.reconnect())) throw this.closed ? brainClosedError(name) : this.noSession(this.lost, name);
     try {
       const data = await this.callOnce(name, args, rationale);
       if (this.stopped !== null) {
@@ -512,6 +517,8 @@ export class McpBotRuntime implements BotRuntime {
       }
       return data;
     } catch (error) {
+      // A call cut by `close()` fails with whatever the closed connection says: that is not a lost session to reopen.
+      if (this.closed) throw brainClosedError(name);
       if (error instanceof BodyStopped) {
         this.lost = error;
         throw this.noSession(error, name);
@@ -519,6 +526,7 @@ export class McpBotRuntime implements BotRuntime {
       if (!(error instanceof LostSession)) throw error;
       this.lost = error.cause;
       if (await this.reconnect()) throw restartedError(name);
+      if (this.closed) throw brainClosedError(name);
       throw this.noSession(error.cause, name);
     }
   }
@@ -534,6 +542,11 @@ export class McpBotRuntime implements BotRuntime {
     try {
       const fresh = await this.reopen();
       await this.client.close().catch(() => undefined);
+      if (this.closed) {
+        // `close()` came while the session was opening or the old one closing: the new session is closed here and never kept.
+        await fresh.close().catch(() => undefined);
+        return false;
+      }
       this.client = fresh;
       this.toolSchemas = null;
       this.lost = null;
@@ -568,31 +581,14 @@ export class McpBotRuntime implements BotRuntime {
   }
 }
 
+/** The error of a call the brain closed its session under: the call may or may not have been done, and no session is reopened. */
+function brainClosedError(name: string): Error {
+  return new Error(`[BRAIN_CLOSED] the brain closed its session: ${name} may or may not have been done`);
+}
+
 /** The session with the runtime is gone (a thrown call, or a reply naming a killed runtime): it may have been restarted. */
 class LostSession extends Error {
   constructor(override readonly cause: Error) {
     super(cause.message);
-  }
-}
-
-function foregroundState(data: unknown): ForegroundState {
-  const reply = foregroundDataSchema.parse(data);
-  switch (reply.state) {
-    case "accepted":
-    case "pending":
-      return { state: "pending", actionId: reply.actionId };
-    case "settled":
-      return { state: "settled", actionId: reply.actionId, status: reply.output.result.status, error: reply.output.result.error ?? null, result: reply.output.result };
-    case "storage_failed":
-      // The action ran; only its durable record failed. Report what the body did.
-      return { state: "settled", actionId: reply.actionId, status: reply.output.result.status, error: reply.output.result.error ?? reply.error, result: reply.output.result };
-    case "refused":
-      return {
-        state: "refused",
-        code: reply.code,
-        error: reply.error,
-        activeActionId: reply.activeActionId ?? null,
-        unretrievedActionId: reply.unretrievedActionId ?? null,
-      };
   }
 }

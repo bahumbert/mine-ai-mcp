@@ -3,6 +3,7 @@ import type { Step } from "../actions.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import { ownPlots, type Plot } from "../land/plots.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
@@ -26,6 +27,9 @@ export const cellText = placeText;
 export const penWords = (pen: Pick<KnownPen, "animal">, { whose = "your", size }: { readonly whose?: "your" | "my"; readonly size?: number } = {}): string =>
   [whose, size === undefined ? "" : `size ${size}`, pen.animal ?? "", "pen"].filter((word) => word !== "").join(" ");
 
+/** Which pen stands and where: `your cow pen stands at gate x=.. y=.. z=..`. */
+export const standingPen = (pen: Pick<KnownPen, "animal" | "gate">): string => `${penWords(pen)} stands at gate ${cellText(pen.gate)}`;
+
 /**
  * The next step that names a pen (plan 2026-12-21-several-pens Task 4b): `pen do:"release"` (`,"animal":"cow"` for a pen of one kind), and the
  * build: `pen build` for the pen of any kind, `pen do:"build","size":5,"animal":"cow"` for one kind. The schema refuses a build with no size,
@@ -37,6 +41,14 @@ export function penStep(pen: Partial<Pick<KnownPen, "size">> & Pick<KnownPen, "a
   if (form === "release") return `pen do:"release"${pen.animal === undefined ? "" : `,"animal":"${pen.animal}"`}`;
   return pen.animal === undefined ? "pen build" : `pen do:"build","size":${pen.size},"animal":"${pen.animal}"`;
 }
+
+/** The clause a build of another size gets when the known pen stands: the size the pen keeps and what changes it (`release`). */
+export function keptSizeClause(kept: Pick<KnownPen, "animal" | "size">): string {
+  // A kinded pen names its build without the size it keeps: the size is what the build changes, so the text says "another size".
+  const then = kept.animal === undefined ? "build another size" : `pen do:"build","animal":"${kept.animal}" and another "size"`;
+  return `; ${penWords(kept)} is size ${kept.size} and build does not change it: ${penStep(kept, "release")} frees it, then ${then}`;
+}
+
 export const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 
 /** The plan of a note: one gate for a note saved before the two-gate pens (`gates` absent), else the gates it has. */
@@ -53,7 +65,7 @@ export async function save(context: SkillContext, pen: KnownPen | null): Promise
  * after a delete, so a stale one may name another region, and `release` would free what it protects.
  */
 export function regionOf(regions: readonly ProtectedArea[], pen: KnownPen, self: string | undefined): ProtectedArea | undefined {
-  const onBox = regions.filter((region) => region.owner === self && sameCell(region.min, pen.box.min) && sameCell(region.max, pen.box.max));
+  const onBox = regions.filter((region) => self !== undefined && sameOwner(region.owner, self) && sameCell(region.min, pen.box.min) && sameCell(region.max, pen.box.max));
   return onBox.find((region) => region.regionId === pen.regionId) ?? onBox.find((region) => region.label === PEN_LABEL);
 }
 

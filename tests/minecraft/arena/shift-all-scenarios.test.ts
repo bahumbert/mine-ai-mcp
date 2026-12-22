@@ -57,6 +57,8 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["contract/scenarios/bed-wake-occupied.yaml", /exclusive/u],
   // The same night, slept to the dawn wake to read where it puts the sleeper.
   ["contract/scenarios/bed-wake-position.yaml", /exclusive/u],
+  // Measures the server's ticks from a use to its window at tick rate 10: the rate is the server's own, set by its `tick rate` line.
+  ["contract/scenarios/window-open-ticks-10.yaml", /exclusive/u],
   ["contract/scenarios/bed-wake-position-pocket.yaml", /exclusive/u],
   // A night the server does not skip (playersSleepingPercentage 101, the daylight cycle on, a time set): all three are the whole server's.
   ["scenarios/sleep/night-not-skipped.yaml", /exclusive/u],
@@ -72,6 +74,9 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/sleep/bed-day-taken-back.yaml", /exclusive/u],
   ["scenarios/sleep/bed-pocket-walk-back.yaml", /exclusive/u],
   ["scenarios/sleep/bed-pocket-walk-back-underground.yaml", /exclusive/u],
+  // A bed behind a house wall or in the next room, used at night: the time, the daylight cycle and the sleeping share are the whole server's.
+  ["scenarios/sleep/bed-behind-house-wall.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-in-next-room.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded-10.yaml", /exclusive/u],
   ["scenarios/drop/recover-old-pile.yaml", /exclusive/u],

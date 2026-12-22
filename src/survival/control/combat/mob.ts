@@ -9,7 +9,7 @@ import { ProtectedAttackProgress } from "./attack-progress.js";
 import { EndermanProgress } from "./enderman-progress.js";
 import { QuarryProgress } from "./quarry-progress.js";
 import type { CombatDecision, CombatOutcome, CombatPursuitControl, CombatResult } from "./contract.js";
-import { runEngagement } from "./engagement.js";
+import { reportEngagement, runEngagement } from "./engagement.js";
 import { CombatExecution, type CombatExecutionSnapshot } from "./execution.js";
 import { observeCombatDecision } from "./observation.js";
 import { recoverCombatHealth } from "./recovery.js";
@@ -65,12 +65,16 @@ function engagementContext({ bot, policy, perception, survival }: FightEnvironme
   };
 }
 
-/** A deflect or recovery owns its own execution observation while quarry clocks are paused. */
+/**
+ * A deflect or recovery owns its own execution observation while quarry clocks are paused, and reports it as its own
+ * engagement: no fight may follow to close the phase.
+ */
 async function runResponseEffect<T>(
   environment: FightEnvironment,
   targetId: number,
   observe: MobObservation,
   phase: "recover" | "defend",
+  signal: AbortSignal,
   run: () => Promise<T>,
 ): Promise<T> {
   const { bot, reportDecision } = environment;
@@ -87,7 +91,11 @@ async function runResponseEffect<T>(
   };
   bot.on("physicsTick", tick);
   try {
-    return await execution.run(phase, run);
+    return await reportEngagement(
+      { report: reportDecision, targetId, execution: () => execution.snapshot(0), signal, opening: `Combat ${phase}.` },
+      execution.run(phase, run),
+      () => ({ outcome: null, observation: null }),
+    );
   } finally {
     bot.off("physicsTick", tick);
     observe.policyUse("fight");
@@ -176,11 +184,11 @@ export async function runMobEngagement(
         );
       },
       deflect: (projectileId) =>
-        runResponseEffect(environment, targetId, observe, "defend", async () => {
+        runResponseEffect(environment, targetId, observe, "defend", signal, async () => {
           await deflectWithinCombat(bot, projectileId, context, signal);
         }),
       recover: () =>
-        runResponseEffect(environment, targetId, observe, "recover", async () => {
+        runResponseEffect(environment, targetId, observe, "recover", signal, async () => {
           reportDecision({
             kind: "recovery",
             targetId,

@@ -58,6 +58,8 @@ export type NavigationResult =
       readonly refusedDrop?: Extract<NavigationFailure, { kind: "no_path" }>["refusedDrop"];
       readonly health?: number;
       readonly criticalHealth?: number;
+      /** Set when a dive gave up: its breathing stops kept to one place, so the goal lies farther under water than one breath reaches. */
+      readonly oneBreath?: true;
       /** Set when the route ended because no path (or no usable partial route) was found, whatever was carried. */
       readonly calculationFailed?: true;
       /** Set when the route or the movement itself failed (no path, no progress, a movement that failed), not a stop, a lost tool or a bad goal. */

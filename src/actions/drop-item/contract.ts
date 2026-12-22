@@ -150,8 +150,8 @@ export const dropItemAnnotations = {
 
 export const dropItemOutcomes = {
   notCarried: (item: string) => `[DROP_NOT_CARRIED] No ${item} is carried.`,
-  worn: (item: string, slot: string) =>
-    `[DROP_WORN] ${item} is worn in the ${slot} slot and is never dropped; unequip it first with equip.`,
+  worn: (item: string, slot: string, sourceSlot: number) =>
+    `[DROP_WORN] ${item} is worn in the ${slot} slot and is never dropped; take it off first with equip items [{item_name: "${item}", source_slot: ${sourceSlot}, destination: "hand"}].`,
   held: (item: string) => `[DROP_HELD] ${item} is held in hand; pass allow_equipped to drop it.`,
   rejected: (item: string, cause: unknown) =>
     `[DROP_REJECTED] Mineflayer could not toss ${item}: ${cause instanceof Error ? cause.message : String(cause)}`,

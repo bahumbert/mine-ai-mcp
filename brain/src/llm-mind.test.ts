@@ -588,17 +588,24 @@ test("give_up or done written as a skill inside step is read as what it says, it
 // Plan 2026-12-19-day-dig-in Task 9: the carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers).
 const doneWork: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "StarOr1", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] };
 
-test("a done written inside step is read as done with no repair call, with or without a thought", async () => {
-  for (const reply of [{ thought: "Health is low.", step: { done: "carry on" } }, { step: { done: "carry on" } }]) {
+// Plan 2026-12-22-live-run5-fixes Task T9: a bare give_up written inside step (bench 2026-12-22, gemma4:12b: 3 of 20 answers).
+test("a done or give_up written inside step is read in one call, with or without a thought", async () => {
+  const cases = [
+    [{ thought: "Health is low.", step: { done: "carry on" } }, { kind: "done", summary: "carry on" }],
+    [{ step: { done: "carry on" } }, { kind: "done", summary: "carry on" }],
+    [{ thought: "x", step: { give_up: "it is worn" } }, { kind: "give_up", reason: "it is worn" }],
+    [{ step: { give_up: "it is worn" } }, { kind: "give_up", reason: "it is worn" }],
+  ] as const;
+  for (const [reply, decision] of cases) {
     const { mind, action } = scriptedMind();
     action.reply(reply);
-    assert.deepEqual(await mind.next(doneWork, signal), { kind: "done", summary: "carry on" }, JSON.stringify(reply));
+    assert.deepEqual(await mind.next(doneWork, signal), decision, JSON.stringify(reply));
     assert.equal(action.requests.length, 1, JSON.stringify(reply));
   }
 });
 
-test("a refused step with a done in it is repaired, then the valid step runs", async () => {
-  for (const bad of [{ skill: "go_to", x: 1, z: 2, done: "x" }, { done: 3 }, { done: "carry on", note: "x" }]) {
+test("a refused step with a done or give_up in it is repaired, then the valid step runs", async () => {
+  for (const bad of [{ skill: "go_to", x: 1, z: 2, done: "x" }, { skill: "go_to", x: 1, z: 2, give_up: "a" }, { done: 3 }, { done: "carry on", note: "x" }]) {
     const { mind, action } = scriptedMind();
     action.reply({ step: bad }, { step: { skill: "go_to", x: 1, z: 2 } });
     assert.deepEqual(await mind.next(doneWork, signal), { kind: "step", step: { skill: "go_to", x: 1, z: 2 }, thought: "" }, JSON.stringify(bad));
@@ -816,14 +823,14 @@ test("the code writes where a request happens, from the reply's place: the speak
   const act = (place?: string) => ({ spoken_to: ["Ayla"], say: "On my way!", route: "act", request: "build Steve a small house", ...(place !== undefined && { place }) });
   chat.reply(act("speaker"), act("speaker"), act("you"), act("named"), act("none"), act());
   const seen = await mind.chat(input(), signal);
-  assert.deepEqual([seen.request, seen.place], ["build Steve a small house (at 103 64 -40, where Steve stands)", "speaker"]);
+  assert.deepEqual([seen.request, seen.place, seen.placeClause], ["build Steve a small house (at 103 64 -40, where Steve stands)", "speaker", " (at 103 64 -40, where Steve stands)"]);
   const unseen = await mind.chat(input({ ...crowded(), players: [{ username: "Steve", position: null }] }), signal);
-  assert.equal(unseen.request, "build Steve a small house (where Steve is; you cannot see them from here)");
+  assert.deepEqual([unseen.request, unseen.placeClause], ["build Steve a small house (where Steve is; you cannot see them from here)", " (where Steve is; you cannot see them from here)"]);
   const hers = await mind.chat(input(), signal);
-  assert.equal(hers.request, "build Steve a small house (at 0 64 0, where you stand)");
+  assert.deepEqual([hers.request, hers.placeClause], ["build Steve a small house (at 0 64 0, where you stand)", " (at 0 64 0, where you stand)"]);
   for (const expected of ["named", "none", undefined]) {
     const asis = await mind.chat(input(), signal);
-    assert.deepEqual([asis.request, asis.place], ["build Steve a small house", expected]);
+    assert.deepEqual([asis.request, asis.place, asis.placeClause], ["build Steve a small house", expected, undefined]);
   }
 });
 
@@ -1211,9 +1218,9 @@ test("the explore send-back names the place from each explore text a block can g
   const cases: ReadonlyArray<readonly [string, string, string | null]> = [
     ["open place, hyphenated way, negative coordinates", "the nearest oak_log you know of is 13 blocks north-west, around -20 -30: get_items oak_log goes there and gathers it", "13 blocks north-west, around -20 -30"],
     ["place known before the walk", "you already know of oak_log 20 blocks east, around 30 4: get_items oak_log fetches it", "20 blocks east, around 30 4"],
-    ["roofed nearest, open place offered", `the nearest oak_log you know of lies roofed over at 3 60 4; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
+    ["roofed nearest, open place offered", `the nearest oak_log you know of lies roofed over at x=3 y=60 z=4; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
     ["seen only under a roof, open place offered after a death note", `the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; you died 2 times within 10 blocks of it lately; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
-    ["roofed nearest, no open place", "the nearest oak_log you know of lies under water at 3 60 4", null],
+    ["roofed nearest, no open place", "the nearest oak_log you know of lies under water at x=3 y=60 z=4", null],
     ["seen only under a roof, no open place", "the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; get_items oak_log goes there only after any place in the open", null],
     ["mostly water", "the oak_log you know of farther away was seen only in chunks that are mostly water (1 place, nearest around 3 4): it may lie under water, and get_items does not go there; explore toward land you have not seen, use another material, or say so", null],
     ["across the water", "the nearest oak_log you know of is across the water, 30 blocks north-east, around 20 -20: take a boat (get_items oak_boat); with a boat carried, get_items oak_log again also goes to the places across the water, nearest first, or go_to 20 -20 yourself. Or use another material, or say so (none near)", null],

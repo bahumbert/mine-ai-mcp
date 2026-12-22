@@ -4,7 +4,7 @@
  * per-bot provider, like the navigation policy, so every route, collect and automatic response obeys the same list.
  */
 import type { Bot } from "mineflayer";
-import type { PlotKind } from "./plots.js";
+import { sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 
 export interface BlockCorner {
@@ -40,11 +40,6 @@ export function setProtectedRegionsProvider(bot: Bot, provider: () => readonly P
 /** The regions as they stand now; none for a bot whose runtime set no provider (tests, embedded tools). */
 export function readProtectedRegions(bot: Bot): readonly ProtectedRegion[] {
   return providers.get(bot)?.() ?? [];
-}
-
-/** Minecraft usernames are case-insensitive, and players type them however they like. */
-export function sameOwner(left: string, right: string): boolean {
-  return left.toLowerCase() === right.toLowerCase();
 }
 
 /**

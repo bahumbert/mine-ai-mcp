@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 export const SLEEP = "sleep" as const;
 
 export const SLEEP_DESCRIPTION =
-  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby (in your home plot only on ground you can see, walking a few steps to see some); with no bed carried, walks to the nearest free loaded bed at night or in a thunderstorm, while by clear day or rain a bed out of reach is only named ([BED_OUT_OF_REACH_BY_DAY]) and nothing is set. A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground; elsewhere the call uses a free bed standing in a safe zone, else answers [BED_NO_SAFE_ZONE]. At night the call returns when you are out of bed: in the morning, or earlier with the reason. Before it sleeps in a bed it placed outside every safe zone, it closes a roof opened over its head with a carried building block, if it has one and that roof is the only opening. A bed that sleep itself placed outside every safe zone is broken and carried again after a night slept to the morning, or when a later sleep call by day would use it (it is then taken back, not used). A bed inside a safe zone stays.";
+  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach and see from where you stand (a bed behind a wall counts as out of reach), else places the carried one on flat ground nearby (in your home plot only on ground you can see, walking a few steps to see some); with no bed carried, walks to the nearest free loaded bed at night or in a thunderstorm (and on to the next nearest when that one cannot be reached and seen), while by clear day or rain a bed out of reach is only named ([BED_OUT_OF_REACH_BY_DAY]) and nothing is set. A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground; elsewhere the call uses a free bed standing in a safe zone, else answers [BED_NO_SAFE_ZONE]. At night the call returns when you are out of bed: in the morning, or earlier with the reason. Before it sleeps in a bed it placed outside every safe zone, it closes a roof opened over its head with a carried building block, if it has one and that roof is the only opening. A bed that sleep itself placed outside every safe zone is broken and carried again after a night slept to the morning, or when a later sleep call by day would use it (it is then taken back, not used). A bed inside a safe zone stays.";
 
 export const bedPositionSchema = z.strictObject({
   x: z.number(),
@@ -89,10 +89,12 @@ export const sleepOutcomes = {
    * and how high or low), the respawn point unchanged, what the call does at night and by day beside that bed (a bed sleep
    * placed outside every safe zone is taken back, not made the respawn point); the walk stays the model's choice.
    */
-  farBedByDay: (position: Position3, distance: number, below: number) =>
+  farBedByDay: (position: Position3, distance: number, below: number, hidden = false) =>
     `[BED_OUT_OF_REACH_BY_DAY] It is day, so no one sleeps; you carry no bed and none is within reach. The nearest free bed stands at ${position.x},${position.y},${position.z}, ${distance.toFixed(1)} blocks away and ${
       below === 0 ? "at your height" : `${Math.abs(below)} ${Math.abs(below) === 1 ? "block" : "blocks"} ${below > 0 ? "below" : "above"} you`
-    }. Your respawn point is unchanged. At night, or in a thunderstorm, this call walks to the nearest free bed itself. By day, go there and call sleep again: it then sets that bed as your respawn point, or takes it back if sleep itself placed it outside every safe zone.`,
+    }${hidden ? ", behind blocks from where you stand" : ""}. Your respawn point is unchanged. At night, or in a thunderstorm, this call walks to the nearest free bed itself. By day, ${
+      hidden ? `navigate to ${position.x},${position.y},${position.z} so that nothing stands between you and it, then` : "go there and"
+    } call sleep again: it then sets that bed as your respawn point, or takes it back if sleep itself placed it outside every safe zone.`,
   /** Said after `noSafeZone` when the free bed in a safe zone that was walked to instead could not be reached. */
   shelteredBedUnreached: (position: Position3) =>
     ` The free bed at ${position.x},${position.y},${position.z} in a protected region could not be reached.`,

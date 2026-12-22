@@ -85,7 +85,7 @@ test("the area lights an own pen region beside the home", async () => {
 test("standing at a pen 54 blocks from the door, on its land: the pen's lines are offered (the area is the land's plots, nearest the bot first)", async () => {
   const runtime = new FakeRuntime();
   const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
-  const pen: ProtectedArea = { regionId: 2, label: "pen", owner: "Xena", ...plotBox("pen", at(54, 64, 0)), plot: { kind: "pen", centre: at(54, 64, 0) }, landId: 1 };
+  const pen: ProtectedArea = { regionId: 2, label: "pen", owner: "xena", ...plotBox("pen", at(54, 64, 0)), plot: { kind: "pen", centre: at(54, 64, 0) }, landId: 1 };
   runtime.areas = [homePlot, pen];
   const plan = await readZone(runtime, SMALL, "area", "Xena", { name: "torch", emitLight: 14 }, lightSpacing(14), at(54, 64, 0));
   assert.ok(plan.uncovered.some((cell) => cell.x >= 50 && cell.x <= 58), "a line of the pen is offered");

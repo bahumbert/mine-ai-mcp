@@ -137,6 +137,10 @@ export interface Navigator {
    * A gate whose use has no answer yet is named `unanswered` and waited for (`leftPassage` says which are kept). Returns how many were kept.
    */
   keepLeftOpen(gates: readonly LeftGate[]): number;
+  /** Whether a use of the gate at `position`, in the bot's dimension, still waits for its answer, counted on the server's ticks: send no second one. */
+  awaitsUse(position: BlockPosition): boolean;
+  /** Forgets the answered uses of the gate at `position` (`OpenedPassages.settle`): called right before a new use of it goes out. */
+  settle(position: BlockPosition): void;
   readonly active: NavigationStatus | null;
   cancelActive(reason?: string): void;
   terminateActive(reason: string): void;
@@ -227,6 +231,23 @@ function keepLeftOpenGates(
   return kept.length;
 }
 
+/**
+ * What a sender of a gate use outside a run asks of the navigator. Both are answered in the bot's dimension: by the run holding admission for its
+ * own gates, else by an instance that takes none from the registry.
+ */
+function outsideUses(
+  dependencies: { readonly world: WorldView; readonly bot: NavigationBot },
+  leftOpen: LeftOpenPassages,
+  running: () => OpenedPassages | undefined,
+): Pick<Navigator, "awaitsUse" | "settle"> {
+  const passages = (): OpenedPassages => {
+    const dimension = dependencies.bot.observe().dimension;
+    const own = running();
+    return own?.dimension === dimension ? own : new OpenedPassages(dependencies.world, dimension, leftOpen, false, () => dependencies.bot.worldAge?.());
+  };
+  return { awaitsUse: (position) => passages().awaitsUse(position, "server-ticks"), settle: (position) => passages().settle(position) };
+}
+
 export function createNavigator(dependencies: {
   readonly world: WorldView;
   readonly bot: NavigationBot;
@@ -261,6 +282,7 @@ export function createNavigator(dependencies: {
       routeAdmissionProvider = provider;
     },
     keepLeftOpen: (gates) => keepLeftOpenGates(dependencies, leftOpen, gates),
+    ...outsideUses(dependencies, leftOpen, () => active?.passages),
     startRun(request: NavigationRequest): NavigationAdmission {
       if (active) return { kind: "busy", activeRunId: active.run.context.runId };
       const runId = createId();

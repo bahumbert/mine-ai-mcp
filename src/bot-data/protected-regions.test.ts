@@ -81,10 +81,15 @@ test("a plot is stored with its kind, centre and land", async (t) => {
 
 test("two overlapping plots posted together: one created, one plot_overlap", async (t) => {
   const store = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
-  assert.equal((await store.protectPlot(homePlot)).kind, "created");
-  const overlap = await store.protectPlot({ ...homePlot, centre: { x: 1, y: 64, z: 0 }, label: "next door" });
-  assert.equal(overlap.kind, "plot_overlap");
-  assert.equal(overlap.kind === "plot_overlap" && overlap.region.regionId, 1);
+  // Both requests are sent before either answer is awaited: the decision and the write are one operation, so the
+  // second sees the first's row and refuses it (review 2026-12-22 SF6, spec D2).
+  const [first, second] = await Promise.all([
+    store.protectPlot(homePlot),
+    store.protectPlot({ ...homePlot, centre: { x: 1, y: 64, z: 0 }, label: "next door" }),
+  ]);
+  assert.deepEqual([first.kind, second.kind].sort(), ["created", "plot_overlap"]);
+  const refused = first.kind === "plot_overlap" ? first : second;
+  assert.equal(refused.kind === "plot_overlap" && refused.region.regionId, 1);
   assert.equal(store.list().length, 1, "the refused plot is not stored");
 });
 

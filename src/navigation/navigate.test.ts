@@ -41,6 +41,8 @@ function fakeNavigator(
     setStepFieldProvider: () => undefined,
     setRouteAdmissionProvider: () => undefined,
     keepLeftOpen: () => 0,
+    awaitsUse: () => false,
+    settle: () => undefined,
     active: null,
     cancelActive: () => undefined,
     terminateActive: () => undefined,

@@ -1,74 +1,11 @@
 // A gate one navigator run leaves open is closed by the next run of that navigator, before its first step, at both server rates.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeBot, createFakeClock, flush, type FakeHarness } from "../../test-support/fake-bot/index.js";
-import { FakeNavigationBot, flatWorld, observation, onEvent } from "../../test-support/navigation.js";
-import type { NavigationEvent } from "../telemetry/index.js";
-import type { EffectHandle } from "../bot.js";
+import { flush } from "../../test-support/fake-bot/index.js";
+import { doorOpen, setDoor, startDoorNavigation, walkTo, type DoorBot } from "../../test-support/door-navigation.js";
+import { observation } from "../../test-support/navigation.js";
 import { exactBlockGoal } from "../goals/index.js";
-import type { PlannedOperation } from "../movements/movement.js";
-import { createMovementPolicy } from "../movements/policy.js";
-import type { MemoryWorld } from "../world/memory-world.js";
-import { createNavigator, type NavigationAdmission } from "./navigator.js";
-
-/**
- * Answers each door activation `answerTicks` server ticks after it, toggling the two-cell door it names. The use is sent by `startEffect`, so a cancel
- * after it does not call the answer off: the game toggles a use it was sent, cancelled or not.
- * Stopgaps (unverified on the server; `.agent/claude/rules/code-changes.md`, a fake answers only what the game was measured to answer): the answer's timing,
- * which `animal-pen-gate-measures.md` measured for the pen gate only (6 of 6, 0 or 1 tick); the toggle moving both halves
- * and the failed close's text "The gate would not close." are not measured. Each waits for a contract check of a gate's
- * use and close answers (`tests/minecraft/contract/`), run on the fake and the real 1.21.4 server, then the fake.
- */
-class DoorBot extends FakeNavigationBot {
-  answer = true;
-  failClose = false;
-  answerTicks = 60;
-  uses = 0;
-  /** Run once the use `n` (from 1) is sent: a test cancels a run at it. */
-  onUse: (n: number) => void = () => {};
-  constructor(readonly world: MemoryWorld, readonly fake: FakeHarness, readonly rate: number) { super(); }
-  worldAge() { return this.fake.bot.time.age; }
-  override startEffect(operation: Exclude<PlannedOperation, { kind: "move" }>): EffectHandle {
-    let finish!: (result: { kind: "accepted" } | { kind: "failed"; observation: string }) => void;
-    const completion = new Promise<Parameters<typeof finish>[0]>(resolve => { finish = resolve; });
-    this.fake.clock.after((this.answerTicks * 1_000) / this.rate, () => {
-      if (!this.answer) return;
-      if (operation.kind === "activate") {
-        if (this.failClose && doorOpen(this.world)) return finish({ kind: "failed", observation: "The gate would not close." });
-        setDoor(this.world, !doorOpen(this.world));
-      }
-      this.current = { ...this.current, worldRevision: this.world.revision };
-      finish({ kind: "accepted" });
-    });
-    const n = ++this.uses;
-    queueMicrotask(() => this.onUse(n));
-    return { issued: true, completion, cancel: () => finish({ kind: "failed", observation: "cancelled" }) };
-  }
-}
-
-function setDoor(world: MemoryWorld, open: boolean): void {
-  for (const y of [63, 64])
-    world.load({ x: 1, y, z: 0 }, { stateId: open ? 3 : 2, traits: { activationGroup: "oak_door", openable: true, open, upperHalf: y === 64 } });
-}
-
-function doorOpen(world: MemoryWorld): boolean {
-  const block = world.blockAt(1, 63, 0);
-  return block.kind === "loaded" && block.traits.open;
-}
-
-function startDoorNavigation(rate: number) {
-  const clock = createFakeClock({ mode: "mocked" });
-  const fake = createFakeBot({ clock, server: { ticksPerSecond: rate } });
-  const world = flatWorld();
-  setDoor(world, false);
-  const bot = new DoorBot(world, fake, rate);
-  const events: NavigationEvent[] = [];
-  const navigator = createNavigator({ bot, world, telemetry: onEvent(event => events.push(event)) });
-  const policy = createMovementPolicy({
-    evaluateBreak: () => ({ decision: { kind: "allowed" }, tool: { itemType: 42, expectedTicks: 10 } }),
-  });
-  return { clock, fake, world, bot, navigator, events, policy };
-}
+import type { NavigationAdmission } from "./navigator.js";
 
 /** The effects the bot is sent from now on, in order: the closing of a gate is one of them (`startEffect` is the only way a run acts on a door). */
 function recordEffects(bot: DoorBot): Array<Parameters<DoorBot["startEffect"]>[0]> {
@@ -381,17 +318,7 @@ for (const rate of [20, 10]) {
 
 // ---- a use the server has not answered when its run ends (plan 2026-12-22-level6-d-fixes-runtime Task R4, review 2026-12-22-p4-level6-d s5 B1) -------
 
-type Rig = ReturnType<typeof startDoorNavigation>;
 const DOOR = { x: 1, y: 63, z: 0 };
-
-/** One run to `x` to its end, the clock moving in 5 ms steps (a coarse step would let the server answer before the next run starts). */
-async function walkTo({ clock, navigator, policy }: Rig, x: number, options: { readonly closeLeftOpen?: false } = {}, cancel?: { readonly bot: DoorBot; readonly use: number }) {
-  const started = navigator.startRun({ goal: exactBlockGoal({ x, y: 63, z: 0 }), policy, ...options });
-  if (started.kind !== "started") return assert.fail("busy");
-  if (cancel) cancel.bot.onUse = (n) => { if (n === cancel.use) started.handle.cancel("retarget"); };
-  await clock.advance(5, 5);
-  return await clock.settle(started.handle.outcome, 60_000);
-}
 
 /** The rig with a server that answers a use one tick after it, and the bot two cells before the door. */
 function promptDoorNavigation(rate: number) {
@@ -493,5 +420,67 @@ for (const rate of [20, 10]) {
     await walkTo(rig, -1);
     assert.deepEqual(sent, []);
     assert.equal(navigator.keepLeftOpen([{ ...DOOR, unanswered: "closing" }]), 0, "it reads shut: the close was answered, nothing to keep");
+  });
+}
+
+// ---- what a sender of a use outside navigation asks (`awaitsUse`, `settle`; plan 2026-12-22-level6-e-fixes Task T1) ----------------------------
+
+/** The rig with the open door handed to the navigator as unanswered on its close; the server's age is heard before the hand-over. */
+async function handedClosingDoor(rate: number) {
+  const rig = promptDoorNavigation(rate);
+  const installed = rig.clock.install();
+  setDoor(rig.world, true);
+  await rig.clock.advance(2_000, 25);
+  rig.navigator.keepLeftOpen([{ ...DOOR, unanswered: "closing" }]);
+  return { ...rig, [Symbol.dispose]: () => installed[Symbol.dispose]() };
+}
+
+for (const rate of [20, 10]) {
+  test(`awaitsUse says an unanswered close is awaited at its cell and in its dimension only, until the answer or 40 server ticks, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    const { clock, world, bot, navigator } = rig;
+    assert.equal(navigator.awaitsUse(DOOR), true);
+    assert.equal(navigator.awaitsUse({ ...DOOR, x: 2 }), false, "another cell");
+    bot.current = { ...bot.current, dimension: "the_nether" };
+    assert.equal(navigator.awaitsUse(DOOR), false, "another dimension");
+    bot.current = observation(-1, 63, 0);
+    setDoor(world, false);
+    assert.equal(navigator.awaitsUse(DOOR), false, "answered");
+    setDoor(world, true);
+    await clock.advance((90 * 1_000) / rate, 25);
+    assert.equal(navigator.awaitsUse(DOOR), false, "past its 40 ticks");
+  });
+
+  test(`awaitsUse counts the server's ticks: a clock that stands still keeps the use awaited past the real-time backstop, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    rig.fake.server.stop();
+    await rig.clock.advance(30_000, 250);
+    assert.equal(rig.navigator.awaitsUse(DOOR), true, "the use may still sit in the server's queue");
+  });
+
+  test(`settle drops an answered use, so a later toggle does not make it awaited again, and keeps an unanswered one, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    const { world, navigator } = rig;
+    navigator.settle(DOOR);
+    assert.equal(navigator.awaitsUse(DOOR), true, "unanswered: kept");
+    setDoor(world, false);
+    navigator.settle(DOOR);
+    setDoor(world, true);
+    assert.equal(navigator.awaitsUse(DOOR), false, "answered, then somebody opened it");
+  });
+
+  test(`a run that took an unanswered close answers awaitsUse, and settling it there keeps it from being handed back, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    const { clock, world, navigator, policy } = rig;
+    const started = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy });
+    if (started.kind !== "started") return assert.fail("busy");
+    assert.equal(navigator.awaitsUse(DOOR), true, "the run holds the entry now");
+    setDoor(world, false);
+    navigator.settle(DOOR);
+    setDoor(world, true);
+    assert.equal(navigator.awaitsUse(DOOR), false);
+    started.handle.cancel("test over");
+    await clock.settle(started.handle.outcome, 60_000);
+    assert.equal(navigator.awaitsUse(DOOR), false, "not handed back");
   });
 }

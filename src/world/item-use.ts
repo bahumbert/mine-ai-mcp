@@ -12,6 +12,7 @@
  * form specialised for putting a block down.
  */
 import type { Bot } from "mineflayer";
+import type { Vec3 } from "vec3";
 import { asVec3, type Position3 } from "../utils/index.js";
 import { raceSignal } from "../utils/race-signal.js";
 import { waitForTicksOrCancel } from "../utils/physics-ticks.js";
@@ -90,6 +91,24 @@ function regionRefusal(bot: Bot, use: ItemUse): string | null {
   return null;
 }
 
+/**
+ * Use a block: look at its centre, then send the use with Mineflayer's send step alone. `activateBlock` makes its own look, which no signal
+ * reaches, so a cancel during that look would still send the use; here the signal is checked after the look and before the send.
+ */
+export async function useBlockAt(
+  bot: Bot,
+  block: Parameters<Bot["activateBlock"]>[0],
+  face: Vec3 | undefined,
+  signal?: AbortSignal,
+  onSend?: () => void,
+): Promise<void> {
+  signal?.throwIfAborted();
+  await raceSignal(bot.lookAt(block.position.offset(0.5, 0.5, 0.5), false), signal);
+  signal?.throwIfAborted();
+  onSend?.();
+  (bot as unknown as { _sendBlockUse(block: unknown, direction?: Vec3): void })._sendBlockUse(block, face);
+}
+
 /** Equip, look, use, and confirm the expected cells and hand; the item is released whatever happens. */
 export async function useItemAt(bot: Bot, use: ItemUse): Promise<ItemUseResult> {
   const refusal = regionRefusal(bot, use);
@@ -104,9 +123,11 @@ export async function useItemAt(bot: Bot, use: ItemUse): Promise<ItemUseResult> 
     use.signal?.throwIfAborted();
     await raceSignal(bot.lookAt(asVec3(use.lookAt), true), use.signal);
     use.signal?.throwIfAborted();
-    use.onSent?.();
-    if (use.on) await raceSignal(bot.activateBlock(use.on.block, asVec3(use.on.face)), use.signal);
-    else bot.activateItem();
+    if (use.on) await useBlockAt(bot, use.on.block, asVec3(use.on.face), use.signal, use.onSent);
+    else {
+      use.onSent?.();
+      bot.activateItem();
+    }
     const ageAtUse = bot.time?.age;
     const settled = () => cellsSettled(bot, use) && handSettled(bot, use) && (!gain || carriedCount(bot, gain.item) >= inventoryBefore + gain.count);
     if (use.serverWait) {

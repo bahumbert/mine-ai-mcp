@@ -373,7 +373,7 @@ test("a drop with an own chest remembered within 32 blocks deposits there; with 
   stocked.containers = [OWN_CHEST];
   const stored = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(stocked), self: "Ayla" });
   assert.equal(stored.status, "done", JSON.stringify(stored));
-  assert.match(stored.status === "done" ? stored.detail : "", /stored 64 cobblestone in your chest at 6 64 0/u);
+  assert.match(stored.status === "done" ? stored.detail : "", /stored 64 cobblestone in your chest at x=6 y=64 z=0/u);
   assert.deepEqual(stocked.submitted.map((call) => [call.tool, call.input.operation, call.input.x, call.input.y, call.input.z, JSON.stringify(call.input.items)]), [["use_container", "deposit", 6, 64, 0, JSON.stringify([{ item_name: "cobblestone", count: 64 }])]]);
 
   const none = new FakeRuntime();
@@ -451,7 +451,7 @@ test("a drop of a held and a new kind deposits only the new one, then buries the
     ["use_container", JSON.stringify([{ item_name: "dirt", count: 12 }]), "deposit"],
     ["drop_item", JSON.stringify([{ item_name: "cobblestone" }]), true],
   ]);
-  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at 6 64 0; buried 64 cobblestone; the inventory has room again: 34 of 36 slots free");
+  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at x=6 y=64 z=0; buried 64 cobblestone; the inventory has room again: 34 of 36 slots free");
 });
 
 test("a held kind the bot does not carry is not buried: the drop reads as today's deposit of what it carries (task review note 3)", async () => {
@@ -459,7 +459,7 @@ test("a held kind the bot does not carry is not buried: the drop reads as today'
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 12 }] };
   const result = await droppedStep(runtime);
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"], "no burial of cobblestone it does not carry");
-  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at 6 64 0; the inventory has room again: 35 of 36 slots free");
+  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at x=6 y=64 z=0; the inventory has room again: 35 of 36 slots free");
 });
 
 test("a chest holding nothing known (no items, or an empty list) takes the old deposit of everything, byte for byte (control)", async () => {
@@ -467,7 +467,7 @@ test("a chest holding nothing known (no items, or an empty list) takes the old d
     const runtime = carryingBoth([{ ...OWN_CHEST, ...(items !== undefined && { items }) }]);
     const result = await droppedStep(runtime);
     assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
-    assert.equal(result.status === "done" ? result.detail : result.status, "stored 64 cobblestone, 12 dirt in your chest at 6 64 0; the inventory has room again: 34 of 36 slots free");
+    assert.equal(result.status === "done" ? result.detail : result.status, "stored 64 cobblestone, 12 dirt in your chest at x=6 y=64 z=0; the inventory has room again: 34 of 36 slots free");
   }
 });
 
@@ -518,7 +518,7 @@ test("an abort after the deposit answered reads the store text and buries nothin
   runtime.dropOutcomes.length = 0;
   runtime.succeedNext.use_container = { result: {}, effect: () => controller.abort() };
   const result = await droppedStep(runtime, { signal: controller.signal });
-  assert.deepEqual(result, { status: "done", partly: true, detail: "stored 12 dirt in your chest at 6 64 0; the inventory has room again: 34 of 36 slots free; the burial of cobblestone was stopped: drop it again to bury it" });
+  assert.deepEqual(result, { status: "done", partly: true, detail: "stored 12 dirt in your chest at x=6 y=64 z=0; the inventory has room again: 34 of 36 slots free; the burial of cobblestone was stopped: drop it again to bury it" });
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
   await nextDropFinishes(runtime);
 });
@@ -527,9 +527,9 @@ test("an abort after the deposit answered reads the store text and buries nothin
 // `left` replaces the inventory the deposit left (null: nothing changed); `detail` is the whole result. A partial with nothing left comes only
 // from a race: a carried count fell between the brain's read and the transfer (`src/actions/use-container/use-container.ts` `unavailable`).
 const PARTIAL_THEN_STOP: readonly { name: string; error: string; left: CarriedStack[] | null; detail: string }[] = [
-  { name: "both kinds still carried", error: "[CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.", left: null, detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.); the inventory has room again: 34 of 36 slots free; the burial of cobblestone, dirt was stopped: drop them again to bury them" },
-  { name: "one kind moved, one still carried", error: "[CONTAINER_BATCH_INCOMPLETE] 64 of 76 moved", left: [{ name: "dirt", count: 12 }], detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_BATCH_INCOMPLETE] 64 of 76 moved); the inventory has room again: 35 of 36 slots free; the burial of dirt was stopped: drop it again to bury it" },
-  { name: "nothing left carried", error: "[CONTAINER_BATCH_INCOMPLETE] the carried stacks fell away before the transfer", left: [], detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_BATCH_INCOMPLETE] the carried stacks fell away before the transfer); the inventory has room again: 36 of 36 slots free" },
+  { name: "both kinds still carried", error: "[CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.", left: null, detail: "part of the deposit reached your chest at x=6 y=64 z=0 ([CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.); the inventory has room again: 34 of 36 slots free; the burial of cobblestone, dirt was stopped: drop them again to bury them" },
+  { name: "one kind moved, one still carried", error: "[CONTAINER_BATCH_INCOMPLETE] 64 of 76 moved", left: [{ name: "dirt", count: 12 }], detail: "part of the deposit reached your chest at x=6 y=64 z=0 ([CONTAINER_BATCH_INCOMPLETE] 64 of 76 moved); the inventory has room again: 35 of 36 slots free; the burial of dirt was stopped: drop it again to bury it" },
+  { name: "nothing left carried", error: "[CONTAINER_BATCH_INCOMPLETE] the carried stacks fell away before the transfer", left: [], detail: "part of the deposit reached your chest at x=6 y=64 z=0 ([CONTAINER_BATCH_INCOMPLETE] the carried stacks fell away before the transfer); the inventory has room again: 36 of 36 slots free" },
 ];
 
 test("a partial deposit answered before a stop reads part done and names only the burial still owed; the next drop runs", async () => {
@@ -551,7 +551,7 @@ test("an abort after the burial answered reads the deposit and the burial; an ab
   buried.dropOutcomes.length = 0;
   buried.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }], effect: () => controller.abort() });
   const result = await droppedStep(buried, { signal: controller.signal });
-  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at 6 64 0; buried 64 cobblestone; the inventory has room again: 34 of 36 slots free");
+  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at x=6 y=64 z=0; buried 64 cobblestone; the inventory has room again: 34 of 36 slots free");
   assert.deepEqual(buried.submitted.map((call) => call.tool), ["use_container", "drop_item"]);
   await nextDropFinishes(buried);
 
@@ -581,14 +581,14 @@ test("a reflex taking the body during the burial after a deposit, or a burial th
   const act = context.body.act.bind(context.body);
   context.body.act = async (tool, ...rest) => tool === "drop_item" ? { status: "cancelled", error: "cancelled by caller", code: null, preempted: false } : act(tool, ...rest);
   const taken = await runStep(COBBLESTONE_AND_DIRT, context);
-  assert.equal(taken.status === "done" ? taken.detail : taken.status, "stored 12 dirt in your chest at 6 64 0; could not bury cobblestone: cancelled by caller");
+  assert.equal(taken.status === "done" ? taken.detail : taken.status, "stored 12 dirt in your chest at x=6 y=64 z=0; could not bury cobblestone: cancelled by caller");
   await nextDropFinishes(reflex);
 
   const failing = carryingBoth([CHEST_OF_COBBLESTONE]);
   failing.dropOutcomes.length = 0;
   failing.dropOutcomes.push({ status: "failed", error: "[DROP_PICKED_UP] cobblestone came back into the inventory after the toss", dropped: [{ item: "cobblestone", dropped: 0 }] });
   const failed = await droppedStep(failing);
-  assert.equal(failed.status === "done" ? failed.detail : failed.status, "stored 12 dirt in your chest at 6 64 0; could not bury cobblestone: [DROP_PICKED_UP] cobblestone came back into the inventory after the toss");
+  assert.equal(failed.status === "done" ? failed.detail : failed.status, "stored 12 dirt in your chest at x=6 y=64 z=0; could not bury cobblestone: [DROP_PICKED_UP] cobblestone came back into the inventory after the toss");
   await nextDropFinishes(failing);
 });
 

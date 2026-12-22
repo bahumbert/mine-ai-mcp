@@ -1,5 +1,5 @@
 // The protected areas a skill knows and checks: which a box overlaps, the nearest clear spot, and the agent's list of them.
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 
@@ -35,7 +35,7 @@ export function areaNamed(area: ProtectedArea, self: string | undefined): string
  * level around Tom, and began digging the house).
  */
 export function describeOverlaps(context: SkillContext, overlapping: readonly ProtectedArea[]): string {
-  const whose = (area: ProtectedArea) => area.owner === context.self ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
+  const whose = (area: ProtectedArea) => context.self !== undefined && sameOwner(area.owner, context.self) ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
   return `overlaps protected area${overlapping.length === 1 ? "" : "s"} ${overlapping.map((area) => `#${area.regionId} '${area.label}' (${whose(area)})`).join(", ")}`;
 }
 

@@ -66,7 +66,7 @@ test("with four farms kept in mind no fifth is made, by a step with no place or 
     const runtime = land(FOUR);
     const { result } = await step(runtime, FOUR.map((centre) => note(centre)), place);
     assert.equal(result.status, "failed", JSON.stringify(place));
-    assert.match(detail(result), /^you keep 4 farms in mind: tend those: wheat_seeds farm around 17 63 0, wheat_seeds farm around -17 63 0, wheat_seeds farm around 0 63 17, wheat_seeds farm around 30 63 0; go_to one, then farm$/u);
+    assert.match(detail(result), /^you keep 4 farms in mind: tend those: wheat_seeds farm around 17 63 0, wheat_seeds farm around -17 63 0, wheat_seeds farm around 0 63 17, wheat_seeds farm around 30 63 0; farm with "beside" one's position and no "side" to tend it$/u);
     assert.deepEqual([runtime.plotRequests, runtime.submitted], [[], []]);
   }
 });
@@ -267,4 +267,17 @@ test("a walk that fails says where the farm is and changes nothing", async () =>
   const { result } = await step(runtime);
   assert.deepEqual(result, { status: "failed", detail: "could not reach your farm plot around 17 63 0: [NO_PATH] no route" });
   assert.deepEqual(changes(runtime), []);
+});
+
+test("a noted farm with no plot is walked to and tended at 48 blocks from its middle, its land out of reach, and refused at 48.5 (boundary of HOME_LIGHT_RANGE; plan 2026-12-22-level6-leftovers-brain Task 9)", async () => {
+  const centre = { x: 30, y: 63, z: 0 };
+  for (const [x, status, acts] of [[78, "done", 1], [78.5, "failed", 0]] as const) {
+    const runtime = land([]);
+    runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0 } };
+    field(runtime, centre, 5);
+    const { result } = await step(runtime, [note(centre)], { beside: "30 63 0" });
+    assert.equal(result.status, status, `${x}: ${detail(result)}`);
+    assert.deepEqual([calls(runtime, "navigate").length, calls(runtime, "tend_crops").length], [acts, acts], String(x));
+    if (status === "failed") assert.match(detail(result), /^your land is \d+ blocks away \(/u);
+  }
 });

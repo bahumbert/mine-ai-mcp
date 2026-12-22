@@ -7,7 +7,7 @@ import { readRecentEvents } from "../actions/read-recent-events/read-recent-even
 import { botEventInputSchema, parseLastDeath, readNotificationSummary, SqlBotData } from "../bot-data/index.js";
 import { readDeathRowsOp } from "../bot-data/operations/deaths.js";
 import { closeSqlDatabase } from "../bot-data/sql-bot-data.js";
-import { persistentBotData } from "../test-support/bot-data.js";
+import { persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../actions/portal-entry/respawn-knowledge.js";
 import { Vec3 } from "vec3";
 import { type FakeBot, type FakeBotOptions, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../test-support/fake-bot/index.js";
@@ -470,7 +470,7 @@ test("a respawn into another dimension records one event; a respawn in the same 
 });
 
 function lockedStore(t: TestContext, botId: string) {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = storage.open("player-events-lock", { kind: "bot", botId });
   if (data.location.kind !== "persistent") throw new Error("Expected persistent SQL bot data.");
   const writer = new DatabaseSync(data.location.file);

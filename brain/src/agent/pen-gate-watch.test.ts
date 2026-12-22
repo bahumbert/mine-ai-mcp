@@ -518,3 +518,99 @@ test("a pen of two gates: a gate whose shut failed is not tried again, and the o
   assert.equal(runtime.submitted[2]?.input.x, SECOND_GATE_CELL.x, "the use is at the second gate");
   assert.equal(later.lines.length, 1);
 });
+
+// A shut whose answer never came (GATE_STATE_UNKNOWN) may still have closed the gate: it is tried again at the next step's end (plan 2026-12-22-level6-e-fixes T2).
+test("R1: a shut that ends unknown is tried once at each next step's end until it lands, and the round says it was unknown", async () => {
+  const runtime = fencedRuntime(true);
+  shutOnUse(runtime);
+  const watch = new PenGateWatch();
+  for (let end = 0; end < 3; end++) {
+    runtime.failNext.use_gate = { error: useGateOutcomes.unknown(GATE), status: "partial" };
+    const { lines } = await shutAt(runtime, watch, [FENCED], OUTSIDE);
+    assert.deepEqual(lines, [`could not shut a gate of your pen at x=0 y=64 z=-1 after the step: ${useGateOutcomes.unknown(GATE)}`]);
+  }
+  const last = await shutAt(runtime, watch, [FENCED], OUTSIDE);
+  assert.deepEqual(tools(runtime), Array(4).fill(["navigate", "use_gate"]).flat());
+  assert.deepEqual(last.lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
+});
+
+test("R2: two open gates, the first shut unknown: the second is shut at the same end, the first at the next end", async () => {
+  const runtime = withSecondGate(fencedRuntime(true), true);
+  runtime.failNext.use_gate = { error: useGateOutcomes.unknown(GATE), status: "partial" };
+  shutOnUse(runtime);
+  const watch = new PenGateWatch();
+  const first = await shutAt(runtime, watch, [TWO_GATES], OUTSIDE);
+  assert.deepEqual(tools(runtime), ["navigate", "use_gate", "use_gate"], "the round went on to the second gate");
+  assert.equal(runtime.submitted[1]?.input.x, GATE.x, "the first use is at the first gate");
+  assert.equal(runtime.submitted[2]?.input.x, SECOND_GATE_CELL.x, "the second use is at the second gate");
+  assert.deepEqual(first.lines, [`could not shut a gate of your pen at x=0 y=64 z=-1 after the step: ${useGateOutcomes.unknown(GATE)}`]);
+  await shutAt(runtime, watch, [TWO_GATES], OUTSIDE);
+  assert.deepEqual(tools(runtime), ["navigate", "use_gate", "use_gate", "navigate", "use_gate"]);
+  assert.equal(runtime.submitted[4]?.input.x, GATE.x, "the next end's use is at the first gate, the one that stayed open");
+});
+
+test("R4: a shut cut by a reflex that took the body ends unknown (cancelled): the next step's end tries the gate again", async () => {
+  const runtime = fencedRuntime(true);
+  runtime.failNext.use_gate = { error: useGateOutcomes.unknownCancelled(GATE, "a reflex took the body"), status: "partial" };
+  shutOnUse(runtime);
+  const watch = new PenGateWatch();
+  await shutAt(runtime, watch, [FENCED], OUTSIDE);
+  const second = await shutAt(runtime, watch, [FENCED], OUTSIDE);
+  assert.deepEqual(tools(runtime), ["navigate", "use_gate", "navigate", "use_gate"]);
+  assert.deepEqual(second.lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
+});
+
+test("R5: the first gate unknown, a doorway refusal on the second, the step out refused: the first is tried again at the next end", async () => {
+  const runtime = withSecondGate(fencedRuntime(true), true);
+  runtime.failNext.use_gate = {
+    error: useGateOutcomes.unknown(GATE),
+    status: "partial",
+    effect: () => {
+      runtime.failNext.use_gate = {
+        error: useGateOutcomes.doorwayOccupied(SECOND_GATE_CELL),
+        effect: () => { runtime.failNext.navigate = { error: WALK_ERROR }; },
+      };
+    },
+  };
+  shutOnUse(runtime);
+  const watch = new PenGateWatch();
+  await shutAt(runtime, watch, [TWO_GATES], OUTSIDE);
+  const before = runtime.submitted.length;
+  await shutAt(runtime, watch, [TWO_GATES], OUTSIDE);
+  assert.ok(runtime.submitted.slice(before).some((call) => call.tool === "use_gate" && call.input.x === GATE.x), "the first gate is used again at the next end");
+});
+
+test("R6: a gate that failed before and then ends unknown is tried again at the next end", async () => {
+  const runtime = withSecondGate(fencedRuntime(false), true);
+  runtime.failNext.use_gate = { error: useGateOutcomes.failed(SECOND_GATE_CELL, "the server refused") };
+  const watch = new PenGateWatch();
+  await shutAt(runtime, watch, [TWO_GATES], OUTSIDE);
+  runtime.openCells.set(GATE_KEY, true);
+  runtime.succeedEffects.use_gate = (input) => {
+    runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false);
+    if (input.x === GATE.x) runtime.failNext.use_gate = { error: useGateOutcomes.unknown(SECOND_GATE_CELL), status: "partial" };
+  };
+  await shutAt(runtime, watch, [TWO_GATES], OUTSIDE);
+  const before = runtime.submitted.length;
+  await shutAt(runtime, watch, [TWO_GATES], OUTSIDE);
+  assert.ok(runtime.submitted.slice(before).some((call) => call.tool === "use_gate" && call.input.x === SECOND_GATE_CELL.x), "the second gate is used again at the next end");
+});
+
+test("C1: a shut refused with another code is not tried again at the next step's end while the gate reads open", async () => {
+  const runtime = fencedRuntime(true);
+  runtime.failNext.use_gate = { error: useGateOutcomes.failed(GATE, "the server refused") };
+  const watch = new PenGateWatch();
+  await shutAt(runtime, watch, [FENCED], OUTSIDE);
+  await shutAt(runtime, watch, [FENCED], OUTSIDE);
+  assert.deepEqual(tools(runtime), ["navigate", "use_gate"], "no second try");
+});
+
+test("C2: a stop that comes with an unknown shut: the second gate gets no use", async () => {
+  const controller = new AbortController();
+  const runtime = withSecondGate(fencedRuntime(true), true);
+  runtime.failNext.use_gate = { error: useGateOutcomes.unknown(GATE), status: "partial", effect: () => controller.abort() };
+  shutOnUse(runtime);
+  const { result } = await shutAt(runtime, new PenGateWatch(), [TWO_GATES], OUTSIDE, { signal: controller.signal });
+  assert.equal(result, "walked");
+  assert.deepEqual(tools(runtime), ["navigate", "use_gate"], "no use of the second gate after the stop");
+});

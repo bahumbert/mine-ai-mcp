@@ -1,4 +1,4 @@
-import type { Bot } from "mineflayer";
+import type { Bot, EquipmentDestination } from "mineflayer";
 
 /** The hotbar's first and last window slots (`simple_inventory.js` QUICK_BAR_START and the nine after it). */
 const HOTBAR_START = 36;
@@ -18,6 +18,17 @@ export async function emptyHandWithoutToss(bot: Bot): Promise<boolean> {
   if (!bot.heldItem) return true;
   if (!handEmptiesWithoutToss(bot)) return false;
   await bot.unequip("hand");
+  return true;
+}
+
+/**
+ * Take a worn armour piece or the off-hand item off into an empty inventory slot. False, and nothing sent, when there is
+ * no empty slot: Mineflayer's `disrobe` would then toss the stack (`inventory.js:774-779`). Never "hand": that is
+ * `emptyHandWithoutToss`.
+ */
+export async function takeOffWorn(bot: Bot, place: Exclude<EquipmentDestination, "hand">): Promise<boolean> {
+  if ((bot.inventory.firstEmptyInventorySlot() ?? null) === null) return false;
+  await bot.unequip(place);
   return true;
 }
 

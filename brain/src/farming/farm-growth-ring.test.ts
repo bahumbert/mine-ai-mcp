@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { LEVELING_LABEL } from "../skills/protected-areas.ts";
+import { BodyStopped } from "../runtime-stopped.ts";
 import { growFarm } from "./farm-growth.ts";
 import { farmBox, farmPlot } from "./plot.ts";
 import { FARM_CENTRE, KNOWN, SICKLE, STONE_HOE, beforeSubmit, calls, farmScene, farmStep, landUntouched, ownBoxes, plotRows, releasedIds, tends } from "./farm-growth-scene.test.ts";
@@ -116,7 +117,7 @@ test("g20 with no hoe carried, the growth is named as a get_items step to take; 
   // A house of its own, so only the growth's outcome keeps a new farm from being made (plan row n11).
   const { result, remembered } = await farmStep(runtime, { ownHouses: undefined });
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /; it could grow to 5x5 with a hoe: get_items wooden_hoe 1$/u);
+  assert.match(result.status === "done" ? result.detail : "", /; it could grow to 5x5 with a hoe: get_items wooden_hoe 1; no new farm was made[^;]*$/u);
   assert.equal(runtime.plotRequests.length, 0);
   assert.equal(tends(runtime).length, 1);
   assert.equal(calls(runtime, "build_structure").length, 0);
@@ -218,6 +219,30 @@ test("g21 a step with grow false, 16 seeds carried: one tend, the detail is the 
   assert.equal(tends(runtime).length, 1);
   assert.equal(calls(runtime, "protect_region").length, 0);
   assert.doesNotMatch(result.status === "done" ? result.detail : "", /grew it|stays|could not|with a hoe/u);
+});
+
+test("g21b a tend whose last protected-regions read fails is done with its own answer: the read only adds a note, so the failure does not end the tend", async () => {
+  const runtime = await farmScene([STONE_HOE, { name: "wheat_seeds", count: 24 }]);
+  const read = runtime.protectedRegions.bind(runtime);
+  runtime.protectedRegions = () => {
+    if (tends(runtime).length === 1) throw new Error("runtime connection lost");
+    return read();
+  };
+  const { result } = await farmStep(runtime, {}, [KNOWN], { skill: "farm", size: 3, grow: false });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(tends(runtime).length, 1);
+  assert.doesNotMatch(result.status === "done" ? result.detail : "", /no new farm was made/u);
+});
+
+test("g21c a tend whose last protected-regions read finds the body stopped still ends as stopped: the body's stop is not swallowed by the note", async () => {
+  const runtime = await farmScene([STONE_HOE, { name: "wheat_seeds", count: 24 }]);
+  const read = runtime.protectedRegions.bind(runtime);
+  runtime.protectedRegions = () => {
+    if (tends(runtime).length === 1) throw new BodyStopped("[RUNTIME_STOPPED] the body is gone");
+    return read();
+  };
+  // Control: the stop reaches the caller as it is, the way every stopped body's does.
+  await assert.rejects(farmStep(runtime, {}, [KNOWN], { skill: "farm", size: 3, grow: false }), BodyStopped);
 });
 
 test("g22 no seeds before the first tend and 20 after it (the tend brings them): the farm grows to 5x5 from the seeds it has then", async () => {

@@ -2,12 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
-import { plotPlaces, type Plot } from "../land/plots.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
+import { plotPlaces } from "../land/places.ts";
+import type { Plot } from "../land/plots.ts";
+import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { FACING_VECTOR, type Facing } from "./blueprint.ts";
 import { planPen, type PenPlan } from "./pen.ts";
-import { choosePenSite, penFacing, penSpotsReadBox } from "./pen-site.ts";
+import { choosePenSite, penFacing, penSitesBox, penSpotsReadBox, supportsStay } from "./pen-site.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const key = ({ x, y, z }: Position): string => `${x},${y},${z}`;
@@ -197,4 +198,44 @@ test("regions are kept out by the spots the land offers: the pen goes to the fir
   assert.deepEqual(expectPlan(await choose(new FakeRuntime(), offered([cube("self")]))).gate, at(-16, 64, 0), "an own box holding the whole plot does not block");
   assert.deepEqual(offered([cube("Xena")]), [], "another owner's cube blocks every spot");
   assert.deepEqual(offered([cube("self")], ""), [], "with no name the cube blocks as another's");
+});
+
+/** The read of the sole site's box: the ground `supportsStay` is given for the pen. */
+async function soleRead(runtime: FakeRuntime): Promise<BlockArea> {
+  const box = penSitesBox([SOLE])!;
+  return runtime.blocksIn(box.min, box.max);
+}
+
+const filledSet = (cells: readonly Position[]): ReadonlySet<string> => new Set(cells.map(({ x, y, z }) => areaKey(x, y, z)));
+
+test("supportsStay: a fence-row cell over stairs is refused, over ground it is kept", async () => {
+  const runtime = onlySite(SOLE);
+  assert.equal(supportsStay(await soleRead(runtime), SOLE, filledSet([])), true, "valid control");
+  runtime.world.set(key(at(-2, 63, -3)), "oak_stairs"); // under the ring cell (-2,64,-3)
+  assert.equal(supportsStay(await soleRead(runtime), SOLE, filledSet([])), false);
+});
+
+test("supportsStay: air under a fence-row cell is refused, unless levelling fills that cell", async () => {
+  const runtime = onlySite(SOLE);
+  runtime.world.set(key(at(-2, 63, -3)), "air");
+  assert.equal(supportsStay(await soleRead(runtime), SOLE, filledSet([])), false);
+  assert.equal(supportsStay(await soleRead(runtime), SOLE, filledSet([at(-2, 63, -3)])), true, "filled: the plan puts ground there");
+});
+
+test("supportsStay: leaves under a fence-row cell are refused", async () => {
+  const runtime = onlySite(SOLE);
+  runtime.world.set(key(at(-2, 63, -3)), "oak_leaves");
+  assert.equal(supportsStay(await soleRead(runtime), SOLE, filledSet([])), false);
+});
+
+test("supportsStay: a cell whose ground is not read is kept", async () => {
+  const runtime = onlySite(SOLE);
+  runtime.world.set(key(at(-2, 63, -3)), "unloaded");
+  assert.equal(supportsStay(await soleRead(runtime), SOLE, filledSet([])), true);
+});
+
+test("supportsStay: stairs under a gate's outside cell are refused", async () => {
+  const runtime = onlySite(SOLE);
+  runtime.world.set(key(at(0, 63, -1)), "oak_stairs"); // under the outside cell (0,64,-1) of the gate (0,64,-2)
+  assert.equal(supportsStay(await soleRead(runtime), SOLE, filledSet([])), false);
 });

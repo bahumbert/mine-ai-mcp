@@ -2,7 +2,7 @@
 // Registered by ./index.ts. Each body runs on the store's connection; its args are structured-clone data and its
 // rows are parsed by the caller (`protected-regions.ts`).
 import type { DatabaseSync } from "node:sqlite";
-import { decidePlot, landCount, MAX_LANDS, type LandRow, type PlotBox, type PlotKind } from "../../world/plots.js";
+import { decidePlot, insideColumns, landCount, MAX_LANDS, sameOwner, type LandRow, type PlotKind } from "../../world/plots.js";
 import { defineBotDataOperation, rows } from "../bot-data-operations.js";
 import type { PlotRegionRequest, RegionRequest } from "../protected-regions.js";
 import type { SqlBotDataRow } from "../sql-bot-data.js";
@@ -104,7 +104,7 @@ function decideBox(database: DatabaseSync, { request, createdAt, maxSide }: Prot
   const side = Math.max(request.max.x - request.min.x, request.max.y - request.min.y, request.max.z - request.min.z) + 1;
   if (side > maxSide) return { kind: "too_large", side };
   // Protecting a house again on resume, after a restart or twice by mistake changes nothing. The owner is compared
-  // as `sameOwner` (world/protected-regions.ts) compares it: lower-cased, in JavaScript.
+  // with `sameOwner` (world/plots.ts), as every reader compares owners.
   const sameBox = rows(
     database,
     `SELECT region_id, owner FROM protected_regions
@@ -112,8 +112,7 @@ function decideBox(database: DatabaseSync, { request, createdAt, maxSide }: Prot
       ORDER BY region_id`,
     [request.dimension, request.min.x, request.min.y, request.min.z, request.max.x, request.max.y, request.max.z],
   );
-  const owner = request.owner.toLowerCase();
-  const existing = sameBox.find((region) => String(region.owner).toLowerCase() === owner);
+  const existing = sameBox.find((region) => sameOwner(String(region.owner), request.owner));
   if (existing !== undefined) return { kind: "existing", regionId: Number(existing.region_id) };
   const all = landRows(database);
   let landId: number | null = null;
@@ -123,7 +122,7 @@ function decideBox(database: DatabaseSync, { request, createdAt, maxSide }: Prot
     // A built box takes the land of the plot it is in: `land` must name this owner's plot in this dimension (a missing
     // id, a box or another owner's row is no plot of the land), and the box's columns must lie in that plot.
     const plot = all.find((row) => row.regionId === request.land);
-    if (plot === undefined || plot.plot === undefined || plot.dimension !== request.dimension || plot.owner.toLowerCase() !== owner) {
+    if (plot === undefined || plot.plot === undefined || plot.dimension !== request.dimension || !sameOwner(plot.owner, request.owner)) {
       return { kind: "land_not_plot", regionId: request.land };
     }
     if (!insideColumns({ min: request.min, max: request.max }, plot)) {
@@ -193,12 +192,6 @@ function insertRegion(database: DatabaseSync, region: NewRegion): number {
   );
   if (!row) throw new Error("Protected region insert returned no stored row.");
   return Number(row.region_id);
-}
-
-/** Whether `box` lies inside `outer`, both corners inclusive. */
-/** A built box lies in its plot's columns (x and z); its height is free, as the plan says. */
-function insideColumns(box: { readonly min: PlotBox["min"]; readonly max: PlotBox["max"] }, outer: PlotBox): boolean {
-  return box.min.x >= outer.min.x && box.min.z >= outer.min.z && box.max.x <= outer.max.x && box.max.z <= outer.max.z;
 }
 
 /** The stored rows as the plot rule reads them. */

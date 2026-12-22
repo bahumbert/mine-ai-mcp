@@ -4,7 +4,7 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { PenReadRuntime } from "../agent/pen-census-fixtures.test.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
-import { buildLevel } from "../land/plots.ts";
+import { buildLevel } from "../land/build-level.ts";
 import { LandSurvey } from "../land/survey.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -88,7 +88,7 @@ const held = async (rigged: Rig, kind: "pen" | "farm", side: "west") => {
 
 test("a pen goes on the named place, its plot reserved there and its gate toward the land", async () => {
   const rigged = rig();
-  assert.deepEqual(await rigged.run(build(5, { beside: "home", side: "east" })), { status: "done", detail: `pen of size 5 built at gate x=15 y=64 z=0; the gates were not read; add "animal":"<id>" to build a new pen for one kind` });
+  assert.deepEqual(await rigged.run(build(5, { beside: "home", side: "east" })), { status: "done", built: true, detail: `pen of size 5 built at gate x=15 y=64 z=0; the gates were not read` });
   assert.deepEqual(pens(rigged.runtime.areas).map((area) => area.plot?.centre), [EAST]);
   const [pen] = pens(rigged.runtime.areas);
   const [box] = boxesLabelled(rigged.runtime.areas, "pen");
@@ -371,6 +371,36 @@ test("a stop while a place no survey judged turns uneven judges nothing: stopped
     return outcome;
   };
   assert.deepEqual(await rigged.run(build(5, { side: "west" })), { status: "stopped" });
+  assert.equal(await held(rigged, "pen", "west"), false);
+});
+
+/** Stairs one row under the west pen's first ring cell: its ground refuses the fence, and levelling cannot fill it. */
+function stairsUnderRing(rigged: Rig): void {
+  rigged.runtime.world.set(key(at(WEST_PEN.ring[0]!.x, 63, WEST_PEN.ring[0]!.z)), "oak_stairs");
+}
+
+test("a ground that levelling cannot make hold the fence is refused before any digging, and the place is held", async () => {
+  const rigged = rig();
+  stairsUnderRing(rigged);
+  const result = await rigged.run(build(5, { side: "west" }));
+  assert.deepEqual(result, { status: "failed", detail: "the ground at gate x=-15 y=64 z=0 cannot be made flat, dry and clear by leveling: send pen build again for another place" });
+  assert.deepEqual(builtCells(rigged).filter((cell) => cell.block_name === "air"), [], "no cell dug");
+  assert.equal(rigged.runtime.submitted.some((call) => call.tool === "build_structure"), false, "nothing built, the fence not begun");
+  assert.equal(await held(rigged, "pen", "west"), true);
+});
+
+test("a stop while the levelling plan is read after a ground check is stopped, and holds no place", async () => {
+  const rigged = rig();
+  stairsUnderRing(rigged);
+  // Stop only at the levelling plan's read of the reserved pen (`readLevelArea`): the earlier `blockKinds` calls are the bill and the survey's counts.
+  const kinds = rigged.runtime.blockKinds.bind(rigged.runtime);
+  rigged.runtime.blockKinds = async (names) => {
+    if (names.includes("oak_stairs") && boxesLabelled(rigged.runtime.areas, "pen").length > 0) rigged.controller.abort();
+    return kinds(names);
+  };
+  assert.deepEqual(await rigged.run(build(5, { side: "west" })), { status: "stopped" });
+  assert.deepEqual(rigged.runtime.areas.map((area) => area.plot?.kind), ["home"]);
+  assert.equal(rigged.kept.pen, null);
   assert.equal(await held(rigged, "pen", "west"), false);
 });
 

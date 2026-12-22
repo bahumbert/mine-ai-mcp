@@ -35,6 +35,29 @@ test("a work call of a bot whose home is 795 blocks away offers the pen line: th
   } finally { await h.stop(); }
 });
 
+test("a work call's input carries the farm notes, the pens and the home, which a farm or pen step is checked against (plan 2026-12-22-one-farm-per-order a2 Tasks a2-3 and a2-5)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const farm = { crop: "wheat_seeds", size: 3, centre: { x: 17, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } };
+  const pen = { state: "ready" as const, box: { min: { x: -3, y: 63, z: 14 }, max: { x: 3, y: 65, z: 20 } }, gate: { x: 0, y: 64, z: 14 }, gates: 2 as const, facing: "north" as const, size: 5, dimension: "overworld", madeAt: "t0", homeDoor: { x: 0, y: 64, z: 0 } };
+  h.agent["memory"].farms.push(farm);
+  h.agent["memory"].setHome(farHome());
+  // Saved as a note: the agent's start reads its pens back from its notes.
+  assert.equal(await h.agent["memory"].savePen(pen), true);
+  ordinary(h);
+  h.action.reply(HOME);
+  const next = h.mind.next.bind(h.mind);
+  const seen: Parameters<typeof next>[0][] = [];
+  h.mind.next = (input, signal) => { seen.push(input); return next(input, signal); };
+  try {
+    await h.start();
+    await reaches(clock, () => seen.some((input) => input.situation === undefined));
+    const work = seen.find((input) => input.situation === undefined)!;
+    assert.deepEqual([work.farms, work.pens, work.home], [[farm], [pen], farHome()]);
+  } finally { await h.stop(); }
+});
+
 test("a work call of a bot with no home does not offer the pen line (plan 2026-12-19-animal-farm-pen-a4 f4)", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

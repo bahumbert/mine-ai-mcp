@@ -16,10 +16,15 @@ export type { CraftMaterial, CraftPlanEvidence, CraftStep, RequestedCraftItem } 
 
 export const CRAFT_ITEM = "craft_item" as const;
 export const CRAFT_ITEM_DESCRIPTION =
-  "Recursively craft every requested item from one shared inventory plan. When a recipe needs a crafting table and none is in reach, a carried one is placed on a cell chosen beside the bot. With temporary_workstation=true, a crafting table standing on the home plot is used where it stands (nothing is placed); otherwise it requires a carried table and recovers it after the whole batch (one set down inside your home plot stays there for later use). Reports the selected recipe trees and missing leaf materials without gathering resources.";
+  "Recursively craft every requested item from one shared inventory plan. When a recipe needs a crafting table and none is in reach, a carried one is placed on a cell chosen beside the bot. With temporary_workstation=true, while the bot stands in its home plot a crafting table standing there is used where it stands (nothing is placed); otherwise a batch that needs a table requires a carried one and recovers it after the whole batch (one set down inside your home plot stays there for later use). A batch that needs no table is crafted without one. Reports the selected recipe trees and missing leaf materials without gathering resources.";
+
+/** craft_item's own text for the flag: a table is needed only when the batch needs one (`smelt_item` keeps the shared text). */
+const craftTemporaryWorkstationInputSchema = temporaryWorkstationInputSchema.describe(
+  "Use a crafting table for this call when the batch needs one. While the bot stands in its home plot, a crafting table already standing on the home plot is used where it stands, and nothing is placed. Otherwise a carried one is placed for this call and collected before returning; one set down inside your home plot stays there for later use. A batch that can be crafted without a table places none. Cancellation can leave the table behind. Fails if the batch needs a table and none is standing on the home plot or carried.",
+);
 
 export const craftItemInputSchema = craftingRequestInputSchema.extend({
-  temporary_workstation: temporaryWorkstationInputSchema,
+  temporary_workstation: craftTemporaryWorkstationInputSchema,
 });
 export interface CraftItemRequest extends CraftingRequest {
   readonly temporaryWorkstation?: boolean;

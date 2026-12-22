@@ -1,5 +1,6 @@
 // What an explore says after its walk: where she ended, the water crossed, what she looked for, and the way to what she knows of it.
 import { TEMPT_RANGE } from "#src/actions/lead-animals/lead-constants.js";
+import { placeText } from "#src/world/place-text.js";
 import type { Step } from "../actions.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import { animalMobs } from "../animals-nearby.ts";
@@ -207,7 +208,7 @@ export async function blockHintOffering(context: SkillContext, block: string, fr
   const offered = open !== undefined && !planted;
   if ("situation" in nearest && nearest.situation !== undefined) {
     const situation = nearest.situation === "under_water" ? "under water" : "roofed over";
-    return { text: `the nearest ${block} you know of lies ${situation} at ${nearest.x} ${nearest.y} ${nearest.z}${open === undefined ? "" : `; the nearest in the open is ${trip}`}`, offered };
+    return { text: `the nearest ${block} you know of lies ${situation} at ${placeText(nearest)}${open === undefined ? "" : `; the nearest in the open is ${trip}`}`, offered };
   }
   if ("sky" in nearest && notOpen(nearest)) {
     const tail = deathTail(await context.runtime.status(), nearest);
