@@ -1,14 +1,15 @@
 // pen-plot: a pen's plot (plan 2026-12-21-land-plots-w2 Task 10): its place on the land, the reservation, the levelling, the give-back.
+import { isAir } from "../../../src/world/block-classification.ts";
 import { PEN_SIZES, type PenPlan } from "../building/pen.ts";
-import { choosePenSite, isFlatSite, penPlanBeside, penSitesBox, penSpotsReadBox, type IsJudged } from "../building/pen-site.ts";
+import { choosePenSite, isFlatSite, penPlanBeside, penSitesBox, penSpotsReadBox, supportsStay, type IsJudged } from "../building/pen-site.ts";
 import { buildLevel } from "../land/build-level.ts";
 import { findPlot, type PlotWish } from "../land/places.ts";
 import type { Plot } from "../land/plots.ts";
 import { protectBuilt, protectPlot, releasePlot } from "../land/reserve.ts";
 import type { KnownPen } from "../memory.ts";
-import type { BlockArea, BotRuntime, Position } from "../runtime-client.ts";
+import { areaKey, type BlockArea, type BotRuntime, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { levelZone } from "./level-zone.ts";
+import { levelZone, planLevelFor } from "./level-zone.ts";
 import { PEN_LABEL, PEN_REASON, cellText, fail, penPlotOf, penStep, penWords, regionOf } from "./pen-note.ts";
 import { releaseArea } from "./protect-area.ts";
 
@@ -95,6 +96,13 @@ export async function prepareGround(context: SkillContext, site: PenSite, ownReg
   if (!site.judged) return holdPlace(context, site, `the ground at gate ${gate} is no longer flat, dry and clear`, pen);
   const size = site.plan.inside.max.x - site.plan.inside.min.x + 1;
   const { zone, level, options } = buildLevel("pen", site.middle, size);
+  const { plan, area, floating } = await planLevelFor(context.runtime, zone, level, options);
+  if (context.signal.aborted) return { status: "stopped" };
+  // A ground the levelling leaves unable to hold the fence is refused before any digging (plan 2026-12-22 Task 5).
+  const filled = new Set(plan.batches.flat().filter((cell) => !isAir({ name: cell.block })).map(({ x, y, z }) => areaKey(x, y, z)));
+  if (!floating && !supportsStay(area, site.plan, filled)) {
+    return holdPlace(context, site, `the ground at gate ${gate} cannot be made flat, dry and clear by leveling`, pen);
+  }
   let groundRefused = false;
   const onGroundRefused = (): void => {
     groundRefused = true;

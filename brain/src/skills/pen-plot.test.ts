@@ -374,6 +374,36 @@ test("a stop while a place no survey judged turns uneven judges nothing: stopped
   assert.equal(await held(rigged, "pen", "west"), false);
 });
 
+/** Stairs one row under the west pen's first ring cell: its ground refuses the fence, and levelling cannot fill it. */
+function stairsUnderRing(rigged: Rig): void {
+  rigged.runtime.world.set(key(at(WEST_PEN.ring[0]!.x, 63, WEST_PEN.ring[0]!.z)), "oak_stairs");
+}
+
+test("a ground that levelling cannot make hold the fence is refused before any digging, and the place is held", async () => {
+  const rigged = rig();
+  stairsUnderRing(rigged);
+  const result = await rigged.run(build(5, { side: "west" }));
+  assert.deepEqual(result, { status: "failed", detail: "the ground at gate x=-15 y=64 z=0 cannot be made flat, dry and clear by leveling: send pen build again for another place" });
+  assert.deepEqual(builtCells(rigged).filter((cell) => cell.block_name === "air"), [], "no cell dug");
+  assert.equal(rigged.runtime.submitted.some((call) => call.tool === "build_structure"), false, "nothing built, the fence not begun");
+  assert.equal(await held(rigged, "pen", "west"), true);
+});
+
+test("a stop while the levelling plan is read after a ground check is stopped, and holds no place", async () => {
+  const rigged = rig();
+  stairsUnderRing(rigged);
+  // Stop only at the levelling plan's read of the reserved pen (`readLevelArea`): the earlier `blockKinds` calls are the bill and the survey's counts.
+  const kinds = rigged.runtime.blockKinds.bind(rigged.runtime);
+  rigged.runtime.blockKinds = async (names) => {
+    if (names.includes("oak_stairs") && boxesLabelled(rigged.runtime.areas, "pen").length > 0) rigged.controller.abort();
+    return kinds(names);
+  };
+  assert.deepEqual(await rigged.run(build(5, { side: "west" })), { status: "stopped" });
+  assert.deepEqual(rigged.runtime.areas.map((area) => area.plot?.kind), ["home"]);
+  assert.equal(rigged.kept.pen, null);
+  assert.equal(await held(rigged, "pen", "west"), false);
+});
+
 test("a pen is asked for within 48 blocks of the home's land: at a second house it is refused with the way", async () => {
   const far = rig({ position: at(200, 64, 0) });
   far.runtime.seedLand({ home: HOME.door });
