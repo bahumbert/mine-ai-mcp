@@ -328,11 +328,13 @@ export async function leavePen(run: Run, frame: PenFrame, openedGates: LeadCell[
 
 /**
  * A stop that is not an abort, met while the call has opened gates: each gate it opened that the body is not in is shut (a stalled stop shuts nothing: no answer would
- * come). The gate the body is in stays open and goes to the navigator (`handOpenGates`). The words of a pen stop then get what the gates read now (`withPenState`).
+ * come). The gate the body is in stays open and goes to the navigator (`handOpenGates`). The words of a pen stop then get what the gates read now (`withPenState`), and a stalled one its next step last (`stalledNext`).
  */
 async function settleStop(run: Run, frame: PenFrame, stop: Stop, openedGates: LeadCell[]): Promise<Stop> {
   if (!(isPenStop(stop) && stop.stalled)) await shutOpenedAtStop(run, frame, openedGates);
-  return isPenStop(stop) ? { error: withPenState(run.tally, stop.raw) } : stop;
+  if (!isPenStop(stop)) return stop;
+  const text = withPenState(run.tally, stop.raw);
+  return { error: stop.stalled ? text + leadAnimalsOutcomes.stalledNext : text };
 }
 
 /**

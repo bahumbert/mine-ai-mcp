@@ -367,7 +367,7 @@ async function walkLeg(run: Run, cell: LeadCell): Promise<Stop | null> {
 /** The wait for the followers and their assessment: the stop when the server's clock stopped in it, or null. */
 async function waitForLeg(run: Run): Promise<Stop | null> {
   const waited = await waitAndAssess(run, "waiting");
-  return waited.end === "stalled" || waited.end === "wall" ? { error: leadAnimalsOutcomes.stalled(whereOf(run.bot), followedOf(run.tally)) } : null;
+  return waited.end === "stalled" || waited.end === "wall" ? { error: leadAnimalsOutcomes.stalled(whereOf(run.bot), followedOf(run.tally)) + leadAnimalsOutcomes.stalledNext } : null;
 }
 
 /**

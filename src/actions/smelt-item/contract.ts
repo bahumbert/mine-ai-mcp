@@ -90,6 +90,9 @@ export const smeltItemAnnotations = {
   openWorldHint: true,
 } satisfies ToolAnnotations;
 
+/** The step a stop ends with when the count is still short: none at the full count, since the same text ends a succeeded smelt (`stoppedAttempt`). */
+const shortOfCount = (produced: number, requested: number, step: string): string => (produced < requested ? ` ${step}` : "");
+
 export const smeltItemOutcomes = {
   notSmeltable: (item: string, inputs: readonly string[]) =>
     `[SMELT_NOT_SMELTABLE] ${item} has no smelting recipe${inputs.length ? `; it is smelted from ${inputs.join(", ")}` : ""}. Use view_smelting_recipes to find a valid input.`,
@@ -113,9 +116,9 @@ export const smeltItemOutcomes = {
   executionFailed: (cause: unknown) =>
     `[SMELT_EXECUTION_FAILED] The furnace transaction stopped: ${cause instanceof Error ? cause.message : String(cause)}`,
   stalled: (produced: number, requested: number, raw: number, fuel: number, progress: number | null) =>
-    `[SMELT_STALLED] Furnace cook progress stopped at ${progress === null ? "unknown" : `${Math.round(progress * 100)}%`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.`,
+    `[SMELT_STALLED] Furnace cook progress stopped at ${progress === null ? "unknown" : `${Math.round(progress * 100)}%`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.${shortOfCount(produced, requested, "Smelt the raw items again for what is left, with another furnace if this one stops again.")}`,
   fuelStarved: (produced: number, requested: number, raw: number, fuel: number) =>
-    `[SMELT_FUEL_STARVED] Furnace fuel was exhausted with input remaining; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.`,
+    `[SMELT_FUEL_STARVED] Furnace fuel was exhausted with input remaining; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.${shortOfCount(produced, requested, "Smelt the raw items again with more fuel.")}`,
   safetyTimeout: (produced: number, requested: number, raw: number, fuel: number, progress: number | null) =>
-    `[SMELT_SAFETY_TIMEOUT] Furnace transaction reached its outer safety limit at ${progress === null ? "unknown progress" : `${Math.round(progress * 100)}% progress`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.`,
+    `[SMELT_SAFETY_TIMEOUT] Furnace transaction reached its outer safety limit at ${progress === null ? "unknown progress" : `${Math.round(progress * 100)}% progress`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.${shortOfCount(produced, requested, "Smelt the raw items again.")}`,
 } as const;

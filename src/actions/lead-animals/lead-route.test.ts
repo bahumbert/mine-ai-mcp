@@ -203,7 +203,7 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const stalled = await f.run({ animal: "cow", to: TO });
     assert.equal(stalled.status, "failed");
-    assert.match(stalled.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=0 y=64 z=0; 2 following/u);
+    assert.match(stalled.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=0 y=64 z=0; 2 following; the server is lagging: wait a moment, then lead again$/u);
     assert.equal(f.legs.length, 0);
     f.harness.server.resume();
     const next = await f.run({ animal: "cow", to: TO });

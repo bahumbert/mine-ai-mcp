@@ -308,7 +308,7 @@ for (const tps of RATES) {
     const result = await pending;
     assert.equal(result.status, "failed");
     // The food is still in the hand here (the stop comes before the walk out), so the text is the food form of the gates-open clause.
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=4 y=64 z=14; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=4 y=64 z=14; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen; the server is lagging: wait a moment, then lead again$/u);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     assert.equal(result.food, "wheat");
   });
@@ -517,7 +517,7 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const result = await pending;
     assert.equal(result.status, "failed", JSON.stringify(result));
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at .*; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at .*; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen; the server is lagging: wait a moment, then lead again$/u);
     assert.ok(!uses.heard.some((use) => use.endsWith(" open")), "no shut use: no answer would come from a stopped server");
     assert.deepEqual(f.leftOpen, [GATES], "both gates the call opened are handed");
   });

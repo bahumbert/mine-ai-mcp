@@ -247,7 +247,7 @@ for (const tps of RATES) {
     const result = await f.run({ animal: "cow", to: TO });
     const waited = f.harness.clock.now() - started;
     assert.equal(result.status, "failed");
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=5 y=64 z=0; 2 following/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=5 y=64 z=0; 2 following; the server is lagging: wait a moment, then lead again$/u);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     // The wait's own backstop: 3 x (FOLLOW_WAIT + 20 ticks) at 50 ms, which is before the 20 s still-age bound (`serverPacedWallMs`).
     const bound = serverPacedWallMs(FOLLOW_WAIT);

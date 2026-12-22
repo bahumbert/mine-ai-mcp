@@ -244,6 +244,8 @@ export const leadAnimalsOutcomes = {
   unreachable: (goal: LeadCell, reason: string, followed: number, lost: number) => `[LEAD_UNREACHABLE] could not walk to ${placeText(goal)}: ${reason}; ${followed} following, ${lost} lost`,
   detour: (goal: LeadCell, blocks: number) => `[LEAD_DETOUR] the way to ${placeText(goal)} is ${blocks.toFixed(1)} blocks round; the animals cannot follow so far`,
   stalled: (where: LeadCell, followed: number) => `[LEAD_SERVER_STALLED] the server's clock stopped at ${placeText(where)}; ${followed} following`,
+  /** Added last to a stalled stop, after the pen state a pen stop carries (`lead-animals.ts` waitForLeg, `lead-pen.ts` settleStop). */
+  stalledNext: "; the server is lagging: wait a moment, then lead again",
   penTooSmall: (width: number, depth: number) =>
     `[LEAD_PEN_TOO_SMALL] the pen's inside is ${width} by ${depth}; leading animals in and out of a pen needs at least ${PEN_MIN_INSIDE} by ${PEN_MIN_INSIDE} with the gate in the middle of a side (in a narrower one the way out passes the animals)`,
   penTooLarge: (width: number, depth: number) =>
