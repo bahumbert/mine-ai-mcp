@@ -62,18 +62,26 @@ test("a receipt with joined 1 says the animal that walked in, and the cows outsi
   // The nearest one is listed last, so a reading of the first cell alone fails here.
   const cows = [at(3, 64, 4), at(0, 64, 6), at(0, 64, 4)];
   const rigged = bringing({ ...LED, joined: 1, others: cows });
-  assert.deepEqual(await rigged.run(), { status: "done", detail: "led 1 cow into the pen (0 lost), 1 more walked in; the gates read shut; 3 more cow outside your pen, the nearest 5 blocks from its gate at x=0 y=64 z=-1" });
+  assert.deepEqual(await rigged.run(), { status: "done", detail: "led 1 cow into the pen (0 lost), 1 more walked in; the gates read shut; 3 more cow outside your pen, the nearest 5 blocks from its gate at x=0 y=64 z=-1, at x=0 y=64 z=4: pen do:\"bring\" sent again leads those within 10.05 blocks of you while you are within 48 blocks of the gate" });
 });
 
 test("an outside cow at 58 blocks is within the reach of a bring from this pen and one at 59 is not (PEN_READ_RANGE + TEMPT_RANGE is 58.05)", async () => {
   // Reach: horizontal distance rounded, at most 58; 59 blocks is beyond it. The pen's gate is (0,64,-1), so the cells are 58 and 59 blocks south of it.
   const rigged = bringing({ ...LED, others: [at(0, 64, 57), at(0, 64, 58)] });
-  assert.deepEqual(await rigged.run(), { status: "done", detail: "led 1 cow into the pen (0 lost); the gates read shut; 1 more cow outside your pen, the nearest 58 blocks from its gate at x=0 y=64 z=-1" });
+  assert.deepEqual(await rigged.run(), { status: "done", detail: "led 1 cow into the pen (0 lost); the gates read shut; 1 more cow outside your pen, the nearest 58 blocks from its gate at x=0 y=64 z=-1, at x=0 y=64 z=57: pen do:\"bring\" sent again leads those within 10.05 blocks of you while you are within 48 blocks of the gate" });
 });
 
 test("a joined animal with the gates not read says so: the joined text keeps its place before the gates clause", async () => {
   const rigged = bringing({ ...LED, joined: 1, gateOpen: null });
   assert.deepEqual(await rigged.run(), { status: "done", detail: "led 1 cow into the pen (0 lost), 1 more walked in; the gates were not read" });
+});
+
+test("two outside cows at the same distance: the first of them in the answer is named, and one beyond the reach alone gets no pen do clause", async () => {
+  const tied = bringing({ ...LED, others: [at(0, 64, -6), at(0, 64, 4)] });
+  assert.deepEqual(await tied.run(), { status: "done", detail: "led 1 cow into the pen (0 lost); the gates read shut; 2 more cow outside your pen, the nearest 5 blocks from its gate at x=0 y=64 z=-1, at x=0 y=64 z=-6: pen do:\"bring\" sent again leads those within 10.05 blocks of you while you are within 48 blocks of the gate" });
+
+  const beyond = bringing({ ...LED, others: [at(0, 64, 58)] });
+  assert.deepEqual(await beyond.run(), { status: "done", detail: "led 1 cow into the pen (0 lost); the gates read shut" });
 });
 
 test("a lead that brought no follower in but walked one in is not 'none came in': the count is inside plus joined", async () => {
@@ -88,7 +96,7 @@ test("a lead that brought no follower in but walked one in is not 'none came in'
 test("a bring from a pen of one kind names it by that kind: the outside cows, the nearest one of a refusal and a note that cannot be saved (plan 2026-12-22-level6-d-fixes-brain B10, s12 S2 test 3)", async () => {
   // A cow led into a sheep pen: the answer says which pen, from the pen and not from the step's animal.
   const led = bringing({ ...LED, others: [at(0, 64, 4)] }, "sheep");
-  assert.deepEqual(await led.run(), { status: "done", detail: "led 1 cow into the pen (0 lost); the gates read shut (your sheep pen); 1 more cow outside your sheep pen, the nearest 5 blocks from its gate at x=0 y=64 z=-1" });
+  assert.deepEqual(await led.run(), { status: "done", detail: "led 1 cow into the pen (0 lost); the gates read shut (your sheep pen); 1 more cow outside your sheep pen, the nearest 5 blocks from its gate at x=0 y=64 z=-1, at x=0 y=64 z=4: pen do:\"bring\" sent again leads those within 10.05 blocks of you while you are within 48 blocks of the gate" });
 
   const unsaved = bringing(LED, "cow", { saves: false });
   assert.deepEqual(await unsaved.run(), { status: "done", detail: "led 1 cow into the pen (0 lost); the gates read shut (your cow pen); the note of your cow pen could not be saved" });
