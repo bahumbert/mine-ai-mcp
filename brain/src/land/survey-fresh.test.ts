@@ -6,6 +6,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { REFUSAL_HOLD_MS } from "../farming/site.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { Step } from "../actions.ts";
 import { FakeRuntime } from "../testing.ts";
 import { landNear, ownPlots, plotPlaces, type Plot, type PlotSide } from "./plots.ts";
 import { LAND_COUNTS, LAND_JUDGE_MAX_MS, LAND_SURVEY_MS, LandSurvey } from "./survey.ts";
@@ -54,21 +55,43 @@ test("counts are kept at 29 min 59 s and counted again at 30 min", async () => {
 test("a build ending 13 blocks outside the land's box makes it stale, 14 does not", async () => {
   const { survey, judge, landId } = await homeLand();
   await judge();
-  survey.stepEnded("build", { x: 24, y: 64, z: 0 }, false);
+  const build: Step = { skill: "build", structure: "house", size: "small" };
+  survey.stepEnded(build, { x: 24, y: 64, z: 0 }, false);
   assert.equal(survey.isStale("farm", landId), false);
-  survey.stepEnded("build", { x: 0, y: 64, z: -24 }, false);
+  survey.stepEnded(build, { x: 0, y: 64, z: -24 }, false);
   assert.equal(survey.isStale("farm", landId), false);
-  survey.stepEnded("build", { x: 23, y: 64, z: 23 }, false);
+  survey.stepEnded(build, { x: 23, y: 64, z: 23 }, false);
   assert.equal(survey.isStale("farm", landId), true);
+});
+
+test("a pen step that moves no ground (bring, cull, release) keeps the counts; a pen build makes them stale (plan 2026-12-22-level6-d-fixes-brain Task B6)", async () => {
+  const { survey, judge, landId } = await homeLand();
+  await judge();
+  survey.stepEnded({ skill: "pen", do: "bring", animal: "cow" }, ORIGIN, false);
+  survey.stepEnded({ skill: "pen", do: "cull", animal: "cow", keep: 2 }, ORIGIN, false);
+  survey.stepEnded({ skill: "pen", do: "release" }, ORIGIN, false);
+  assert.equal(survey.isStale("farm", landId), false, "bring, cull and release move no ground");
+  survey.stepEnded({ skill: "pen", do: "build", size: 9 }, ORIGIN, false);
+  assert.equal(survey.isStale("farm", landId), true, "a pen build moves ground");
+});
+
+test("a place whose count threw is still listed unread: nothing refused it (plan 2026-12-22-level6-d-fixes-brain Task B6)", async () => {
+  const { runtime, survey, judge, landId } = await homeLand();
+  runtime.blocksIn = async () => {
+    throw new Error("view_blocks timed out");
+  };
+  await judge();
+  const rows = survey.work("farm", landId);
+  assert.ok(rows.length > 0 && rows.every((row) => "unread" in row), JSON.stringify(rows));
 });
 
 test("a tend of a known farm and a step that moves no ground keep the counts; a new farm does not", async () => {
   const { survey, judge, landId } = await homeLand();
   await judge();
-  survey.stepEnded("farm", ORIGIN, true);
-  survey.stepEnded("collect_block", ORIGIN, false);
+  survey.stepEnded({ skill: "farm" }, ORIGIN, true);
+  survey.stepEnded({ skill: "collect_block", block: "stone", count: 1 }, ORIGIN, false);
   assert.equal(survey.isStale("farm", landId), false);
-  survey.stepEnded("farm", ORIGIN, false);
+  survey.stepEnded({ skill: "farm" }, ORIGIN, false);
   assert.equal(survey.isStale("farm", landId), true);
 });
 
@@ -76,7 +99,7 @@ test("a count made before the ground changed is not judged, and work() keeps the
   const { survey, judge, landId } = await homeLand();
   await judge();
   assert.equal(survey.judged("farm", EAST_SPOT), true);
-  survey.stepEnded("level_area", ORIGIN, false);
+  survey.stepEnded({ skill: "level_area", radius: 5 }, ORIGIN, false);
   assert.equal(survey.judged("farm", EAST_SPOT), false);
   assert.ok(sides(survey, landId).includes("east of home"));
 });

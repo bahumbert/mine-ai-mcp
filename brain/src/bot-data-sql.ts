@@ -143,8 +143,8 @@ export const NEIGHBOUR_SPREAD = 4;
  * of the chunk's ground (`room`). An unexplored neighbour is neither; a neighbour of another dimension is neither.
  */
 const roomAroundSql = () => {
-  // The 8 neighbour keys, looked up on the PRIMARY KEY (chunk_key = dimension|x|z, CHECKed by the table): a range on chunk_x
-  // only seeks the unique index's first column and scans every chunk_z in the strip (142 ms per read on 10 000 chunks)
+  // The 8 neighbours are looked up on the UNIQUE (dimension, chunk_x, chunk_z) index: an IN on chunk_x and a range on chunk_z.
+  // A range on chunk_x alone scanned every chunk_z in the strip (142 ms per read on 10 000 chunks; 12-17 ms now)
   const neighbours = "FROM frontier_chunks n JOIN frontier_chunk_ground ng ON ng.chunk_key = n.chunk_key WHERE n.dimension = c.dimension " +
     "AND n.chunk_x IN (c.chunk_x - 1, c.chunk_x, c.chunk_x + 1) AND n.chunk_z BETWEEN c.chunk_z - 1 AND c.chunk_z + 1 AND NOT (n.chunk_x = c.chunk_x AND n.chunk_z = c.chunk_z)";
   const room = `(SELECT COUNT(*) ${neighbours} AND ng.wet_columns = 0 AND ng.lava_columns = 0 AND ng.ground_spread <= ${NEIGHBOUR_SPREAD} AND ABS(ng.ground_y - g.ground_y) <= ${NEIGHBOUR_RISE})`;

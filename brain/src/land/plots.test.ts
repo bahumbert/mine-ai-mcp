@@ -885,3 +885,15 @@ test("a built box stored with no land, when its second protect with the plot's l
   assert.equal(requests[2]?.land, undefined, "the box alone: no land");
   assert.equal(runtime.areas.filter((area) => area.label === "shed").length, 1, "one box stored");
 });
+
+test("a farm step refused twice on a stone or water home names no place to try: no room line (plan 2026-12-22-level6-d-fixes-brain Task B6)", async () => {
+  for (const name of ["stone", "water"] as const) {
+    const { runtime, context, refuse } = surveyed();
+    for (let x = -32; x <= 31; x += 1) for (let z = -32; z <= 31; z += 1) runtime.world.set(`${x},63,${z}`, name);
+    for (let step = 0; step < 2; step += 1) {
+      const result = await findPlot(context, "farm", {}, refuse);
+      assert.ok("refused" in result, name);
+      assert.doesNotMatch(result.refused, /room for a farm/u, `${name}, step ${step}`);
+    }
+  }
+});

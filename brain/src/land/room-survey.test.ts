@@ -108,7 +108,7 @@ for (const row of CAME_TO_NOTHING) {
 test("a change of the ground beside a land ends the hold on its judge (plan 2026-12-21-land-plots-w2 Task 13)", async () => {
   const { survey, call } = workCalls(CAME_TO_NOTHING[0]!.arrange);
   assert.equal(await call(), 1);
-  survey.stepEnded("level_area", ORIGIN, false);
+  survey.stepEnded({ skill: "level_area", radius: 5 }, ORIGIN, false);
   assert.equal(await call(), 1);
 });
 
@@ -147,6 +147,20 @@ test("a pen's room is of its own home's land: a home with no plot gets no line f
   runtime.seedLand({ home: ORIGIN });
   const door = { x: 30, y: 64, z: 0 };
   assert.equal(await roomAfterJudge(runtime, offersOf(door, DIM, { dimension: DIM, door }, { farm: false, pen: true }), door), undefined);
+});
+
+test("the room names a land 47 blocks from the bot, not 49 (the reach of the steps, HOME_LIGHT_RANGE 48; plan 2026-12-22-level6-d-fixes-brain Task B6)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  const survey = new LandSurvey();
+  const rooms = new RoomSurvey(hostOf(runtime, survey));
+  const offers = offersOf(ORIGIN, DIM, null, { farm: true, pen: false });
+  rooms.startJudges(offers, DIM, ORIGIN);
+  do await flush(); while (survey.busy("farm"));
+  const areas = await runtime.protectedRegions();
+  const edge = Math.max(...landNear(ownPlots(areas, "self", DIM), ORIGIN).map((plot) => plot.max.x));
+  assert.match(rooms.room(offers, areas, DIM, { x: edge + 47, y: 64, z: 0 }) ?? "no room", /^room for a farm: /u, "47 blocks: named");
+  assert.equal(rooms.room(offers, areas, DIM, { x: edge + 49, y: 64, z: 0 }), undefined, "49 blocks: not named");
 });
 
 test("a pen's judge is not started while its land is out of reach from where the bot stands", async () => {

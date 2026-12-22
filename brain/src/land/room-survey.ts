@@ -55,7 +55,7 @@ export class RoomSurvey {
    */
   stepEnded(step: Step, start: { readonly position: Position; readonly dimension: string }, end: Position, farms: readonly KnownFarm[]): void {
     const tended = step.skill === "farm" && step.beside === undefined && step.side === undefined && farmsInReach(farms, start.position, start.dimension).length > 0;
-    this.host.survey.stepEnded(step.skill, end, tended);
+    this.host.survey.stepEnded(step, end, tended);
   }
 
   /**
@@ -84,7 +84,8 @@ export class RoomSurvey {
     for (const offer of offers) {
       const { here, land } = offerLand(offer, areas, this.host.self, dimension);
       const landId = land[0]?.landId;
-      if (landId === undefined) continue;
+      // The room names only a land within the bot's reach, as `judgeOne` judges only one (the same check, the same standing).
+      if (landId === undefined || landOutOfReach(land, { position: standing, dimension }, offer.kind) !== null) continue;
       rooms.push({ kind: offer.kind, land, work: this.host.survey.work(offer.kind, landId, plotPlaces(offer.kind, land, here, standing, this.host.self)) });
     }
     return roomText(rooms);

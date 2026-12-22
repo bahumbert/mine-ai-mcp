@@ -4,16 +4,15 @@
 // place whose ground a build refused is held out of `work()` for a while.
 import { PLOT_CONTACT, plotBox, sharedSide } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
-import { REFUSAL_HOLD_MS, type TillFacts } from "../farming/site.ts";
+import { REFUSAL_HOLD_MS } from "../farming/site.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
-import { lineOrder, plotPlaces, ROOM_PLACES, sameCentre, sideOf, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
-import { centreAt, countSpot, estimateSpot, readGround, zoneRead, type SurveyKind } from "./spot-work.ts";
+import { lineOrder, ROOM_PLACES, sameCentre, sideOf, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
+import { candidatesOf, countedOf, horizontalFrom, measureRecord, placeKey, refusedOf, roundsOrder, type Asked, type JudgeOptions, type KindRecord, type Place } from "./survey-counts.ts";
+import type { SurveyKind } from "./spot-work.ts";
 
-/** New counts a judge may make per kind: each is one level read (12 `view_blocks` calls). */
-export const LAND_COUNTS = 10;
-/** Counts a judge spends once every place has one: the 2nd and 3rd spots of the place of least estimate. */
-const LEFTOVER_COUNTS = 2;
+export { LAND_COUNTS } from "./survey-counts.ts";
+
 /** How long a land's counts are good for (an estimate): players and other bots move ground too. */
 export const LAND_SURVEY_MS = 30 * 60_000;
 /**
@@ -26,36 +25,9 @@ const GROUND_STEP_REACH = 13;
 /** Our own steps that move ground. A `farm` that only tends a known farm moves none. */
 const GROUND_STEPS: ReadonlySet<Step["skill"]> = new Set<Step["skill"]>(["farm", "pen", "build", "improve_house", "level_area", "dig_shelter"]);
 
-/** A spot's measure: the centre it is built at (its level chosen) and the work it takes. */
-interface Measure {
-  readonly centre: Position;
-  readonly work: number;
-}
-
-/** What the survey knows of one kind on one land. Spots are keyed by their x and z. */
-interface KindRecord {
-  readonly kind: SurveyKind;
-  readonly landId: number;
-  readonly land: readonly Plot[];
-  /** The survey's generation when the judge started: a count of an earlier one is not trusted. */
-  readonly generation: number;
-  /** When the first of the kept counts was made (monotonic ms). */
-  readonly judgedAt: number;
-  /** Where the judge stood: the order of the places and the ties. */
-  readonly standing: Position;
-  places: readonly PlotPlace[];
-  readonly estimates: Map<string, Measure>;
-  readonly counts: Map<string, Measure>;
-  /** Spots whose count failed (floating, not loaded, no soil): not counted again. */
-  readonly dropped: Set<string>;
-  /** Of `dropped`, those whose count threw: nothing is known of their ground, so a further judge counts them again. */
-  readonly threw: Set<string>;
-  /** A further judge would count more places. */
-  stale: boolean;
-  /** A count of this judge threw (the count is dropped, the judge goes on; logged once). */
-  failed: boolean;
-  /** Some spot's ground is not loaded: its columns are unread, so no spot of it is estimated. */
-  unread: boolean;
+/** Whether a step moves ground: a pen step does only when it builds (a bring, cull or release of animals moves none). */
+function movesGround(step: Step): boolean {
+  return step.skill === "pen" ? step.do === "build" : GROUND_STEPS.has(step.skill);
 }
 
 /** A judge under way. */
@@ -65,82 +37,6 @@ interface Run {
   readonly generation: number;
   readonly startedAt: number;
   done: Promise<void>;
-}
-
-/** What a judge of a step may add: its abort, and the blocks a hoe failed on (no farm soil). */
-export interface JudgeOptions {
-  readonly signal?: AbortSignal;
-  readonly soil?: TillFacts | undefined;
-}
-
-/** What a judge is asked. */
-interface Asked extends JudgeOptions {
-  readonly kind: SurveyKind;
-  readonly runtime: BotRuntime;
-  readonly areas: readonly ProtectedArea[];
-  readonly standing: Position;
-  readonly self: string;
-  readonly log: (line: string) => void;
-}
-
-type Place = Pick<PlotPlace, "beside" | "side">;
-
-/** A place is one plot's one sector. */
-function placeKey(place: Place): string {
-  return `${place.beside.regionId}|${place.side}`;
-}
-
-function horizontalFrom(spot: Position, standing: Position): number {
-  return Math.hypot(spot.x - standing.x, spot.z - standing.z);
-}
-
-/** Measures least work first; ties the nearer to `standing`, then x, z. */
-function byWork(standing: Position): (left: Measure, right: Measure) => number {
-  return (left, right) => left.work - right.work || horizontalFrom(left.centre, standing) - horizontalFrom(right.centre, standing) || left.centre.x - right.centre.x || left.centre.z - right.centre.z;
-}
-
-/** The measures `from` holds for the place's spots, least work first. */
-function measuresOf(from: ReadonlyMap<string, Measure>, place: PlotPlace, standing: Position): Measure[] {
-  return place.spots.map((spot) => from.get(spotKey(spot))).filter((measure): measure is Measure => measure !== undefined).sort(byWork(standing));
-}
-
-/** The place's counted measure: the least work among its counted spots, or undefined when none is counted. */
-function countedOf(record: KindRecord, place: PlotPlace): Measure | undefined {
-  return measuresOf(record.counts, place, record.standing)[0];
-}
-
-/** The place's candidate spots: estimated and not dropped, least estimate first. */
-function candidatesOf(record: KindRecord, place: PlotPlace): Measure[] {
-  return measuresOf(record.estimates, place, record.standing).filter((measure) => !record.dropped.has(spotKey(measure.centre)));
-}
-
-/**
- * The places in rounds (the order wherever they tie): each plot's places sorted by `measure` (ties clockwise from north,
- * the order `plotPlaces` gives), then every plot's first, every plot's second, and so on by region id.
- */
-function roundsOrder(places: readonly PlotPlace[], measure: (place: PlotPlace) => number): PlotPlace[] {
-  const byPlot = new Map<number, PlotPlace[]>();
-  for (const place of places) byPlot.set(place.beside.regionId, [...(byPlot.get(place.beside.regionId) ?? []), place]);
-  const lists = [...byPlot.entries()].sort(([left], [right]) => left - right).map(([, list]) => list.sort((left, right) => measure(left) - measure(right)));
-  const ordered: PlotPlace[] = [];
-  for (let round = 0; lists.some((list) => round < list.length); round += 1) for (const list of lists) if (round < list.length) ordered.push(list[round]!);
-  return ordered;
-}
-
-/** One count of a spot: its work kept, or the spot dropped (a count that throws drops that spot only, the judge goes on). */
-async function countOne(record: KindRecord, asked: Asked, measure: Measure): Promise<void> {
-  const key = spotKey(measure.centre);
-  let work: number | null;
-  try {
-    work = await countSpot(asked.runtime, record.kind, measure.centre, asked.soil);
-  } catch (error) {
-    if (!record.failed) asked.log(`a count of the ground beside the land failed: ${String(error)}`);
-    record.failed = true;
-    record.threw.add(key);
-    work = null;
-  }
-  if (work === null) record.dropped.add(key);
-  else record.counts.set(key, { centre: measure.centre, work });
 }
 
 /** Resolves when `done` settles or `signal` aborts, whichever comes first: a joiner's own abort ends its wait, not the run's. */
@@ -154,72 +50,6 @@ function untilAborted(done: Promise<void>, signal: AbortSignal): Promise<void> {
     signal.addEventListener("abort", end, { once: true });
     void done.then(end);
   });
-}
-
-/** Whether a count was made of one of the place's spots, whatever it gave. */
-function triedOf(record: KindRecord, place: PlotPlace): boolean {
-  return place.spots.some((spot) => record.counts.has(spotKey(spot)) || record.dropped.has(spotKey(spot)));
-}
-
-/**
- * Counts each place's best spot, the places of least estimate first (those no judge has tried before them), `budget`
- * new counts at most. Returns the counts left.
- */
-async function countPlaces(record: KindRecord, asked: Asked, budget: number): Promise<number> {
-  const estimate = (place: PlotPlace) => candidatesOf(record, place)[0]?.work ?? Infinity;
-  const ordered = roundsOrder(record.places, estimate)
-    .map((place) => ({ place, tried: triedOf(record, place) }))
-    .sort((left, right) => Number(left.tried) - Number(right.tried) || estimate(left.place) - estimate(right.place));
-  let left = budget;
-  for (const { place } of ordered) {
-    if (left === 0 || asked.signal?.aborted === true) break;
-    const best = candidatesOf(record, place)[0];
-    // A spot two places hold is counted once.
-    if (best === undefined || record.counts.has(spotKey(best.centre))) continue;
-    left -= 1;
-    await countOne(record, asked, best);
-  }
-  return left;
-}
-
-/** With every place counted, the counts left go to the next spots of the place of least estimate. */
-async function countLeftovers(record: KindRecord, asked: Asked, budget: number): Promise<void> {
-  if (record.places.some((place) => countedOf(record, place) === undefined && candidatesOf(record, place).length > 0)) return;
-  const [least] = record.places.filter((place) => candidatesOf(record, place).length > 0).sort((left, right) => candidatesOf(record, left)[0]!.work - candidatesOf(record, right)[0]!.work);
-  if (least === undefined) return;
-  const spots = candidatesOf(record, least).filter((measure) => !record.counts.has(spotKey(measure.centre))).slice(0, Math.min(budget, LEFTOVER_COUNTS));
-  for (const measure of spots) {
-    if (asked.signal?.aborted === true) return;
-    await countOne(record, asked, measure);
-  }
-}
-
-/**
- * Reads the ground of the record's spots, estimates each, and counts what the budget allows. True when it came to nothing:
- * no place counted because the counts failed or the ground is not loaded.
- */
-async function measure(record: KindRecord, asked: Asked): Promise<boolean> {
-  record.places = plotPlaces(record.kind, record.land, asked.areas, asked.standing, asked.self);
-  record.estimates.clear();
-  const spots = new Map<string, Position>();
-  for (const place of record.places) for (const spot of place.spots) spots.set(spotKey(spot), spot);
-  if (spots.size > 0) {
-    const ground = await readGround(asked.runtime, record.kind, [...spots.values()], asked.standing);
-    record.unread = [...spots.values()].some((spot) => !zoneRead(record.kind, spot, ground));
-    for (const [key, spot] of spots) {
-      const estimate = estimateSpot(record.kind, spot, ground);
-      if (estimate !== null) record.estimates.set(key, { centre: centreAt(record.kind, spot, estimate.level), work: estimate.work });
-    }
-  }
-  await countLeftovers(record, asked, await countPlaces(record, asked, LAND_COUNTS));
-  const counted = record.places.filter((place) => countedOf(record, place) !== undefined).length;
-  // Only an untried place keeps it stale: each is tried once, so a land of unfit ground is not judged again and again.
-  const untried = record.places.some((place) => !triedOf(record, place) && candidatesOf(record, place).length > 0);
-  // A land whose counts all failed, or whose ground is not loaded, stays stale: it is judged again. Loaded ground with no
-  // dry spot is not: it is tried once.
-  const nothingCounted = counted === 0 && (record.failed || record.unread);
-  record.stale = asked.signal?.aborted === true || (counted < ROOM_PLACES && untried) || nothingCounted;
-  return nothingCounted;
 }
 
 /** The survey: one per agent (`SkillContext.landSurvey`). A kind's record holds one land at a time. */
@@ -260,11 +90,11 @@ export class LandSurvey {
     const kept = prior !== undefined && prior.landId === run.landId && this.#fresh(prior) ? prior : undefined;
     const record: KindRecord = {
       kind: asked.kind, landId: run.landId, land: run.land, generation: run.generation, judgedAt: kept?.judgedAt ?? run.startedAt, standing: asked.standing,
-      places: [], estimates: new Map(), counts: new Map(kept?.counts), dropped: new Set([...(kept?.dropped ?? [])].filter((key) => !kept?.threw.has(key))), threw: new Set(), stale: true, failed: false, unread: false,
+      places: [], estimates: new Map(), counts: new Map(kept?.counts), dropped: new Set([...(kept?.dropped ?? [])].filter((key) => !kept?.threw.has(key))), threw: new Set(), stale: true, failed: false, unreadSpots: new Set(),
     };
     let cameToNothing = true;
     try {
-      cameToNothing = await measure(record, asked);
+      cameToNothing = await measureRecord(record, asked);
       if (this.#running.get(asked.kind) === run && run.generation === this.#generation) this.#records.set(asked.kind, record);
       this.#failing = false;
     } catch (error) {
@@ -321,8 +151,8 @@ export class LandSurvey {
   }
 
   /** A step ended at `position`: one that moves ground near a judged land makes the counts stale. */
-  stepEnded(skill: Step["skill"], position: Position, tendedKnownFarm: boolean): void {
-    if (!GROUND_STEPS.has(skill) || (skill === "farm" && tendedKnownFarm)) return;
+  stepEnded(step: Step, position: Position, tendedKnownFarm: boolean): void {
+    if (!movesGround(step) || (step.skill === "farm" && tendedKnownFarm)) return;
     const lands = [...this.#records.values(), ...this.#running.values()].map((entry) => entry.land);
     const near = lands.some((land) => {
       const outX = Math.max(Math.min(...land.map((plot) => plot.min.x)) - position.x, position.x - Math.max(...land.map((plot) => plot.max.x)));
@@ -355,10 +185,11 @@ export class LandSurvey {
   }
 
   /**
-   * The places of `kind` on the land `landId`, in rounds: a counted place with its least-work spot; a place with no
-   * estimated spot unread, and with fewer than `ROOM_PLACES` counted places the others too. Held places are left out, and
-   * with the places as they are now (`current`), a place or counted spot that is no longer one. Empty when there is no
-   * record of that land. Never reads.
+   * The places of `kind` on the land `landId`, in rounds: a counted place with its least-work spot. An uncounted place
+   * that a judge refused (a count answered no) is left out until the counts are renewed; any other uncounted place is
+   * listed unread when its ground is not loaded, or when fewer than `ROOM_PLACES` places are counted and it has a spot
+   * to count or a count that threw. Held places are left out, and with the places as they are now (`current`), a place
+   * or counted spot that is no longer one. Empty when there is no record of that land. Never reads.
    */
   work(kind: SurveyKind, landId: number, current?: readonly PlotPlace[]): readonly PlaceWork[] {
     const record = this.#records.get(kind);
@@ -375,7 +206,12 @@ export class LandSurvey {
     return ordered.flatMap((place): PlaceWork[] => {
       const best = countedOf(record, place);
       if (best !== undefined) return [{ beside: place.beside, side: place.side, spot: best.centre, work: best.work }];
-      return few || measuresOf(record.estimates, place, record.standing).length === 0 ? [{ beside: place.beside, side: place.side, unread: true }] : [];
+      // A place a judge refused is left out until the counts are renewed; the others are listed unread when their ground is
+      // not loaded, or when few places are counted and they have a spot to count or a count that threw.
+      if (refusedOf(record, place)) return [];
+      const unreadHere = place.spots.some((spot) => record.unreadSpots.has(spotKey(spot)));
+      const threwHere = place.spots.some((spot) => record.threw.has(spotKey(spot)));
+      return unreadHere || (few && (candidatesOf(record, place).length > 0 || threwHere)) ? [{ beside: place.beside, side: place.side, unread: true }] : [];
     });
   }
 

@@ -247,11 +247,22 @@ test("ten stone places and one dirt place: the first judge lists the dirt place 
   assert.deepEqual(counts.filter((spot) => first.has(spot)), []);
 });
 
-test("ground no farm takes: once every place was tried the survey is not stale, so no judge counts again", async () => {
+test("ground no farm takes: once every place was tried the survey is not stale, and one judge spends its 10 counts (plan 2026-12-22-level6-d-fixes-brain Task B6)", async () => {
   const runtime = new FakeRuntime();
   fill(runtime, "stone", [-32, 31], [63, 63], [-32, 31]);
   const { survey, landId } = await judgedLand(runtime, { home: ORIGIN });
   assert.equal(survey.isStale("farm", landId), false);
+  assert.equal(runtime.viewReads.box, LAND_COUNTS);
+});
+
+test("a home with stone or water on all sides lists no place after two judges (plan 2026-12-22-level6-d-fixes-brain Task B6)", async () => {
+  for (const name of ["stone", "water"] as const) {
+    const runtime = new FakeRuntime();
+    fill(runtime, name, [-32, 31], [63, 63], [-32, 31]);
+    const { survey, landId, judge } = await judgedLand(runtime, { home: ORIGIN });
+    await judge();
+    assert.deepEqual(survey.work("farm", landId), [], name);
+  }
 });
 
 test("a tree column digs down from its top, and liquid at or above the level counts twice", () => {
