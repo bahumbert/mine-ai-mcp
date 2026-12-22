@@ -415,6 +415,27 @@ test("a file with a displayName that is not the username is refused at load", ()
   await assert.rejects(loadPersona(path), /\[PERSONA_INVALID\].*displayName is the username \("Dark_Knight"\) now: delete the line/su);
 }));
 
+test("a username that already means something else is refused", () => withFixtureFolder(async (folder) => {
+  for (const username of ["You", "you", "Everyone", "UNCLEAR"]) {
+    const issues = issuesOf({ ...bare, username });
+    assert.equal(issues.length, 1, `${username} is refused`);
+    assert.deepEqual(issues[0]?.path, ["username"]);
+    assert.equal(issues[0]?.message, `username "${username}" is a word the chat reading uses for no particular player (everyone, unclear, you): choose another username`);
+  }
+  for (const username of ["Server", "server"]) {
+    const issues = issuesOf({ ...bare, username });
+    assert.equal(issues.length, 1, `${username} is refused`);
+    assert.deepEqual(issues[0]?.path, ["username"]);
+    assert.equal(issues[0]?.message, `username "${username}" is the name the server console speaks under: choose another username`);
+  }
+  for (const username of ["Youri", "Servers", "Steve"]) {
+    assert.equal(personaSchema.safeParse({ ...bare, username }).success, true, `${username} parses`);
+  }
+  const path = join(folder, "server.json");
+  await writeFile(path, JSON.stringify({ ...bare, username: "Server" }));
+  await assert.rejects(loadPersona(path), /\[PERSONA_INVALID\].*username "Server" is the name the server console speaks under: choose another username/su);
+}));
+
 test("a file sets no combat stance: every character starts on balanced and picks in game", () => {
   for (const combatStance of ["balanced", "stand_and_fight", "ghost"]) {
     assert.deepEqual(issuesOf({ ...fixtureBase, settings: { combatStance } }), [

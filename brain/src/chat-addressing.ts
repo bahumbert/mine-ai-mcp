@@ -1,6 +1,7 @@
 // Who a chat line is for: the names it calls, the exchange with the speaker, the others chatting, the chat prompt's name lists (ADR-017).
 import type { ChatInput, ChatLine, StepRecord } from "./mind.ts";
 import { fetchablePlace } from "./skills/explore.ts";
+import { ADDRESSEE_WORDS } from "./persona.ts";
 
 /**
  * Where the last explore for `block` said `get_items` goes to one ("20 blocks east, around 30 4"), or null: none explored
@@ -69,7 +70,7 @@ export function namesWord(text: string, name: string): boolean {
   return text.toLowerCase().split(/[^a-z0-9_]+/u).includes(name.toLowerCase());
 }
 
-/** A character of a name, as the runtime's word test counts it (any language's letters, digits, underscores). */
+/** A character that may not touch a called name: any letter, digit or underscore (wider than the word test of `namesWord`, which is ASCII, as every username is). */
 function isNameChar(char: string | undefined): boolean {
   return char !== undefined && /[\p{L}\p{N}_]/u.test(char);
 }
@@ -143,11 +144,10 @@ export function mayBeHers(input: ChatInput): boolean {
 
 /** The names the chat tier knows: hers, players online, speakers and `to` names in the history, and the configured ones. */
 function knownNamesOf(input: ChatInput): string[] {
-  const unnamed = ["everyone", "unclear", "you"];
   const all = [input.persona.username, ...input.snapshot.players.map((player) => player.username), ...input.history.flatMap((line) => [line.speaker, ...(line.to ?? [])]), ...(input.knownNames ?? [])];
   const known: string[] = [];
   for (const name of all) {
-    if (name.length > 0 && !unnamed.includes(name.toLowerCase()) && !known.some((other) => other.toLowerCase() === name.toLowerCase())) known.push(name);
+    if (name.length > 0 && !ADDRESSEE_WORDS.includes(name.toLowerCase()) && !known.some((other) => other.toLowerCase() === name.toLowerCase())) known.push(name);
   }
   return known;
 }

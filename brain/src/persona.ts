@@ -38,6 +38,11 @@ export type Tier = (typeof TIERS)[number];
 /** A Minecraft username: 3 to 16 letters, digits or `_`. */
 const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,16}$/u;
 
+/** Words the chat tier's reading uses for no particular player: never a persona's username. */
+export const ADDRESSEE_WORDS: readonly string[] = ["everyone", "unclear", "you"];
+/** The name the server console's lines are spoken under; a persona may list it in `authority`, never take it. */
+export const CONSOLE_NAME = "Server";
+
 /** The work-loop and chat budgets that became fixed values (`engine-settings.ts`): a file that still names one is refused. */
 type FixedSettingName = "signLineChars" | "maxStepsPerObjective" | "maxSameStepInARow" | "maxSkillFailuresInARow" | "restAfterStopSeconds" | "narrateEverySeconds" | "chatBurstMs";
 
@@ -166,6 +171,13 @@ export const personaSchema = z.strictObject({
 }).superRefine((file, ctx) => {
   // Only once the username is valid: an issue about id would otherwise name a value the file cannot have.
   if (typeof file.username !== "string" || !USERNAME_PATTERN.test(file.username)) return;
+  // A name the chat reading or the console already uses for something else: refused (any case; the readers compare without case).
+  const lowerName = file.username.toLowerCase();
+  if (ADDRESSEE_WORDS.includes(lowerName)) {
+    ctx.addIssue({ code: "custom", path: ["username"], message: `username "${file.username}" is a word the chat reading uses for no particular player (everyone, unclear, you): choose another username` });
+  } else if (lowerName === CONSOLE_NAME.toLowerCase()) {
+    ctx.addIssue({ code: "custom", path: ["username"], message: `username "${file.username}" is the name the server console speaks under: choose another username` });
+  }
   // The username, or its old lower-case form (`dark_knight`, `dark-knight`): the files of the earlier cuts still carry one.
   const forms = [file.username, file.username.toLowerCase(), file.username.toLowerCase().replaceAll("_", "-")];
   if (file.id !== undefined && (typeof file.id !== "string" || !forms.includes(file.id))) {

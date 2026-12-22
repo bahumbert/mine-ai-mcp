@@ -19,7 +19,7 @@ import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describ
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./preference-feelings.ts";
 import { describeTrust } from "./order-consent.ts";
-import { personaSkills, type Persona, type Stance } from "./persona.ts";
+import { CONSOLE_NAME, personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
@@ -405,7 +405,7 @@ async function ask<T>(
   }
 }
 
-const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name === "*" ? "any other player" : name === "Server" ? "Server (the world's operator)" : name).join(", then ");
+const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name === "*" ? "any other player" : name === CONSOLE_NAME ? "Server (the world's operator)" : name).join(", then ");
 
 /**
  * The init prompt (ADR-011): who the character is, its style, its own goal, whose requests come first, and its
