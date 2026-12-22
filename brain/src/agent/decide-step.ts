@@ -2,6 +2,8 @@
 import { ModelUnavailable } from "../chat-model.ts";
 import type { ObjectiveEnd, WorkDecision, WorkInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
+import { swapMeant } from "../relations/order-refusal.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -21,6 +23,7 @@ export interface DecideStepHost {
   readonly options: AgentOptions;
   readonly stack: readonly Work[];
   readonly memory: AgentMemory;
+  readonly relations: AgentRelations | null;
   readonly failedSteps: FailedSteps;
   settled(): Promise<void>;
   /** A night or bedtime question is open: its answer decides first, so no call is made. */
@@ -42,7 +45,8 @@ export interface DecideStepHost {
  * against the objective (two in a row, or too many send-backs, end it), or the agent is stopping, a night or bedtime
  * question is open (no call made), or one stopped the call (nothing counted). After an order's finished step the turn holds
  * the order check (`order-end.ts`) instead of the work call: its "finished" is a `done` decision, its "goes on" is null and
- * the loop turns to the work call on a fresh status (plan 2026-12-10-order-completion-a8 T37).
+ * the loop turns to the work call on a fresh status (plan 2026-12-10-order-completion-a8 T37). A give step that wants
+ * something back is no step: it ends the objective, its reason saying what to trade (`swapMeant`).
  */
 export async function decideStep(host: DecideStepHost, work: Work, snapshot: BotSnapshot): Promise<WorkDecision | null> {
   const { persona, mind, log } = host.options;
@@ -66,7 +70,8 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     work.badReplies = 0;
     work.sentBacks = 0;
     host.resetModelFailures();
-    return decision;
+    const swap = decision.kind === "step" ? swapMeant(host.relations, work.objective, decision.step) : null;
+    return swap === null ? decision : { kind: "give_up", reason: swap };
   } catch (error) {
     // Stopped while it thought (an order stopped or the agent shutting down): nothing it did is counted or told.
     await host.settled();

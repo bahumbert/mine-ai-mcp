@@ -55,16 +55,21 @@ export function restatedLine(t: Trade, d: TradeDecision): string {
 }
 
 /** The reply without its trade: the rest of the line stands. */
-export function withoutTrade(decision: ChatDecision): ChatDecision {
+function withoutTrade(decision: ChatDecision): ChatDecision {
   const { trade: _removed, ...rest } = decision;
   return rest;
+}
+
+/** The reply without the trade that only repeats `t`: the line keeps which one, so its order does not hand the items over again. */
+export function withoutRepeat(decision: ChatDecision, t: Trade): ChatDecision {
+  return { ...withoutTrade(decision), tradeRestated: { id: t.id, partner: t.partner, state: t.state } };
 }
 
 /**
  * A reply with a trade: the checks (ids, what is carried, limits, room) run on the world as it is after the model call; a
  * trade they refuse goes back once with the reason, as the conversations' opening rule does; refused again, the line
  * stands and the trade is dropped. A reply that only re-states a trade of the book (D7) is neither sent back nor dropped:
- * it loses its trade and the line stands as a plain one.
+ * it loses its trade and the line stands, marked with the trade it repeats.
  */
 export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade> {
   if (o.first.trade === undefined) return { decision: o.first, snapshot: o.snapshot };
@@ -74,7 +79,7 @@ export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade>
   const restated = o.trades.restatement(o.first.trade, o.speaker, { afterRefusal: true, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
   if (restated !== undefined) {
     o.log(restatedLine(restated, o.first.trade));
-    return { decision: withoutTrade(o.first), snapshot: world };
+    return { decision: withoutRepeat(o.first, restated), snapshot: world };
   }
   o.log(`  trade refused: ${reason}; sent back once`);
   const block = `${o.input.relations?.block ?? ""}

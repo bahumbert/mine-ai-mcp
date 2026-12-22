@@ -194,7 +194,7 @@ export class Agent {
       // A routine ends its own objective: the same as the model's own end.
       finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),
     };
-    this.decideHost = { options, stack: this.stack, memory: this.memory, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
+    this.decideHost = { options, stack: this.stack, memory: this.memory, relations: this.relations, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
       workExtras: (work, snapshot) => this.workExtras(work, snapshot), bodyAwayError: (error) => this.bodyAwayError(error) };
     this.runner = new StepRunner({
       options,

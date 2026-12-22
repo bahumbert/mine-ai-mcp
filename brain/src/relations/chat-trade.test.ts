@@ -99,7 +99,8 @@ test("a reply re-stating the agreed trade is not sent back and drops no trade (s
   const { decision } = await r.run();
   assert.equal(r.asked.length, 0, "no second model call");
   assert.equal(decision.trade, undefined);
-  assert.equal(decision.tradeDropped, undefined, "a restatement is no refused trade: the order stays a plain line");
+  assert.equal(decision.tradeDropped, undefined, "a restatement is no refused trade: its order may be taken");
+  assert.deepEqual(decision.tradeRestated, { id: agreed.id, partner: "Theo", state: "agreed" });
   assert.equal(decision.route, "act");
   assert.equal(decision.request, "build a shelter");
   assert.equal(decision.work, "building");
@@ -113,6 +114,7 @@ test("a reply re-stating another partner's trade is not sent back when nothing i
   assert.equal(r.asked.length, 0);
   assert.equal(decision.trade, undefined);
   assert.equal(decision.tradeDropped, undefined);
+  assert.equal(decision.tradeRestated?.partner, "Tester");
 });
 
 test("another partner's terms the checks accept are a new trade", async () => {

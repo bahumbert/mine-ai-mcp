@@ -9,13 +9,30 @@ export const GIVE_OUTSIDE_TRADE = "[GIVE_OUTSIDE_TRADE]";
 
 /**
  * Why a `give_item` step of an order to its own requester must not run, else null: no trade of mine counts it (spec
- * 2026-11-08-trading-p2-fixes D2). Never the trade's own hand-off, an own goal or another player's order. The requester
- * is named as the order's speaker spelled it, whatever case the step used.
+ * 2026-11-08-trading-p2-fixes D2). An own goal's give is refused only when it hands over again the very item an open trade
+ * has me give (live t27d, 2026-12-22). Never the trade's own hand-off or another player's order. The requester is named as
+ * the order's speaker spelled it, whatever case the step used.
  */
 export function stepGiveRefusal(relations: AgentRelations | null, objective: Objective, step: Step): string | null {
   const { requester } = objective;
-  if (step.skill !== "give_item" || objective.handoff !== undefined || requester === null || requester.toLowerCase() !== step.player.toLowerCase()) return null;
-  return relations?.giveOutsideTrade(requester, step.item, step.count, objective.tradeCameToNothing === true) ?? null;
+  if (relations === null || step.skill !== "give_item" || objective.handoff !== undefined) return null;
+  if (requester === null) return relations.myOpenSideHas(step.player, step.item) ? relations.giveOutsideTrade(step.player, step.item, step.count, false) : null;
+  if (requester.toLowerCase() !== step.player.toLowerCase()) return null;
+  return relations.giveOutsideTrade(requester, step.item, step.count, objective.tradeCameToNothing === true);
+}
+
+/**
+ * Why a `give_item` step that says it wants something back ends its objective, else null: a give gets nothing back, and a
+ * swap is agreed in talk (live t27a-t27d, 2026-12-22: "I'll offer my beef for his iron" was a give, and the items were
+ * lost). What it wants is the model's own word (`in_return`); saying nothing makes it a gift, which runs. A give a trade
+ * counts runs too, and so does another player's order. The reason names the swap, for the next choice of objective.
+ */
+export function swapMeant(relations: AgentRelations | null, objective: Objective, step: Step): string | null {
+  if (relations === null || step.skill !== "give_item" || !step.in_return || objective.handoff !== undefined) return null;
+  const { requester } = objective;
+  if (requester !== null && requester.toLowerCase() !== step.player.toLowerCase()) return null;
+  if (relations.tradeCounts(step.player, step.item, step.count)) return null;
+  return `you want ${step.in_return} back for ${step.count} ${step.item}, and a give gets nothing back: agree a trade with ${step.player} in talk, or give it for nothing`;
 }
 
 /** An order is refused with the log line saying why, or taken, with a log line and the marks the agent keeps when the trade made it special. */
@@ -26,7 +43,7 @@ export type OrderVerdict =
 /**
  * Whether an order (an `act`, a `later`, the request of a stop) from `speaker` is taken (spec 2026-11-08-trading-p2-fixes D1).
  * The line's own trade, when it made one, was handled before (`tradeId`: its id, null when none came of it). While a trade or
- * offer is open with the speaker, or the line carried a trade that came to nothing, only an order the model read as an
+ * offer is open with the speaker, or the line carried a trade that came to nothing or only repeated one of the book, only an order the model read as an
  * activity other than trading (`purpose`, from the chat tier's `work`) is taken: every give and every narration of the partner's
  * act is read as no work, and a give outside the trade is a second hand-off it never sees (s3h). A give inside a taken order
  * is guarded at its step instead (`AgentRelations.giveOutsideTrade`). Then the roll made for the speaker's mood decides
@@ -44,6 +61,8 @@ export function orderVerdict(relations: AgentRelations | null, decision: ChatDec
   if (!activity) {
     if (tradeLine) return { kind: "refused", log: `not taken: the line's trade with ${speaker} came to nothing (${request})` };
     if (open !== null) return { kind: "refused", log: `not taken: ${speaker} and I have trade ${open} open; its hand-off is how items move (${request})` };
+    const repeated = decision.tradeRestated;
+    if (repeated !== undefined) return { kind: "refused", log: `not taken: the line repeats trade ${repeated.id} with ${repeated.partner}, which is ${repeated.state} (${request})` };
   }
   const mood = relations.obeys(speaker);
   if (mood !== null && !mood.obeys) {

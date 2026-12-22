@@ -12,7 +12,7 @@ import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
-import { resendRefusedTrade, restatedLine, withoutTrade, type CheckedTrade } from "./chat-trade.ts";
+import { resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
@@ -165,24 +165,40 @@ export class AgentRelations {
    * that the checks refused) refuses it too when nothing is open.
    */
   giveOutsideTrade(player: string, item: string, count: number, cameToNothing: boolean): string | null {
-    const target = this.trades.outsideGiveTarget(player, item, true);
-    const left = target === undefined ? 0 : this.trades.leftToGive(target.id)?.find((g) => g.item === item)?.count ?? 0;
-    if (left >= count || this.trades.heldAwaits(player, item)) return null;
+    if (this.tradeCounts(player, item, count)) return null;
+    const left = this.leftOf(player, item);
     const open = this.tradeOpenWith(player);
     if (open !== null) return `${GIVE_OUTSIDE_TRADE} not given: ${player} and I have trade ${open} open; its hand-off is how items move between us${left > 0 && left < count ? `, which owes ${left} ${item} more` : ""}`;
     return cameToNothing ? `${GIVE_OUTSIDE_TRADE} not given: the trade ${player} spoke of with this order came to nothing; a give outside a trade is no part of it` : null;
   }
 
+  /** How much of `item` an agreed trade with `player` still has me give. */
+  private leftOf(player: string, item: string): number {
+    const target = this.trades.outsideGiveTarget(player, item, true);
+    return target === undefined ? 0 : this.trades.leftToGive(target.id)?.find((g) => g.item === item)?.count ?? 0;
+  }
+
+  /** Whether a give of `count` `item` to `player` is part of a trade: an agreed one still owes that much, or a held one awaits it. */
+  tradeCounts(player: string, item: string, count: number): boolean {
+    return this.leftOf(player, item) >= count || this.trades.heldAwaits(player, item);
+  }
+
+  /** Whether `item` is what I give in an agreed trade still open with `player`: more of it is that side again, not a gift of something else. */
+  myOpenSideHas(player: string, item: string): boolean {
+    const open = this.trades.openWith(player);
+    return open !== undefined && open.state !== "proposed" && open.give.some((g) => g.item === item);
+  }
+
   /**
    * The decision as it goes on: a propose or accept that re-states a trade of the book before it is decided (the speaker's open trades,
-   * or the trade done just before the line was heard) is no trade part, so it loses its trade (one line logged) and the line stands as a plain one
-   * (spec 2026-11-08-trading-p2-fixes D7b).
+   * or the trade done just before the line was heard) is no trade part, so it loses its trade (one line logged) and the line stands, marked with the trade it repeats
+   * (spec 2026-11-08-trading-p2-fixes D7b; the mark: live t27c, 2026-12-22).
    */
   withoutRestatement(decision: ChatDecision, speaker: string, heardAt: number): ChatDecision {
     const restated = decision.trade === undefined ? undefined : this.trades.restatement(decision.trade, speaker, { afterRefusal: false, heardAt });
     if (restated === undefined || decision.trade === undefined) return decision;
     this.deps.log(restatedLine(restated, decision.trade));
-    return withoutTrade(decision);
+    return withoutRepeat(decision, restated);
   }
 
   /** A reply that carries a trade: the trade is checked on the world as it is now, and sent back once when the checks refuse it; the snapshot of the last check comes with it. */

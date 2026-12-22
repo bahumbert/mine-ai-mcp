@@ -186,6 +186,8 @@ export interface ChatDecision {
   readonly trade?: TradeDecision;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
+  /** The trade of the book the line's propose or accept only repeated: it is no longer in `trade`, and an order to hand its items over is no new one. */
+  readonly tradeRestated?: { readonly id: string; readonly partner: string; readonly state: string };
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */
   readonly asksOf?: readonly string[];
   readonly asksWhat?: string;

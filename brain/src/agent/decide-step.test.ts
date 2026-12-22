@@ -24,7 +24,7 @@ test("a claim seen since the last step is in the next decision's input", async (
   const work = newWork({ text: "gather wood", requester: null, purpose: null });
   const signal = new AbortController().signal;
   const host: DecideStepHost = {
-    options, stack: [work], memory: new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING)), failedSteps: new FailedSteps(),
+    options, stack: [work], memory: new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING)), relations: null, failedSteps: new FailedSteps(),
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const prompt = (index: number) => (action.requests[index] ?? []).map((turn) => turn.content).join("\n");
@@ -53,7 +53,7 @@ test("the next decision's input holds her own areas and another bot's near her; 
   const signal = new AbortController().signal;
   const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
   const host: DecideStepHost = {
-    options, stack: [work], memory, failedSteps: new FailedSteps(),
+    options, stack: [work], memory, relations: null, failedSteps: new FailedSteps(),
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const own = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
