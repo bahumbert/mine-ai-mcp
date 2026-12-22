@@ -246,7 +246,7 @@ test("an objective drawn from a heard need opens a talk with that partner", onCl
   planner.reply({ objective: "offer Theo some bread", for: "trading" });
   chat.reply({ open: true, to: ["Theo"], topic: "bread", length: "short", say: "Theo, I heard you need bread: want some?" });
   await clockUntil(clock, () => planner.requests.length >= 1);
-  assert.match(JSON.stringify(planner.requests[0]), /Theo said 1 min ago they need bread; you carry 10: you could offer it for something you want/u);
+  assert.match(JSON.stringify(planner.requests[0]), /Theo said 1 min ago they need bread; you have 10: you could offer it for something you want/u);
   await clockUntil(clock, () => agent.conversation?.kind === "social");
   assert.match(JSON.stringify(chat.requests[0]), /offer them your bread: they said they need it/u);
 }));

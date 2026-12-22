@@ -1,5 +1,6 @@
 // The chat call with a trade: the relations block goes in, a trade the checks refuse is sent back once, then dropped; a reply that only re-states a trade of the book is neither.
 import { targetItems, type Step } from "../actions.ts";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { ChatDecision, ChatInput, Mind, TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { TradeController } from "./controller.ts";
@@ -25,6 +26,8 @@ export interface RefusedTrade {
   readonly snapshot: BotSnapshot;
   /** The world as it is now: a model call takes seconds, so each check reads it again. */
   readonly fresh: () => Promise<BotSnapshot>;
+  /** What my own near chests hold, which I may promise too; absent: none. */
+  readonly stored?: (snapshot: BotSnapshot) => Promise<readonly HeldStock[]>;
   readonly signal: AbortSignal;
   readonly log: (line: string) => void;
 }
@@ -66,7 +69,7 @@ export function withoutTrade(decision: ChatDecision): ChatDecision {
 export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade> {
   if (o.first.trade === undefined) return { decision: o.first, snapshot: o.snapshot };
   const world = await worldNow(o, o.snapshot);
-  const reason = o.trades.checkDecision(o.first.trade, o.speaker, world);
+  const reason = o.trades.checkDecision(o.first.trade, o.speaker, world, await o.stored?.(world));
   if (reason === null) return { decision: o.first, snapshot: world };
   const restated = o.trades.restatement(o.first.trade, o.speaker, { afterRefusal: true, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
   if (restated !== undefined) {
@@ -81,7 +84,7 @@ The trade in your last reply was refused: ${reason}. Answer again; leave "trade"
   if (second.trade === undefined) return { decision: { ...second, tradeDropped: true }, snapshot: world };
   // The re-answer that leaves the trade out still came after a refused one: its order is no plain line.
   const later = await worldNow(o, world);
-  const again = o.trades.checkDecision(second.trade, o.speaker, later);
+  const again = o.trades.checkDecision(second.trade, o.speaker, later, await o.stored?.(later));
   if (again === null) return { decision: second, snapshot: later };
   // A re-answer that re-states a trade is dropped without the refusal text; the first reply's trade still came to nothing.
   const restatedAgain = o.trades.restatement(second.trade, o.speaker, { afterRefusal: true, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });

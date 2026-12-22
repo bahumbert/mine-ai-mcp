@@ -17,6 +17,7 @@ import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
+import { NO_STOCK, ownChestsLines, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { notObeyingLine, openingRelationLines, openOfferLine, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
@@ -103,7 +104,7 @@ export class AgentRelations {
   }
 
   /** The relations block and the trade field for a chat request: the speaker's record, the other members', what the objective lacks, that an agent speaker out of reach cannot be gone to, and that the roll turned the speaker's orders down. */
-  chatBlock(speaker: string, others: readonly string[], snapshot: BotSnapshot): NonNullable<ChatInput["relations"]> {
+  chatBlock(speaker: string, others: readonly string[], snapshot: BotSnapshot, stock: OwnStock = NO_STOCK): NonNullable<ChatInput["relations"]> {
     const { inReach, away } = reachOf(speaker, snapshot, this.deps.persona.settings.relations.tradeReach);
     // Another agent out of reach: it is told not to offer a walk to them (a player is gone to at any distance).
     const tooFar = this.deps.isAgent(speaker) && !inReach ? tooFarLine(speaker, away) : "";
@@ -112,13 +113,20 @@ export class AgentRelations {
     const rolled = this.deps.persona.authority.some((name) => same(name, speaker)) ? null : this.rollFor(speaker);
     const refusing = rolled === null || rolled.mood.obeys ? "" : notObeyingLine(speaker, rolled.current);
     const offer = this.deps.board?.offerFrom(speaker, this.deps.persona.username);
-    const theirOffer = offer === undefined ? "" : openOfferLine(speaker, offer, snapshot.inventory);
+    const theirOffer = offer === undefined ? "" : openOfferLine(speaker, offer, snapshot.inventory, stock.near);
+    // What an own chest holds is not lacking: it is fetched, not traded for.
+    const lacks = this.deps.lacks(withStored(snapshot.inventory, [...stock.near, ...stock.far]));
     // The conversation lists the speaker too: each name once (any case), so the speaker's summary is not printed twice.
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
     return {
-      block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), theirOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
+      block: [this.trades.block(partners, lacks), ownChestsLines(stock), theirOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
       tradeOn: true, requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(offer !== undefined && { seenOfferId: offer.id }),
     };
+  }
+
+  /** What my own chests hold, near and farther (`own-chests.ts`): what a trade can count on beyond the bag. */
+  ownStock(snapshot: BotSnapshot): Promise<OwnStock> {
+    return readOwnStock(this.deps.runtime, this.deps.persona.username, snapshot);
   }
 
   /** Whether the speaker's orders are taken now: the stored roll while it holds, else a new one on the drifted score (the first impression for a stranger). */
@@ -179,7 +187,7 @@ export class AgentRelations {
 
   /** A reply that carries a trade: the trade is checked on the world as it is now, and sent back once when the checks refuse it; the snapshot of the last check comes with it. */
   checkedTrade(first: ChatDecision, input: ChatInput, o: { readonly speaker: string; readonly heardAt: number; readonly snapshot: BotSnapshot; readonly signal: AbortSignal }): Promise<CheckedTrade> {
-    return resendRefusedTrade({ mind: this.deps.mind, input, first, trades: this.trades, log: this.deps.log, fresh: () => this.deps.runtime.status(), ...o });
+    return resendRefusedTrade({ mind: this.deps.mind, input, first, trades: this.trades, log: this.deps.log, fresh: () => this.deps.runtime.status(), stored: async (snapshot) => (await this.ownStock(snapshot)).near, ...o });
   }
 
   /** The trade a decision carries becomes a trade (its line was spoken already); its id when one was proposed or agreed, else null. `seen` is what the answered line was read against. */

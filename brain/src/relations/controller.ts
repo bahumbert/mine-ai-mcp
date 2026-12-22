@@ -1,4 +1,5 @@
 // The per-agent trade controller: chat decisions become trades, payments are credited, deadlines run, hand-offs and judgments are asked for.
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { GistPartner, TradeDecision } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { manhattan } from "../conversation/state.ts";
@@ -92,8 +93,8 @@ export class TradeController implements BoardPeer {
   }
 
   /** Null when a propose or accept can become a trade, else the reason that is sent back to the chat tier once. */
-  checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot): string | null {
-    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
+  checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot, stored: readonly HeldStock[] = []): string | null {
+    return checkTradeDecision({ stored, decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
   }
 
   /**

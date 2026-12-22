@@ -1,9 +1,11 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
+import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { BoardOffer } from "./board.ts";
 import { carriedOf, sideText } from "./items.ts";
+import { storedOf } from "./own-chests.ts";
 import { describeRelation } from "./record.ts";
 import { giverFirst } from "./trade.ts";
 import type { Relation, Scoring } from "./types.ts";
@@ -15,7 +17,7 @@ const MAX_COUNT = 64;
 export function tradeInstructions(): string {
   return `- "trade": optional, after "route": only when your line proposes, accepts, declines or cancels a swap of items with someone: {"action": "propose" | "accept" | "decline" | "cancel", "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them"}.
   "give" is what you hand over and "get" what you receive: item ids (as in "Inventory") with counts of 1 to 64, at most ${MAX_SIDE_ENTRIES} entries each. "first" says who hands over first, you or them. A gift is "get": []. Say your offer in "say", in your own words: a trade exists only once both of you agreed in talk. If you agree to an offer you heard in someone's line, answer "accept" with the terms from your side: "give" is what they ask of you and "get" is what they offer you. When someone agrees in words to a proposal of yours that your "Open:" line shows with no answer yet, answer "accept" with its terms from your side: "give" is what you offered, "get" what you asked for; a trade already agreed needs no new "accept". "propose" is only for an offer of your own, or a counter-offer with different terms.
-  You may refuse, ask for something else back, or ask them to give first; that is your choice, from what you know of them ("You and <name>" tells what you have been through together). Trade what you can spare: what your current objective lacks is listed, and you cannot hand over what you do not carry. Items are handed over by the one who gives; the other's side is seen arriving in their inventory. What was agreed and not paid is a broken promise you will remember. Your line is said before anything is handed over: never say you gave, dropped or handed over items unless your "Open:" line says you gave them; say what happens next instead. When your line accepts or proposes, nothing is handed over yet: whoever gives first hands over after your line is said, by itself, and the other side sees it arrive; say what will happen, not that it happened.
+  You may refuse, ask for something else back, or ask them to give first; that is your choice, from what you know of them ("You and <name>" tells what you have been through together). Trade what you can spare: what your current objective lacks is listed, and you cannot hand over what you neither carry nor have in your own near chests (listed when you have some). Items are handed over by the one who gives; the other's side is seen arriving in their inventory. What was agreed and not paid is a broken promise you will remember. Your line is said before anything is handed over: never say you gave, dropped or handed over items unless your "Open:" line says you gave them; say what happens next instead. When your line accepts or proposes, nothing is handed over yet: whoever gives first hands over after your line is said, by itself, and the other side sees it arrive; say what will happen, not that it happened.
   Leave "trade" out when your line is no part of a swap.`;
 }
 
@@ -33,9 +35,10 @@ export function relationsBlock(summaries: readonly string[], lacks: readonly str
  * The speaker's offer that is open on the board, from my side: without this line the model only has their words, answers
  * yes in words, and the trade is never agreed (run 49 set, 2026-11-25). It states how each answer is given, not which one.
  */
-export function openOfferLine(speaker: string, offer: Pick<BoardOffer, "give" | "get" | "first">, inventory: BotSnapshot["inventory"]): string {
+export function openOfferLine(speaker: string, offer: Pick<BoardOffer, "give" | "get" | "first">, inventory: BotSnapshot["inventory"], stored: readonly HeldStock[] = []): string {
   const first = giverFirst(offer.give, offer.get, offer.first) === "me" ? speaker : "you";
-  const short = offer.get.filter((g) => carriedOf(inventory, g.item) < g.count).map((g) => `${carriedOf(inventory, g.item)} ${g.item}`);
+  const short = offer.get.filter((g) => carriedOf(inventory, g.item) + storedOf(stored, g.item) < g.count)
+    .map((g) => `${carriedOf(inventory, g.item)} ${g.item}${storedOf(stored, g.item) > 0 ? ` and have ${storedOf(stored, g.item)} in your own chests near` : ""}`);
   const lacking = short.length === 0 ? "" : ` You carry only ${short.join(", ")}: you cannot accept these terms now.`;
   return `${speaker} offers you a trade that waits for your answer: you give ${sideText(offer.get) || "nothing"}, you get ${sideText(offer.give) || "nothing"}, ${first} first.${lacking} A yes in words alone agrees nothing: if your line says yes, "trade" must be an "accept" of these terms; if it says no, a "decline"; if you want other terms, a "propose" with yours.`;
 }

@@ -11,7 +11,8 @@ import type { OpportunityFacts } from "../opportunities.ts";
 import { personaSkills } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { describeHandoff, handoffKey, type Handoff } from "../relations/handoff.ts";
-import { heldKinds } from "../relations/items.ts";
+import { carriedOf, heldKinds } from "../relations/items.ts";
+import { NO_STOCK, withStored } from "../relations/own-chests.ts";
 import type { OwnWork } from "../relations/own-work.ts";
 import { agreedDetail, heardNeeds, partnersInReach, TradeAsks, tradeNeedsFacts, tradePlan, tradeRoutine, tradingShare, withTrading, withoutRefusedTrading } from "../relations/trading.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -77,8 +78,9 @@ export interface GoalDraw {
 }
 
 /** The activities the goal tier is shown and the two drawn by their chances (spec 2026-10-09-activity-draw), with trading drawn only when a partner can be asked. */
-export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds = 0): GoalDraw {
+export async function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds = 0): Promise<GoalDraw> {
   const { persona } = host.options;
+  const stock = await host.relations?.ownStock(snapshot) ?? NO_STOCK;
   const hour = lastOfPlay(host.memory.times);
   const time = minutesByActivity(hour);
   // What it feels like doing now (spec 2026-10-09-activity-draw): two activities drawn by their chances, which count
@@ -89,15 +91,18 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds
   const share = tradingShare(hour, Date.now(), host.startedAt());
   // Nor while no partner is seen within `relations.seekReach` blocks (the talk range): the routine walks to or calls a partner that near.
   const inReach = partnersInReach(partners(host), snapshot, seekReach(host));
-  const available = withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, partners(host), caringNeeds), partners(host), host.asks, monotonicNow(), share, inReach);
+  // Something to trade with lies in the bag or in her own near chests.
+  const tradable = withStored(snapshot.inventory, stock.near);
+  const available = withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), { ...snapshot, inventory: tradable }, partners(host), caringNeeds), partners(host), host.asks, monotonicNow(), share, inReach);
   const chances = activityChances(available, persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   // Getting an item failed lately: trading takes the second place while someone has not refused it yet.
   host.asks.dropRefused(partners(host), monotonicNow());
-  const needs = host.asks.needs.current(monotonicNow(), snapshot.inventory);
-  // A partner in reach said it needs something she carries: a trade to offer, trading takes the second place for it too.
-  const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
+  // What her own chests hold is no need, and what the near ones hold can be offered.
+  const needs = host.asks.needs.current(monotonicNow(), withStored(snapshot.inventory, [...stock.near, ...stock.far]));
+  // A partner in reach said it needs something she has near: a trade to offer, trading takes the second place for it too.
+  const heard = heardNeeds(host.relations?.book.records() ?? [], tradable, { now: monotonicNow(), wallNow: Date.now() }, persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
   const drawn = withTrading(drawTwo(chances, host.options.random ?? Math.random), available, needs, share, heard.length);
-  const tradeNeeds = needs.length > 0 && drawn.includes("trading") ? tradeNeedsFacts(needs, inReach, host.asks, snapshot.inventory, monotonicNow()) : undefined;
+  const tradeNeeds = needs.length > 0 && drawn.includes("trading") ? tradeNeedsFacts(needs, inReach, host.asks, tradable, monotonicNow()) : undefined;
   return { chances, drawn, time, trading: { ...(tradeNeeds !== undefined && { tradeNeeds }), ...(heard.length > 0 && drawn.includes("trading") && { heardNeeds: heard }) } };
 }
 
@@ -121,7 +126,10 @@ export async function handoffStep(host: TradeWorkHost, work: Work, h: Handoff): 
   let end = { outcome: "dropped", detail: "" };
   try {
     // The walk to the partner places no scaffold block a trade owes all of, the handed-over kind included.
-    const held = [...heldKinds(host.relations!.trades.owed(), (await runtime.status()).inventory)];
+    // Nor what the give must first fetch (from its chest, or made): all of it is owed once it is in the bag.
+    const { inventory } = await runtime.status();
+    const short = h.kind === "give" ? h.items.filter(({ item, count }) => carriedOf(inventory, item) < count).map(({ item }) => item) : [];
+    const held = [...new Set([...heldKinds(host.relations!.trades.owed(), inventory), ...short])];
     end = await withMaterialsKept(runtime, held, () => host.relations!.runHandoff(h, { runtime, body: host.body, signal: AbortSignal.any([controller.signal, host.runSignal()]), self: persona.username }));
   } finally {
     work.step = null;
@@ -159,8 +167,10 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   const snapshot = await host.options.runtime.status();
   const others = partners(host);
   const inReach = partnersInReach(others, snapshot, seekReach(host));
-  const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, host.options.persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
-  const plan = tradePlan(work.objective.text, host.asks.needs.current(monotonicNow(), snapshot.inventory), others, host.asks, snapshot, monotonicNow(), { inReach, heard });
+  const stock = await host.relations?.ownStock(snapshot) ?? NO_STOCK;
+  const heard = heardNeeds(host.relations?.book.records() ?? [], withStored(snapshot.inventory, stock.near), { now: monotonicNow(), wallNow: Date.now() }, host.options.persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
+  const needs = host.asks.needs.current(monotonicNow(), withStored(snapshot.inventory, [...stock.near, ...stock.far]));
+  const plan = tradePlan(work.objective.text, needs, others, host.asks, snapshot, monotonicNow(), { inReach, heard, stock });
   if ("failed" in plan) {
     // It failed before any ask: after two in a row trading is not drawn for a while.
     host.asks.failedFast(monotonicNow());

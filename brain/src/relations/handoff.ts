@@ -7,6 +7,7 @@ import { giveTo } from "../skills/give-item.ts";
 import { findPlayer } from "../skills/positions.ts";
 import { timeoutSignal } from "../wall-timers.ts";
 import { carriedOf, holdsBack, sideText, spareFor } from "./items.ts";
+import { fetchFromOwnChests } from "./own-chest-fetch.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
 
 /** How far around itself a collect looks for the partner's items. */
@@ -83,12 +84,17 @@ async function shortOf(context: SkillContext, partner: string, items: readonly I
 }
 
 /**
- * Runs `get_items` once for what is short (crafts or gathers it, as any fetch), bounded by the pay-back time left
- * on the wall clock; null when nothing was short afterwards, else the line that says what is still lacking and what the fetch said.
+ * Takes what is short from the bot's own near chests, then runs `get_items` once for the rest (crafts or gathers it, as any
+ * fetch), both bounded by the pay-back time left on the wall clock; null when nothing was short afterwards, else the line that
+ * says what is still lacking and what the fetch said.
  */
 async function getBackShort(context: SkillContext, partner: string, short: readonly Short[], getBackMs: number): Promise<string | null> {
   const timeout = timeoutSignal(getBackMs);
-  const fetched = await runStep({ skill: "get_items", items: short.map(({ item, lacking }) => ({ item, count: lacking })) }, { ...context, signal: AbortSignal.any([context.signal, timeout]) });
+  const bounded = { ...context, signal: AbortSignal.any([context.signal, timeout]) };
+  await fetchFromOwnChests(bounded, partner, short.map(({ item, lacking }) => ({ item, count: lacking })));
+  const rest = await shortOf(context, partner, short);
+  if (rest.length === 0) return null;
+  const fetched = await runStep({ skill: "get_items", items: rest.map(({ item, lacking }) => ({ item, count: lacking })) }, bounded);
   const still = await shortOf(context, partner, short);
   if (still.length === 0) return null;
   const said = timeout.aborted ? `the trade's clock ran out after ${Math.round(getBackMs / 1000)} s` : fetched.status === "done" ? `what it fetched is ${holdsBack(context.owed?.() ?? [], still.map((s) => s.item), partner)}` : "detail" in fetched ? fetched.detail : fetched.status;
