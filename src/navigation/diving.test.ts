@@ -3,7 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 import { type FakeBotOptions, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
-import { movementStep } from "../test-support/navigation.js";
+import { movementStep, observation } from "../test-support/navigation.js";
 import { Diving } from "./diving.js";
 import { MineflayerWorldView } from "./mineflayer/world.js";
 import { MemoryWorld } from "./world/memory-world.js";
@@ -296,8 +296,14 @@ test("a dive that fails five blocks into a roofed tunnel swims back to the air p
     return { status: "completed", elapsedMs: 0 };
   });
   assert.equal(calls.length, 2, "one swim back");
-  const back = calls[1]!.goal as { resolve(observation: unknown): { kind: string } };
+  const back = calls[1]!.goal as ReturnType<typeof exactBlockGoal>;
   assert.ok(back !== calls[0]!.goal);
+  // The swim back goes to the air pocket's cell (feet 60, eyes in air), not the cell above it (feet 61, head in stone).
+  const resolved = back.resolve(observation());
+  const standsAt = (y: number) => resolved.kind === "active" &&
+    resolved.isSatisfied({ feet: { x: 0, y, z: 0 }, remainingScaffolds: 0, overlayId: "" }, world);
+  assert.equal(standsAt(60), true, "the goal is the air pocket's cell");
+  assert.equal(standsAt(61), false, "the cell above the pocket is not the goal");
   assert.equal(bot.entity.position.x, 0.5, "she ends in the air pocket, not inside");
   assert.deepEqual(states, ["released"]);
   assert.equal(left("physicsTick"), 0);

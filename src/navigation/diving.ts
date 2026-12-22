@@ -202,10 +202,19 @@ function watchAscentStroke(bot: Bot, session: DiveSession): Disposable {
   } };
 }
 
+/**
+ * The cell a body with its head in air at `feet` breathes from: its floored feet, or the cell above when a standing body
+ * there would have its eyes in water (feet at 61.5 have the eyes just out, but the floored cell 61 is water).
+ */
+function breathableCell(bot: Bot, feet: Vec3): Vec3 {
+  const cell = feet.floored();
+  return standingEyesInWater(bot, new Vec3(cell.x + 0.5, cell.y, cell.z + 0.5)) ? cell.offset(0, 1, 0) : cell;
+}
+
 /** Remember the last air pocket and request a breathing stop before an owned dive spends its ascent reserve. */
 function observeDiveTick(bot: Bot, read: WorldView["blockAt"], session: DiveSession): void {
   if (!botEyesInWater(bot)) {
-    session.lastBreathable = bot.entity.position.floored();
+    session.lastBreathable = breathableCell(bot, bot.entity.position);
     session.firstAir.captureDry(session.lastBreathable);
   }
   if (!session.owned || session.returning || session.stop.signal.aborted || session.lifetime.aborted) return;
@@ -330,7 +339,7 @@ export class Diving {
     const started = monotonicNow();
     const stops = new BreathingStops();
     this.bot.on("physicsTick", tick);
-    if (this.#headInAir()) session.lastBreathable = this.bot.entity.position.floored();
+    if (this.#headInAir()) session.lastBreathable = breathableCell(this.bot, this.bot.entity.position);
     try {
       await this.#observeAir(options, session, lifetime);
       for (;;) {
@@ -360,21 +369,22 @@ export class Diving {
         if (!surface) return { status: "stopped" as const, reason: "Dive lost its verified ascent corridor", elapsedMs: elapsedSince(started) };
         // The corridor is back: the run goes on, and a later failure keeps the ordinary swim back.
         session.allowanceLostAscent = false;
-        // Only a breathing stop counts: a route that ended under water and goes back to its process is no stop.
-        if (continuingDive && stops.noteStop(this.bot.entity.position.floored(), session.completedWork))
-          return { status: "stopped" as const, reason: OUT_OF_BREATH, oneBreath: true as const, elapsedMs: elapsedSince(started) };
+        // Only a breathing stop counts: a route that ended under water and goes back to its process is no stop. A stop
+        // that spends the dive's last place is still breathed at (the body must end with its head out), then ends it.
+        const spent = continuingDive && stops.noteStop(this.bot.entity.position.floored(), session.completedWork);
         session.returning = true;
         session.ascentStroke = null;
         this.report("breathing");
         // A process's quantity signal ends its route, but still owes a safe
         // handoff. Action cancellation and defensive takeover always win.
         const returnStop = returnToProcess ? session.cancelled.signal : options.stopSignal;
-        const unbreathed = await this.#breatheAtSurface(session, options, navigate, surface, lifetime, returnStop);
+        const unbreathed = await this.#breatheAtSurface(session, options, navigate, surface, lifetime, returnStop, spent);
         if (unbreathed) return { ...unbreathed, elapsedMs: elapsedSince(started) };
         session.returning = false;
         session.ascentStroke = null;
         session.stop = new AbortController();
         this.report("resumed");
+        if (spent) return { status: "stopped" as const, reason: OUT_OF_BREATH, oneBreath: true as const, elapsedMs: elapsedSince(started) };
         // A mining process may revise targets between navigation transactions.
         // Return its body with air, rather than exposing low air to the ordinary reflex in that gap.
         if (!continuingDive) return this.#finished(session, result);
@@ -397,17 +407,29 @@ export class Diving {
     }
   }
 
-  /** The breathing stop's swim to `surface` and wait for full air; why it ended without full air, or null. */
+  /**
+   * The breathing stop's swim to `surface` and wait for full air; why it ended without full air, or null. A `spent` stop is
+   * the dive's last place: a breath that fails there ends the dive as one breath (`oneBreath`), since no further breath
+   * would be taken from it. A cancel, a takeover, a death or a request's stop keeps its own answer.
+   */
   async #breatheAtSurface(session: DiveSession, options: NavigateOptions, navigate: Navigate, surface: BlockPosition,
-    lifetime: AbortSignal, returnStop: AbortSignal | undefined): Promise<Omit<Extract<NavigationResult, { status: "stopped" }>, "elapsedMs"> | null> {
+    lifetime: AbortSignal, returnStop: AbortSignal | undefined, spent: boolean): Promise<Omit<Extract<NavigationResult, { status: "stopped" }>, "elapsedMs"> | null> {
     using budget = this.#returnBudget(null);
     const returned = await this.#returnToAir(session, options, navigate, exactBlockGoal(surface), budget, returnStop);
     // The route's own failure fields are kept (the pinned watch reads `routeFailed`). A cancel, a takeover or a death keeps
-    // its own reason; a return that found no way says so and what the model can do next.
-    if (returned.status !== "completed") return session.cancelled.signal.aborted || returnStop?.aborted || returned.reason === RETURN_DIED
-      ? returned : { ...returned, reason: `${BREATHING_STOP}: the swim back to air did not get there (${returned.reason}); breathe at the surface before trying this way again` };
+    // its own reason; a return that found no way says so; before the last place it also says what the model can do next
+    // (at the last place the dive ends as one breath, and the mining process adds its own step).
+    if (returned.status !== "completed") {
+      if (session.cancelled.signal.aborted || returnStop?.aborted || returned.reason === RETURN_DIED) return returned;
+      return spent
+        ? { ...returned, oneBreath: true as const, reason: `${OUT_OF_BREATH}. ${BREATHING_STOP}: the swim back to air did not get there (${returned.reason})` }
+        : { ...returned, reason: `${BREATHING_STOP}: the swim back to air did not get there (${returned.reason}); breathe at the surface before trying this way again` };
+    }
     const breath = await waitForFullAir(this.bot, lifetime, returnStop);
-    return breath === "full" ? null : { status: "stopped", reason: breath === "stopped" ? "Request stopped while breathing" : FULL_AIR_NOT_OBSERVED };
+    if (breath === "full") return null;
+    if (breath === "stopped") return { status: "stopped", reason: "Request stopped while breathing" };
+    return spent ? { status: "stopped", oneBreath: true as const, reason: `${OUT_OF_BREATH}. ${FULL_AIR_NOT_OBSERVED}` }
+      : { status: "stopped", reason: FULL_AIR_NOT_OBSERVED };
   }
 
   /** The air the server has not reported yet, observed before the first route is planned. */
