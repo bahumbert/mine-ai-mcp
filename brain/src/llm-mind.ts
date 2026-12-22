@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { describeStep, describeStepError, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { bareStepAnswer } from "./bare-step-answer.ts";
 import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn } from "./chat-model.ts";
@@ -219,8 +220,8 @@ export class LlmMind implements Mind {
         return nested.data.skill === "done" ? { kind: "done", summary: text } : { kind: "give_up", reason: text };
       }
       // The carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers, plan 2026-12-19-day-dig-in Task 9).
-      const bare = z.strictObject({ done: z.string() }).safeParse(reply.step);
-      if (bare.success) return { kind: "done", summary: bare.data.done };
+      const bare = bareStepAnswer(reply.step);
+      if (bare !== null) return bare.kind === "done" ? { kind: "done", summary: bare.text } : { kind: "give_up", reason: bare.text };
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
         if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error, offeredUsage)}`);

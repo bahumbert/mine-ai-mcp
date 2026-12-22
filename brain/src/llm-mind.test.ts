@@ -588,17 +588,24 @@ test("give_up or done written as a skill inside step is read as what it says, it
 // Plan 2026-12-19-day-dig-in Task 9: the carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers).
 const doneWork: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "StarOr1", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] };
 
-test("a done written inside step is read as done with no repair call, with or without a thought", async () => {
-  for (const reply of [{ thought: "Health is low.", step: { done: "carry on" } }, { step: { done: "carry on" } }]) {
+// Plan 2026-12-22-live-run5-fixes Task T9: a bare give_up written inside step (bench 2026-12-22, gemma4:12b: 3 of 20 answers).
+test("a done or give_up written inside step is read in one call, with or without a thought", async () => {
+  const cases = [
+    [{ thought: "Health is low.", step: { done: "carry on" } }, { kind: "done", summary: "carry on" }],
+    [{ step: { done: "carry on" } }, { kind: "done", summary: "carry on" }],
+    [{ thought: "x", step: { give_up: "it is worn" } }, { kind: "give_up", reason: "it is worn" }],
+    [{ step: { give_up: "it is worn" } }, { kind: "give_up", reason: "it is worn" }],
+  ] as const;
+  for (const [reply, decision] of cases) {
     const { mind, action } = scriptedMind();
     action.reply(reply);
-    assert.deepEqual(await mind.next(doneWork, signal), { kind: "done", summary: "carry on" }, JSON.stringify(reply));
+    assert.deepEqual(await mind.next(doneWork, signal), decision, JSON.stringify(reply));
     assert.equal(action.requests.length, 1, JSON.stringify(reply));
   }
 });
 
-test("a refused step with a done in it is repaired, then the valid step runs", async () => {
-  for (const bad of [{ skill: "go_to", x: 1, z: 2, done: "x" }, { done: 3 }, { done: "carry on", note: "x" }]) {
+test("a refused step with a done or give_up in it is repaired, then the valid step runs", async () => {
+  for (const bad of [{ skill: "go_to", x: 1, z: 2, done: "x" }, { skill: "go_to", x: 1, z: 2, give_up: "a" }, { done: 3 }, { done: "carry on", note: "x" }]) {
     const { mind, action } = scriptedMind();
     action.reply({ step: bad }, { step: { skill: "go_to", x: 1, z: 2 } });
     assert.deepEqual(await mind.next(doneWork, signal), { kind: "step", step: { skill: "go_to", x: 1, z: 2 }, thought: "" }, JSON.stringify(bad));
