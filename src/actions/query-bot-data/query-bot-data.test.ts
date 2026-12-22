@@ -5,7 +5,7 @@ import { installMinecraftKnowledge } from "../../bot-data/minecraft-knowledge.js
 import { SqlBotData } from "../../bot-data/sql-bot-data.js";
 import { queryBotDataCellSchema } from "./contract.js";
 import { createQueryBotDataAction, formatQueryBotDataResult, queryBotData } from "./query-bot-data.js";
-import { persistentBotData, temporaryBotData } from "../../test-support/bot-data.js";
+import { persistentBotData, temporaryBotData, tmpfsDirectory } from "../../test-support/bot-data.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 
 /** The connection's registry, as the shared fake bot carries it (1.21.4): its items include oak_log, "Oak Log". */
@@ -73,7 +73,7 @@ test("a model read runs as one store operation", async (t) => {
 });
 
 test("persistent queries use the same SqlBotData connection", async (t) => {
-  const data = persistentBotData(t).open("world");
+  const data = persistentBotData(t, { directory: tmpfsDirectory() }).open("world");
   await installMinecraftKnowledge(data, REGISTRY);
   recordChunk(data, "oak_log");
 

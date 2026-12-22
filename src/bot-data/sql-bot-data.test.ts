@@ -39,7 +39,7 @@ function withObservations(data: SqlBotData): SqlBotData {
 }
 
 test("async call migration preserves historical replies and publishes execution storage", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("async-migration");
   const historical = JSON.stringify({ response: { format: "markdown", markdown: "Original physical evidence\nunchanged" } });
   original.transaction((db) => {
@@ -68,7 +68,7 @@ test("async call migration preserves historical replies and publishes execution 
 });
 
 test("an old bot_inventory, bot_status and bot_tools without the family columns (bot_tools: `tier`, no `rank`) are re-created, not altered", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("families-migration");
   original.transaction((db) => {
     db.exec(`DROP TABLE bot_inventory; DROP TABLE bot_status; DROP TABLE bot_tools;
@@ -102,7 +102,7 @@ test("an old bot_inventory, bot_status and bot_tools without the family columns 
 });
 
 test("runtime lock contention reports an error without consuming the watchdog allowance", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = storage.open("locked-runtime");
   const writer = new DatabaseSync(persistentFile(data));
   storage.alsoClose(() => {
@@ -138,7 +138,7 @@ test("runtime lock contention reports an error without consuming the watchdog al
 });
 
 test("distinguishes a stale read snapshot from an active competing writer", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = withObservations(storage.open("stale-snapshot"));
   data.transaction((db) => db.exec("INSERT INTO observations VALUES ('one'), ('two')"));
   const writer = new DatabaseSync(persistentFile(data));
@@ -169,7 +169,7 @@ test("distinguishes a stale read snapshot from an active competing writer", (t) 
 });
 
 test("bounded and rejected public SQL reads release their cursors before a later write", async (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = withObservations(storage.open("read-lifetime"));
   data.transaction((db) =>
     db.exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<150)
@@ -224,7 +224,7 @@ test("waits for a transient database lock while configuring persistent storage",
 });
 
 test("an old frontier_chunk_materials table gains sky and keeps its rows", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("sky-migration");
   original.transaction((db) => {
     db.exec(`DROP TABLE frontier_chunk_materials;
@@ -245,7 +245,7 @@ test("an old frontier_chunk_materials table gains sky and keeps its rows", (t) =
 });
 
 test("an old database gets the plot columns and keeps its rows", async (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("plot-migration");
   original.transaction((db) => {
     db.exec(`DROP TABLE protected_regions;
@@ -414,7 +414,7 @@ test("a fresh database has the sky column on frontier_chunk_materials", (t) => {
 });
 
 test("an old database gains the empty ground table", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("ground-migration");
   original.transaction((db) => {
     db.exec("DROP TABLE IF EXISTS frontier_chunk_ground");
@@ -425,7 +425,7 @@ test("an old database gains the empty ground table", (t) => {
 });
 
 test("persistent files are stable per world and scope, and neither shares the other's writes", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const shared = storage.open("local/world");
   const sameShared = storage.open("local/world");
   // A world id that differs only where the file name would be sanitised.
@@ -499,7 +499,7 @@ test("a transaction is synchronous, all-or-nothing, and never interleaved with a
 });
 
 test("host reads cannot mutate temporary or persistent bot data", (t) => {
-  const sources = [temporarySqlBotData(t), persistentBotData(t).open("persistent-world")];
+  const sources = [temporarySqlBotData(t), persistentBotData(t, { directory: tmpfsDirectory() }).open("persistent-world")];
 
   for (const data of sources) {
     assert.throws(
@@ -515,7 +515,7 @@ test("host reads cannot mutate temporary or persistent bot data", (t) => {
 });
 
 test("rejects a SQL database whose recorded identity has been altered", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = storage.open("world");
   const file = persistentFile(data);
   data.close();
@@ -543,7 +543,7 @@ function pragma(data: SqlBotData, name: string): number {
 }
 
 test("a persistent store leaves checkpoints to the worker", (t) => {
-  const data = persistentBotData(t).open("worker-checkpoints");
+  const data = persistentBotData(t, { directory: tmpfsDirectory() }).open("worker-checkpoints");
   assert.equal(pragma(data, "wal_autocheckpoint"), 0);
   assert.equal(pragma(data, "journal_size_limit"), 64 * 1024 * 1024);
 });
@@ -564,7 +564,7 @@ test("a temporary store starts no checkpointer", (t) => {
 });
 
 test("a checkpointer that falls back restores automatic checkpoints and says so once", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const lines: string[] = [];
   t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
     lines.push(String(chunk));
@@ -592,7 +592,7 @@ test("a checkpointer that falls back restores automatic checkpoints and says so 
 });
 
 test("closing a store disposes its checkpointer once and a later write from a new connection works", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const order: string[] = [];
   const data = SqlBotData.create({
     storage: { kind: "persistent", root: storage.root },
