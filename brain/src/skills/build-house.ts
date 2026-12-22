@@ -7,7 +7,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { carriedDoor, checkMaterials, cheapHouseBlocks, roleCells, rolesFromBlocks, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
 import { builderStand, chooseSite, planHouse, siteAt, styleOrDefault, type HousePlan, type Materials, type Site } from "../building/plan.ts";
 import type { Style } from "../building/styles.ts";
-import { HOUSE_SIZES, type HouseSize } from "../building/house.ts";
+import type { HouseSize } from "../building/house.ts";
 import { levelBox } from "../building/terrain.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { homePlotClash, type Plot } from "../land/plots.ts";
@@ -24,6 +24,9 @@ import { distanceBetween, findPlayer, navigateInput } from "./positions.ts";
 import { houseInPlot, releaseArea } from "./protect-area.ts";
 import { areaNamed, boxesOverlap, describeOverlaps, nearestClearSpot, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
 import { sameCell } from "./structure-audit.ts";
+import { houseBox, noteAfterFinish, previousOfReplaced, type PreviousNote } from "./unfinished-note.ts";
+
+export { houseBox };
 
 /** An unfinished house is resumed only by a build step this close to its door; farther away a new one is started. */
 export const RESUME_RANGE = 6;
@@ -111,18 +114,8 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const identity = resumed === null
     ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: context.requester }), dimension: snapshot.dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
-  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), (release) => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity, previous: resumed === null ? withoutPrevious(context.building?.unfinished) : resumed.previous ?? null, release })).then(said);
+  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), (release) => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity, previous: resumed === null ? previousOfReplaced(context, plan, identity.dimension, context.building?.unfinished) : resumed.previous ?? null, release })).then(said);
 }
-
-/** The note the house replaced, keeping its own `previous` out: one level of history (null: none). */
-function withoutPrevious(note: UnfinishedHouse | null | undefined): PreviousNote | null {
-  if (note === null || note === undefined) return null;
-  const { previous: _replaced, ...kept } = note;
-  return kept;
-}
-
-/** An unfinished note without its own `previous`: the one a house keeps of the note it replaced. */
-type PreviousNote = NonNullable<UnfinishedHouse["previous"]>;
 
 /** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
 function resumedClause(resumed: UnfinishedHouse, kind: string, step: Extract<Step, { skill: "build" }>): string {
@@ -236,7 +229,7 @@ interface SitePlan {
   readonly resumed: UnfinishedHouse | null;
   readonly plan: HousePlan;
   readonly identity: Pick<UnfinishedHouse, "owner" | "dimension">;
-  /** The note this house keeps of the one it replaced (`withoutPrevious`), or of the resumed note's `previous`. */
+  /** The note this house keeps of the one it replaced (`previousOfReplaced`), or of the resumed note's `previous`. */
   readonly previous: PreviousNote | null;
   /** Gives the bill's blocks back to the scaffold list once no part still places them (`withMaterialsKept`). */
   readonly release: Release;
@@ -278,7 +271,7 @@ interface Held {
    * no `previous`).
    */
   readonly before: UnfinishedHouse | null;
-  /** The note this house keeps of the one it replaced (one level): what a give-up leaves when `before` is null. */
+  /** The note this house keeps of the one it replaced (one level, `previousOfReplaced`): what a give-up leaves when `before` is null. */
   readonly previous: PreviousNote | null;
   /** The house's dimension, the plot's (an old note has none). */
   readonly dimension: string | undefined;
@@ -325,29 +318,6 @@ function giveUp(context: SkillContext, held: Held): void {
 /** The note of the house a build works on: `part` parts stand, its site `prepared` or still to level. */
 function unfinishedNote({ kind, plan, identity, previous }: SitePlan, { part, prepared, claim, refused }: Pick<UnfinishedHouse, "part" | "prepared" | "claim" | "refused">): UnfinishedHouse {
   return { kind, site: plan.site, part, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }), ...(refused !== undefined && refused.length > 0 && { refused }), ...(previous !== null && { previous }) };
-}
-
-/**
- * The note a finished house leaves in the slot: the note it replaced (`held.before` whole, else the one it kept as
- * `previous`), unless that note's house is this one, which is superseded: the same dimension (or none known) and an
- * overlapping box. Null when nothing is left.
- */
-function noteAfterFinish(context: SkillContext, { plan, identity }: SitePlan, previous: UnfinishedHouse | null): UnfinishedHouse | null {
-  if (previous === null) return null;
-  const otherDimension = identity.dimension !== undefined && previous.dimension !== undefined && !sameDimension(identity.dimension, previous.dimension);
-  if (otherDimension) return previous;
-  const replacedBox = houseBox(unfinishedPlan(context, previous).batches.flat());
-  return boxesOverlap(replacedBox, houseBox(plan.batches.flat())) ? null : previous;
-}
-
-/**
- * The plan of an unfinished note, the blueprint a build and a visit resume: the same blueprint as build, without surveying
- * the world between visits.
- */
-export function unfinishedPlan(context: SkillContext, house: UnfinishedHouse): HousePlan {
-  const size = house.kind.split(" ")[0] as HouseSize;
-  if (!(size in HOUSE_SIZES)) throw new Error(`Unknown unfinished house size: ${size}`);
-  return planHouse(styleOrDefault(context.style), size, house.site, house.materials ?? {}, house.shapes ?? {}, house.plainRoles ?? []);
 }
 
 /**
@@ -448,8 +418,8 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   const { door, facing } = plan.site;
   await rememberHouse(context, sitePlan, claimRecord);
   // Changed only once the house is remembered: a brain killed in between still has its note. The slot then holds the
-  // note this house replaced (one level), unless that note's house is this one.
-  noteUnfinished(context, noteAfterFinish(context, sitePlan, held.before ?? held.previous));
+  // note this house replaced, or the one it kept of that note, unless a note's house is this one (`noteAfterFinish`).
+  noteUnfinished(context, noteAfterFinish(context, plan, identity.dimension, held.before ?? held.previous));
   return { status: "done", built: true, detail: `built ${what}, door at ${placeText(door)} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }
 
@@ -571,20 +541,6 @@ async function groundedDoor(runtime: BotRuntime, door: Position): Promise<Positi
     if (solid(y)) return { ...door, y: y + 1 };
   }
   return door;
-}
-
-/**
- * A house's protected box: its cells, a one-block ring around them and the layer under them, so gathering beside it
- * cannot undermine a wall or take the doorstep (live 2026-10-01: dirt dug under Tom's doorway).
- */
-export function houseBox(cells: readonly Position[]): { readonly min: Position; readonly max: Position } {
-  const xs = cells.map((cell) => cell.x);
-  const ys = cells.map((cell) => cell.y);
-  const zs = cells.map((cell) => cell.z);
-  return {
-    min: { x: Math.min(...xs) - 1, y: Math.min(...ys) - 1, z: Math.min(...zs) - 1 },
-    max: { x: Math.max(...xs) + 1, y: Math.max(...ys), z: Math.max(...zs) + 1 },
-  };
 }
 
 /** The protected box of a house of hers, as `build` planned it (a note's size, style, door and materials). */

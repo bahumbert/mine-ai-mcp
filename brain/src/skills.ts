@@ -186,8 +186,9 @@ export interface UnfinishedHouse {
    */
   readonly refused?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
   /**
-   * The note this house replaced, kept one level (an older note has none): a house finished elsewhere puts it back, so
-   * the unfinished house it replaced is still resumed there. Its own `previous` is dropped, never kept further.
+   * One earlier note, kept one level (its own `previous` is never kept): the note this house replaced, or that note's
+   * `previous` when this house supersedes it (`previousOfReplaced`). Which note a finished house leaves in the slot is
+   * decided by `noteAfterFinish`, both in `unfinished-note.ts`.
    */
   readonly previous?: Omit<UnfinishedHouse, "previous">;
 }

@@ -5,9 +5,10 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { RESUME_RANGE, unfinishedPlan } from "../skills/build-house.ts";
+import { RESUME_RANGE } from "../skills/build-house.ts";
 import { ensureClaimSign, type ClaimResult } from "../skills/claim-sign.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { unfinishedPlan } from "../skills/unfinished-note.ts";
 
 export interface VisitHouse {
   readonly door: Position;
