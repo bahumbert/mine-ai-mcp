@@ -411,7 +411,7 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   await rememberHouse(context, sitePlan, claimRecord);
   // Cleared only once the house is remembered: a brain killed in between still has its note.
   noteUnfinished(context, null);
-  return { status: "done", detail: `built ${what}, door at ${placeText(door)} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
+  return { status: "done", built: true, detail: `built ${what}, door at ${placeText(door)} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }
 
 /**

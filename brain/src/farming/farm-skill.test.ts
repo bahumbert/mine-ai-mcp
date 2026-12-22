@@ -139,7 +139,7 @@ test("a new farm with no size is 3x3: one tend over its 3 cells, 8 planted (spec
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "tend_crops")!.input, { x1: -1, z1: 3, x2: 1, z2: 5, y: 63, water: { x: 0, z: 4 }, plant: "wheat_seeds" });
   assert.deepEqual([remembered[0]!.size, remembered[0]!.centre], [3, { x: 0, y: 63, z: 4 }]);
-  assert.match(result.status === "done" ? result.detail : "", /made a 3x3 wheat_seeds farm around 0 63 4, on your own land, the only ground a farm goes on: 8 planted/u);
+  assert.match(result.status === "done" ? result.detail : "", /made a 3x3 wheat_seeds farm around 0 63 4, your farm, on your own land, the only ground a farm goes on: 8 planted/u);
 });
 
 test("a new farm the step sizes at 9 is 9x9 with the seeds it carries: a size given is kept (spec D6)", async () => {
@@ -286,7 +286,7 @@ test("a failed pour back does not end the tend: the tend goes on and its result 
   const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
   assert.deepEqual(calls(runtime), ["use_bucket pour", "tend_crops"]);
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /; could not pour the water back: no water in reach$/u);
+  assert.match(result.status === "done" ? result.detail : "", /; could not pour the water back: no water in reach; no new farm was made[^;]*$/u);
 });
 
 test("an abort during the pour back stops the farm before its tend", async () => {
@@ -470,7 +470,7 @@ test("a known farm's tend that harvested nothing says nothing was ripe", async (
   runtime.tendHarvest = { harvested: 0, gained: {}, dropsLeft: [] };
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: nothing was ripe; now 8 planted, 0 ripe, 0 farmland empty$/u);
+  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: nothing was ripe; now 8 planted, 0 ripe, 0 farmland empty; no new farm was made[^;]*$/u);
 });
 
 test("a part-done tend that harvested nothing says nothing harvested, never nothing was ripe", async () => {
@@ -492,7 +492,7 @@ test("a known farm's tend from a runtime that reports no harvest keeps the text 
   runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: 8 planted, 0 ripe, 0 farmland empty$/u);
+  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: 8 planted, 0 ripe, 0 farmland empty; no new farm was made[^;]*$/u);
 });
 
 test("a new farm that reports a harvest keeps the old text: the harvest is named only for a known farm", async () => {
@@ -503,7 +503,7 @@ test("a new farm that reports a harvest keeps the old text: the harvest is named
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { ownHouses: () => ownHousesOf([house], null) }));
   assert.equal(result.status, "done", JSON.stringify(result));
   const detail = result.status === "done" ? result.detail : "";
-  assert.match(detail, /^made a 3x3 wheat_seeds farm around \d+ 63 \d+, on your own land, the only ground a farm goes on: 8 planted, 0 ripe, 0 farmland empty$/u);
+  assert.match(detail, /^made a 3x3 wheat_seeds farm around \d+ 63 \d+, your farm, on your own land, the only ground a farm goes on: 8 planted, 0 ripe, 0 farmland empty$/u);
   assert.doesNotMatch(detail, /harvested|nothing was ripe/u);
 });
 
@@ -515,14 +515,14 @@ test("a known farm's harvest counts only what was gained above zero, and says no
   runtime.tendHarvest = { harvested: 8, gained: { wheat: 8, wheat_seeds: -2, carrot: 0, beetroot: 1 }, dropsLeft: [] };
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops \(got 8 wheat, 1 beetroot\); now 8 planted, 0 ripe, 0 farmland empty$/u);
+  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops \(got 8 wheat, 1 beetroot\); now 8 planted, 0 ripe, 0 farmland empty; no new farm was made[^;]*$/u);
 
   // Every gain at or below zero: no "got" part, and no parentheses at all when nothing was left on the ground either.
   const none = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
   none.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
   none.tendHarvest = { harvested: 8, gained: { wheat_seeds: -2, carrot: 0 }, dropsLeft: [] };
   const bare = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(none, { farms: ripeKnownFarm }));
-  assert.match(bare.status === "done" ? bare.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops; now 8 planted, 0 ripe, 0 farmland empty$/u);
+  assert.match(bare.status === "done" ? bare.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops; now 8 planted, 0 ripe, 0 farmland empty; no new farm was made[^;]*$/u);
 
   // One harvested crop is singular (plan 2026-12-21-level6-c-review-fixes-part2 Task 19, N1); 8 above stays plural.
   const one = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
@@ -609,7 +609,7 @@ test("land with no room around it for a farm is refused and protects nothing (li
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
   runtime.areas.push({ regionId: 4, owner: "Xena", label: "Xena's field", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 } });
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime));
-  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land" });
+  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land: build a house on open ground, a farm goes beside its land, then send this again there" });
   assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
   assert.deepEqual(calls(runtime), []);
 });

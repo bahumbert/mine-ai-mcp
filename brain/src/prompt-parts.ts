@@ -2,6 +2,7 @@
 import type { MindTier } from "./brain-log.ts";
 import { boatMaterials } from "./boats.ts";
 import { shortfall } from "./building/blueprint.ts";
+import { shownOrder } from "./chat-place.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
@@ -507,7 +508,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     penPart(input),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
-    fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
+    fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
     stepsPart(input.steps),
     madePart(input.made),

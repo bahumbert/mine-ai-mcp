@@ -5,6 +5,8 @@
  */
 import { KNOWN_FARMS } from "../agent/agent-memory.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { tookGround } from "../chat-place.ts";
+import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { namesPlot, plotName } from "../land/places.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
@@ -23,8 +25,10 @@ import { farmStandsOnSoil } from "./site.ts";
 
 /** Farther than this from a farm's middle, she walks there before working it. */
 export const WALK_RANGE = 8;
-/** The one clause the far texts of a new farm say (spec D2): what the farm skill does there. */
-const FARM_WORKS = "a farm is made close to your home, never elsewhere";
+/** The clause the home's far texts say (spec D2): what the farm skill does there. */
+export const FARM_WORKS = "a farm is made close to your home, never elsewhere";
+/** The same clause when the far text is about the land: a farm goes beside the land, which a home-only bot has as its home plot. */
+export const FARM_LAND_WORKS = "a farm is made beside your land, never elsewhere";
 /** A `beside` that is a position: "x z" or "x y z"; the last number read is z. */
 const POSITION = /^(-?\d+)[ ,]+(?:-?\d+[ ,]+)?(-?\d+)$/u;
 
@@ -92,7 +96,7 @@ export function positionClause(farms: readonly KnownFarm[]): string {
 function reachRefusal(context: SkillContext, areas: readonly ProtectedArea[], snapshot: BotSnapshot): string | null {
   const land = landNear(ownPlots(areas, context.self ?? "", snapshot.dimension), snapshot.position);
   const home = context.home?.();
-  return land.length > 0 ? landOutOfReach(land, snapshot, FARM_WORKS) : home === undefined ? null : homeOutOfReach(home, snapshot, FARM_WORKS);
+  return land.length > 0 ? landOutOfReach(land, snapshot, FARM_LAND_WORKS) : home === undefined ? null : homeOutOfReach(home, snapshot, FARM_WORKS);
 }
 
 /**
@@ -158,11 +162,14 @@ async function standingCrop(runtime: BotRuntime, over: ReadonlyMap<string, numbe
   return null;
 }
 
-/** Walks within {@link WALK_RANGE} of the farm's middle when farther: null once there, else what the step answers. */
-async function walkToFarm(context: SkillContext, snapshot: BotSnapshot, centre: Position, where: string): Promise<SkillResult | null> {
+/**
+ * Walks within {@link WALK_RANGE} of the farm's middle when farther: null once there, else what the step answers. `told` is
+ * the progress and action wording ("my farm"); `where` is the answer's ("your farm", read by the model).
+ */
+async function walkToFarm(context: SkillContext, snapshot: BotSnapshot, centre: Position, where: string, told: string): Promise<SkillResult | null> {
   if (Math.hypot(snapshot.position.x - centre.x, snapshot.position.z - centre.z) <= WALK_RANGE) return null;
-  context.progress?.(`walking to ${where}`);
-  const there = await context.body.act("navigate", navigateInput({ x: centre.x, y: centre.y + 1, z: centre.z }, 3), `Walk to ${where}.`, { signal: context.signal });
+  context.progress?.(`walking to ${told}`);
+  const there = await context.body.act("navigate", navigateInput({ x: centre.x, y: centre.y + 1, z: centre.z }, 3), `Walk to ${told}.`, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   return there.status === "succeeded" ? null : { status: "failed", detail: `could not reach ${where}: ${there.error ?? there.status}` };
 }
@@ -177,9 +184,9 @@ async function tendTakenUp(context: SkillContext, held: Plot, farm: FarmPlot, cr
   }
   const plant = carried(await context.runtime.status(), crop) > 0 ? crop : null;
   if (context.signal.aborted) return { status: "stopped" };
-  context.progress?.(`tending your ${crop} farm: harvesting what is ripe and replanting`);
+  context.progress?.(`tending my ${crop} farm: harvesting what is ripe and replanting`);
   const made = { madeAt: new Date().toISOString(), standing: true };
-  return (await tendPlot(context, farm, crop, plant, made, `found your ${crop} farm again around ${water.x} ${water.y} ${water.z}`)).result;
+  return tookGround((await tendPlot(context, farm, crop, plant, made, `found your ${crop} farm again around ${water.x} ${water.y} ${water.z}`)).result);
 }
 
 /** The blocks of the largest farm's square around `centre`, and the field standing there (see {@link readField}). */
@@ -196,7 +203,7 @@ async function plotField(runtime: BotRuntime, centre: Position): Promise<{ reado
 export async function takeUpFarm(context: SkillContext, held: Plot, crop: string, land: readonly Plot[], size: FarmSize): Promise<SkillResult> {
   const { centre } = held;
   const where = `your farm plot around ${centre.x} ${centre.y} ${centre.z}`;
-  const walked = await walkToFarm(context, await context.runtime.status(), centre, where);
+  const walked = await walkToFarm(context, await context.runtime.status(), centre, where, `my farm plot around ${centre.x} ${centre.y} ${centre.z}`);
   if (walked !== null) return walked;
   const { area, field } = await plotField(context.runtime, centre);
   // Before "no farmland": a stopped step must not go on to a new farm, which would reserve and then release this plot.
@@ -237,7 +244,7 @@ function fieldColumns(farm: KnownFarm): { readonly min: Position; readonly max: 
 }
 
 /** The farm `beside` names from `snapshot`, or null. A bare "farm" names the nearest farm plot; a name is a plot's own (plotName). */
-function namedFarm(context: SkillContext, areas: readonly ProtectedArea[], snapshot: BotSnapshot, beside: string): Named | null {
+export function namedFarm(context: Pick<SkillContext, "self" | "farms">, areas: readonly ProtectedArea[], snapshot: BotSnapshot, beside: string): Named | null {
   const plots = ownPlots(areas, context.self ?? "", snapshot.dimension);
   const land = landNear(plots, snapshot.position);
   const farmPlots = land.filter((plot) => plot.kind === "farm");
@@ -311,7 +318,9 @@ export async function tendNamed(context: SkillContext, snapshot: BotSnapshot, st
     if (context.signal.aborted) return { status: "stopped" };
     if ("failure" in planting || planting.item !== known.crop) return null;
   }
-  const far = reachRefusal(context, areas, snapshot);
+  // A noted farm with no plot is reached by its own distance from the bot, not the land's (plan 2026-12-22-level6-leftovers-brain Task 9).
+  const ownDistance = named.plot === undefined && horizontal(snapshot.position, known.centre) <= HOME_LIGHT_RANGE;
+  const far = ownDistance ? null : reachRefusal(context, areas, snapshot);
   if (far !== null) return { status: "failed", detail: far };
   const onSoil = await farmStandsOnSoil(context.runtime, farmPlot(known.centre, known.size as FarmSize), context.soil);
   if (context.signal.aborted) return { status: "stopped" };
@@ -321,7 +330,7 @@ export async function tendNamed(context: SkillContext, snapshot: BotSnapshot, st
     const plotText = named.plot === undefined ? "" : ` (${plotName(named.plot, named.land)})`;
     return tendAdvice(beside, `${known.crop} farm`, tendHow(known.centre), plotText);
   }
-  const walked = await walkToFarm(context, snapshot, known.centre, `your ${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`);
+  const walked = await walkToFarm(context, snapshot, known.centre, `your ${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`, `my ${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`);
   if (walked !== null) return walked;
   const now = await context.runtime.status();
   if (context.signal.aborted) return { status: "stopped" };

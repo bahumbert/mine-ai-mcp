@@ -35,8 +35,8 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   const missing = shortfall(bill, snapshot.inventory);
   if (missing.length > 0) return { status: "failed", detail: `missing ${describeMaterials(missing)} to improve ${what} (the rest is carried): fetch exactly the missing items with get_items, then improve again`, bill };
   const { x, y, z } = house.door;
-  context.progress?.(`walking to ${what} at ${x} ${y} ${z}`);
-  const there = await context.body.act("navigate", navigateInput(builderStand(after.site), 1), `Walk to ${what}.`, { signal: context.signal });
+  context.progress?.(`walking to my ${kind} at ${x} ${y} ${z}`);
+  const there = await context.body.act("navigate", navigateInput(builderStand(after.site), 1), `Walk to my ${kind}.`, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   if (there.status !== "succeeded") return { status: "failed", detail: `could not reach ${what} at ${x} ${y} ${z}: ${there.error ?? there.status}` };
   return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), (release) => improveOnSite(context, { place, house, style, roles, after, rest, plainRoles, bill, kind, what, release }));
@@ -79,7 +79,7 @@ async function improveOnSite(context: SkillContext, { place, house, style, roles
     ? { ...claim.position, x: claim.position.x - fx, z: claim.position.z - fz }
     : { ...claim.position, y: claim.position.y - 1 }];
   const spare = await spareCells(context, houseBox(after.batches.flat()), house.door, house.dimension);
-  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, spare, leave: () => undefined, again: "; improve your house again", release });
+  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, spare, leave: () => undefined, again: "; improve your house again", release, told: `my ${kind}` });
   if (stopped !== null) return stopped;
   const { plainRoles: _improved, ...kept } = house;
   const improved = { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) };

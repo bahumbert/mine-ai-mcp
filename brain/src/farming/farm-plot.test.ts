@@ -146,7 +146,7 @@ test("48 blocks from the land's nearest plot box is in reach, 48.5 is not and sa
   const near = landRuntime({ x: 58, y: 64, z: 0.5 });
   assert.equal((await farmStep(near, {}, { home: () => HOME })).status, "done");
   const far = landRuntime({ x: 58.5, y: 64, z: 0.5 });
-  assert.deepEqual(await farmStep(far, {}, { home: () => HOME }), { status: "failed", detail: "your land is 49 blocks away (x=0 y=64 z=0): a farm is made close to your home, never elsewhere; go there and send it there" });
+  assert.deepEqual(await farmStep(far, {}, { home: () => HOME }), { status: "failed", detail: "your land is 49 blocks away (x=0 y=64 z=0): a farm is made beside your land, never elsewhere; go there and send it there" });
   assert.deepEqual([asked(far), far.submitted], [[], []]);
 });
 

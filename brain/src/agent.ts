@@ -305,7 +305,7 @@ export class Agent {
     // A request already on her stack is not taken again (live 2026-10-04: "thanks, no rush" while she fetched for
     // Opus's house came back as "later" with the same request, and a second house order was queued under the first).
     // The speaker is the requester: their authority is the order's.
-    const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }) };
+    const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }) };
     if ((routed === "act" || routed === "later") && this.stack.some(({ objective }) => objective.requester === asked.requester && sameWords(objective.text, asked.text))) {
       log(`already on "${asked.text}" for ${asked.requester}`);
       return;
@@ -438,7 +438,7 @@ export class Agent {
       });
       this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);
       const room = this.rooms.room(offers, this.memory.areas, snapshot.dimension, snapshot.position);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(), animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], ...(room === undefined ? {} : { room }), steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, farmOffered, canBreed: this.facts.breedableNear(snapshot), refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
+      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(), animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }), steps: [...work.steps], built: work.built, paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, farmOffered, canBreed: this.facts.breedableNear(snapshot), refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
       validation.commit();

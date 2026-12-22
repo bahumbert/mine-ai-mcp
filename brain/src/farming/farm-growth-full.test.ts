@@ -57,6 +57,7 @@ test("n2 a 9x9 farm with seeds left makes a new 3x3 on a plot touching the land,
   const { result, remembered } = await fullStep(runtime);
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.match(detailOf(result), /; it is 9x9, its largest, with 30 wheat_seeds left: made a 3x3 wheat_seeds farm around 0 63 13/u);
+  assert.equal(result.status === "done" && result.built, true, "the farm a full one makes takes ground");
   assert.deepEqual(runtime.plotRequests.map((request) => [request.kind, request.centre]), [["farm", NEW_CENTRE]]);
   const box = plotBox("farm", NEW_CENTRE);
   assert.ok(areas.every((area) => area.max.x < box.min.x || area.min.x > box.max.x || area.max.z < box.min.z || area.min.z > box.max.z), "it overlaps no other area");
@@ -100,6 +101,15 @@ test("n3b the next step after a missing bucket, with one carried, makes the farm
   runtime.snapshot = { ...runtime.snapshot, inventory: [STONE_HOE, SEEDS, BUCKET] };
   const { result } = await fullStep(runtime);
   assert.match(detailOf(result), /left: made a 3x3 wheat_seeds farm/u);
+});
+
+test("n16 a full farm with seeds and no room touching the land says so and names no step (a tend that succeeded)", async () => {
+  const runtime = await fullScene();
+  runtime.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: -40, y: 40, z: -40 }, max: { x: 40, y: 90, z: 40 } });
+  const { result } = await fullStep(runtime);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(detailOf(result), /: no room for a farm touching your land; no new farm was made \(/u);
+  assert.doesNotMatch(detailOf(result), /build a house/u);
 });
 
 test("n4b the step at a farm named for its room tends and grows it", async () => {
@@ -158,6 +168,9 @@ for (const row of NO_ROOM) {
   });
 }
 
+/** What a tend that made no farm ends with, with fewer than four farms kept. */
+const NONE_MADE = 'no new farm was made (a new one takes "beside" and "side" of a place of the room line)';
+
 /** The seeds of a bot too few for any ring of the farms named. */
 const FEW_SEEDS = [STONE_HOE, { name: "wheat_seeds", count: 10 }, BUCKET];
 
@@ -170,10 +183,10 @@ interface RoomRow {
 
 // Each row is a farm the full one names: nothing is made.
 const HAS_ROOM: readonly RoomRow[] = [
-  { title: "n4 a 5x5 whose next ring fits", farms: [other(13, 0, 5)], told: /; your wheat_seeds farm around 13 63 0 has room: farm with "beside":"13 63 0" and no "side"$/u },
-  { title: "n4e a full farm with empty farmland", farms: [other(13, 0, 9, EMPTY_CELLS)], told: /; your wheat_seeds farm around 13 63 0 has room: farm with "beside":"13 63 0" and no "side"$/u },
-  { title: "n13c a farm with empty farmland, before one that waits for more seeds", farms: [other(13, 0, 7), other(0, 13, 9, EMPTY_CELLS)], inventory: FEW_SEEDS, told: /; your wheat_seeds farm around 0 63 13 has room: farm with "beside":"0 63 13" and no "side"$/u },
-  { title: "n14 a farm 16 blocks away, still near", farms: [other(16, 0, 5)], told: /; your wheat_seeds farm around 16 63 0 has room: farm with "beside":"16 63 0" and no "side"$/u },
+  { title: "n4 a 5x5 whose next ring fits", farms: [other(13, 0, 5)], told: /; your wheat_seeds farm around 13 63 0 has room: farm with "beside":"13 63 0" and no "side"; no new farm was made[^;]*$/u },
+  { title: "n4e a full farm with empty farmland", farms: [other(13, 0, 9, EMPTY_CELLS)], told: /; your wheat_seeds farm around 13 63 0 has room: farm with "beside":"13 63 0" and no "side"; no new farm was made[^;]*$/u },
+  { title: "n13c a farm with empty farmland, before one that waits for more seeds", farms: [other(13, 0, 7), other(0, 13, 9, EMPTY_CELLS)], inventory: FEW_SEEDS, told: /; your wheat_seeds farm around 0 63 13 has room: farm with "beside":"0 63 13" and no "side"; no new farm was made[^;]*$/u },
+  { title: "n14 a farm 16 blocks away, still near", farms: [other(16, 0, 5)], told: /; your wheat_seeds farm around 16 63 0 has room: farm with "beside":"16 63 0" and no "side"; no new farm was made[^;]*$/u },
 ];
 
 for (const row of HAS_ROOM) {
@@ -191,7 +204,7 @@ test("n13 a farm whose next ring the seeds cannot fill is named with the seeds i
   const waiting = other(13, 0, 7);
   const runtime = await fullScene(FEW_SEEDS, [waiting]);
   const { result } = await fullStep(runtime, [FULL, waiting]);
-  assert.match(detailOf(result), /; your wheat_seeds farm around 13 63 0 grows with 32 wheat_seeds: with that many, farm with "beside":"13 63 0" and no "side"$/u);
+  assert.match(detailOf(result), /; your wheat_seeds farm around 13 63 0 grows with 32 wheat_seeds: with that many, farm with "beside":"13 63 0" and no "side"; no new farm was made[^;]*$/u);
   assert.equal(runtime.plotRequests.length, 0);
   runtime.snapshot = { ...runtime.snapshot, position: { x: 13.5, y: 64, z: 2.5 }, inventory: [STONE_HOE, { name: "wheat_seeds", count: 32 }] };
   runtime.tendAfter = { crops: { "wheat age 0": 48 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
@@ -214,10 +227,18 @@ test("n5 a 3x3 that cannot grow at any size, with seeds left, makes a new farm a
   assert.match(detailOf(result), /; it stays 3x3: the ring there is 1 water; it cannot grow, with 16 wheat_seeds left: made a 3x3 wheat_seeds farm/u);
 });
 
+test("a full farm's next farm left part-planted is never told as no new farm", async () => {
+  const runtime = await fullScene([STONE_HOE, { name: "wheat_seeds", count: 3 }, BUCKET]);
+  beforeSubmit(runtime, "tend_crops", 2, () => { runtime.tendSkipped = { "no wheat_seeds left": [{ x: 1, z: 13 }] }; });
+  const { result } = await fullStep(runtime);
+  assert.match(detailOf(result), /made a 3x3 wheat_seeds farm[^;]*, partly: /u);
+  assert.doesNotMatch(detailOf(result), /no new farm/u);
+});
+
 test("n6 a 9x9 farm with no seeds left answers as its tend does, with nothing more", async () => {
   const runtime = await fullScene([STONE_HOE, BUCKET]);
   const { result } = await fullStep(runtime);
-  assert.deepEqual(result, { status: "done", detail: "tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty" });
+  assert.deepEqual(result, { status: "done", detail: `tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty; ${NONE_MADE}` });
   assert.equal(runtime.submitted.length, 1);
 });
 
@@ -238,7 +259,7 @@ test("n8c an old farm with no plot is only tended, at any size: never full, so n
   // The bot has a home plot, and this farm was made before farms had one.
   old.areas = old.areas.filter((area) => area.plot?.kind !== "farm");
   const { result } = await fullStep(old);
-  assert.deepEqual(result, { status: "done", detail: "tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty" });
+  assert.deepEqual(result, { status: "done", detail: `tended your wheat_seeds farm around 0 63 0: 80 planted, 0 ripe, 0 farmland empty; ${NONE_MADE}` });
   assert.equal(old.plotRequests.length, 0);
 });
 
@@ -278,7 +299,7 @@ test("n10 with four farms in mind no new one is made and none is pointed at for 
   const runtime = await fullScene(undefined, farms);
   const { result } = await fullStep(runtime, [FULL, ...farms]);
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(detailOf(result), /; you keep 4 farms in mind: tend those: wheat_seeds farm around 0 63 0, wheat_seeds farm around 13 63 0, wheat_seeds farm around 0 63 13, wheat_seeds farm around 13 63 13; farm with "beside" one's position and no "side" to tend it$/u);
+  assert.match(detailOf(result), /; you keep 4 farms in mind: tend those: wheat_seeds farm around 0 63 0, wheat_seeds farm around 13 63 0, wheat_seeds farm around 0 63 13, wheat_seeds farm around 13 63 13; farm with "beside" one's position and no "side" to tend it; no new farm was made$/u);
   assert.equal(runtime.submitted.length, 1);
   // The next step, at one of them, tends that one.
   runtime.snapshot = { ...runtime.snapshot, position: { x: 13.5, y: 64, z: 2.5 } };

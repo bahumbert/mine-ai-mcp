@@ -111,16 +111,17 @@ function roomText({ farm, needs }: FarmRoom): string {
  * 2026-12-21-farm-grows Task G2): it names another farm with room, or makes a new farm close by, unless the bot already
  * keeps as many farms as it can (`keptFarmsText`).
  */
-export async function whenFull(context: SkillContext, snapshot: BotSnapshot, known: KnownFarm, plot: Plot, why: "largest" | "blocked"): Promise<string> {
+export async function whenFull(context: SkillContext, snapshot: BotSnapshot, known: KnownFarm, plot: Plot, why: "largest" | "blocked"): Promise<{ readonly note: string; readonly made?: true; readonly built?: true }> {
   const kept = await keptFarmsText(context, await context.runtime.protectedRegions(), snapshot);
-  if (kept !== null) return kept;
+  if (kept !== null) return { note: kept };
   const seeds = carried(snapshot, known.crop);
   const roomy = await farmWithRoom(context, snapshot.dimension, known, plot, seeds);
-  if (roomy !== undefined) return roomText(roomy);
-  const made = await newFarm(context, snapshot, known.crop, {}, undefined);
-  if (made.status === "stopped") return "making a new farm stopped";
+  if (roomy !== undefined) return { note: roomText(roomy) };
+  const made = await newFarm(context, snapshot, known.crop, {}, undefined, true);
+  if (made.status === "stopped") return { note: "making a new farm stopped" };
   const state = why === "largest" ? `it is ${known.size}x${known.size}, its largest` : "it cannot grow";
-  return `${state}, with ${seeds} ${known.crop} left: ${made.detail}`;
+  // `made`: a farm stands, part planted or not; `built`: it is whole.
+  return { note: `${state}, with ${seeds} ${known.crop} left: ${made.detail}`, ...(made.status === "done" && { made: true as const, ...(made.built === true && { built: true as const }) }) };
 }
 
 /**
@@ -171,7 +172,7 @@ export async function growFarm(context: SkillContext, snapshot: BotSnapshot, kno
   const ownRegions = ownRegionsOf(await context.runtime.protectedRegions(), self, plot);
 
   const { zone, level, options } = buildLevel("farm", centre, grownSize, farmSoilTest(context.soil));
-  const leveled = await levelZone(context, zone, level, "the new ring of your farm", { ...options, keep: keptCells(fit.farmland, grownPlot.water) }, [], ownRegions);
+  const leveled = await levelZone(context, zone, level, "the new ring of your farm", { ...options, progressName: "the new ring of my farm", keep: keptCells(fit.farmland, grownPlot.water) }, [], ownRegions);
   if (leveled.status === "stopped" || context.signal.aborted) return { kind: "stopped", note: "growing it stopped" };
   // The leveling's own advice names a height or a zone, which a farm step does not take.
   if (leveled.status !== "done") return { kind: "failed", note: `could not level the new ring: ${leveled.detail.split(": choose another zone")[0]}` };

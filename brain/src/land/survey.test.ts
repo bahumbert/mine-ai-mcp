@@ -335,6 +335,22 @@ test("work() of another land is empty", async () => {
   assert.deepEqual(survey.work("farm", landId + 1000), []);
 });
 
+test("heldSpot: a spot is held when every place it lies in is held, and not when none lies there", async () => {
+  const runtime = new FakeRuntime();
+  const { survey, land } = await judgedLand(runtime, HOME_AND_PEN);
+  const shared: Position = { x: 17, y: 64, z: -11 };
+  assert.equal(survey.heldSpot("farm", land, shared), false);
+  // A spot of the home's north-east place only, one of the two places `shared` lies in: `shared` is not held by it.
+  const homeOnly: Position = { x: 8, y: 64, z: -17 };
+  survey.hold("farm", land, homeOnly);
+  assert.equal(survey.heldSpot("farm", land, homeOnly), true);
+  assert.equal(survey.heldSpot("farm", land, shared), false);
+  survey.hold("farm", land, shared);
+  assert.equal(survey.heldSpot("farm", land, shared), true);
+  // No place of the land lies at this centre: not held.
+  assert.equal(survey.heldSpot("farm", land, { x: 200, y: 64, z: 200 }), false);
+});
+
 test("a counted spot is judged, spotOf gives it with judged true, and judged() finds its centre", async () => {
   const runtime = new FakeRuntime();
   const { survey, landId, land } = await judgedHome(runtime);

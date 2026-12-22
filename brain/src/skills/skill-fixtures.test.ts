@@ -46,6 +46,8 @@ export function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = 
 
 /** The start of a build's answer at a pen that stands whole (pen.ts `mendPen`): the pen by its words, at its gate. */
 export const penWhole = (gate = "x=0 y=64 z=-1", pen = "your pen"): string => `pen whole: ${pen} stands at gate ${gate}`;
+/** The part a bare pen build's done answer at a standing pen gets (`mendPen`, NO_OTHER_PEN): the way to build a kind's pen. */
+export const NO_OTHER_PEN = '; no other pen was built: a pen for one kind is pen do:"build" with a "size" and "animal":"<id>"';
 
 /** A fetch whose first collect can miss, then travel to a known dry place with changed equipment. */
 export function caveFetchRuntime(farther: boolean): FakeRuntime {

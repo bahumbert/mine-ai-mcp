@@ -3,6 +3,7 @@ import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { PEN_SIZES, penState, planPen, type PenPlan } from "../building/pen.ts";
 import { isFree } from "../building/pen-site.ts";
+import { tookGround } from "../chat-place.ts";
 import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -12,7 +13,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { carriedParts as carriedPenParts, type PenParts } from "../building/pen-parts.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { homeOutOfReach } from "./light-zone.ts";
-import { PEN_LABEL, PEN_REASON, cellText, fail, penPlotOf, penStep, penWords, planOf, regionOf, save, sameCell, type PenStep } from "./pen-note.ts";
+import { PEN_LABEL, PEN_REASON, cellText, fail, keptSizeClause, penPlotOf, penStep, penWords, planOf, regionOf, save, sameCell, standingPen, type PenStep } from "./pen-note.ts";
 import { findPenSite, freePen, prepareGround, reservePen, type PenSite } from "./pen-plot.ts";
 import { bringPen } from "./pen-bring.ts";
 import { cullPen } from "./pen-cull.ts";
@@ -24,11 +25,6 @@ export { PEN_LABEL };
 const NO_HOUSE = "you have no house; a pen is built by a house";
 /** The `pen` clause of {@link homeOutOfReach}: what the skill does at the home. */
 const PEN_WORKS = "a pen is built close to your home, never elsewhere";
-/** What a bare build's answer adds: the way to a pen for one kind (plan 2026-12-21-several-pens Task 4a). */
-const ANIMAL_CLAUSE = `; add "animal":"<id>" to build a new pen for one kind`;
-/** The tail of a built pen's answer when its note could not be saved (`the note of <pen> could not be saved: send ...`): the next step saves it, so no clause for another kind is added (`bareAnswer`). */
-const UNSAVED_TAIL = "could not be saved: send";
-
 /**
  * The word a new pen's `animal` names must be a creature of this game, read before anything is reserved (plan 2026-12-21-several-pens
  * Task 4a). A read that throws or does not list the word gives no check; the refusal names the closest words the game has.
@@ -123,7 +119,7 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   const built = await buildOnPlot(context, pen, site, [reserved.plot.regionId, reserved.regionId]);
   if (built.status !== "done") return built;
   context.landSurvey?.clearHold("pen", site.land, site.middle);
-  return shutGate(context, { ...pen, state: "ready" }, built.detail);
+  return tookGround(await shutGate(context, { ...pen, state: "ready" }, built.detail));
 }
 
 /**
@@ -237,7 +233,7 @@ function mendedText(mended: Mended): string {
 async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, mended: Mended | null): Promise<SkillResult> {
   const detail = mended === null ? `pen of size ${pen.size} built at gate ${cellText(pen.gate)}` : mendedText(mended);
   const saved = await save(context, { ...pen, state: "ready", regionId });
-  return { status: "done", detail: saved ? detail : `${detail}; the note of ${penWords(pen)} ${UNSAVED_TAIL} ${penStep(pen, "build")} again to save it` };
+  return { status: "done", detail: saved ? detail : `${detail}; the note of ${penWords(pen)} could not be saved: send ${penStep(pen, "build")} again to save it` };
 }
 
 /**
@@ -258,12 +254,16 @@ async function shutGate(context: SkillContext, pen: KnownPen, detail: string): P
   return { status: "done", detail: `${detail}; gate shut${shut.stillInside === undefined ? "" : `; ${stillInsideClause(shut.stillInside, penWords(pen))}`}` };
 }
 
+/** The part a bare pen build's done answer at a standing pen gets: it builds no other pen, and how a pen for one kind is asked. */
+const NO_OTHER_PEN = '; no other pen was built: a pen for one kind is pen do:"build" with a "size" and "animal":"<id>"';
+
 /**
  * A pen with a note mended: a `building` note, or a ready one whose ring lost fences, is built up again the way a half pen is
  * (the note says `building` while the fences go in, the region is the pen's own); then its gate is shut from outside. A ring
  * cell holding another block is reported and left alone, never dug. The answer says when the place the step named (`placeNamed`) was not used.
+ * A `bare` build (no "animal") at a pen that stands whole says it built no other pen, and the way to build one for a kind (`NO_OTHER_PEN`).
  */
-async function mendPen(context: SkillContext, kept: KnownPen, placeNamed: boolean): Promise<SkillResult> {
+async function mendPen(context: SkillContext, kept: KnownPen, placeNamed: boolean, bare: boolean): Promise<SkillResult> {
   const { runtime } = context;
   const status = await runtime.status();
   const away = Math.round(Math.hypot(status.position.x - kept.gate.x, status.position.z - kept.gate.z));
@@ -274,7 +274,8 @@ async function mendPen(context: SkillContext, kept: KnownPen, placeNamed: boolea
   const todo = before.missing.filter((cell) => !before.foreign.some((other) => sameCell(other.cell, cell)));
   if (kept.state !== "building" && todo.length === 0) {
     if (before.foreign.length > 0) return fail(foreignText(before, kept));
-    return shutGate(context, kept, `pen whole: ${standingPen(kept)}${placeNamed ? ", so the place you named was not used" : ""}`);
+    const answer = await shutGate(context, kept, `pen whole: ${standingPen(kept)}${placeNamed ? ", so the place you named was not used" : ""}`);
+    return bare && answer.status === "done" ? { ...answer, detail: `${answer.detail}${NO_OTHER_PEN}` } : answer;
   }
   // A ready pen's short bill is answered before its note turns `building`: the note stays ready, so the next step is still a mend of a ready pen.
   if (kept.state !== "building") {
@@ -286,17 +287,10 @@ async function mendPen(context: SkillContext, kept: KnownPen, placeNamed: boolea
   const gates = todo.filter((cell) => isGateCell(plan, cell)).length;
   const mended: Mended | null = kept.state === "building" ? null : { fences: todo.length - gates, gates };
   const built = await finishPen(context, { ...kept, state: "building" }, mended);
-  return built.status === "done" ? shutGate(context, kept, `${built.detail}${placeNamed ? `; the place you named was not used: ${standingPen(kept)}` : ""}`) : built;
-}
-
-/** Which pen stands and where: `your cow pen stands at gate x=.. y=.. z=..`. */
-const standingPen = (pen: KnownPen): string => `${penWords(pen)} stands at gate ${cellText(pen.gate)}`;
-
-/** The clause a build of another size gets when the known pen stands: the size the pen keeps and what changes it (`release`). */
-function keptSizeClause(kept: KnownPen): string {
-  // A kinded pen names its build without the size it keeps: the size is what the build changes, so the text says "another size".
-  const then = kept.animal === undefined ? "build another size" : `pen do:"build","animal":"${kept.animal}" and another "size"`;
-  return `; ${penWords(kept)} is size ${kept.size} and build does not change it: ${penStep(kept, "release")} frees it, then ${then}`;
+  if (built.status !== "done") return built;
+  const shut = await shutGate(context, kept, `${built.detail}${placeNamed ? `; the place you named was not used: ${standingPen(kept)}` : ""}`);
+  // A resumed build took ground; a mend of a ready pen did not.
+  return mended === null ? tookGround(shut) : shut;
 }
 
 /**
@@ -310,7 +304,7 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
     const away = Math.round(Math.hypot(kept.gate.x - home.door.x, kept.gate.z - home.door.z));
     return fail(`${penWords(kept)} at ${cellText(kept.gate)} is ${away} blocks from your home; ${penStep(kept, "release")} frees it`);
   }
-  const answer = await mendPen(context, kept, step.beside !== undefined || step.side !== undefined);
+  const answer = await mendPen(context, kept, step.beside !== undefined || step.side !== undefined, step.animal === undefined);
   return answer.status === "done" && step.size !== kept.size ? { ...answer, detail: `${answer.detail}${keptSizeClause(kept)}` } : answer;
 }
 
@@ -329,7 +323,7 @@ async function penOutOfReach(context: SkillContext, home: HomeRecord | null, sta
  * Builds a pen on the home's land like a player: the ring of fences and two gates side by side from what is carried, on its
  * own plot, with its note kept `building` until the ring is read whole. When to build, how big and where are the model's choices
  * (Rule #0). A bot with no house of its own builds none (owner rule 2026-12-14); `release` frees the pen of the kind it names.
- * A bare build's answer ends with the way to a pen for one kind (`ANIMAL_CLAUSE`).
+ * The answer says what was done; a bare build at a pen that stands whole also says how a pen for one kind is asked (`NO_OTHER_PEN`).
  */
 export async function pen(context: SkillContext, step: PenStep): Promise<SkillResult> {
   if (step.do === "release") return releasePen(context, step);
@@ -344,19 +338,10 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
   const status = await context.runtime.status();
   const outOfReach = await penOutOfReach(context, home, status, penWords(kept ?? {}));
   if (home === null || outOfReach !== null) return fail(outOfReach ?? "");
-  if (kept !== null) return bareAnswer(step, await knownPen(context, kept, home, status.dimension, { ...step, size: step.size }));
+  if (kept !== null) return knownPen(context, kept, home, status.dimension, { ...step, size: step.size });
   if (step.animal !== undefined) {
     const refused = await notAMob(context.runtime, step.animal);
     if (refused !== null) return fail(refused);
   }
-  return bareAnswer(step, await newPen(context, home, status, { ...step, size: step.size }));
-}
-
-/**
- * A bare build's done answer ends with the clause that names `animal` for a pen of one kind; a build for a kind, any failure, and a done
- * answer whose note is not saved yet (the next step saves it) are answered as they are.
- */
-function bareAnswer(step: PenStep, answer: SkillResult): SkillResult {
-  const addsClause = answer.status === "done" && step.animal === undefined && !answer.detail.includes(UNSAVED_TAIL);
-  return addsClause ? { ...answer, detail: `${answer.detail}${ANIMAL_CLAUSE}` } : answer;
+  return newPen(context, home, status, { ...step, size: step.size });
 }

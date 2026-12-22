@@ -16,7 +16,7 @@ import {
   breedCows, breedInPen, cellKey, failedResult, freshRead, inputsOf, penBring, penBuild, penHolding, runtimeAnswering,
   runtimeStandingAt, shutInputs, twoCowsBred, visiting, type Visit,
 } from "./breed-fixtures.test.ts";
-import { contextFor, penWhole } from "./skill-fixtures.test.ts";
+import { contextFor, NO_OTHER_PEN, penWhole } from "./skill-fixtures.test.ts";
 
 test("breed runs breed_animals with the animal alone and words the runtime's done line", async () => {
   const runtime = runtimeAnswering(twoCowsBred);
@@ -393,7 +393,7 @@ test("breed in the pen: a cancel that is not ours sends nothing after it", async
     reflex.letGo();
     if (during === "breed_animals") {
       // The end state: the bot inside, both gates open: the next pen build shuts them.
-      assert.deepEqual(await runStep(penBuild, visit.context), { status: "done", detail: `${penWhole("x=0 y=64 z=10", "your cow pen")}; gate shut; add "animal":"<id>" to build a new pen for one kind` });
+      assert.deepEqual(await runStep(penBuild, visit.context), { status: "done", detail: `${penWhole("x=0 y=64 z=10", "your cow pen")}; gate shut${NO_OTHER_PEN}` });
       assert.deepEqual(PEN_PLAN.gates.map((gate) => reflex.openCells.get(cellKey(gate))), [false, false]);
     } else {
       assert.equal((await visit.run()).status, "done", `${during}: the next breed from this state finishes`);
@@ -406,7 +406,7 @@ test("next action: pen build after a breed that kept the food shuts the open gat
   assert.ok((await visit.run()).status === "done");
   assert.deepEqual(PEN_PLAN.gates.map((gate) => visit.runtime.openCells.get(cellKey(gate))), [true, true], "the breed left both gates open and the bot where it was");
   const next = await runStep(penBuild, { ...visit.context, signal: new AbortController().signal });
-  assert.deepEqual(next, { status: "done", detail: `${penWhole("x=0 y=64 z=10", "your cow pen")}; gate shut; add "animal":"<id>" to build a new pen for one kind` });
+  assert.deepEqual(next, { status: "done", detail: `${penWhole("x=0 y=64 z=10", "your cow pen")}; gate shut${NO_OTHER_PEN}` });
   assert.deepEqual(inputsOf(visit.runtime, "use_gate"), shutInputs, "both gates shut by the next step");
   assert.deepEqual(PEN_PLAN.gates.map((gate) => visit.runtime.openCells.get(cellKey(gate))), [false, false]);
 });

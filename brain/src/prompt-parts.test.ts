@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { MindTier } from "./brain-log.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import { withPlace } from "./chat-place.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { ACTIVITIES } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -29,6 +30,21 @@ const part = (parts: readonly PromptPart[], key: string): PromptPart => {
   return found;
 };
 const unlimited = (parts: readonly PromptPart[], tier: MindTier) => fitPrompt("", parts, SHRINK_ORDER[tier], Number.POSITIVE_INFINITY, 3.4);
+
+test("the work turn's objective line drops the code's place words once the order has built, for each form of them, and keeps them until then (plan 2026-12-22-one-farm-per-order a2 Task a2-4)", () => {
+  const order = "make a wheat farm";
+  const seen = chatP50();
+  const unseen = { ...seen, snapshot: { ...seen.snapshot, players: [] } };
+  for (const [place, input] of [["you", seen], ["home", seen], ["speaker", seen], ["speaker", unseen]] as const) {
+    const text = withPlace(order, place, input);
+    assert.notEqual(text, order, `${place}: the code wrote a place`);
+    const objective = { text, requester: "Steve", purpose: null, placeClause: text.slice(order.length) };
+    const line = (built?: boolean) => part(workParts({ ...workP50(), objective, ...(built !== undefined && { built }) }), "objective").render(0);
+    assert.equal(line(true), `Objective (asked by Steve): ${JSON.stringify(order)}`, place);
+    assert.equal(line(false), `Objective (asked by Steve): ${JSON.stringify(text)}`, place);
+    assert.equal(line(), line(false), place);
+  }
+});
 
 test("the stay is absent before its threshold and present and shrinkable in both tiers afterwards", () => {
   const tried = Array.from({ length: 7 }, (_, index) => ({ step: `explore ${index}`, count: 7 - index, done: 7 - index, failed: 0, unchanged: 7 - index, lastUnchangedDetail: 'water\n"' + "x".repeat(100), codes: {} }));

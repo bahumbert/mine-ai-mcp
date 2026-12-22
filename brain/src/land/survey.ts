@@ -185,6 +185,12 @@ export class LandSurvey {
     return hold !== undefined && monotonicNow() < hold.until;
   }
 
+  /** A spot of `kind` at `centre` on `land` is held: it lies in some place, and every place it lies in is held. */
+  heldSpot(kind: SurveyKind, land: readonly Plot[], centre: Position): boolean {
+    const places = this.#placesAt(kind, land, centre);
+    return places.length > 0 && places.every((place) => this.held(kind, place));
+  }
+
   /**
    * The places of `kind` on the land `landId`, in rounds: a counted place with its least-work spot. An uncounted place
    * that a judge refused (a count answered no) is left out until the counts are renewed; any other uncounted place is

@@ -823,14 +823,14 @@ test("the code writes where a request happens, from the reply's place: the speak
   const act = (place?: string) => ({ spoken_to: ["Ayla"], say: "On my way!", route: "act", request: "build Steve a small house", ...(place !== undefined && { place }) });
   chat.reply(act("speaker"), act("speaker"), act("you"), act("named"), act("none"), act());
   const seen = await mind.chat(input(), signal);
-  assert.deepEqual([seen.request, seen.place], ["build Steve a small house (at 103 64 -40, where Steve stands)", "speaker"]);
+  assert.deepEqual([seen.request, seen.place, seen.placeClause], ["build Steve a small house (at 103 64 -40, where Steve stands)", "speaker", " (at 103 64 -40, where Steve stands)"]);
   const unseen = await mind.chat(input({ ...crowded(), players: [{ username: "Steve", position: null }] }), signal);
-  assert.equal(unseen.request, "build Steve a small house (where Steve is; you cannot see them from here)");
+  assert.deepEqual([unseen.request, unseen.placeClause], ["build Steve a small house (where Steve is; you cannot see them from here)", " (where Steve is; you cannot see them from here)"]);
   const hers = await mind.chat(input(), signal);
-  assert.equal(hers.request, "build Steve a small house (at 0 64 0, where you stand)");
+  assert.deepEqual([hers.request, hers.placeClause], ["build Steve a small house (at 0 64 0, where you stand)", " (at 0 64 0, where you stand)"]);
   for (const expected of ["named", "none", undefined]) {
     const asis = await mind.chat(input(), signal);
-    assert.deepEqual([asis.request, asis.place], ["build Steve a small house", expected]);
+    assert.deepEqual([asis.request, asis.place, asis.placeClause], ["build Steve a small house", expected, undefined]);
   }
 });
 

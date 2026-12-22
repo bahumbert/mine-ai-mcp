@@ -192,6 +192,7 @@ test("a house is built behind the bot in batches facing the requester, the door 
   };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { requester: "steve", style: "unknown-style", remember: (place) => places.push(place) }));
   assert.equal(result.status, "done");
+  assert.equal(result.status === "done" && result.built, true, "a built house takes ground (plan 2026-12-22-one-farm-per-order a2 Task a2-4)");
   assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at x=-2 y=64 z=0 facing east; no claim sign yet:/u);
   // The gable ridge runs across the door's axis, two blocks behind it; its centre is straight behind the door.
   assert.deepEqual(places, [{ name: "the small medieval house you built for steve", detail: "door -2 64 0 facing east; stand on its roof at -4 70 0", house: { size: "small", style: "medieval", door: { x: -2, y: 64, z: 0 }, facing: "east", materials: {}, owner: "steve", dimension: "minecraft:overworld" } }]);

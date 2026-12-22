@@ -168,11 +168,12 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
-  // The line is 681 characters (plan 2026-12-22-one-farm-per-order Task 1 step 5: "13 x 13 " -8, "; none: its first" -17, the tend clause's new words +17).
-  assert.equal(usage("farm").length, 681, usage("farm"));
-  assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot/u);
-  assert.ok(usage("farm").includes('"beside":"<plot>","side":"<direction>"}'), usage("farm"));
-  assert.ok(usage("farm").endsWith('harvests what is ripe and replants it, then grows it with the crop item left, then makes a new one close by (add "grow":false to only tend it)'), usage("farm"));
+  // The template holds the crop alone (plan 2026-12-22-one-farm-per-order a2 Task a2-1): a template with "beside" and "side" was copied by a step that meant to tend.
+  assert.equal(usage("farm").length, 672, usage("farm"));
+  assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot|<plot>|<direction>/u);
+  assert.ok(usage("farm").startsWith('{"skill":"farm","crop":"<item to plant>"}  '), usage("farm"));
+  assert.ok(usage("farm").includes('within 8 blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2")'), usage("farm"));
+  assert.ok(usage("farm").endsWith('takes "beside" and "side" of a place of the room line'), usage("farm"));
 });
 
 test("a farm step with a string size is refused, a size of 4 is refused and 5 kept, and no size is kept absent (spec D6)", () => {
@@ -308,9 +309,8 @@ test("the farm line has no item names and no ripening clause (the room the breed
   assert.ok(usage.includes("needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket"), usage);
   for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
   // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.
-  assert.ok(usage.includes("on a plot touching your land, at a place of the room line (\"beside\" its plot, \"side\" its direction)"), usage);
-  // Plan 2026-12-22-one-farm-per-order Task 1 step 5: the tend clause names the farm, and no line offers "none" (the schema reads it as not given).
-  assert.ok(usage.includes('(no "beside" or "side" within 8 blocks of it, or "beside" it with no "side")'), usage);
+  assert.ok(usage.includes("on a plot touching your land:"), usage);
+  // Plan 2026-12-22-one-farm-per-order Task 1 step 5: no size of the plot, and no line offers "none" (the schema reads it as not given).
   assert.doesNotMatch(usage, /13 x 13|none/u);
 });
 
@@ -333,8 +333,10 @@ test("\"none\" in beside or side of farm and pen reads as not given; any other s
 test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
   // Plan 2026-12-19-animal-farm-pen-a4 f2: one form per `do` (the line was 255 characters, plan 2026-12-14-animal-farm-herd e5 with `bring`).
-  assert.equal(usage, '{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and 2 gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
-  assert.equal(`- ${usage}`.length, 450);
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and 2 gates you carry ("animal":"<id>": the pen for that kind only); {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
+  // Plan 2026-12-22-one-farm-per-order-a2 task a2-8: how a pen of one kind is asked stands on the line, not in the built
+  // pen's answer. "the pen", not "a new pen": with that kind's pen standing the same step mends it.
+  assert.equal(`- ${usage}`.length, 496);
   for (const [step, told] of [
     [{ skill: "pen", do: "bring", animal: "cow" }, "pen bring cow"],
     [{ skill: "pen", do: "cull", animal: "cow", keep: 2 }, "pen cull cow keep 2"],
@@ -350,7 +352,7 @@ test("the pen line is the plan's exact words and shows in the work prompt only w
 test("the pen line names the gates a new pen takes (plan 2026-12-19-l6-review-b-fixes Task 13, s2 S2)", () => {
   const gates = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).gates.length;
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
-  assert.ok(usage.includes(`from fences and ${gates} gates you carry;`), usage);
+  assert.ok(usage.includes(`from fences and ${gates} gates you carry (`), usage);
 });
 
 test("a refused pen step names the fields to drop or the field it needs (plan 2026-12-19-animal-farm-pen-a4 f1)", () => {

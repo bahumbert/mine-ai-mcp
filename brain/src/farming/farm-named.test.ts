@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Body } from "../body.ts";
+import { namesPlot } from "../land/places.ts";
+import { ownPlots } from "../land/plots.ts";
 import type { KnownFarm } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
@@ -145,7 +147,9 @@ test("a walk to the named farm that fails says so and tends nothing", async () =
   field(runtime, A, 3);
   near(runtime, -13, 0.5);
   runtime.failNext.navigate = { error: "[NO_PATH] no route", status: "failed" };
-  const { result } = await step(runtime, [note(A)], { beside: "farm 1" });
+  const facts: string[] = [];
+  const { result } = await step(runtime, [note(A)], { beside: "farm 1" }, undefined, { progress: (fact) => facts.push(fact) });
+  assert.deepEqual(facts, ["walking to my wheat_seeds farm around 17 63 0"]);
   assert.deepEqual(result, { status: "failed", detail: "could not reach your wheat_seeds farm around 17 63 0: [NO_PATH] no route" });
   assert.deepEqual(tends(runtime), []);
 });
@@ -358,6 +362,101 @@ test("a position with a side gives no tend advice with nothing to tend, or where
     const { result } = await step(runtime, row.farms, { beside: "17 63 0", side: "west" }, undefined, row.extra);
     assert.doesNotMatch(detail(result), /to tend it/u, row.name);
   }
+});
+
+test("a land's only plot of a kind is also its number 1; with several, each number names its own plot", () => {
+  const namedBy = (farms: readonly Position[], name: string, pens: readonly Position[] = []) => {
+    const runtime = new FakeRuntime();
+    runtime.seedLand({ home: DOOR, farms, pens });
+    const plots = ownPlots(runtime.areas, "self", runtime.snapshot.dimension);
+    return plots.filter((plot) => namesPlot(plot, plots, name)).map((plot) => `${plot.kind} ${plot.centre.x}`);
+  };
+  for (const name of ["farm", "farm 1", " Farm 1 "]) assert.deepEqual(namedBy([A], name), ["farm 17"], name);
+  assert.deepEqual(namedBy([A], "farm 2"), []);
+  assert.deepEqual(namedBy([A, B], "farm 1"), ["farm 17"]);
+  assert.deepEqual(namedBy([A, B], "farm 2"), ["farm -17"]);
+  assert.deepEqual(namedBy([], "pen 1", [C]), ["pen 0"]);
+  assert.deepEqual(namedBy([], "pen 2", [C]), []);
+});
+
+test("a farm made or a plot taken up says it took ground; a tend, a refusal and a farm left partly planted do not (plan 2026-12-22-one-farm-per-order a2 Task a2-4)", async () => {
+  const rows: readonly { readonly name: string; readonly farms: KnownFarm[]; readonly place: Place; readonly partly?: true; readonly took: true | undefined }[] = [
+    { name: "a new farm", farms: [note(A)], place: { side: "west" }, took: true },
+    { name: "a plot taken up", farms: [], place: { beside: "farm 1" }, took: true },
+    { name: "a tend", farms: [note(A)], place: { beside: "farm 1" }, took: undefined },
+    { name: "a refusal", farms: [note(A)], place: { beside: "17 63 0", side: "west" }, took: undefined },
+    { name: "a farm partly planted", farms: [note(A)], place: { side: "west" }, partly: true, took: undefined },
+  ];
+  for (const row of rows) {
+    const runtime = land([A]);
+    if (row.partly === true) runtime.tendSkipped = { "no wheat_seeds left": [{ x: -17, z: 1 }] };
+    field(runtime, A, 3);
+    near(runtime, 12.5, 0.5);
+    const { result } = await step(runtime, row.farms, row.place);
+    assert.equal(result.status === "done" ? result.built : undefined, row.took, `${row.name}: ${detail(result)}`);
+    if (row.partly === true) assert.equal(result.status === "done" && result.partly, true, detail(result));
+  }
+});
+
+test("a tend that made no new farm says so, and how a new one is asked while fewer than four are kept; a new farm and a part-done tend do not (plan a2 Task a2-6)", async () => {
+  const HOW = 'no new farm was made (a new one takes "beside" and "side" of a place of the room line)';
+  const rows: readonly { readonly name: string; readonly farms: readonly Position[]; readonly place: Place; readonly partly?: true; readonly end: string | null }[] = [
+    { name: "a tend", farms: [A], place: { beside: "farm 1" }, end: `; ${HOW}` },
+    { name: "a bare tend", farms: [A], place: {}, end: `; ${HOW}` },
+    { name: "a tend with four farms kept", farms: [A, B, C, E], place: { beside: "farm 1" }, end: "; no new farm was made" },
+    { name: "a new farm", farms: [A], place: { side: "west" }, end: null },
+    { name: "a part-done tend", farms: [A], place: { beside: "farm 1" }, partly: true, end: null },
+  ];
+  for (const row of rows) {
+    const runtime = land(row.farms);
+    if (row.partly === true) runtime.tendSkipped = { "unreachable: no path": [{ x: A.x, z: A.z + 1 }] };
+    for (const centre of row.farms) field(runtime, centre, 3);
+    near(runtime, 12.5, 0.5);
+    const { result } = await step(runtime, row.farms.map((centre) => note(centre)), row.place);
+    assert.equal(result.status, "done", `${row.name}: ${detail(result)}`);
+    if (row.end === null) assert.doesNotMatch(detail(result), /no new farm/u, row.name);
+    else assert.ok(detail(result).endsWith(row.end), `${row.name}: ${detail(result)}`);
+  }
+});
+
+test("g21d a tend with four farms kept whose soil read fails after the tend is done with its own answer: the note is only extra, so the failure does not end the tend", async () => {
+  const runtime = land([A, B, C, E]);
+  for (const centre of [A, B, C, E]) field(runtime, centre, 3);
+  near(runtime, 12.5, 0.5);
+  const blocks = runtime.blocksIn.bind(runtime);
+  runtime.blocksIn = (min, max) => {
+    if (tends(runtime).length >= 1) throw new Error("runtime connection lost");
+    return blocks(min, max);
+  };
+  const { result } = await step(runtime, [A, B, C, E].map((centre) => note(centre)), { beside: "farm 1" });
+  assert.equal(result.status, "done", detail(result));
+  assert.equal(tends(runtime).length, 1, detail(result));
+  assert.doesNotMatch(detail(result), /no new farm was made/u);
+});
+
+test("the only farm named \"farm 1\" is tended, and no plot is made", async () => {
+  const runtime = land([A]);
+  field(runtime, A, 3);
+  near(runtime, 12.5, 0.5);
+  const { result } = await step(runtime, [note(A)], { beside: "farm 1" });
+  assert.match(detail(result), TENDED_A);
+  assert.equal(runtime.plotRequests.length, 0);
+});
+
+test("a new farm's text names it by its plot, and that name then tends it; a plot with no note farmed adds no number", async () => {
+  const runtime = land([A]);
+  field(runtime, A, 3);
+  near(runtime, 17.5, 0.5);
+  const second = await step(runtime, [note(A)], { side: "west" });
+  const centre = second.remembered[0]!.centre;
+  assert.ok(detail(second.result).startsWith(`made a 3x3 wheat_seeds farm around ${at(centre)}, your farm 2, on your own land, the only ground a farm goes on: `), detail(second.result));
+  near(runtime, centre.x + 0.5, centre.z + 0.5);
+  const tended = await step(runtime, [note(A), second.remembered[0]!], { beside: "farm 2" });
+  assert.ok(detail(tended.result).startsWith(`tended your wheat_seeds farm around ${at(centre)}`), detail(tended.result));
+
+  const bare = land([A]);
+  near(bare, 17, -10);
+  assert.match(detail((await step(bare, [])).result), /^made a 3x3 wheat_seeds farm around 17 63 0, your farm, on your own land/u);
 });
 
 test("a farm noted in another dimension at the same place does not name the plot's farm here", async () => {

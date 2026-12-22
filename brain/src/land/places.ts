@@ -34,11 +34,11 @@ export interface PlotWish {
 /** The places the room line names, least work first; a place left out of the line is still accepted when named. */
 export const ROOM_PLACES = 6;
 
-/** Whether a plot of `land` is the one a `beside` names: its name, or its first word (a bare "farm" names any farm plot). Case and spaces at the ends do not count. */
+/** Whether a `beside` names this plot: its name, its first word (a bare "farm" names any farm plot), or `<kind> 1` for the only plot of a kind. Case and spaces at the ends do not count. */
 export function namesPlot(plot: Plot, land: readonly Plot[], beside: string): boolean {
   const name = beside.trim().toLowerCase();
   const own = plotName(plot, land);
-  return own === name || own.split(" ")[0] === name;
+  return own === name || own.split(" ")[0] === name || (own === plot.kind && name === `${plot.kind} 1`);
 }
 
 function nearestFirst(list: readonly Position[], standing: Position): Position[] {
@@ -177,6 +177,12 @@ function nearestOrder(standing: Position): SpotOrder {
   };
 }
 
+/** The step that makes room for a kind with no place touching its land (the refusal names it unless `short`). */
+const NO_ROOM_STEP: Record<Exclude<PlotKind, "home">, string> = {
+  farm: "build a house on open ground, a farm goes beside its land, then send this again there",
+  pen: "build a house on open ground and set_home it, a pen goes beside your home's land, then send this again",
+};
+
 /** The spots a wish gets, or the refusal with the room line of every place; a named place without a spot takes no other. */
 function spotsOf(
   kind: Exclude<PlotKind, "home">,
@@ -185,6 +191,7 @@ function spotsOf(
   wish: PlotWish,
   order: SpotOrder,
   work: readonly PlaceWork[],
+  short: boolean,
 ): { readonly spots: readonly Position[] } | { readonly refused: string } {
   const wanted = wishedPlaces(places, land, wish);
   const withLine = (head: string) => ({ refused: withRoomLine(head, kind, land, work) });
@@ -195,7 +202,7 @@ function spotsOf(
   if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of your ${wish.beside}`);
   if (wish.side !== undefined) return withLine(`no room for a ${kind} on the ${wish.side} side of your land`);
   if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside your ${wish.beside}`);
-  return { refused: `no room for a ${kind} touching your land` };
+  return { refused: short ? `no room for a ${kind} touching your land` : `no room for a ${kind} touching your land: ${NO_ROOM_STEP[kind]}` };
 }
 
 /**
@@ -226,13 +233,14 @@ async function judgedPlaces(
  * wished place (none there: refused with the room line, no other place taken), or of every place, in the order of the
  * room line (nearest first without a survey). With no wish, an own farm plot with no farm note is offered first. An old
  * home with no plot gets its plot on its door first. `choose` judges the ground of the list; its refusal holds the place
- * of the first spot it passed.
+ * of the first spot it passed. `short`: the no-room refusal names no step (a caller whose text ends a success).
  */
 export async function findPlot(
   context: SkillContext,
   kind: Exclude<PlotKind, "home">,
   wish: PlotWish,
   choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string }>,
+  short = false,
 ): Promise<{ readonly centre: Position; readonly land: readonly Plot[] } | { readonly refused: string }> {
   const status = await context.runtime.status();
   const self = context.self ?? "";
@@ -265,7 +273,7 @@ export async function findPlot(
     const unnoted = land.find((plot) => plot.kind === "farm" && !noted.some((farm) => sameCentre(farm.centre, plot.centre)));
     if (unnoted !== undefined) offered.push(unnoted.centre);
   }
-  const wished = spotsOf(kind, places, land, wish, judged.order, judged.work());
+  const wished = spotsOf(kind, places, land, wish, judged.order, judged.work(), short);
   // No free spot: the unnoted farm plot is still offered.
   if ("refused" in wished && offered.length === 0) return wished;
   const spots = "refused" in wished ? [] : wished.spots;

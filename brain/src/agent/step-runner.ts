@@ -363,12 +363,12 @@ export class StepRunner {
     // A death ended the step: interrupted, not failed (it is not the step's fault, the same step may be sent again at once).
     // Else stopped for gaining nothing (not by an order or a "stop"): it failed, and the model is told how far it got.
     let record = recordOf(label, run);
-    // A refused build or improve keeps its bill on the work `neededWork` names: a situation's refusal is kept by the objective
-    // beneath it, an order keeps its own (neededWork maps an order to itself); a build or improve that is done releases it
-    // (plan 2026-12-22-house-climb-and-bill Task 1).
+    // A refused build or improve keeps its bill on the work `neededWork` names (a situation's: the objective beneath it; an
+    // order's: its own); a build or improve that is done releases it (plan 2026-12-22-house-climb-and-bill Task 1).
     const billed = this.host.neededWork(work).billed;
     if (result.status === "failed" && result.bill !== undefined) for (const { item } of result.bill) billed.add(item);
     if (result.status === "done" && (decision.step.skill === "build" || decision.step.skill === "improve_house")) billed.clear();
+    if (result.status === "done" && result.built === true) work.built = true;
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {
       // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).

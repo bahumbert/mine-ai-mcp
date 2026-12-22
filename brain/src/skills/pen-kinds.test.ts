@@ -12,7 +12,7 @@ import type { HomeRecord } from "../mind.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { penForStep } from "./pen-choice.ts";
 import { cellText, penPlotOf, penStep, planOf, regionOf } from "./pen-note.ts";
-import { contextFor, facts, penWhole } from "./skill-fixtures.test.ts";
+import { contextFor, facts, NO_OTHER_PEN, penWhole } from "./skill-fixtures.test.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position): string => `${x},${y},${z}`;
@@ -120,7 +120,7 @@ test("a build for a kind beside a pen for any kind builds a second pen with its 
   assert.equal(rigged.pens.length, 2);
 });
 
-test("a build without an animal mends the pen for any kind even with the bot nearer the cow pen, and ends with the animal clause", async () => {
+test("a build without an animal mends the pen for any kind even with the bot nearer the cow pen, and its answer advises no other pen", async () => {
   const rigged = rig();
   assert.equal((await rigged.run(build(5))).status, "done");
   assert.equal((await rigged.run(build(5, "cow"))).status, "done");
@@ -128,7 +128,7 @@ test("a build without an animal mends the pen for any kind even with the bot nea
   rigged.runtime.snapshot = { ...rigged.runtime.snapshot, position: { ...cow.gate } };
   assert.deepEqual(
     await rigged.run(build(5)),
-    DONE_WITH(`${penWhole(cellText(rigged.pens[0]!.gate))}; gate shut; add "animal":"<id>" to build a new pen for one kind`),
+    DONE_WITH(`${penWhole(cellText(rigged.pens[0]!.gate))}; gate shut${NO_OTHER_PEN}`),
   );
   assert.equal(rigged.pens[0]!.animal, undefined, "the pen for any kind is the one mended");
 });
@@ -158,9 +158,17 @@ test("a build that names a place at a pen that stands whole says which pen stand
   );
   assert.deepEqual(
     await rigged.run(build(5, undefined, { side: "north" })),
-    DONE_WITH(`${penWhole(cellText(bare.gate))}, so the place you named was not used; gate shut; add "animal":"<id>" to build a new pen for one kind`),
+    DONE_WITH(`${penWhole(cellText(bare.gate))}, so the place you named was not used; gate shut${NO_OTHER_PEN}`),
     "side alone",
   );
+});
+
+test("a bare build at a pen that stands, the bot still inside it: the walk's error comes before the way to build a kind's pen", async () => {
+  const { rigged, bare } = await twoPens();
+  const { min, max } = bare.box;
+  rigged.runtime.snapshot = { ...rigged.runtime.snapshot, position: at((min.x + max.x) / 2, min.y, (min.z + max.z) / 2) };
+  rigged.runtime.failNext.navigate = { error: "no way out" };
+  assert.equal(detailOf(await rigged.run(build(5))), `${penWhole(cellText(bare.gate))}; gate shut; you are still inside your pen: no way out${NO_OTHER_PEN}`);
 });
 
 test("a mend that names a place says the place was not used because that pen stands", async () => {
@@ -447,7 +455,7 @@ test("a build of another size for a cow pen says its kinded release and build; a
   assert.equal((await bare.run(build(5))).status, "done");
   const bareResized = await bare.run(build(7));
   assert.equal(bareResized.status, "done", detailOf(bareResized));
-  assert.ok(detailOf(bareResized).endsWith('; your pen is size 5 and build does not change it: pen do:"release" frees it, then build another size; add "animal":"<id>" to build a new pen for one kind'), detailOf(bareResized));
+  assert.ok(detailOf(bareResized).endsWith('; your pen is size 5 and build does not change it: pen do:"release" frees it, then build another size'), detailOf(bareResized));
 });
 
 test("every build and release form penStep gives for one kind is a step the schema accepts, the build with that pen's own size", () => {
