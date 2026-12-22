@@ -30,13 +30,13 @@ const ANIMAL_CLAUSE = `; add "animal":"<id>" to build a new pen for one kind`;
 const UNSAVED_TAIL = "could not be saved: send";
 
 /**
- * The word a new pen's `animal` names must be a mob of this game, read before anything is reserved (plan 2026-12-21-several-pens
+ * The word a new pen's `animal` names must be a creature of this game, read before anything is reserved (plan 2026-12-21-several-pens
  * Task 4a). A read that throws or does not list the word gives no check; the refusal names the closest words the game has.
  */
 async function notAMob(runtime: BotRuntime, animal: string): Promise<string | null> {
   const read = await runtime.nameFacts([animal]).catch(() => null);
   const facts = read?.[animal];
-  if (facts === undefined || facts.mob) return null;
+  if (facts === undefined || facts.creature) return null;
   return `${animal} is no mob of this game${facts.closest.length === 0 ? "" : `: closest ${facts.closest.join(", ")}`}`;
 }
 

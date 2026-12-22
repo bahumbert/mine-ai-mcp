@@ -364,6 +364,14 @@ test("a build for a kind is checked by its name: a word that is no mob is refuse
   assert.deepEqual(unread.pens.map((pen) => pen.animal), ["cows"]);
 });
 
+test("a build for a kind is refused when the name is a mob but no creature: an armor stand is no pen's animal, and nothing is reserved", async () => {
+  const refused = rig();
+  refused.runtime.names = { armor_stand: facts("armor_stand", { mob: true }) };
+  assert.deepEqual(await refused.run(build(5, "armor_stand")), { status: "failed", detail: "armor_stand is no mob of this game" });
+  assert.deepEqual(refused.runtime.plotRequests, []);
+  assert.deepEqual(refused.pens, []);
+});
+
 test("an old pen note with no kind is kept: a build for a kind makes a second pen beside it", async () => {
   const old = noteOf(FIRST_PEN, undefined, 7);
   const rigged = rig([old]);
