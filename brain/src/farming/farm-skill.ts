@@ -73,7 +73,8 @@ function skippedCells(skipped: Readonly<Record<string, readonly unknown[]>> | un
   return `${total} cell${total === 1 ? "" : "s"} left as they were: ${reasons.map(([reason, cells]) => `${cells.length} ${reason}`).join(", ")}`;
 }
 
-function carried(snapshot: BotSnapshot, item: string): number {
+/** How many of `item` the bot carries. */
+export function carried(snapshot: BotSnapshot, item: string): number {
   return snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
 }
 
@@ -400,8 +401,36 @@ async function plantedBlock(runtime: SkillContext["runtime"], crop: string): Pro
   }
 }
 
-/** One `tend_crops` over the plot, then the farm remembered as it stands. */
-async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: string | null, made: { madeAt: string; previous?: KnownFarm }, doneDetail: string): Promise<SkillResult> {
+/** What a tend of the plot says: its step result, whether it grew the ring, and the farm as it stands (null when the runtime gave no farm). */
+export interface TendOutcome {
+  readonly result: SkillResult;
+  readonly grown: boolean;
+  readonly state: FarmState | null;
+}
+
+/** One `tend_crops` over the plot, then the farm remembered as it stands; its step result only. */
+async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: string | null, made: TendMade, doneDetail: string): Promise<SkillResult> {
+  return (await tendPlot(context, plot, crop, plant, made, doneDetail)).result;
+}
+
+/** What a tend is asked to remember: the farm's made time and last state, and whether a partial tend remembers it (`"if-grown"`: only a grown ring). */
+export interface TendMade {
+  readonly madeAt: string;
+  readonly previous?: KnownFarm;
+  readonly remember?: "always" | "if-grown";
+}
+
+/**
+ * A partial tend grew its ring when it left out only seeds: every skipped reason but `growing` and `water` says
+ * `no <crop> left` (spec D2). A tend that left a cell it could not till did not. A stalled tend (`[TEND_STALLED]`) with
+ * no skipped reason left is not grown: the caller checks that the tend answered incomplete.
+ */
+export function leftOnlySeeds(skipped: Readonly<Record<string, readonly { x: number; z: number }[]>> | undefined, crop: string): boolean {
+  return Object.keys(skipped ?? {}).filter((reason) => reason !== "growing" && reason !== "water").every((reason) => reason === `no ${crop} left`);
+}
+
+/** One `tend_crops` over the plot: the step result, whether the ring grew, and the farm remembered as it stands. */
+export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: string, plant: string | null, made: TendMade, doneDetail: string): Promise<TendOutcome> {
   const input = { x1: plot.min.x, z1: plot.min.z, x2: plot.max.x, z2: plot.max.z, y: plot.water.y, water: { x: plot.water.x, z: plot.water.z }, ...(plant !== null && { plant }) };
   // Resolved before the tend: the farm's own crop block is what its stage is the mean age of.
   const cropBlock = await plantedBlock(context.runtime, crop);
@@ -409,12 +438,11 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   // A tend that answered (done or part done) is the step's result even when a stop came after it (plan 2026-12-20-goal-met-reads-done Task 6c).
   if ((context.signal.aborted || outcome.status === "cancelled") && !answered(outcome)) {
     if (made.previous !== undefined) context.rememberFarm?.({ ...made.previous, paceFresh: false });
-    return { status: "stopped" };
+    return { result: { status: "stopped" }, grown: false, state: null };
   }
   const tended = tendedSchema.safeParse(outcome.result).data?.tended;
   learnSoil(context.soil, plot, tended);
   const after = tended?.after;
-  const left = skippedCells(tended?.skipped);
   const crops = Object.entries(after?.crops ?? {});
   const growth = after === undefined || cropBlock === null ? null : cropStage(after.crops, after.ripeAge?.[cropBlock], cropBlock);
   const state: FarmState = {
@@ -422,13 +450,16 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
     ripe: crops.filter(([key]) => key.endsWith(" ripe")).reduce((sum, [, count]) => sum + count, 0),
     empty: after?.emptyFarmland ?? 0,
     ...(growth !== null && growth),
-    ...(after?.dryFarmland !== undefined && { dry: after.dryFarmland }),
+    // Farmland a tend that saw water finds is hydrated by it, not dry (a runtime that sends no water keeps its count).
+    ...(after?.dryFarmland !== undefined && { dry: after.water !== undefined && isWatered(after) ? 0 : after.dryFarmland }),
     ...(after?.lower !== undefined && { lower: after.lower }),
     // Farmland lost since the last tend: only a known farm has a last tend to lose it since (a new farm's first tend has none).
     ...(made.previous !== undefined && tended?.before?.untilled !== undefined && { lost: tended.before.untilled }),
   };
   const snapshot = await context.runtime.status();
-  if (after !== undefined) {
+  // Grown: the tend planted the whole ring, or an incomplete tend (not a stall) left out only seeds (spec D2). A partial tend that did not grow it is not remembered under "if-grown".
+  const grown = outcome.status === "succeeded" || (outcome.status === "partial" && outcome.error?.startsWith("[TEND_INCOMPLETE]") === true && leftOnlySeeds(tended?.skipped, crop));
+  if (after !== undefined && (made.remember !== "if-grown" || grown)) {
     const ripe = growth === null ? undefined : firstRipeIn(plot.size, isWatered(after), growth.stage, growth.ripeAge);
     context.rememberFarm?.({ crop, size: plot.size, centre: plot.water, madeAt: made.madeAt, tendedAt: new Date().toISOString(), state, dimension: snapshot.dimension, firstRipeIn: ripe, paceFresh: true });
   }
@@ -441,6 +472,23 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
   const known = made.previous !== undefined;
+  return { result: stepResult({ outcome, tended, plot, crop, doneDetail, summary, known }), grown, state: after === undefined ? null : state };
+}
+
+/** What the step result of a tend that answered is made of. */
+interface StepResultInput {
+  readonly outcome: { status: string; error?: string | null };
+  readonly tended: z.infer<typeof tendedSchema>["tended"] | undefined;
+  readonly plot: FarmPlot;
+  readonly crop: string;
+  readonly doneDetail: string;
+  readonly summary: string;
+  readonly known: boolean;
+}
+
+/** The step result of a tend that answered: done, part done with its fix named, or failed with its cause. */
+function stepResult({ outcome, tended, plot, crop, doneDetail, summary, known }: StepResultInput): SkillResult {
+  const left = skippedCells(tended?.skipped);
   if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${harvestedText(tended, known, false)}${summary}` };
   if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvestedText(tended, known, true)}${summary}; ${left ?? outcome.error ?? ""}` };
   // The rest of the farm was tended and only its middle is dry: part done, the fix named (plan 2026-12-20-farm-by-home-a2 T4).
