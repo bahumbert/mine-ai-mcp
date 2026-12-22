@@ -33,7 +33,7 @@ export interface LoopLimits {
  * must not spin until the step cap.
  */
 export function loopVerdict(state: LoopState, record: StepRecord, skill: string, limits: LoopLimits): LoopVerdict | null {
-  // A step that only told a place is an answer: no rule counts it, and the failure streak stays as it was.
+  // A step that only told (a place, or items already carried) is an answer: no rule counts it, and the failure streak stays as it was.
   if (record.told === true) return null;
   const text = sameStepVerdict(withoutTold(state), record, skill, limits.maxSameStepInARow);
   if (text !== null) return { text, ended: "loop" };

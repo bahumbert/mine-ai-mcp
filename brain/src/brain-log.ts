@@ -105,6 +105,8 @@ export type BrainEvent =
     readonly detail: string;
     /** A `done` step that got part of what it was asked (plan 2026-12-20-goal-met-reads-done): the monitor shows it as part done. */
     readonly partly?: true;
+    /** A `done` step that only answered (`SkillResult` `told`): no step done. A get_items fetched nothing; an explore named a kept place without walking, or stopped on its way for an animal. */
+    readonly told?: true;
     readonly ms: number;
     readonly caves?: StepCaves;
     /** What a `light_zone` step found after its call (spec 2026-12-11-l6-light-at-home D4); absent for any other step and for a refusal before the read. */

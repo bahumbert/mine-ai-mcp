@@ -66,7 +66,7 @@ export interface Work {
   purpose: Activity | null;
   /** The explores of this objective that found nothing, by target; filled for an own objective only (an order or a situation never counts one). */
   readonly misses: Misses;
-  /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`): each is told once, a new objective tells it again. */
+  /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`) and the items a get_items already told (`get_items:<item>`): each is told once, a new objective tells it again. */
   readonly toldPlaces: Set<string>;
   /** The animal species an explore of this objective stopped for, or saw where it started: each is offered once, a new objective offers it again. */
   readonly animalsOffered: Set<string>;

@@ -275,6 +275,8 @@ export class StepRunner {
       levelSites: work.levelSites,
       toolsLost: work.toolsLost,
       toldPlaces: work.toldPlaces,
+      // The same set, kept with the explore keys; absent once a step of this objective failed (a refused fetch walks).
+      toldItems: work.steps.some((step) => step.outcome === "failed") ? undefined : work.toldPlaces,
       hostileInterruptions: this.hostileInterruptions,
       ...(getsAnimalUses(work) && {
         animalsOffered: work.animalsOffered,
@@ -344,7 +346,7 @@ export class StepRunner {
     }
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
     if (result.status === "failed" && result.noFreeCell === true) memory.keepNoFreeCell();
-    // A step that only told a place (`told`) is an answer: it is no step done, no step tried at this stay, no search and no miss.
+    // A step that only told (`told`: a place, or items already carried) is an answer: it is no step done, no step tried at this stay, no search and no miss.
     const told = record.outcome === "done" && result.status === "done" && result.told === true;
     if (told) record = { ...record, told: true };
     if (record.outcome === "done") learnFromStep(memory, result, endedAt, options.log);
@@ -367,7 +369,7 @@ export class StepRunner {
     }
     // A step done in full takes its remembered failure back; a part-done or a told answer keeps it.
     if (record.outcome === "done" && !told && record.partly !== true) this.host.failedSteps.succeeded(stepKey(decision.step));
-    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.partly === true && { partly: true }), ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
+    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.partly === true && { partly: true }), ms, activity, times, purpose, ...(record.told === true && { told: true as const }), ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {
       work.steps.splice(0, work.steps.length - STEP_MEMORY);

@@ -24,6 +24,7 @@ import type { ShelterHole } from "./shelter/dig-in.ts";
 import { explore } from "./skills/explore.ts";
 import { come, follow } from "./skills/follow.ts";
 import { getItems } from "./skills/get-items.ts";
+import { toldCarriedAnswer } from "./skills/get-items-carried.ts";
 import { giveItem } from "./skills/give-item.ts";
 import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
@@ -139,6 +140,8 @@ export interface SkillContext {
   readonly hostileInterruptions?: HostileInterruptions;
   /** The kept places an explore already told in this objective (`<mob>:<x>:<z>`), kept for its life by the agent: a place is told once. Absent: no explore tells one. */
   readonly toldPlaces?: Set<string>;
+  /** The items a told get_items answer named in this objective (`get_items:<item>`), kept with the explore keys: each is told once. Absent once a step of the objective failed, so a refused fetch walks. */
+  readonly toldItems?: Set<string>;
   /**
    * What the animals in this snapshot give that the bot lacks, by species (`GameFacts.animalUses` read at a leg's end:
    * the runtime is asked whether the animals may be hunted). Set for an own objective only (`getsAnimalUses`): an
@@ -206,7 +209,7 @@ export interface ExploreOutcome {
 }
 
 export type SkillResult =
-  /** `told`: the step answered instead of acting (an explore told a kept place and did not walk): it is no step done, no search and no miss, and the same step sent again runs (spec 2026-12-16-l6-explore-enough D5). */
+  /** `told`: the step answered instead of acting (an explore told a kept place and did not walk; a get_items found its items carried and did not fetch): it is no step done, no search and no miss, and the same step sent again runs (spec 2026-12-16-l6-explore-enough D5; plan 2026-12-22-get-what-is-missing). */
   /** `partly`: the action answered `partial`, a counted part of the goal (`stepOf`): the step is done part way, shown as such, and a stalled repeat of it fails (plan 2026-12-20-goal-met-reads-done). */
   | { readonly status: "done"; readonly detail: string; readonly partly?: true; readonly light?: LightOutcome; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
@@ -234,7 +237,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "drop_item": return await dropItems(context, step, why);
       case "store_items": return await storeItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);
-      case "get_items": return await withUseOnClause(context, step.items.map(({ item }) => item), await getItems(context, step.items, undefined, { fromChests: true }));
+      case "get_items": return await toldCarriedAnswer(context, step.items) ?? await withUseOnClause(context, step.items.map(({ item }) => item), await getItems(context, step.items, undefined, { fromChests: true }));
       case "eat": return await eat(context, step, why);
       case "equip": return await equip(context, step, why);
       case "sleep": return await sleep(context, step, why);

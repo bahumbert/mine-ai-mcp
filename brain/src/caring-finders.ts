@@ -4,6 +4,7 @@ import { animalsNearby } from "./animals-nearby.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import { hereClause, sitesClause, type HomeSite, type Surroundings } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
+import { nearlyWorn } from "./carried-stack.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { STORAGE_FAMILY, carriesFamily } from "./inventory-room.ts";
 import { fewerSince, type KnownPen, type PenCensus } from "./memory.ts";
@@ -28,10 +29,6 @@ export function prefersRanged(snapshot: BotSnapshot): boolean {
 export const WEAPON_FAMILIES = ["sword", "axe"] as const;
 /** The first tools a player makes by hand (unverified: the break-speed claim for stone and logs has no measurement or Mineflayer line cited). */
 export const FIRST_TOOL_FAMILIES = ["pickaxe", "axe"] as const;
-/** A tool with this share of its uses left or fewer is nearly worn out. */
-const WORN_SHARE = 0.1;
-/** ... or with this many uses left or fewer, whatever its tier. */
-const WORN_USES = 16;
 /** Hunger points of food carried that count as enough for now: a full bar. (unverified: an estimate of a Minecraft day's needs for a working player; the model sees the numbers and decides.) */
 const ENOUGH_FOOD_POINTS = 20;
 /** Hunger at or under this is starving: sprinting stops at 6 (unverified: the game's sprint rule, no measurement or Mineflayer line cited). */
@@ -99,9 +96,11 @@ function nightDanger(snapshot: BotSnapshot): boolean {
 }
 
 /** One need for each tool near its end of life. */
-const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap(({ name, durability }) =>
-  durability && durability.remaining <= Math.max(WORN_USES, durability.maximum * WORN_SHARE)
-    ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : []);
+const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap((stack) => {
+  const { name, durability } = stack;
+  return durability && nearlyWorn(stack)
+    ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : [];
+});
 
 /** The reflex's melee weapon and the danger around it. */
 const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {

@@ -205,6 +205,8 @@ for (const skill of ["collect_block", "get_items"] as const) {
       const { runner } = stepRunnerFor(runtime, { boldness });
       const work = newWork({ text: "gather wood", requester: null, purpose: null });
       for (const caves of [undefined, "avoid", "accept", undefined] as const) {
+        // An empty pack each pass: the oak_log of the pass before is carried, and a get_items for it would be told, not walked.
+        runtime.snapshot = { ...runtime.snapshot, inventory: [] };
         if (skill === "collect_block" && caves === "accept") runtime.succeedNext.collect_block = {
           result: caveResult([{ ...caveRun, mode: "numeric", boldness: undefined, caution: 0,
             effectiveCaution: 0, openInReach: false }]), effect: () => runtime.addItem("oak_log", 1),
