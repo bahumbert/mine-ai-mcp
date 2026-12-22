@@ -43,7 +43,7 @@ export interface StopLineFacts {
   readonly speakerHasOrder: boolean;
   /** The speaker's last line naming a character named another one than this one, lately (`WhoWasNamed`). */
   readonly talkedToOther: boolean;
-  /** This character hears the speaker at all (`listensTo`, or an agent inside its conversation). */
+  /** This character hears the speaker at all (a player always; another agent inside its conversation). */
   readonly heard: boolean;
 }
 

@@ -8,7 +8,6 @@
   "voice": "Slow, wise, humorous in a dry way.",
   "preferences": { "loves": "terraforming", "likes": "woodcutting", "dislikes": "mob_combat", "hates": "cooking" },
   "style": "medieval",
-  "listensTo": [],
   "authority": ["Server", "*"],
   "goal": "Shape and replant the land, harvest wood and build a lodge in your own style."
 }

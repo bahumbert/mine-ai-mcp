@@ -354,3 +354,21 @@ test("two personas share no settings object", () => {
   assert.deepEqual(second.settings.conversation.groupReplyJitterMs, [1_000, 4_000]);
   assert.deepEqual(ENGINE_SETTINGS.conversation.groupReplyJitterMs, [1_000, 4_000]);
 });
+
+test("an old empty listensTo parses and leaves no field; a list of names is refused", () => {
+  assert.equal("listensTo" in personaSchema.parse(fixtureBase), false);
+  assert.equal("listensTo" in personaSchema.parse({ ...fixtureBase, listensTo: [] }), false);
+  const named = personaSchema.safeParse({ ...fixtureBase, listensTo: ["Steve"] });
+  assert.equal(named.success, false);
+  const issues = named.success ? [] : named.error.issues;
+  assert.equal(issues.length, 1);
+  assert.deepEqual(issues[0]?.path, ["listensTo"]);
+  assert.match(issues[0]?.message ?? "", /listensTo is gone: every player is heard; delete the line/u);
+});
+
+test("every packaged persona file loads", async () => {
+  const folder = fileURLToPath(new URL("../../packaging/personas/", import.meta.url));
+  const files = readdirSync(folder).filter((name) => name.endsWith(".json"));
+  assert.ok(files.length > 0, "the packaged folder holds persona files");
+  for (const file of files) await loadPersona(join(folder, file));
+});

@@ -81,8 +81,11 @@ export const personaSchema = z.strictObject({
   style: z.string().trim().min(1).max(40).optional(),
   /** Its own combat stances (spec D1); the built-ins are always there. A stance of a built-in name replaces it. */
   combatStances: ownCombatStances.optional(),
-  /** Players this character takes orders and questions from; empty = everyone (mindcraft's `only_chat_with`). */
-  listensTo: z.array(z.string().min(1).max(16)).default([]),
+  /**
+   * Removed (owner 2026-12-22): every player is heard, and the chat tier decides whether a line is for this character.
+   * A file that still carries the empty list parses; a list of names is refused with the reason.
+   */
+  listensTo: z.array(z.string()).max(0, "listensTo is gone: every player is heard; delete the line").optional(),
   /**
    * Whose orders come first, most important first (ADR-011); `*` = any other player. "Server" is the console
    * operator. Told to the model, which decides; later derived from relationships (Phase 5).
@@ -175,7 +178,7 @@ export const personaSchema = z.strictObject({
 }).refine(
   (persona) => findStance(stancesOf(persona), persona.settings.combatStance) !== undefined,
   "settings.combatStance names no built-in or own stance",
-).transform((persona) => {
+).transform(({ listensTo: _gone, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const engine = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;

@@ -18,7 +18,6 @@ export function testPersona(overrides: Partial<Persona> = {}): Persona {
     traits: [],
     voice: "Plain.",
     boldness: "steady",
-    listensTo: [],
     authority: ["*"],
     // Tests never wait on pacing: 600 goal calls a minute is one every 100 ms. No progress lines unless a test asks.
     // Everybody is trusted (`trusted: ["*"]`, no consent check) unless a test of the guard sets its own list or none.

@@ -8,7 +8,6 @@
   "voice": "Booming, teasing, counts out loud.",
   "preferences": { "loves": "woodcutting", "likes": "hunting", "dislikes": "mining", "hates": "storing" },
   "style": "rustic",
-  "listensTo": [],
   "authority": ["Server", "*"],
   "goal": "Out-chop everyone, hunt for the feast and build the biggest log house in your own style."
 }

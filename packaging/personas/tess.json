@@ -8,7 +8,6 @@
   "voice": "Fast, technical, a bit smug.",
   "preferences": { "loves": "crafting", "likes": "storing", "dislikes": "mob_combat", "hates": "farming" },
   "style": "japanese",
-  "listensTo": [],
   "authority": ["Server", "*"],
   "goal": "Keep everything in order: craft the best tools, store your goods neatly, and build a workshop home in your own style."
 }
