@@ -363,6 +363,8 @@ export class StepRunner {
       const nightRule = SKILL_TRAITS[decision.step.skill].answersNight === true;
       this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, { inWindow: failureWindowOf(run.after, nightRule), nightRule });
     }
+    // A step done in full takes its remembered failure back; a part-done or a told answer keeps it.
+    if (record.outcome === "done" && !told && record.partly !== true) this.host.failedSteps.succeeded(stepKey(decision.step));
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.partly === true && { partly: true }), ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {

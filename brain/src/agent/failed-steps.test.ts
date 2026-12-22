@@ -330,3 +330,14 @@ test("other steps keep the bed window: 12 100 and 12 541 are no change, 12 542 i
   const at12542 = failed.earlier(snapshotAt(12_542))[0];
   assert.deepEqual([at12542?.count, at12542?.changed], [0, true]);
 });
+
+// A success of a step takes its remembered failure back (plan 2026-12-20-ranching-r1-fixes-a3 Task a3-5).
+test("a succeeded step leaves the failure list, the others stay; its next failure counts from one", () => {
+  const failed = new FailedSteps();
+  failed.remember(objective, "A", "key-a", "refused A", null, HERE, { inWindow: false });
+  failed.remember(objective, "B", "key-b", "refused B", null, HERE, { inWindow: false });
+  failed.succeeded("key-a");
+  assert.deepEqual(failed.earlier(day).map((entry) => entry.key), ["key-b"]);
+  failed.remember(objective, "A", "key-a", "refused A", null, HERE, { inWindow: false });
+  assert.equal(failed.earlier(day).find((entry) => entry.key === "key-a")?.count, 1);
+});

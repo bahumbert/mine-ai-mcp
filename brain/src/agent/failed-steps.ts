@@ -180,6 +180,12 @@ export class FailedSteps {
     this.failedSteps.splice(0, this.failedSteps.length, ...kept.slice(-FAILED_STEP_MEMORY));
   }
 
+  /** A step with `key` succeeded: its remembered failure is taken back (the pile trips are not touched). */
+  succeeded(key: string): void {
+    const kept = this.failedSteps.filter((failure) => failure.key !== key);
+    this.failedSteps.splice(0, this.failedSteps.length, ...kept);
+  }
+
   /**
    * The steps that failed lately for any objective, this one included, most recent first. `count` counts the failures in
    * the window `snapshot` is in (the bed window; the shelter night for a night-answering step): a failure of the other
