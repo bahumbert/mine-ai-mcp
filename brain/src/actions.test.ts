@@ -240,7 +240,7 @@ test("the get_items line says it first takes from the chests the bot knows withi
 });
 
 test("the store_items line says what the code does, in the spec's words", () => {
-  assert.equal(skillUsage("store_items", STYLES.get(DEFAULT_STYLE)!), '{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home');
+  assert.equal(skillUsage("store_items", STYLES.get(DEFAULT_STYLE)!), '{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot');
 });
 
 test("use_on takes an animal and an item, refuses any other field, is a listed skill and is described (plan 2026-12-14-animal-farm-shearing f4)", () => {

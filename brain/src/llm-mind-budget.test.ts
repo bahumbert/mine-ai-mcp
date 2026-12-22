@@ -386,7 +386,9 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // tokens, from 9373 to 9333 (a bisection over the token target, the first target that keeps the facts line).
 // The release_area usage line's wording (plan 2026-12-21-land-plots-w2 Task 12, review item 6) moved the edge up 23 tokens,
 // from 9333 to 9356 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
-const DEATH_TRIP_FACTS_EDGE = 9356;
+// The store_items usage line's ", or beside it on your plot" (w3 Task 15, review fixes) moved the edge up 8 tokens, from
+// 9356 to 9364 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
+const DEATH_TRIP_FACTS_EDGE = 9364;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 9378);
   const worst = workWorst();
