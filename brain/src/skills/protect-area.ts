@@ -3,6 +3,7 @@ import { sameOwner } from "../../../src/world/protected-regions.ts";
 import type { Step } from "../actions.ts";
 import { homePlotClash, protectPlot, sameDimension } from "../land/plots.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { penPlotOf, penStep, regionOf } from "./pen-note.ts";
 import { isSelf, unseenPlayer, whereIs } from "./positions.ts";
 import { boxesOverlap } from "./protected-areas.ts";
 
@@ -36,9 +37,14 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
 
 /** `release_area`: a plot or a built box of the bot's own land is given back with its build, never on its own; any other area is released. */
 export async function releaseAreaStep(context: SkillContext, regionId: number): Promise<SkillResult> {
-  const area = (await context.runtime.protectedRegions()).find((known) => known.regionId === regionId);
+  const regions = await context.runtime.protectedRegions();
+  const area = regions.find((known) => known.regionId === regionId);
   const ownLand = area !== undefined && sameOwner(area.owner, context.self ?? "") && (area.plot !== undefined || (area.landId ?? null) !== null);
-  if (ownLand) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its build (a pen: pen do:"release")` };
+  if (ownLand) {
+    // The pen whose plot or fence box this is names its own release step (a pen of one kind: its kind; a pen for any kind: the bare step).
+    const owner = (context.pens?.() ?? []).find((pen) => penPlotOf(regions, pen, context.self)?.regionId === regionId || regionOf(regions, pen, context.self)?.regionId === regionId);
+    return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its build (a pen: ${penStep(owner ?? {}, "release")})` };
+  }
   return await releaseArea(context, regionId);
 }
 

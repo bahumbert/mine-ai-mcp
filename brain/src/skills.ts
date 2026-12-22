@@ -107,6 +107,8 @@ export interface SkillContext {
   readonly rememberFarm?: (farm: KnownFarm) => void;
   /** The step's pen, picked at its start (`penForStep`): the current note of its key, null with none. Absent: it knows of none. */
   readonly pen?: () => KnownPen | null;
+  /** Every pen the bot keeps, of every kind: a release of the pen of any kind names the nearest pen of one kind when there is no such pen (plan 2026-12-21-several-pens Task 4b). Absent: it knows of none. */
+  readonly pens?: () => readonly KnownPen[];
   /** The herds it bred, as the saved notes have them (`herdsOf(memory)`): a refused hunt names the nearest of the hunted kind. Absent: it knows of none. */
   readonly herds?: () => readonly KnownHerd[];
   /** Saves the step's pen, or with null drops the step's pen by its key, and says whether the save was seen to succeed; the pen above changes only when it did. Absent: nothing is saved and every save counts as failed. */

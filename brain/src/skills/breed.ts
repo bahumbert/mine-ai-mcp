@@ -5,6 +5,7 @@ import type { ActOutcome } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
+import { penStep } from "./pen-note.ts";
 import { fewerClause, gatesAfterVisit } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
 import { answered } from "./step-outcome.ts";
@@ -64,7 +65,7 @@ export async function breed(context: SkillContext, step: Extract<Step, { skill: 
   if (result.status === "stopped") return result;
   // A stop after the call answered is read after the answer (plan 2026-12-20-goal-met-reads-done Task 6a): the young were born, so the step is done with its receipt and the pen visit is not run.
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-  if (choice.pen !== null && context.signal.aborted) return withPenNote(choice, stoppedBeforeVisit(outcome, result), receipt);
+  if (choice.pen !== null && context.signal.aborted) return withPenNote(choice, stoppedBeforeVisit(outcome, result, choice.pen), receipt);
   const visited = choice.pen === null ? result : await visitClauses(context, choice.pen, choice.census, outcome, result);
   if (visited.status === "stopped") return visited;
   return withPenNote(choice, visited, receipt);
@@ -77,11 +78,11 @@ function withPenNote(choice: PenChoice, visited: Exclude<SkillResult, { status: 
 }
 
 /** What a breed in the pen says when a stop came once the call had answered and its food was put away: the gates and the pen were not read after it. */
-const PEN_NOT_CHECKED = "the pen was not checked after: stopped; pen build checks and shuts the gates";
+const penNotChecked = (pen: KnownPen): string => `the pen was not checked after: stopped; ${penStep(pen, "build")} checks and shuts the gates`;
 /** What a breed in the pen says when the food may still be in the bot's hand: the gates are not shut, the herd would follow. */
-const FOOD_MAY_STILL_BE_HELD = "the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen build shuts them";
+const foodMayStillBeHeld = (pen: KnownPen): string => `the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then ${penStep(pen, "build")} shuts them`;
 /** What a breed in the pen says when a survival reflex or a death took the body: nothing is sent to the gates now. */
-const BODY_TAKEN_OVER = "the gates of your pen were not read: your body was taken over; pen build checks and shuts them";
+const bodyTakenOver = (pen: KnownPen): string => `the gates of your pen were not read: your body was taken over; ${penStep(pen, "build")} checks and shuts them`;
 /** The runtime's codes of the refusals it returns before the run and before `stowFood`, with no `foodHeld` (`breed-animals.ts:297,310`); `BREED_NO_FOOD` is also `foodGone`'s code, told apart by `foodHeld`. */
 const REFUSED_BEFORE_ENTRY: readonly string[] = ["BREED_NO_PAIR", "BREED_NO_FOOD_TAG", "BREED_NO_FOOD"];
 
@@ -101,13 +102,13 @@ function endOf(outcome: ActOutcome): "taken" | "never_entered" | "put_away" | "h
 
 /**
  * The end of a breed that sent `within` and answered, then a stop: the visit is not run (no walk, no gate read, no census), and the answer says what
- * that leaves, by `endOf`: food still held says the herd would follow (`FOOD_MAY_STILL_BE_HELD`), food put away says the pen was not checked, a call
+ * that leaves, by `endOf`: food still held says the herd would follow (`foodMayStillBeHeld`), food put away says the pen was not checked, a call
  * that never entered adds nothing.
  */
-function stoppedBeforeVisit(outcome: ActOutcome, result: Exclude<SkillResult, { status: "stopped" }>): Exclude<SkillResult, { status: "stopped" }> {
+function stoppedBeforeVisit(outcome: ActOutcome, result: Exclude<SkillResult, { status: "stopped" }>, pen: KnownPen): Exclude<SkillResult, { status: "stopped" }> {
   const end = endOf(outcome);
   if (end === "never_entered" || end === "taken") return result;
-  return { ...result, detail: `${result.detail}; ${end === "held" ? FOOD_MAY_STILL_BE_HELD : PEN_NOT_CHECKED}` };
+  return { ...result, detail: `${result.detail}; ${end === "held" ? foodMayStillBeHeld(pen) : penNotChecked(pen)}` };
 }
 
 /**
@@ -120,8 +121,8 @@ function stoppedBeforeVisit(outcome: ActOutcome, result: Exclude<SkillResult, { 
 async function visitClauses(context: SkillContext, pen: KnownPen, before: PenCensus | null, outcome: ActOutcome, result: Exclude<SkillResult, { status: "stopped" }>): Promise<SkillResult> {
   const end = endOf(outcome);
   if (end === "never_entered") return result;
-  if (end === "taken") return { ...result, detail: `${result.detail}; ${BODY_TAKEN_OVER}` };
-  if (end === "held") return { ...result, detail: `${result.detail}; ${FOOD_MAY_STILL_BE_HELD}` };
+  if (end === "taken") return { ...result, detail: `${result.detail}; ${bodyTakenOver(pen)}` };
+  if (end === "held") return { ...result, detail: `${result.detail}; ${foodMayStillBeHeld(pen)}` };
   const gates = await gatesAfterVisit(context, pen);
   if ("stopped" in gates) return { status: "stopped" };
   const after = (await context.penCensus?.()) ?? { kind: "not_loaded" as const };

@@ -18,6 +18,21 @@ export const NO_PEN = "you have no pen: pen build first";
 
 export const fail = (detail: string): SkillResult => ({ status: "failed", detail });
 export const cellText = placeText;
+
+/** A pen in words a person reads: `your cow pen`, or `your pen` for the pen of any kind (plan 2026-12-21-several-pens Task 4b). */
+export const penWords = (pen: Pick<KnownPen, "animal">): string => (pen.animal === undefined ? "your pen" : `your ${pen.animal} pen`);
+
+/**
+ * The next step that names a pen (plan 2026-12-21-several-pens Task 4b): `pen do:"release"` (`,"animal":"cow"` for a pen of one kind), and the
+ * build: `pen build` for the pen of any kind, `pen do:"build","size":5,"animal":"cow"` for one kind. The schema refuses a build with no size,
+ * so a build of one kind names the pen's own size.
+ */
+export function penStep(pen: Pick<KnownPen, "animal">, form: "release"): string;
+export function penStep(pen: Pick<KnownPen, "animal" | "size">, form: "build"): string;
+export function penStep(pen: Partial<Pick<KnownPen, "size">> & Pick<KnownPen, "animal">, form: "build" | "release"): string {
+  if (form === "release") return `pen do:"release"${pen.animal === undefined ? "" : `,"animal":"${pen.animal}"`}`;
+  return pen.animal === undefined ? "pen build" : `pen do:"build","size":${pen.size},"animal":"${pen.animal}"`;
+}
 export const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 
 /** The plan of a note: one gate for a note saved before the two-gate pens (`gates` absent), else the gates it has. */

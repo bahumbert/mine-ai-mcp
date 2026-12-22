@@ -11,7 +11,7 @@ import { penKey, type KnownPen } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { penForStep } from "./pen-choice.ts";
-import { penPlotOf, planOf, regionOf } from "./pen-note.ts";
+import { cellText, penPlotOf, penStep, planOf, regionOf } from "./pen-note.ts";
 import { contextFor, facts } from "./skill-fixtures.test.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
@@ -35,11 +35,16 @@ interface Rig {
   readonly runtime: PenReadRuntime;
   /** The pens the agent keeps, in order: a save puts a pen in, or replaces the pen of its key; a drop takes the step's pen out. */
   readonly pens: KnownPen[];
+  /** The saves the rig still takes: `allow` counts down, 0 refuses every save (the runner's `rememberPen` answers false). */
+  readonly saves: { allow: number };
+  /** `on`: the gates are not shut before each step, so a test starts from gates it opened itself. */
+  readonly keepGates: { on: boolean };
   run(step: Step): Promise<SkillResult>;
 }
 
 /** A bot beside HOME on flat ground with fences and gates to build two pens; the pens the agent keeps are `pens`, as a note list. */
-function rig(pens: KnownPen[] = []): Rig {
+/** `surveyed` false: the steps get no land survey, so no place is judged (the ground of a place it did not judge is held, not levelled). */
+function rig(pens: KnownPen[] = [], surveyed = true): Rig {
   const runtime = new PenReadRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: at(0, 64, 0), inventory: INVENTORY };
   runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
@@ -47,6 +52,8 @@ function rig(pens: KnownPen[] = []): Rig {
   const survey = new LandSurvey();
   const controller = new AbortController();
   const kept = [...pens];
+  const saves = { allow: Infinity };
+  const keepGates = { on: false };
   // The gates of every pen the agent keeps read shut: the fake reads a cell it does not list as unknown, and "gate shut" is said only for a read one.
   const shutGates = () => {
     for (const pen of kept) for (const gate of planOf(pen).gates) runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), false);
@@ -54,12 +61,16 @@ function rig(pens: KnownPen[] = []): Rig {
   return {
     runtime,
     pens: kept,
+    saves,
+    keepGates,
     run: (step) => {
-      shutGates();
+      if (!keepGates.on) shutGates();
       // The pen the step means is picked once at its start (`penForStep`), as the step runner does (spec D3).
       const picked = penForStep(kept, step, { position: runtime.snapshot.position, dimension: runtime.snapshot.dimension });
       let pickedKey = picked === null ? null : penKey(picked);
       const rememberPen = async (pen: KnownPen | null): Promise<boolean> => {
+        if (saves.allow <= 0) return false;
+        saves.allow -= 1;
         if (pen === null) {
           const at = kept.findIndex((known) => penKey(known) === pickedKey);
           if (at !== -1) kept.splice(at, 1);
@@ -73,7 +84,7 @@ function rig(pens: KnownPen[] = []): Rig {
         return true;
       };
       const pen = () => (pickedKey === null ? null : kept.find((known) => penKey(known) === pickedKey) ?? null);
-      return runStep(step, contextFor(runtime, { self: "self", signal: controller.signal, home: () => HOME, pen, rememberPen, landSurvey: survey }));
+      return runStep(step, contextFor(runtime, { self: "self", signal: controller.signal, home: () => HOME, pen, pens: () => kept, rememberPen, ...(surveyed && { landSurvey: survey }) }));
     },
   };
 }
@@ -134,7 +145,7 @@ test("a cow build refused for its place, and an even size, are refused with noth
   assert.equal(rigged.pens.length, 1, "nothing saved");
 });
 
-test("a cow build stopped half built stays building: a sheep build makes its own pen, then a cow build resumes the cow pen", async () => {
+test("a cow build stopped half built stays building: a bring says to finish it with that step, a sheep build makes its own pen, then a cow build resumes the cow pen", async () => {
   const rigged = rig();
   rigged.runtime.failNext.build_structure = {
     error: buildStructureOutcomes.incomplete(8, "8 cells of the ring", ""),
@@ -146,8 +157,13 @@ test("a cow build stopped half built stays building: a sheep build makes its own
   };
   const partial = await rigged.run(build(5, "cow"));
   assert.equal(partial.status, "failed");
-  assert.match(detailOf(partial), /8 of 24 ring cells stand.*send pen build again to finish it/u);
+  assert.match(detailOf(partial), /8 of 24 ring cells stand.*send pen do:"build","size":5,"animal":"cow" again to finish it/u);
   assert.deepEqual(rigged.pens.map((pen) => [pen.animal, pen.state]), [["cow", "building"]]);
+  const bring = stepSchema.parse({ skill: "pen", do: "bring", animal: "cow" });
+  assert.equal(
+    detailOf(await rigged.run(bring)),
+    `your cow pen at ${cellText(rigged.pens[0]!.gate)} is still being built: pen do:"build","size":5,"animal":"cow" finishes it`,
+  );
   const sheep = await rigged.run(build(5, "sheep"));
   assert.equal(sheep.status, "done", detailOf(sheep));
   assert.deepEqual(rigged.pens.map((pen) => [pen.animal, pen.state]), [["cow", "building"], ["sheep", "ready"]]);
@@ -188,7 +204,7 @@ test("a release with no pen of its kind is refused and gives nothing back; a bar
   assert.equal(rigged.runtime.areas.length, areasBefore, "no region given back");
   const cowOnly = rig();
   assert.equal((await cowOnly.run(build(5, "cow"))).status, "done");
-  assert.deepEqual(await cowOnly.run(release()), { status: "failed", detail: "you have no pen for any kind to release" });
+  assert.deepEqual(await cowOnly.run(release()), { status: "failed", detail: 'you have no pen for any kind to release; pen do:"release","animal":"cow" frees your cow pen' });
   assert.equal(cowOnly.pens.length, 1, "the cow pen is kept");
 });
 
@@ -221,6 +237,116 @@ test("an old pen note with no kind is kept: a build for a kind makes a second pe
   assert.deepEqual(rigged.pens[0], old, "the old pen kept as it was");
   assert.equal(rigged.pens[1]!.animal, "cow");
   assert.notEqual((await plotAndRegion(rigged, old)).region, undefined, "the old pen's fence box stays");
+});
+
+test("a cow pen whose ring holds a foreign block says to release the cow pen; a release whose save fails says to send it again; the second release gives back the cow pen only", async () => {
+  const rigged = rig();
+  assert.equal((await rigged.run(build(5))).status, "done");
+  assert.equal((await rigged.run(build(5, "cow"))).status, "done");
+  const [first, cow] = rigged.pens as [KnownPen, KnownPen];
+  const plan = planOf(cow);
+  const fence = plan.ring.find((cell) => !plan.gates.some((gate) => keyOf(gate) === keyOf(cell)))!;
+  rigged.runtime.world.set(areaKey(fence.x, fence.y, fence.z), "stone");
+  assert.deepEqual(await rigged.run(build(5, "cow")), {
+    status: "failed",
+    detail: `ring cell ${cellText(fence)} holds stone: break it, or pen do:"release","animal":"cow" and build elsewhere`,
+  });
+  rigged.saves.allow = 0;
+  assert.deepEqual(await rigged.run(release("cow")), {
+    status: "failed",
+    detail: 'could not save that your cow pen is released; send pen do:"release","animal":"cow" again',
+  });
+  assert.equal((await plotAndRegion(rigged, cow)).plot, undefined, "the cow pen's plot was given back before the save");
+  rigged.saves.allow = Infinity;
+  const released = await rigged.run(release("cow"));
+  assert.equal(released.status, "done", detailOf(released));
+  assert.deepEqual(rigged.pens.map((pen) => pen.animal), [undefined]);
+  assert.equal((await plotAndRegion(rigged, cow)).plot, undefined, "the cow pen's plot is given back");
+  assert.notEqual((await plotAndRegion(rigged, first)).plot, undefined, "the other pen's plot stays");
+});
+
+test("a cow build whose reserved ground turns uneven holds its place and says to send the cow build again for another place", async () => {
+  const rigged = rig([], false);
+  const protect = rigged.runtime.protectRegion.bind(rigged.runtime);
+  rigged.runtime.protectRegion = async (request) => {
+    const outcome = await protect(request);
+    // The dirt goes in the middle of the pen's own box, the cell the site picks: the place of the pen is the rig's, not FIRST_PEN's.
+    if (!("kind" in request)) rigged.runtime.world.set(areaKey((request.min.x + request.max.x) / 2, 64, (request.min.z + request.max.z) / 2), "dirt");
+    return outcome;
+  };
+  const answer = await rigged.run(build(5, "cow"));
+  assert.equal(answer.status, "failed", detailOf(answer));
+  assert.match(detailOf(answer), /^the ground at gate x=-?\d+ y=64 z=-?\d+ is no longer flat, dry and clear: send pen do:"build","size":5,"animal":"cow" again for another place$/u);
+  assert.equal(rigged.pens.length, 0, "no note kept");
+});
+
+test("a bare build whose note cannot be saved at its end says to send the build again to save it, and names no pen for one kind", async () => {
+  const rigged = rig();
+  // The first save (the note, before the fences) goes through; the save at the end of the build is refused.
+  rigged.saves.allow = 1;
+  const result = await rigged.run(build(5));
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /; the note of your pen could not be saved: send pen build again to save it; the gates were not read$/u);
+  assert.doesNotMatch(detailOf(result), /"animal":"<id>"/u);
+});
+
+test("a build of another size for a cow pen says its kinded release and build; a build of another size for a pen for any kind keeps today's words", async () => {
+  const rigged = rig();
+  assert.equal((await rigged.run(build(5, "cow"))).status, "done");
+  const resized = await rigged.run(build(7, "cow"));
+  assert.equal(resized.status, "done", detailOf(resized));
+  assert.ok(detailOf(resized).endsWith('; your cow pen is size 5 and build does not change it: pen do:"release","animal":"cow" frees it, then pen do:"build","animal":"cow" and another "size"'), detailOf(resized));
+  const bare = rig();
+  assert.equal((await bare.run(build(5))).status, "done");
+  const bareResized = await bare.run(build(7));
+  assert.equal(bareResized.status, "done", detailOf(bareResized));
+  assert.ok(detailOf(bareResized).endsWith('; your pen is size 5 and build does not change it: pen do:"release" frees it, then build another size; add "animal":"<id>" to build a new pen for one kind'), detailOf(bareResized));
+});
+
+test("every build and release form penStep gives for one kind is a step the schema accepts, the build with that pen's own size", () => {
+  for (const pen of [{ animal: "cow", size: 5 }, { animal: "sheep", size: 9 }]) {
+    const forms = [{ form: "build", text: penStep(pen, "build") }, { form: "release", text: penStep(pen, "release") }] as const;
+    for (const { form, text } of forms) {
+      assert.ok(text.startsWith("pen do:"), text);
+      // The text after `pen ` is the step's own fields, `do` quoted: `{"skill":"pen",` + it is the JSON of the step.
+      const step = JSON.parse(`{"skill":"pen",${text.slice("pen ".length).replace(/^do:/u, '"do":')}}`);
+      const parsed = stepSchema.safeParse(step);
+      assert.equal(parsed.success, true, `${text}: ${parsed.success ? "" : parsed.error.issues.map((issue) => issue.message).join("; ")}`);
+      if (form === "build") assert.equal(step.size, pen.size, text);
+    }
+  }
+});
+
+test("release_area of a cow pen's plot says to release the cow pen by its kind, and that release gives the plot back", async () => {
+  const rigged = rig();
+  assert.equal((await rigged.run(build(5))).status, "done");
+  assert.equal((await rigged.run(build(5, "cow"))).status, "done");
+  const [, cow] = rigged.pens as [KnownPen, KnownPen];
+  const { plot } = await plotAndRegion(rigged, cow);
+  assert.notEqual(plot, undefined, "the cow pen has its plot");
+  const area = plot!.regionId;
+  assert.deepEqual(await rigged.run(stepSchema.parse({ skill: "release_area", area })), {
+    status: "failed",
+    detail: `area #${area} is part of your land: it is given back with its build (a pen: pen do:"release","animal":"cow")`,
+  });
+  assert.notEqual((await plotAndRegion(rigged, cow)).plot, undefined, "the refusal gives nothing back");
+});
+
+test("after a breed stopped with a sheep pen beside the cow pen, the cow build shuts the cow pen's gates and leaves the sheep pen's open", async () => {
+  const rigged = rig();
+  assert.equal((await rigged.run(build(5, "cow"))).status, "done");
+  assert.equal((await rigged.run(build(5, "sheep"))).status, "done");
+  const [cow, sheep] = rigged.pens as [KnownPen, KnownPen];
+  // The stopped breed left every gate open: the next step must be the one that shuts the cow pen's.
+  rigged.keepGates.on = true;
+  for (const pen of [cow, sheep]) for (const gate of planOf(pen).gates) rigged.runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), true);
+  rigged.runtime.submitted.length = 0;
+  const next = await rigged.run(build(5, "cow"));
+  assert.equal(next.status, "done", detailOf(next));
+  const gateCalls = rigged.runtime.submitted.filter((call) => call.tool === "use_gate").map((call) => call.input as { x: number; y: number; z: number; open: boolean });
+  const sameCellAs = (gate: Position) => (call: { x: number; y: number; z: number }) => call.x === gate.x && call.y === gate.y && call.z === gate.z;
+  for (const gate of planOf(cow).gates) assert.ok(gateCalls.some((call) => sameCellAs(gate)(call) && call.open === false), "the cow pen's gate is shut");
+  for (const gate of planOf(sheep).gates) assert.equal(gateCalls.some(sameCellAs(gate)), false, "the sheep pen's gate is not touched");
 });
 
 // The schema rows (j, l) are in actions.test.ts: the step forms and their words.

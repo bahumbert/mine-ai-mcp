@@ -4,6 +4,7 @@ import type { Step } from "../actions.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
+import { penStep } from "./pen-note.ts";
 import { fewerClause, gatesAfterVisit, visitBefore } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
 import { answered } from "./step-outcome.ts";
@@ -74,7 +75,7 @@ export async function useOn(context: SkillContext, step: Extract<Step, { skill: 
   if (receipt !== null && receipt.gained.length > 0) context.rememberAnimalUse?.({ animal: step.animal, item: step.item, gained: receipt.gained });
   const result = resultOf("use_on_animals", outcome, receipt === null ? `used ${step.item} on ${step.animal}` : describeReceipt(receipt));
   if (own === null || result.status === "stopped") return result; // `resultOf` answers done or failed only; its declared type also holds `stopped`, which narrows the detail below
-  if (context.signal.aborted) return { ...result, detail: `${result.detail}; the pen was not checked after: stopped; pen build checks and shuts its gates` };
+  if (context.signal.aborted) return { ...result, detail: `${result.detail}; the pen was not checked after: stopped; ${penStep(own.pen, "build")} checks and shuts its gates` };
   const visit = await penAfterUse(context, own.pen, own.before);
   return visit === null ? { status: "stopped" } : { ...result, detail: `${result.detail}${visit}` };
 }

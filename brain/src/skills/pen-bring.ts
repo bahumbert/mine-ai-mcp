@@ -7,7 +7,7 @@ import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { receiptOf } from "./single-action.ts";
 import { afterGoalClause, answered, stepOf } from "./step-outcome.ts";
-import { cellText, fail, penInReach, planOf, save, type PenStep } from "./pen-note.ts";
+import { cellText, fail, penInReach, penStep, penWords, planOf, save, type PenStep } from "./pen-note.ts";
 
 /** The cell in the middle of the pen's inside, at its floor (an even side takes the lower of its two middle cells): where `lead_animals` leads the followers to. */
 function insideCentre({ inside }: PenPlan): Position {
@@ -72,7 +72,7 @@ export async function bringPen(context: SkillContext, step: PenStep): Promise<Sk
   const kept = await penInReach(context);
   if ("status" in kept) return kept;
   if (step.animal === undefined) return fail('bring needs "animal": which kind to lead into your pen');
-  if (kept.state !== "ready") return fail(`your pen at ${cellText(kept.gate)} is still being built: pen build finishes it`);
+  if (kept.state !== "ready") return fail(`${penWords(kept)} at ${cellText(kept.gate)} is still being built: ${penStep(kept, "build")} finishes it`);
   if (context.signal.aborted) return { status: "stopped" };
   const plan = planOf(kept);
   context.progress?.(`leading my ${step.animal} into the pen`);

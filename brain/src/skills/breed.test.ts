@@ -105,7 +105,7 @@ function penHolding(animals: readonly { readonly name: string; readonly adults: 
   const plan = planPen(PEN_GATE, "north", 5);
   return {
     state: "ready", box: plan.box, gate: PEN_GATE, facing: "north", size: 5, dimension: "overworld", madeAt: "2026-12-19T10:00:00.000Z",
-    homeDoor: PEN_GATE, gates: 2,
+    homeDoor: PEN_GATE, gates: 2, animal: "cow",
     census: { seenAt: "2026-12-19T10:05:00.000Z", changedAt: "2026-12-19T10:05:00.000Z", animals, gateOpen: false, gateMissing: 0, gone: 0 },
   };
 }
@@ -233,8 +233,8 @@ const OWN_HOME: HomeRecord = {
 };
 const DONE_LINE = "fed 2 cow wheat: a young cow at 4 64 -3";
 const GATES_SHUT = "the gates of your pen read shut";
-const PEN_NOT_CHECKED = "the pen was not checked after: stopped; pen build checks and shuts the gates";
-const FOOD_NOT_SHUT ="the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen build shuts them";
+const PEN_NOT_CHECKED = 'the pen was not checked after: stopped; pen do:"build","size":5,"animal":"cow" checks and shuts the gates';
+const FOOD_NOT_SHUT = 'the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"cow" shuts them';
 const inputsOf = (runtime: FakeRuntime, tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
 const shutInputs = PEN_PLAN.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false }));
 const FOOD_PUT_AWAY = { ...twoCowsBred, foodHeld: false };
@@ -264,7 +264,7 @@ interface Visit {
  * read before the call: two cows), `reads.after` after that. A done answer carries `status: "succeeded"` as the runtime's result does; a failed one is the
  * runtime's whole result, built by `failedResult` (`status`, `error`, the receipt). `walkedIn: false` is a call that ended before the bot went in: it opens no gate.
  */
-function visiting(answer: { readonly result?: Readonly<Record<string, unknown>>; readonly error?: string; readonly walkedIn?: boolean; readonly runtime?: FakeRuntime }, reads: { readonly before?: CensusAnswer; readonly after?: CensusAnswer } = {}): Visit {
+function visiting(answer: { readonly result?: Readonly<Record<string, unknown>>; readonly error?: string; readonly walkedIn?: boolean; readonly runtime?: FakeRuntime }, reads: { readonly before?: CensusAnswer; readonly after?: CensusAnswer } = {}, pen: KnownPen = penHolding(COW_PAIR)): Visit {
   const runtime = runtimeStandingAt(NEAR_PEN, answer.runtime);
   runtime.walkOnNavigate = true;
   runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
@@ -277,7 +277,7 @@ function visiting(answer: { readonly result?: Readonly<Record<string, unknown>>;
   const controller = new AbortController();
   let read = 0;
   const penCensus = async (): Promise<CensusAnswer> => (read++ === 0 ? reads.before ?? freshRead(COW_PAIR) : reads.after ?? freshRead(COW_PAIR));
-  const context = contextFor(runtime, { self: "self", signal: controller.signal, home: () => OWN_HOME, pen: () => penHolding(COW_PAIR), penCensus, rememberPen: async () => true });
+  const context = contextFor(runtime, { self: "self", signal: controller.signal, home: () => OWN_HOME, pen: () => pen, penCensus, rememberPen: async () => true });
   return { runtime, controller, context, run: (step = breedInPen) => runStep(step, context) };
 }
 
@@ -377,6 +377,15 @@ test("breed without a pen box reads no gate", async () => {
   }
 });
 
+test("breed in a pen for any kind: a stop after the call answered says the pen was not checked, and names the bare build", async () => {
+  const anyKind = { ...penHolding(COW_PAIR) };
+  delete anyKind.animal;
+  const visit = visiting({ result: FOOD_PUT_AWAY }, {}, anyKind);
+  const opens = visit.runtime.succeedNext.breed_animals!;
+  visit.runtime.succeedNext.breed_animals = { ...opens, effect: () => { opens.effect?.(); visit.controller.abort(); } };
+  assert.deepEqual(await visit.run(), { status: "done", detail: `${DONE_LINE}; the pen was not checked after: stopped; pen build checks and shuts the gates`, bred: FOOD_PUT_AWAY });
+});
+
 test("breed in the pen: a stop after the call answered keeps its receipt, reads no gate and says the pen was not checked", async () => {
   const visit = visiting({ result: FOOD_PUT_AWAY });
   const opens = visit.runtime.succeedNext.breed_animals!;
@@ -459,7 +468,7 @@ test("breed in the pen: a cancel that is not ours sends nothing after it", async
   const cancelled = failedResult({ ...NOTHING_FED, fed: 1, foodHeld: false }, "cancelled by caller; fed 1", "cancelled");
   const rows: { during: ForegroundTool; detail: string; sent: readonly string[]; gates: readonly boolean[] }[] = [
     // (a) the reflex cancels the call itself, after the walk in: it carries foodHeld false, but the body is not ours: nothing is sent.
-    { during: "breed_animals", detail: "cancelled by caller; fed 1; the gates of your pen were not read: your body was taken over; pen build checks and shuts them", sent: ["breed_animals"], gates: [true, true] },
+    { during: "breed_animals", detail: "cancelled by caller; fed 1; the gates of your pen were not read: your body was taken over; pen do:\"build\",\"size\":5,\"animal\":\"cow\" checks and shuts them", sent: ["breed_animals"], gates: [true, true] },
     // (b) the reflex cancels the walk out; (c) the first use_gate: Task 2's failed text, the gates as the cancel left them (a cancelled fake action runs no effect).
     { during: "navigate", detail: `${DONE_LINE}; the gates of your pen could not be shut: cancelled by caller`, sent: ["breed_animals", "navigate"], gates: [true, true] },
     { during: "use_gate", detail: `${DONE_LINE}; the gates of your pen could not be shut: cancelled by caller`, sent: ["breed_animals", "navigate", "use_gate"], gates: [true, true] },

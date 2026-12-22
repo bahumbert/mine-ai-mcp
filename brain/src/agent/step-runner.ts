@@ -260,6 +260,7 @@ export class StepRunner {
       nearMinutes: (farm) => memory.nearMinutes(farm),
       rememberFarm: (farm) => memory.learnFarm(farm),
       pen: () => this.penOf(pick),
+      pens: () => memory.pens,
       herds: () => herdsOf(memory),
       rememberPen: (kept) => this.rememberPen(pick, kept),
       penCensus: () => censusNow(memory, runtime, options.log, this.penOf(pick)),

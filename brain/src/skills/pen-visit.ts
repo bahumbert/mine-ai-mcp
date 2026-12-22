@@ -2,6 +2,7 @@
 import type { CensusAnswer } from "../agent/pen-census.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext } from "../skills.ts";
+import { penStep, penWords } from "./pen-note.ts";
 import { shutGates } from "./pen-gates.ts";
 
 /** The census of the pen read at once, before a step goes in; null when it cannot be read (not loaded, failed, no pen, or the context has no reader). */
@@ -22,7 +23,7 @@ export async function gatesAfterVisit(context: SkillContext, pen: KnownPen): Pro
   switch (shut.kind) {
     case "stopped": return { stopped: true };
     case "shut": return { clause: shut.stillInside === undefined ? "the gates of your pen read shut" : `the gates of your pen read shut; ${stillInsideClause(shut.stillInside)}` };
-    case "unread": return { clause: "a gate of your pen could not be read: pen build checks and shuts it" };
+    case "unread": return { clause: `a gate of ${penWords(pen)} could not be read: ${penStep(pen, "build")} checks and shuts it` };
     case "failed": return { clause: notShutClause(shut.text) };
   }
 }

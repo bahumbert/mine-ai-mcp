@@ -97,6 +97,18 @@ test("a release that moves the bot releases the step's pen, not the pen nearest 
   assert.deepEqual(memory.pens, [pig], "the cow's pen is released; the pig's pen stays");
 });
 
+test("a bare release with only a cow pen in memory names the cow pen's release: the runner gives the step the pens it keeps", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, memory } = penRunner(runtime, []);
+  memory.keepSeen(readyPen(4, "cow"));
+  const work = newWork({ text: "release my pen", requester: null, purpose: null });
+  const run = await clock.settle(runner.runChosenStep(work, decision({ skill: "pen", do: "release" } as Step), await runtime.status()), 1_000);
+  assert.deepEqual(run.result, { status: "failed", detail: 'you have no pen for any kind to release; pen do:"release","animal":"cow" frees your cow pen' });
+  assert.equal(memory.pens.length, 1, "the cow pen is kept");
+});
+
 test("the step's pen is picked from the status read at the step's start, not from the model call's snapshot", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

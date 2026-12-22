@@ -4,7 +4,7 @@ import type { CensusAnswer } from "../agent/pen-census.ts";
 import type { ActOutcome } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { fail, penInReach, regionOf, NO_PEN, type PenStep } from "./pen-note.ts";
+import { fail, penInReach, penStep, penWords, regionOf, NO_PEN, type PenStep } from "./pen-note.ts";
 import { fewerClause, gatesAfterVisit } from "./pen-visit.ts";
 import { afterGoalClause, answered, partDoneDetail } from "./step-outcome.ts";
 
@@ -49,7 +49,7 @@ async function cullPlace(context: SkillContext, step: PenStep): Promise<Cull | S
   if (step.animal === undefined) return fail('cull needs "animal": which kind to cull');
   if (step.keep === undefined) return fail(`cull needs "keep": how many grown ${step.animal} to leave`);
   const region = regionOf(await context.runtime.protectedRegions(), kept, context.self);
-  if (region === undefined) return fail("your pen has no protected region of its own: pen build mends it first");
+  if (region === undefined) return fail(`${penWords(kept)} has no protected region of its own: ${penStep(kept, "build")} mends it first`);
   const read = context.penCensus;
   if (read === undefined) return fail("your pen cannot be read here");
   const answer = await read();
@@ -65,7 +65,7 @@ function leftText(after: CensusAnswer, animal: string): string {
 }
 
 /** What a cull's answer says of the gates and the pen after a stop that came once the hunt had answered: neither was read, the stop ended the step before the visit. */
-const NOT_CHECKED = "the gates were not checked: stopped; pen build checks and shuts them";
+const notChecked = (pen: Pick<KnownPen, "animal" | "size">): string => `the gates were not checked: stopped; ${penStep(pen, "build")} checks and shuts them`;
 
 /**
  * The answer of a cull's hunt: its kills (its own count, else the grown ones the census lost), its loose drops, and what is left; the hunt's error leads a failed
@@ -77,7 +77,7 @@ function cullAnswer(cull: Cull, hunt: ActOutcome, visit: { readonly after: Censu
   const report = huntAnswerSchema.safeParse(hunt.result ?? {});
   const kills = report.data?.hunt?.kills ?? (visit?.after.kind === "census" ? Math.max(0, herdOf(cull.census, cull.animal).adults - herdOf(visit.after.census, cull.animal).adults) : null);
   const left = visit === null ? "the animals left were not counted" : leftText(visit.after, cull.animal);
-  const visited = visit === null ? `; ${NOT_CHECKED}` : `; ${visit.gates}${fewerClause(cull.census, visit.after, kills === null ? null : { animal: cull.animal, count: kills })}`;
+  const visited = visit === null ? `; ${notChecked(cull.pen)}` :`; ${visit.gates}${fewerClause(cull.census, visit.after, kills === null ? null : { animal: cull.animal, count: kills })}`;
   if (hunt.status !== "succeeded" && hunt.status !== "partial") return fail(`${hunt.error ?? `collect_mob_drop ${hunt.status}`}; ${kills === null ? "" : `${kills} killed; `}${left}${visited}`);
   const gains = report.data?.hunt?.cull?.gains ?? [];
   // The hunt ends done with its kills when the inventory fills (`cull.end` `inventory_full`): the grown ones above the keep are still there, and why.
