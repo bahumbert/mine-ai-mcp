@@ -301,7 +301,7 @@ const HOUSE_PLACE: KnownPlace = { name: "the small medieval house you built", de
 const CENSUS_OF_SHEEP = (adults: number): PenCensus => ({ seenAt: "2026-12-20T10:00:00Z", changedAt: "2026-12-20T10:00:00Z", animals: [{ name: "sheep", adults, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 });
 const penNote = (overrides: Partial<KnownPen> = {}): KnownPen => ({ state: "ready", box: { min: { x: -2, y: 64, z: -12 }, max: { x: 2, y: 64, z: -8 } }, gate: { x: 0, y: 64, z: -8 }, facing: "north", size: 5, dimension: "overworld", madeAt: "2026-12-20T10:00:00Z", homeDoor: DOOR, ...overrides });
 /** Home, a ready size 5 pen built for that door, and a house of its own: the bot can work its pen from the home. */
-const READY: RanchFacts = { home: HOME_RECORD, pen: penNote(), places: [HOUSE_PLACE] };
+const READY: RanchFacts = { home: HOME_RECORD, pen: penNote(), places: [HOUSE_PLACE], self: "self" };
 /** The answer for a species that says what it eats (`eats`: null for a mob with no food tag); drops and `loaded` as the other answers. */
 const eatingAnswer = (mob: string, eats: string[] | null, loaded = 3): MobWhereabouts => ({ mob, hostile: false, loaded, drops: [{ item: "feather", chance: 1, food: null }], eats });
 const HOLDS_NONE = "your pen holds 0: pen bring leads them in, wheat held";
@@ -322,6 +322,16 @@ test("penUses: no home, a home 49 blocks off, or another dimension: no pen claus
   assert.deepEqual(await penPrompt(penFacts(READY).facts, sheepAt({ x: 49, y: 64, z: 0 })), {}, "49 blocks off: out of reach");
   assert.deepEqual(await penPrompt(penFacts(READY).facts, sheepAt({ x: 48, y: 64, z: 0 })), { sheep: HOLDS_NONE }, "48 blocks off: in reach");
   assert.deepEqual(await penPrompt(penFacts(READY).facts, sheepAt(DOOR, "minecraft:the_nether")), {}, "another dimension");
+});
+
+test("penUses: with the home's and the pen's plots, reach is the land's: 48 blocks past the pen's edge is in reach, 49 is not; another dimension is refused", async () => {
+  const { runtime, facts } = penFacts(READY);
+  const homePlot = { regionId: 1, label: "home plot", owner: "self", min: { x: -10, y: 50, z: -10 }, max: { x: 10, y: 80, z: 10 }, plot: { kind: "home" as const, centre: DOOR }, landId: 1 };
+  const penPlot = { regionId: 2, label: "pen", owner: "self", min: { x: 50, y: 62, z: -4 }, max: { x: 58, y: 66, z: 4 }, plot: { kind: "pen" as const, centre: { x: 54, y: 64, z: 0 } }, landId: 1 };
+  runtime.areas = [homePlot, penPlot];
+  assert.deepEqual(await penPrompt(facts, sheepAt({ x: 106, y: 64, z: 0 })), { sheep: HOLDS_NONE }, "48 blocks past the pen's edge: in reach on the land");
+  assert.deepEqual(await penPrompt(facts, sheepAt({ x: 107, y: 64, z: 0 })), {}, "49 blocks past the pen's edge: out of reach");
+  assert.deepEqual(await penPrompt(facts, sheepAt(DOOR, "minecraft:the_nether")), {}, "another dimension, with the home's plot");
 });
 
 test("penUses: a pen of another dimension, or built for an earlier home door, is no pen to bring into", async () => {

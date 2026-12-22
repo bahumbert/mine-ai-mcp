@@ -6,8 +6,9 @@ import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BlockKind, Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+import { plotBox } from "../../../src/world/plots.ts";
 import { houseBox } from "./build-house.ts";
-import { areaBoxes, blockingRegions, boxCells, footprintOf, isInHomeArea, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots } from "./light-plan.ts";
+import { areaBoxes, boxCells, footprintOf, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots } from "./light-plan.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
@@ -50,42 +51,117 @@ test("room cells are the 9 cells one above the floor of the home's plan, turned 
   assert.deepEqual(keysOf(roomCells(east)), [-3, -2, -1].flatMap((x) => [-1, 0, 1].map((z) => keyOf(at(x, 64, z)))).sort());
 });
 
-test("the area of a plain home is its box grown by 8 on x and z, with the rows of the home box (inside door -6..+6)", () => {
-  assert.deepEqual(areaBoxes(HOME, [], "Xena"), [{ min: at(-12, 62, -10), max: at(12, 69, 14) }]);
+/** A plot row of the store as the runtime reports it: the game's box of its kind around its centre (`plotBox`), its kind, its land. */
+const plotRow = (regionId: number, kind: "home" | "farm", centre: Position, landId: number, owner = "Xena"): ProtectedArea => ({
+  regionId, label: `${kind} plot`, owner, ...plotBox(kind, centre), plot: { kind, centre }, landId,
+});
+/** The home plot (21 x 21 around the door) and a farm plot (13 x 13) of the land 1. */
+const HOME_PLOT = plotRow(1, "home", DOOR, 1);
+const farmPlot = (regionId: number, centre: Position) => plotRow(regionId, "farm", centre, 1);
+/** The reads of a box by `view_blocks` (`runtime-client.ts`: 9 wide on x and z, 7 high per read), the row below it included (`readBoxes`). */
+const readsOf = (box: { min: Position; max: Position }) => Math.ceil((box.max.x - box.min.x + 1) / 9) * Math.ceil((box.max.z - box.min.z + 1) / 9) * Math.ceil((box.max.y - box.min.y + 2) / 7);
+const ring = { min: at(-12, 62, -10), max: at(12, 69, 14) };
+
+test("a plain home with no plot: its area is its box grown by 8 on x and z, with the rows of the home box (an old home keeps its ring)", () => {
+  assert.deepEqual(areaBoxes(HOME, [], "Xena", DOOR), [ring]);
 });
 
-test("an own area comes within 16 blocks of the home box on x and on z (square distance), 17 does not", () => {
-  const farm = (minX: number, minZ: number) => own(1, at(minX, 62, minZ), at(minX + 3, 64, minZ + 3));
-  assert.deepEqual(areaBoxes(HOME, [farm(HOME.max.x + 16, 0)], "Xena")[1], { min: at(20, 62, 0), max: at(23, 64, 3) }, "16 away on x");
-  assert.equal(areaBoxes(HOME, [farm(HOME.max.x + 17, 0)], "Xena").length, 1, "17 away on x");
-  assert.deepEqual(areaBoxes(HOME, [farm(0, HOME.max.z + 16)], "Xena")[1], { min: at(0, 62, 22), max: at(3, 64, 23) }, "16 away on z, cut at the zone's edge");
-  assert.equal(areaBoxes(HOME, [farm(0, HOME.max.z + 17)], "Xena").length, 1, "17 away on z");
-  assert.equal(areaBoxes(HOME, [farm(HOME.max.x + 16, HOME.max.z + 16)], "Xena").length, 2, "16 away on both: the square distance");
-  assert.deepEqual(areaBoxes(HOME, [farm(HOME.min.x - 19, 0)], "Xena")[1], { min: at(-23, 62, 0), max: at(-20, 64, 3) }, "16 west of the home box");
-  assert.equal(areaBoxes(HOME, [farm(HOME.min.x - 20, 0)], "Xena").length, 1, "17 west");
+test("the area is the land's plots: the home plot and each farm plot of its land, each cut to the 6 rows above and below its centre", () => {
+  const farm = farmPlot(2, at(14, 64, 0));
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, farm], "Xena", DOOR), [
+    { min: at(-10, 60, -10), max: at(10, 70, 10) },
+    { min: at(8, 60, -6), max: at(20, 70, 6) },
+  ]);
 });
 
-test("another owner's box and a leveling margin are left out of the area", () => {
-  const near = (regionId: number, label: string, owner: string) => own(regionId, at(6, 62, 0), at(9, 64, 3), label, owner);
-  assert.equal(areaBoxes(HOME, [near(1, "farm plot", "Tom")], "Xena").length, 1, "Tom's");
-  assert.equal(areaBoxes(HOME, [near(2, "leveling 7", "Xena")], "Xena").length, 1, "her own leveling margin");
-  assert.equal(areaBoxes(HOME, [near(3, "farm plot", "Xena")], "Xena").length, 2, "her own plot");
+test("the reads stay within 72, and the plots nearest the bot are read first: the home plot (18), then the farm the bot stands at (8), the farm nearest the home left out", () => {
+  const farms = Array.from({ length: 8 }, (_, k) => farmPlot(10 + k, at(14 + 20 * k, 64, 0)));
+  const boxes = areaBoxes(HOME, [HOME_PLOT, ...farms], "Xena", at(14 + 20 * 7, 64, 0));
+  assert.equal(readsOf(boxes[0]!), 18, "the home plot: 3 x 3 x 2");
+  assert.deepEqual(boxes[1], { min: at(14 + 20 * 7 - 6, 60, -6), max: at(14 + 20 * 7 + 6, 70, 6) }, "the farm the bot stands at is the first farm read");
+  assert.equal(boxes.reduce((sum, box) => sum + readsOf(box), 0), 66, "home 18 + six farms of 8");
+  assert.equal(boxes.length, 7, "the seventh farm would make 74 reads");
+  assert.equal(boxes.some((box) => box.min.x === 14 - 6), false, "the farm nearest the home is not read");
 });
 
-test("the area is at most 48 blocks across on x and z, centred on the door: 48 stays, 49 is cut", () => {
-  const wide = (minX: number, maxX: number) => own(1, at(minX, 62, 0), at(maxX, 64, 3));
-  assert.deepEqual(areaBoxes(HOME, [wide(-24, 23)], "Xena")[1], { min: at(-24, 62, 0), max: at(23, 64, 3) }, "48 cells");
-  assert.deepEqual(areaBoxes(HOME, [wide(-25, 23)], "Xena")[1], { min: at(-24, 62, 0), max: at(23, 64, 3) }, "49 cells, the west one cut");
-  assert.deepEqual(areaBoxes(HOME, [wide(-24, 24)], "Xena")[1], { min: at(-24, 62, 0), max: at(23, 64, 3) }, "49 cells, the east one cut");
+test("an old farm 3 blocks from the home plot is still lit, cut to the 6 rows about the door", () => {
+  const old = own(5, at(13, 62, 0), at(16, 64, 3));
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, old], "Xena", DOOR)[1], { min: at(13, 62, 0), max: at(16, 64, 3) });
 });
 
-test("the area is cut to the 6 rows above and below the door: row door + 6 stays, door + 7 goes", () => {
-  const tall = (minY: number, maxY: number) => own(1, at(6, minY, 0), at(9, maxY, 3));
-  assert.deepEqual(areaBoxes(HOME, [tall(40, 90)], "Xena")[1], { min: at(6, 58, 0), max: at(9, 70, 3) }, "cut on both sides");
-  assert.deepEqual(areaBoxes(HOME, [tall(70, 80)], "Xena")[1], { min: at(6, 70, 0), max: at(9, 70, 3) }, "door + 6");
-  assert.equal(areaBoxes(HOME, [tall(71, 80)], "Xena").length, 1, "door + 7");
-  assert.deepEqual(areaBoxes(HOME, [tall(50, 58)], "Xena")[1], { min: at(6, 58, 0), max: at(9, 58, 3) }, "door - 6");
-  assert.equal(areaBoxes(HOME, [tall(50, 57)], "Xena").length, 1, "door - 7");
+test("an old own box with a gap of 8 blocks from a land plot is read; a gap of 9 is not", () => {
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, own(5, at(18, 62, 0), at(21, 64, 3))], "Xena", DOOR).length, 2, "a gap of 8: 18 - 10");
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, own(5, at(19, 62, 0), at(22, 64, 3))], "Xena", DOOR).length, 1, "a gap of 9");
+});
+
+test("an old own box with no home plot beside it is not read: the home keeps only its ring", () => {
+  assert.deepEqual(areaBoxes(HOME, [own(5, at(13, 62, 0), at(16, 64, 3))], "Xena", DOOR), [ring]);
+});
+
+test("a plotless own box lying inside a plot already read (a house in the home plot) is not read a second time", () => {
+  const house = own(5, at(-3, 62, 0), at(3, 66, 4));
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, house], "Xena", DOOR), [{ min: at(-10, 60, -10), max: at(10, 70, 10) }], "its columns and rows are the home plot's");
+});
+
+test("a plotless own box that pokes out of a plot already read is read: two columns past its edge, or one row below its cut", () => {
+  const astride = own(6, at(9, 62, 0), at(12, 64, 3));
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, astride], "Xena", DOOR)[1], { min: at(9, 62, 0), max: at(12, 64, 3) }, "x 11..12 lie past the plot's max x 10");
+  const below = own(8, at(-3, 59, 0), at(3, 66, 4));
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, below], "Xena", DOOR).length, 2, "its row 59 is below the plot's cut (60..70)");
+});
+
+test("a plotless own box exactly the plot's cut is inside the plot already read: not read twice", () => {
+  const exact = own(7, at(-10, 60, -10), at(10, 70, 10));
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, exact], "Xena", DOOR).length, 1);
+});
+
+test("another owner's plot and box, and a leveling margin, are left out of the area", () => {
+  const tom = plotRow(3, "farm", at(14, 64, 0), 3, "Tom");
+  const leveling = own(4, at(13, 62, 0), at(16, 64, 3), "leveling 7");
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, tom, leveling], "Xena", DOOR), [{ min: at(-10, 60, -10), max: at(10, 70, 10) }]);
+});
+
+test("an old box of 7 rows is read one row lower too (8 rows, 2 reads): 6 such boxes after the home plot and six farms leave room for 3 within 72", () => {
+  const farms = Array.from({ length: 6 }, (_, k) => farmPlot(10 + k, at(14 + 20 * k, 64, 0)));
+  // Each old box: 9 x 9 columns in the farm's x, z 12..20 (6 blocks past the farm's z edge 6), rows 62..68 (7 rows, read as 8).
+  const olds = Array.from({ length: 6 }, (_, k) => own(30 + k, at(12 + 20 * k, 62, 12), at(20 + 20 * k, 68, 20)));
+  const boxes = areaBoxes(HOME, [HOME_PLOT, ...farms, ...olds], "Xena", DOOR);
+  assert.equal(boxes.length, 10, "home, six farms, then 3 old boxes: 18 + 48 + 3 x 2 = 72; a fourth would make 74");
+});
+
+test("an old own box is read only within 8 blocks on z too: a gap of 8 on z is read, 9 is not", () => {
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, own(5, at(0, 62, 18), at(3, 64, 21))], "Xena", DOOR).length, 2, "a gap of 8 on z: 18 - 10");
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, own(5, at(0, 62, 19), at(3, 64, 22))], "Xena", DOOR).length, 1, "a gap of 9 on z");
+});
+
+test("an old own box is cut to the 6 rows about the door, whatever its height: y 40..90 becomes 58..70", () => {
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, own(5, at(13, 40, 0), at(16, 90, 3))], "Xena", DOOR)[1], { min: at(13, 58, 0), max: at(16, 70, 3) });
+});
+
+test("a farm plot of another land beside the home plot is not in its area; neither is a plot or box of another dimension", () => {
+  const otherLand = plotRow(2, "farm", at(14, 64, 0), 2);
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, otherLand], "Xena", DOOR).length, 1, "a farm of land 2");
+  const nether = { ...farmPlot(3, at(14, 64, 0)), dimension: "the_nether" };
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, nether], "Xena", DOOR).length, 1, "a farm plot in the Nether");
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, { ...own(5, at(13, 62, 0), at(16, 64, 3)), dimension: "the_nether" }], "Xena", DOOR).length, 1, "an old box in the Nether");
+});
+
+test("an old box too big for the budget is skipped whole, and a small old box after it is still read", () => {
+  // 61 x 61 columns (7 x 7 reads) and rows 40..90, cut to 58..70 (2 reads): 98 reads, over the 54 left after the home plot.
+  const big = own(5, at(-10, 40, -10), at(50, 90, 50));
+  const small = own(6, at(0, 62, 18), at(3, 64, 21));
+  const boxes = areaBoxes(HOME, [HOME_PLOT, big, small], "Xena", DOOR);
+  assert.equal(boxes.length, 2, "the home plot and the small box only");
+  assert.deepEqual(boxes[1], { min: at(0, 62, 18), max: at(3, 64, 21) }, "the small box read, its rows within the door's");
+});
+
+test("the area is cut to the 6 rows above and below a plot's centre: row centre + 6 stays, centre + 7 goes", () => {
+  // A farm plot at centre y 64 with its columns, its rows set to minY..maxY for the case.
+  const tall = (minY: number, maxY: number) => ({ ...plotRow(2, "farm", at(14, 64, 0), 1), min: at(8, minY, -6), max: at(20, maxY, 6) });
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, tall(40, 90)], "Xena", DOOR)[1], { min: at(8, 58, -6), max: at(20, 70, 6) }, "cut on both sides");
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, tall(70, 80)], "Xena", DOOR)[1], { min: at(8, 70, -6), max: at(20, 70, 6) }, "centre + 6");
+  assert.deepEqual(areaBoxes(HOME, [HOME_PLOT, tall(50, 58)], "Xena", DOOR)[1], { min: at(8, 58, -6), max: at(20, 58, 6) }, "centre - 6");
+  assert.equal(areaBoxes(HOME, [HOME_PLOT, tall(71, 80)], "Xena", DOOR).length, 1, "centre + 7 is cut to nothing");
 });
 
 test("box cells list each cell of the boxes once, overlaps included", () => {
@@ -182,7 +258,7 @@ test("the area asks no light of the home's own footprint, and a replan after its
   const footprint = footprintOf(HOME);
   const read = await readOf({}, at(-12, 62, -10), at(12, 70, 14));
   for (const areas of [[], [own(1, HOME.min, HOME.max, "house")]]) {
-    const boxes = areaBoxes(HOME, areas, "Xena");
+    const boxes = areaBoxes(HOME, areas, "Xena", DOOR);
     const spots = zoneSpots(read, boxCells(boxes), HOME, "area", []);
     const first = planLight(spots, [], 6, 14, 64, boxes, [footprint]);
     assert.equal(first.noSpot, 0, "no point is left without a place by rule");
@@ -209,38 +285,3 @@ test("a spacing below one cell is a mistake of the caller, not an endless grid",
   assert.deepEqual(planLight(flat(0, 1), [], 1, 3, 64, [{ min: at(0, 64, 0), max: at(1, 64, 1) }]).points, 4, "spacing 1 is a cell each");
 });
 
-test("isInHomeArea: a box joins the home's area within 16 blocks on x and z, inside 24 blocks of the door each side and 6 rows of it (the pen's rule, one helper)", () => {
-  // The home box x 0..8, y 64..70, z 0..8; door 4 64 0: the clip is x -20..27, z -24..23, y 58..70.
-  const near: HomeRecord = { ...HOME, door: at(4, 64, 0), min: at(0, 64, 0), max: at(8, 70, 8), house: { ...HOUSE, door: at(4, 64, 0) } };
-  const box = (min: Position, max: Position) => ({ min, max });
-  assert.equal(isInHomeArea(near, box(at(24, 64, 2), at(26, 66, 4))), true, "a gap of 16 on x");
-  assert.equal(isInHomeArea(near, box(at(25, 64, 2), at(26, 66, 4))), false, "a gap of 17 on x");
-  assert.equal(isInHomeArea(near, box(at(20, 64, 2), at(27, 66, 4))), true, "the clip's last column, door.x + 23");
-  assert.equal(isInHomeArea(near, box(at(20, 64, 2), at(28, 66, 4))), false, "door.x + 24 is past the clip");
-  assert.equal(isInHomeArea(near, box(at(-20, 64, 2), at(0, 66, 4))), true, "the clip's first column, door.x - 24");
-  assert.equal(isInHomeArea(near, box(at(-21, 64, 2), at(0, 66, 4))), false, "door.x - 25 is past the clip");
-  assert.equal(isInHomeArea(near, box(at(2, 58, 2), at(4, 64, 4))), true, "the lowest row, door.y - 6");
-  assert.equal(isInHomeArea(near, box(at(2, 57, 2), at(4, 64, 4))), false, "one row lower");
-  assert.equal(isInHomeArea(near, box(at(2, 64, 2), at(4, 70, 4))), true, "the highest row, door.y + 6");
-  assert.equal(isInHomeArea(near, box(at(2, 64, 2), at(4, 71, 4))), false, "one row higher");
-});
-
-test("blockingRegions: the home's own region that contains the house box on x and z, or is equal to it, does not block; any other region does (owner 2026-12-20)", () => {
-  // The house box is HOME's: x -4..4, y 62..69, z -2..6. Own regions here span y 50..90 (overlapping the box) unless said.
-  const span = (minX: number, maxX: number, minZ: number, maxZ: number, owner = "self"): ProtectedArea => own(9, at(minX, 50, minZ), at(maxX, 90, maxZ), "around my home", owner);
-  const cube = span(-30, 30, -30, 30);
-  assert.deepEqual(blockingRegions(HOME, [], "self"), []);
-  assert.deepEqual(blockingRegions(HOME, [cube], "self"), [], "a cube around the house is the home's own area");
-  assert.deepEqual(blockingRegions(HOME, [own(9, HOME.min, HOME.max, "house", "self")], "self"), [], "a region equal to the house box");
-  const contains = [span(-4, 30, -30, 30), span(-30, 4, -30, 30), span(-30, 30, -2, 30), span(-30, 30, -30, 6)];
-  for (const region of contains) assert.deepEqual(blockingRegions(HOME, [region], "self"), [], `contains the house: x ${region.min.x}..${region.max.x}, z ${region.min.z}..${region.max.z}`);
-  const insideOne = [span(-3, 30, -30, 30), span(-30, 3, -30, 30), span(-30, 30, -1, 30), span(-30, 30, -30, 5)];
-  for (const region of insideOne) assert.deepEqual(blockingRegions(HOME, [region], "self"), [region], `one block inside: x ${region.min.x}..${region.max.x}, z ${region.min.z}..${region.max.z}`);
-  assert.deepEqual(blockingRegions(HOME, [span(2, 30, 4, 30)], "self").length, 1, "one corner of the house box only: it blocks");
-  assert.deepEqual(blockingRegions(HOME, [span(5, 30, -30, 30)], "self").length, 1, "one block clear of the house box: it blocks");
-  const above = own(9, at(-30, 70, -30), at(30, 90, 30), "around my home", "self");
-  assert.deepEqual(blockingRegions(HOME, [above], "self"), [above], "starts one row above the house box: it blocks");
-  assert.deepEqual(blockingRegions(HOME, [own(9, at(-30, 69, -30), at(30, 90, 30), "around my home", "self")], "self"), [], "starts on the house box's top row: it is the home's own");
-  assert.deepEqual(blockingRegions(HOME, [span(-30, 30, -30, 30, "Xena")], "self").length, 1, "another owner's cube around the house: it blocks");
-  assert.deepEqual(blockingRegions(HOME, [cube], undefined), [cube], "no self given: every region blocks");
-});

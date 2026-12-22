@@ -227,12 +227,12 @@ export class AgentMemory {
     if (now - light.interiorAt >= HOME_LIGHT_READ_MS) {
       light.interiorAt = now;
       readNow = true;
-      await this.readLightZone(runtime, home, light, "interior");
+      await this.readLightZone(runtime, home, light, "interior", snapshot.position);
     }
     if (light.interior === 0 && now - light.areaAt >= HOME_AREA_READ_MS) {
       light.areaAt = now;
       readNow = true;
-      await this.readLightZone(runtime, home, light, "area");
+      await this.readLightZone(runtime, home, light, "area", snapshot.position);
     }
     const need = light.interior === 0 ? (light.area ?? 0) : (light.interior ?? 0);
     if (light.carried > 0 || need === 0) light.craft = null;
@@ -253,14 +253,14 @@ export class AgentMemory {
   }
 
   /** One zone's uncovered points, from the same plan `light_zone` makes; a failed read, or one with cells not loaded, keeps the last result and is logged once per streak. */
-  private async readLightZone(runtime: BotRuntime, home: HomeRecord, light: LightRead, zone: LightZone): Promise<void> {
+  private async readLightZone(runtime: BotRuntime, home: HomeRecord, light: LightRead, zone: LightZone, standing: Position): Promise<void> {
     const name = this.options.persona.settings.light.block;
     const counting = countingUnreadCells(runtime);
     try {
       const emitLight = await this.emitLightOf(runtime, name);
       const spacing = lightSpacing(emitLight);
       if (spacing < 1) throw new Error(`${name} gives light ${emitLight}: too little to light a zone`);
-      const plan = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing);
+      const plan = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing, standing);
       if (counting.unread() > 0) throw new Error(`${counting.unread()} cells of the ${zone} are not loaded`);
       if (zone === "interior") light.interior = plan.uncovered.length;
       else light.area = plan.uncovered.length;

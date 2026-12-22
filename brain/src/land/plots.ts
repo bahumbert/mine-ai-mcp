@@ -8,6 +8,7 @@ import { HOME_LIGHT_RANGE } from "../skills/light-plan.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { noteArea } from "../skills/protected-areas.ts";
+import { placeText } from "../../../src/world/place-text.ts";
 import type { LevelOptions, Zone } from "../building/terrain.ts";
 import { farmPlot, type FarmSize } from "../farming/plot.ts";
 import { isSoil as farmSoil, type TillFacts } from "../farming/site.ts";
@@ -148,13 +149,16 @@ export function homeLand(plots: readonly Plot[], door: Position): Plot[] {
 }
 
 /**
- * Why the bot is too far from `land` (plots of its dimension, `ownPlots`) for `works`, or null: within HOME_LIGHT_RANGE
- * blocks, horizontally, of the box of one of its plots (0 inside it).
+ * Why the bot is too far from `land` (plots of its dimension, `ownPlots`, not empty) for `works`, or null: within
+ * HOME_LIGHT_RANGE blocks, horizontally, of the box of one of its plots (0 inside it). The text names the centre of the
+ * plot nearest the bot, the place it goes to.
  */
 export function landOutOfReach(land: readonly Plot[], status: Pick<BotSnapshot, "position" | "dimension">, works: string): string | null {
   const { x, z } = status.position;
-  const away = Math.min(...land.map((plot) => Math.hypot(Math.max(plot.min.x - x, x - plot.max.x, 0), Math.max(plot.min.z - z, z - plot.max.z, 0))));
-  return away > HOME_LIGHT_RANGE ? `your land is ${Math.round(away)} blocks away: ${works}; go there and send it there` : null;
+  const distanceTo = (plot: Plot) => Math.hypot(Math.max(plot.min.x - x, x - plot.max.x, 0), Math.max(plot.min.z - z, z - plot.max.z, 0));
+  const nearest = land.reduce((best, plot) => (distanceTo(plot) < distanceTo(best) ? plot : best));
+  const away = distanceTo(nearest);
+  return away > HOME_LIGHT_RANGE ? `your land is ${Math.round(away)} blocks away (${placeText(nearest.centre)}): ${works}; go there and send it there` : null;
 }
 
 /** Whether `box` lies in the columns of `outer` (x and z, whatever the rows): a built box inside its plot. */

@@ -17,6 +17,7 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
+import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import { homeOutOfReach } from "../skills/light-zone.ts";
 import { sameCell } from "../skills/pen-note.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
@@ -27,6 +28,8 @@ export interface RanchFacts {
   readonly home: HomeRecord | null;
   readonly pen: KnownPen | null;
   readonly places: readonly KnownPlace[];
+  /** The bot's own name: its plots are the ones it owns (`ownPlots`). */
+  readonly self: string;
 }
 
 /** The farmed food kept per carried set before the ways are cleared (`waysOf`). */
@@ -83,7 +86,7 @@ export class GameFacts {
   /** `foodWay` answers by food and the sorted names of the carried items (a new item carried reads again); a failed read is not kept. */
   private readonly foodWays = new Map<string, FoodWay>();
 
-  constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly ranch: () => RanchFacts = () => ({ home: null, pen: null, places: [] })) {}
+  constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly ranch: () => RanchFacts = () => ({ home: null, pen: null, places: [], self: "" })) {}
 
   /**
    * The pen's clause of each animal in sight (plan 2026-12-20-ranching-sooner Task 3a): `could be penned` with no pen, the
@@ -94,7 +97,7 @@ export class GameFacts {
    */
   async penUses(work: Pick<Work, "objective" | "situation">, snapshot: BotSnapshot, at: "prompt" | "stop" = "prompt"): Promise<Readonly<Record<string, string>>> {
     if (!getsAnimalUses(work) || isHungrySituation(work)) return {};
-    const ranch = this.inReach(snapshot);
+    const ranch = await this.inReach(snapshot);
     if (ranch === null || ranch.home === null || ranch.pen?.state === "building") return {};
     const home = ranch.home;
     const pen = ranch.pen;
@@ -116,7 +119,7 @@ export class GameFacts {
    * or a pen note exists, and when the block kinds cannot be read (not kept: read again next call).
    */
   async penBillFor(snapshot: BotSnapshot): Promise<PenBill | null> {
-    const ranch = this.inReach(snapshot);
+    const ranch = await this.inReach(snapshot);
     if (ranch === null || ranch.pen !== null) return null;
     try {
       return penBill(await carriedParts((names) => this.kindsOf(names).then(Object.fromEntries), snapshot.inventory));
@@ -135,7 +138,7 @@ export class GameFacts {
    * (`penUses` and `animalUses` read that themselves).
    */
   async breedFood(snapshot: BotSnapshot): Promise<readonly BreedFood[]> {
-    const ranch = this.inReach(snapshot);
+    const ranch = await this.inReach(snapshot);
     if (ranch === null || ranch.home === null || ranch.pen === null || !bringsInto(ranch.pen, ranch.home, snapshot.dimension)) return [];
     const pen = ranch.pen;
     const census = pen.census?.animals ?? [];
@@ -186,10 +189,17 @@ export class GameFacts {
     return ways;
   }
 
-  /** The home and the pen when the bot stands within reach of the home's door (`homeOutOfReach`) and owns a house; else null. */
-  private inReach(snapshot: BotSnapshot): RanchFacts | null {
+  /**
+   * The home and the pen when the bot stands within reach of the home (its land's reach, `landOutOfReach`, when the home has
+   * a land plot; else `homeOutOfReach`) and owns a house; else null.
+   */
+  private async inReach(snapshot: BotSnapshot): Promise<RanchFacts | null> {
     const ranch = this.ranch();
-    return homeOutOfReach(ranch.home, snapshot, "") === null && ownHousesOf(ranch.places, ranch.home).length > 0 ? ranch : null;
+    if (ownHousesOf(ranch.places, ranch.home).length === 0) return null;
+    const inHomeWorld = ranch.home !== null && sameDimension(ranch.home.dimension, snapshot.dimension);
+    const land = !inHomeWorld ? [] : homeLand(ownPlots(await this.runtime.protectedRegions(), ranch.self, ranch.home.dimension), ranch.home.door);
+    const away = land.length === 0 ? homeOutOfReach(ranch.home, snapshot, "") : landOutOfReach(land, snapshot, "");
+    return away === null ? ranch : null;
   }
 
   /** The species of the animals in sight; at a prompt, the species out of sight are forgotten (their huntable answer is read again when they come back). */

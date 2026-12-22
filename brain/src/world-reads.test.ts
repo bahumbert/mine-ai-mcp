@@ -64,7 +64,7 @@ async function horsePenClause(horse: MobWhereabouts): Promise<string | undefined
   const house = { size: "small", style: "medieval", door, facing: "north", materials: {} } as const;
   const home = { name: "your home", door, facing: "north", dimension: "overworld", min: { x: -4, y: 64, z: -4 }, max: { x: 4, y: 70, z: 4 }, house } as const;
   const ownHouse = { name: "the small medieval house you built", detail: "door 0 64 0 facing north", own: true, house } as const;
-  const facts = new GameFacts(runtime, () => {}, () => ({ home, pen: null, places: [ownHouse] }));
+  const facts = new GameFacts(runtime, () => {}, () => ({ home, pen: null, places: [ownHouse], self: "" }));
   const snapshot = { ...snapshotWith([]), position: door, dimension: "minecraft:overworld", mobs: [{ name: "horse", kind: "animal" as const, hostile: false, count: 3, distance: 14 }] };
   return (await facts.penUses(newWork({ text: "gather oak logs", requester: null, purpose: null }), snapshot)).horse;
 }

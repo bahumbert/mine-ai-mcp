@@ -3,7 +3,9 @@
 import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { boxesOverlap, LEVELING_LABEL } from "./protected-areas.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { LEVELING_LABEL } from "./protected-areas.ts";
 
 /** The two zones a bot can light: the room inside its home, and the home's area around it. */
 export type LightZone = "interior" | "area";
@@ -14,14 +16,20 @@ export interface LightBox {
   readonly max: Position;
 }
 
-/** The area's ring around the home box on x and z: the doorstep and the way in (estimate, spec D2). */
-export const HOME_AREA_RING = 8;
-/** How near (blocks, square distance on x and z) an own protected area must come to the home box to be part of its area. */
-export const HOME_AREA_REACH = 16;
-/** The most rows of the area above and below the door: every box is cut to them, the ring keeps the home box's own rows (estimate, spec D2). */
+/** The ring around the home box on x and z of a home with no plot: the doorstep and the way in (estimate, spec D2). */
+export const NO_PLOT_HOME_RING = 8;
+/** An own box with no plot is read as part of the area when it lies within this many blocks (each axis) of a land plot. */
+export const OLD_BOX_LIGHT_REACH = 8;
+/**
+ * The most `view_blocks` reads the area takes. The former 48 x 48 clip (13 rows) took 72 (6 x 6 x 2);
+ * a home plot (21 x 21) takes 18, a farm plot (13 x 13) and a pen plot (15 x 15) 8 each, the cut rows and the row below
+ * counted: the home plot and six farms fit (66).
+ */
+export const AREA_READ_BUDGET = 72;
+/** The most rows of the area above and below a plot's centre (or the door, for an old box): every box is cut to them (estimate, spec D2). */
 export const HOME_AREA_HEIGHT = 6;
-/** The most the area is across on x and z, centred on the door. */
-export const MAX_ZONE_SIDE = 48;
+/** The rows below each area box that its read takes: the block under the lowest cell is read too (`light-zone.ts` `readBoxes`). */
+export const AREA_ROWS_BELOW = 1;
 /** How far (blocks, horizontal) from the door the bot reads or lights its home. */
 export const HOME_LIGHT_RANGE = 48;
 
@@ -79,68 +87,78 @@ function gapOf(a: { readonly min: number; readonly max: number }, b: { readonly 
   return Math.max(0, a.min - b.max, b.min - a.max);
 }
 
-/** Whether a box is near enough on each horizontal axis to join the home's light area. */
-export function isNearHomeArea(home: HomeRecord, box: LightBox): boolean {
-  return gapOf({ min: box.min.x, max: box.max.x }, { min: home.min.x, max: home.max.x }) <= HOME_AREA_REACH
-    && gapOf({ min: box.min.z, max: box.max.z }, { min: home.min.z, max: home.max.z }) <= HOME_AREA_REACH;
+/** The `view_blocks` reads a box takes: 9 wide on x and z, 7 high per read (`runtime-client.ts`), the row below the box included. */
+function readsOf(box: LightBox): number {
+  return Math.ceil((box.max.x - box.min.x + 1) / 9) * Math.ceil((box.max.z - box.min.z + 1) / 9) * Math.ceil((box.max.y - box.min.y + 1 + AREA_ROWS_BELOW) / 7);
 }
 
-/** The clip applied to every box in the home's light area. */
-export function homeAreaClip(home: HomeRecord): LightBox {
+/** The box cut to the rows `HOME_AREA_HEIGHT` above and below `centreY` (its columns kept); null when no row is left. */
+function rowsAround(box: LightBox, centreY: number): LightBox | null {
+  return cutTo(box, {
+    min: { x: box.min.x, y: centreY - HOME_AREA_HEIGHT, z: box.min.z },
+    max: { x: box.max.x, y: centreY + HOME_AREA_HEIGHT, z: box.max.z },
+  });
+}
+
+const boxOf = (area: ProtectedArea): LightBox => ({ min: area.min, max: area.max });
+
+/** Whether a plot row is the home plot of `home`: a home plot whose columns hold the door. */
+function isHomePlotOf(home: HomeRecord, area: ProtectedArea): boolean {
   const { door } = home;
-  const half = MAX_ZONE_SIDE / 2;
-  return {
-    min: { x: door.x - half, y: door.y - HOME_AREA_HEIGHT, z: door.z - half },
-    max: { x: door.x + half - 1, y: door.y + HOME_AREA_HEIGHT, z: door.z + half - 1 },
+  return area.plot?.kind === "home" && area.min.x <= door.x && door.x <= area.max.x && area.min.z <= door.z && door.z <= area.max.z;
+}
+
+/** A row's dimension as the store keeps it: an absent one is the home's own. */
+function inDimension(area: ProtectedArea, dimension: string): boolean {
+  return sameDimension(area.dimension ?? dimension, dimension);
+}
+
+/**
+ * The boxes of the home's area, read in this order until the reads (see {@link readsOf}) would pass {@link AREA_READ_BUDGET}:
+ * the home plot, then the other plots of its land nearest `standing` first (a plot is cut to {@link HOME_AREA_HEIGHT} rows
+ * above and below its centre), then the bot's own boxes with no plot that lie within {@link OLD_BOX_LIGHT_REACH} blocks of
+ * a land plot (cut to the rows about the door). A leveling margin and another owner's rows are never read. A home with no
+ * plot has only its ring, {@link NO_PLOT_HOME_RING} blocks around its box on x and z.
+ */
+export function areaBoxes(home: HomeRecord, areas: readonly ProtectedArea[], self: string, standing: Position): LightBox[] {
+  const own = areas.filter((area) => sameOwner(area.owner, self) && inDimension(area, home.dimension));
+  const plots = own.filter((area) => area.plot !== undefined);
+  const homePlot = plots.find((area) => isHomePlotOf(home, area));
+  if (homePlot === undefined) {
+    return [{
+      min: { x: home.min.x - NO_PLOT_HOME_RING, y: home.min.y, z: home.min.z - NO_PLOT_HOME_RING },
+      max: { x: home.max.x + NO_PLOT_HOME_RING, y: home.max.y, z: home.max.z + NO_PLOT_HOME_RING },
+    }];
+  }
+  const landOf = (area: ProtectedArea) => area.landId ?? area.regionId;
+  const land = plots.filter((area) => landOf(area) === landOf(homePlot));
+  const others = land.filter((area) => area !== homePlot).sort((left, right) => {
+    const distance = (area: ProtectedArea) => Math.hypot(area.plot!.centre.x - standing.x, area.plot!.centre.z - standing.z);
+    return distance(left) - distance(right) || left.regionId - right.regionId;
+  });
+  const boxes: LightBox[] = [];
+  let reads = 0;
+  const take = (box: LightBox | null): boolean => {
+    if (box === null) return true;
+    if (reads + readsOf(box) > AREA_READ_BUDGET) return false;
+    reads += readsOf(box);
+    boxes.push(box);
+    return true;
   };
-}
-
-/**
- * Whether a box is in the home's area: near the home box on x and z ({@link isNearHomeArea}), inside the clip on x and z,
- * and in its rows (the door's {@link HOME_AREA_HEIGHT} above and below). The rule for "by the home" of the farm's site
- * (`farm-skill.ts` `byHome`, plan 2026-12-20-farm-by-home); a pen goes on a plot of the land instead.
- */
-export function isInHomeArea(home: HomeRecord, box: LightBox): boolean {
-  const clip = homeAreaClip(home);
-  return isNearHomeArea(home, box)
-    && box.min.x >= clip.min.x && box.max.x <= clip.max.x
-    && box.min.z >= clip.min.z && box.max.z <= clip.max.z
-    && box.min.y >= clip.min.y && box.max.y <= clip.max.y;
-}
-
-/**
- * Whether a protected area is the home's own area: the bot's own (`self`), containing the home box on x and on z and
- * overlapping it. A smaller own region (a garden, a well, one corner of the box) is not, nor another owner's.
- */
-export function isHomeOwnArea(home: HomeRecord, region: ProtectedArea, self: string | undefined): boolean {
-  return self !== undefined && region.owner === self
-    && region.min.x <= home.min.x && region.max.x >= home.max.x
-    && region.min.z <= home.min.z && region.max.z >= home.max.z
-    && boxesOverlap(region, home);
-}
-
-/**
- * The regions that block a build by the home: all of them but the home's own area ({@link isHomeOwnArea}). With `self`
- * undefined every region blocks (the rule before the owner's answer).
- */
-export function blockingRegions(home: HomeRecord, regions: readonly ProtectedArea[], self: string | undefined): ProtectedArea[] {
-  return regions.filter((region) => !isHomeOwnArea(home, region, self));
-}
-
-/**
- * The boxes of the home's area: its box grown by {@link HOME_AREA_RING} on x and z, plus every protected area of `self`
- * (a leveling margin never) within {@link HOME_AREA_REACH} blocks of the home box on x and on z. Each is cut to
- * {@link HOME_AREA_HEIGHT} rows above and below the door and to {@link MAX_ZONE_SIDE} cells on x and z around the door
- * (door - 24 .. door + 23: an even width has no middle cell), and one cut to nothing is dropped. The ring comes first.
- */
-export function areaBoxes(home: HomeRecord, areas: readonly ProtectedArea[], self: string): LightBox[] {
-  const limit = homeAreaClip(home);
-  const ring: LightBox = {
-    min: { x: home.min.x - HOME_AREA_RING, y: home.min.y, z: home.min.z - HOME_AREA_RING },
-    max: { x: home.max.x + HOME_AREA_RING, y: home.max.y, z: home.max.z + HOME_AREA_RING },
-  };
-  const near = areas.filter((area) => area.owner === self && !area.label.startsWith(LEVELING_LABEL) && isNearHomeArea(home, area));
-  return [ring, ...near].map((box) => cutTo(box, limit)).filter((box): box is LightBox => box !== null);
+  for (const area of [homePlot, ...others]) {
+    if (!take(rowsAround(boxOf(area), area.plot!.centre.y))) break;
+  }
+  const oldBoxes = own.filter((area) => area.plot === undefined && !area.label.startsWith(LEVELING_LABEL)
+    && land.some((plot) => gapOf({ min: area.min.x, max: area.max.x }, { min: plot.min.x, max: plot.max.x }) <= OLD_BOX_LIGHT_REACH
+      && gapOf({ min: area.min.z, max: area.max.z }, { min: plot.min.z, max: plot.max.z }) <= OLD_BOX_LIGHT_REACH));
+  // An old box too big for the budget is skipped, not the end of the list: the smaller old boxes after it still count.
+  // A box already inside a box read (a house built in its plot) is no old box of its own: it would be read twice.
+  for (const area of oldBoxes) {
+    const cut = rowsAround(boxOf(area), home.door.y);
+    if (cut !== null && boxes.some((taken) => contains(taken, cut.min) && contains(taken, cut.max))) continue;
+    take(cut);
+  }
+  return boxes;
 }
 
 /** Every cell of the boxes, once each (the boxes may overlap). */

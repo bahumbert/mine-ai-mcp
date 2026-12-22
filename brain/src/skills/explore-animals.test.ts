@@ -281,6 +281,7 @@ function ranchAt(door: Position, pen: KnownPen | null = null): RanchFacts {
     home: { name: "your home", door, facing: "north", dimension: "overworld", min: { x: door.x - 4, y: 64, z: door.z - 4 }, max: { x: door.x + 4, y: 70, z: door.z + 4 }, house },
     pen,
     places: [{ name: "the small medieval house you built", detail: `door ${door.x} ${door.y} ${door.z} facing north`, own: true, house }],
+    self: "",
   };
 }
 

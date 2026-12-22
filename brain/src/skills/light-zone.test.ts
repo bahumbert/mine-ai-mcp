@@ -9,9 +9,10 @@ import type { HomeRecord } from "../mind.ts";
 import type { BlockKind, CarriedStack, Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import { plotBox } from "../../../src/world/plots.ts";
 import { houseBox } from "./build-house.ts";
 import { areaBoxes, boxCells, lightSpacing, roomBox, roomCells, zoneSpots } from "./light-plan.ts";
-import { readZone } from "./light-zone.ts";
+import { readZone, zoneOutOfReach } from "./light-zone.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
@@ -67,12 +68,45 @@ test("the area lights an own pen region beside the home", async () => {
   // A size 3 pen on that ground, beside the home.
   const plan = planPen(at(16, 64, -4), "north", 3);
   const pen = own(1, plan.box.min, plan.box.max, "pen");
-  const boxes = areaBoxes(SMALL, [pen], "Xena");
+  // The home's land plot (a home reads its ring only when it has no land plot): the pen is on the same land.
+  const homePlot: ProtectedArea = { regionId: 2, label: "home plot", owner: "Xena", min: at(-10, 50, -10), max: at(10, 80, 10), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const boxes = areaBoxes(SMALL, [homePlot, pen], "Xena", DOOR);
   const read = await runtime.blocksIn(at(14, 62, -8), at(18, 65, -4));
   const spots = zoneSpots(read, boxCells(boxes), SMALL, "area", []);
   for (let x = 15; x <= 17; x++) for (let z = -7; z <= -5; z++) {
     assert.ok(spots.some((spot) => keyOf(spot) === keyOf(at(x, 64, z))));
   }
+});
+
+test("standing at a pen 54 blocks from the door, on its land: the pen's lines are offered (the area is the land's plots, nearest the bot first)", async () => {
+  const runtime = new FakeRuntime();
+  const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const pen: ProtectedArea = { regionId: 2, label: "pen", owner: "Xena", ...plotBox("pen", at(54, 64, 0)), plot: { kind: "pen", centre: at(54, 64, 0) }, landId: 1 };
+  runtime.areas = [homePlot, pen];
+  const plan = await readZone(runtime, SMALL, "area", "Xena", { name: "torch", emitLight: 14 }, lightSpacing(14), at(54, 64, 0));
+  assert.ok(plan.uncovered.some((cell) => cell.x >= 50 && cell.x <= 58), "a line of the pen is offered");
+});
+
+test("the area's reach is the land's: 48 blocks past the pen's edge is accepted, 49 refused; the interior keeps the door's reach", async () => {
+  const runtime = new FakeRuntime();
+  const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const pen: ProtectedArea = { regionId: 2, label: "pen", owner: "Xena", ...plotBox("pen", at(54, 64, 0)), plot: { kind: "pen", centre: at(54, 64, 0) }, landId: 1 };
+  runtime.areas = [homePlot, pen];
+  const status = (x: number) => ({ position: at(x, 64, 0), dimension: runtime.snapshot.dimension });
+  assert.equal(await zoneOutOfReach(runtime, SMALL, "area", "Xena", status(109)), null, "109 is 48 past the pen's max x 61");
+  assert.equal(await zoneOutOfReach(runtime, SMALL, "area", "Xena", status(110)), "your land is 49 blocks away (x=54 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there");
+  assert.equal(await zoneOutOfReach(runtime, SMALL, "interior", "Xena", status(54)), "your home is 54 blocks away (door x=0 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there", "the interior is the home's reach, not the land's");
+});
+
+test("the area with a home plot refuses another dimension: no torch is placed in the Nether at the overworld land's x and z", async () => {
+  const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const nether = rig([carry("torch", 5)], { position: at(0, 64, -5) });
+  nether.runtime.areas = [homePlot];
+  nether.runtime.snapshot = { ...nether.runtime.snapshot, dimension: "minecraft:the_nether" };
+  const result = await nether.run({ zone: "area" });
+  assert.equal(result.status, "failed");
+  assert.ok(detailOf(result).startsWith("your home is in another dimension"), detailOf(result));
+  assert.deepEqual(builds(nether.runtime), []);
 });
 
 test("refusals before any read: no home, a home in another dimension, a door 49 blocks away (48 is accepted), a block not carried or too weak", async () => {
@@ -173,7 +207,7 @@ test("already covered: done with no call; a room all furnished says how many spo
 test("fewer torches than uncovered spots: the nearest to the bot are sent, the text counts the rest and says none is left", async () => {
   const position = at(-14, 64, -12);
   const probe = rig([carry("torch", 40)], { position });
-  const plan = await readZone(probe.runtime, SMALL, "area", "Xena", { name: "torch", emitLight: 14 }, lightSpacing(14));
+  const plan = await readZone(probe.runtime, SMALL, "area", "Xena", { name: "torch", emitLight: 14 }, lightSpacing(14), at(0, 64, -5));
   const distance = (cell: Position) => (cell.x - position.x) ** 2 + (cell.z - position.z) ** 2;
   const nearest = [...plan.uncovered].sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
   assert.ok(nearest.length >= 5, "the plain area needs 5 or more torches");
@@ -217,8 +251,9 @@ test("only feet-cell spots left: failed with the way out, nothing sent", async (
 test("40 chosen cells are re-read as 32 and 8, all credited; a cell answering unloaded is neither placed nor left", async () => {
   const run = rig([carry("redstone_torch", 40)]);
   // More than 41 torches are needed: the plain area plus an own farm beside it, the redstone torch's grid of 3.
-  run.runtime.areas = [own(1, at(13, 62, -10), at(23, 64, 14))];
-  const uncovered = (await readZone(run.runtime, SMALL, "area", "Xena", { name: "redstone_torch", emitLight: 7 }, lightSpacing(7))).uncovered;
+  const homePlot: ProtectedArea = { regionId: 2, label: "home plot", owner: "Xena", min: at(-10, 50, -10), max: at(10, 80, 10), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  run.runtime.areas = [homePlot, { ...own(1, at(13, 62, -10), at(33, 64, 30)), plot: { kind: "farm", centre: at(23, 64, 10) }, landId: 1 }];
+  const uncovered = (await readZone(run.runtime, SMALL, "area", "Xena", { name: "redstone_torch", emitLight: 7 }, lightSpacing(7), at(0, 64, -5))).uncovered;
   assert.ok(uncovered.length > 41, `a zone of more than 41 torches (${uncovered.length})`);
   const position = run.runtime.snapshot.position;
   const nearest = [...uncovered].sort((a, b) => (a.x - position.x) ** 2 + (a.z - position.z) ** 2 - (b.x - position.x) ** 2 - (b.z - position.z) ** 2 || a.x - b.x || a.z - b.z);

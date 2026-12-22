@@ -341,7 +341,9 @@ test("a new pen inside the bot's own home area is built and protected; the area 
   assert.deepEqual(boxProtects(rigged.runtime), [fenceBox(NEW_PAIR.box)]);
   assert.equal(lastSave(rigged)?.state, "ready");
   const penArea = rigged.runtime.areas.find((area) => area.label === PEN_LABEL && area.plot === undefined)!;
-  assert.ok(areaBoxes(HOME, [OWN_CUBE, penArea], "self").some((box) => inside(box, NEW_PAIR.box)), "the home's area holds the pen's box");
+  // The home's land plot: a home reads its ring only when it has no land plot.
+  const homePlot: ProtectedArea = { regionId: 42, label: "home plot", owner: "self", min: at(-10, 50, -10), max: at(10, 80, 10), plot: { kind: "home", centre: HOME.door }, landId: 1 };
+  assert.ok(areaBoxes(HOME, [OWN_CUBE, homePlot, penArea], "self", HOME.door).some((box) => inside(box, NEW_PAIR.box)), "the home's area holds the pen's box");
 });
 
 /** The ground of a size 8 pen on the home's west side, and the outside cells of its two gates: a 10 by 10 patch. */

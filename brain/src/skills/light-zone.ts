@@ -3,10 +3,11 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carried } from "../gathering/stacks.ts";
 import { placeText } from "#src/world/place-text.js";
+import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotRuntime, BotSnapshot, CarriedStack, Position } from "../runtime-client.ts";
 import type { LightOutcome, SkillContext, SkillResult } from "../skills.ts";
-import { areaBoxes, boxCells, footprintOf, HOME_LIGHT_RANGE, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots, type LightBox, type LightPlan, type LightZone } from "./light-plan.ts";
+import { areaBoxes, AREA_ROWS_BELOW, boxCells, footprintOf, HOME_LIGHT_RANGE, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots, type LightBox, type LightPlan, type LightZone } from "./light-plan.ts";
 
 /** The most cells one `cellsAt` read answers (src/actions/view-blocks/contract.ts). */
 const CELLS_PER_READ = 32;
@@ -34,11 +35,11 @@ async function readBoxes(runtime: BotRuntime, boxes: readonly LightBox[], rowsBe
  * What a zone of the home still needs for light: the reads of spec D2 (one `blocksIn` per box, kinds and game tags from
  * it), the spots, the lights already there, and {@link planLight} with the one spacing. Shared with the caring hint.
  */
-export async function readZone(runtime: BotRuntime, home: HomeRecord, zone: LightZone, self: string, block: LightBlock, spacing: number): Promise<LightPlan> {
+export async function readZone(runtime: BotRuntime, home: HomeRecord, zone: LightZone, self: string, block: LightBlock, spacing: number, standing: Position): Promise<LightPlan> {
   const areas = await runtime.protectedRegions();
-  const boxes = zone === "interior" ? [roomBox(home)] : areaBoxes(home, areas, self);
+  const boxes = zone === "interior" ? [roomBox(home)] : areaBoxes(home, areas, self, standing);
   // The room's box starts at its floor row, the support of its cells; the area's boxes start at the lowest cell.
-  const read = await readBoxes(runtime, boxes, zone === "interior" ? 0 : 1);
+  const read = await readBoxes(runtime, boxes, zone === "interior" ? 0 : AREA_ROWS_BELOW);
   const spots = zoneSpots(read, zone === "interior" ? roomCells(home) : boxCells(boxes), home, zone, areas.filter((area) => area.owner !== self));
   return planLight(spots, zoneLights(read, home, zone), spacing, block.emitLight, home.door.y, boxes, zone === "interior" ? [] : [footprintOf(home)]);
 }
@@ -90,6 +91,17 @@ export function homeOutOfReach(home: HomeRecord | null, status: Pick<BotSnapshot
 }
 
 /**
+ * Why the bot cannot light a zone from where it stands: the interior is the home's own reach ({@link homeOutOfReach}); the
+ * area is the land's reach (`landOutOfReach`) when the home has a land plot, so a pen on its own plot is lit from there.
+ * A home with no plot keeps the home's reach.
+ */
+export async function zoneOutOfReach(runtime: BotRuntime, home: HomeRecord, zone: LightZone, self: string, status: Pick<BotSnapshot, "position" | "dimension">): Promise<string | null> {
+  if (zone === "interior" || !sameDimension(home.dimension, status.dimension)) return homeOutOfReach(home, status, LIGHT_ZONE_WORKS);
+  const land = homeLand(ownPlots(await runtime.protectedRegions(), self, home.dimension), home.door);
+  return land.length === 0 ? homeOutOfReach(home, status, LIGHT_ZONE_WORKS) : landOutOfReach(land, status, LIGHT_ZONE_WORKS);
+}
+
+/**
  * Lights a zone of the home: reads it, plans the torch grid, sends as many uncovered spots as the bot carries (nearest
  * first, never the cell it stands in) in one `build_structure` call, then reads the cells again for what was placed.
  * Resuming needs no state: the placed torches cover their points in the next read.
@@ -98,11 +110,12 @@ export async function lightZone(context: SkillContext, step: Extract<Step, { ski
   const { runtime } = context;
   const home = context.home?.() ?? null;
   const status = await runtime.status();
-  const outOfReach = homeOutOfReach(home, status, LIGHT_ZONE_WORKS);
-  if (outOfReach !== null || home === null) return { status: "failed", detail: outOfReach ?? "" };
+  if (home === null) return { status: "failed", detail: homeOutOfReach(home, status, LIGHT_ZONE_WORKS) ?? "" };
+  const outOfReach = await zoneOutOfReach(runtime, home, step.zone, context.self ?? "", status);
+  if (outOfReach !== null) return { status: "failed", detail: outOfReach };
   const block = await chooseBlock(context, step, status.inventory);
   if ("status" in block) return block;
-  const plan = await readZone(runtime, home, step.zone, context.self ?? "", block, lightSpacing(block.emitLight));
+  const plan = await readZone(runtime, home, step.zone, context.self ?? "", block, lightSpacing(block.emitLight), status.position);
   if (context.signal.aborted) return { status: "stopped" };
   const whole = step.zone === "interior" ? "your home's inside" : "your home's area";
   const noSpot = plan.noSpot === 0 ? [] : [`${plan.noSpot} spots with no place to stand a ${block.name}`];
