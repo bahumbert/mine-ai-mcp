@@ -142,6 +142,12 @@ export interface PenReading {
   gateOpen(): boolean | null;
   /** Whether the animals' food is in the main hand now (they follow while it is). */
   foodHeld(): boolean;
+  /** Notes the animals of the kind inside the pen's fence line: called just before the first gate opens. Until it is called, `joined` is 0 and `others` null. */
+  note(): void;
+  /** The animals of the kind inside the fence line at the end that were not noted and are no follower. */
+  joined(): number;
+  /** The cells of the animals of the kind outside the fence line at the end, no follower and not protected; null when none. */
+  others(): LeadCell[] | null;
 }
 
 /** What the call has done so far: the receipt it returns on every exit. `pen` is set by a call into a pen, once it has one to read. */
@@ -175,7 +181,10 @@ export const whereOf = (bot: Bot): LeadCell => cellOf(bot.entity.position);
 
 function receiptOf(bot: Bot, request: LeadAnimalsRequest, food: string | null, tally: Tally): LeadAnimalsReceipt {
   const { x, y, z } = bot.entity.position;
-  return { animal: request.animal, food, followed: followedOf(tally), inside: tally.pen?.inside() ?? 0, lost: lostOf(tally), gateOpen: tally.pen?.gateOpen() ?? null, at: { x, y, z } };
+  return {
+    animal: request.animal, food, followed: followedOf(tally), inside: tally.pen?.inside() ?? 0, lost: lostOf(tally), gateOpen: tally.pen?.gateOpen() ?? null, at: { x, y, z },
+    joined: tally.pen?.joined() ?? 0, others: tally.pen?.others() ?? null,
+  };
 }
 
 /** The loaded followers of the kind near the bot, the nearest of any not protected (its distance and cell; null when none is loaded), and how many protected ones are in range. */
@@ -423,7 +432,7 @@ export async function runLead(bot: Bot, navigation: NavigationRuntime, request: 
 /** The result as the model reads it: the done line, or the failure's text. */
 export function formatLeadAnimalsResult(result: LeadAnimalsResult): string {
   if (result.status !== "succeeded") return result.error;
-  if (result.gateOpen !== null) return leadAnimalsOutcomes.donePen(result.animal, result.inside, Math.max(0, result.followed - result.inside), result.lost, result.gateOpen);
+  if (result.gateOpen !== null) return leadAnimalsOutcomes.donePen(result.animal, result.inside, Math.max(0, result.followed - result.inside), result.lost, result.gateOpen, result.joined ?? 0);
   return leadAnimalsOutcomes.done(result.animal, result.followed, { x: Math.floor(result.at.x), y: Math.floor(result.at.y), z: Math.floor(result.at.z) }, result.lost);
 }
 

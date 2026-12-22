@@ -19,7 +19,7 @@ export const PEN_MIN_INSIDE = 5;
 
 export const LEAD_ANIMALS = "lead_animals" as const;
 export const LEAD_ANIMALS_DESCRIPTION =
-  `Lead farm animals of one kind to a cell by the food they eat: holds the food in your hand and walks in legs of ${LEAD_LEG} blocks with sprint off, waiting before the first leg and after each leg until every animal is within ${FOLLOW_NEAR} blocks or ${FOLLOW_WAIT} ticks pass. Followers are the loaded animals of that kind within ${TEMPT_RANGE} blocks of you; one that is gone, beyond that range or has made no progress over two waits is dropped. A route more than twice the straight way is refused: the animals cannot follow so far. It needs the food from your inventory (the kind's food tag, or name \`food\` to choose one). Without a pen it ends holding the food, so the animals keep coming until you hold something else: equip another item (or use another action) when you are done. With \`gates\` and \`box\` (a pen's gates and its inside, both) it leads them into the pen: to the first gate's outside cell, opens the gates, walks in and down the lane with the animals following, shuts the gates from inside, puts the food away, and walks out through the first gate alone, shutting it behind; \`to\` is then a cell inside the box and is not walked to. The pen's inside is ${PEN_MIN_INSIDE} by ${PEN_MIN_INSIDE} to ${LEAD_PEN_MAX_INSIDE} by ${LEAD_PEN_MAX_INSIDE}. It ends outside the shut pen with the food away; \`inside\` says how many came in. Cancelled or taken over by a reflex it ends with what it has: the call is not resumable.`;
+  `Lead farm animals of one kind to a cell by the food they eat: holds the food in your hand and walks in legs of ${LEAD_LEG} blocks with sprint off, waiting before the first leg and after each leg until every animal is within ${FOLLOW_NEAR} blocks or ${FOLLOW_WAIT} ticks pass. Followers are the loaded animals of that kind within ${TEMPT_RANGE} blocks of you; one that is gone, beyond that range or has made no progress over two waits is dropped. A route more than twice the straight way is refused: the animals cannot follow so far. It needs the food from your inventory (the kind's food tag, or name \`food\` to choose one). Without a pen it ends holding the food, so the animals keep coming until you hold something else: equip another item (or use another action) when you are done. With \`gates\` and \`box\` (a pen's gates and its inside, both) it leads them into the pen: to the first gate's outside cell, opens the gates, walks in and down the lane with the animals following, shuts the gates from inside, puts the food away, and walks out through the first gate alone, shutting it behind; \`to\` is then a cell inside the box and is not walked to. The pen's inside is ${PEN_MIN_INSIDE} by ${PEN_MIN_INSIDE} to ${LEAD_PEN_MAX_INSIDE} by ${LEAD_PEN_MAX_INSIDE}. It ends outside the shut pen with the food away; \`inside\` says how many followers came in, \`joined\` how many animals of the kind walked in on their own (not followers, not inside before the gates opened), and \`others\` the cells of the kind still outside the pen. Cancelled or taken over by a reflex it ends with what it has: the call is not resumable.`;
 
 const cell = z.strictObject({
   x: z.number().int().describe("Absolute X cell."),
@@ -187,6 +187,10 @@ export const leadAnimalsResultSchema = actionResultSchema({
   at: positionSchema,
   /** The cell of the nearest loaded animal of the kind when none is within the range (a none-near refusal); null otherwise. Optional: an older runtime sends none. */
   nearest: positionSchema.nullable().optional(),
+  /** Animals of the kind that walked into the pen without being followers: inside the pen's fence line at the end, not noted inside before the gates first opened. 0 with no pen or a stop before the gates. Optional: an older runtime sends none. */
+  joined: z.number().int().nonnegative().optional(),
+  /** The cells of the animals of the kind outside the pen's fence line at the end, not followers and not protected; null when none, with no pen or a stop before the gates. Optional: an older runtime sends none. */
+  others: z.array(positionSchema).nullable().optional(),
 });
 export type LeadAnimalsResult = z.output<typeof leadAnimalsResultSchema>;
 export type LeadAnimalsReceipt = Omit<Extract<LeadAnimalsResult, { status: "succeeded" }>, "status">;
@@ -204,6 +208,9 @@ export const leadAnimalsAnnotations = {
   idempotentHint: false,
   openWorldHint: true,
 } satisfies ToolAnnotations;
+
+/** The clause of a bring's answer for the animals that walked in without being followers: `, 2 more walked in`, or "" for none. One text for the runtime's answer and the brain's. */
+export const joinedText = (joined: number): string => (joined > 0 ? `, ${joined} more walked in` : "");
 
 export const leadAnimalsOutcomes = {
   noFood: (animal: string, foods: readonly string[]) => `[LEAD_NO_FOOD] you carry no food ${animal} eats (${foods.join(", ")})`,
@@ -238,6 +245,6 @@ export const leadAnimalsOutcomes = {
   cancelled: (reason: string, followed: number) => `${reason}; ${followed} following`,
   done: (animal: string, followed: number, where: LeadCell, lost: number) => `led ${followed} ${animal} to ${placeText(where)} (${lost} lost)`,
   /** A bring into a pen that ran to its end: the followers inside, the ones that stayed outside, and what the gates read. */
-  donePen: (animal: string, inside: number, outside: number, lost: number, gateOpen: boolean) =>
-    `led ${inside} ${animal} into the pen (${lost} lost${outside > 0 ? `, ${outside} outside` : ""}); ${gateOpen ? "a gate of the pen reads open: shut it with use_gate" : "the gates read shut"}`,
+  donePen: (animal: string, inside: number, outside: number, lost: number, gateOpen: boolean, joined: number) =>
+    `led ${inside} ${animal} into the pen (${lost} lost${outside > 0 ? `, ${outside} outside` : ""})${joinedText(joined)}; ${gateOpen ? "a gate of the pen reads open: shut it with use_gate" : "the gates read shut"}`,
 } as const;

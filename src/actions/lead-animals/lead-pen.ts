@@ -6,11 +6,14 @@
  * straight, sprint off, in legs of `LEAD_LEG` with a wait for the followers after each while the food is held. The call ends outside the shut pen with the food away.
  */
 import type { Bot } from "mineflayer";
+import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { cellIntersectsPlayerBody } from "../../utils/index.js";
 import { isFoodOf, tagsOfItemFor } from "../../world/animal-food.js";
 import { emptyHandWithoutToss } from "../../world/inventory-capacity.js";
+import { insideFenceLine } from "../../world/pen-inside.js";
+import { isProtectedAnimal } from "../../world/protected-animals.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { AGE_PACKET_TICKS, serverPacedWallMs } from "../../world/world-age.js";
 import type { ActionContext } from "../action.js";
@@ -49,8 +52,16 @@ function gateReadsOpen(bot: Bot, gate: LeadCell): boolean | null {
   return typeof open === "boolean" ? open : null;
 }
 
-/** The followers inside the box and the gates' state, read when the receipt is made: true when any gate reads open, false when all read shut, null when one is no gate or not loaded. */
+/**
+ * The followers inside the box and the gates' state, read when the receipt is made: true when any gate reads open, false when all read shut, null when one is no gate or not
+ * loaded. The animals of the kind that walked in or stood outside (`joined`, `others`) are read against the ids noted inside the fence line just before the first gate opens
+ * (`note`): before that call, both read as nothing.
+ */
 function penReading(bot: Bot, run: Run, frame: PenFrame): PenReading {
+  const noting: { ids: ReadonlySet<number> | null } = { ids: null };
+  const followerIds = (): ReadonlySet<number> => new Set(run.tally.followers.map(({ id }) => id));
+  const kindAnimals = (): Entity[] => Object.values(bot.entities).filter((entity) => entity !== bot.entity && entity.name === run.request.animal && entity.isValid);
+  const inLine = (entity: Entity): boolean => insideFenceLine(entity.position, frame.box);
   return {
     inside: () => run.tally.followers.filter(({ id }) => {
       const animal = liveAnimal(bot, id);
@@ -61,6 +72,21 @@ function penReading(bot: Bot, run: Run, frame: PenFrame): PenReading {
       return states.includes(true) ? true : states.includes(null) ? null : false;
     },
     foodHeld: () => bot.heldItem?.name === run.food,
+    note: () => {
+      noting.ids = new Set(kindAnimals().filter(inLine).map((entity) => entity.id));
+    },
+    joined: () => {
+      const noted = noting.ids;
+      if (noted === null) return 0;
+      const followers = followerIds();
+      return kindAnimals().filter((entity) => inLine(entity) && !followers.has(entity.id) && !noted.has(entity.id)).length;
+    },
+    others: () => {
+      if (noting.ids === null) return null;
+      const followers = followerIds();
+      const cells = kindAnimals().filter((entity) => !inLine(entity) && !followers.has(entity.id) && !isProtectedAnimal(bot, entity)).map((entity) => cellOf(entity.position));
+      return cells.length > 0 ? cells : null;
+    },
   };
 }
 
@@ -154,9 +180,12 @@ function allInside(run: Run, frame: PenFrame): boolean {
  */
 export async function walkIntoPen(run: Run, frame: PenFrame, openedGates: LeadCell[]): Promise<Stop | null> {
   const { bot, signal, tally } = run;
-  tally.pen = penReading(bot, run, frame);
+  const reading = penReading(bot, run, frame);
+  tally.pen = reading;
   const led = await walkLegs({ ...run, request: { ...run.request, to: frame.outside } });
   if (led !== null) return led;
+  // The animals inside the fence line now are the ones that were in before the gates opened: noted here, read at the end (`joined`).
+  reading.note();
   const opened = await openGates(run, frame, openedGates);
   if (opened !== null) return opened;
   const held = await holdFood(run);

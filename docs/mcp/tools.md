@@ -1132,6 +1132,12 @@ the box, `gateOpen` what the gates read. A stop inside says what the gates read:
 ends inside with the gates shut), `LEAD_GATE_OPEN` (the body could not step clear of the first
 gate, which stays open: shut it with `use_gate` once outside). A cancel inside the shut pen
 says so, and says when the food is still in the hand (the animals follow until it is put away).
+The receipt also says `joined` (animals of the kind inside the pen's fence line at the end that were not
+followers and were not inside the fence line when the gates opened: they walked in on their own) and
+`others` (cells of animals of the kind outside the pen's fence line, not followers, not protected; null when
+none). A pen bring adds a count of the `others` within its reach (48 + 10.05 blocks from the
+gate) and says `N more walked in` when `joined` is above 0. Both are optional fields: a receipt
+without them reads as before.
 Errors carry
 a code: `LEAD_NO_FOOD`, `LEAD_NONE_NEAR` (with the nearest cow's distance and cell, or none
 loaded; the receipt's `nearest` carries that cell), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
