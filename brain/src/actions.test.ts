@@ -19,8 +19,8 @@ test("the get_items line names the word food and is no longer than it was before
 test("farm takes a place and no coordinates (plan 2026-12-21-land-plots-w2 Task 7)", () => {
   const coordinates = { skill: "farm", crop: "wheat_seeds", x: 1 };
   assert.equal(stepSchema.safeParse(coordinates).success, false);
-  assert.match(describeStepError(coordinates, stepSchema.safeParse(coordinates).error!), /farm takes only: "crop", "size", "beside", "side"/u);
-  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "home", side: "east" }), { skill: "farm", crop: "wheat_seeds", size: 9, beside: "home", side: "east" });
+  assert.match(describeStepError(coordinates, stepSchema.safeParse(coordinates).error!), /farm takes only: "crop", "size", "grow", "beside", "side"/u);
+  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "home", side: "east" }), { skill: "farm", crop: "wheat_seeds", beside: "home", side: "east" });
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "pen 1" }).success, true);
   assert.equal(stepSchema.safeParse({ skill: "farm", side: "south" }).success, true);
   assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", size: 5, beside: "home", side: "east" }), "farm wheat_seeds (5x5) beside home east");
@@ -167,16 +167,31 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("craft_item").includes("at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it)"), usage("craft_item"));
   assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
-  // The size is a choice, never a literal the model copies (set 55 B1: 142 of 142 farm steps asked 9x9 from `"size":9`).
-  assert.ok(usage("farm").includes('"size":<3|5|7|9>,"beside":"<plot>","side":"<direction>"}'), usage("farm"));
-  assert.doesNotMatch(usage("farm"), /"size":\d/u);
-  // What each size needs, from size x size - 1 cells (the middle is water), so the model picks by what it carries.
-  assert.ok(usage("farm").includes("(size 3, 5, 7 or 9, plants up to 8, 24, 48 or 80 of the crop item you carry, one per cell)"), usage("farm"));
+  // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
+  // The line is 689 characters, 23 shorter than the 712 of land Task 7's line (17 for the size key, 111 for the size clause, 105 added for the growth and the new farm).
+  assert.equal(usage("farm").length, 689, usage("farm"));
+  assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot/u);
+  assert.ok(usage("farm").includes('"beside":"<plot>","side":"<direction>"}'), usage("farm"));
+  assert.ok(usage("farm").endsWith('harvests what is ripe and replants it, then grows it with the crop item left, then makes a new one close by (add "grow":false to only tend it)'), usage("farm"));
 });
 
-test("a farm step with a string size is refused", () => {
+test("a farm step with a string size is refused, a size of 4 is refused and 5 kept, and no size is kept absent (spec D6)", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: "5" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: 4 }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: 5 }).success, true);
+  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds" }), { skill: "farm", crop: "wheat_seeds" });
+});
+
+test("a farm step takes grow false only: tend without growing, and grow true or \"no\" is refused (spec D6)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", grow: false }), { skill: "farm", crop: "wheat_seeds", grow: false });
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", grow: true }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", grow: "no" }).success, false);
+});
+
+test("describeStep names a farm's size only when the step gives one, and says only tend with grow false (spec D6)", () => {
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds" }), "farm wheat_seeds");
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", size: 9 }), "farm wheat_seeds (9x9)");
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", grow: false }), "farm wheat_seeds (only tend)");
 });
 
 test("build takes its materials as a role map or as a list of one to six blocks", () => {
@@ -292,7 +307,6 @@ test("the farm line has no item names and no ripening clause (the room the breed
   // Plan 2026-12-20-farm-by-home-a2 Task T3: a harvest is planted from its seed, so the line asks for one or more carried, not a harvest.
   assert.ok(usage.includes("needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket"), usage);
   for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
-  assert.ok(usage.endsWith("harvests what is ripe and replants it"), usage);
   // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.
   assert.ok(usage.includes("on a 13 x 13 plot touching your land, at a place of the room line (\"beside\" its plot, \"side\" its direction; none: its first)"), usage);
 });

@@ -20,7 +20,7 @@ import { answered } from "../skills/step-outcome.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { cropStage, describeStage } from "./growth.ts";
 import { firstRipeIn, isWatered } from "./growth-rule.ts";
-import { farmBox, farmPlot, type FarmPlot, type FarmSize } from "./plot.ts";
+import { FARM_SIZES, farmBox, farmPlot, type FarmPlot, type FarmSize } from "./plot.ts";
 import { chooseSite, farmStandsOnSoil, SITE_RADIUS, type TillFacts } from "./site.ts";
 
 /** Farther than this from a new farm's middle, she walks there before leveling it. */
@@ -152,10 +152,12 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
   if (far !== null) return { status: "failed", detail: far };
   if (step.crop === undefined) return { status: "failed", detail: "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)" };
   const wish: PlotWish = { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) };
-  const found = await findPlot(context, "farm", wish, (spots) => chooseSpot(context, spots, step.size, snapshot.dimension));
+  // A new farm starts at the smallest size unless the step gives one (spec D2; growing it is a later step).
+  const size = step.size ?? FARM_SIZES[0];
+  const found = await findPlot(context, "farm", wish, (spots) => chooseSpot(context, spots, size, snapshot.dimension));
   if (context.signal.aborted) return { status: "stopped" };
   if ("refused" in found) return { status: "failed", detail: found.refused };
-  return makeFarm(context, snapshot, farmPlot(found.centre, step.size), step.crop, found.land);
+  return makeFarm(context, snapshot, farmPlot(found.centre, size), step.crop, found.land);
 }
 
 /**

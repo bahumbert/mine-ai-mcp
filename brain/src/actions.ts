@@ -118,7 +118,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({
     skill: z.literal("farm"),
     crop: minecraftId.optional(),
-    size: z.literal(FARM_SIZES).default(9),
+    size: z.literal(FARM_SIZES).optional(),
+    grow: z.literal(false).optional(),
     beside: placeName.optional(),
     side: z.enum(PLOT_SIDES).optional(),
   }),
@@ -247,7 +248,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "level_area": return `{"skill":"level_area","markers":"<block id>"}  flatten (level, terraform) the zone between the nearest 2-4 blocks of that kind a player placed as markers: it finds the markers itself (do not look for them first) and keeps them, digs everything above their level and fills holes below, with the right tool for each block (it fetches the tools and fill it needs); add "y":<walking level> for another height. Or {"skill":"level_area","around":"<username>","radius":<2-16>} for a square around a player at their level (your own name for around yourself, never the speaker's name for "around you"), or "x1","z1","x2","z2" corners with "y" (they keep no block: when a player placed markers, use "markers" so they stay, even after walking up to them); at most ${LEVEL_LIMITS.side} by ${LEVEL_LIMITS.side}; holes, water and drops get a one-block floor of dirt (or cobblestone), or of the block in "fill":"<block id>" when one is asked for; takes minutes`;
     case "protect_area": return `{"skill":"protect_area","player":"<username>","label":"<short name>"}  keep your own digging and placing out of another player's home: a 21 x 21 plot around where they stand; you can still walk there`;
     case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting an area of another player, or a box of yours that is no part of your land, so you may dig and place blocks there again: whatever it protects can then be dug up; a plot or built box of your land stays with its build (a pen: pen do:"release"); an area owned by another player is theirs, released only when they say so`;
-    case "farm": return `{"skill":"farm","crop":"<item to plant>","size":<${FARM_SIZES.join("|")}>,"beside":"<plot>","side":"<direction>"}  make a crop farm like a player: a size x size plot (size ${farmSizeNeeds()}) on a 13 x 13 plot touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first): leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; farming one of your farms again (within ${FARM_RANGE} blocks of its middle, with no "beside" or "side") harvests what is ripe and replants it`;
+    case "farm": return `{"skill":"farm","crop":"<item to plant>","beside":"<plot>","side":"<direction>"}  make a crop farm like a player on a 13 x 13 plot touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first): leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; farming one of your farms again (within ${FARM_RANGE} blocks of its middle, with no "beside" or "side") harvests what is ripe and replants it, then grows it with the crop item left, then makes a new one close by (add "grow":false to only tend it)`;
     case "build": {
       const bills = SIZES.map((size) => `${size} = ${describeMaterials(planHouse(style, size, chooseSite({ x: 0, y: 64, z: 0 }, null)).bill)}`).join("; ");
       return `{"skill":"build","structure":"house","size":"<${SIZES.join("|")}>"}  build a house in your ${style.id} style where you stand, its door facing whoever asked; add "x","y","z" (the door, at walking level) to build it at a given place: it walks there itself; it levels its own site first (trees, slopes, holes); every block must be carried first (${bills}); add \"materials\":{\"<role>\":\"<block id>\"} (roles: ${BUILD_ROLES.join(", ")}) to build some parts with other blocks you carry (a full block for every role but window and door; window may be \"air\"); those parts are built with that block, and its own stairs and slabs where your style uses stairs and slabs (roof: oak_planks gives oak_stairs and oak_slab), and the house is then temporary: improve_house later swaps them for your style's; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or your style's; add \"own\":true when the house is to be yours (you were asked to build yourself a house, or it is for your own goal): it is then your own house, not the asker's`;
@@ -261,16 +262,6 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     // One form per `do` (plan 2026-12-19-animal-farm-pen-a4 f2; the words of plan 2026-12-14-animal-farm-pen a8, the cull of herd e5, the bring of capture b6); `release` stays out. The prompt shows it only with a home (`offersPen`); its tests pin the length.
     case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and ${NEW_PEN_GATES} gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
   }
-}
-
-/** "3, 5, 7 or 9" for the sizes of `FARM_SIZES`, "8, 24, 48 or 80" for the crop items each plants (size x size cells, the middle is water). */
-function orList(values: readonly number[]): string {
-  return `${values.slice(0, -1).join(", ")} or ${values.at(-1)}`;
-}
-
-/** The farm line's size clause: each size and what it plants, so the model picks by what it carries instead of copying one. */
-function farmSizeNeeds(): string {
-  return `${orList(FARM_SIZES)}, plants up to ${orList(FARM_SIZES.map((size) => size * size - 1))} of the crop item you carry, one per cell`;
 }
 
 /** The approved short usage keeps three health thresholds and weapon preference; results retain full facts. */
@@ -335,7 +326,10 @@ export function describeStep(step: Step): string {
     case "protect_area": return `protect ${step.label} (around ${step.player})`;
     case "release_area": return `release area #${step.area}`;
     case "breed": return `breed ${step.animal}${step.food === undefined ? "" : ` with ${step.food}`}${step.in === "pen" ? " in the pen" : ""}`;
-    case "farm": return `farm ${step.crop ?? "the crop it has"} (${step.size}x${step.size})${describePlace(step)}`;
+    case "farm": {
+      const parts = [...(step.size === undefined ? [] : [`${step.size}x${step.size}`]), ...(step.grow === false ? ["only tend"] : [])];
+      return `farm ${step.crop ?? "the crop it has"}${parts.length === 0 ? "" : ` (${parts.join(", ")})`}${describePlace(step)}`;
+    }
     case "build": return `build a ${step.size} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : ""}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "set_home": return "make this house your home";

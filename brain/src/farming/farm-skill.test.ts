@@ -46,11 +46,6 @@ const farmRequests = (runtime: FakeRuntime): PlotRequest[] => runtime.plotReques
 /** Foreground actions only (protecting an area is not one). */
 const calls = (runtime: FakeRuntime) => runtime.submitted.filter((call) => !["send_message", "protect_region", "unprotect_region"].includes(call.tool)).map((call) => call.tool === "use_bucket" ? `use_bucket ${String(call.input.action)}` : call.tool);
 
-test("a farm step plants the item asked for, nine by nine unless told", () => {
-  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds" }), { skill: "farm", crop: "wheat_seeds", size: 9 });
-  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: 4 }).success, false);
-});
-
 test("a new farm needs a hoe, the crop and a bucket: what is missing is named as the get_items step to take", async () => {
   const runtime = farmRuntime([{ name: "wheat_seeds", count: 5 }]);
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime));
@@ -126,6 +121,32 @@ test("a new farm is protected, leveled, watered from a filled bucket, tilled and
   assert.deepEqual(farmRequests(runtime)[0]!.centre, remembered[0]!.centre);
   assert.match(result.status === "done" ? result.detail : "", /made a 5x5 wheat_seeds farm around 0 63 4/u);
   assert.ok(facts.some((fact) => /fetching water/u.test(fact)), facts.join(" | "));
+});
+
+test("a new farm with no size is 3x3: one tend over its 3 cells, 8 planted (spec D2)", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 30 }, { name: "water_bucket", count: 1 }]);
+  const remembered: KnownFarm[] = [];
+  const result = await runStep(stepSchema.parse({ skill: "farm", crop: "wheat_seeds" }), contextFor(runtime, { rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "tend_crops")!.input, { x1: -1, z1: 3, x2: 1, z2: 5, y: 63, water: { x: 0, z: 4 }, plant: "wheat_seeds" });
+  assert.deepEqual([remembered[0]!.size, remembered[0]!.centre], [3, { x: 0, y: 63, z: 4 }]);
+  assert.match(result.status === "done" ? result.detail : "", /made a 3x3 wheat_seeds farm around 0 63 4: 8 planted/u);
+});
+
+test("a new farm the step sizes at 9 is 9x9 with the seeds it carries: a size given is kept (spec D6)", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 16 }, { name: "water_bucket", count: 1 }]);
+  const result = await runStep(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", size: 9 }), contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "tend_crops")!.input, { x1: -4, z1: 0, x2: 4, z2: 8, y: 63, water: { x: 0, z: 4 }, plant: "wheat_seeds" });
+  assert.match(result.status === "done" ? result.detail : "", /made a 9x9 wheat_seeds farm around 0 63 4/u);
+});
+
+test("grow false does not stop a new farm far from the farms it knows: it only stops a growth (spec D6)", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 30 }, { name: "water_bucket", count: 1 }]);
+  const distantFarm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 30, y: 63, z: 30 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } };
+  const result = await runStep(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", grow: false }), contextFor(runtime, { farms: [distantFarm] }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /made a 3x3 wheat_seeds farm/u);
 });
 
 test("with a water bucket already carried, or water already in the middle, there is no trip to fill a bucket", async () => {

@@ -14,6 +14,18 @@ export interface FarmPlot {
   readonly max: { readonly x: number; readonly z: number };
 }
 
+/**
+ * The largest size of `FARM_SIZES` above `from` that the seeds can plant the new cells of (size x size minus the
+ * `from` x `from` already planted), or null when none fits. Spec D2: growing a farm takes the crop item it carries.
+ */
+export function growSize(seeds: number, from: FarmSize): FarmSize | null {
+  let grown: FarmSize | null = null;
+  for (const size of FARM_SIZES) {
+    if (size > from && size * size - from * from <= seeds) grown = size;
+  }
+  return grown;
+}
+
 export function farmPlot(centre: Position, size: FarmSize): FarmPlot {
   const half = (size - 1) / 2;
   const middle = { x: Math.floor(centre.x), y: Math.floor(centre.y), z: Math.floor(centre.z) };

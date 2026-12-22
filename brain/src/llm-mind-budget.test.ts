@@ -388,7 +388,9 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // from 9333 to 9356 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
 // The store_items usage line's ", or beside it on your plot" (w3 Task 15, review fixes) moved the edge up 8 tokens, from
 // 9356 to 9364 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
-const DEATH_TRIP_FACTS_EDGE = 9364;
+// The farm usage line of plan 2026-12-21-farm-grows Task C (spec D7: no size key or size clause, the grow end) is 23
+// characters shorter and moved the edge down 6 tokens, from 9364 to 9358 (a scan in steps of 1 from 9000); the budget stays 9378.
+const DEATH_TRIP_FACTS_EDGE = 9358;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 9378);
   const worst = workWorst();
