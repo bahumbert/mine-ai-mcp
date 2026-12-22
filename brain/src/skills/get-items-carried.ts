@@ -33,5 +33,5 @@ export async function toldCarriedAnswer(context: Pick<SkillContext, "runtime" | 
   for (const { item } of asked) told.add(toldKey(item));
   const first = asked.map(({ item }) => ({ item, count: carried(inventory, item) }));
   const second = asked.map(({ item, count }) => ({ item, count: carried(inventory, item) + count }));
-  return { status: "done", told: true, detail: `not fetched, you already carry ${describeMaterials(first)}: this get_items sent again brings you to ${describeMaterials(second)}` };
+  return { status: "done", told: true, detail: `not fetched, you already carry ${describeMaterials(first)}, which is all this step asked for: go on with your next step. Only if you need more than that, this get_items sent again brings you to ${describeMaterials(second)}` };
 }

@@ -43,7 +43,7 @@ test("20 oak_log carried for 16 asked: told, the detail names the carried count 
   const toldItems = new Set(["mob:1:2"]);
   const result = await runStep(ask("oak_log", 16), contextFor(runtime, { toldItems }));
   assertTold(result, runtime);
-  assert.equal(detailOf(result), "not fetched, you already carry 20 oak_log: this get_items sent again brings you to 36 oak_log");
+  assert.equal(detailOf(result), "not fetched, you already carry 20 oak_log, which is all this step asked for: go on with your next step. Only if you need more than that, this get_items sent again brings you to 36 oak_log");
   assert.deepEqual([...toldItems].sort(), [KEY, "mob:1:2"]);
 });
 
@@ -69,7 +69,7 @@ test("10 and 6 oak_log in two stacks count as 16: told", async () => {
   const runtime = runtimeWith([{ name: "oak_log", count: 10 }, { name: "oak_log", count: 6 }]);
   const result = await runStep(ask("oak_log", 16), contextFor(runtime, { toldItems: new Set<string>() }));
   assertTold(result, runtime);
-  assert.equal(detailOf(result), "not fetched, you already carry 16 oak_log: this get_items sent again brings you to 32 oak_log");
+  assert.equal(detailOf(result), "not fetched, you already carry 16 oak_log, which is all this step asked for: go on with your next step. Only if you need more than that, this get_items sent again brings you to 32 oak_log");
 });
 
 test("the same item listed twice adds its counts: 10 and 10 oak_log against 16 carried walks", async () => {
@@ -95,7 +95,7 @@ test("20 oak_log and 5 dirt with oak_log told before: told, both items named in 
   const toldItems = new Set([KEY]);
   const result = await runStep(get([{ item: "oak_log", count: 16 }, { item: "dirt", count: 2 }]), contextFor(runtime, { toldItems }));
   assertTold(result, runtime);
-  assert.equal(detailOf(result), "not fetched, you already carry 20 oak_log, 5 dirt: this get_items sent again brings you to 36 oak_log, 7 dirt");
+  assert.equal(detailOf(result), "not fetched, you already carry 20 oak_log, 5 dirt, which is all this step asked for: go on with your next step. Only if you need more than that, this get_items sent again brings you to 36 oak_log, 7 dirt");
   assert.equal(toldItems.has("get_items:dirt"), true);
 });
 
@@ -143,7 +143,7 @@ for (const [item, remaining, maximum, told] of WEAR_BOUNDS) {
     const result = await runStep(ask(item, 1), contextFor(runtime, { toldItems }));
     if (told) {
       assertTold(result, runtime);
-      assert.equal(detailOf(result), `not fetched, you already carry 1 ${item}: this get_items sent again brings you to 2 ${item}`);
+      assert.equal(detailOf(result), `not fetched, you already carry 1 ${item}, which is all this step asked for: go on with your next step. Only if you need more than that, this get_items sent again brings you to 2 ${item}`);
     } else {
       assertWalks(result, runtime);
     }
@@ -158,7 +158,7 @@ test("two iron_pickaxe, one worn with 5 uses and one with 200 of 250: told, the 
   ]);
   const result = await runStep(ask("iron_pickaxe", 1), contextFor(runtime, { toldItems: new Set<string>() }));
   assertTold(result, runtime);
-  assert.equal(detailOf(result), "not fetched, you already carry 2 iron_pickaxe: this get_items sent again brings you to 3 iron_pickaxe");
+  assert.equal(detailOf(result), "not fetched, you already carry 2 iron_pickaxe, which is all this step asked for: go on with your next step. Only if you need more than that, this get_items sent again brings you to 3 iron_pickaxe");
 });
 
 test("20 oak_log carried with no toldItems in the context: walks, done", async () => {

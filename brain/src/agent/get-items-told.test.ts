@@ -62,7 +62,7 @@ test("an order for 2 more dirt with 2 carried: the step is told, the same step f
   assert.equal(action.requests.length, 3);
   assert.ok(events.some((event) => event.kind === "objective" && event.event === "finished" && event.outcome === "done"));
   assert.equal(carried(runtime.snapshot.inventory, "dirt"), 4);
-  assert.match(action.requests[1]?.[1]?.content ?? "", /1\. get 2 dirt -> done: not fetched, you already carry 2 dirt: this get_items sent again brings you to 4 dirt/u);
+  assert.match(action.requests[1]?.[1]?.content ?? "", /1\. get 2 dirt -> done: not fetched, you already carry 2 dirt, which is all this step asked for: go on with your next step\. Only if you need more than that, this get_items sent again brings you to 4 dirt/u);
 });
 
 test("no dirt carried, the same step sent four times, then done: fetched, sent back, told, fetched; five model calls, 4 dirt, done", async (t) => {
