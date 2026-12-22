@@ -124,10 +124,11 @@ export class StepRunner {
 
   constructor(private readonly host: StepRunnerHost) {}
 
-  /** A status the step reads is recorded under the stance in force (record only: no policy set, no read of its own). */
+  /** A status the step reads is recorded under the stance in force, and a pen the bot stands in is noted for its gate (record only: no policy set, no read of its own). */
   private recordReading(snapshot: BotSnapshot): BotSnapshot {
     this.host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.host.combatStance?.view(snapshot);
+    this.gates.note(this.host.memory.pens, snapshot);
     return snapshot;
   }
 

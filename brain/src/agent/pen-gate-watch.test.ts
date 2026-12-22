@@ -5,8 +5,7 @@ import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
 import { planPen } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
 import { areaKey, type Position } from "../runtime-client.ts";
-import { contextFor } from "../skills/skill-fixtures.test.ts";
-import { FENCED, PenReadRuntime, fencedRuntime } from "./pen-census-fixtures.test.ts";
+import { FENCED, PenReadRuntime, fencedRuntime, shutAt, shutOnUse } from "./pen-census-fixtures.test.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 
 /** The first gate of FENCED: (0, 64, -1), facing north. */
@@ -21,7 +20,6 @@ const INSIDE: Position = { x: 0.5, y: 64, z: -2.5 };
 /** Far from every pen of these tests. */
 const FAR_OUT: Position = { x: 30.5, y: 64, z: 0.5 };
 const WALK_ERROR = "[NAVIGATION_STOPPED] An entity occupies the doorway";
-const OVERWORLD = "minecraft:overworld";
 const NETHER = "minecraft:the_nether";
 /** A second gate of FENCED's pen when the pen has two gates: (1, 64, -1). */
 const SECOND_GATE_CELL: Position = { x: 1, y: 64, z: -1 };
@@ -55,21 +53,6 @@ function withSecondGate(runtime: PenReadRuntime, open: boolean): PenReadRuntime 
   runtime.world.set(areaKey(SECOND_GATE_CELL.x, SECOND_GATE_CELL.y, SECOND_GATE_CELL.z), "oak_fence_gate");
   runtime.openCells.set(areaKey(SECOND_GATE_CELL.x, SECOND_GATE_CELL.y, SECOND_GATE_CELL.z), open);
   return runtime;
-}
-
-/** The use of `use_gate` shuts the cell it is sent to. */
-function shutOnUse(runtime: PenReadRuntime): void {
-  runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
-}
-
-/** The watch at a step's end with the bot at `position`: its answer and the lines it logged. */
-async function shutAt(runtime: PenReadRuntime, watch: PenGateWatch, pens: readonly KnownPen[], position: Position, options: { dimension?: string; signal?: AbortSignal } = {}) {
-  runtime.snapshot = { ...runtime.snapshot, position, dimension: options.dimension ?? OVERWORLD };
-  const after = await runtime.status();
-  const lines: string[] = [];
-  const context = contextFor(runtime, { signal: options.signal ?? new AbortController().signal });
-  const result = await watch.shut(context, pens, after, (line) => { lines.push(line); });
-  return { result, lines };
 }
 
 /** How many `cellsAt` reads named the cell. */

@@ -54,7 +54,7 @@ test("a failed walk out from outside, the gates reading shut on the second read,
 test("a failed walk out whose gate still reads open after it is failed with the walk's error (a guard: this is the answer before the change too)", async () => {
   const runtime = rig(INSIDE, [true, false]);
   runtime.failNext.navigate = { error: WALK_ERROR };
-  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: WALK_ERROR });
+  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: WALK_ERROR, refused: [gate0], retry: [] });
 });
 
 test("a failed walk out where the second read leaves one gate unread is failed with the walk's error, never shut (a guard)", async () => {
@@ -63,7 +63,7 @@ test("a failed walk out where the second read leaves one gate unread is failed w
     error: "no route to the cell behind the gate",
     effect: () => runtime.openCells.set(keyOf(PAIR.gates[0]!), false),
   };
-  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: "no route to the cell behind the gate" });
+  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: "no route to the cell behind the gate", refused: [], retry: [] });
 });
 
 test("a stop during a failed walk out is stopped, and no gate is read as shut after it (a guard)", async () => {
@@ -116,28 +116,28 @@ test("a use refused for the bot's body steps one cell out along the facing with 
 test("a use refused for the bot's body on every try fails with that text after one step out: never a third use (a bound)", async () => {
   const runtime = rig(IN_CELL, [true, false]);
   runtime.failures.use_gate = useGateOutcomes.doorwayOccupied(gate0);
-  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: useGateOutcomes.doorwayOccupied(gate0) });
+  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: useGateOutcomes.doorwayOccupied(gate0), refused: [gate0], retry: [] });
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate", "use_gate", "navigate", "use_gate"]);
 });
 
 test("a use refused out of reach fails at once with its text: no step out, no second round (a guard)", async () => {
   const runtime = rig(OUTSIDE, [true, false]);
   runtime.failNext.use_gate = { error: useGateOutcomes.outOfReach(gate0, 5) };
-  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: useGateOutcomes.outOfReach(gate0, 5) });
+  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: useGateOutcomes.outOfReach(gate0, 5), refused: [gate0], retry: [] });
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate", "use_gate"]);
 });
 
 /** A walk out that did not succeed where no use may follow: failed with the walk's words, and the gate not used (guards of `afterRefusedWalk`). */
-const NO_USE_ROWS: readonly { readonly name: string; readonly position: Position; readonly walk: { readonly status?: "partial"; readonly error: string } }[] = [
-  { name: "from 20 blocks away", position: { x: 0.5, y: 64, z: 19.5 }, walk: { error: WALK_ERROR } },
-  { name: "from the gate row's edge, inside the box (z -1, the box's last cell: a guard)", position: { x: 0.5, y: 64, z: -1 }, walk: { error: WALK_ERROR } },
-  { name: "settled partial (a reflex took the body, T13)", position: OUTSIDE, walk: { status: "partial", error: WALK_ERROR } },
+const NO_USE_ROWS: readonly { readonly name: string; readonly position: Position; readonly walk: { readonly status?: "partial"; readonly error: string }; readonly refused: readonly Position[] }[] = [
+  { name: "from 20 blocks away", position: { x: 0.5, y: 64, z: 19.5 }, walk: { error: WALK_ERROR }, refused: [gate0] },
+  { name: "from the gate row's edge, inside the box (z -1, the box's last cell: a guard)", position: { x: 0.5, y: 64, z: -1 }, walk: { error: WALK_ERROR }, refused: [gate0] },
+  { name: "settled partial (a reflex took the body, T13)", position: OUTSIDE, walk: { status: "partial", error: WALK_ERROR }, refused: [] },
 ];
 for (const row of NO_USE_ROWS) {
   test(`a failed walk out ${row.name} is failed with the walk's words, and no gate is used`, async () => {
     const runtime = rig(row.position, [true, false]);
     runtime.failNext.navigate = row.walk;
-    assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: WALK_ERROR });
+    assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: WALK_ERROR, refused: row.refused, retry: [] });
     assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate"]);
   });
 }
@@ -158,7 +158,7 @@ for (const row of REACH_ROWS) {
       assert.deepEqual(result, { kind: "shut" });
       assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate", "use_gate"]);
     } else {
-      assert.deepEqual(result, { kind: "failed", text: WALK_ERROR });
+      assert.deepEqual(result, { kind: "failed", text: WALK_ERROR, refused: [gate0], retry: [] });
       assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate"]);
     }
   });
@@ -212,7 +212,7 @@ test("a step out that fails is failed with the refusal's words, and no second us
       runtime.failNext.navigate = { error: "[NO_PATH] no route to the cell" };
     },
   };
-  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: useGateOutcomes.doorwayOccupied(gate0) });
+  assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "failed", text: useGateOutcomes.doorwayOccupied(gate0), refused: [gate0], retry: [] });
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate", "use_gate", "navigate"]);
 });
 
@@ -237,7 +237,7 @@ test("a use or a walk that settles with no words is told by its own pen", async 
   use.snapshot = { ...use.snapshot, position: OUTSIDE };
   use.openCells.set(keyOf(PAIR.gates[0]!), true);
   use.openCells.set(keyOf(PAIR.gates[1]!), false);
-  assert.deepEqual(await shutGates(contextFor(use), { ...PEN, animal: "cow" }), { kind: "failed", text: "shutting the gate of your cow pen cancelled" });
+  assert.deepEqual(await shutGates(contextFor(use), { ...PEN, animal: "cow" }), { kind: "failed", text: "shutting the gate of your cow pen cancelled", refused: [], retry: [gate0] });
   const walk = new SilentlyCancelled("navigate");
   walk.snapshot = { ...walk.snapshot, position: INSIDE };
   PAIR.gates.forEach((gate) => walk.openCells.set(keyOf(gate), false));

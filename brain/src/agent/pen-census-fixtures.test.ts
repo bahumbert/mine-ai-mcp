@@ -5,7 +5,25 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import { areaKey, type AnimalsRead, type Position } from "../runtime-client.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
+import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
+import type { PenGateWatch } from "./pen-gate-watch.ts";
+
+/** The use of `use_gate` shuts the cell it is sent to. */
+export function shutOnUse(runtime: PenReadRuntime): PenReadRuntime {
+  runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
+  return runtime;
+}
+
+/** The watch at a step's end with the bot at `position` (in `dimension`, the overworld by default): its answer and the lines it logged. */
+export async function shutAt(runtime: PenReadRuntime, watch: PenGateWatch, pens: readonly KnownPen[], position: Position, options: { dimension?: string; signal?: AbortSignal } = {}) {
+  runtime.snapshot = { ...runtime.snapshot, position, dimension: options.dimension ?? "minecraft:overworld" };
+  const after = await runtime.status();
+  const lines: string[] = [];
+  const context = contextFor(runtime, { signal: options.signal ?? new AbortController().signal });
+  const result = await watch.shut(context, pens, after, (line) => { lines.push(line); });
+  return { result, lines };
+}
 
 /**
  * A fake runtime whose animals are the test's (`animalsRead.groups`), every call counted; `failAnimals` makes the read fail.

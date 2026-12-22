@@ -56,13 +56,12 @@ async function luringItem(context: SkillContext, pens: readonly KnownPen[], afte
 }
 
 /**
- * Marks the open gates of a failed round as failed, except those whose answer never came (`unknownGates`, see `useOpenGates`): they may be shut,
- * so the next step's end tries them again. A gate that failed before and now ends unknown leaves `failed` for the same reason.
+ * Remembers a failed round's refused gates (not tried again while they read open) and forgets its retry gates (tried again at the next step's end).
+ * A gate the round did not use keeps what it had.
  */
-function markFailed(failed: Set<string>, open: readonly Position[], unknownGates: readonly Position[] = []): void {
-  const unknown = new Set(unknownGates.map(cellText));
-  for (const gate of open) if (!unknown.has(cellText(gate))) failed.add(cellText(gate));
-  for (const gate of unknownGates) failed.delete(cellText(gate));
+function markFailed(failed: Set<string>, refused: readonly Position[], retry: readonly Position[]): void {
+  for (const gate of refused) failed.add(cellText(gate));
+  for (const gate of retry) failed.delete(cellText(gate));
 }
 
 /** The bot's signal is aborted or its body is stopped. */
@@ -82,6 +81,21 @@ export class PenGateWatch {
   private readonly inPlaceFailed = new Set<string>();
 
   /**
+   * Notes the pens the bot stands in at a reading (every status a step reads, so a step cut inside its pen is noted too): the step may have left
+   * their gate open, and the next end away from them names it ({@link leftOpen}). Never throws: a pen the plan refuses (`[PEN_SIZE]`) is skipped
+   * here, and {@link shut} logs it.
+   */
+  note(pens: readonly KnownPen[], snapshot: BotSnapshot): void {
+    for (const pen of pens) {
+      try {
+        if (pensAround([pen], snapshot).length > 0) this.left.add(penKey(pen));
+      } catch {
+        // A pen the plan refuses: skipped; `shut` logs it.
+      }
+    }
+  }
+
+  /**
    * Shuts the open gates of each ready pen that the bot stands within the watch range of. A bot inside a pen does only that pen's
    * check ({@link shutAround}). A pen out of range, of another dimension or not ready forgets its failed shuts. A runtime error is
    * logged once and does not throw.
@@ -90,8 +104,8 @@ export class PenGateWatch {
     const trace: WalkTrace = { walked: false };
     const finish = (stop: boolean): WatchEnd => (trace.walked ? "walked" : stop ? "stopped" : "done");
     try {
+      this.note(pens, after);
       const around = pensAround(pens, after);
-      for (const pen of around) this.left.add(penKey(pen));
       if (around.length > 0) return finish((await this.shutAround(context, around, after, log, trace)) === "stop");
       this.inPlaceFailed.clear();
       for (const pen of pens) {
@@ -178,7 +192,7 @@ export class PenGateWatch {
       log(`shut a gate of your pen at ${cellText(pen.gate)} after the step`);
     } else {
       if (result.kind === "failed" && !stopped(context)) {
-        markFailed(failed, open, result.unknownGates);
+        markFailed(failed, result.refused, result.retry);
         log(`could not shut a gate of your pen at ${cellText(pen.gate)} after the step: ${result.text}`);
       }
       this.keep(key, failed);

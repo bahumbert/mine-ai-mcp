@@ -12,13 +12,17 @@ import { penWords, planOf } from "./pen-note.ts";
 /**
  * How the gates of a pen stood after `shutGates`: shut, not all read (one unknown, never claimed shut), stopped by the signal, or failed with the words to say.
  * `shut` carries `stillInside` (the walk's words) when the walk out was refused and the bot still stands inside the pen's box: its gates are shut and it is not out.
- * `failed` carries `unknownGates` when some of its gates' shuts ended with no answer (`GATE_STATE_UNKNOWN`): those gates may be shut, and are not failed.
+ * `failed` carries the words of the first answer that was not a success, and two lists of gates (either may be empty): `refused`, the gates whose use failed for
+ * a reason that stays while they read open (not used again at the next end while it is the only gate of the pen that reads open; with another open gate in the same round it is used again, as `useOpenGates` takes every open gate), and `retry`, the gates whose use ended with no clear answer, which the next end tries again.
  */
 export type ShutResult =
   | { readonly kind: "shut"; readonly stillInside?: string }
   | { readonly kind: "unread" }
   | { readonly kind: "stopped" }
-  | { readonly kind: "failed"; readonly text: string; readonly unknownGates?: readonly Position[] };
+  | { readonly kind: "failed"; readonly text: string; readonly refused: readonly Position[]; readonly retry: readonly Position[] };
+
+/** A round of `use_gate` shut that ended failed: the words and the gate lists of `ShutResult`'s `failed`. */
+type FailedRound = Extract<ShutResult, { readonly kind: "failed" }>;
 
 /** Whether the feet are in the pen's fence box: x and z up to its edges, the height of its cells (a bot in a mine under the pen is outside). */
 function inPenBox(box: { readonly min: Position; readonly max: Position }, at: Position): boolean {
@@ -59,26 +63,33 @@ async function afterRefusedWalk(context: SkillContext, plan: PenPlan, walkFailed
   if (cells.every((cell) => cell?.open === false)) return await standsInside(context, plan.box) ? { kind: "shut", stillInside: text } : { kind: "shut" };
   const open = cells.findIndex((cell) => cell?.open === true);
   if (walkFailed && open >= 0 && !(await standsInside(context, plan.box)) && await inUseReach(context, plan.gates[open]!)) return { kind: "continue", cells };
-  return { kind: "failed", text };
-}
-
-/** The round of `use_gate` shut on the gates: all read (`allShut`), a use refused for the bot's own body (`doorway`, its words), or a stop or a failure (`unknownGates`: see `ShutResult`). */
-type UseRound = { readonly kind: "done"; readonly allShut: boolean } | { readonly kind: "doorway"; readonly text: string; readonly unknownGates: readonly Position[] } | { readonly kind: "stopped" } | { readonly kind: "failed"; readonly text: string; readonly unknownGates?: readonly Position[] };
-
-/** A failed round; `unknownGates` is set only when some of its gates ended with no answer. */
-function failedRound(text: string, unknownGates: readonly Position[]): Extract<UseRound, { readonly kind: "failed" }> {
-  return unknownGates.length === 0 ? { kind: "failed", text } : { kind: "failed", text, unknownGates };
+  // Only a walk that failed says its open gates are refused; a walk cut or cancelled tried no use, so no gate is remembered.
+  const openGates = plan.gates.filter((_, index) => cells[index]?.open === true);
+  return { kind: "failed", text, refused: walkFailed ? openGates : [], retry: [] };
 }
 
 /**
+ * The round of `use_gate` shut on the gates: all read (`allShut`), a use refused for the bot's own body (`doorway`: its gate, its words, and the gate
+ * lists of the uses before it), a stop, or a failure (`failed`: see `ShutResult`).
+ */
+type UseRound =
+  | { readonly kind: "done"; readonly allShut: boolean }
+  | { readonly kind: "doorway"; readonly gate: Position; readonly text: string; readonly refused: readonly Position[]; readonly retry: readonly Position[] }
+  | { readonly kind: "stopped" }
+  | FailedRound;
+
+/**
  * `use_gate` shut on each gate that reads open, in the pen's order. A stop is read before each gate's act; a refusal for the bot's own body ends the round
- * as `doorway`, so the caller steps out of the cell first. A use that ends with no answer (`GATE_STATE_UNKNOWN`) does not end the round: the other open
- * gates are tried, then the round ends failed with that answer's words and its gates in `unknownGates`. Any other failure ends the round at once.
+ * as `doorway`, so the caller steps out of the cell first. Any use that did not succeed makes the round failed, with the first such answer's words, and the
+ * round never reads done. A failure (`failed`, not preempted) joins `refused` and the round goes on to the other gates. A use cancelled, refused or
+ * preempted joins `retry` and ends the round (the body was taken). Any other answer (a use that ends with no answer: `GATE_STATE_UNKNOWN`) joins `retry`
+ * and the round goes on.
  */
 async function useOpenGates(context: SkillContext, pen: KnownPen, cells: readonly BlockCell[]): Promise<UseRound> {
   let allShut = true;
-  let unknownText: string | null = null;
-  const unknownGates: Position[] = [];
+  let failure: string | null = null;
+  const refused: Position[] = [];
+  const retry: Position[] = [];
   for (const [index, gate] of planOf(pen).gates.entries()) {
     const open = cells[index]?.open;
     if (open !== true) {
@@ -91,12 +102,16 @@ async function useOpenGates(context: SkillContext, pen: KnownPen, cells: readonl
     if (shut.status === "succeeded") continue;
     if (context.signal.aborted) return { kind: "stopped" };
     const text = shut.error ?? `shutting the gate of ${penWords(pen)} ${shut.status}`;
-    if (shut.code === "GATE_DOORWAY_OCCUPIED") return { kind: "doorway", text, unknownGates: [...unknownGates] };
-    if (shut.code !== "GATE_STATE_UNKNOWN") return failedRound(text, unknownGates);
-    unknownText ??= text;
-    unknownGates.push(gate);
+    failure ??= text;
+    if (shut.code === "GATE_DOORWAY_OCCUPIED") return { kind: "doorway", gate, text: failure, refused: [...refused], retry: [...retry] };
+    if (shut.status === "failed" && !shut.preempted) {
+      refused.push(gate);
+      continue;
+    }
+    retry.push(gate);
+    if (shut.status === "cancelled" || shut.status === "refused" || shut.preempted) break;
   }
-  return unknownText === null ? { kind: "done", allShut } : failedRound(unknownText, unknownGates);
+  return failure === null ? { kind: "done", allShut } : { kind: "failed", text: failure, refused, retry };
 }
 
 /** What a round of uses that was not refused for the bot's body leaves to say: every gate shut, one unread, or the round's own stop or failure. */
@@ -128,12 +143,19 @@ function stepOutCell(plan: PenPlan, facing: Facing): Position {
 
 /**
  * The step out of a gate cell the bot's body fills: one walk to `stepOutCell`, with no digging and no scaffolding (a wall beside the gate is kept).
- * Null when it succeeded; else the stop, or `refusal` (the use's words) when the walk did not succeed.
+ * Null when it succeeded; else the stop, or the doorway round's words with its gate in `refused` when the walk settled `failed`, else in `retry`.
  */
-async function stepOutOfGate(context: SkillContext, plan: PenPlan, facing: Facing, refusal: string): Promise<ShutResult | null> {
+async function stepOutOfGate(context: SkillContext, plan: PenPlan, facing: Facing, doorway: Extract<UseRound, { readonly kind: "doorway" }>): Promise<ShutResult | null> {
   const step = await context.body.act("navigate", { ...navigateInput(stepOutCell(plan, facing), 0), dig: false, scaffold: false }, "Step out of my pen's gate cell.", { signal: context.signal });
   if (context.signal.aborted) return { kind: "stopped" };
-  return step.status === "succeeded" ? null : { kind: "failed", text: refusal };
+  if (step.status === "succeeded") return null;
+  const walkFailed = step.status === "failed";
+  return {
+    kind: "failed",
+    text: doorway.text,
+    refused: walkFailed ? [...doorway.refused, doorway.gate] : doorway.refused,
+    retry: walkFailed ? doorway.retry : [...doorway.retry, doorway.gate],
+  };
 }
 
 /**
@@ -163,11 +185,11 @@ export async function shutGates(context: SkillContext, pen: KnownPen): Promise<S
   }
   let round = await useOpenGates(context, pen, cells);
   if (round.kind === "doorway") {
-    const { unknownGates } = round;
-    const stepOut = await stepOutOfGate(context, plan, pen.facing, round.text);
-    if (stepOut !== null) return stepOut.kind === "failed" ? failedRound(stepOut.text, unknownGates) : stepOut;
+    const stepOut = await stepOutOfGate(context, plan, pen.facing, round);
+    if (stepOut !== null) return stepOut;
+    // After the step out only the second round's answers count: the gates it read are answered anew.
     round = await useOpenGates(context, pen, await context.runtime.cellsAt(plan.gates));
-    if (round.kind === "doorway") return failedRound(round.text, [...unknownGates, ...round.unknownGates]);
+    if (round.kind === "doorway") return { kind: "failed", text: round.text, refused: [...round.refused, round.gate], retry: round.retry };
   }
   return roundResult(round);
 }

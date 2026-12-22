@@ -9,7 +9,7 @@ import type { KnownPen } from "../memory.ts";
 import { areaKey, type Position } from "../runtime-client.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
-import { FENCED, PenReadRuntime, SECOND_GATE, SECOND_PEN, fencedRuntime, withSecondRing } from "./pen-census-fixtures.test.ts";
+import { FENCED, PenReadRuntime, SECOND_GATE, SECOND_PEN, fencedRuntime, shutAt, shutOnUse, withSecondRing } from "./pen-census-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -39,24 +39,9 @@ function holdingWheat(runtime: PenReadRuntime): PenReadRuntime {
   return runtime;
 }
 
-/** The use of `use_gate` shuts the cell it is sent to. */
-function shutOnUse(runtime: PenReadRuntime): PenReadRuntime {
-  runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
-  return runtime;
-}
-
-/** A step's end with the bot at `position`: the watch's shut and the lines it logged. */
-async function shutAt(runtime: PenReadRuntime, watch: PenGateWatch, pens: readonly KnownPen[], position: Position, signal = new AbortController().signal) {
-  runtime.snapshot = { ...runtime.snapshot, position, dimension: OVERWORLD };
-  const after = await runtime.status();
-  const lines: string[] = [];
-  const result = await watch.shut(contextFor(runtime, { signal }), pens, after, (line) => { lines.push(line); });
-  return { result, lines };
-}
-
 /** A step's end as the step runner makes it: the watch's shut, then its gate-left read, the clause the step's record takes. */
 async function endAt(runtime: PenReadRuntime, watch: PenGateWatch, pens: readonly KnownPen[], position: Position, signal = new AbortController().signal) {
-  const shut = await shutAt(runtime, watch, pens, position, signal);
+  const shut = await shutAt(runtime, watch, pens, position, { signal });
   const after = await runtime.status();
   const left = await watch.leftOpen(contextFor(runtime, { signal }), pens, after, () => {});
   return { ...shut, left };
@@ -285,7 +270,7 @@ for (const [name, cut] of WITHIN_CUTS) {
     const watch = new PenGateWatch();
     await endAt(runtime, watch, [COW_PEN], INSIDE);
     cut(runtime, controller);
-    await shutAt(runtime, watch, [COW_PEN], OUTSIDE, controller.signal);
+    await shutAt(runtime, watch, [COW_PEN], OUTSIDE, { signal: controller.signal });
     assert.equal(runtime.openCells.get(GATE_KEY), true, "the gate still reads open after the cut");
     const sameEnd = await runtime.status();
     assert.equal(await watch.leftOpen(contextFor(runtime), [COW_PEN], sameEnd, () => {}), null, "within reach the clause waits for an end beyond reach");
@@ -315,4 +300,69 @@ test("control: a gate read shut within reach forgets the pen, so a later open ga
   await shutAt(runtime, watch, [COW_PEN], OUTSIDE);
   runtime.openCells.set(GATE_KEY, true);
   assert.equal((await endAt(runtime, watch, [COW_PEN], FAR)).left, null);
+});
+
+/** A step runner for `pen` (kept seen, or none) and a chosen collect_block step: `stepAt` runs it from `start`, `during` inside it, and returns its run and record. */
+function stepRig(runtime: PenReadRuntime, clock: ReturnType<typeof createFakeClock>, pen: KnownPen | null) {
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: (_line: string) => {} };
+  const body = new Body(runtime, options.log, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  if (pen !== null) memory.keepSeen(pen);
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = newWork({ text: "tend the cows", requester: null, purpose: null });
+  const chosen: StepDecision = { kind: "step", thought: "", step: { skill: "collect_block", block: "oak_log", count: 1 } };
+  const stepAt = async (start: Position, during?: () => void) => {
+    runtime.snapshot = { ...runtime.snapshot, position: start, dimension: OVERWORLD };
+    if (during !== undefined) runtime.succeedEffects.collect_block = during;
+    else delete runtime.succeedEffects.collect_block;
+    const before = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+    const record = await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+    return { run, record };
+  };
+  return { work, stepAt };
+}
+
+test("R5: a step that walks in and is cut inside its pen with the gate open: the next step's end away from the pen names the gate, and a step to the gate shuts it", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = shutOnUse(holdingWheat(fencedRuntime(true)));
+  const rig = stepRig(runtime, clock, COW_PEN);
+  // The start read is outside the pen: only the end read, taken after the walk in, can note it.
+  const cut = await rig.stepAt(OUTSIDE, () => {
+    runtime.snapshot = { ...runtime.snapshot, position: INSIDE };
+    rig.work.step?.abort();
+  });
+  assert.equal(cut.record?.detail.includes("was left open"), false, "the cut step names nothing");
+  const away = await rig.stepAt(FAR);
+  assert.ok(away.record?.detail.endsWith(`; ${LEFT}`), `the record's detail ends with the clause, got: ${away.record?.detail}`);
+  await rig.stepAt(OUTSIDE);
+  assert.equal(runtime.openCells.get(GATE_KEY), false, "a step to the gate shuts it");
+});
+
+test("R6: a step that throws inside its pen: the next step's start reads the bot inside, and its end away from the pen names the gate", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = shutOnUse(holdingWheat(fencedRuntime(true)));
+  const rig = stepRig(runtime, clock, COW_PEN);
+  runtime.throwNext.collect_block = "the connection broke";
+  const thrown = await rig.stepAt(INSIDE);
+  assert.equal(thrown.run.result.status, "failed");
+  const away = await rig.stepAt(INSIDE, () => { runtime.snapshot = { ...runtime.snapshot, position: FAR }; });
+  assert.ok(away.record?.detail.endsWith(`; ${LEFT}`), `the record's detail ends with the clause, got: ${away.record?.detail}`);
+  await rig.stepAt(OUTSIDE);
+  assert.equal(runtime.openCells.get(GATE_KEY), false, "a step to the gate shuts it");
+});
+
+test("R11: a pen whose size the plan refuses is noted without a throw: the step's record is the one it has with no pen kept", async () => {
+  const SMALL: KnownPen = { ...COW_PEN, size: 2 };
+  const recordAway = async (pen: KnownPen | null) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const runtime = holdingWheat(fencedRuntime(true));
+    const rig = stepRig(runtime, clock, pen);
+    await rig.stepAt(INSIDE, () => rig.work.step?.abort());
+    return (await rig.stepAt(FAR)).record?.detail;
+  };
+  assert.equal(await recordAway(SMALL), await recordAway(null));
 });

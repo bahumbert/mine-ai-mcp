@@ -1353,8 +1353,8 @@ test("cull: a refused use_gate: its text in the answer, the kills kept", async (
   const refusal = useGateOutcomes.outOfReach(PAIR.gates[0]!, 7);
   rigged.runtime.failNext.use_gate = { error: refusal };
   assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", detail: `culled 3 cow, got 3 beef; 2 grown and 1 young left; the gates of your pen could not be shut: ${refusal}` });
-  assert.equal(calls(rigged.runtime, "use_gate").length, 1, "no retry");
-  assert.equal(rigged.runtime.openCells.get(keyOf(PAIR.gates[0]!)), true, "the refused gate stays open");
+  assert.deepEqual(calls(rigged.runtime, "use_gate"), gateInputs(PAIR.gates), "one use per open gate: the refused one is not tried twice, the other is still shut");
+  assert.deepEqual(PAIR.gates.map((gate) => rigged.runtime.openCells.get(keyOf(gate))), [true, false], "the refused gate stays open, the other is shut");
 });
 
 test("cull: a failed walk out names the gate left open and the bot still inside", async () => {
