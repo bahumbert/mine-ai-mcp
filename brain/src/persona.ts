@@ -59,6 +59,13 @@ const ownCombatStances = z.record(z.string().regex(/^[a-z][a-z0-9_]{1,23}$/u, "a
   .refine((stances) => Object.keys(stances).length <= 6, "a persona has at most 6 own stances")
   .refine((stances) => new Set(Object.keys(stances).map(normaliseStanceName)).size === Object.keys(stances).length, "two own stances are equal after normalisation");
 
+/** The work-loop and chat budgets that became fixed values (`engine-settings.ts`): a file that still names one is refused. */
+type FixedSettingName = "signLineChars" | "maxStepsPerObjective" | "maxSameStepInARow" | "maxSkillFailuresInARow" | "restAfterStopSeconds" | "narrateEverySeconds" | "chatBurstMs";
+
+/** A setting that became a fixed value: a file that still names it is refused with the reason. */
+const fixedNow = (key: FixedSettingName) =>
+  z.never({ error: `${key} is fixed at ${ENGINE_SETTINGS[key]} for every character now: delete the line` }).optional();
+
 /** A feeling's pull in the activity draw: 0 (never) to 10. */
 const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).default(fallback);
 
@@ -99,29 +106,18 @@ export const personaSchema = z.strictObject({
   settings: z.strictObject({
     /** The combat stance it starts with: a built-in or one of its own, by name (normalised names match too). */
     combatStance: z.string().default("balanced"),
-    signLineChars: z.number().int().min(5).max(45).default(15),
     /** Model calls per minute for its own goal; orders and chat are never held back. */
     goalCallsPerMinute: z.number().int().min(1).max(120).default(6),
-    /** Steps one objective may take before the character gives it up. */
-    maxStepsPerObjective: z.number().int().min(1).max(500).default(40),
-    /** The same step ending the same way this many times in a row means it is going nowhere: it gives the objective up. */
-    maxSameStepInARow: z.number().int().min(2).max(50).default(3),
     /** Removed (owner, 2026-10-10: a step stops when it gains nothing, not on the clock); persona files that still carry it parse. */
     maxStepMinutes: z.number().optional(),
-    /**
-     * One skill failing this many times in a row, whatever its input, means it is going round in circles (live
-     * 2026-10-07: explore failed in every direction in turn for 12 minutes): it gives the objective up.
-     */
-    maxSkillFailuresInARow: z.number().int().min(2).max(50).default(6),
-    /** After a "stop", how long it rests before going back to its own goal. */
-    restAfterStopSeconds: z.number().int().min(0).max(3_600).default(60),
-    /** Working on an order, at most one line about what it does now every this many seconds (0: at each change); a fact that asks something of a player is said at once. */
-    narrateEverySeconds: z.number().int().min(0).max(3_600).default(30),
-    /**
-     * Lines from one player less than this many ms apart are read together as one message and get one answer (spec
-     * 2026-10-09-chat-handling); 0 reads every line alone. Every reply waits at least this long after the last line.
-     */
-    chatBurstMs: z.number().int().min(0).max(10_000).default(1_500),
+    /** The fixed budgets, refused here with the reason (plan 2026-12-22-persona-older-settings). */
+    signLineChars: fixedNow("signLineChars"),
+    maxStepsPerObjective: fixedNow("maxStepsPerObjective"),
+    maxSameStepInARow: fixedNow("maxSameStepInARow"),
+    maxSkillFailuresInARow: fixedNow("maxSkillFailuresInARow"),
+    restAfterStopSeconds: fixedNow("restAfterStopSeconds"),
+    narrateEverySeconds: fixedNow("narrateEverySeconds"),
+    chatBurstMs: fixedNow("chatBurstMs"),
     /**
      * Whose word may make it let go of what it has (spec 2026-11-18-destructive-order-checks A, `order-consent.ts`): on
      * anyone else's it releases no area that is not theirs, keeps its house, and gives or drops at most a share of each item.
@@ -180,16 +176,16 @@ export const personaSchema = z.strictObject({
   "settings.combatStance names no built-in or own stance",
 ).transform(({ listensTo: _gone, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
-  const engine = structuredClone(ENGINE_SETTINGS);
+  const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
   return {
     ...persona,
     settings: {
       ...settings,
-      chat: engine.chat,
-      safety: { ...engine.safety, ...settings.safety },
-      conversation: { ...engine.conversation, ...settings.conversation },
-      relations: { ...engine.relations, ...settings.relations },
+      ...fixed,
+      safety: { ...safety, ...settings.safety },
+      conversation: { ...conversation, ...settings.conversation },
+      relations: { ...relations, ...settings.relations },
     },
   };
 });

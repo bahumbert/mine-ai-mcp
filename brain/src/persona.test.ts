@@ -9,7 +9,7 @@ import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { ENGINE_SETTINGS } from "./engine-settings.ts";
-import { loadPersona, personaSchema, personaSkills, preferencesSchema } from "./persona.ts";
+import { loadPersona, personaSchema, personaSkills, preferencesSchema, type Persona } from "./persona.ts";
 
 /** The characters are not shipped with the code (`personas/`): checked only where they are present. */
 const PERSONAS = new URL("../../personas/", import.meta.url);
@@ -19,8 +19,6 @@ const noPersonas = { skip: existsSync(PERSONAS) ? false : "no personas/ in this 
 test("sign line length defaults to 15", () => {
   const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
   assert.equal(personaSchema.parse(base).settings.signLineChars, 15);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { signLineChars: 4 } }).success, false);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { signLineChars: 46 } }).success, false);
 });
 
 test("food reserve accepts whole points from 0 to 64", () => {
@@ -327,12 +325,44 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 44);
+  assert.equal(paths.length, 51);
   for (const path of paths) {
     const pick = path.reduce<unknown>((inner, key) => (inner as Record<string, unknown>)[key], ENGINE_SETTINGS);
     const refused = personaSchema.safeParse({ ...fixtureBase, settings: settingsAt(path, pick) }).success === false;
     assert.ok(refused, `a file naming ${path.join(".")} is refused`);
   }
+});
+
+test("a file that names a budget that became fixed is told so", () => {
+  const engine: Record<string, unknown> = ENGINE_SETTINGS;
+  const fixedKeys = Object.keys(engine).filter((key) => typeof engine[key] === "number");
+  assert.equal(fixedKeys.length, 7);
+  for (const key of fixedKeys) {
+    const result = personaSchema.safeParse({ ...fixtureBase, settings: { [key]: engine[key] } });
+    assert.equal(result.success, false, key);
+    if (result.success) continue;
+    assert.equal(result.error.issues.length, 1, key);
+    assert.deepEqual(result.error.issues[0]?.path, ["settings", key], key);
+    assert.equal(result.error.issues[0]?.message, `${key} is fixed at ${engine[key]} for every character now: delete the line`, key);
+  }
+});
+
+test("a file naming a fixed budget is refused by the loader with the reason", () => withFixtureFolder(async (folder) => {
+  const path = join(folder, "fixed.json");
+  await writeFile(path, JSON.stringify({ ...fixtureBase, settings: { chatBurstMs: 0 } }));
+  await assert.rejects(loadPersona(path), /\[PERSONA_INVALID\].*chatBurstMs is fixed at 1500 for every character now: delete the line/su);
+}));
+
+test("a parsed persona holds the fixed budgets, whatever its file", () => {
+  const settings = personaSchema.parse(fixtureBase).settings;
+  assert.deepEqual(
+    { signLineChars: settings.signLineChars, maxStepsPerObjective: settings.maxStepsPerObjective, maxSameStepInARow: settings.maxSameStepInARow, maxSkillFailuresInARow: settings.maxSkillFailuresInARow, restAfterStopSeconds: settings.restAfterStopSeconds, narrateEverySeconds: settings.narrateEverySeconds, chatBurstMs: settings.chatBurstMs, goalCallsPerMinute: settings.goalCallsPerMinute },
+    { signLineChars: 15, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 60, narrateEverySeconds: 30, chatBurstMs: 1_500, goalCallsPerMinute: 6 },
+  );
+  assert.equal(personaSchema.parse({ ...fixtureBase, settings: { goalCallsPerMinute: 2 } }).settings.goalCallsPerMinute, 2);
+  // Type level: a fixed budget of a parsed persona is a number, so the readers' arithmetic holds (checked by `bun run check`).
+  const chatBurstIsNumber: Persona["settings"]["chatBurstMs"] extends number ? true : never = true;
+  assert.equal(chatBurstIsNumber, true);
 });
 
 test("a persona file sets its sociability, temperament and trusted names, and keeps the fixed values", () => {

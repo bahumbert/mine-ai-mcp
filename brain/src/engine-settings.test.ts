@@ -4,7 +4,9 @@ import { ENGINE_SETTINGS, engineSettingsSchema } from "./engine-settings.ts";
 
 test("the fixed values are the ones every character ran on", () => {
   assert.deepEqual(ENGINE_SETTINGS, {
-    chat: { burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 },
+    signLineChars: 15, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 60,
+    narrateEverySeconds: 30, chatBurstMs: 1_500,
+    chat:{ burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 },
     safety: { untrustedShare: 0.25, untrustedWindowMinutes: 30 },
     conversation: {
       checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60,
@@ -24,6 +26,17 @@ test("the fixed values are the ones every character ran on", () => {
 
 test("the moved bounds still refuse and accept what they did", () => {
   const ok = (value: object) => engineSettingsSchema.safeParse(value).success;
+  // Each budget: one below its minimum is refused, the minimum and the maximum are accepted, one above the maximum is refused.
+  const bounds: [string, number, number][] = [
+    ["signLineChars", 5, 45], ["maxStepsPerObjective", 1, 500], ["maxSameStepInARow", 2, 50], ["maxSkillFailuresInARow", 2, 50],
+    ["restAfterStopSeconds", 0, 3_600], ["narrateEverySeconds", 0, 3_600], ["chatBurstMs", 0, 10_000],
+  ];
+  for (const [key, min, max] of bounds) {
+    assert.equal(ok({ [key]: min - 1 }), false, `${key} ${min - 1} refused`);
+    assert.equal(ok({ [key]: min }), true, `${key} ${min} accepted`);
+    assert.equal(ok({ [key]: max }), true, `${key} ${max} accepted`);
+    assert.equal(ok({ [key]: max + 1 }), false, `${key} ${max + 1} refused`);
+  }
   assert.equal(ok({ conversation: { groupReplyJitterMs: [5, 1] } }), false);
   assert.equal(ok({ conversation: { gistLines: 11 } }), false);
   assert.equal(ok({ conversation: { gistLines: 201 } }), false);

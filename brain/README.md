@@ -21,7 +21,7 @@ code gives basic functions, settings and safety checks, the models decide.
    (it takes the request on now) or `later` (only when the player says it can wait, or while it works for someone
    ranked above them), restating what the player asked in one standalone
    sentence. Whether to accept, and when, is its call, guided by the init prompt. Lines of one player less than
-   `settings.chatBurstMs` apart (default 1500; 0 reads each alone) are read together as one message; a reply whose
+   1.5 seconds apart (`chatBurstMs` in `src/engine-settings.ts`, fixed) are read together as one message; a reply whose
    speaker said something more while the model thought is dropped unspoken and the newest lines are read next. A
    whisper is answered by whisper (and so is the order it gives); an answer over 256 characters goes out as two lines.
    The code gives the model facts about the chat (who the speaker just spoke to) before the call and sends a reply
@@ -29,11 +29,11 @@ code gives basic functions, settings and safety checks, the models decide.
 3. **Objective stack**: what it takes on now goes on top; whatever was running is set aside (its step stops) and
    resumes afterwards; `later` goes just below the top, but only behind work done for someone: over its own goal a
    player's request always goes on top (owner rule; the model answered `later` anyway once). `stop` clears the stack and it rests
-   `settings.restAfterStopSeconds` before its own goal again.
+   60 seconds (`restAfterStopSeconds`, fixed) before its own goal again.
 4. **Work tier** (action model): one step at a time towards the top objective. Each call sees the situation, the
    objective and who asked, what was set aside, and the last steps with their outcomes; it answers a step, `done`
    or `give_up` (why). Code runs the step and feeds the result back; the chat tier narrates how an order ended. The
-   same step ending the same way `settings.maxSameStepInARow` times in a row (default 3) ends the objective as
+   same step ending the same way 3 times in a row (`maxSameStepInARow`, fixed) ends the objective as
    failed, so a model that keeps retrying never spins until the step cap.
 5. **Goal tier** (planner model): with nothing to do, picks the next concrete objective towards its own goal, at most
    `settings.goalCallsPerMinute` model calls a minute for its own work (orders and chat are never held back). It
@@ -115,7 +115,7 @@ come back is the model's choice.
 ## Run
 
 Characters are not shipped with the code: write one per character as `personas/<id>.json` at the repository root
-(schema: `personaSchema` in `src/persona.ts`). The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) are fixed in `src/engine-settings.ts`; of these groups a persona file sets only `settings.conversation.sociability`, `settings.relations.temperament` (its `sensitivity` scales every score change) and `settings.safety.trusted`.
+(schema: `personaSchema` in `src/persona.ts`). The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `settings.conversation.sociability`, `settings.relations.temperament` (its `sensitivity` scales every score change) and `settings.safety.trusted`; a file that still names one of the budgets is refused with the reason.
 
 A Minecraft server and one host per bot running (see the main README), e.g.:
 

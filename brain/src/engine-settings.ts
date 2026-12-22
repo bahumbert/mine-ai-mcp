@@ -1,9 +1,10 @@
-// The fixed engine values (chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
+// The fixed engine values (work-loop and chat budgets, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
 import { z } from "zod";
 
 /**
- * The Phase 5 engine values every character runs on: a persona file sets none of them (plan
- * 2026-12-22-persona-engine-settings, D1). The few a file may still set are in `persona.ts`, beside their schema.
+ * The engine values every character runs on: a persona file sets none of them (plans
+ * 2026-12-22-persona-engine-settings and 2026-12-22-persona-older-settings). The few a file may still set are in
+ * `persona.ts`, beside their schema.
  */
 
 /** The longest window an untrusted speaker's gives are counted over: a day; the tally forgets anything older. */
@@ -12,8 +13,28 @@ export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
 /** The points one kind of relations event moves a score by: a whole number, -100 to 100. */
 const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).default(fallback);
 
-/** The fixed engine settings: chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
+/** The fixed engine settings: the work-loop and chat budgets, and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
 export const engineSettingsSchema = z.strictObject({
+  /** Sign line width in characters: the same sign for every character (15 is the owner's value; spec 2026-11-15-p4-21-signs). */
+  signLineChars: z.number().int().min(5).max(45).default(15),
+  /** Steps one objective may take before the character gives it up. */
+  maxStepsPerObjective: z.number().int().min(1).max(500).default(40),
+  /** The same step ending the same way this many times in a row means it is going nowhere: it gives the objective up. */
+  maxSameStepInARow: z.number().int().min(2).max(50).default(3),
+  /**
+   * One skill failing this many times in a row, whatever its input, means it is going round in circles (live
+   * 2026-10-07: explore failed in every direction in turn for 12 minutes): it gives the objective up.
+   */
+  maxSkillFailuresInARow: z.number().int().min(2).max(50).default(6),
+  /** After a "stop", how long it rests before going back to its own goal. */
+  restAfterStopSeconds: z.number().int().min(0).max(3_600).default(60),
+  /** Working on an order, at most one line about what it does now every this many seconds (0: at each change); a fact that asks something of a player is said at once. */
+  narrateEverySeconds: z.number().int().min(0).max(3_600).default(30),
+  /**
+   * Lines from one player less than this many ms apart are read together as one message and get one answer (spec
+   * 2026-10-09-chat-handling); 0 reads every line alone. Every reply waits at least this long after the last line.
+   */
+  chatBurstMs: z.number().int().min(0).max(10_000).default(1_500),
   /** Bounds a player's chat flood puts on what the chat tier reads (spec 2026-11-18-chat-flood-bounds D1, D4). */
   chat: z.strictObject({
     /** A waiting message holds at most this many lines; older ones are left out and counted. */
