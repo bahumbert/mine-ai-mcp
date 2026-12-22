@@ -20,6 +20,7 @@ import type { SkillResult } from "../skills.ts";
 import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { AgentOptions } from "../agent.ts";
+import { errandStep } from "./trade-errand.ts";
 import type { Work } from "./work.ts";
 
 /** A player heard this recently (ms) can be gone and chat with. */
@@ -154,8 +155,9 @@ export async function socialiseStep(host: TradeWorkHost, work: Work): Promise<vo
   return routineStep(host, work, "socialising", `chat with ${partner}`, { skill: "socialise", partner }, (base) => socialise({ ...base, partner, openFacts }));
 }
 
-/** The step of a `trading` objective of its own: relations/trading.ts asks a partner for the items it lacks. */
+/** The step of a `trading` objective of its own: relations/trading.ts asks a partner for the items it lacks; an order's errand has its own terms. */
 export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> {
+  if (work.objective.errand !== undefined) return errandStep(host, work, work.objective.errand);
   const trades = host.relations?.trades;
   if (host.talks === null || trades === undefined) return host.finish(work, "failed", "trading is off");
   // A trade agreed since the objective began (the talk's hand-off interrupted this step) met it: no second talk.
@@ -184,7 +186,7 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
 }
 
 /** Runs a conversation routine as the objective's step: journals it, counts its time for `activity`, ends the objective with its result. */
-async function routineStep(host: TradeWorkHost, work: Work, activity: "socialising" | "trading", label: string, input: Record<string, string>, run: (base: Omit<SocialiseDeps, "partner" | "openFacts"> & { readonly sinceMonotonic: number }) => Promise<SkillResult>): Promise<void> {
+export async function routineStep(host: TradeWorkHost, work: Work, activity: "socialising" | "trading", label: string, input: Record<string, string>, run: (base: Omit<SocialiseDeps, "partner" | "openFacts"> & { readonly sinceMonotonic: number }) => Promise<SkillResult>): Promise<void> {
   const { persona, runtime, log } = host.options;
   const talks = host.talks!;
   const controller = new AbortController();
@@ -215,7 +217,7 @@ async function routineStep(host: TradeWorkHost, work: Work, activity: "socialisi
   const outcome = result.status === "stopped" ? "interrupted" : result.status;
   const detail = result.status === "stopped" ? "an order came first" : result.detail;
   host.memory.spent({ activity, purpose: activity, ended: new Date().toISOString(), minutes: ms / 60_000 }, ms >= MIN_RECORDED_MS);
-  host.options.journal?.({ kind: "step", objective: work.objective.text, requester: null, step: label, input, thought: "", outcome, detail, ms, activity, purpose: activity });
+  host.options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input, thought: "", outcome, detail, ms, activity, purpose: activity });
   host.journalState(null);
   log(`  -> ${label}: ${outcome}: ${detail}`);
   // Set aside (a member's favour, a night) it stays on the stack and runs again; stopped and removed, it ends here.

@@ -49,8 +49,12 @@ export interface SocialiseDeps {
   readonly limits: { readonly openingDistance: number; readonly talkRange: number; readonly maxMinutes: number };
   /** When the objective started, as a wall time (a talk's `endedAt` is one): a talk with the partner that ended since is the one it came for. */
   readonly since: number;
+  /** A talk that ended is never the one it came for: the order for a trade errand came in one its partner may have been named into. */
+  readonly newTalk?: true;
   /** How long a deliberate opening waits for the model, a conversation slot or the bot's own talk (real time); default none. */
   readonly openWaitMs?: number;
+  /** Run once its own opening line went out to a partner in earshot (a trade errand proposes its terms then). */
+  readonly opened?: (snapshot: BotSnapshot) => Promise<void>;
   /** Monotonic: the call's wait deadline; default {@link monotonicClock}. */
   readonly clock?: Clock;
 }
@@ -82,7 +86,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const clock = deps.clock ?? monotonicClock;
   const stopped: SkillResult = { status: "stopped" };
   // Set aside while it talked and back with the conversation over: it talked, it opens nothing new.
-  if (talks.current === null) {
+  if (talks.current === null && deps.newTalk !== true) {
     const earlier = talks.lastTalk(partner);
     if (earlier !== null && earlier.endedAt >= since) return talked(earlier, partner);
   }
@@ -115,6 +119,8 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     // Opened while they came (or by their own line): nothing more to say first.
   } else if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) {
     return signal.aborted ? stopped : noOpening(talks, partner);
+  } else {
+    await deps.opened?.(snapshot);
   }
   if (signal.aborted) return stopped;
   // Stay with them until the conversation ends: the follow step is aborted as soon as the record is gone.

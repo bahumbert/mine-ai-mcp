@@ -163,7 +163,7 @@ export class LlmMind implements Mind {
       const notHers = listenerHold.check(reply.route, to, speaksToHer);
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
-      const falseYes = requestHold.check(reply.route, carriesTrade(input, reply));
+      const falseYes = requestHold.check(reply, carriesTrade(input, reply));
       // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
       // though the rule says so). The model judges its own line, in the language it wrote it.
       if (reply.route === "act" && reply.starts_now === false) {

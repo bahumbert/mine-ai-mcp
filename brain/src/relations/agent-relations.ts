@@ -6,7 +6,7 @@ import { manhattan } from "../conversation/state.ts";
 import { monotonicClock, realClock, type Clock } from "../conversation/socialise.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { memoryNote, relationContextPrefix, relationNotesQuery, type Memory, type Recalled } from "../memory.ts";
-import type { ChatDecision, ChatInput, Mind } from "../mind.ts";
+import type { ChatDecision, ChatInput, Mind, TradeDecision } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -113,7 +113,9 @@ export class AgentRelations {
     const mine = this.book.get(speaker);
     // A name the persona lists in `authority` is never rolled (owner 2026-12-22): `obeys` has nothing for it, so its order is taken.
     const rolled = this.deps.persona.authority.some((name) => same(name, speaker)) ? null : this.rollFor(speaker);
-    const refusing = rolled === null || rolled.mood.obeys ? "" : notObeyingLine(speaker, rolled.current);
+    const refused = rolled !== null && !rolled.mood.obeys ? rolled : null;
+    const refusing = refused === null ? "" : notObeyingLine(speaker, refused.current);
+    if (refused !== null) this.deps.log(`${speaker}'s requests are turned down for now: rated ${Math.round(refused.current)}, chance ${Math.round(refused.mood.chance * 100)} %, rolled no`);
     const offer = this.deps.board?.offerFrom(speaker, this.deps.persona.username);
     const theirOffer = offer === undefined ? "" : openOfferLine(speaker, offer, snapshot.inventory, stock.near);
     // What an own chest holds is not lacking: it is fetched, not traded for.
@@ -122,7 +124,7 @@ export class AgentRelations {
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
     return {
       block: [this.trades.block(partners, lacks), ownChestsLines(stock), theirOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
-      tradeOn: true, ...(!mood.obeys && { refuses: true as const }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(offer !== undefined && { seenOfferId: offer.id }),
+      tradeOn: true, ...(refused !== null && { refuses: true as const }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(offer !== undefined && { seenOfferId: offer.id }),
     };
   }
 
@@ -209,6 +211,11 @@ export class AgentRelations {
     const line = { fromAgent: input.fromAgent === true, addressed: input.message.addressed === true };
     const judge: RefusedTrade["judge"] = ({ give, get }, snapshot) => mind.judgeSwap({ persona, give, get, snapshot, lacks: lacks(snapshot.inventory), line }, o.signal);
     return resendRefusedTrade({ mind, judge, input, first, trades: this.trades, log: this.deps.log, fresh: () => this.deps.runtime.status(), stored: async (snapshot) => (await this.ownStock(snapshot)).near, ...o });
+  }
+
+  /** Why this swap cannot be proposed to `partner` now, else null. */
+  async whyNoTrade(trade: TradeDecision, partner: string, snapshot: BotSnapshot): Promise<string | null> {
+    return this.trades.checkDecision(trade, partner, snapshot, (await this.ownStock(snapshot)).near);
   }
 
   /** The trade a decision carries becomes a trade (its line was spoken already); its id when one was proposed or agreed, else null. `seen` is what the answered line was read against. */

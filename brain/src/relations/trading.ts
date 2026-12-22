@@ -313,6 +313,8 @@ export interface TradeRoutineDeps extends Omit<SocialiseDeps, "openFacts"> {
   readonly want: readonly string[];
   /** With no `want`: the items a partner said it needs, offered instead of the bag. */
   readonly offer?: readonly string[];
+  /** The exact swap it was sent to propose, told to the lines it says. */
+  readonly terms?: Pick<Trade, "give" | "get">;
   readonly asks: TradeAsks;
   readonly trades: Pick<TradeController, "latestWith">;
   readonly openFacts: Omit<OpenFacts, "snapshot" | "intent">;
@@ -342,11 +344,11 @@ export async function tradeRoutine(deps: TradeRoutineDeps): Promise<SkillResult>
   const { near } = self === undefined ? NO_STOCK : await readOwnStock(runtime, self, snapshot);
   const tradable = withStored(snapshot.inventory, near);
   const offer = deps.want.length === 0 && deps.offer !== undefined ? deps.offer.map((item) => ({ item, count: carriedOf(tradable, item) })) : offerFrom(tradable, want);
-  const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer };
+  const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer, ...(deps.terms !== undefined && { terms: deps.terms }) };
   // The intent reaches a line whichever way the talk starts: in the opening, or in her reply to a talk already open.
   talks.carryIntent(partner, intent);
   try {
-    const talk = (from: number) => socialise({ ...deps, since: from, openWaitMs: OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
+    const talk = (from: number) => socialise({ ...deps, since: from, openWaitMs: deps.openWaitMs ?? OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
     // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come is a miss like one who never let the bot ask; a model with nothing to say is neither.
     const noTalk = (talked: SkillResult & { status: "failed" }): SkillResult => {
       if (talked.reason === "did_not_come") asks.refused.missed(partner, want, now());

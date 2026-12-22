@@ -114,9 +114,10 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
 function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome, whisperTo: string | null, world: BotSnapshot): void {
   const { decision, lineDecision, routed, tradeId } = line;
   const { log, persona } = host.options;
-  const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }) };
+  const { errand } = decision;
+  const asked = { text: decision.request, requester: message.username, purpose: errand === undefined ? offeredActivity(decision.work) : "trading" as const, ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }), ...(errand !== undefined && { errand }) };
   // No trade errand across the map: a bot out of reach is told to come (relations block); players are obeyed at any distance.
-  if (asked.purpose === "trading" && isOtherAgent(host, message.username) && !reachOf(message.username, world, persona.settings.relations.tradeReach).inReach) {
+  if (errand === undefined && asked.purpose === "trading" && isOtherAgent(host, message.username) && !reachOf(message.username, world, persona.settings.relations.tradeReach).inReach) {
     log(`not taken: ${message.username} is too far away to trade with (${JSON.stringify(decision.request)})`);
     return;
   }

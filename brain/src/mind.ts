@@ -158,6 +158,11 @@ export interface TradeDecision {
   readonly first: "me" | "them";
 }
 
+/** A swap the speaker sends the character to make with someone else, in the character's own terms. */
+export interface TradeErrand extends Omit<TradeDecision, "action"> {
+  readonly partner: string;
+}
+
 export interface ChatDecision {
   /** In-character reply spoken right away; empty means stay silent. */
   readonly say: string;
@@ -187,6 +192,8 @@ export interface ChatDecision {
   readonly close?: boolean;
   /** A swap of items the line proposes, accepts, declines or cancels; only read when `ChatInput.relations.tradeOn`. */
   readonly trade?: TradeDecision;
+  /** For `act` and `later`: the request is to go and make this swap with someone else than the speaker; never set with `trade`. */
+  readonly errand?: TradeErrand;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
   /** The trade of the book the line's propose or accept only repeated: it is no longer in `trade`, and an order to hand its items over is no new one. */
@@ -215,6 +222,8 @@ export interface Objective {
   readonly handoff?: Handoff;
   /** Taken from a line whose propose or accept was refused: its gives to the requester are refused (spec 2026-11-08-trading-p2-fixes D2). */
   readonly tradeCameToNothing?: true;
+  /** An order to make this swap with someone else than who gave it: a code routine, like an own trading objective. */
+  readonly errand?: TradeErrand;
 }
 
 /** One step already taken for the current objective, as the work tier sees it. */
@@ -458,8 +467,8 @@ export interface OpeningInput {
   readonly calling: boolean;
   /** One summary line per nearby partner, with what they said they have against what the objective lacks. */
   readonly relations?: readonly string[];
-  /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. */
-  readonly intent?: { readonly kind: "trade"; readonly want: readonly string[]; readonly offer: readonly ItemCount[] };
+  /** The trading routine came to ask for these items and can offer these stacks; with nothing to ask for (`want` empty) it came to offer `offer`, which the partner said it needs. `terms`: it was sent to propose exactly this swap. */
+  readonly intent?: { readonly kind: "trade"; readonly want: readonly string[]; readonly offer: readonly ItemCount[]; readonly terms?: Pick<TradeDecision, "give" | "get"> };
 }
 
 export interface OpeningDecision {

@@ -18,7 +18,8 @@ const MAX_COUNT = 64;
 
 /** The chat system prompt's trade paragraph: the field and its mechanics, no rule on whom to trust or what to accept. */
 export function tradeInstructions(): string {
-  return `- "trade": optional, after "route": only when your line proposes, accepts, declines or cancels a swap of items with someone: {"action": "propose" | "accept" | "decline" | "cancel", "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them"}.
+  return `- "trade": optional, after "route": only when your line proposes, accepts, declines or cancels a swap of items with someone: {"action": "propose" | "accept" | "decline" | "cancel", "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them", "with": "<name>"}.
+  "with" is who you swap with: the one whose line you answer, or someone else when you are asked to go and trade with them; then "route" is "act" or "later", the terms are the ones you are asked to offer, and nothing is agreed with the one who asks. What you get comes from the one you swap with: you need not carry any of it.
   "give" is what you hand over and "get" what you receive: item ids (as in "Inventory") with counts of 1 to 64, at most ${MAX_SIDE_ENTRIES} entries each. "first" says who hands over first, you or them. A gift is "get": []. Say your offer in "say", in your own words: a trade exists only once both of you agreed in talk. If you agree to an offer you heard in someone's line, answer "accept" with the terms from your side: "give" is what they ask of you and "get" is what they offer you. When someone agrees in words to a proposal of yours that your "Open:" line shows with no answer yet, answer "accept" with its terms from your side: "give" is what you offered, "get" what you asked for; a trade already agreed needs no new "accept". "propose" is only for an offer of your own, or a counter-offer with different terms.
   You may refuse, ask for something else back, or ask them to give first; that is your choice, from what you know of them ("You and <name>" tells what you have been through together). Trade what you can spare: what your current objective lacks is listed, and you cannot hand over what you neither carry nor have in your own near chests (listed when you have some). Items are handed over by the one who gives; the other's side is seen arriving in their inventory. What was agreed and not paid is a broken promise you will remember. Your line is said before anything is handed over: never say you gave, dropped or handed over items unless your "Open:" line says you gave them; say what happens next instead. When your line accepts or proposes, nothing is handed over yet: whoever gives first hands over after your line is said, by itself, and the other side sees it arrive; say what will happen, not that it happened.
   Leave "trade" out when your line is no part of a swap.`;
@@ -128,6 +129,29 @@ export function parseTrade(raw: unknown): TradeDecision | null {
   return { action, give, get, first: first ?? "me" };
 }
 
+type SwapReader = Partial<Pick<ChatInput, "message" | "persona" | "snapshot">>;
+
+/** Who else than the speaker the reply's trade is "with": a player it knows of, as the game spells the name; null when it is the speaker (nobody named, itself or an unknown name included). */
+function otherPartner(raw: unknown, { message, persona, snapshot }: SwapReader): string | null {
+  const named = typeof raw === "object" && raw !== null ? text((raw as Record<string, unknown>).with, 64).toLowerCase() : "";
+  if (named === "" || named === message?.username.toLowerCase() || named === persona?.username.toLowerCase()) return null;
+  return snapshot?.players.find(({ username }) => username.toLowerCase() === named)?.username ?? null;
+}
+
+/**
+ * The swap of a reply: a trade with the speaker, or the errand of an order to trade with someone else (ticket #27: "go and
+ * offer Theo 8 logs for 2 iron" became a trade with who said it). A gift for someone else is no errand: the order gives it.
+ */
+function readSwapOf(raw: unknown, reader: SwapReader, route: unknown): Pick<ChatDecision, "trade" | "errand"> {
+  const trade = parseTrade(raw);
+  if (trade === null) return {};
+  const partner = otherPartner(raw, reader);
+  if (partner === null) return { trade };
+  const { action, give, get, first } = trade;
+  const sent = action === "propose" && give.length > 0 && get.length > 0 && (route === "act" || route === "later");
+  return sent ? { errand: { partner, give, get, first } } : {};
+}
+
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
 const words = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : []);
 
@@ -179,12 +203,11 @@ function parseMyRequest(raw: unknown): { n: number; answer: (typeof ANSWERS)[num
  * The relation fields of a chat reply (`trade`, `asks_of`, `asks_what`, `my_request`), read only when the trade field was
  * offered (`tradeOn`); the request answer only when a request was shown to be answered. Malformed fields are dropped and the line stands.
  */
-export function relationReplyFields(input: Pick<ChatInput, "relations">, reply: { readonly trade?: unknown; readonly asks_of?: unknown; readonly asks_what?: unknown; readonly my_request?: unknown }): Pick<ChatDecision, "trade" | "asksOf" | "asksWhat" | "myRequest"> {
+export function relationReplyFields(input: Pick<ChatInput, "relations"> & SwapReader, reply: { readonly route?: unknown; readonly trade?: unknown; readonly asks_of?: unknown; readonly asks_what?: unknown; readonly my_request?: unknown }): Pick<ChatDecision, "trade" | "errand" | "asksOf" | "asksWhat" | "myRequest"> {
   const { relations } = input;
   if (relations?.tradeOn !== true) return {};
-  const trade = parseTrade(reply.trade);
   const myRequest = (relations.requests?.length ?? 0) > 0 ? parseMyRequest(reply.my_request) : undefined;
-  return { ...(trade !== null && { trade }), ...parseAsks(reply.asks_of, reply.asks_what), ...(myRequest !== undefined && { myRequest }) };
+  return { ...readSwapOf(reply.trade, input, reply.route), ...parseAsks(reply.asks_of, reply.asks_what), ...(myRequest !== undefined && { myRequest }) };
 }
 
 /** One line per nearby partner for the opening request: their record, and what they said they have that the objective lacks. */

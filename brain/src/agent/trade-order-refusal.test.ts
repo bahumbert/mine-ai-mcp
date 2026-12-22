@@ -215,7 +215,8 @@ test("a narration of the partner's act is not taken during a trade", async (t) =
 
 test("a trade errand during a trade is not taken", async (t) => {
   const { agent, chat, events, logs } = duringTrade(t);
-  chat.reply({ say: "Fine.", route: "act", request: "trade with Lena", work: "trading" });
+  const errand = { say: "Fine.", route: "act", request: "trade with Lena", work: "trading" };
+  chat.reply(errand, errand); // trading with no terms goes back once
   await agent.handle(say("Theo", "Ayla, go trade with Lena"));
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.includes(NOT_TAKEN_OPEN("trade with Lena")), logs.join("\n"));

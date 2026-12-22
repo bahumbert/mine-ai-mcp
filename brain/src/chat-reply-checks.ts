@@ -1,4 +1,5 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
+import { parseActivity } from "./activities.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import type { ChatInput, MessageType, Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
@@ -75,7 +76,7 @@ export class ListenerHold {
  * trade is no order: the trade path decides it.
  */
 export class RequestHold {
-  private readonly sent = new Set<"turned down" | "at the cap">();
+  private readonly sent = new Set<"turned down" | "at the cap" | "swap without terms">();
 
   constructor(private readonly input: ChatInput) {}
 
@@ -85,13 +86,19 @@ export class RequestHold {
    * the order. Throws {@link SendBack} the first time, and once for the cap on open requests (spec
    * 2026-11-18-chat-flood-bounds D4).
    */
-  check(route: Route, carriesTrade: boolean): boolean {
+  check(reply: { readonly route: Route; readonly work: string; readonly trade?: unknown }, carriesTrade: boolean): boolean {
+    const { route } = reply;
     const { relations, speakerOrders, message } = this.input;
     // A stop never waits for a second answer, also when it carries a request (live t27j: the stop's own words): the agent refuses that request.
     if (relations?.refuses === true && !carriesTrade && (route === "act" || route === "later")) {
       if (this.sent.has("turned down")) return true;
       this.sent.add("turned down");
       throw new SendBack(`"${route}" is not open to you: you don't feel like doing what ${message.username} asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words`, "order-turned-down");
+    }
+    // The model's own reading, trading, with no "trade": the order would have no terms to propose (ticket #27: 4 of 27 orders to go and trade with someone).
+    if (relations?.tradeOn === true && (route === "act" || route === "later") && reply.trade === undefined && parseActivity(reply.work) === "trading" && !this.sent.has("swap without terms")) {
+      this.sent.add("swap without terms");
+      throw new SendBack(`you take on a swap ("work" is trading) but give no "trade": add it with what you give, what you get and "with" the name of who you swap with; if nothing is asked back it is no swap, so "work" is another kind or "none"`);
     }
     const atCap = this.sent.has("at the cap") ? null : orderCapSendBack(route, carriesTrade, speakerOrders, message.username);
     if (atCap === null) return false;

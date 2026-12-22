@@ -57,7 +57,8 @@ export function orderVerdict(relations: AgentRelations | null, decision: ChatDec
   const came = decision.tradeDropped === true || (tradeId === null && (action === "propose" || action === "accept"));
   const tradeLine = decision.trade !== undefined || decision.tradeDropped === true;
   const open = relations.tradeOpenWith(speaker);
-  const activity = purpose !== null && purpose !== "trading";
+  // A swap with someone else is no part of the speaker's trade.
+  const activity = decision.errand !== undefined || (purpose !== null && purpose !== "trading");
   if (!activity) {
     if (tradeLine) return { kind: "refused", log: `not taken: the line's trade with ${speaker} came to nothing (${request})` };
     if (open !== null) return { kind: "refused", log: `not taken: ${speaker} and I have trade ${open} open; its hand-off is how items move (${request})` };

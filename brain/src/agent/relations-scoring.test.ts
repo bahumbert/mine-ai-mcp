@@ -276,7 +276,7 @@ test("a partner beyond the seek reach is not drawn", onClock(async (clock, t) =>
 
 test("an order to trade from an agent 50 blocks away is still refused: the agreement reach stays 32 though the seek reach is 64", onClock(async (clock, t) => {
   const { events, logs, agent, chat } = chatFromFarAgent(t, 50);
-  chat.reply(ORDER);
+  chat.reply(ORDER, ORDER); // trading with no terms goes back once
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);
   assert.deepEqual(takenObjectives(events), []);
