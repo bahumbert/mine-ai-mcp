@@ -581,7 +581,7 @@ export function chatParts(input: ChatInput, canWait: boolean): PromptPart[] {
   const { message } = input;
   const channel = message.channel === "whisper" ? "whispers to you" : message.addressed ? "says in chat, naming you" : "says in chat";
   return [
-    ...situationParts(input.snapshot, input.activity, input.places, input.areas, namesToKeep(input), input.combatStance),
+    ...situationParts(input.snapshot, input.activity, input.places, input.areas, input.persona.username, namesToKeep(input), input.combatStance),
     // Her pen's census, so a question about her animals is answered from it (plan 2026-12-20-ranching-r1-fixes R6).
     { key: "pen", maxLevel: 0, render: () => input.pen === undefined ? "" : `Your pen: ${input.pen}` },
     // Live 2026-10-03, farming on her own goal: "I'll build it right after this harvest!" while taking the order on at

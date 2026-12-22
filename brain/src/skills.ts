@@ -120,6 +120,8 @@ export interface SkillContext {
   readonly penCensus?: () => Promise<CensusAnswer>;
   /** Told about the hole after its roof step, so the memory and monitor keep the newest shelter. */
   readonly rememberShelter?: (hole: ShelterHole) => void;
+  /** The hole she dug last, read only (spec s9 SF2): a walk that starts inside it opens her own plot's digs for itself. Absent: none. */
+  readonly shelter?: () => ShelterHole | null;
   /** The block names a till failed on, shared by every character: a farm site never has them as soil. */
   readonly soil?: TillFacts;
   /** The carried items its own work needs (set for its own objectives only): a drop of its own keeps them; an order drops anything asked. */

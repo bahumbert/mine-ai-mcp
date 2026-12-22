@@ -96,6 +96,52 @@ test("go_to x z sends the feet height's floor as near_y, above ground and underg
   }
 });
 
+// Spec s9 SF2: a walk that starts in the remembered hole sends `open_own_plots` (its own plot's digs are opened for it).
+const shelterHole = { x: 40, y: 66, z: 12, depth: 3, roofed: true, at: "2026-12-22 06:00" };
+
+// The walk asks the remembered hole (surface cell y 66) with its remembered depth; the hole's bounds are `isInShaft`'s
+// table (`shelter/spot.test.ts`).
+const HOLE_CASES = [
+  ["on the floor of the hole", 3, { x: 40.5, y: 63, z: 12.5 }, true],
+  ["one block under the floor", 3, { x: 40.5, y: 62, z: 12.5 }, false],
+  ["under the floor of a hole one cell deep", 1, { x: 40.5, y: 64, z: 12.5 }, false],
+] as const;
+
+for (const [what, depth, position, inside] of HOLE_CASES) {
+  test(`go_to x z from ${what} sends open_own_plots only when it starts inside the remembered hole`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { ...position } };
+    runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+    await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { shelter: () => ({ ...shelterHole, depth }) }));
+    const field = inside ? { open_own_plots: true } : {};
+    assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: Math.floor(position.y), open_floor: true, range: 1, ...field });
+  });
+}
+
+test("go_to with y from inside the remembered hole sends open_own_plots", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 40.5, y: 64, z: 12.5 } };
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+  await runStep({ skill: "go_to", x: 40, y: 64, z: 12 }, contextFor(runtime, { shelter: () => shelterHole }));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, y: 64, z: 12, range: 1, open_own_plots: true });
+});
+
+test("go_to with no remembered hole sends no open_own_plots", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 40.5, y: 64, z: 12.5 } };
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+  await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { shelter: () => null }));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: 64, open_floor: true, range: 1 });
+});
+
+test("go_to with y from the remembered hole whose status read throws still walks, without the field", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+  runtime.status = async () => { throw new Error("transport closed"); };
+  await runStep({ skill: "go_to", x: 40, y: 64, z: 12 }, contextFor(runtime, { shelter: () => shelterHole }));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, y: 64, z: 12, range: 1 });
+});
+
 test("go_to with y sends the block it names and no open_floor", async () => {
   const runtime = new FakeRuntime();
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, -41, 12.5) } };

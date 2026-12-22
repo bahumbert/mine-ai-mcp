@@ -258,12 +258,17 @@ test("the work tier sees the objective, who asked, what was set aside, places an
   action.reply({ step: { skill: "go_to", x: -4, y: 70, z: 0 } });
   await mind.next(workInput("go to the roof", {
     places: [house],
-    areas: [{ regionId: 2, label: "small medieval house", owner: "Ayla", min: { x: -6, y: 63, z: -3 }, max: { x: 0, y: 70, z: 3 } }],
+    areas: [
+      { regionId: 2, label: "small medieval house", owner: "Ayla", min: { x: -6, y: 63, z: -3 }, max: { x: 0, y: 70, z: 3 } },
+      // Spec s9 SF3: her own plot is her land (levelling, building, a shelter), not a place she never digs in.
+      { regionId: 1, label: "home", owner: "Ayla", plot: { kind: "home", centre: { x: -2, y: 64, z: 0 } }, min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 } },
+    ],
     paused: [{ text: "gather wood for my base", requester: null, purpose: null }],
     steps: [{ step: "go to Steve", outcome: "done", detail: "reached Steve" }],
   }), signal);
   const request = action.requests[0]?.[1]?.content ?? "";
   assert.match(request, /\n- Places you know: the small medieval house you built for Steve \(door -2 64 0 facing east; stand on its roof at -4 70 0\)\.\n/u);
+  assert.match(request, /\n- Your land \(you may level, build and shelter there, not gather\): #1 home \(-10 60 -10 to 10 74 10\)\.\n/u);
   assert.match(request, /\n- Protected areas \(you never dig or place blocks there\): #2 small medieval house \(owner Ayla, -6 63 -3 to 0 70 3\)\.\n/u);
   assert.match(request, /Objective \(asked by Steve\): "go to the roof"/u);
   assert.match(request, /Set aside until this one ends: "gather wood for my base"/u);

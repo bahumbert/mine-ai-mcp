@@ -424,12 +424,30 @@ export function pocketCells(spot: ShelterSpot): readonly Position[] {
   return spot.bed === undefined ? [] : pocketCellsOf(spot.x, spot.y, spot.z, spot.bed);
 }
 
+/** Her feet in the column of the surface cell `surface` and under it, however deep. */
+function isUnderSurface(position: Position, surface: Position): boolean {
+  return Math.floor(position.x) === surface.x && Math.floor(position.z) === surface.z && Math.floor(position.y) < surface.y;
+}
+
 /**
- * Whether `position` is in the shelter's hole: its column, with her feet in the dug cells; with a bed, also the
- * pocket's floor row (the cells she lies in, not its head row).
+ * Whether `position` is in the shaft of a hole `depth` cells deep dug from `surface`: under it, and not a whole block
+ * under the floor. A floor lower than a full block (soul sand, mud) leaves her feet inside that block; feet a block
+ * further down are in a cave under the hole.
+ */
+export function isInShaft(position: Position, surface: Position, depth: number): boolean {
+  return isUnderSurface(position, surface) && position.y > surface.y - depth - 1;
+}
+
+/** Whether `position` is on the floor row of the bed pocket (the cells she lies in, not its head row). */
+export function isInPocket(position: Position, spot: ShelterSpot): boolean {
+  const [x, y, z] = [Math.floor(position.x), Math.floor(position.y), Math.floor(position.z)];
+  return pocketCells(spot).some((cell) => cell.x === x && cell.y === y && cell.z === z && y === spot.y - DEPTH);
+}
+
+/**
+ * Whether the shelter still has her in its hole: anywhere down its column (a bot whose floor went is still down there,
+ * and the shelter climbs her out), or on the floor row of its bed pocket.
  */
 export function isInHole(position: Position, spot: ShelterSpot): boolean {
-  const [x, y, z] = [Math.floor(position.x), Math.floor(position.y), Math.floor(position.z)];
-  if (x === spot.x && z === spot.z && y <= spot.y - 1) return true;
-  return pocketCells(spot).some((cell) => cell.x === x && cell.y === y && cell.z === z && y === spot.y - DEPTH);
+  return isUnderSurface(position, spot) || isInPocket(position, spot);
 }

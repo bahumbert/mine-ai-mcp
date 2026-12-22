@@ -267,6 +267,7 @@ export class StepRunner {
       rememberAnimalUse: (use) => memory.learnAnimalUse(use),
       animalUseNotes: () => memory.animalUses,
       rememberShelter: (hole) => memory.rememberShelter(hole),
+      shelter: () => memory.shelter,
       soil: this.host.soil,
       building: memory.building,
       saveUnfinished: () => memory.memorizeUnfinishedHouse(),

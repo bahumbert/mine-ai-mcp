@@ -15,6 +15,7 @@ import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, ty
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import { isOwnPlot } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 
@@ -153,18 +154,35 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
     .map((entry) => entry.area);
 }
 
-function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[]): PromptPart {
+/**
+ * The areas part (spec s9 SF3): the bot's own plots are its land, the boxes built on them and others' areas are the
+ * protected ones. One count over both, nearest first; the land line appears only with a plot shown.
+ */
+function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[], self: string): PromptPart {
   const ordered = nearestAreasFirst(snapshot.position, areas);
   const render = (level: number): string => {
     const shown = ordered.slice(0, shownAt(AREAS_SHOWN, level));
-    const described = shown.map((area) => `#${area.regionId} ${area.label} (owner ${area.owner}, ${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`);
     const more = andMore(ordered.length - shown.length, ", farther away");
-    const list = ordered.length === 0 ? "none" : [...described, ...(more === "" ? [] : [more])].join("; ");
-    return `- Protected areas (you never dig or place blocks there): ${list}.`;
+    const land = shown.filter((area) => isOwnPlot(area, self));
+    const others = shown.filter((area) => !isOwnPlot(area, self));
+    const lines: string[] = [];
+    // The "more" goes on the protected line, so hidden areas never read as the bot's own land; with none shown it says so.
+    if (land.length > 0) lines.push(`- Your land (you may level, build and shelter there, not gather): ${joined(land.map(describeLand), "")}.`);
+    const protectedText = others.length > 0 ? joined(others.map(describeBox), more) : more === "" ? "none" : `none shown, ${more}`;
+    lines.push(`- Protected areas (you never dig or place blocks there): ${protectedText}.`);
+    return lines.join("\n");
   };
   const label = (level: number) => `areas: nearest ${Math.min(ordered.length, shownAt(AREAS_SHOWN, level))} of ${ordered.length}`;
   return { key: "areas", render, maxLevel: AREAS_SHOWN.length - 1, label, before: "\n" };
 }
+
+/** `items` joined with `; `, then `more` (empty: none). */
+function joined(items: readonly string[], more: string): string {
+  return [...items, ...(more === "" ? [] : [more])].join("; ");
+}
+
+const describeLand = (area: ProtectedArea) => `#${area.regionId} ${area.label} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
+const describeBox = (area: ProtectedArea) => `#${area.regionId} ${area.label} (owner ${area.owner}, ${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
 
 /** Every item, stacks of the same item added up, and how full it is: a list cut short hid the junk she could drop (live 2026-10-02). */
 function describeInventory(snapshot: BotSnapshot): string {
@@ -182,7 +200,7 @@ function fixedPart(key: string, text: string, before = "\n"): PromptPart {
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players and areas are, and the
  * players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], self: string, keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
@@ -190,7 +208,7 @@ export function situationParts(snapshot: BotSnapshot, activity: string, places: 
     fixedPart("inventory", `- Inventory: ${describeInventory(snapshot)}.`),
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
-    areasPart(snapshot, areas),
+    areasPart(snapshot, areas, self),
     fixedPart("doing", `- Currently doing: ${activity}.`),
   ];
 }
@@ -478,7 +496,7 @@ function roomPart(room: string | undefined): PromptPart[] {
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
-  const situation = situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance);
+  const situation = situationParts(input.snapshot, "working on this objective", input.places, input.areas, input.persona.username, objective.requester === null ? [] : [objective.requester], input.combatStance);
   const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [
     ...situation.slice(0, afterPlaces),
@@ -533,7 +551,7 @@ function latelyPart(lately: readonly string[]): PromptPart {
 /** The goal tier's user message as parts, in the order it has always had them. */
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
-    ...situationParts(input.snapshot, "nothing", input.places, input.areas, [], input.combatStance),
+    ...situationParts(input.snapshot, "nothing", input.places, input.areas, input.persona.username, [], input.combatStance),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
     fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),

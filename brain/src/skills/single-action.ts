@@ -16,6 +16,7 @@ import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
+import { holeWalkField } from "../shelter/resume.ts";
 import { placeText } from "#src/world/place-text.js";
 import { answered, partDoneDetail, stepOf } from "./step-outcome.ts";
 
@@ -89,7 +90,8 @@ const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x:
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
   const losses = (result: unknown) => lostTools(result).map(lostToolDetail);
   if (step.y !== undefined) {
-    const outcome = await context.body.act("navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, { signal: context.signal });
+    const field = await ownPlotsField(context);
+    const outcome = await context.body.act("navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE, ...field }, why, { signal: context.signal });
     if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
     const result = resultOf("navigate", outcome, `reached ${placeText({ x: step.x, y: step.y, z: step.z })}`, losses);
     // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
@@ -110,7 +112,21 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
     const end = navigationEndSchema.safeParse(result);
     return end.success ? `reached ${placeText({ x: Math.floor(end.data.navigation.end.x), y: Math.floor(end.data.navigation.end.y), z: Math.floor(end.data.navigation.end.z) })}` : `reached the ground at ${step.x} ${step.z}`;
   };
-  return await once(context, "navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE }, why, doneDetail, losses);
+  return await once(context, "navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE, ...holeWalkField(here.position, context.shelter?.() ?? null) }, why, doneDetail, losses);
+}
+
+/**
+ * The walk's `open_own_plots` field (spec s9 SF2): set while she starts in her remembered shelter hole, so the walk out
+ * may cross her own plot. A failed status read sends no field: the walk keeps the ordinary protection.
+ */
+async function ownPlotsField(context: SkillContext): Promise<{ readonly open_own_plots?: true }> {
+  const hole = context.shelter?.() ?? null;
+  if (hole === null) return {};
+  try {
+    return holeWalkField((await context.runtime.status()).position, hole);
+  } catch {
+    return {};
+  }
 }
 
 /**

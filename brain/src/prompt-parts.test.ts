@@ -10,7 +10,7 @@ import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -436,19 +436,6 @@ test("a refused step stays listed at every level", () => {
   // The latest of the others stay (the list is most recent first), their details cut to 160 characters.
   assert.ok(lines(2).some((line) => line.includes("craft 3 cooked_beef")));
   assert.ok(lines(2).every((line) => line.length < 260));
-});
-
-test("areas are nearest first, the one she stands in first, 10 at most", () => {
-  const input = workP50();
-  // 30 areas along x from 5 on, the bot stands at 0 64 0; areas 17 and 31 both contain it (distance 0): ties by regionId.
-  const areas = Array.from({ length: 30 }, (_, index) => (index + 1 === 17 ? area(17, -3, 8) : area(index + 1, 5 + index * 10, 4)));
-  areas.push(area(31, -2, 6));
-  const text = part(workParts({ ...input, areas }), "areas").render(0);
-  const shown = [...text.matchAll(/#(\d+) /gu)].map((match) => Number(match[1]));
-  assert.equal(shown.length, 10);
-  assert.deepEqual(shown.slice(0, 2), [17, 31], "inside first, ties by regionId");
-  assert.deepEqual(shown.slice(2), [1, 2, 3, 4, 5, 6, 7, 8]);
-  assert.match(text, /; and 21 more, farther away\.$/u);
 });
 
 test("the speaker, the requester and named players stay when players shrink", () => {

@@ -3,7 +3,7 @@ import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome, Body } from "../body.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { DEPTH, isInHole, roofBlock, type ShelterSpot } from "./spot.ts";
+import { DEPTH, isInHole, isInPocket, isInShaft, roofBlock, type ShelterSpot } from "./spot.ts";
 
 /** How often she looks at the sky while waiting. */
 const WAIT_SLICE_MS = 15_000;
@@ -83,6 +83,22 @@ export const cellOf = ({ x, y, z }: Position) => `${Math.floor(x)} ${Math.floor(
 /** What the model can do from inside the hole. */
 const leaveHint = (spot: ShelterSpot) => `go_to a spot on the surface nearby (${spot.x} ${spot.y} ${spot.z}) to get out`;
 
+/** The field that lets a walk cross her own plot's digs: a route refuses them otherwise, and the hole may reach its lowest row. */
+export const OWN_PLOTS_OPEN = { open_own_plots: true } as const;
+
+/**
+ * The walk's `open_own_plots` field (spec s9 SF2): sent only by a walk that starts inside the hole, its shaft down to the
+ * floor (`isInShaft`) or a spot's bed pocket (a remembered `ShelterHole` has a depth and no pocket); a walk that starts
+ * outside it, below it, or with no hole sends none, so it never digs under the yard.
+ */
+export function holeWalkField(position: Position, hole: ShelterHole | ShelterSpot | null | undefined): { readonly open_own_plots?: true } {
+  if (hole === null || hole === undefined) return {};
+  const inside = "support" in hole
+    ? isInShaft(position, hole, DEPTH) || isInPocket(position, hole)
+    : isInShaft(position, hole, hole.depth);
+  return inside ? OWN_PLOTS_OPEN : {};
+}
+
 export interface ShelterProgress {
   spot: ShelterSpot;
   depth: number;
@@ -110,7 +126,7 @@ async function climbOut(context: ShelterContext, act: ShelterAct, hole: Hole, ro
   const opened = roof.placed ? await act("raw_action", { operation: "dig", x: spot.x, y: spot.y - 1, z: spot.z }) : null;
   const roofStill = opened !== null && opened.status !== "succeeded";
   // Her own plot refuses a route's digs, and the hole may reach its lowest row: the climb asks for it open, so it goes up.
-  const out = opened !== null && isBusy(opened) ? opened : await act("navigate", { x: spot.x, y: spot.y, z: spot.z, range: 1, open_own_plots: true });
+  const out = opened !== null && isBusy(opened) ? opened : await act("navigate", { x: spot.x, y: spot.y, z: spot.z, range: 1, ...OWN_PLOTS_OPEN });
   const floor = `${spot.x} ${spot.y - depth} ${spot.z}`;
   if (out.status !== "succeeded") {
     const roofWords = roofStill ? "; its roof is still on" : "";
@@ -154,7 +170,7 @@ export async function resumeShelter(context: ShelterContext, act: ShelterAct, st
     const target = { x: spot.x, y: spot.y - depth, z: spot.z, range: 0 };
     if (Math.floor(position.x) === target.x && Math.floor(position.y) === target.y && Math.floor(position.z) === target.z) return "returned";
     if (context.signal.aborted) return stopped;
-    const moved = await act("navigate", target);
+    const moved = await act("navigate", { ...target, ...holeWalkField(position, spot) });
     if (context.signal.aborted) return stopped;
     if (moved.status === "succeeded") return "returned";
     if (await context.dayCame()) return "end";

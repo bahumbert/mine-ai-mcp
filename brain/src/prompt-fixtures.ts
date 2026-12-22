@@ -23,7 +23,8 @@ import { penBill } from "./building/pen-parts.ts";
 import { ROOM_PLACES, type PlaceWork, type Plot } from "./land/plots.ts";
 import { roomText } from "./land/room.ts";
 import type { PreferenceInput } from "./persona.ts";
-import type { BotSnapshot, Position, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, Position } from "./runtime-client.ts";
+import { area, crowdedAreas } from "./prompt-fixtures-areas.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 
 /**
@@ -72,11 +73,6 @@ export function players(count: number): BotSnapshot["players"] {
 /** `count` distinct items. */
 export function distinctItems(count: number): BotSnapshot["inventory"] {
   return Array.from({ length: count }, (_, index) => ({ name: `item_number_${index + 1}`, count: index + 1 }));
-}
-
-/** A protected area, `size` blocks wide, whose corner is `east` blocks east of the origin. */
-export function area(regionId: number, east: number, size = 8): ProtectedArea {
-  return { regionId, label: `area ${regionId}`, owner: "Steve", min: { x: east, y: 60, z: 0 }, max: { x: east + size, y: 80, z: size } };
 }
 
 export function stepRecords(count: number, detailLength: number): StepRecord[] {
@@ -260,7 +256,7 @@ function crowdedSnapshotAndAreas() {
     lastDeath: { dimension: "the_nether", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: filler(120, "death"), worldTicksAgo: null, carried: null },
     recentDeaths: [0, 0, 40, 40].map((x, index) => ({ dimension: "overworld", position: { x, y: 64, z: 0 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, worldTicksAgo: 1000 + index, carried: null, cause: filler(60, `death${index}`) })),
   };
-  return { snapshot, areas: Array.from({ length: 30 }, (_, index) => area(index + 1, 30 + index * 50)), places: manyPlaces() };
+  return { snapshot, areas: crowdedAreas(), places: manyPlaces() };
 }
 
 /**
