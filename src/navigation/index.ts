@@ -39,7 +39,7 @@ export { setSneaking, writeShiftKey } from "./mineflayer/sneak.js";
 export { walkStraightUntil, type StraightWalkEnd } from "./mineflayer/straight-walk.js";
 export { observeNavigationDigs, reportNavigationDig, type NavigationDig } from "./mineflayer/dig-observer.js";
 export { enterPortal, portalApproachGoal, type PortalBlock } from "./processes/portal-entry.js";
-export { createNavigationRuntime, createMovements } from "./runtime.js";
+export { createEscapeMovements, createNavigationRuntime, createMovements } from "./runtime.js";
 export { RouteOutcomes } from "./route-outcomes.js";
 export type { NavigationRuntime } from "./runtime.js";
 export type { CoverExit } from "./cover-watch.js";

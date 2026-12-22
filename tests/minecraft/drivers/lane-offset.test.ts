@@ -102,6 +102,7 @@ const OWN_TEST = new Set([
   "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
   "step-speed-trace.ts", // step-speed-trace.test.ts checks the navigate input in a lane (x 119, z 1536).
+  "farmland-landing.ts", // farmland-landing.test.ts runs it in a lane: framed field, target and planned moves (the stand-in plans no route).
   "supported-staging.ts", // supported-staging.test.ts checks the framed column, crystal and staircase.
   "supported-staging-raised.ts", // supported-staging-raised.test.ts runs the actual helper, both framed requests and native-reply checks.
   "hunt-loot-terrain-policy.ts", // the lane test below checks all wall/pool coordinates and the next action.

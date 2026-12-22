@@ -2,7 +2,7 @@ import { crystalBlastCovered, crystalMeleeAimFrom, crystalMeleeReach } from "./c
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { BUILD_REACH, BuildProgress, build, keptWith, type BuildCell, type BuildRequest, type BuildResult, type CellKeys } from "../../../navigation/processes/building/build-process.js";
-import { createMovements, customGoal, nearGoal, observeMineflayerBlock, packKey, type BlockPosition, type Goal, type MovementPolicy, type NavigationRuntime } from "../../../navigation/index.js";
+import { createEscapeMovements, customGoal, nearGoal, observeMineflayerBlock, packKey, type BlockPosition, type Goal, type MovementPolicy, type NavigationRuntime } from "../../../navigation/index.js";
 import { DIG_REACH } from "../../../navigation/movements/excavation.js";
 import { GEOMETRY_FULL_CUBE, navigationFeet } from "../../../navigation/world/block-geometry.js";
 import { isAir } from "../../../world/block-classification.js";
@@ -224,7 +224,7 @@ const OUTSIDE_WORK_BOX = "Outside the staircase's work box";
  * visits against 264 without). */
 export function crystalWorkRoutePolicy(bot: Bot, plan: CrystalStaircase, protectedCells: CellKeys,
   { allowDigging = false }: { readonly allowDigging?: boolean } = {}): MovementPolicy {
-  const base = createMovements(bot, { allowDigging, scaffolding: false, protectedCells });
+  const base = createEscapeMovements(bot, { allowDigging, scaffolding: false, protectedCells });
   return {
     ...base,
     get scaffold() { return base.scaffold; },
@@ -297,7 +297,7 @@ export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRunt
   if (shortfall) return { reason: shortfall };
   const towerKeys = new Set(plan.tower.map(keyOf));
   const planKeys = new Set(plan.cells.filter(cell => !isAir({ name: cell.blockName })).map(({ position }) => keyOf(position)));
-  const digs: BuildRequest["movements"] = live => createMovements(bot, {
+  const digs: BuildRequest["movements"] = live => createEscapeMovements(bot, {
     allowDigging: policy.combat.terrain.dig, scaffolding: false, protectedCells: keptWith(live, towerKeys),
   });
   const request: BuildRequest = {

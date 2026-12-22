@@ -362,6 +362,11 @@ export class ExpansionCells {
   }
 }
 
+/** Whether a landing on this support cell is farmland, which no route lands on unless the policy allows it. */
+export function landsOnFarmland(policy: MovementPolicy, support: BlockObservation): boolean {
+  return support.kind === "loaded" && policy.noLandingOn.has(support.stateId);
+}
+
 function grown<T extends Int32Array | Int8Array | Uint8Array | Float64Array>(column: T, capacity: number): T {
   const wider = new (column.constructor as new (length: number) => T)(capacity);
   wider.set(column);

@@ -333,13 +333,15 @@ function stepScene(
   setProtectedRegionsProvider(fixture.bot, () => [REGION]);
   confirmFakeDigs(fixture);
   const goals: Goal[] = [];
-  placements.setLifeSavingRemovalContext(fixture.bot, { data, navigate: async ({ goal }) => {
+  const farmlandRefused: boolean[] = [];
+  placements.setLifeSavingRemovalContext(fixture.bot, { data, navigate: async ({ goal, movements }) => {
     goals.push(goal);
+    farmlandRefused.push(movements.noLandingOn.has(fixture.bot.registry.blocksByName.farmland!.minStateId!));
     if (arrival) fixture.bot.entity.position.set(arrival.x, STEP.y + 1, arrival.z);
     return { status: "completed", elapsedMs: 0 };
   } });
   placements.recordLifeSavingPlacement(fixture.bot, STEP, "block");
-  return { ...fixture, goals };
+  return { ...fixture, goals, farmlandRefused };
 }
 
 const nodeAt = (x: number, y: number, z: number) => ({ feet: { x, y, z }, remainingScaffolds: 0, overlayId: "" });
@@ -393,6 +395,14 @@ for (const [name, feet, arrival, approaches] of [
     if (approaches) assert.deepEqual([bot.entity.position.x, bot.entity.position.z], [arrival.x, arrival.z], "the dig came after the walk");
   });
 }
+
+test("the cleanup walk runs once the bot is safe, so it lands on no farmland", async () => {
+  using data = temporaryBotData();
+  const { bot, clock, farmlandRefused } = stepScene(data, { x: STEP.x - 0.15, z: 0.5 }, BANKS, { x: 2.19, z: 0.5 });
+  using _timers = clock.install();
+  await clock.settle(remove(bot), 10_000);
+  assert.deepEqual(farmlandRefused, [true]);
+});
 
 test("the goal of the walk refuses the step's own node and accepts a node on the bank within reach", async () => {
   using data = temporaryBotData();

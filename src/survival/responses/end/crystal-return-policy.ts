@@ -1,7 +1,7 @@
 // The unchanged terrain policy for a crystal's melee stance and return route.
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
-import { createMovements, packKey, type MovementPolicy } from "../../../navigation/index.js";
+import { createEscapeMovements, packKey, type MovementPolicy } from "../../../navigation/index.js";
 import type { CrystalApproach } from "../../perception/combat/crystal.js";
 import type { SurvivalPolicy } from "../../policy/contract.js";
 import type { CrystalStaircase } from "../../positioning/combat/crystal-staircase.js";
@@ -13,7 +13,7 @@ export function crystalReturnMovements(
   route: { readonly approach: CrystalApproach; readonly pedestal: Vec3; readonly staircase: CrystalStaircase | null },
 ): MovementPolicy {
   const { approach, pedestal, staircase } = route;
-  return createMovements(bot, {
+  return createEscapeMovements(bot, {
     allowDigging: policy.combat.terrain.dig,
     scaffolding: approach === "pillar" && policy.combat.terrain.place,
     protectedCells: new Set([packKey(pedestal.x, pedestal.y, pedestal.z),

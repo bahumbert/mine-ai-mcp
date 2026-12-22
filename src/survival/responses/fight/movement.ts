@@ -1,6 +1,5 @@
 import {
   anyGoal,
-  createMovements,
   type Goal,
   setSneaking,
   SupportedPositionHold,
@@ -9,6 +8,7 @@ import type { CombatOutcome } from "../../control/combat/contract.js";
 import { isRangedAttacker } from "../../perception/combat/observations.js";
 import { isThreat } from "../../perception/combat/threats.js";
 import { bowApproachGoal } from "../../positioning/combat/bow-approach.js";
+import { fightMovements } from "../../positioning/combat/fight-movements.js";
 import { COMBAT_APPROACH_RADIUS, CombatPosition } from "../../positioning/combat/position.js";
 import { supportedBowStepGoal } from "../../positioning/combat/supported-bow-step.js";
 import { aimPoint, facing } from "../../weapons/aim.js";
@@ -189,7 +189,7 @@ export class FightMovement {
         const route = await this.scene.navigation.navigate({
           closeLeftOpen: false,
           // Sprint only between threats; active shield use owns the guarded walk.
-          movements: createMovements(this.scene.bot, {
+          movements: fightMovements(this.scene, {
             allowSprinting: !guarded,
             // Repositioning inside contact must use existing footing, not
             // excavate or scaffold a fighting stance while the attacker hits.
@@ -248,7 +248,7 @@ export class FightMovement {
         if (stop.signal.aborted) return null;
         const route = await scene.navigation.navigate({
           closeLeftOpen: false,
-          movements: createMovements(scene.bot, { allowSprinting: false, allowDigging: false, scaffolding: false, allowDoors: false }),
+          movements: fightMovements(scene, { allowSprinting: false, allowDigging: false, scaffolding: false, allowDoors: false }),
           goal: supportedBowStepGoal(scene.bot, scene.target.id, (yaw) => weapons.obstructedBowWalkRefusal(yaw) === null),
           signal,
           stopSignal: stop.signal,

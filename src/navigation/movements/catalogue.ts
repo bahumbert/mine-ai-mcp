@@ -14,7 +14,7 @@ import {
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";
 import { canOccupyWater } from "./water-admission.js";
-import { type CellRole, ExpansionCells, FEET, HEAD, NO_CELL, policyPenalty } from "./expansion-cells.js";
+import { type CellRole, ExpansionCells, FEET, HEAD, landsOnFarmland, NO_CELL, policyPenalty } from "./expansion-cells.js";
 import { type GeneratedMovements, MovementCandidates } from "./movement-candidates.js";
 /**
  * The movement catalogue: every transition search may consider from one
@@ -532,7 +532,7 @@ function fall(context: MovementGenerationContext, a: Approach, out: MovementCand
     }
     if (bucketDrop && (isSolid(landingBlock) || isLiquid(landingBlock))) return;
     if (!buried && landingFeet !== NO_CELL && landingHead !== NO_CELL && safeLanding) {
-      offerDryLanding(context, a, out, distance, landingFeet, landingHead);
+      if (!landsOnFarmland(context.policy, support)) offerDryLanding(context, a, out, distance, landingFeet, landingHead);
       return;
     }
     if (landingFeet === NO_CELL) return;
@@ -635,7 +635,7 @@ function descend(context: MovementGenerationContext, dx: number, dz: number, out
   const x = from.x + dx;
   const y = from.y - 1;
   const z = from.z + dz;
-  if (!isStandableTop(look(context, x, y - 1, z))) return;
+  if (!isStandableTop(look(context, x, y - 1, z)) || landsOnFarmland(context.policy, look(context, x, y - 1, z))) return;
   const tread = prepareCell(x, y, z, context);
   const destinationHead = prepareHeadCell(x, y + 1, z, context);
   const transitionHead = prepareHeadCell(x, y + 2, z, context);
@@ -721,7 +721,7 @@ function gapJump(
   const head = prepareHeadCell(x, y + 1, z, context);
   const takeoffHead = context.takeoffHead;
   const landingSupport = look(context, x, y - 1, z);
-  if (feet === NO_CELL || head === NO_CELL || takeoffHead === NO_CELL || !isSafeSupport(landingSupport)) {
+  if (feet === NO_CELL || head === NO_CELL || takeoffHead === NO_CELL || !isSafeSupport(landingSupport) || landsOnFarmland(context.policy, landingSupport)) {
     return;
   }
   // A climbable is support to hang in, never a pad to land on. It has no
@@ -920,7 +920,7 @@ function directDownward(context: MovementGenerationContext, out: MovementCandida
   const { x, z } = context.state.node.feet;
   const y = context.state.node.feet.y - 1;
   if (!context.policy.allowDownward && !standsFree(context.view.blockAt, x, y, z)) return;
-  if (!isStandableTop(look(context, x, y - 1, z))) return;
+  if (!isStandableTop(look(context, x, y - 1, z)) || landsOnFarmland(context.policy, look(context, x, y - 1, z))) return;
   const destination = prepareCell(x, y, z, context);
   if (destination === NO_CELL || !context.cells.cellDug(destination)) return;
   out.open("downward", x, y, z).cell(destination).offer();

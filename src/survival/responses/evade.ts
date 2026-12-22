@@ -1,6 +1,6 @@
 // Emergency withdrawal: one clock of server ticks across committed routes, cover waits and projectile guards.
 import type { Bot } from "mineflayer";
-import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
+import { createEscapeMovements, type NavigationRuntime } from "../../navigation/index.js";
 import { isHeadPassable, isPassable, isSafeSupport, navigationFeet } from "../../navigation/world/block-geometry.js";
 import { monotonicNow } from "../../utils/index.js";
 import { PhysicsStoppedError, waitForPhysicsTicks } from "../../utils/physics-ticks.js";
@@ -173,7 +173,7 @@ async function navigateEvade(flight: Flight): Promise<{ route: Route; reached: b
       : await navigation.navigate({
         closeLeftOpen: false,
         // Supported routes cannot depend on momentum that an incoming hit can reset (fortress replay, P4-29).
-        movements: createMovements(bot, { allowParkour: false, allowDigging: context.policy.terrain.dig,
+        movements: createEscapeMovements(bot, { allowParkour: false, allowDigging: context.policy.terrain.dig,
           scaffolding: context.policy.terrain.place }),
         goal: { resolve: (observation) => observed.goal.resolve(observation) },
         signal, stopSignal: AbortSignal.any([footing.signal, incoming.signal, reached.signal, handoff.signal, clock.signal]),

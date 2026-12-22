@@ -89,6 +89,11 @@ export function createMovements(bot: Bot, options?: MineflayerMovementPolicyOpti
   return createMineflayerMovementPolicy(bot, options);
 }
 
+/** Movements for a survival escape: it may land on farmland, which tramples the crop, because a life beats it. */
+export function createEscapeMovements(bot: Bot, options?: Omit<MineflayerMovementPolicyOptions, "farmlandLanding">): MovementPolicy {
+  return createMineflayerMovementPolicy(bot, { ...options, farmlandLanding: "allow" });
+}
+
 export interface NavigationRuntimeOptions {
   /** Only the session's foreground owner may report; reflexes and yielding/takeover owners are excluded. */
   readonly foreground?: () => boolean;

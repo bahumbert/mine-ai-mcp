@@ -1,5 +1,5 @@
 import { HORIZONTAL_TICKS_PER_BLOCK } from "../goals/index.js";
-import { createMovements } from "../runtime.js";
+import { createEscapeMovements, createMovements } from "../runtime.js";
 import { BREAK_OPENS_INTO_LIQUID } from "../movements/policy.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import { type LoadedBlock, loadedObservation } from "../world/world.js";
@@ -10,7 +10,8 @@ import { blockClass, observeMineflayerBlock } from "./world.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot, type FakeBot } from "../../test-support/fake-bot/index.js";
-import { flatWorld } from "../../test-support/navigation.js";
+import { WELL_FED, flatWorld, planningStart } from "../../test-support/navigation.js";
+import { createMovementCatalogue } from "../movements/catalogue.js";
 import { siteBreakRequest } from "../../actions/build-structure/build-structure.js";
 import { parseBuildStructureRequest } from "../../actions/build-structure/contract.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
@@ -468,6 +469,35 @@ test("a cobweb is a block to break at the best carried tool's time, no longer a 
   const withSword = ticksWith("wooden_sword");
   assert.ok(withSword < byHand, `a sword (${withSword} ticks) is faster than a hand (${byHand})`);
   assert.equal(ticksWith("wooden_sword", "stick"), withSword);
+});
+
+test("a drop onto farmland is refused by the production policy, and offered by the survival escape", () => {
+  const bot = botCarrying();
+  const farmland = bot.registry.blocksByName.farmland!;
+  const policy = createMovements(bot);
+  for (let id = farmland.minStateId!; id <= farmland.maxStateId!; id++) {
+    assert.equal(policy.noLandingOn.has(id), true, `farmland state ${id} refuses a landing`);
+  }
+
+  // A one-block drop from (0, 63, 0) onto the farmland at (1, 61, 0), its air at (1, 62, 0).
+  const drop = new MemoryWorld();
+  for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) for (let y = 55; y <= 66; y++) drop.load({ x, y, z }, { stateId: 0 });
+  for (let x = -1; x <= 2; x++) for (let z = -1; z <= 1; z++) drop.load({ x, y: 62, z }, { stateId: x <= 0 ? 1 : 0 });
+  const soil = observed(bot, "farmland");
+  if (soil.kind !== "loaded") throw new Error("unloaded test block");
+  drop.load({ x: 1, y: 61, z: 0 }, { stateId: soil.stateId, collisionShapes: soil.collisionShapes, traits: soil.traits });
+  const offersDrop = (policy: ReturnType<typeof createMovements>) =>
+    createMovementCatalogue()
+      .generate(
+        planningStart({ x: 0, y: 63, z: 0 }, 0),
+        { world: drop, policy, player: WELL_FED, protectedFeet: undefined, stepField: null, refusedDrop: undefined },
+        { submergedAtEyes: false, onGround: true, aquaAffinity: false, effects: {} },
+        undefined,
+      )
+      .toArray()
+      .some((m) => m.step.kind === "drop" && m.step.to.x === 1 && m.step.to.y === 62 && m.step.to.z === 0);
+  assert.equal(offersDrop(createMovements(bot)), false);
+  assert.equal(offersDrop(createEscapeMovements(bot)), true);
 });
 
 test("an escape may open into flowing water only: a source or lava beside the break keeps the refusal", () => {

@@ -13,6 +13,7 @@ import { waitForTicksOrCancel } from "../../utils/physics-ticks.js";
 import { ripeState, seedOf } from "../../world/block-drops.js";
 import { tagsOf } from "../../world/block-tags.js";
 import { droppedItemName, isItemEntity, pickupObservedItem, snapshotEntityIds } from "../../world/item-pickup.js";
+import { tilledSoilNames } from "../../world/farmland.js";
 import { useItemAt } from "../../world/item-use.js";
 import { regionChangeRefusal } from "../../world/protected-regions.js";
 import { snapshotTools } from "../../world/tool-tiers.js";
@@ -44,11 +45,6 @@ export function isGroundCover(name: string, version: string): boolean {
 /** Tilled soil is a block whose state has moisture (registry states; farmland in 1.21.4): no block name needed. */
 export function isTilledSoil(block: CellBlock): boolean {
   return block.properties.moisture !== undefined;
-}
-
-/** The registry blocks that can be tilled soil: the ones whose states hold moisture. */
-export function tilledSoilNames(bot: Pick<Bot, "registry">): string[] {
-  return bot.registry.blocksArray.filter((entry) => entry.states?.some((state) => state.name === "moisture")).map((entry) => entry.name);
 }
 
 /** The version's tag for plain soil a hoe turns (a2 D3); one game tag, named once, as `BEDS_TAG` in bed-placement.ts. */

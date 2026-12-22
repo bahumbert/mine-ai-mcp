@@ -19,6 +19,7 @@ import { createDarkStepPrice } from "./dark-step-price.js";
 import type { Bot } from "mineflayer";
 import { lavaSpreadsIntoBody } from "../../world/lava-flow.js";
 import { occupiedCell } from "../../world/placement.js";
+import { farmlandStateIds } from "../../world/farmland.js";
 import { selectHarvestTool, toolSelection } from "./harvest-tool.js";
 export { selectHarvestTool };
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
@@ -152,6 +153,8 @@ export interface MineflayerMovementPolicyOptions {
   readonly ownRegionsShut?: boolean;
   /** Lets routes swim deep open water (`deep-water.ts`); off by default: it is crossed by boat (`navigate`). */
   readonly allowDeepWater?: boolean;
+  /** `"allow"`: a survival escape may land on farmland (a landing tramples the crop); absent, no route lands on it. */
+  readonly farmlandLanding?: "allow";
 }
 
 /**
@@ -510,8 +513,8 @@ export function createMineflayerMovementPolicy(
     }
     return seaAnswer;
   };
-
   const policy = createMovementPolicy({
+    noLandingOn: options.farmlandLanding === "allow" ? new Set<number>() : farmlandStateIds(bot),
     allowDigging: options.allowDigging ?? true,
     allowPlacing: scaffolding,
     allowDoors,
