@@ -17,12 +17,12 @@ const PERSONAS_DIR = fileURLToPath(PERSONAS);
 const noPersonas = { skip: existsSync(PERSONAS) ? false : "no personas/ in this checkout" };
 
 test("sign line length defaults to 15", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   assert.equal(personaSchema.parse(base).settings.signLineChars, 15);
 });
 
 test("food reserve accepts whole points from 0 to 64", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   for (const foodReserve of [0, 64]) assert.equal(personaSchema.safeParse({ ...base, foodReserve }).success, true);
   for (const foodReserve of [-1, 65, 2.5]) assert.equal(personaSchema.safeParse({ ...base, foodReserve }).success, false);
 });
@@ -37,20 +37,20 @@ test("the personas are valid and build in a shipped style", noPersonas, async ()
 
 test("a persona with an impossible Minecraft username is rejected", () => {
   const result = personaSchema.safeParse({
-    id: "x", username: "no spaces allowed", displayName: "X", stance: "companion", description: "d", voice: "v",
+    username: "no spaces allowed", stance: "companion", description: "d", voice: "v",
   });
   assert.equal(result.success, false);
 });
 
 test("per-tier models are optional overrides", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   assert.deepEqual(personaSchema.parse(base).models, {});
   assert.equal(personaSchema.parse({ ...base, models: { planner: "big-model" } }).models.planner, "big-model");
   assert.equal(personaSchema.safeParse({ ...base, models: { dialogue: "rules" } }).success, false);
 });
 
 test("preferences name four different activities: one loved, one liked, one disliked, one hated", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const preferences = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" };
   assert.deepEqual(personaSchema.parse({ ...base, preferences }).preferences, preferences);
   assert.equal(personaSchema.parse(base).preferences, undefined);
@@ -89,13 +89,13 @@ test("D6: three personas love caring and three hate it, one slot each; the rest 
 });
 
 test("a persona file that still carries the removed step time limit parses; the setting does nothing", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   assert.equal(personaSchema.parse(base).settings.maxStepMinutes, undefined);
   assert.equal(personaSchema.safeParse({ ...base, settings: { maxStepMinutes: 10 } }).success, true);
 });
 
 test("feeling multipliers default to the owner's pick and each may be set from 0 to 10 (spec 2026-10-09-activity-draw)", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 };
   assert.deepEqual(personaSchema.parse(base).settings.feelingMultipliers, defaults);
   assert.deepEqual(personaSchema.parse({ ...base, settings: {} }).settings.feelingMultipliers, defaults);
@@ -107,7 +107,7 @@ test("feeling multipliers default to the owner's pick and each may be set from 0
 });
 
 test("a persona allowed to build may improve its house, give it up and look up other families' houses too", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["go_to", "build"] })), ["go_to", "build", "improve_house", "abandon_house", "list_houses", "wait"]);
   assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["go_to"] })), ["go_to", "wait"]);
   assert.deepEqual(personaSkills(personaSchema.parse({ ...base, skills: ["build", "abandon_house"] })), ["build", "abandon_house", "improve_house", "list_houses", "wait"]);
@@ -117,7 +117,7 @@ test("a persona allowed to build may improve its house, give it up and look up o
 });
 
 test("every character may wait, whatever its own list says, and its work prompt shows how", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const own = personaSchema.parse({ ...base, skills: ["build", "go_to"] });
   assert.ok(workSystemPrompt(own, false).includes(`- ${skillUsage("wait", "europe")}`));
   // A list that names it, and the whole catalog, hold it once.
@@ -126,7 +126,7 @@ test("every character may wait, whatever its own list says, and its work prompt 
 });
 
 test("conversation settings default", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {
     sociability: 0.3, checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20,
     silenceSeconds: 60, groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
@@ -137,7 +137,7 @@ test("conversation settings default", () => {
 });
 
 test("relations settings default", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {
     enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64,
     obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
@@ -152,7 +152,7 @@ test("relations settings default", () => {
 });
 
 test("temperament is bounded", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const ok = (relations: object) => personaSchema.safeParse({ ...base, settings: { relations } }).success;
   assert.equal(ok({ temperament: { sensitivity: 0.1 } }), false);
   assert.equal(ok({ temperament: { firstImpression: 31 } }), false);
@@ -161,7 +161,7 @@ test("temperament is bounded", () => {
 });
 
 const BOLDNESS_VALUES = ["cautious", "steady", "bold"];
-const fixtureBase = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+const fixtureBase = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 
 const TMPFS_DIRECTORY = "/dev/shm";
 
@@ -219,7 +219,7 @@ test("every persona file in the private catalog states its boldness itself, one 
 });
 
 test("safety settings: trusted names default to none, each bound refused one step past it", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const safety = (value: Record<string, unknown>) => personaSchema.safeParse({ ...base, settings: { safety: value } }).success;
   assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedShare: 0.25, untrustedWindowMinutes: 30 });
   assert.equal(personaSchema.parse({ ...base, settings: {} }).settings.safety.trusted, undefined, "a file without safety parses");
@@ -303,7 +303,7 @@ test("a stance naming engage_min_health above recover_to_health is refused; equa
 });
 
 test("the block that lights a home defaults to torch, may be another, and takes no spacing key (plan 2026-12-11-l6-light-at-home Task 3, owner O2)", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   assert.deepEqual(personaSchema.parse(base).settings.light, { block: "torch" });
   assert.deepEqual(personaSchema.parse({ ...base, settings: {} }).settings.light, { block: "torch" });
   assert.deepEqual(personaSchema.parse({ ...base, settings: { light: { block: "lantern" } } }).settings.light, { block: "lantern" });
@@ -401,4 +401,59 @@ test("every packaged persona file loads", async () => {
   const files = readdirSync(folder).filter((name) => name.endsWith(".json"));
   assert.ok(files.length > 0, "the packaged folder holds persona files");
   for (const file of files) await loadPersona(join(folder, file));
+});
+
+const bare = { username: "Dark_Knight", stance: "companion", description: "d", voice: "v" };
+const named = { ...bare, id: "dark-knight", displayName: "Dark_Knight" };
+
+function issuesOf(file: unknown): { path: PropertyKey[]; message: string }[] {
+  const result = personaSchema.safeParse(file);
+  return result.success ? [] : result.error.issues.map((issue) => ({ path: [...issue.path], message: issue.message }));
+}
+
+test("id and displayName come from the username", () => {
+  const parsed = personaSchema.parse(bare);
+  assert.equal(parsed.id, "dark-knight");
+  assert.equal(parsed.displayName, "Dark_Knight");
+});
+
+test("an id and displayName a file still carries must be the derived ones", () => {
+  const parsed = personaSchema.parse(named);
+  assert.equal(parsed.id, "dark-knight");
+  assert.equal(parsed.displayName, "Dark_Knight");
+  const badId = issuesOf({ ...named, id: "dark_knight" });
+  assert.equal(badId.length, 1);
+  assert.deepEqual(badId[0]?.path, ["id"]);
+  assert.equal(badId[0]?.message, 'id is derived from username ("dark-knight") now: delete the line');
+  const numberId = issuesOf({ ...named, id: 5 });
+  assert.equal(numberId.length, 1, "a non-string id is refused too");
+  assert.deepEqual(numberId[0]?.path, ["id"]);
+  assert.equal(numberId[0]?.message, 'id is derived from username ("dark-knight") now: delete the line');
+  const badName = issuesOf({ ...named, displayName: "Knight" });
+  assert.equal(badName.length, 1);
+  assert.deepEqual(badName[0]?.path, ["displayName"]);
+  assert.equal(badName[0]?.message, 'displayName is the username ("Dark_Knight") now: delete the line');
+  const numberName = issuesOf({ ...named, displayName: 5 });
+  assert.equal(numberName.length, 1, "a non-string displayName is refused too");
+  assert.deepEqual(numberName[0]?.path, ["displayName"]);
+  assert.equal(numberName[0]?.message, 'displayName is the username ("Dark_Knight") now: delete the line');
+  assert.equal(issuesOf({ ...named, username: "no spaces" }).some((issue) => issue.path[0] === "id" || issue.path[0] === "displayName"), false, "no id issue when the username is invalid");
+});
+
+test("a file with a displayName that is not the username is refused at load", () => withFixtureFolder(async (folder) => {
+  const path = join(folder, "knight.json");
+  await writeFile(path, JSON.stringify({ ...bare, displayName: "Knight" }));
+  await assert.rejects(loadPersona(path), /\[PERSONA_INVALID\].*displayName is the username \("Dark_Knight"\) now: delete the line/su);
+}));
+
+test("a style is one of the shipped ones", () => {
+  for (const style of STYLES.keys()) assert.equal(personaSchema.parse({ ...named, style }).style, style);
+  assert.equal(personaSchema.parse(named).style, undefined);
+  const list = [...STYLES.keys()].join(", ");
+  for (const style of ["gothic", "Medieval", ""]) {
+    const issues = issuesOf({ ...named, style });
+    assert.equal(issues.length, 1, `style "${style}" gives one issue`);
+    assert.deepEqual(issues[0]?.path, ["style"]);
+    assert.equal(issues[0]?.message, `style "${style}" is not a house style (shipped: ${list}): name one of them, or delete the line`);
+  }
 });

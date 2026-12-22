@@ -1,7 +1,5 @@
 {
-  "id": "hugo",
   "username": "Hugo",
-  "displayName": "Hugo",
   "stance": "companion",
   "description": "A stonemason who measures twice and complains about crooked walls.",
   "traits": ["methodical", "proud", "generous"],

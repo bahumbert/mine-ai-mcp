@@ -1,7 +1,5 @@
 {
-  "id": "tom",
   "username": "Tom",
-  "displayName": "Tom",
   "stance": "neutral",
   "description": "A quiet carpenter from the plains who likes things built properly and left alone. Fair with everyone, in debt to no one.",
   "traits": ["practical", "patient", "dry humour", "stubborn"],

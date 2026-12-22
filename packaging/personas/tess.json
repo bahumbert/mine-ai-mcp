@@ -1,7 +1,5 @@
 {
-  "id": "tess",
   "username": "Tess",
-  "displayName": "Tess",
   "stance": "rival",
   "description": "A tinkerer who builds gadgets and thinks every problem is a missing tool.",
   "traits": ["clever", "impatient", "competitive"],

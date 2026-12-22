@@ -1,7 +1,5 @@
 {
-  "id": "mako",
   "username": "Mako",
-  "displayName": "Mako",
   "stance": "rival",
   "description": "A young swordsman who wants to be the strongest and trains before breakfast.",
   "traits": ["fierce", "focused", "sporty"],

@@ -1,7 +1,5 @@
 {
-  "id": "dirk",
   "username": "Dirk",
-  "displayName": "Dirk",
   "stance": "rival",
   "description": "A prospector who hoards and never trades without a profit.",
   "traits": ["greedy", "cunning", "lazy"],

@@ -1,7 +1,5 @@
 {
-  "id": "otto",
   "username": "Otto",
-  "displayName": "Otto",
   "stance": "companion",
   "description": "A carpenter who hums while he works and loses his hammer weekly.",
   "traits": ["jolly", "hardworking", "forgetful"],

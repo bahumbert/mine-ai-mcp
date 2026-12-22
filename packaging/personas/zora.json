@@ -1,7 +1,5 @@
 {
-  "id": "zora",
   "username": "Zora",
-  "displayName": "Zora",
   "stance": "rival",
   "description": "A treasure hunter who follows every cave into the dark and brags about what she finds.",
   "traits": ["restless", "daring", "boastful"],

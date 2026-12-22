@@ -132,7 +132,7 @@ test("personas are the json files of the top level only", () => {
   }
 });
 
-test("the committed public personas hold every default bot, each a persona file with its own id", () => {
+test("the committed public personas hold every default bot, each file named for its username", () => {
   const repoRoot = join(import.meta.dirname, "..", "..", "..");
   const manifest = JSON.parse(readFileSync(join(repoRoot, "packaging", "manifest.json"), "utf8")) as { defaultBots: string[] };
   const publicPersonas = join(repoRoot, "packaging", "personas");
@@ -143,7 +143,10 @@ test("the committed public personas hold every default bot, each a persona file 
   for (const file of files) {
     const persona = JSON.parse(readFileSync(join(publicPersonas, file), "utf8")) as { id?: unknown; username?: unknown };
     assert.equal(typeof persona.username, "string", `${file} has no string username`);
-    assert.equal(persona.id, file.slice(0, -".json".length), `${file} id does not match its file name`);
+    const derived = (persona.username as string).toLowerCase().replaceAll("_", "-");
+    assert.equal(file, `${derived}.json`, `${file} is not named for its username`);
+    assert.equal("id" in persona, false, `${file} still carries id: it is derived from username`);
+    assert.equal("displayName" in persona, false, `${file} still carries displayName: it is the username`);
   }
 });
 

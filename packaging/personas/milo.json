@@ -1,7 +1,5 @@
 {
-  "id": "milo",
   "username": "Milo",
-  "displayName": "Milo",
   "stance": "neutral",
   "description": "A quiet shepherd who talks to his animals more than to people.",
   "traits": ["calm", "thrifty", "shy"],

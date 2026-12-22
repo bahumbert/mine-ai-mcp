@@ -5,6 +5,7 @@ import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
 import { findStance, normaliseStanceName, stancesOf } from "./combat-stances.ts";
 import { ENGINE_SETTINGS } from "./engine-settings.ts";
+import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 export { UNTRUSTED_WINDOW_MAX_MINUTES } from "./engine-settings.ts";
 
@@ -36,6 +37,14 @@ export const TIERS = ["chat", "action", "planner"] as const;
 export type Tier = (typeof TIERS)[number];
 
 const modelId = z.string().trim().min(1);
+
+/** A Minecraft username: 3 to 16 letters, digits or `_`. */
+const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,16}$/u;
+
+/** The log id of a character: its username in lower case, `_` written `-` (`Dark_Knight` gives `dark-knight`). */
+export function derivedId(username: string): string {
+  return username.toLowerCase().replaceAll("_", "-");
+}
 
 /** A combat stance's field value, as the runtime's combat policy writes it (spec 2026-11-08-p4-06d-combat-stance, D1). */
 const stanceValue = z.union([
@@ -75,9 +84,11 @@ const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).defaul
  */
 export const personaSchema = z.strictObject({
   foodReserve: z.number().int().min(0).max(64).optional(),
-  id: z.string().regex(/^[a-z0-9-]+$/u, "kebab-case id"),
-  username: z.string().regex(/^[A-Za-z0-9_]{3,16}$/u, "a valid Minecraft username"),
-  displayName: z.string().trim().min(1).max(32),
+  /** Derived from `username` (`derivedId`); a file that still carries it must carry the derived value (superRefine). */
+  id: z.unknown().optional(),
+  username: z.string().regex(USERNAME_PATTERN, "a valid Minecraft username"),
+  /** Derived from `username` (the name it logs in with); a file that still carries it must carry that value. */
+  displayName: z.unknown().optional(),
   stance: z.enum(STANCES),
   description: z.string().trim().min(1).max(1_000),
   traits: z.array(z.string().trim().min(1).max(40)).max(8).default([]),
@@ -85,7 +96,10 @@ export const personaSchema = z.strictObject({
   voice: z.string().trim().min(1).max(400),
   /** What it prefers and avoids doing; none: it feels the same about everything. */
   preferences: preferencesSchema.optional(),
-  style: z.string().trim().min(1).max(40).optional(),
+  /** A house style shipped in `brain/building-styles/` (the list is read from the files); another name is refused. */
+  style: z.string().trim().refine((name) => STYLES.has(name), {
+    error: (issue) => `style "${issue.input}" is not a house style (shipped: ${[...STYLES.keys()].join(", ")}): name one of them, or delete the line`,
+  }).optional(),
   /** Its own combat stances (spec D1); the built-ins are always there. A stance of a built-in name replaces it. */
   combatStances: ownCombatStances.optional(),
   /**
@@ -171,15 +185,28 @@ export const personaSchema = z.strictObject({
   }).prefault({}),
   /** Per-tier model ids for this character; missing tiers use the `MINE_AI_LLM_<TIER>_MODEL` defaults. */
   models: z.strictObject({ chat: modelId.optional(), action: modelId.optional(), planner: modelId.optional() }).default({}),
+}).superRefine((file, ctx) => {
+  // Only once the username is valid: an issue about id would otherwise name a derived value the file cannot have.
+  if (typeof file.username !== "string" || !USERNAME_PATTERN.test(file.username)) return;
+  const id = derivedId(file.username);
+  if (file.id !== undefined && file.id !== id) {
+    ctx.addIssue({ code: "custom", path: ["id"], message: `id is derived from username ("${id}") now: delete the line` });
+  }
+  const shown = file.displayName === undefined ? undefined : z.string().safeParse(file.displayName);
+  if (shown !== undefined && (!shown.success || shown.data.trim() !== file.username)) {
+    ctx.addIssue({ code: "custom", path: ["displayName"], message: `displayName is the username ("${file.username}") now: delete the line` });
+  }
 }).refine(
   (persona) => findStance(stancesOf(persona), persona.settings.combatStance) !== undefined,
   "settings.combatStance names no built-in or own stance",
-).transform(({ listensTo: _gone, ...persona }) => {
+).transform(({ listensTo: _gone, id: _id, displayName: _name, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
   return {
     ...persona,
+    id: derivedId(persona.username),
+    displayName: persona.username,
     settings: {
       ...settings,
       ...fixed,

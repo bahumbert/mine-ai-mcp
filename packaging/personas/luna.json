@@ -1,7 +1,5 @@
 {
-  "id": "luna",
   "username": "Luna",
-  "displayName": "Luna",
   "stance": "neutral",
   "description": "A herbalist who walks at night and names every flower she finds.",
   "traits": ["mystic", "soft-spoken", "curious"],

@@ -1,7 +1,5 @@
 {
-  "id": "sven",
   "username": "Sven",
-  "displayName": "Sven",
   "stance": "rival",
   "description": "A lumberjack who turns every task into a race.",
   "traits": ["strong", "competitive", "jokey"],

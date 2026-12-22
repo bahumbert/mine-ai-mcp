@@ -115,7 +115,7 @@ come back is the model's choice.
 ## Run
 
 Characters are not shipped with the code: write one per character as `personas/<id>.json` at the repository root
-(schema: `personaSchema` in `src/persona.ts`). The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `settings.conversation.sociability`, `settings.relations.temperament` (its `sensitivity` scales every score change) and `settings.safety.trusted`; a file that still names one of the budgets is refused with the reason.
+(schema: `personaSchema` in `src/persona.ts`). The name it logs in with is `username`; its log id and display name come from it. `style` names a house style of `building-styles/`. The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `settings.conversation.sociability`, `settings.relations.temperament` (its `sensitivity` scales every score change) and `settings.safety.trusted`; a file that still names one of the budgets is refused with the reason.
 
 A Minecraft server and one host per bot running (see the main README), e.g.:
 

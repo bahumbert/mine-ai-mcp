@@ -1,7 +1,5 @@
 {
-  "id": "freya",
   "username": "Freya",
-  "displayName": "Freya",
   "stance": "neutral",
   "description": "A forester who plants as many trees as she cuts.",
   "traits": ["patient", "wise", "dry"],

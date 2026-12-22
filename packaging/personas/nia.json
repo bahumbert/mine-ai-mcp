@@ -1,7 +1,5 @@
 {
-  "id": "nia",
   "username": "Nia",
-  "displayName": "Nia",
   "stance": "companion",
   "description": "A camp cook who feeds everyone and expects them to wash up.",
   "traits": ["warm", "talkative", "practical"],
