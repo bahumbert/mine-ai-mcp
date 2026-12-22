@@ -31,7 +31,7 @@ import { OWN_LAND_REFUSAL } from "./skills/protect-area.ts";
 import { MINECRAFT_FACTS } from "./minecraft-facts.ts";
 import { orderCheckParts, orderCheckSystemPrompt, readOrderCheck, type OrderCheckAnswer, type OrderCheckInput } from "./order-end-check.ts";
 import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchema } from "./mind-reply-schemas.ts";
-import { doneAfterPartSendBack, repeatSendBack } from "./work-send-backs.ts";
+import { doneAfterPartSendBack, doneWithPartLeftSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
@@ -191,6 +191,8 @@ export class LlmMind implements Mind {
   private finishDone(input: WorkInput, summary: string): WorkDecision {
     const back = doneAfterPartSendBack(input.steps.at(-1), this.resent(input));
     if (back !== null) throw new SendBack(back, "done-after-part");
+    const left = doneWithPartLeftSendBack(input.objective.text, input.partLeft, this.resent(input));
+    if (left !== null) throw new SendBack(left, "done-with-part-left");
     return { kind: "done", summary };
   }
 

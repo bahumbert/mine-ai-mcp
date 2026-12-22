@@ -335,6 +335,8 @@ export interface WorkInput {
   readonly refused?: Map<string, number>;
   /** Caller-owned one-time corrections; omitted by direct callers that use the mind's objective memory. */
   readonly sentBackSteps?: Set<string>;
+  /** A part of the order is known to be left (`partLeft`, `agent/order-end.ts`): a `done` is sent back once. */
+  readonly partLeft?: boolean;
 }
 
 /** The work tier's answer: the next step, or the objective is over. */
