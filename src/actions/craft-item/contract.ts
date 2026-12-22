@@ -73,6 +73,9 @@ function itemList(items: readonly string[]): string {
   return items.join(", ");
 }
 
+/** The cell of a crafting table, as a refusal names it. */
+type CraftingTableCell = { readonly x: number; readonly y: number; readonly z: number };
+
 export const craftItemOutcomes = {
   unknownItems: (items: readonly string[]) =>
     `[UNKNOWN_CRAFT_ITEMS] Minecraft has no registry items named: ${itemList(items)}.`,
@@ -87,6 +90,12 @@ export const craftItemOutcomes = {
     `[CRAFTING_TABLE_REQUIRED] This recipe batch needs a crafting table within ${BLOCK_USE_REACH} blocks of the bot with a clear line from the eye. No table in reach is seen by the bot or can be walked to see, and no carried one could be placed beside the bot.`,
   tableNotLoaded: (cell: { x: number; y: number; z: number }) =>
     `[CRAFTING_TABLE_NOT_LOADED] The crafting table this request placed at (${cell.x}, ${cell.y}, ${cell.z}) is in a chunk that is not loaded: go back near it (navigate to ${cell.x}, ${cell.y}, ${cell.z}), then call craft_item again.`,
+  tableNotInSight: (cell: CraftingTableCell) =>
+    `[CRAFTING_TABLE_NOT_IN_SIGHT] No clear line to the crafting table at (${cell.x}, ${cell.y}, ${cell.z}) from any place beside it: a wall or a closed door is in the way. Walk to it through a door, dig a block beside it, or use another crafting table.`,
+  tableAbsent: (cell: CraftingTableCell) =>
+    `[CRAFTING_TABLE_NOT_IN_SIGHT] No crafting table is at (${cell.x}, ${cell.y}, ${cell.z}), the cell the bot would craft on: it was broken or moved. Use another crafting table, or place a carried one.`,
+  tableSightWalkFailed: (cell: CraftingTableCell, route: string) =>
+    `[CRAFTING_TABLE_NOT_IN_SIGHT] The walk to a place that sees the crafting table at (${cell.x}, ${cell.y}, ${cell.z}) did not get there (${route}). Try again, open the way, or use another crafting table.`,
   executionFailed: (cause: unknown, unreadable = 0) =>
     `[CRAFT_EXECUTION_FAILED] Mineflayer stopped while executing the selected recipe batch: ${cause instanceof Error ? cause.message : String(cause)}` +
     // Live 2026-10-07 (NeoForge): with a modded item carried, the server's inventory updates cannot be read whole, and

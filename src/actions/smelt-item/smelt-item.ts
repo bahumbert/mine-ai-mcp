@@ -9,7 +9,7 @@ import { startOwnPlacement } from "../../world/own-placement.js";
 import { cookingTicksOf, fuelCapacity, recipesFor, smeltingData, STANDARD_COOK_TICKS } from "../../world/smelting.js";
 import { SMELTING_STATION } from "../../world/workstations.js";
 import { defineAction, type ActionContext } from "../action.js";
-import { approachInSight, type SightApproach, type SightWalk } from "../block-in-sight.js";
+import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-sight.js";
 import {
   abortReasonText,
   formatWorkstation,
@@ -117,9 +117,7 @@ function evidence(
 
 /** Walks the bot to see the furnace when no clear line reaches it from where it stands (a wall on the line). */
 function approach(bot: Bot, request: ExistingFurnaceRequest, context: ActionContext, dependencies: SmeltItemDependencies): Promise<SightApproach> {
-  const walk: SightWalk = (goal, { allowDigging }) =>
-    dependencies.navigate({ movements: dependencies.createMovements(bot, allowDigging ? undefined : { allowDigging: false }), goal, signal: context.signal });
-  return approachInSight(bot, new Vec3(request.x, request.y, request.z), walk);
+  return approachInSight(bot, new Vec3(request.x, request.y, request.z), sightWalkWith(bot, dependencies, context.signal));
 }
 
 const cellText = (cell: { readonly x: number; readonly y: number; readonly z: number }) => `(${cell.x}, ${cell.y}, ${cell.z})`;

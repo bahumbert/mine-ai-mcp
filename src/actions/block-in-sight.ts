@@ -18,7 +18,9 @@ import {
   standsOnDryGround,
   type BlockPosition,
   type Goal,
+  type Navigate,
   type NavigationResult,
+  type createMovements,
 } from "../navigation/index.js";
 import type { Position3 } from "../navigation/world/world.js";
 import { observedEyeHeight } from "../world/block-visibility.js";
@@ -36,6 +38,18 @@ const SIGHT_CELL_MARGIN = 2;
 
 /** A walk of the action's own: it takes a goal and whether it may dig, and answers how the route ended. */
 export type SightWalk = (goal: Goal, options: { readonly allowDigging: boolean }) => Promise<NavigationResult>;
+
+/** What a sight walk runs on: the navigation of the action and the movements it is built with. */
+export interface SightWalkParts {
+  readonly navigate: Navigate;
+  readonly createMovements: typeof createMovements;
+}
+
+/** The one sight walk every action uses: a walk with digging, or without when the goal asks for it, on the action's navigation. */
+export function sightWalkWith(bot: Bot, parts: SightWalkParts, signal?: AbortSignal): SightWalk {
+  return (goal, { allowDigging }) =>
+    parts.navigate({ movements: parts.createMovements(bot, allowDigging ? undefined : { allowDigging: false }), goal, signal });
+}
 
 export type SightApproach =
   | { readonly kind: "in_sight" }

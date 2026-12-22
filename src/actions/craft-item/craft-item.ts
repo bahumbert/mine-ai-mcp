@@ -327,11 +327,31 @@ async function stationForBatch(
           }
         },
       });
-  // A reflex may have moved the bot away from a table that is still ours (also the temporary one).
-  if (station.kind === "ready" && station.craftingTable && (providedTable || placedTableAt(progress.table))) {
-    await reachCraftingTable(bot, navigation, station.craftingTable, context.signal);
+  // A reflex may have moved the bot away from a table that is still ours (also the temporary one): the craft runs on it
+  // only once it is in sight again; a table left behind a wall stays placed, for the next craft from inside (a temporary
+  // table away from home is picked up again by its own call).
+  // A recipe that needs no table (a 2 x 2 one) never walks to one, even the temporary workstation it was given.
+  if (requiresTable && station.kind === "ready" && station.craftingTable && (providedTable || placedTableAt(progress.table))) {
+    const refusal = await reachedCraftTable(bot, navigation, station.craftingTable, context.signal);
+    if (refusal !== undefined) return { kind: "failed" as const, error: refusal };
   }
   return station;
+}
+
+/** Walk the bot to see the table a craft is about to use; the reason it cannot be used, or undefined when it is in sight. */
+async function reachedCraftTable(bot: Bot, navigation: NavigationRuntime, table: WorldBlock, signal: AbortSignal | undefined): Promise<string | undefined> {
+  const cell = { x: table.position.x, y: table.position.y, z: table.position.z };
+  try {
+    const reached = await reachCraftingTable(bot, navigation, table, signal);
+    if (reached.kind === "in_sight") return undefined;
+    if (reached.kind === "absent") return craftItemOutcomes.tableAbsent(cell);
+    if (reached.kind === "not_in_sight") return craftItemOutcomes.tableNotInSight(cell);
+    return craftItemOutcomes.tableSightWalkFailed(cell, reached.kind === "unloaded" ? "the table's chunk is not loaded" : reached.route);
+  } catch (error) {
+    // An abort ends the craft; any other throw from the walk is a walk that did not bring the table into sight.
+    signal?.throwIfAborted();
+    return craftItemOutcomes.tableSightWalkFailed(cell, error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** Plan what is left of the request against what is carried now, craft it, and settle every requested gain. */
@@ -373,7 +393,7 @@ async function craftBatch(
     return failureAfterEarlierCrafts({
       status: "failed",
       error: station.error,
-      craft: craftEvidence({ items: unsettled(), preparation: initialPlan, tableWindow: progress.tableWindow }),
+      craft: craftEvidence({ items: unsettled(), preparation: initialPlan, tableWindow: progress.tableWindow, craftingTablePlaced: placedTableAt(progress.table) }),
     });
   }
   // Workstation preparation can consume materials; plan the batch against what remains.

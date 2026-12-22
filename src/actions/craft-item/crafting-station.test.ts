@@ -224,17 +224,6 @@ test("8 blocks from the table left at home, the craft walks to it and places non
   assert.deepEqual(f.placed, [], "no table is placed");
 });
 
-test("a table left at home the walk does not bring into sight is not used: the carried one is placed", async () => {
-  const f = homeStationFixture({ crafting_table: 1 }, new Vec3(-3.5, 64, 0.5), { "5,64,0": "crafting_table" });
-  const approach = async () => false;
-
-  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: f.place, approach });
-
-  assert.equal(station.kind, "ready");
-  assert.deepEqual(f.placed, ["place"]);
-  assert.deepEqual(placedTableAt(f.hold), { x: 3, y: 64, z: 1 }, "the placed table is the carried one, not the walled one");
-});
-
 test("no station on the home plot: a table is placed as today, no walk is made", async () => {
   const f = homeStationFixture({ crafting_table: 1 }, new Vec3(-3.5, 64, 0.5));
   const asked: Vec3[] = [];
@@ -262,6 +251,55 @@ test("a bot away from home is not walked to the table left at home: it is told w
 
   assert.equal(station.kind, "plan_failed");
   assert.deepEqual(asked, []);
+});
+
+test("two tables in reach behind a wall: the walk to the nearest does not see it, the next one is walked to and used", async () => {
+  const f = stationFixture({ crafting_table: 1 }, undefined, { ...walledTable(), "4,64,1": "crafting_table" });
+  f.bot.entity.position = new Vec3(0.5, 64, 0.5);
+  const asked: Vec3[] = [];
+  const approach = async (found: WorldBlock) => {
+    asked.push(found.position);
+    return found.position.x === 4;
+  };
+
+  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: f.place, approach });
+
+  assert.equal(station.kind, "ready");
+  assert.deepEqual(station.kind === "ready" ? station.craftingTable?.position : null, new Vec3(4, 64, 1));
+  assert.deepEqual(asked, [position, new Vec3(4, 64, 1)], "nearest first: the walk to (3, 64, 1) did not see it, so the next is asked");
+  assert.deepEqual(f.placed, [], "no table is placed: one in reach is used");
+});
+
+test("two tables left at home, the walk sees only the farther: that one is used, none is placed", async () => {
+  const f = homeStationFixture({ crafting_table: 1 }, new Vec3(-3.5, 64, 0.5), { "5,64,0": "crafting_table", "5,64,2": "crafting_table" });
+  const asked: Vec3[] = [];
+  const approach = async (found: WorldBlock) => {
+    asked.push(found.position);
+    return found.position.z === 2;
+  };
+
+  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: f.place, approach });
+
+  assert.equal(station.kind, "ready");
+  assert.deepEqual(station.kind === "ready" ? station.craftingTable?.position : null, new Vec3(5, 64, 2));
+  assert.deepEqual(asked, [new Vec3(5, 64, 0), new Vec3(5, 64, 2)], "nearest first; the walk to the nearer did not see it");
+  assert.deepEqual(f.placed, [], "no table is placed");
+});
+
+test("two tables left at home that no walk sees: the carried one is placed, and both were walked to first", async () => {
+  const f = homeStationFixture({ crafting_table: 1 }, new Vec3(-3.5, 64, 0.5), { "5,64,0": "crafting_table", "5,64,2": "crafting_table" });
+  const asked: Vec3[] = [];
+  const approach = async (found: WorldBlock) => {
+    asked.push(found.position);
+    return false;
+  };
+
+  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: f.place, approach });
+
+  assert.equal(station.kind, "ready");
+  assert.deepEqual(asked, [new Vec3(5, 64, 0), new Vec3(5, 64, 2)]);
+  assert.deepEqual(f.placed, ["place"], "the carried table is placed when no walk sees the ones left at home");
+  assert.deepEqual(placedTableAt(f.hold), { x: 3, y: 64, z: 1 }, "the placed table is the carried one, not one of those left");
 });
 
 test("no table in reach, seen or walkable, and the carried one cannot be placed: the refusal states the sight rule and the 4.5-block reach", async () => {

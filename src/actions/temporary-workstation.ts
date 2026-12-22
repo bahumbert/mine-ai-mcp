@@ -16,7 +16,7 @@ import { SMELTING_STATION } from "../world/workstations.js";
 import { collectBlock } from "./collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "./collect-block/contract.js";
 import type { ActionContext, ActionResult } from "./action.js";
-import { approachInSight, type SightWalk } from "./block-in-sight.js";
+import { approachInSight, sightWalkWith, type SightApproach } from "./block-in-sight.js";
 import { placingWalk } from "./placing-walk.js";
 import { recoverWorkstationDrop, type DropClock } from "./workstation-drop.js";
 
@@ -53,9 +53,10 @@ export interface WorkstationOperations {
   /**
    * Walks the bot to see a standing block of this name that it may use (a station left at home); true when the walk ends in
    * sight of it. `fresh` is a choice made for this call (not a block this request already used): then a furnace that holds
-   * any item is not taken, since a stranger's items refuse the load. Without it no standing station is used.
+   * any item is not taken, since a stranger's items refuse the load. Without it no standing station is used. `note`, when
+   * given, is called with why a block was not used (the refusal names it).
    */
-  seeStanding?(block: WorldBlock, context: ActionContext, fresh: boolean): Promise<boolean>;
+  seeStanding?(block: WorldBlock, context: ActionContext, fresh: boolean, note?: (reason: string) => void): Promise<boolean>;
 }
 
 /**
@@ -69,24 +70,32 @@ function atHomePlot(bot: Bot): boolean {
   return homePlotAt(bot, bot.entity.position.floored()) !== null;
 }
 
+/** How many standing stations at home a call tries before it gives up (the walks cost game time). */
+const HOME_STANDING_TRIES = 4;
+
 /**
- * The nearest standing block of `name` inside the bot's own home plot, when the bot stands in that plot: a station set down
- * there stays for later use (plan 2026-12-21-land-plots-w3 Task 14b). Null when the bot is not at home or none stands there.
+ * The standing blocks of `name` inside the bot's own home plot, when the bot stands in that plot, nearest the bot first and
+ * at most `HOME_STANDING_TRIES`: a station set down there stays for later use (plan 2026-12-21-land-plots-w3 Task 14b). Empty
+ * when the bot is not at home or none stands there.
  */
-export function standingStationAtHome(bot: Bot, name: string): WorldBlock | null {
+export function standingStationsAtHome(bot: Bot, name: string): WorldBlock[] {
   const plot = homePlotAt(bot, bot.entity.position.floored());
   const id = bot.registry.blocksByName[name]?.id;
-  if (!plot || id === undefined) return null;
+  if (!plot || id === undefined) return [];
   const { min, max } = plot;
   const centre = new Vec3(Math.floor((min.x + max.x) / 2), Math.floor((min.y + max.y) / 2), Math.floor((min.z + max.z) / 2));
   // Half the plot's diagonal reaches each of its corners from the centre.
   const reach = Math.ceil(Math.hypot(max.x - min.x, max.y - min.y, max.z - min.z) / 2);
   const origin = bot.entity.position;
-  const [nearest] = bot
+  return bot
     .findBlocks({ matching: id, point: centre, maxDistance: reach, count: 64 })
     .filter((position) => homePlotAt(bot, position)?.regionId === plot.regionId)
-    .sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
-  return nearest ? bot.blockAt(nearest) : null;
+    .sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin))
+    .slice(0, HOME_STANDING_TRIES)
+    .flatMap((position) => {
+      const block = bot.blockAt(position);
+      return block ? [block] : [];
+    });
 }
 
 export function workstationOperations(
@@ -136,16 +145,25 @@ export function workstationOperations(
       const drop = await recoverWorkstationDrop(bot, navigation, name, position, carriedBefore, context, { clock: dropClock });
       return drop.status === "succeeded" ? drop : { ...drop, error: `${drop.error} (${collected.error})` };
     },
-    seeStanding: async (block, context, fresh) => {
-      const walk: SightWalk = (goal, { allowDigging }) =>
-        navigation.navigate({ movements: createMovements(bot, allowDigging ? undefined : { allowDigging: false }), goal, signal: context.signal });
+    seeStanding: async (block, context, fresh, note) => {
+      const walk = sightWalkWith(bot, { navigate: (options) => navigation.navigate(options), createMovements }, context.signal);
+      let failed = WALK_DID_NOT_GET_THERE;
       try {
-        if ((await approachInSight(bot, block.position, walk)).kind !== "in_sight") return false;
+        const approach = await approachInSight(bot, block.position, walk);
+        if (approach.kind !== "in_sight") {
+          note?.(notSeenReason(approach));
+          return false;
+        }
         // A furnace a stranger's items fill refuses the load: a fresh choice takes only an empty one.
-        return !fresh || block.name !== SMELTING_STATION || (await furnaceIsEmpty(bot, block));
+        if (!fresh || block.name !== SMELTING_STATION) return true;
+        failed = "its window did not open";
+        if (await furnaceIsEmpty(bot, block)) return true;
+        note?.(HOLDS_ITEMS);
+        return false;
       } catch {
-        // A walk that throws did not bring the block into sight; an abort still ends the call.
+        // A walk or a window that throws leaves the station unused; an abort still ends the call.
         context.signal?.throwIfAborted();
+        note?.(failed);
         return false;
       }
     },
@@ -218,6 +236,42 @@ async function keptStanding(
   return { position: cell, block, placementError: "", standing: true };
 }
 
+/** A standing station at home that was tried and not used, and why. */
+interface TriedStanding {
+  readonly cell: Vec3;
+  readonly reason: string;
+}
+
+const WALK_DID_NOT_GET_THERE = "the walk to it did not get there";
+const HOLDS_ITEMS = "a furnace holding items";
+const NO_PLACE_SEES_IT = "no place beside it sees it";
+
+/** Why a standing station at home is not used when no walk brings it into sight. */
+function notSeenReason(approach: Exclude<SightApproach, { kind: "in_sight" }>): string {
+  switch (approach.kind) {
+    case "absent":
+      return "not there any more";
+    case "unloaded":
+      return "its chunk is not loaded";
+    case "not_in_sight":
+      return NO_PLACE_SEES_IT;
+    case "walk_failed":
+    case "route_stopped":
+      return WALK_DID_NOT_GET_THERE;
+  }
+}
+
+/** The refusal when none is carried; it names the standing stations at home that were tried and not used, and why. */
+function noCarriedRefusal(name: string, tried: readonly TriedStanding[]): string {
+  const base = `[WORKSTATION_NOT_CARRIED] No ${name} is carried for temporary use.`;
+  if (tried.length === 0) return base;
+  const cells = tried.map(({ cell, reason }) => `(${cell.x}, ${cell.y}, ${cell.z}): ${reason}`).join("; ");
+  // Only a station out of sight or out of the walk's reach has a way to clear: a full one is in sight, and no tool empties it.
+  const blocked = tried.some(({ reason }) => reason === NO_PLACE_SEES_IT || reason === WALK_DID_NOT_GET_THERE);
+  const advice = blocked ? `Clear the way to one of them or carry a ${name}.` : `Carry a ${name}.`;
+  return `${base} Standing ${name} at home not used: ${cells}. ${advice}`;
+}
+
 /** Reuse the held workstation, or place the carried one (once walking to open ground if there is no cell); a string is the refusal. */
 async function setWorkstationDown(
   bot: Bot,
@@ -229,16 +283,23 @@ async function setWorkstationDown(
   const held = await heldWorkstation(bot, name, hold, context.signal);
   if (held !== null) return held;
   // A station left standing in the home plot is used where it stands (plan 2026-12-21-land-plots-w3 Task 14b): walked to,
-  // not placed and not picked up, so a carried one is needed only when this one is not seen.
+  // not placed and not picked up, so a carried one is needed only when none of them is seen (nearest first, a full one
+  // passed over for the next).
   const kept = await keptStanding(bot, name, context, operations, hold);
   if (kept) return kept;
-  const home = standingStationAtHome(bot, name);
-  if (home && operations.seeStanding && (await operations.seeStanding(home, context, true))) {
-    standingKept.set(hold, home.position);
+  const tried: TriedStanding[] = [];
+  for (const home of standingStationsAtHome(bot, name)) {
+    let reason = "not checked";
+    if (operations.seeStanding && (await operations.seeStanding(home, context, true, (why) => { reason = why; }))) {
+      standingKept.set(hold, home.position);
+      context.signal?.throwIfAborted();
+      return { position: home.position, block: home, placementError: "", standing: true };
+    }
+    // An abort raised while this station was read ends the call: the next one is not read (a reflex took the body).
     context.signal?.throwIfAborted();
-    return { position: home.position, block: home, placementError: "", standing: true };
+    tried.push({ cell: home.position, reason });
   }
-  if (carriedCount(bot, name) < 1) return `[WORKSTATION_NOT_CARRIED] No ${name} is carried for temporary use.`;
+  if (carriedCount(bot, name) < 1) return noCarriedRefusal(name, tried);
   // At home the station stays where it is set down, so picking it up is not needed and neither refusal below applies.
   // Away from home, what a block needs to be picked up is read from the registry, not by name: the game's rule.
   if (!atHomePlot(bot)) {

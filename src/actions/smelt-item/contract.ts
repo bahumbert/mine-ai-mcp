@@ -101,9 +101,9 @@ export const smeltItemOutcomes = {
     `[SMELT_FUEL_MISSING] Bot inventory contains ${fuel} x${available}; this cook requires x${required}.`,
   routeStopped: (reason: string) => `[FURNACE_UNREACHABLE] Pathfinder could not reach the furnace: ${reason}.`,
   notInSight: (furnace: string, from: string) =>
-    `[FURNACE_NOT_IN_SIGHT] No clear line from a standing place near the furnace at ${furnace} reaches it; the bot stood at ${from}. Use another furnace or a carried one (temporary_workstation).`,
+    `[FURNACE_NOT_IN_SIGHT] No clear line from a standing place near the furnace at ${furnace} reaches it; the bot stood at ${from}. Walk to it through a door, dig a block beside it, or use another furnace or a carried one (temporary_workstation).`,
   sightWalkFailed: (furnace: string, from: string, route: string) =>
-    `[FURNACE_NOT_IN_SIGHT] The walk to a place that sees the furnace at ${furnace} failed (${route}); the bot stood at ${from}. Use another furnace or a carried one (temporary_workstation).`,
+    `[FURNACE_NOT_IN_SIGHT] The walk to a place that sees the furnace at ${furnace} failed (${route}); the bot stood at ${from}. Try again, open the way, or use another furnace or a carried one (temporary_workstation).`,
   blockUnloaded: "[FURNACE_BLOCK_UNLOADED] The exact furnace cell was not loaded after navigation.",
   furnaceMissing: (block: string) => `[FURNACE_NOT_PRESENT] The exact station cell contains ${block}, not a furnace.`,
   openFailed: (cause: unknown) =>

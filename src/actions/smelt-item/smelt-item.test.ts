@@ -233,8 +233,8 @@ const FURNACE_WALL_BETWEEN = (): Record<string, string> => {
 };
 
 for (const row of [
-  { name: "a sealed shell", cells: FURNACE_SEALED_SHELL(), refusal: /^\[FURNACE_NOT_IN_SIGHT\] No clear line/, walks: 0, reopens: true },
-  { name: "a wall whose sight walk does not bring the bot in sight", cells: FURNACE_WALL_BETWEEN(), refusal: /^\[FURNACE_NOT_IN_SIGHT\] The walk to a place that sees the furnace/, walks: 1, reopens: false },
+  { name: "a sealed shell", cells: FURNACE_SEALED_SHELL(), refusal: /^\[FURNACE_NOT_IN_SIGHT\] No clear line[\s\S]*Walk to it through a door, dig a block beside it, or use another furnace or a carried one \(temporary_workstation\)\.$/, walks: 0, reopens: true },
+  { name: "a wall whose sight walk does not bring the bot in sight", cells: FURNACE_WALL_BETWEEN(), refusal: /^\[FURNACE_NOT_IN_SIGHT\] The walk to a place that sees the furnace[\s\S]*Try again, open the way, or use another furnace or a carried one \(temporary_workstation\)\.$/, walks: 1, reopens: false },
 ]) {
   test(`a furnace no place sees (${row.name}) is refused, nothing is opened, and the walks are ${row.walks}`, async () => {
     const clock = mockedClock();

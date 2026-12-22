@@ -12,7 +12,7 @@ import { setHomePlot } from "../test-support/home-plot.js";
 import type { ActionResult } from "./action.js";
 import {
   formatWorkstation,
-  standingStationAtHome,
+  standingStationsAtHome,
   useTemporaryWorkstation,
   workstationOperations,
   type WorkstationOperations,
@@ -679,11 +679,11 @@ test("an aborted call's standing furnace is walked back to before a nearer one, 
 test("the standing station at home is the nearest one inside the plot: one outside it, or past its corner, is not one", () => {
   // The plot runs x -9..11 and z -10..10 about (1, 64, 0): (12, 64, 0) is outside it, (11, 64, 10) is its far corner.
   const outside = homeWorld({ "12,64,0": "crafting_table" }, {});
-  assert.equal(standingStationAtHome(outside.bot, "crafting_table"), null);
+  assert.deepEqual(standingStationsAtHome(outside.bot, "crafting_table"), []);
   const corner = homeWorld({ "11,64,10": "crafting_table" }, {});
-  assert.deepEqual(standingStationAtHome(corner.bot, "crafting_table")?.position, new Vec3(11, 64, 10));
+  assert.deepEqual(standingStationsAtHome(corner.bot, "crafting_table").map((block) => block.position), [new Vec3(11, 64, 10)]);
   const two = homeWorld({ "3,64,0": "crafting_table", "-2,64,0": "crafting_table" }, {});
-  assert.deepEqual(standingStationAtHome(two.bot, "crafting_table")?.position, new Vec3(-2, 64, 0), "the nearer one to the bot at (-3.5, 64, 0.5)");
+  assert.deepEqual(standingStationsAtHome(two.bot, "crafting_table")[0]?.position, new Vec3(-2, 64, 0), "the nearer one to the bot at (-3.5, 64, 0.5) comes first");
 });
 
 /** A home plot of the fixture's bot centred at (x, 64, 0): its box spans x-10..x+10. */

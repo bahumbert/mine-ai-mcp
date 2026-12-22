@@ -17,8 +17,8 @@ import {
 import { executeCraftPlan } from "../../world/crafting.js";
 import { CRAFTING_STATION } from "../../world/workstations.js";
 import type { ViewWalk } from "../../world/nearby-placement.js";
-import { BLOCK_USE_REACH, approachInSight, seenFromHere, type SightApproach, type SightWalk } from "../block-in-sight.js";
-import { standingStationAtHome } from "../temporary-workstation.js";
+import { BLOCK_USE_REACH, approachInSight, seenFromHere, sightWalkWith, type SightApproach } from "../block-in-sight.js";
+import { standingStationsAtHome } from "../temporary-workstation.js";
 import { craftItemOutcomes } from "./contract.js";
 
 type CraftingStation =
@@ -76,9 +76,7 @@ export function reachCraftingTable(
   table: WorldBlock,
   signal?: AbortSignal,
 ): Promise<SightApproach> {
-  const walk: SightWalk = (goal, { allowDigging }) =>
-    navigation.navigate({ movements: createMovements(bot, allowDigging ? undefined : { allowDigging: false }), goal, signal });
-  return approachInSight(bot, table.position, walk);
+  return approachInSight(bot, table.position, sightWalkWith(bot, { navigate: (options) => navigation.navigate(options), createMovements }, signal));
 }
 
 /** The crafting tables within a block use's reach, nearest first. */
@@ -124,13 +122,19 @@ export async function prepareCraftingStation(
   const tables = tablesInReach(bot);
   const sighted = tables.find((table) => seenFromHere(bot, table.position));
   if (sighted) return { kind: "ready", craftingTable: sighted };
-  // A table in reach that a wall hides is walked to; one the walk does not bring into sight is not used.
-  const [nearest] = tables;
-  if (nearest && approach && (await approach(nearest))) return { kind: "ready", craftingTable: nearest };
+  // A table in reach that a wall hides is walked to, nearest first; one no walk brings into sight is not used.
+  if (approach) {
+    for (const table of tables) {
+      if (await approach(table)) return { kind: "ready", craftingTable: table };
+    }
+  }
   // Nothing in reach at home: a table left standing in the home plot is walked to, not placed again (plan 2026-12-21-land-plots-w3
-  // Task 14b). Only when no table is in reach, so a table in reach that the walk did not reach is not replaced by this one.
-  const home = nearest ? null : standingStationAtHome(bot, CRAFTING_TABLE_ITEM);
-  if (home && approach && (await approach(home))) return { kind: "ready", craftingTable: home };
+  // Task 14b), nearest first. Only when no table is in reach, so a table in reach that the walk did not reach is not replaced by one.
+  if (tables.length === 0 && approach) {
+    for (const home of standingStationsAtHome(bot, CRAFTING_TABLE_ITEM)) {
+      if (await approach(home)) return { kind: "ready", craftingTable: home };
+    }
+  }
   const carriedBefore = carriedCount(bot, CRAFTING_TABLE_ITEM);
   if (carriedBefore === 0) {
     const definition = bot.registry.itemsByName[CRAFTING_TABLE_ITEM]!;

@@ -11,7 +11,7 @@ import { isLocationOwnedContainer } from "../../world/containers.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
-import { approachInSight, type SightApproach } from "../block-in-sight.js";
+import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-sight.js";
 import {
   OpenedContainer,
   UseContainerActionError,
@@ -225,17 +225,12 @@ function reachContainer(
   context: ActionContext,
   dependencies: UseContainerDependencies,
 ): Promise<SightApproach> {
-  return approachInSight(bot, position, (goal, { allowDigging }) =>
-    dependencies
-      .navigate({
-        movements: dependencies.createMovements(bot, allowDigging ? undefined : { allowDigging: false }),
-        goal,
-        signal: context.signal,
-      })
-      .catch((cause: unknown) => {
-        const reason = cause instanceof Error ? cause.message : String(cause);
-        throw new UseContainerActionError(useContainerOutcomes.routeStopped(reason), { cause });
-      }),
+  const walk = sightWalkWith(bot, dependencies, context.signal);
+  return approachInSight(bot, position, (goal, options) =>
+    walk(goal, options).catch((cause: unknown) => {
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      throw new UseContainerActionError(useContainerOutcomes.routeStopped(reason), { cause });
+    }),
   );
 }
 
