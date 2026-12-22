@@ -65,7 +65,7 @@ interface Execution {
   recorded: boolean;
   /** Set when the admission failed: the execution is gone from memory and a wait still pending on it answers this. */
   withdrawal: Refusal | null;
-  /** The write in flight, so a later persist waits for it before it decides. */
+  /** The last write issued and not yet answered; a later persist waits for it before it decides. */
   writing: Promise<void> | null;
 }
 
@@ -130,13 +130,18 @@ export async function openExecutionRecords(data: SqlBotData, botId: string): Pro
   return rows.map((json) => parseExecutionRecord(json));
 }
 
-/** A row left unsettled by a previous runtime: its world effects are unknown and it is never replayed. */
-function interruptedTerminal(record: ExecutionRecord): { output: Output } {
+/** The cause a row left open by a previous runtime is settled with at a start. */
+const PREVIOUS_RUNTIME_CAUSE = "Previous runtime ended before recording settlement. World effects are unknown; execution was not replayed.";
+/** The cause an open row read back from the store is settled with: its admission was written, its answer was lost. */
+const STORE_LOST_ANSWER_CAUSE = "The store lost this action's answer while it was admitted; it does not run. World effects are unknown; execution was not replayed.";
+
+/** An open row's terminal: its world effects are unknown and it is never replayed. `cause` is the sentence after the tag. */
+function interruptedTerminal(record: ExecutionRecord, cause: string): { output: Output } {
   const last = record.checkpoint?.progress;
   return {
     output: {
       action: record.action, durationMs: last?.elapsedMs ?? 0,
-      result: { kind: "runtime_failure", status: "failed", error: "[RUNTIME_INTERRUPTED] Previous runtime ended before recording settlement. World effects are unknown; execution was not replayed." },
+      result: { kind: "runtime_failure", status: "failed", error: `[RUNTIME_INTERRUPTED] ${cause}` },
       ...(last ? { progress: { ...last, state: "settled",
         positionAgeMs: last.positionSampledAt ? Math.max(0, Date.now() - Date.parse(last.positionSampledAt)) : null,
         movementCoverage: { complete: false, discontinuities: [...last.movementCoverage.discontinuities, "runtime_interrupted"] } } } : {}),
@@ -161,7 +166,7 @@ export class AsyncActions {
   ) {
     for (const loaded of openRecords) {
       const interrupted = !loaded.terminal;
-      const record = interrupted ? { ...loaded, terminal: interruptedTerminal(loaded) } : loaded;
+      const record = interrupted ? { ...loaded, terminal: interruptedTerminal(loaded, PREVIOUS_RUNTIME_CAUSE) } : loaded;
       const retained = execution(record);
       this.#records.set(record.actionId, retained);
       this.#submissions.set(record.submissionId, retained);
@@ -342,8 +347,9 @@ export class AsyncActions {
       admitted.settle();
       this.#notifyWaiters(admitted);
     }
-    // Starts the terminal write at once (its write is registered before this call returns); a wait waits for it.
-    if (admitted.dirty) void this.#persist(admitted);
+    // Issues the terminal write at once: the store is one first-in first-out queue, so it lands after a checkpoint write
+    // in flight. A wait waits for it.
+    if (admitted.dirty) void this.#write(admitted);
   }
   #failedOutput(action: Action, code: string, cause: unknown): Output {
     return { action: action.name, durationMs: this.runner.progress()?.elapsedMs ?? 0,
@@ -387,13 +393,21 @@ export class AsyncActions {
       return record ? this.#cacheStored(record) : undefined;
     } catch (error) { return lookupFailed(error, "Retry the same submission"); }
   }
-  /** A settled execution read back from the store re-enters memory as the most recent one. */
+  /**
+   * A row read back from the store re-enters memory; a retrieved one counts as the most recently used. A row with no
+   * terminal is no running execution: it is settled as interrupted here, and that terminal is written without waiting.
+   */
   #cacheStored(record: ExecutionRecord): Execution {
     const cached = this.#records.get(record.actionId);
     if (cached) return cached;
-    const stored = execution(record);
+    const open = !record.terminal;
+    const stored = execution(open ? { ...record, terminal: interruptedTerminal(record, STORE_LOST_ANSWER_CAUSE) } : record);
     this.#records.set(record.actionId, stored);
     this.#submissions.set(record.submissionId, stored);
+    if (open) {
+      stored.dirty = true;
+      void this.#persist(stored);
+    }
     this.#keepRecent(stored);
     return stored;
   }
@@ -426,6 +440,10 @@ export class AsyncActions {
    */
   async #persist(retained: Execution): Promise<boolean> {
     if (retained.writing) await retained.writing.then(() => undefined, () => undefined);
+    return this.#write(retained);
+  }
+  /** Issues the write now, without waiting for one in flight: the store's queue keeps the order. */
+  async #write(retained: Execution): Promise<boolean> {
     if (!retained.dirty) return true;
     retained.dirty = false;
     const write = (async () => { await this.store?.write([retained.record]); })();
