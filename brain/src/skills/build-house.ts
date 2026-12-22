@@ -10,7 +10,7 @@ import type { HouseSize } from "../building/house.ts";
 import { levelBox } from "../building/terrain.ts";
 import { homePlotClash, protectHouseBox, protectPlot, releasePlot, type Plot } from "../land/plots.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
-import { withMaterialsKept } from "../gathering/gather-materials.ts";
+import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
 import { areaKey, type BotRuntime, type BotSnapshot, type Position, type ProtectedArea } from "../runtime-client.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -93,7 +93,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     // whole bill fetched it twice and filled her inventory (live 2026-10-02).
     if (missing.length > 0) {
       const ready = own ? await readyHouseClause({ context, step, plan, inventory: snapshot.inventory, missing, sign, at }) : "";
-      return { status: "failed", detail: `missing ${describeMaterials(missing)} for ${what} (the rest is carried): fetch exactly the missing items with get_items, then build again${ready}` };
+      return { status: "failed", detail: `missing ${describeMaterials(missing)} for ${what} (the rest is carried): fetch exactly the missing items with get_items, then build again${ready}`, bill: [...plan.bill.map((entry) => entry.item), ...(sign === null ? [] : [sign])] };
     }
   }
   if (at !== null) {
@@ -108,7 +108,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const identity = resumed === null
     ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: context.requester }), dimension: snapshot.dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
-  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), () => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity })).then(said);
+  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), (release) => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity, release })).then(said);
 }
 
 /** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
@@ -218,6 +218,8 @@ interface SitePlan {
   readonly resumed: UnfinishedHouse | null;
   readonly plan: HousePlan;
   readonly identity: Pick<UnfinishedHouse, "owner" | "dimension">;
+  /** Gives the bill's blocks back to the scaffold list once no part still places them (`withMaterialsKept`). */
+  readonly release: Release;
 }
 
 /** Old notes without an owner or dimension cannot safely acquire an automatic claim. */
@@ -373,6 +375,7 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   const stopped = await buildParts(context, plan, what, {
     reserved: plan.bill,
     spare,
+    release: sitePlan.release,
     keepAlways: plan.sign === null ? [] : [plan.sign.position, plan.sign.support, ...(claimRecord?.attach === "wall" || claim?.status === "unknown" || claim?.status === "taken" ? [plan.sign.wall] : [])],
     leave: (part, refused) => leaveUnfinished(part, true, refused),
     // Each part that settled as built stands in the record at once, so a throw after it keeps the house's place.

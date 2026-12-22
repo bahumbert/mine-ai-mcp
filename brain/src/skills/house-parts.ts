@@ -1,12 +1,16 @@
 // Sending a planned house to the runtime part by part, shared by build and improve_house.
-import type { MaterialCount } from "../building/blueprint.ts";
+import { billOfMaterials, type MaterialCount } from "../building/blueprint.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
+import { BUILD_REACH } from "../../../src/navigation/index.ts";
+import { isAir } from "../../../src/world/block-classification.ts";
 import { inAnyVersionTag } from "../../../src/world/block-tags.ts";
+import type { Release } from "../gathering/gather-materials.ts";
+import { carried } from "../gathering/stacks.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { areaKey, type Position } from "../runtime-client.ts";
 import { getItems } from "./get-items.ts";
-import { auditSuffix, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
+import { auditSuffix, refusedCells, sameCell, wantsFooting, type Cell } from "./structure-audit.ts";
 
 /** The game's door blocks, every wood and metal (iron doors included). */
 export const DOORS_TAG = "doors";
@@ -32,6 +36,8 @@ interface PartsOptions {
   readonly abandon?: () => void;
   /** Cells of the bot's own chests inside the house: an air cell there is left out of every part and the final check, so the chest is never dug out (spec D1c). The light cells read by {@link buildParts} join them. */
   readonly spare?: readonly Position[];
+  /** Before each part, the house's bill blocks the bot carries spare come back on the scaffold list (see `withMaterialsKept`). */
+  readonly release?: Release;
 }
 
 /** The chests of the bot's own within this many blocks of a house's door are read for its spare cells (as the home's chests, `agent-memory.ts`). */
@@ -84,10 +90,6 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     options.leave(0);
     return context.signal.aborted ? { status: "stopped" } : { status: "failed", detail: `${what}: ${conflict}; keep the claim sign and its support; choose other parts to improve or resolve its support before resuming` };
   }
-  // A resumed house is checked again from its first part: `build_structure` skips the cells already right, and anything
-  // dug out since (the doorstep under the door, by the gathering next to it: live 2026-10-01) is put back. The second
-  // pass is the final check: anything a later part disturbed is put back before the house counts as built.
-  const parts = [...plan.batches, ...plan.batches];
   // Each cell is built with its final intent only: the doorway is listed as air in an early part and as the door in
   // the last one, and checking the parts again must not dig the hung door out (live 2026-10-02).
   const lastPart = new Map<string, number>();
@@ -101,9 +103,14 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   const toolLosses = new ToolLosses();
   const spare = [...(options.spare ?? []), ...(await placedLightCells(context, plan))];
   const spared = (cell: { readonly x: number; readonly y: number; readonly z: number; readonly block: string }) => cell.block === "air" && spare.some((at) => sameCell(at, cell));
-  for (let index = 0; index < parts.length; index += 1) {
+  // The cells each part sends.
+  const sent = plan.batches.map((batch, part) => batch.filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === part && !spared(cell)));
+  // A resumed house is checked again from its first part: `build_structure` skips the cells already right, and anything
+  // dug out since (the doorstep under the door, by the gathering next to it: live 2026-10-01) is put back. The second
+  // pass is the final check: anything a later part disturbed is put back before the house counts as built.
+  for (let index = 0; index < sent.length * 2; index += 1) {
     const partIndex = index % plan.batches.length;
-    const blocks = (parts[index] ?? []).filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === partIndex && !spared(cell)).map(({ x, y, z, block, facing, half, axis }) => ({
+    const blocks = (sent[partIndex] ?? []).map(({ x, y, z, block, facing, half, axis }) => ({
       x, y, z, block_name: block,
       ...(facing !== undefined && { facing }),
       ...(half !== undefined && { half }),
@@ -113,6 +120,11 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     const auditing = index >= plan.batches.length;
     const part = auditing ? `final check ${index - plan.batches.length + 1}/${plan.batches.length}` : `part ${index + 1}/${plan.batches.length}`;
     context.progress?.(auditing ? `checking every block of ${what} is right` : `building ${what}, ${part}`);
+    // A bill block is spare to climb with when the bot carries what this part and the later ones place of it and, on top,
+    // this part's climb (one at least): climbing does not eat what the house still needs. The final check counts as the last part.
+    const toPlace = new Map(billOfMaterials(sent.slice(Math.min(index, plan.batches.length - 1)).flat()).map(({ item, count }) => [item, count]));
+    const stock = Math.max(climbStock(sent[partIndex] ?? [], plan.site.door.y), 1);
+    const withheld = await options.release?.(new Map([...toPlace].map(([block, count]) => [block, count + stock])));
     // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug).
     const keep = [...(options.keepAlways ?? []), ...(auditing ? [] : builtBefore(plan.batches, index, lastPart))];
     const input = { blocks, remove_wrong_blocks: true, refill_route_digs: true, ...(keep.length > 0 && { keep }) };
@@ -141,12 +153,53 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
       options.leave(Math.min(index, plan.batches.length - 1), refused.length > 0 ? refused : undefined);
       const repeated = options.again !== "" && refused.some((cell) => options.refusedBefore?.some((before) => sameCell(before, cell)) === true);
       if (repeated) options.abandon?.();
-      const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : options.again;
+      const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : `${why === "" ? await climbClause(context, plan, outcome.result, { withheld, toPlace }) : ""}${options.again}`;
       return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${again}` };
     }
     options.settled?.(Math.min(index + 1, plan.batches.length));
   }
   return null;
+}
+
+/** A planned cell as the climb reads it. */
+interface ClimbCell { readonly x: number; readonly y: number; readonly z: number; readonly block: string }
+
+/**
+ * The blocks a builder needs to climb from the door's level to the house's top, when every block it builds stands on
+ * what is below it (the runtime builder reaches {@link BUILD_REACH} blocks, the top cell is the reach's last). A staircase
+ * of `stairs` steps, each one block higher than the last, carries `rise * (rise + 1) / 2` blocks per step on its way up:
+ * `stairs = ceil(2 * (spanX + spanZ) / (2 * BUILD_REACH))`, spans in cells. Medieval small and medium at door y 64: 12.
+ * 0 when the top is within reach of the door's level, and for no solid cell.
+ */
+export function climbStock(cells: readonly ClimbCell[], doorY: number): number {
+  const solid = cells.filter((cell) => !isAir({ name: cell.block }));
+  if (solid.length === 0) return 0;
+  const rise = Math.max(...solid.map((cell) => cell.y)) - doorY - (BUILD_REACH - 1);
+  if (rise <= 0) return 0;
+  const span = (values: readonly number[]) => Math.max(...values) - Math.min(...values) + 1;
+  const stairs = Math.ceil((2 * (span(solid.map((cell) => cell.x)) + span(solid.map((cell) => cell.z)))) / (2 * BUILD_REACH));
+  return stairs * rise * (rise + 1) / 2;
+}
+
+/**
+ * What a part that stopped for want of a block to stand on ({@link wantsFooting}) says about the climb (plan 2026-12-22
+ * house-climb-and-bill, Task 2), when the scaffold list in force names no block the bot carries. It names what to fetch: the first block of the list setting,
+ * which is the first of the list in force unless the house withholds it (`withheld`); then with what the house still
+ * places of it (`toPlace`) on top, less what is carried. "" when that does not hold, when the read fails, when the climb
+ * needs no stock, or when no policy is set.
+ */
+async function climbClause(context: SkillContext, plan: HousePlan, result: Readonly<Record<string, unknown>> | undefined, { withheld, toPlace }: { readonly withheld: string | undefined; readonly toPlace: ReadonlyMap<string, number> }): Promise<string> {
+  if (!wantsFooting(result)) return "";
+  const status = await context.runtime.status().catch(() => null);
+  const listed = status?.policy?.scaffoldBlocks;
+  if (status === null || listed === undefined) return "";
+  if (status.inventory.some((stack) => stack.count > 0 && listed.includes(stack.name))) return "";
+  const climb = climbStock(plan.cells, plan.site.door.y);
+  if (climb === 0) return "";
+  const block = withheld ?? listed[0];
+  if (block === undefined) return "; no block to climb with: scaffold_blocks names none outside the materials still to place";
+  const count = withheld === undefined ? climb : Math.max(1, (toPlace.get(block) ?? 0) + climb - carried(status.inventory, block));
+  return `; you carry too few spare blocks to climb with: get_items ${count} ${block}`;
 }
 
 /** The runtime cannot replace a kept support: refuse before it reports an impossible build as progress. */

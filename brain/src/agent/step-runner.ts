@@ -285,7 +285,7 @@ export class StepRunner {
         animalPen: (current: BotSnapshot) => this.host.facts.penUses(work, current, "stop"),
         penBill: (current: BotSnapshot) => this.host.facts.penBillFor(current),
       }),
-      ...(requester === null && { needed: (current: BotSnapshot) => this.neededFor(current, work) }),
+      ...(requester === null && { needed: (current: BotSnapshot) => this.neededFor(current, work), billed: this.host.neededWork(work).billed }),
       phase: (activity) => {
         gain.alive();
         phases.push({ activity, at: monotonicNow() });
@@ -338,12 +338,18 @@ export class StepRunner {
         : result.status === "stopped"
           ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
           : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }) };
+    // A refused build or improve keeps its bill on the work `neededWork` names: a situation's refusal is kept by the objective
+    // beneath it, an order keeps its own (neededWork maps an order to itself); a build or improve that is done releases it
+    // (plan 2026-12-22-house-climb-and-bill Task 1).
+    const billed = this.host.neededWork(work).billed;
+    if (result.status === "failed" && result.bill !== undefined) for (const item of result.bill) billed.add(item);
+    if (result.status === "done" && (decision.step.skill === "build" || decision.step.skill === "improve_house")) billed.clear();
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {
       // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
       const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: snapshot.dimension });
       const noFreeCell = home !== null && memory.noFreeCellKept() ? { chests: home.chests } : undefined;
-      record = { ...record, detail: `${record.detail}; ${junkHint(room, this.neededFor(room, work), storeHintFor({ inventory: room.inventory, chestItem: snapshot.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) }))}` };
+      record = { ...record, detail: `${record.detail}; ${junkHint(room, new Set([...this.neededFor(room, work), ...billed]), storeHintFor({ inventory: room.inventory, chestItem: snapshot.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) }))}` };
     }
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
     if (result.status === "failed" && result.noFreeCell === true) memory.keepNoFreeCell();

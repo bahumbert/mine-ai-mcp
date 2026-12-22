@@ -3,7 +3,7 @@ import type { Step } from "../actions.ts";
 import { describeMaterials, FACING_VECTOR, shortfall, type BlockRole, type MaterialCount } from "../building/blueprint.ts";
 import { improvement, temporaryRoles } from "../building/materials.ts";
 import { builderStand, styleOrDefault, type HousePlan, type Materials } from "../building/plan.ts";
-import { withMaterialsKept } from "../gathering/gather-materials.ts";
+import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { protectHouseBox, protectPlot, releasePlot } from "../land/plots.ts";
@@ -33,13 +33,13 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   const what = `your ${kind}`;
   const snapshot = await context.runtime.status();
   const missing = shortfall(bill, snapshot.inventory);
-  if (missing.length > 0) return { status: "failed", detail: `missing ${describeMaterials(missing)} to improve ${what} (the rest is carried): fetch exactly the missing items with get_items, then improve again` };
+  if (missing.length > 0) return { status: "failed", detail: `missing ${describeMaterials(missing)} to improve ${what} (the rest is carried): fetch exactly the missing items with get_items, then improve again`, bill: bill.map((entry) => entry.item) };
   const { x, y, z } = house.door;
   context.progress?.(`walking to ${what} at ${x} ${y} ${z}`);
   const there = await context.body.act("navigate", navigateInput(builderStand(after.site), 1), `Walk to ${what}.`, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   if (there.status !== "succeeded") return { status: "failed", detail: `could not reach ${what} at ${x} ${y} ${z}: ${there.error ?? there.status}` };
-  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), () => improveOnSite(context, { place, house, style, roles, after, rest, plainRoles, bill, kind, what }));
+  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), (release) => improveOnSite(context, { place, house, style, roles, after, rest, plainRoles, bill, kind, what, release }));
 }
 
 /** What {@link improveHouse} worked out before the house is protected and improved. */
@@ -54,10 +54,12 @@ interface ImprovePlan {
   readonly bill: readonly MaterialCount[];
   readonly kind: string;
   readonly what: string;
+  /** Gives the bill's blocks back to the scaffold list once no part still places them (`withMaterialsKept`). */
+  readonly release: Release;
 }
 
 /** {@link improveHouse} from the protection of the house to the end. */
-async function improveOnSite(context: SkillContext, { place, house, style, roles, after, rest, plainRoles, bill, kind, what }: ImprovePlan): Promise<SkillResult> {
+async function improveOnSite(context: SkillContext, { place, house, style, roles, after, rest, plainRoles, bill, kind, what, release }: ImprovePlan): Promise<SkillResult> {
   // Protected again under the same label (the runtime keeps one region per box), as a build does. The home gets its home
   // plot again first; an old home whose plot is refused keeps its house box alone and says so in the result.
   const home = context.home?.();
@@ -77,7 +79,7 @@ async function improveOnSite(context: SkillContext, { place, house, style, roles
     ? { ...claim.position, x: claim.position.x - fx, z: claim.position.z - fz }
     : { ...claim.position, y: claim.position.y - 1 }];
   const spare = await spareCells(context, houseBox(after.batches.flat()), house.door, house.dimension);
-  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, spare, leave: () => undefined, again: "; improve your house again" });
+  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, spare, leave: () => undefined, again: "; improve your house again", release });
   if (stopped !== null) return stopped;
   const { plainRoles: _improved, ...kept } = house;
   const improved = { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) };

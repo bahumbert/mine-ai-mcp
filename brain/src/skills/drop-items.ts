@@ -21,7 +21,7 @@ export async function makeRoom(context: SkillContext, inputs: ReadonlySet<string
     const before = await context.runtime.status();
     // The kind junkStacks lists first (most stacks: a lone bucket or pair of shears is never first), and a count drops
     // the kind's stacks in inventory order: the first stack's count frees exactly the first stack.
-    const [kind] = junkStacks(before, new Set([...context.needed(before), ...inputs]));
+    const [kind] = junkStacks(before, new Set([...context.needed(before), ...(context.billed ?? []), ...inputs]));
     if (kind === undefined) return false;
     const dropped = await dropItems(context, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
     if (dropped.status !== "done") return false;
@@ -124,7 +124,7 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   const own = keepLastOfKind(dropEntries(step), before.inventory);
   // The work's items are spared only while something else could go: with everything needed, keeping them all made
   // a full inventory a dead end (run 11, 2026-10-14: Mira, "nothing dropped; kept all 100 cobblestone" 16 times).
-  const workNeeds = context.needed?.(before) ?? new Set<string>();
+  const workNeeds = new Set([...(context.needed?.(before) ?? []), ...(context.billed ?? [])]);
   const needed = before.inventory.some((stack) => !workNeeds.has(stack.name)) ? workNeeds : new Set<string>();
   const kept = [...own.kept];
   const entries = own.entries.filter((entry) => {

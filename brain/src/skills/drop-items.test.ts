@@ -218,6 +218,34 @@ test("a drop that keeps everything names what may go; with only needed items car
   assert.deepEqual(all.submitted.map((call) => call.input.items), [[{ item_name: "cobblestone" }]]);
 });
 
+test("a refused build's bill stays with the work: a drop keeps its cobblestone and drops the stone (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 16 }, { name: "stone", count: 32 }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "stone", dropped: 32 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }, { item: "stone" }] }), { ...contextFor(runtime), billed: new Set(["cobblestone"]) });
+  assert.equal(result.status, "done");
+  assert.match(result.status === "done" ? result.detail : "", /kept all 16 cobblestone: your current work needs them/u);
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "stone" }]]), "the stone went, the cobblestone of the bill stayed");
+
+  // With nothing but billed items carried, nothing is spared (today's everything-needed rule; a control, test-writing T9).
+  const all = new FakeRuntime();
+  all.snapshot = { ...all.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  all.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }] });
+  const dropped = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(all), billed: new Set(["cobblestone"]) });
+  assert.equal(dropped.status, "done");
+  assert.equal(JSON.stringify(all.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "cobblestone" }]]));
+});
+
+test("makeRoom keeps a refused build's bill: it drops the stone and not the cobblestone (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const runtime = new FakeRuntime();
+  // Cobblestone is the largest stack: without the bill it would be the one dropped first.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 40 }, { name: "stone", count: 30 }, { name: "dirt", count: 20 }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "stone", dropped: 30 }] });
+  const made = await makeRoom({ ...contextFor(runtime), self: "Ayla", needed: () => new Set<string>(), billed: new Set(["cobblestone"]) }, new Set());
+  assert.equal(made, true);
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "stone", count: 30 }]]), "the stone went, not the billed cobblestone");
+});
+
 test("an eat step with the food bar full is tried and the game's answer is reported (golden apples are edible when full)", async () => {
   // Run 12: `[EAT_REJECTED] ... Food is full` for bread; golden_apple / chorus_fruit are accepted by the game when full.
   const rejected = new FakeRuntime();

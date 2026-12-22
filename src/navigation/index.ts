@@ -109,5 +109,6 @@ export { canAccessLiquid, liquidAccessGoal } from "./goals/liquid-access.js";
 export { blockInSightGoal, seesBlockFrom, standingSpotSees } from "./goals/block-in-sight.js";
 export { dryLandGoal } from "./goals/dry-land.js";
 export { DIG_REACH } from "./movements/excavation.js";
+export { BUILD_REACH } from "./processes/building/build-process.js";
 export { watchServerChange } from "./mineflayer/server-block-changes.js";
 export { installNativeDigClock, nativeDigTicks } from "./mineflayer/native-dig-clock.js";

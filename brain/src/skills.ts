@@ -126,6 +126,8 @@ export interface SkillContext {
   readonly soil?: TillFacts;
   /** The carried items its own work needs (set for its own objectives only): a drop of its own keeps them; an order drops anything asked. */
   readonly needed?: (snapshot: BotSnapshot) => ReadonlySet<string>;
+  /** The items of a refused build's bill (and its sign), kept by the work until a build is done: a drop of its own spares them. */
+  readonly billed?: ReadonlySet<string>;
   /**
    * The place a `level_area` around a player was first aimed at in this objective, by the player's lower-case name: later
    * steps around the same player level the same place, wherever the player has gone since (run 13: Brea's second level
@@ -216,7 +218,8 @@ export type SkillResult =
   | { readonly status: "done"; readonly detail: string; readonly partly?: true; readonly light?: LightOutcome; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
-  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true }
+  /** `bill`: a refused build or improve names the items of its bill (and sign), which its work keeps until a build is done (`Work.billed`). */
+  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly string[] }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
   | { readonly status: "stopped"; readonly light?: LightOutcome };
 

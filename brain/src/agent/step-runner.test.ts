@@ -22,6 +22,7 @@ import { herdsOf, learnHerd } from "./herd-store.ts";
 import { StepRunner } from "./step-runner.ts";
 import { stepRunnerFor } from "./agent-fixtures.test.ts";
 import type { ExploreOutcome, SkillContext } from "../skills.ts";
+import { neededWork, pushSituation } from "./stack.ts";
 import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
@@ -927,6 +928,153 @@ test("a done breed, then a refused hunt, leads with the herd", async () => {
   const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
   const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
   assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 3 -3, 4 blocks away, just now; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+});
+
+// Plan 2026-12-22-house-climb-and-bill Task 1: a refused build's bill stays with its work until a build is done.
+/** One step run and recorded in `work`, as the agent runs a step: its run, then its record. */
+async function recordedStep(clock: ReturnType<typeof createFakeClock>, runner: StepRunner, runtime: FakeRuntime, work: Work, step: Step): Promise<void> {
+  const chosen = decision(step);
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+}
+
+/** A step runner, with its memory, whose objective-of-the-work lookup is `neededWork` (an order's work maps to itself). */
+function runnerNeeding(runtime: FakeRuntime, neededWork: (work: Work) => Work = (work) => work): { readonly runner: StepRunner; readonly memory: AgentMemory } {
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  return { memory, runner: new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork }) };
+}
+
+/** The small house's bill carried without its door (the build is refused for the door), with 32 stone and 13 egg spare. */
+const BILL_WITHOUT_DOOR = [...SMALL_MEDIEVAL_HOUSE.filter((stack) => stack.name !== "oak_door"), { name: "stone", count: 32 }, { name: "egg", count: 13 }];
+
+function billRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld", position: { x: 0.5, y: 64, z: 0.5 }, inventory: BILL_WITHOUT_DOOR };
+  return runtime;
+}
+
+const SMALL_HOUSE_BUILD: Step = { skill: "build", structure: "house", size: "small" };
+// Dirt, not stone: mining stone adds its drop (cobblestone) to the work's wanted items, which would hide the bill's cobblestone.
+const MINE_DIRT: Step = { skill: "collect_block", block: "dirt", count: 5 };
+
+test("a refused build's bill stays with its work: the next full inventory lists the stone and the egg, not the house's cobblestone (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const { runner } = runnerNeeding(runtime);
+  const work = newWork({ text: "build a house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  assert.match(work.steps.at(-1)?.detail ?? "", /oak_door/u, "refused for the door");
+  runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await recordedStep(clock, runner, runtime, work, MINE_DIRT);
+  const detail = work.steps.at(-1)?.detail ?? "";
+  assert.match(detail, /32 stone/u);
+  assert.match(detail, /13 egg/u);
+  assert.doesNotMatch(detail, /cobblestone|oak_planks/u, "the bill's blocks are needed by the work, not junk");
+
+  // The bill belongs to the work that was refused: a new work lists the cobblestone again (a control, test-writing T9).
+  const next = newWork({ text: "mine stone", requester: null, purpose: null });
+  runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await recordedStep(clock, runner, runtime, next, MINE_DIRT);
+  assert.match(next.steps.at(-1)?.detail ?? "", /cobblestone/u);
+});
+
+/** A situation's work, as `pushSituation` puts it on the stack above the own objective. */
+const nightOver = (stack: Work[]) => pushSituation(stack, { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false }, "night", decision(SMALL_HOUSE_BUILD));
+
+test("an order that interrupts a situation's work keeps its refused bill on its own work: the situation and the objective beneath keep none (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const own = newWork({ text: "build a house", requester: null, purpose: "building" });
+  const stack = [own];
+  const night = nightOver(stack);
+  const order = newWork({ text: "build a house for Bo", requester: "Bo", purpose: "building" });
+  stack.push(order);
+  const { runner } = runnerNeeding(runtime, (work) => neededWork(stack, work));
+  await recordedStep(clock, runner, runtime, order, SMALL_HOUSE_BUILD);
+  assert.equal(order.steps.at(-1)?.outcome, "failed");
+  assert.ok(order.billed.has("cobblestone"), "the order keeps its own bill");
+  assert.deepEqual([night.billed.size, own.billed.size], [0, 0], "neither work beneath it keeps any");
+});
+
+test("a situation's refused build keeps its bill on the objective beneath it, and the situation's own drop then keeps the bill's cobblestone (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const own = newWork({ text: "build a house", requester: null, purpose: "building" });
+  const stack = [own];
+  const night = nightOver(stack);
+  const { runner } = runnerNeeding(runtime, (work) => neededWork(stack, work));
+  await recordedStep(clock, runner, runtime, night, SMALL_HOUSE_BUILD);
+  assert.ok(own.billed.has("cobblestone"), "the objective beneath keeps the bill");
+  assert.equal(night.billed.size, 0);
+  await recordedStep(clock, runner, runtime, night, { skill: "drop_item", items: [{ item: "cobblestone", count: 16 }, { item: "stone", count: 32 }] });
+  assert.match(night.steps.at(-1)?.detail ?? "", /kept all 16 cobblestone: your current work needs them/u);
+  const dropped = runtime.submitted.filter((call) => call.tool === "drop_item").map((call) => JSON.stringify(call.input));
+  assert.equal(dropped.some((input) => input.includes("cobblestone")), false, dropped.join(" "));
+});
+
+test("a build answering done after its refusal clears the bill its work kept (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const { runner } = runnerNeeding(runtime);
+  const work = newWork({ text: "build a house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  assert.ok(work.billed.has("cobblestone"), "precondition: the refusal kept the bill");
+  runtime.addItem("oak_door", 1);
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  assert.equal(work.steps.at(-1)?.outcome, "done", work.steps.at(-1)?.detail ?? "");
+  assert.equal(work.billed.size, 0);
+});
+
+test("only a done build or improve_house forgets the bill, and an order's drop obeys what was asked (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const { runner, memory } = runnerNeeding(runtime);
+  const work = newWork({ text: "build a house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  await recordedStep(clock, runner, runtime, work, { skill: "drop_item", items: [{ item: "egg", count: 13 }] });
+  assert.equal(work.steps.at(-1)?.outcome, "done", work.steps.at(-1)?.detail ?? "");
+  assert.ok(work.billed.has("cobblestone"), "a done drop is no build: the bill stays");
+
+  // An order keeps its bill for its full-inventory hint, but its own drop_item drops what was asked.
+  const order = newWork({ text: "build a house for Bo", requester: "Bo", purpose: "building" });
+  await recordedStep(clock, runner, runtime, order, SMALL_HOUSE_BUILD);
+  await recordedStep(clock, runner, runtime, order, { skill: "drop_item", items: [{ item: "cobblestone", count: 16 }] });
+  assert.doesNotMatch(order.steps.at(-1)?.detail ?? "", /your current work needs them/u);
+  assert.ok(runtime.submitted.some((call) => call.tool === "drop_item" && JSON.stringify(call.input).includes("cobblestone")), "the order's cobblestone is dropped");
+
+  const home = nearHome();
+  memory.setHome({ ...home, house: { ...home.house!, materials: { wall: "dirt", roof: "dirt" } } });
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -4.5 }, inventory: SMALL_MEDIEVAL_HOUSE };
+  await recordedStep(clock, runner, runtime, work, { skill: "improve_house" });
+  assert.equal(work.steps.at(-1)?.outcome, "done", work.steps.at(-1)?.detail ?? "");
+  assert.equal(work.billed.size, 0, "a done improve forgets the bill");
+});
+
+test("an improve_house refused for missing items keeps its bill for the full inventory after it: no block of the improve bill is listed (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld", position: { x: 0.5, y: 64, z: -4.5 }, inventory: [{ name: "oak_planks", count: 27 }, { name: "stone", count: 32 }, { name: "egg", count: 13 }] };
+  const { runner, memory } = runnerNeeding(runtime);
+  const home = nearHome();
+  memory.setHome({ ...home, house: { ...home.house!, materials: { wall: "dirt", roof: "dirt" } } });
+  const work = newWork({ text: "improve my house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, { skill: "improve_house" });
+  assert.equal(work.steps.at(-1)?.outcome, "failed");
+  assert.match(work.steps.at(-1)?.detail ?? "", /missing/u, "refused for missing items");
+  runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await recordedStep(clock, runner, runtime, work, MINE_DIRT);
+  const detail = work.steps.at(-1)?.detail ?? "";
+  assert.match(detail, /32 stone/u);
+  assert.doesNotMatch(detail, /oak_planks/u, "the improve bill's oak_planks are needed, not junk");
 });
 
 test("after a restart the lead's age comes from the stored time", async () => {
