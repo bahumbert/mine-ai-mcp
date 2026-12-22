@@ -24,6 +24,7 @@ import { failureWindowOf, type FailedSteps } from "./failed-steps.ts";
 import { herdsOf, learnFromStep } from "./herd-store.ts";
 import { censusNow } from "./pen-census.ts";
 import { penKey, type KnownPen } from "../memory.ts";
+import { LandSurvey } from "../land/survey.ts";
 import { penForStep } from "../skills/pen-choice.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
@@ -102,6 +103,8 @@ export class StepRunner {
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
   private readonly visits = new ClaimVisits();
   private readonly gates = new PenGateWatch();
+  /** What the land's places are worth in flattening work, judged once per land (one per bot: its counts are its own). */
+  private readonly landSurvey = new LandSurvey((line) => this.host.options.log(line));
 
   constructor(private readonly host: StepRunnerHost) {}
 
@@ -266,6 +269,7 @@ export class StepRunner {
       soil: this.host.soil,
       building: memory.building,
       areas: memory.areas,
+      landSurvey: this.landSurvey,
       levelSites: work.levelSites,
       toolsLost: work.toolsLost,
       toldPlaces: work.toldPlaces,

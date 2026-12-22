@@ -328,6 +328,30 @@ test("box kinds preserve new runtime facts and the exact shape of older replies"
   }
 });
 
+test("surfaceIn reads an area in tiles of at most 64 columns a side and keeps each column's answer, null when unloaded (plan 2026-12-21-land-plots-w2 Task 4b-2)", async () => {
+  const requests: { min: { x: number; z: number }; max: { x: number; z: number } }[] = [];
+  const client: ToolClient = {
+    callTool: async (request) => {
+      const surface = (request.arguments as { surface: { min: { x: number; z: number }; max: { x: number; z: number } } }).surface;
+      requests.push(surface);
+      const rows: unknown[] = [];
+      for (let z = surface.min.z; z <= surface.max.z; z += 1) {
+        const columns: unknown[] = [];
+        for (let x = surface.min.x; x <= surface.max.x; x += 1) columns.push(x === 70 && z === 0 ? null : [63, 64, 80, ["wet"]]);
+        rows.push({ z, columns });
+      }
+      // The server answers every view_blocks read with find and box present (null when not asked for).
+      return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", blocks: { find: null, box: null, surface: { min: surface.min, max: surface.max, rows } } } } } } };
+    },
+    close: async () => {},
+  };
+  const area = await McpBotRuntime.over(client).surfaceIn({ x: 0, z: 0 }, { x: 99, z: 9 });
+  assert.deepEqual(requests, [{ min: { x: 0, z: 0 }, max: { x: 63, z: 9 } }, { min: { x: 64, z: 0 }, max: { x: 99, z: 9 } }]);
+  assert.equal(area.size, 100 * 10);
+  assert.equal(area.get("70,0"), null);
+  assert.deepEqual(area.get("71,0"), { groundY: 63, surfaceY: 64, topY: 80, wet: true, lava: false, tree: false });
+});
+
 /** A client that records the `view_blocks` input and answers with `cells` (the order the runtime reads them in). */
 function cellsClient(cells: readonly Record<string, unknown>[]): ToolClient & { inputs: unknown[] } {
   const client = {

@@ -1,5 +1,6 @@
 import type { Activity } from "./activities.ts";
 import { describeStep, type Step } from "./actions.ts";
+import type { LandSurvey } from "./land/survey.ts";
 import type { Materials, Site } from "./building/plan.ts";
 import type { BlockRole, Variants } from "./building/blueprint.ts";
 import type { PenBill } from "./building/pen-parts.ts";
@@ -84,6 +85,8 @@ export interface SkillContext {
   readonly noFreeCellKept?: (chests: readonly KnownContainer[]) => boolean;
   /** The protected areas the agent knows (ADR-012), updated in place when a skill protects or releases one. */
   readonly areas?: ProtectedArea[];
+  /** The flattening work of the land's places, judged from the ground (`land/survey.ts`); absent: the places read as unread. */
+  readonly landSurvey?: LandSurvey;
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
   /** Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}). */

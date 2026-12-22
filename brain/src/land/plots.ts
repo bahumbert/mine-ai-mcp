@@ -9,7 +9,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { noteArea } from "../skills/protected-areas.ts";
 import type { LevelOptions, Zone } from "../building/terrain.ts";
 import { farmPlot, type FarmSize } from "../farming/plot.ts";
-import { isSoil as farmSoil } from "../farming/site.ts";
+import { isSoil as farmSoil, type TillFacts } from "../farming/site.ts";
 
 /** The eight sectors, clockwise from north (north is -z): the one list of side words; `PlotSide` and the step schemas take it. */
 export const PLOT_SIDES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"] as const;
@@ -65,7 +65,7 @@ function horizontal(left: Position, right: Position): number {
 
 const byRegionId = (left: Plot, right: Plot) => left.regionId - right.regionId;
 
-function spotKey(spot: Position): string {
+export function spotKey(spot: Position): string {
   return `${spot.x},${spot.z}`;
 }
 
@@ -203,19 +203,22 @@ export function plotPlaces(kind: PlotKind, land: readonly Plot[], areas: readonl
   return places;
 }
 
-/**
- * "room for a farm: south of your home (flat), north of your pen 1 (35 blocks to level), east of your home (unread)": the
- * places of `work`, least work first, ties in the list's order, unread last, a spot named once (by its first place), at
- * most ROOM_PLACES; null when none.
- */
-export function roomLine(kind: PlotKind, land: readonly Plot[], work: readonly PlaceWork[]): string | null {
-  const ordered = [...work].sort((left, right) => {
+/** The order places are named and taken in: least work first, ties in the list's order, unread last. */
+export function lineOrder(work: readonly PlaceWork[]): PlaceWork[] {
+  return [...work].sort((left, right) => {
     if ("unread" in left !== "unread" in right) return "unread" in left ? 1 : -1;
     return "unread" in left || "unread" in right ? 0 : left.work - right.work;
   });
+}
+
+/**
+ * "room for a farm: south of your home (flat), north of your pen 1 (35 blocks to level), east of your home (unread)": the
+ * places of `work` in {@link lineOrder}, a spot named once (by its first place), at most ROOM_PLACES; null when none.
+ */
+export function roomLine(kind: PlotKind, land: readonly Plot[], work: readonly PlaceWork[]): string | null {
   const named = new Set<string>();
   const parts: string[] = [];
-  for (const place of ordered) {
+  for (const place of lineOrder(work)) {
     if (parts.length === ROOM_PLACES) break;
     if ("spot" in place) {
       if (named.has(spotKey(place.spot))) continue;
@@ -275,27 +278,39 @@ function wishedPlaces(places: readonly PlotPlace[], land: readonly Plot[], wish:
   return wish.side === undefined ? wanted : wanted.filter((place) => place.side === wish.side);
 }
 
+/** `text`, followed by the room line when there is one. */
+function withRoomLine(text: string, kind: PlotKind, land: readonly Plot[], work: readonly PlaceWork[]): string {
+  const line = roomLine(kind, land, work);
+  return line === null ? text : `${text}; ${line}`;
+}
+
+/** The order the spots of the wanted places are tried in; `plotByPlot`: `side` alone, the land's first plot first. */
+type SpotOrder = (wanted: readonly PlotPlace[], plotByPlot: boolean) => readonly Position[];
+
+/** The order without a survey: the spots nearest first (`side` alone: plot by plot, each nearest first already). */
+function nearestOrder(standing: Position): SpotOrder {
+  return (wanted, plotByPlot) => {
+    const spots = new Map<string, Position>();
+    for (const place of wanted) for (const spot of place.spots) spots.set(spotKey(spot), spot);
+    return plotByPlot ? [...spots.values()] : nearestFirst([...spots.values()], standing);
+  };
+}
+
 /** The spots a wish gets, or the refusal with the room line of every place; a named place without a spot takes no other. */
 function spotsOf(
   kind: Exclude<PlotKind, "home">,
   places: readonly PlotPlace[],
   land: readonly Plot[],
   wish: PlotWish,
-  standing: Position,
+  order: SpotOrder,
+  work: readonly PlaceWork[],
 ): { readonly spots: readonly Position[] } | { readonly refused: string } {
   const wanted = wishedPlaces(places, land, wish);
-  const withLine = (head: string) => {
-    const line = roomLine(kind, land, unreadWork(places));
-    return { refused: line === null ? head : `${head}; ${line}` };
-  };
+  const withLine = (head: string) => ({ refused: withRoomLine(head, kind, land, work) });
   if ("unknownName" in wanted) {
     return withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
   }
-  const spots = new Map<string, Position>();
-  for (const place of wanted) for (const spot of place.spots) spots.set(spotKey(spot), spot);
-  // `side` alone: that side of the land's first plot first, then of the others (each place is nearest first already).
-  const plotByPlot = wish.beside === undefined && wish.side !== undefined;
-  if (spots.size > 0) return { spots: plotByPlot ? [...spots.values()] : nearestFirst([...spots.values()], standing) };
+  if (wanted.length > 0) return { spots: order(wanted, wish.beside === undefined && wish.side !== undefined) };
   if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of your ${wish.beside}`);
   if (wish.side !== undefined) return withLine(`no room for a ${kind} on the ${wish.side} side of your land`);
   if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside your ${wish.beside}`);
@@ -303,10 +318,34 @@ function spotsOf(
 }
 
 /**
+ * The land's judged work and the order of its spots: from the context's survey (which judges a stale land first), else
+ * every place unread and the spots nearest first.
+ */
+async function judgedPlaces(
+  context: SkillContext,
+  kind: Exclude<PlotKind, "home">,
+  land: readonly Plot[],
+  areas: readonly ProtectedArea[],
+  places: readonly PlotPlace[],
+  standing: Position,
+): Promise<{ readonly work: () => readonly PlaceWork[]; readonly order: SpotOrder }> {
+  const survey = context.landSurvey;
+  const landId = land[0]?.landId;
+  if (survey === undefined || landId === undefined) return { work: () => unreadWork(places), order: nearestOrder(standing) };
+  if (survey.isStale(kind, landId)) await survey.judge(kind, context.runtime, land, areas, standing, context.self ?? "", { signal: context.signal, soil: context.soil });
+  return {
+    // A judge that failed left nothing of this land: the places are still named, unread.
+    work: () => (survey.knows(kind, landId) ? survey.work(kind, landId, places) : unreadWork(places.filter((place) => !survey.held(kind, place)))),
+    order: (wanted, plotByPlot) => survey.offer(kind, landId, wanted, plotByPlot, standing),
+  };
+}
+
+/**
  * Finds a place, reserving nothing: the land (the home's land for a pen, the nearest for a farm), then the spots of the
- * wished place (none there: refused with the room line, no other place taken), or every spot nearest first. With no wish,
- * an own farm plot with no farm note is offered first. An old home with no plot gets its plot on its door first. `choose`
- * judges the ground of the list.
+ * wished place (none there: refused with the room line, no other place taken), or of every place, in the order of the
+ * room line (nearest first without a survey). With no wish, an own farm plot with no farm note is offered first. An old
+ * home with no plot gets its plot on its door first. `choose` judges the ground of the list; its refusal holds the place
+ * of the first spot it passed.
  */
 export async function findPlot(
   context: SkillContext,
@@ -332,7 +371,9 @@ export async function findPlot(
   }
   const land = landNear(own, kind === "pen" && homeHere !== null ? homeHere.door : status.position);
   if (land.length === 0) return { refused: "build a house first: a farm or a pen goes beside your land" };
-  const places = plotPlaces(kind, land, areas.filter((area) => sameDimension(area, status.dimension)), status.position, self);
+  const here = areas.filter((area) => sameDimension(area, status.dimension));
+  const places = plotPlaces(kind, land, here, status.position, self);
+  const judged = await judgedPlaces(context, kind, land, here, places, status.position);
 
   const offered: Position[] = [];
   let source = land;
@@ -345,12 +386,16 @@ export async function findPlot(
       source = landNear(own, unnoted.centre);
     }
   }
-  const wished = spotsOf(kind, places, land, wish, status.position);
-  if ("refused" in wished) return wished;
-  const chosen = await choose([...offered, ...wished.spots]);
+  const wished = spotsOf(kind, places, land, wish, judged.order, judged.work());
+  // No free spot: the unnoted farm plot is still offered.
+  if ("refused" in wished && offered.length === 0) return wished;
+  const spots = "refused" in wished ? [] : wished.spots;
+  const chosen = await choose([...offered, ...spots]);
   if ("refused" in chosen) {
-    const line = roomLine(kind, land, unreadWork(places));
-    return { refused: line === null ? chosen.refused : `${chosen.refused}; ${line}` };
+    const [first] = spots;
+    // A stopped step judged nothing: no place is held for it.
+    if (first !== undefined && !context.signal.aborted) context.landSurvey?.hold(kind, land, first);
+    return { refused: withRoomLine(chosen.refused, kind, land, judged.work()) };
   }
   return { centre: chosen.centre, land: source };
 }
@@ -368,6 +413,7 @@ export async function protectPlot(
   if (outcome.status === "failed") return { refused: outcome.error };
   const plot = plotOf(outcome.area);
   if (plot === undefined) return { refused: `the store kept no plot for ${label}` };
+  if (outcome.created === true) context.landSurvey?.invalidate();
   noteArea(context, outcome.area);
   return { plot, created: outcome.created === true };
 }
@@ -398,6 +444,7 @@ export async function releasePlot(context: SkillContext, plot: Plot): Promise<Sk
   for (const target of targets) {
     const outcome = await context.runtime.unprotectRegion(target.regionId);
     if (outcome.status === "failed") return { status: "failed", detail: outcome.error };
+    if (target.regionId === plot.regionId) context.landSurvey?.invalidate(plot.regionId);
     const index = context.areas?.findIndex((area) => area.regionId === target.regionId) ?? -1;
     if (index !== -1) context.areas?.splice(index, 1);
   }
@@ -426,7 +473,7 @@ export function buildLevel(kind: "farm" | "pen", centre: Position, size: number,
         below: 1,
         placedLater: new Set([`${water.x},${water.y},${water.z}`]),
         fillWith: "dirt",
-        oneLower: { water: { x: water.x, z: water.z }, newCells: true, isSoil: isSoil ?? isFarmSoil },
+        oneLower: { water: { x: water.x, z: water.z }, newCells: true, isSoil: isSoil ?? farmSoilTest(undefined) },
       },
     };
   }
@@ -438,7 +485,10 @@ export function buildLevel(kind: "farm" | "pen", centre: Position, size: number,
   };
 }
 
-/** The farm's soil test by default: the site's rule for a cell that is not the water's (farmland, or a block a hoe tills). */
-function isFarmSoil(name: string, tags: readonly string[]): boolean {
-  return farmSoil(name, new Map([[name, tags]]), false, undefined);
+/**
+ * The farm's soil test for a cell that is not the water's: the site's rule (farmland, or a block a hoe tills), without the
+ * blocks `facts` says a hoe failed on lately.
+ */
+export function farmSoilTest(facts: TillFacts | undefined): (name: string, tags: readonly string[]) => boolean {
+  return (name, tags) => farmSoil(name, new Map([[name, tags]]), false, facts);
 }

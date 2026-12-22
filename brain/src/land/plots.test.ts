@@ -13,6 +13,7 @@ import {
   findPlot,
   landNear,
   ownPlots,
+  PLOT_SIDES,
   plotName,
   plotPlaces,
   protectBuilt,
@@ -28,6 +29,8 @@ import {
   type PlotSide,
   type PlotWish,
 } from "./plots.ts";
+import { LandSurvey } from "./survey.ts";
+import { TillFacts } from "../farming/site.ts";
 
 const DIM = "minecraft:overworld";
 const ORIGIN: Position = { x: 0, y: 64, z: 0 };
@@ -589,6 +592,136 @@ test("places touch the land by any plot of it: a farm beside a pen's east face i
 test("two lands equally near the bot: the land of the lower region id is the nearest", () => {
   const plots = ownPlots([plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla"), plotRow(2, "home", { x: 40, y: 64, z: 0 }, "Ayla")], "Ayla", DIM);
   assert.deepEqual(landNear(plots, { x: 20, y: 64, z: 0 }).map((plot) => plot.regionId), [1]);
+});
+
+/** A runtime with a home (and pens), a survey in its context, the spots each `choose` was offered. */
+function surveyed(pens: readonly Position[] = [], standing: Position = ORIGIN) {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN, pens });
+  runtime.snapshot = { ...runtime.snapshot, position: standing };
+  const landSurvey = new LandSurvey();
+  const context = contextFor(runtime, { landSurvey });
+  const offered: Position[][] = [];
+  const take = async (spots: readonly Position[]) => {
+    offered.push([...spots]);
+    return { centre: spots[0]! };
+  };
+  const refuse = async (spots: readonly Position[]) => {
+    offered.push([...spots]);
+    return { refused: "the ground is water" };
+  };
+  const landOf = async () => landNear(ownPlots(await runtime.protectedRegions(), "self", DIM), ORIGIN);
+  return { runtime, context, landSurvey, offered, take, refuse, landOf };
+}
+
+test("findPlot judges a stale land: its refusal line gives the counts and lacks the refused place", async () => {
+  const { context, refuse } = surveyed();
+  const result = await findPlot(context, "farm", {}, refuse);
+  assert.ok("refused" in result);
+  assert.match(result.refused, /^the ground is water; room for a farm: .*\(flat\)/u);
+  assert.doesNotMatch(result.refused, /unread/u);
+  // The first place of the line (north of the home) held: not offered again in the line.
+  assert.doesNotMatch(result.refused, /\bnorth of your home/u);
+});
+
+test("with no place named the line's first place is taken, on flat ground too, wherever the bot stands", async () => {
+  const { context, offered, take } = surveyed([], { x: 30, y: 64, z: 0 });
+  const result = found(await findPlot(context, "farm", {}, take));
+  assert.equal(sideOf({ ...result.land[0]! }, offered[0]![0]!), "north");
+});
+
+test("after a refusal with no place named, the next step with none takes another place", async () => {
+  const { context, offered, take, refuse, landOf } = surveyed();
+  await findPlot(context, "farm", {}, refuse);
+  await findPlot(context, "farm", {}, take);
+  const [home] = await landOf();
+  assert.notEqual(sideOf(home!, offered[1]![0]!), sideOf(home!, offered[0]![0]!));
+});
+
+test("a refusal with no place named holds only the first spot's places", async () => {
+  const { context, landSurvey, refuse, landOf } = surveyed();
+  await findPlot(context, "farm", {}, refuse);
+  const [home] = await landOf();
+  const held = PLOT_SIDES.filter((side) => landSurvey.held("farm", { beside: home!, side }));
+  assert.deepEqual(held, ["north"]);
+});
+
+test("`beside` alone takes the least work of that plot, and `side` alone keeps the plot order", async () => {
+  const { runtime, context, offered, take, landOf } = surveyed([{ x: 18, y: 64, z: 3 }]);
+  // 3 high north of the pen: its north places cost, its others are flat.
+  for (let x = 13; x <= 27; x += 1) for (let y = 64; y <= 66; y += 1) for (let z = -15; z <= -9; z += 1) runtime.world.set(`${x},${y},${z}`, "dirt");
+  await findPlot(context, "farm", { beside: "pen" }, take);
+  const [home, pen] = await landOf();
+  assert.notEqual(sideOf(pen!, offered[0]![0]!), "north");
+  await findPlot(context, "farm", { side: "north-east" }, take);
+  assert.equal(sideOf(home!, offered[1]![0]!), "north-east");
+});
+
+test("findPlot's judge knows what a hoe failed on: ground of that soil is no counted place", async () => {
+  const { runtime, context, landSurvey, take, landOf } = surveyed();
+  runtime.blockTags = { ...runtime.blockTags, podzol: ["dirt"] };
+  for (let x = 13; x <= 21; x += 1) for (let z = -12; z <= 12; z += 1) runtime.world.set(`${x},63,${z}`, "podzol");
+  const soil = new TillFacts();
+  for (let place = 0; place < 8; place += 1) soil.failed("podzol", { x: place * 64, z: 0 });
+  await findPlot({ ...context, soil }, "farm", {}, take);
+  const [home] = await landOf();
+  assert.equal(landSurvey.work("farm", home!.landId).filter((row) => row.side === "east").length, 0);
+});
+
+test("a judge that fails still leaves a refusal naming the places, unread, without the held ones", async () => {
+  const { runtime, context, refuse } = surveyed();
+  runtime.surfaceIn = async () => { throw new Error("view_blocks timed out"); };
+  const result = await findPlot(context, "farm", {}, refuse);
+  assert.ok("refused" in result);
+  assert.match(result.refused, /^the ground is water; room for a farm: .*\(unread\)/u);
+  assert.doesNotMatch(result.refused, /\bnorth of your home/u);
+});
+
+test("an unread place named and refused is held", async () => {
+  const { runtime, context, landSurvey, refuse, landOf } = surveyed();
+  runtime.surfaceIn = async () => new Map();
+  await findPlot(context, "farm", { beside: "home", side: "east" }, refuse);
+  const [home] = await landOf();
+  assert.equal(landSurvey.held("farm", { beside: home!, side: "east" }), true);
+});
+
+test("an unread place of a plot 8 rows above the nearest one gets that plot's row", async () => {
+  const { runtime, context, offered, take } = surveyed([{ x: 18, y: 72, z: 3 }]);
+  runtime.surfaceIn = async () => new Map();
+  await findPlot(context, "farm", { beside: "pen" }, take);
+  assert.ok(offered[0]!.every((spot) => spot.y === 72), JSON.stringify(offered[0]!.slice(0, 3)));
+});
+
+test("an unnoted farm plot is offered alone when no spot is free", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN, farms: [{ x: 17, y: 64, z: 0 }] });
+  // Someone else's ground all around the land: no spot anywhere.
+  runtime.areas.push({ regionId: 90, label: "Tom's", owner: "Tom", min: { x: -60, y: 0, z: 24 }, max: { x: 60, y: 100, z: 60 }, dimension: DIM },
+    { regionId: 91, label: "Tom's", owner: "Tom", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 100, z: -12 }, dimension: DIM },
+    { regionId: 92, label: "Tom's", owner: "Tom", min: { x: -60, y: 0, z: -11 }, max: { x: -12, y: 100, z: 23 }, dimension: DIM },
+    { regionId: 93, label: "Tom's", owner: "Tom", min: { x: 24, y: 0, z: -11 }, max: { x: 60, y: 100, z: 23 }, dimension: DIM },
+    { regionId: 94, label: "Tom's", owner: "Tom", min: { x: -11, y: 0, z: 12 }, max: { x: 23, y: 100, z: 23 }, dimension: DIM },
+    { regionId: 95, label: "Tom's", owner: "Tom", min: { x: 12, y: 0, z: -11 }, max: { x: 23, y: 100, z: -8 }, dimension: DIM });
+  const offered: Position[][] = [];
+  const result = await findPlot(contextFor(runtime, { farms: [] }), "farm", {}, async (spots) => {
+    offered.push([...spots]);
+    return { centre: spots[0]! };
+  });
+  assert.deepEqual(found(result).centre, { x: 17, y: 64, z: 0 });
+  assert.deepEqual(offered, [[{ x: 17, y: 64, z: 0 }]]);
+});
+
+test("reserving a plot makes the survey stale, releasing it takes its places out", async () => {
+  const { context, landSurvey, take, landOf } = surveyed();
+  await findPlot(context, "farm", {}, take);
+  const [home] = await landOf();
+  const reserved = await protectPlot(context, "pen", { x: 18, y: 64, z: 3 }, "pen", "Keep my pen.");
+  if ("refused" in reserved) assert.fail(reserved.refused);
+  assert.equal(landSurvey.isStale("farm", home!.landId), true);
+  await findPlot(context, "farm", {}, take);
+  assert.ok(landSurvey.work("farm", home!.landId).some((row) => row.beside.regionId === reserved.plot.regionId));
+  await releasePlot(context, reserved.plot);
+  assert.ok(landSurvey.work("farm", home!.landId).every((row) => row.beside.regionId !== reserved.plot.regionId));
 });
 
 test("a farm the bot already noted is not offered first again: the list starts with a spot, and the noted farm is not in it", async () => {

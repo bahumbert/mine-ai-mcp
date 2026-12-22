@@ -20,8 +20,9 @@ import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
 import { craftingRequirementsSchema, foregroundDataSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 export { parsePlaceSign, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
-import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, WaterShare } from "./runtime-types.ts";
+import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
+import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runtime-surface.ts";
 import { regionOutcome } from "./runtime-regions.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
@@ -39,7 +40,7 @@ export type { BlockCell, BlockKind, ToolClass } from "./runtime-blocks.ts";
 const UNLOADED_CELL = "unloaded";
 
 /** What a brain needs from one bot. Implemented over MCP ({@link McpBotRuntime}) and by fakes in tests. */
-export interface BotRuntime extends WorldReadsRuntime {
+export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome>;
   status(): Promise<BotSnapshot>;
   /** The stop the body met (a call threw it), until a call is answered; null while the body runs. */
@@ -322,6 +323,8 @@ export class McpBotRuntime implements BotRuntime {
     }
     return { blocks, kinds };
   }
+
+  surfaceIn(min: ColumnCorner, max: ColumnCorner): Promise<SurfaceArea> { return readSurface(min, max, (tile) => this.call("view_blocks", { surface: tile }, "Look at the ground of the area I am to work.")); }
 
   async cellsAt(positions: readonly Position[]): Promise<readonly BlockCell[]> {
     const read = viewBoxSchema.parse(await this.call("view_blocks", { cells: positions.map(({ x, y, z }) => ({ x, y, z })) }, "Look at these exact cells.")).result.blocks;

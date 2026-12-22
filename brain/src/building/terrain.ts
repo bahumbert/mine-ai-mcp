@@ -66,6 +66,8 @@ export interface LevelPlan {
 const EMPTY = new Set(["air", "cave_air", "void_air"]);
 /** The liquid blocks of the game: they cannot be dug, only displaced by placing a block into them. */
 const LIQUIDS = new Set(["water", "lava", "bubble_column"]);
+// Also the survey's soil test after a plan (`land/spot-work.ts`) reads them.
+export { EMPTY, LIQUIDS };
 
 /** The box `levelPlan` needs read: the zone, from the deepest fill to the highest dig. */
 export function levelBox(zone: Zone, level: number): { readonly min: { x: number; y: number; z: number }; readonly max: { x: number; y: number; z: number } } {

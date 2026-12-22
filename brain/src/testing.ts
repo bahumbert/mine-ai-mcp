@@ -1,5 +1,7 @@
 import { sleepMs } from "./wall-timers.ts";
 import { type KnowledgeRead } from "./runtime-client.ts";
+import type { SurfaceArea } from "./runtime-types.ts";
+import { fakeSurface } from "./test-support/fake-surface.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
 import { bareDimension } from "./land/plots.ts";
@@ -353,7 +355,11 @@ export class FakeRuntime implements BotRuntime {
   /** Tool classes the fake reports per block name (others: none). */
   toolClasses: Readonly<Record<string, ToolClass>> = { dirt: "shovel", grass_block: "shovel", sand: "shovel", gravel: "shovel", stone: "pickaxe", cobblestone: "pickaxe", oak_log: "axe" };
 
+  /** The view_blocks reads the fake has answered: `box` (one per `blocksIn` call), `surface` (one per 64 x 64 tile of `surfaceIn`, as the runtime's calls). */
+  readonly viewReads = { box: 0, surface: 0 };
+
   async blocksIn(min: Position, max: Position): Promise<BlockArea> {
+    this.viewReads.box += 1;
     const blocks = new Map<string, string>();
     for (let x = min.x; x <= max.x; x += 1) for (let y = min.y; y <= max.y; y += 1) for (let z = min.z; z <= max.z; z += 1) {
       blocks.set(`${x},${y},${z}`, this.world.get(`${x},${y},${z}`) ?? (y <= this.groundTop ? "dirt" : "air"));
@@ -361,6 +367,12 @@ export class FakeRuntime implements BotRuntime {
     // As the runtime's box read: every known kind with its game tags and `known: true` (`src/actions/view-blocks/view-blocks.ts:159`), a cell the world names "unloaded" the unknown kind (`:136`; `unloadedCells` still answers `cellsAt` only).
     const kinds = Object.fromEntries([...new Set(blocks.values())].map((name): [string, BlockKind] => [name, name === "unloaded" ? UNKNOWN_BOX_KIND : { ...this.kindOf(name), tags: this.blockTags[name] ?? [], known: true }]));
     return { blocks, kinds };
+  }
+
+  /** `view_blocks` surface of every column between two corners (`testing-surface.ts`), one counted read per 64 x 64 tile. */
+  async surfaceIn(min: { readonly x: number; readonly z: number }, max: { readonly x: number; readonly z: number }): Promise<SurfaceArea> {
+    this.viewReads.surface += Math.ceil((max.x - min.x + 1) / 64) * Math.ceil((max.z - min.z + 1) / 64);
+    return fakeSurface(min, max, { world: this.world, unloadedCells: this.unloadedCells, waterCells: this.waterCells, groundTop: this.groundTop, blockTags: this.blockTags, passable: FAKE_NOT_SOLID });
   }
 
   /** Cells ("x,y,z") that hold water (a waterlogged block, a water plant) on a `cellsAt` read, whatever block `world` names there. */

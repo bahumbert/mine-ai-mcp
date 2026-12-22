@@ -153,6 +153,27 @@ export function areaKey(x: number, y: number, z: number): string {
   return `${x},${y},${z}`;
 }
 
+/**
+ * One column of a surface read (`view_blocks` surface, `src/actions/view-blocks/contract.ts`): `groundY` is the feet level
+ * above the column's highest solid block (the runtime's own number; the land's levelling reads the solid top, `groundY - 1`),
+ * `surfaceY` the feet level above its water top (`groundY` when it holds no water), `topY` its top cell, and the flags.
+ */
+export interface SurfaceColumn {
+  readonly groundY: number;
+  readonly surfaceY: number;
+  readonly topY: number;
+  readonly wet: boolean;
+  readonly lava: boolean;
+  readonly tree: boolean;
+}
+
+/** The columns of a surface read by {@link columnKey}: null where the column's chunk is not loaded (or has no height hint). */
+export type SurfaceArea = ReadonlyMap<string, SurfaceColumn | null>;
+
+export function columnKey(x: number, z: number): string {
+  return `${x},${z}`;
+}
+
 /** How much of the ground along a line is water, from the chunks of it the bot explored. */
 export interface WaterShare {
   readonly chunks: number;

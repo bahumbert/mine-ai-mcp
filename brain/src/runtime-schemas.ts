@@ -39,6 +39,12 @@ export const viewBoxSchema = z.object({
       find: z.array(z.object({ listed: z.array(positionSchema.extend({ name: z.string(), situation: z.enum(["under_water", "roofed"]).optional() })) })).nullable(),
       kinds: z.record(z.string(), blockKindSchema).optional(),
       cells: z.array(positionSchema.extend({ name: z.string(), holds_water: z.literal(true).optional(), open: z.boolean().optional() })).default([]),
+      /** The columns of a surface read, one row per z: [groundY, surfaceY, topY, flags] or null (chunk not loaded). */
+      surface: z.object({
+        min: z.object({ x: z.number(), z: z.number() }),
+        max: z.object({ x: z.number(), z: z.number() }),
+        rows: z.array(z.object({ z: z.number(), columns: z.array(z.tuple([z.number(), z.number(), z.number(), z.array(z.string())]).nullable()) })),
+      }).optional(),
     }).optional(),
   }),
 });
