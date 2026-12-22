@@ -1021,7 +1021,10 @@ never asks for a state, so the call never sends a second one. The result is
 `open` (the state read after the update, `null` when unknown), `changed` (the
 update showed a different state than before) and `position`. A gate is shut
 whatever animal stands in its cell (the server does it); only the bot's own
-body in the cell stops it shutting. Errors carry a code: `GATE_NOT_A_GATE`,
+body in the cell stops it shutting. When the body only overlaps the gate's cell
+from its edge (a walk that ended off-centre) and the feet stand in another
+column, the bot first centres its body on that column at the gate's height, with
+no path and no dig, then shuts the gate. Errors carry a code: `GATE_NOT_A_GATE`,
 `GATE_NOT_LOADED`, `GATE_OUT_OF_REACH`, `GATE_DOORWAY_OCCUPIED`,
 `GATE_STATE_UNKNOWN` (the use was sent and no update came, or the call was
 cancelled after the send: read the gate again before using it),

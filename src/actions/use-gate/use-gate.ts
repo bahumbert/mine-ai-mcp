@@ -7,7 +7,7 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { setSneaking, type NavigationRuntime } from "../../navigation/index.js";
+import { centerBodyOnCell, setSneaking, type NavigationRuntime } from "../../navigation/index.js";
 import { changeCovers, subscribeServerBlockChanges } from "../../navigation/mineflayer/server-block-changes.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
@@ -45,6 +45,14 @@ function readCell(bot: Bot, cell: Vec3): CellRead {
   if (!tags.includes(FENCE_GATES_TAG)) return { kind: "block", name: block.name };
   const open: unknown = block.getProperties().open;
   return { kind: "gate", open: typeof open === "boolean" ? open : null };
+}
+
+/** Centres the body on a cell at its height, no path and no dig (navigation's `centerOnCell`); resolves false when it could not. */
+export type GateCentring = (cell: Vec3, signal: AbortSignal) => Promise<boolean>;
+
+export interface UseGateOptions {
+  /** The centring of a shut from the gate's edge; the default steers the bot's own controls. A test passes its own. */
+  readonly centre?: GateCentring;
 }
 
 /** The call's own bearings: where the gate is, what was asked, and the state read last (`null` before any read or when unknown). */
@@ -95,6 +103,34 @@ function beforeSending(call: GateCall): UseGateResult | { readonly done: boolean
   if (read.open === request.open) return { done: read.open };
   if (!request.open && cellIntersectsPlayerBody(cell, bot.entity.position)) return failed(call, useGateOutcomes.doorwayOccupied(cell));
   return null;
+}
+
+/**
+ * The column of the feet when a shut's body only overlaps the gate's cell from its edge (a range-0 walk ends off-centre, by a hundredth of a
+ * block); null when no centring is due. The feet in the gate's own column are not moved: the refusal stands. Synchronous: a call with nothing
+ * to centre keeps its synchronous path.
+ */
+function edgeColumn(call: GateCall): Vec3 | null {
+  const { bot, cell, request } = call;
+  if (request.open) return null;
+  const read = readCell(bot, cell);
+  if (read.kind !== "gate" || read.open !== true) return null;
+  if (!cellIntersectsPlayerBody(cell, bot.entity.position)) return null;
+  const feet = bot.entity.position;
+  const column = new Vec3(Math.floor(feet.x), cell.y, Math.floor(feet.z));
+  if (column.x === cell.x && column.z === cell.z) return null;
+  return column;
+}
+
+/**
+ * Centres the body on the feet's column at the gate's height, then checks the gate again. A centring that could not move the body changes
+ * nothing here: `beforeSending` refuses it still.
+ */
+async function centreOffEdge(call: GateCall, column: Vec3, signal: AbortSignal | undefined, centre: GateCentring): Promise<void> {
+  call.lastRead = true;
+  call.phase = "looking";
+  await centre(column, signal ?? new AbortController().signal);
+  signal?.throwIfAborted();
 }
 
 /** The result of a gate that was already in the asked state: nothing was sent. */
@@ -149,11 +185,14 @@ async function sendAndAwait(call: GateCall, signal: AbortSignal | undefined, bef
  * Open or shut one fence gate. Returns the receipt (`GateReceipt`): `open` is what the server's update showed, `null` when no update
  * came or the call was cut after the send. An abort returns `cancelled` and never throws.
  */
-export async function useGate(bot: Bot, request: UseGateRequest, context: ActionContext): Promise<UseGateResult> {
+export async function useGate(bot: Bot, request: UseGateRequest, context: ActionContext, options: UseGateOptions = {}): Promise<UseGateResult> {
   const call: GateCall = { bot, request, cell: new Vec3(request.x, request.y, request.z), dimension: bot.game.dimension, lastRead: null, sent: false, phase: "checking" };
+  const centre: GateCentring = options.centre ?? ((cell, signal) => centerBodyOnCell(bot, cell, signal));
   context.observeProgress?.(() => progressOf(call));
   try {
     context.signal?.throwIfAborted();
+    const column = edgeColumn(call);
+    if (column !== null) await centreOffEdge(call, column, context.signal, centre);
     const refused = beforeSending(call);
     if (refused !== null) return "done" in refused ? alreadyThere(call, refused.done) : refused;
     return await sendAndAwait(call, context.signal, call.lastRead);

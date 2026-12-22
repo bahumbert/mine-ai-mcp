@@ -78,6 +78,15 @@ export function steeringPortFor(
   };
 }
 
+/** Centre the body on a cell's column with the bot's own controls (the gate's edge centring, `use_gate`). */
+export function centerBodyOnCell(
+  bot: Parameters<typeof steeringPortFor>[0] & { setControlState(control: HorizontalSteeringControl, state: boolean): void },
+  cell: Position3,
+  signal: AbortSignal,
+): Promise<boolean> {
+  return centerOnCell(steeringPortFor(bot, (control, state) => bot.setControlState(control, state)), cell, signal);
+}
+
 /** Resolve a world-space correction into controls without changing the look direction. */
 export function horizontalControlsToward(
   { position, yaw }: HorizontalSteeringObservation,

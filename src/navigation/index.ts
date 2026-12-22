@@ -43,7 +43,7 @@ export { createEscapeMovements, createNavigationRuntime, createMovements } from 
 export { RouteOutcomes } from "./route-outcomes.js";
 export type { NavigationRuntime } from "./runtime.js";
 export type { CoverExit } from "./cover-watch.js";
-export { centerOnCell, horizontalControlsToward, steeringPortFor } from "./steering/local-steering.js";
+export { centerBodyOnCell, centerOnCell, horizontalControlsToward, steeringPortFor } from "./steering/local-steering.js";
 export { bucketAvailable, placeWaterInto, waterLandingSupply, waterableLanding } from "./mineflayer/water-landing.js";
 export { SupportedPositionHold } from "./steering/supported-position.js";
 export { dropColumn, hasSupportedCorridor, heldByBlockAt, knockbackCorridorHazard, MAXIMUM_BUCKET_DROP, type KnockbackHazard } from "./world/block-geometry.js";

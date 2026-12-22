@@ -77,15 +77,19 @@ async function useOpenGates(context: SkillContext, plan: PenPlan, cells: readonl
   return { kind: "done", allShut };
 }
 
-/**
- * The step out of a gate cell the bot's body fills: one walk to the cell two out from the first gate along its facing. Null when it succeeded; else
- * the stop, or `refusal` (the use's words) when the walk did not succeed.
- */
-async function stepOutOfGate(context: SkillContext, plan: PenPlan, facing: Facing, refusal: string): Promise<ShutResult | null> {
+/** The cell behind the first gate along the facing (one out, the cell beyond the gate's cell): where a step out of the gate cell goes. */
+function stepOutCell(plan: PenPlan, facing: Facing): Position {
   const [dx, dz] = FACING_VECTOR[facing];
   const first = plan.gates[0];
-  const cell = { x: first.x - 2 * dx, y: first.y, z: first.z - 2 * dz };
-  const step = await context.body.act("navigate", navigateInput(cell, 0), "Step out of my pen's gate cell.", { signal: context.signal });
+  return { x: first.x - dx, y: first.y, z: first.z - dz };
+}
+
+/**
+ * The step out of a gate cell the bot's body fills: one walk to `stepOutCell`, with no digging and no scaffolding (a wall beside the gate is kept).
+ * Null when it succeeded; else the stop, or `refusal` (the use's words) when the walk did not succeed.
+ */
+async function stepOutOfGate(context: SkillContext, plan: PenPlan, facing: Facing, refusal: string): Promise<ShutResult | null> {
+  const step = await context.body.act("navigate", { ...navigateInput(stepOutCell(plan, facing), 0), dig: false, scaffold: false }, "Step out of my pen's gate cell.", { signal: context.signal });
   if (context.signal.aborted) return { kind: "stopped" };
   return step.status === "succeeded" ? null : { kind: "failed", text: refusal };
 }
@@ -104,9 +108,7 @@ export async function shutGates(context: SkillContext, pen: KnownPen): Promise<S
   const plan = planOf(pen);
   let cells = await context.runtime.cellsAt(plan.gates);
   if (cells.some((cell) => cell?.open === true) || await standsInside(context, plan.box)) {
-    const first = plan.gates[0];
-    const [dx, dz] = FACING_VECTOR[pen.facing];
-    const outside = { x: first.x - dx, y: first.y, z: first.z - dz };
+    const outside = stepOutCell(plan, pen.facing);
     const there = await context.body.act("navigate", navigateInput(outside, 0), "Walk out of my pen to shut its gates.", { signal: context.signal });
     if (context.signal.aborted) return { kind: "stopped" };
     if (there.status === "succeeded") {

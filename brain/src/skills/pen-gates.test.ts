@@ -89,10 +89,10 @@ test("a stop during the read of the gates after a refused walk out is stopped, n
 });
 
 const gate0 = PAIR.gates[0]!;
-/** The cell two out from the first gate along its facing: where a step out of the gate cell goes (`pen-gates.ts`). */
+/** The cell behind the first gate along its facing (one out): where a step out of the gate cell goes, with no digging (`pen-gates.ts`). */
 function stepOutCell(): Position {
   const [dx, dz] = FACING_VECTOR[PEN.facing];
-  return { x: gate0.x - 2 * dx, y: gate0.y, z: gate0.z - 2 * dz };
+  return { x: gate0.x - dx, y: gate0.y, z: gate0.z - dz };
 }
 
 test("a failed walk out, the bot outside and in reach and a gate reading open, goes on to shut the gate: a walk the server refused is not the end", async () => {
@@ -104,13 +104,13 @@ test("a failed walk out, the bot outside and in reach and a gate reading open, g
   assert.deepEqual(runtime.submitted[1]!.input, { x: gate0.x, y: gate0.y, z: gate0.z, open: false });
 });
 
-test("a use refused for the bot's body steps one cell farther out along the facing, then uses the gate again", async () => {
+test("a use refused for the bot's body steps one cell out along the facing with no digging, then uses the gate again", async () => {
   const runtime = rig(IN_CELL, [true, false]);
   runtime.failNext.use_gate = { error: useGateOutcomes.doorwayOccupied(gate0) };
   runtime.succeedEffects.use_gate = () => runtime.openCells.set(keyOf(gate0), false);
   assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "shut" });
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate", "use_gate", "navigate", "use_gate"]);
-  assert.deepEqual(runtime.submitted[2]!.input, navigateInput(stepOutCell(), 0));
+  assert.deepEqual(runtime.submitted[2]!.input, { ...navigateInput(stepOutCell(), 0), dig: false, scaffold: false });
 });
 
 test("a use refused for the bot's body on every try fails with that text after one step out: never a third use (a bound)", async () => {
@@ -165,8 +165,8 @@ for (const row of REACH_ROWS) {
 }
 
 test("next action from the step-out cell (a doorway refusal left the gate open): shutGates walks back to the cell behind the gate and shuts it", async () => {
-  // The step-out cell's middle: x 0.5, z 1.5 (cell (0, 64, 1) for a north pen); the gate still reads open.
-  const runtime = rig({ x: 0.5, y: 64, z: 1.5 }, [true, false]);
+  // The step-out cell's middle: x 0.5, z 0.5 (cell (0, 64, 0) for a north pen, the same as OUTSIDE); the gate still reads open.
+  const runtime = rig(OUTSIDE, [true, false]);
   runtime.succeedEffects.use_gate = () => runtime.openCells.set(keyOf(gate0), false);
   assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "shut" });
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate", "use_gate"]);

@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+
+name: gate-shut-from-cell-edge
+tags: [regression]
+description: >-
+  Ranching run 5, the herd (a3-2): the bot's feet stand in the cell west of an open gate, its body over the gate cell by
+  0.01 block, where a range-0 walk out ended off-centre. use_gate shut must centre the body on its own column and shut the
+  gate. Red = refused GATE_DOORWAY_OCCUPIED, the gate stays open.
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  - "fill 13 -60 -1 19 -60 5 air"
+
+setup:
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=true]"
+
+players:
+  - name: Actor
+    op: true
+    pos: [12.71, -60, 2.5]
+
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: use_gate
+      input: { x: 13, y: -60, z: 2, open: false }
+
+# Measured 2026-12-22 on the shared daemon (plan 2026-12-21-ranching-r3-fixes-a3 Task a3-2; the spans are world age, the client
+# log's `goal progress at tick`): 15 runs at 20 tps and 15 at 10 tps, all passed (30 of 30; before the fix on this code, 0 of 3
+# at each rate, `GATE_DOORWAY_OCCUPIED`). A run wall lasts 4.3 to 6.2 s. The longest gap without goal progress is 26 ticks at
+# 20 tps and 11 at 10 tps, the longest first-to-last progress span 27 and 13: far under the default 520-tick still guard, so no
+# stillTicks is set. timeout 20 game seconds is over 3 x the longest run (6.2 s wall). Run data: `.mine-labs/runs/2026-12-22T00-22-26*`
+# (20 tps) and `.mine-labs/runs/2026-12-22T00-22-57*` (10 tps) in the checkout. Not proven: the centring at a stuck or moving
+# body (animals in the cell) and a server slower than 10 tps (the scene runs in both rates only).
+goal:
+  kind: all
+  timeout: 20
+  goals:
+    - { kind: blockAt, who: Actor, pos: [13, -60, 2], block: "oak_fence_gate[open=false]" }
+    - { kind: completion, who: Actor }
