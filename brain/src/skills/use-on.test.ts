@@ -213,8 +213,8 @@ test("use_on in the pen: a refused use_gate is named, the gains kept", async () 
   rigged.runtime.failNext.use_gate = { error: refusal };
   assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; the gates of your sheep pen could not be shut: ${refusal}` });
   assert.deepEqual(rigged.told, [{ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] }], "the gains are told as before");
-  assert.equal(submittedTools(rigged.runtime).filter((tool) => tool === "use_gate").length, 1, "no retry");
-  assert.deepEqual(rigged.openNow(), [true, true], "the refused gate stays open");
+  assert.equal(submittedTools(rigged.runtime).filter((tool) => tool === "use_gate").length, 2, "one use per open gate: the refused one is not tried twice");
+  assert.deepEqual(rigged.openNow(), [true, false], "the refused gate stays open, the other is shut");
 });
 
 test("use_on in the pen: a failed use is still failed and the gates are shut", async () => {
