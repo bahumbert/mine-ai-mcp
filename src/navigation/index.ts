@@ -110,5 +110,6 @@ export { blockInSightGoal, seesBlockFrom, standingSpotSees } from "./goals/block
 export { dryLandGoal } from "./goals/dry-land.js";
 export { DIG_REACH } from "./movements/excavation.js";
 export { BUILD_REACH } from "./processes/building/build-process.js";
+export { placeableGoal } from "./processes/building/build-placement-goal.js";
 export { watchServerChange } from "./mineflayer/server-block-changes.js";
 export { installNativeDigClock, nativeDigTicks } from "./mineflayer/native-dig-clock.js";

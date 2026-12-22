@@ -6,16 +6,16 @@ import { Vec3 } from "vec3";
 import {
   createMovements,
   nearGoal,
+  placeableGoal,
   type Goal,
   type Navigate,
   type NavigationResult,
   type NavigationRuntime,
 } from "../../navigation/index.js";
 import { recordPlacedContainer, type SqlBotData } from "../../bot-data/index.js";
-import { navigationFeet } from "../../navigation/world/block-geometry.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
-import { cellIntersectsPlayerBody, cellKey } from "../../utils/index.js";
+import { cellIntersectsPlayerBody } from "../../utils/index.js";
 import {
   awaitOwnPlacement,
   carriedCount,
@@ -126,30 +126,15 @@ export async function approachTarget(
   // wall is reachable from the floor beneath it, and asking for closer left
   // only cells inside the wall, which the route then planned to dig.
   const reach = nearGoal({ x: target.x, y: target.y, z: target.z }, PLACEMENT_REACH);
+  // The stance test is the one `placeableGoal` shares with the build: future
+  // stances are planned at their centres, and at the actual cell the observed
+  // body must clear the target (entering the adjacent cell can still leave the
+  // player's shoulder inside the doorway).
   const goal: Goal = {
     resolve(observation) {
       const resolved = reach.resolve(observation);
       if (resolved.kind !== "active") return resolved;
-      const currentCell = cellKey(navigationFeet(observation.position, observation.stance === "supported"));
-      const obstructed = cellIntersectsPlayerBody(target, observation.position);
-      return {
-        ...resolved,
-        revision: `placement-clear:${resolved.revision}:${obstructed ? currentCell : "clear"}`,
-        isSatisfied: (node, world) => {
-          // Future stances are planned at their centres. At the actual cell,
-          // require the observed body to clear the target: entering the adjacent
-          // cell can still leave the player's shoulder inside the doorway.
-          const position =
-            cellKey(node.feet) === currentCell
-              ? observation.position
-              : {
-                  x: node.feet.x + 0.5,
-                  y: node.feet.y,
-                  z: node.feet.z + 0.5,
-                };
-          return resolved.isSatisfied(node, world) && !cellIntersectsPlayerBody(target, position);
-        },
-      };
+      return placeableGoal(resolved, observation, target, (standing) => !cellIntersectsPlayerBody(target, standing));
     },
   };
   return dependencies.navigate({
