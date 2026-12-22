@@ -60,19 +60,27 @@ export interface BlockPlacement {
 
 /**
  * What refused a cell a build gave up on, so a caller can tell a refusal that asking again can change from one that
- * it cannot: a movement policy prohibits the dig (policy), a body stands in the cell (entity), no route reaches it
- * (route), or the placement itself did not take (placement).
+ * it cannot: a movement policy prohibits the dig (policy), another body stands in the cell (entity), the bot's own
+ * body does (own_body), no route reaches it (route), or the placement itself did not take (placement).
  */
-export const REFUSAL_CAUSES = ["policy", "entity", "route", "placement"] as const;
+export const REFUSAL_CAUSES = ["policy", "entity", "own_body", "route", "placement"] as const;
 export type RefusalCause = (typeof REFUSAL_CAUSES)[number];
+
+/** A refusal a body that may leave the cell causes: another body (`entity`) or the bot's own (`own_body`). */
+export function isBodyCause(cause: RefusalCause): boolean {
+  return cause === "entity" || cause === "own_body";
+}
 
 export type BlockPlacementResult =
   | { kind: "placed"; block: WorldBlock }
   | {
       kind: "failed";
       error: string;
-      /** `entity`: a body stood in the cell; `policy`: another owner's protected region holds it; none: a placement failure. */
-      cause?: "entity" | "policy";
+      /**
+       * `entity`: another body stood in the cell; `own_body`: the bot's own body did, and only that one;
+       * `policy`: another owner's protected region holds it; none: a placement failure.
+       */
+      cause?: "entity" | "own_body" | "policy";
     };
 
 /** The refusal for a cell inside someone else's region (ADR-012), unless a life-saving reflex places it. */
@@ -118,9 +126,20 @@ function fullCubeCell(bot: Bot, placement: BlockPlacement): Position3 | null {
     : null;
 }
 
-/** Shared full-cell occupancy check for planning and the final placement attempt. */
-export function occupiedCell(bot: Bot, cell: Position3 | null, ignoreEntityId?: number): string | null {
+/** A body that overlaps a placement cell: why it refuses the cell, and whether it is the bot's own body. */
+interface BlockingBody {
+  readonly reason: string;
+  readonly own: boolean;
+}
+
+/**
+ * The body that holds a full-cell placement, or null when the cell is free. Every other body is named before the bot's
+ * own body, which is named only when no other overlaps the cell: a player beside the bot is the one to ask.
+ */
+function blockingBody(bot: Bot, cell: Position3 | null, ignoreEntityId?: number): BlockingBody | null {
   if (!cell) return null;
+  const cellText = `Placement cell (${cell.x}, ${cell.y}, ${cell.z})`;
+  let own: BlockingBody | null = null;
   for (const entity of Object.values(bot.entities)) {
     if (entity.id === ignoreEntityId) continue;
     const mob = entity.name && bot.registry.entitiesByName[entity.name]?.metadataKeys?.includes("mob_flags");
@@ -132,14 +151,27 @@ export function occupiedCell(bot: Bot, cell: Position3 | null, ignoreEntityId?: 
         : bot.players[entity.username ?? ""]?.gamemode === 3)
     )
       continue;
-    if (cellIntersectsBody(cell, entity)) {
-      const where = `at (${entity.position.x}, ${entity.position.y}, ${entity.position.z})`;
-      if (entity.type === "player" && entity.username)
-        return `Placement cell (${cell.x}, ${cell.y}, ${cell.z}) overlaps player ${entity.username} ${where}: ask ${entity.username} to step out.`;
-      return `Placement cell (${cell.x}, ${cell.y}, ${cell.z}) overlaps ${entity.name ?? entity.type} #${entity.id} ${where}.`;
+    if (!cellIntersectsBody(cell, entity)) continue;
+    const where = `at (${entity.position.x}, ${entity.position.y}, ${entity.position.z})`;
+    if (entity.id === bot.entity.id) {
+      own = { reason: `${cellText} overlaps your own body ${where}: step out of the cell.`, own: true };
+      continue;
     }
+    if (entity.type === "player" && entity.username)
+      return { reason: `${cellText} overlaps player ${entity.username} ${where}: ask ${entity.username} to step out.`, own: false };
+    return { reason: `${cellText} overlaps ${entity.name ?? entity.type} #${entity.id} ${where}.`, own: false };
   }
-  return null;
+  return own;
+}
+
+/** The reason a body holds the cell, for callers that need no more than that. */
+export function occupiedCell(bot: Bot, cell: Position3 | null, ignoreEntityId?: number): string | null {
+  return blockingBody(bot, cell, ignoreEntityId)?.reason ?? null;
+}
+
+/** The refusal a body holding the cell makes: its own body's own cause, another body's `entity`. */
+function bodyRefusal(blocker: BlockingBody): BlockPlacementResult {
+  return { kind: "failed", error: blocker.reason, cause: blocker.own ? "own_body" : "entity" };
 }
 
 /** Equip, orient, sneak, place against one support face, and verify the resulting block. */
@@ -156,8 +188,8 @@ export async function placeBlock(bot: Bot, placement: BlockPlacement): Promise<B
     placement.signal?.throwIfAborted();
     const refusal = regionRefusal(bot, placement);
     if (refusal) return refusal;
-    const initialBlocker = occupiedCell(bot, cubeCell);
-    if (initialBlocker) return { kind: "failed", error: initialBlocker, cause: "entity" };
+    const initialBlocker = blockingBody(bot, cubeCell);
+    if (initialBlocker) return bodyRefusal(initialBlocker);
     // Each Mineflayer call waits on the server (or on physics ticks): a death must end the placement, not the call.
     await raceSignal(bot.equip(placement.item, "hand"), placement.signal);
 
@@ -172,8 +204,8 @@ export async function placeBlock(bot: Bot, placement: BlockPlacement): Promise<B
     }
 
     placement.signal?.throwIfAborted();
-    const currentBlocker = occupiedCell(bot, cubeCell);
-    if (currentBlocker) return { kind: "failed", error: currentBlocker, cause: "entity" };
+    const currentBlocker = blockingBody(bot, cubeCell);
+    if (currentBlocker) return bodyRefusal(currentBlocker);
     setSneaking(bot, true);
     sentAtAge = bot.time?.age;
     // Written down before the packet leaves: a death or a cut after it can leave the block standing unseen.

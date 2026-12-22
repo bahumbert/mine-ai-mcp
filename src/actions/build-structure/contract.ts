@@ -195,7 +195,7 @@ export const leftCellSchema = z.strictObject({
   holds: z.string().optional(),
   /** What refused the cell, when something did. */
   detail: z.string().optional(),
-  /** Present with `detail`: what refused it. Only a policy refusal is for good; an entity, a route or a placement may pass. */
+  /** Present with `detail`: what refused it. Only a policy refusal is for good; an entity, the bot's own body, a route or a placement may pass. */
   cause: z.enum(REFUSAL_CAUSES).optional(),
 });
 

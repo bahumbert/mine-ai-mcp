@@ -379,7 +379,7 @@ function workRouteObservation(bot: Bot, plan: CrystalStaircase): string {
 function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResult): CrystalStaircaseRefusal {
   const left = result.cells.filter(cell => cell.state.kind !== "correct");
   const refusedFor = (cause: RefusalCause) => left.find(cell => cell.state.kind === "refused" && cell.state.cause === cause);
-  const held = refusedFor("entity");
+  const held = refusedFor("entity") ?? refusedFor("own_body");
   const unreached = held ? undefined : refusedFor("route");
   const refused = held ?? unreached;
   const first = refused ?? left[0];
@@ -388,7 +388,9 @@ function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResu
   const why = first
     ? `${first.state.kind} at ${JSON.stringify(first.cell.position)}${"reason" in first.state && first.state.reason ? `: ${first.state.reason}` : ""}`
     : "build stopped";
-  const next = held ? "A body held the named cell. Retry this crystal once it has left, or choose a different approach."
+  const ownBody = held?.state.kind === "refused" && held.state.cause === "own_body";
+  const next = ownBody ? "Your own body held the named cell: step out of it, then retry this crystal, or choose a different approach."
+    : held ? "A body held the named cell. Retry this crystal once it has left, or choose a different approach."
     : unreached ? "Inspect or clear the blocked way to the named cell, or choose a different approach."
     : "Retry this crystal to repair and reuse the same staircase.";
   // Name the clouds meeting the box, so a caller can tell a cloud from terrain in a refused route.

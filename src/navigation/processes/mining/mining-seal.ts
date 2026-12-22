@@ -40,7 +40,9 @@ export async function sealLavaFaces(
     if (placed.kind === "failed") {
       const what = bot.blockAt(asVec3(cell))?.name === "lava" ? "the lava" : "the floor over lava";
       // The bot's own body in the cell is this stance's fault, not the block's; another body may leave the cell.
-      const body = placed.cause !== "entity" ? null : cellIntersectsBody(cell, bot.entity) ? "own" : cell;
+      const body = placed.cause === "own_body" || (placed.cause === "entity" && cellIntersectsBody(cell, bot.entity))
+        ? "own"
+        : placed.cause === "entity" ? cell : null;
       return { reason: `${what} at ${cellKey(cell)} could not be closed: ${placed.error}`, body };
     }
   }

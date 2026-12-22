@@ -177,7 +177,7 @@ for (const tps of RATES) {
       },
     }));
     assert.equal(result.status, "satisfied", said(result));
-    assert.deepEqual(world.tried(), [`${keyOf(A_LAVA)} entity`, `${keyOf(A_LAVA)} placed`]);
+    assert.deepEqual(world.tried(), [`${keyOf(A_LAVA)} own_body`, `${keyOf(A_LAVA)} placed`]);
     assert.ok(refusedToRouteTicks <= NO_WAIT_TICKS, `server ticks from the refusal to the walk: ${refusedToRouteTicks}`);
   });
 
