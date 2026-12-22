@@ -49,8 +49,8 @@ test("protect_area for itself is refused with what to do", async () => {
 // release_area: one row of the table per case; each names the area it releases or refuses, and what the store keeps.
 const RELEASE_CASES: ReadonlyArray<{ name: string; area: ProtectedArea; status: "done" | "failed"; detail: string | RegExp; left: number }> = [
   {
-    name: "release_area refuses a plot of its own land, and keeps it",
-    area: { regionId: 5, label: "home", owner: "Ayla", min: { x: -10, y: 54, z: -10 }, max: { x: 10, y: 74, z: 10 }, plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null },
+    name: "release_area refuses a farm plot of its own land, and keeps it",
+    area: { regionId: 5, label: "farm", owner: "Ayla", min: { x: -6, y: 60, z: -6 }, max: { x: 6, y: 74, z: 6 }, plot: { kind: "farm", centre: { x: 0, y: 64, z: 0 } }, landId: null },
     status: "failed",
     detail: 'area #5 is part of your land: it is given back with its build (a pen: pen do:"release")',
     left: 1,
@@ -87,6 +87,80 @@ for (const row of RELEASE_CASES) {
     if (typeof row.detail === "string") assert.equal(result.detail, row.detail);
     else assert.match(result.detail ?? "", row.detail);
     assert.equal(runtime.areas.length, row.left, "the store keeps or drops the area as the case says");
+  });
+}
+
+const HOME_DOOR = { x: 0, y: 64, z: 2 };
+
+/** Ayla's home plot on HOME_DOOR with one built box in it, as a build left them. */
+function withHomePlot(runtime = new FakeRuntime()): FakeRuntime {
+  runtime.seedLand({ home: HOME_DOOR, owner: "Ayla" });
+  runtime.areas.push({ regionId: 20, label: "small medieval house", owner: "Ayla", min: { x: -3, y: 63, z: 1 }, max: { x: 3, y: 69, z: 8 }, landId: 1 });
+  return runtime;
+}
+
+const release = (runtime: FakeRuntime, extra: Parameters<typeof contextFor>[1] = {}) => runStep({ skill: "release_area", area: 1 }, contextFor(runtime, { self: "Ayla", ...extra }));
+
+test("release_area gives back a home plot that holds no house, with its built boxes; a second one finds nothing", async () => {
+  const runtime = withHomePlot();
+  const first = await release(runtime);
+  assert.deepEqual(first, { status: "done", detail: "released the home plot #1 and its 1 built box" });
+  assert.deepEqual(runtime.areas, []);
+  const second = await release(runtime);
+  assert.equal(second.status, "failed");
+  assert.match(second.detail ?? "", /REGION_NOT_FOUND/u);
+});
+
+const houseAt = (dimension: string) => ({ size: "small" as const, style: "medieval", door: HOME_DOOR, facing: "north" as const, materials: {}, dimension });
+const homeRecord = (dimension: string) => ({ name: "home", door: HOME_DOOR, facing: "north" as const, dimension, min: { x: -3, y: 63, z: 1 }, max: { x: 3, y: 69, z: 8 }, house: houseAt(dimension) });
+const unfinishedAt = (dimension: string) => ({ unfinished: { kind: "small medieval house", site: { door: HOME_DOOR, facing: "north" as const }, owner: "Ayla", dimension, part: 1 } });
+
+// Each way the bot knows a house: the door of one in the plot, in the plot's dimension, keeps the plot.
+const HOUSE_CASES = [
+  { name: "the home's", context: (dimension: string) => ({ home: () => homeRecord(dimension) }), detail: "area #1 holds your house (door at x=0 y=64 z=2): its home plot stays with it; a farm or a pen goes beside it" },
+  { name: "an own", context: (dimension: string) => ({ ownHouses: () => [{ name: "the house you built", detail: "a house", own: true, house: houseAt(dimension) }] }), detail: "area #1 holds your house (door at x=0 y=64 z=2): its home plot stays with it; a farm or a pen goes beside it" },
+  { name: "an unfinished", context: (dimension: string) => ({ building: unfinishedAt(dimension) }), detail: "area #1 holds your unfinished small medieval house (door at x=0 y=64 z=2): build it there with those coordinates to finish it" },
+] as const;
+
+for (const row of HOUSE_CASES) {
+  test(`release_area keeps a home plot with ${row.name} house in it`, async () => {
+    const runtime = withHomePlot();
+    assert.deepEqual(await release(runtime, row.context("overworld")), { status: "failed", detail: row.detail });
+    assert.equal(runtime.areas.length, 2);
+  });
+
+  test(`release_area gives the plot back when ${row.name} house's door is of another dimension`, async () => {
+    const runtime = withHomePlot();
+    assert.equal((await release(runtime, row.context("the_nether"))).status, "done");
+    assert.deepEqual(runtime.areas, []);
+  });
+}
+
+// A house no note names (its place was pushed out of memory), or a cell that cannot be read: the plot stays.
+const UNCHECKED_CASES: ReadonlyArray<{ name: string; arrange: (runtime: FakeRuntime) => void; detail: string }> = [
+  {
+    name: "a standing door at its middle that no note names",
+    arrange: (runtime) => { runtime.world.set("0,64,2", "oak_door"); },
+    detail: "area #1 has a door at its middle (x=0 y=64 z=2): a house stands there, and its home plot stays with it; a farm or a pen goes beside it",
+  },
+  {
+    name: "a middle that is not loaded",
+    arrange: (runtime) => { runtime.unloadedCells.add("0,64,2"); },
+    detail: "area #1 cannot be checked from here: its middle (x=0 y=64 z=2) is not loaded; go there first, then release it",
+  },
+  {
+    name: "the bot in another dimension",
+    arrange: (runtime) => { runtime.snapshot = { ...runtime.snapshot, dimension: "the_nether" }; },
+    detail: "area #1 cannot be checked from here: its middle (x=0 y=64 z=2) is in overworld; go there first, then release it",
+  },
+];
+
+for (const row of UNCHECKED_CASES) {
+  test(`release_area keeps a home plot with ${row.name}`, async () => {
+    const runtime = withHomePlot();
+    row.arrange(runtime);
+    assert.deepEqual(await release(runtime), { status: "failed", detail: row.detail });
+    assert.equal(runtime.areas.length, 2);
   });
 }
 

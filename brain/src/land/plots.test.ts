@@ -209,6 +209,13 @@ test("an own old box holding the whole candidate plot does not block it; a small
   assert.ok(!eastFarmSpots(smaller).some((spot) => spot.x === 17 && spot.z === 0));
 });
 
+test("an own leveling margin a killed job left hides no place; another owner's row of that name blocks", () => {
+  const home = plotRow(1, "home", ORIGIN, "Ayla");
+  const margin = (owner: string): ProtectedArea => ({ ...boxRow(2, owner, { x: -9, y: 56, z: -5 }, { x: 9, y: 70, z: 13 }), label: "leveling 9x9" });
+  assert.deepEqual(placesOf([home, margin("Ayla")]), placesOf([home]));
+  assert.notDeepEqual(placesOf([home, margin("Tom")]), placesOf([home]));
+});
+
 function sameSpot(left: Position, right: Position): boolean {
   return left.x === right.x && left.y === right.y && left.z === right.z;
 }

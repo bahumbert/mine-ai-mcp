@@ -69,6 +69,8 @@ export interface SkillContext {
   readonly remember?: (place: KnownPlace) => void;
   /** The house left unfinished by an earlier build step, which the next build of the same kind resumes. */
   readonly building?: { unfinished: UnfinishedHouse | null };
+  /** Saves `building.unfinished` to memory at once, so a brain killed mid-build finds it; absent: saved at the step's end only. */
+  readonly saveUnfinished?: () => void;
   /** Its own house that still has temporary parts, as last remembered (a place with a `house` whose materials are not empty). */
   readonly ownHouse?: () => KnownPlace | null;
   /** Every own house it knows, the home's included under its house name, one per door: what `set_home` chooses among. */

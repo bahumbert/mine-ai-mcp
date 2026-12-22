@@ -5,7 +5,7 @@ import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { sameOwner } from "../../../src/world/protected-regions.ts";
-import { LEVELING_LABEL } from "./protected-areas.ts";
+import { isLevelingMargin } from "./protected-areas.ts";
 import { FARM_SIZES } from "../farming/plot.ts";
 
 /** The two zones a bot can light: the room inside its home, and the home's area around it. */
@@ -169,7 +169,7 @@ export function areaGrid(home: HomeRecord, areas: readonly ProtectedArea[], self
   for (const area of [homePlot, ...others]) {
     if (!take(rowsAround(boxOf(area), area.plot!.centre.y), area.plot!.centre.y, area)) break;
   }
-  const oldBoxes = own.filter((area) => area.plot === undefined && !area.label.startsWith(LEVELING_LABEL)
+  const oldBoxes = own.filter((area) => area.plot === undefined && !isLevelingMargin(area)
     && land.some((plot) => gapOf({ min: area.min.x, max: area.max.x }, { min: plot.min.x, max: plot.max.x }) <= OLD_BOX_LIGHT_REACH
       && gapOf({ min: area.min.z, max: area.max.z }, { min: plot.min.z, max: plot.max.z }) <= OLD_BOX_LIGHT_REACH));
   // An old box too big for the budget is skipped, not the end of the list: the smaller old boxes after it still count.

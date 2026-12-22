@@ -9,7 +9,7 @@ import { getItems } from "./get-items.ts";
 import { auditSuffix, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
 
 /** The game's door blocks, every wood and metal (iron doors included). */
-const DOORS_TAG = "doors";
+export const DOORS_TAG = "doors";
 
 /** The game's blocks a placement replaces (air, water, lava, fire, grass): a light block in it is built over, not kept. */
 const REPLACEABLE_TAG = "replaceable";

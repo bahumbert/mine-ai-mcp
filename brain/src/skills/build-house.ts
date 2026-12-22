@@ -18,7 +18,7 @@ import { buildParts, spareCells } from "./house-parts.ts";
 import { ensureClaimSign, signToUse, type ClaimResult } from "./claim-sign.ts";
 import { levelZone } from "./level-zone.ts";
 import { distanceBetween, findPlayer, navigateInput } from "./positions.ts";
-import { releaseArea } from "./protect-area.ts";
+import { houseInPlot, releaseArea } from "./protect-area.ts";
 import { boxesOverlap, describeOverlaps, nearestClearSpot, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
 import { sameCell } from "./structure-audit.ts";
 
@@ -237,17 +237,57 @@ interface Held {
   box?: number;
   /** How many parts stand: 0 means nothing does yet (the resume's part, then whatever the build left). */
   standing: number;
+  /**
+   * The note that stood before a new house's build, put back when the build ends with nothing kept (there is one slot):
+   * not after parts were refused or stopped, whose answer and half-placed blocks keep this house's note for a resume.
+   * Null for a resumed house: the note there is this house's own.
+   */
+  readonly before: UnfinishedHouse | null;
+  /** The house's dimension, the plot's (an old note has none). */
+  readonly dimension: string | undefined;
+  /** The house is given up: the plot on its door goes, whether this call made it or not. */
+  givenUp: boolean;
 }
 
 /**
  * Gives back what a build holds when no part of the house stands: its house box by its own id first (releasePlot finds
- * boxes by the owner's name, which a context without a name does not match), then the plot this build made. A stop or a
- * failure after a part stands keeps both, and so does a resume with a part standing.
+ * boxes by the owner's name, which a context without a name does not match), then the plot this build made. A house given
+ * up gives back its plot whoever made it, unless the door of a known or of another unfinished house lies in it. A stop or
+ * a failure after a part stands keeps both, and so does a resume with a part standing.
  */
 async function giveBack(context: SkillContext, held: Held): Promise<void> {
   if (held.standing !== 0) return;
   if (held.box !== undefined) await releaseArea(context, held.box);
-  if (held.plot?.created === true) await releasePlot(context, held.plot.plot);
+  if (held.plot === undefined) return;
+  const goes = held.givenUp ? houseInPlot(context, held.plot.plot, held.dimension) === null : held.plot.created;
+  if (goes) await releasePlot(context, held.plot.plot);
+}
+
+/** Writes the note of the unfinished house (null: none) and saves it at once. */
+function noteUnfinished(context: SkillContext, note: UnfinishedHouse | null): void {
+  if (context.building === undefined) return;
+  context.building.unfinished = note;
+  context.saveUnfinished?.();
+}
+
+/**
+ * A new house that ends with no part standing and no resume promised: the note that stood before, if any, comes back
+ * (there is one slot). With none before, its own note stays, to resume.
+ */
+function restoreNoteBefore(context: SkillContext, held: Held): void {
+  if (held.standing === 0 && held.before !== null) noteUnfinished(context, held.before);
+}
+
+/** Gives the house of this build up: nothing of it stays noted or kept; {@link giveBack} then releases what it held. */
+function giveUp(context: SkillContext, held: Held): void {
+  held.standing = 0;
+  held.givenUp = true;
+  noteUnfinished(context, held.before);
+}
+
+/** The note of the house a build works on: `part` parts stand, its site `prepared` or still to level. */
+function unfinishedNote({ kind, plan, identity }: SitePlan, { part, prepared, claim, refused }: Pick<UnfinishedHouse, "part" | "prepared" | "claim" | "refused">): UnfinishedHouse {
+  return { kind, site: plan.site, part, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }), ...(refused !== undefined && refused.length > 0 && { refused }) };
 }
 
 /**
@@ -260,12 +300,18 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   const { kind, what, resumed, plan, own } = sitePlan;
   const reserved = own ? await protectPlot(context, "home", plan.site.door, kind, `Keep my home plot of the ${kind} I am building.`, context.self) : undefined;
   if (reserved !== undefined && "refused" in reserved && resumed === null) return { status: "failed", detail: `could not reserve the home plot of ${what}: ${reserved.refused}` };
-  const held: Held = { plot: reserved !== undefined && !("refused" in reserved) ? reserved : undefined, standing: resumed?.part ?? 0 };
+  const before = resumed === null ? context.building?.unfinished ?? null : null;
+  const held: Held = { plot: reserved !== undefined && !("refused" in reserved) ? reserved : undefined, standing: resumed?.part ?? 0, before, dimension: sitePlan.identity.dimension, givenUp: false };
+  // Noted and saved before the site is touched: a brain killed from here on leaves a house the next build finishes.
+  if (resumed === null) noteUnfinished(context, unfinishedNote(sitePlan, { part: 0, prepared: false }));
   try {
     return await buildInHome(context, sitePlan, reserved, held);
   } catch (error) {
     // A throw after the reservation gives back what nothing stands on, as a failed or stopped build does, then goes on.
-    await giveBack(context, held);
+    // A give-back that throws too leaves the note as it is (naming what is still held, unless the house was already
+    // given up), and the first error goes on.
+    const givenBack = await giveBack(context, held).then(() => true, () => false);
+    if (givenBack && resumed === null && held.standing === 0) noteUnfinished(context, before);
     throw error;
   }
 }
@@ -278,6 +324,7 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   const { outcome: protection, noPlot } = await protectHouseBox(context, reserved, houseBox(plan.batches.flat()), kind, `Keep my own digging out of the ${kind} I am building.`, context.self);
   if (protection.status === "failed") {
     await giveBack(context, held);
+    if (resumed === null) noteUnfinished(context, held.before);
     return { status: "failed", detail: `could not protect the site of ${what}: ${protection.error}` };
   }
   held.box = protection.area.regionId;
@@ -285,22 +332,29 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   // The parts standing only grow: a stop that names an earlier part (the first check of a resumed house) keeps the ones that stand.
   const leaveUnfinished = (part: number, prepared = true, refused = resumed?.refused) => {
     held.standing = Math.max(held.standing, part);
-    // The record counts the parts that stand, never all of them: a resume checks the last part again.
+    // The record counts the parts that stand, never all of them: a resume checks the last part again. Saved at each
+    // change, so a brain killed with parts standing does not take the house for one with nothing standing.
     const recorded = Math.min(held.standing, plan.batches.length - 1);
-    if (context.building !== undefined) context.building.unfinished = { kind, site: plan.site, part: recorded, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }), ...(refused !== undefined && refused.length > 0 && { refused }) };
+    noteUnfinished(context, unfinishedNote(sitePlan, { part: recorded, prepared, claim: claimRecord, refused }));
   };
   // The site first, the first time only: everything above the floor in the house's box dug, holes under it filled, so
   // no part meets terrain, water or loose stone (live 2026-10-01/02).
   if (resumed === null || resumed.prepared === false) {
     // The site's own home plot is the house's land, not a neighbour: levelling inside it is the build's own work.
-    const unprepared = await prepareHouseSite(context, { plan, kind, what }, protection.area.regionId, held.plot?.plot.regionId, () => giveBack(context, held), leaveUnfinished);
-    if (unprepared !== null) return unprepared;
+    const unprepared = await prepareHouseSite(context, { plan, kind, what }, protection.area.regionId, held.plot?.plot.regionId, { giveBack: () => giveBack(context, held), giveUp: () => giveUp(context, held), leaveUnfinished });
+    if (unprepared !== null) {
+      restoreNoteBefore(context, held);
+      return unprepared;
+    }
+    // The site is ready: noted, so a brain killed from here on does not level the standing parts away.
+    leaveUnfinished(held.standing);
   }
   let claim = await claimHouse(context, sitePlan, claimRecord);
   claimRecord = claim?.claim ?? claimRecord;
   if (claim?.status === "stopped" || context.signal.aborted) {
     await giveBack(context, held);
     leaveUnfinished(held.standing);
+    restoreNoteBefore(context, held);
     return { status: "stopped" };
   }
   const spare = await spareCells(context, houseBox(plan.batches.flat()), plan.site.door, identity.dimension);
@@ -313,11 +367,8 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
     settled: (parts) => leaveUnfinished(parts),
     refusedBefore: resumed?.refused,
     again: context.building === undefined ? "" : "; building it again resumes it there",
-    // A house given up is no house any more: nothing of it is kept protected (its box goes with the stop's give back).
-    abandon: () => {
-      held.standing = 0;
-      if (context.building !== undefined) context.building.unfinished = null;
-    },
+    // A house given up is no house any more: the give back releases its box, and its plot unless another house is in it.
+    abandon: () => giveUp(context, held),
   });
   if (stopped !== null) {
     await giveBack(context, held);
@@ -333,9 +384,10 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
       return { status: "stopped" };
     }
   }
-  if (context.building !== undefined) context.building.unfinished = null;
   const { door, facing } = plan.site;
   await rememberHouse(context, sitePlan, claimRecord);
+  // Cleared only once the house is remembered: a brain killed in between still has its note.
+  noteUnfinished(context, null);
   return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }
 
@@ -353,8 +405,15 @@ async function rememberHouse(context: SkillContext, { step, kind, style, own, pl
   if (firstOwn) context.setHome?.({ name, door, facing, dimension: identity.dimension ?? (await context.runtime.status()).dimension, ...houseBox(plan.batches.flat()), house });
 }
 
+/** How a build whose site cannot be made ready ends: what it holds given back, the house left for later or given up. */
+interface SiteEnds {
+  readonly giveBack: () => Promise<void>;
+  readonly giveUp: () => void;
+  readonly leaveUnfinished: (part: number, prepared: boolean) => void;
+}
+
 /** Levels the site of a house about to be built; null when it is ready, else the result that ends the build. */
-async function prepareHouseSite(context: SkillContext, { plan, kind, what }: Pick<SitePlan, "plan" | "kind" | "what">, regionId: number, plotId: number | undefined, giveBack: () => Promise<void>, leaveUnfinished: (part: number, prepared: boolean) => void): Promise<SkillResult | null> {
+async function prepareHouseSite(context: SkillContext, { plan, kind, what }: Pick<SitePlan, "plan" | "kind" | "what">, regionId: number, plotId: number | undefined, { giveBack, giveUp, leaveUnfinished }: SiteEnds): Promise<SkillResult | null> {
   const box = houseBox(plan.batches.flat());
   // Clearing and levelling the site is reshaping ground, not building (spec 2026-10-04-activity-time-travel-terraforming).
   context.phase?.("terraforming");
@@ -371,14 +430,15 @@ async function prepareHouseSite(context: SkillContext, { plan, kind, what }: Pic
     return { status: "stopped" };
   }
   if (prepared.status === "failed") {
-    await giveBack();
     // A site another protected area overlaps cannot be prepared later either: the unfinished house is forgotten, not
     // offered again and again (live 2026-10-07: Ayla's unfinished house overlapped her other house #12; she went
     // back to it, protected a "temp_house" over it, and tried again).
     if (/overlaps protected area/u.test(prepared.detail)) {
-      if (context.building !== undefined) context.building.unfinished = null;
+      giveUp();
+      await giveBack();
       return { status: "failed", detail: `could not prepare the site of ${what}: ${prepared.detail}; that unfinished house is given up: build a new one somewhere clear` };
     }
+    await giveBack();
     leaveUnfinished(0, false);
     return { status: "failed", detail: `could not prepare the site of ${what}: ${prepared.detail}` };
   }

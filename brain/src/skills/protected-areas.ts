@@ -13,9 +13,14 @@ export function boxesOverlap(a: { readonly min: Position; readonly max: Position
   return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y && a.min.z <= b.max.z && a.max.z >= b.min.z;
 }
 
+/** Whether a row is a leveling job's margin: no house, land or light counts it (whose it is, the caller knows). */
+export function isLevelingMargin(area: { readonly label: string }): boolean {
+  return area.label.startsWith(LEVELING_LABEL);
+}
+
 /** Protected areas a box overlaps, her leveling margins and `except` (the region of the work itself) left out. */
 export function overlapsOf(areas: readonly ProtectedArea[], box: { readonly min: Position; readonly max: Position }, except: readonly number[] = []): ProtectedArea[] {
-  return areas.filter((area) => !except.includes(area.regionId) && !area.label.startsWith(LEVELING_LABEL) && boxesOverlap(area, box));
+  return areas.filter((area) => !except.includes(area.regionId) && !isLevelingMargin(area) && boxesOverlap(area, box));
 }
 
 /**

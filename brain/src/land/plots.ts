@@ -7,7 +7,7 @@ import type { AreaOutcome, BotSnapshot, Position, ProtectedArea } from "../runti
 import { HOME_LIGHT_RANGE } from "../skills/light-plan.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { noteArea } from "../skills/protected-areas.ts";
+import { isLevelingMargin, noteArea } from "../skills/protected-areas.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { LevelOptions, Zone } from "../building/terrain.ts";
 import { farmPlot, type FarmSize } from "../farming/plot.ts";
@@ -174,13 +174,13 @@ function contains(outer: PlotBox, inner: PlotBox): boolean {
 
 /**
  * Whether a stored row blocks the candidate box `box` of an own plot. A plot of any owner, or another owner's row, blocks
- * wherever its columns meet the box (the store's rule, `blocksPlot`); an own plain box blocks unless it holds the whole box.
+ * wherever its columns meet the box (the store's rule, `blocksPlot`); an own plain box blocks unless it holds the whole box or is a leveling margin.
  */
 function blocked(areas: readonly ProtectedArea[], self: string, box: PlotBox): boolean {
   return areas.some((area) => {
     if (plotGap(area, box) !== -1) return false;
     if (area.plot !== undefined || !sameOwner(area.owner, self)) return true;
-    return !contains(area, box);
+    return !contains(area, box) && !isLevelingMargin(area);
   });
 }
 

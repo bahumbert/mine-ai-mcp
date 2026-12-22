@@ -269,6 +269,7 @@ export class StepRunner {
       rememberShelter: (hole) => memory.rememberShelter(hole),
       soil: this.host.soil,
       building: memory.building,
+      saveUnfinished: () => memory.memorizeUnfinishedHouse(),
       areas: memory.areas,
       landSurvey: this.landSurvey,
       levelSites: work.levelSites,

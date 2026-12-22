@@ -1,8 +1,12 @@
 // Protecting another player's home from the bot's own digging and placing, and releasing protected areas (protect_area, release_area).
+import { placeText } from "../../../src/world/place-text.ts";
 import { sameOwner } from "../../../src/world/protected-regions.ts";
 import type { Step } from "../actions.ts";
-import { homePlotClash, protectPlot, sameDimension } from "../land/plots.ts";
-import type { SkillContext, SkillResult } from "../skills.ts";
+import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
+import { homePlotClash, insideColumns, ownPlots, protectPlot, releasePlot, sameDimension } from "../land/plots.ts";
+import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
+import { DOORS_TAG } from "./house-parts.ts";
 import { penPlotOf, penStep, regionOf } from "./pen-note.ts";
 import { isSelf, unseenPlayer, whereIs } from "./positions.ts";
 import { boxesOverlap } from "./protected-areas.ts";
@@ -35,12 +39,50 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   };
 }
 
-/** `release_area`: a plot or a built box of the bot's own land is given back with its build, never on its own; any other area is released. */
+/** A house the bot knows whose door lies in the columns of `plot`; `unfinished` when it is the one still to build. */
+export function houseInPlot(context: SkillContext, plot: { readonly min: Position; readonly max: Position }, dimension: string | undefined): { readonly door: Position; readonly unfinished?: UnfinishedHouse } | null {
+  const inPlot = (door: Position, of: string | undefined) => insideColumns({ min: door, max: door }, plot) && (of === undefined || dimension === undefined || sameDimensionName(of, dimension));
+  const home = context.home?.() ?? null;
+  if (home !== null && inPlot(home.door, home.dimension)) return { door: home.door };
+  const own = context.ownHouses?.().find(({ house }) => house !== undefined && inPlot(house.door, house.dimension))?.house;
+  if (own !== undefined) return { door: own.door };
+  const unfinished = context.building?.unfinished;
+  return unfinished && inPlot(unfinished.site.door, unfinished.dimension) ? { door: unfinished.site.door, unfinished } : null;
+}
+
+/**
+ * `release_area` on a home plot of the bot's own: given back with its boxes when it holds no house. The door of a known or
+ * unfinished house keeps it, and so does a door block at its middle (a house no note names), read from where the bot is.
+ */
+async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centre: Position): Promise<SkillResult> {
+  const kept = (why: string): SkillResult => ({ status: "failed", detail: `area #${area.regionId} ${why}` });
+  const status = await context.runtime.status();
+  const house = houseInPlot(context, area, area.dimension ?? status.dimension);
+  if (house !== null) {
+    return kept(house.unfinished === undefined
+      ? `holds your house (door at ${placeText(house.door)}): its home plot stays with it; a farm or a pen goes beside it`
+      : `holds your unfinished ${house.unfinished.kind} (door at ${placeText(house.door)}): build it there with those coordinates to finish it`);
+  }
+  const unchecked = (why: string) => kept(`cannot be checked from here: its middle (${placeText(centre)}) is ${why}; go there first, then release it`);
+  const plot = ownPlots([area], context.self ?? "", status.dimension)[0];
+  if (plot === undefined) return unchecked(`in ${area.dimension}`);
+  const [cell] = await context.runtime.cellsAt([centre]);
+  if (cell?.loaded !== true) return unchecked("not loaded");
+  const kind = (await context.runtime.blockKinds([cell.name]))[cell.name];
+  if (kind?.tags?.includes(DOORS_TAG) === true) return kept(`has a door at its middle (${placeText(centre)}): a house stands there, and its home plot stays with it; a farm or a pen goes beside it`);
+  return await releasePlot(context, plot);
+}
+
+/**
+ * `release_area`: a home plot of the bot's own with no house is given back ({@link releaseHomePlot}); any other plot or
+ * built box of its own land is given back with its build, never on its own; any other area is released.
+ */
 export async function releaseAreaStep(context: SkillContext, regionId: number): Promise<SkillResult> {
   const regions = await context.runtime.protectedRegions();
   const area = regions.find((known) => known.regionId === regionId);
   const ownLand = area !== undefined && sameOwner(area.owner, context.self ?? "") && (area.plot !== undefined || (area.landId ?? null) !== null);
   if (ownLand) {
+    if (area.plot?.kind === "home") return await releaseHomePlot(context, area, area.plot.centre);
     // The pen whose plot or fence box this is names its own release step (a pen of one kind: its kind; a pen for any kind: the bare step).
     const owner = (context.pens?.() ?? []).find((pen) => penPlotOf(regions, pen, context.self)?.regionId === regionId || regionOf(regions, pen, context.self)?.regionId === regionId);
     return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its build (a pen: ${penStep(owner ?? {}, "release")})` };

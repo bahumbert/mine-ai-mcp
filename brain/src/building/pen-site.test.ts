@@ -189,7 +189,7 @@ test("regions are kept out by the spots the land offers: the pen goes to the fir
   // Flat ground: the west spot (-18, 0) is the first, the north one (0, -18) the next.
   assert.deepEqual(expectPlan(await choose(new FakeRuntime(), offered([]))).gate, at(-16, 64, 0), "control: no region");
   const west = (label: string, owner: string): ProtectedArea => ({ regionId: 7, label, owner, min: at(-30, 50, -1), max: at(-12, 90, 1) });
-  for (const region of [west("farm", "Xena"), west("pen", "Other"), west("leveling work", "self")]) {
+  for (const region of [west("farm", "Xena"), west("pen", "Other"), west("shed", "self")]) {
     const chosen = expectPlan(await choose(new FakeRuntime(), offered([region])));
     assert.ok(chosen.box.min.x > -12 || chosen.box.max.z < -1 || chosen.box.min.z > 1, `${region.owner} ${region.label}: ${JSON.stringify(chosen.box)}`);
   }
