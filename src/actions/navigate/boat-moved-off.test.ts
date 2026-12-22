@@ -1,110 +1,24 @@
 /**
- * A boat ride the server moves the rider out of (a `/tp`, a plugin), plan 2026-12-21-boat-ride-moved-off Task 2, rows a to n.
- * The packets are emitted here in the order the real server sent them (scenario `boat-ride-teleported`, runs of 2026-12-21,
- * Task 1): `position` first, then the passenger list without the bot, 15 to 207 ms later at 20 tps and 30 to 70 ms at 10
- * (`position to set_passengers` of the scene's result line, 3 runs each). The seat clear of a list is the runtime's own
- * (`watchVehicle`), running here as in the runtime next to `watchServerSeat`. A `teleportRider` answer of the fake with its
- * contract check is a backlog item of the master's: until then these tests emit the packets themselves.
+ * A boat ride the server moves the rider out of (a `/tp`, a plugin), plan 2026-12-21-boat-ride-moved-off Task 2, rows a to s
+ * without the place rows (`boat-moved-off-place.test.ts`), the deaths of the ride and its get-off (R8 S2). The packets are emitted here in the order the real server sent them (scenario
+ * `boat-ride-teleported`, runs of 2026-12-21, Task 1): `position` first, then the passenger list without the bot, 15 to 207 ms
+ * later at 20 tps and 30 to 70 ms at 10 (`position to set_passengers` of the scene's result line, 3 runs each). The seat clear of
+ * a list is the runtime's own (`watchVehicle`), running here as in the runtime next to `watchServerSeat`. A `teleportRider` answer
+ * of the fake with its contract check is a backlog item of the master's: until then these tests emit the packets themselves.
+ * The bot's place (near positions, the stop, the lapse) is in `boat-moved-off-place.test.ts`; the scene is `boat-moved-off-fixtures.test.ts`.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
-import { type FakeHarness, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import { swingReadiness } from "../../survival/weapons/swing-readiness.js";
-import { serverTickPace } from "../../world/server-tick-pace.js";
-import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
-import { BoatRide, crossByBoat, type CrossingResult } from "./boat-crossing.js";
-import { SEATED_BOAT_ID, mountedSea, type SeaOptions, settled, shifts, theBoat, vehicleMoves } from "./boat-fixtures.test.js";
+import { BoatRide, crossByBoat } from "./boat-crossing.js";
+import { SEATED_BOAT_ID, settled, shifts, theBoat, vehicleMoves } from "./boat-fixtures.test.js";
 import { respondFromBoat } from "./boat-seated-response.js";
-import { watchServerSeat } from "./server-seat-watch.js";
-import { watchVehicle } from "./vehicle-sync.js";
-
-const AHEAD = { x: 0, z: 1 };
-/** The moved-off result's own words (Design 5): what the scene's driver and the model read. */
-const MOVED_OFF = /^rode \d+ blocks by boat until the server moved the bot out of it, to -?\d+ -?\d+ -?\d+; the boat (floats at -?\d+ -?\d+, \d+ blocks away|is gone from view|was picked back up|was hit but not picked back up); the next movement starts from where the bot stands$/;
-/** 100 blocks off, past the sea: where a `/tp` puts her. */
-const FAR = new Vec3(100.5, 63, 100.5);
-/** The slowest `position` to `set_passengers` gap measured (207 ms at 20 tps), rounded up to a clock slice. */
-const SLOWEST_LIST_GAP_MS = 250;
-/** The ride steps once per 50 ms: after this many ms the ride has gone on a while. */
-const RIDING_MS = 1_000;
-
-interface Readers {
-  readonly bot: (event: string) => number;
-  readonly client: (event: string) => number;
-}
-
-/** A seated bot on a mocked clock with the runtime's seat watches running; `body` runs while the clock is installed. */
-async function inScene<T>(options: SeaOptions, body: (world: FakeHarness, added: Readers) => Promise<T>): Promise<T> {
-  const world = await mountedSea(options);
-  using _clock = world.clock.install();
-  // The server-tick pace and the swing readiness the take-back's hits take lazily keep a death listener of their own: taken before the baseline.
-  using _pace = serverTickPace(world.bot);
-  using _readiness = swingReadiness(world.bot);
-  const stopVehicleWatch = watchVehicle(world.bot);
-  const seatWatch = watchServerSeat(world.bot);
-  const added = { bot: listenersAddedSince(world.bot), client: listenersAddedSince(world.bot._client) };
-  try {
-    return await body(world, added);
-  } finally {
-    stopVehicleWatch();
-    seatWatch.stop();
-  }
-}
-
-/** What the server does for a `/tp` of the rider: she is off the boat on its side and the client hears the position (the list follows, or not). */
-function sendPositionOffTheBoat(world: FakeHarness, to: Vec3): void {
-  world.server.freeRider(SEATED_BOAT_ID, world.bot.entity.id);
-  world.server.sendPosition(to);
-}
-
-/** The passenger list without her, `gapMs` after the position (the measured order), or the boat removed, or nothing. */
-function thenTheList(world: FakeHarness, then: "list" | "boat removed" | "nothing", gapMs: number, onList: () => void = () => undefined): void {
-  if (then === "nothing") return;
-  world.clock.after(gapMs, () => {
-    if (then === "list") world.bot._client.emit("set_passengers", { entityId: SEATED_BOAT_ID, passengers: [] });
-    else world.entities.remove(SEATED_BOAT_ID);
-    onList();
-  });
-}
-
-/** The server hears the client's packet inside `write`, and its answer reaches the client later: after the write that called it, never inside it. */
-const afterTheWrite = (answer: () => void): void => queueMicrotask(answer);
-
-/** The hits (`use_entity` with the attack mouse) the client sent at the boat: the mount's own use of it is not one. */
-const boatHits = (world: FakeHarness): number =>
-  world.server.packets.filter((packet) => packet.name === "use_entity" && (packet.data as { mouse: number; target: number }).mouse === 1 && (packet.data as { target: number }).target === SEATED_BOAT_ID).length;
-
-const flatApart =(a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
-
-/** Each row's end: nothing left of the ride, and a clock that passes the stopped-server bound fires nothing. */
-async function assertNothingLeft(world: FakeHarness, added: Readers, options: { readonly physicsRuns?: boolean } = {}): Promise<void> {
-  assert.equal(added.bot("dismount"), 0, "dismount");
-  assert.equal(added.client("position"), 0, "position");
-  assert.equal(added.bot("death"), 0, "death");
-  assert.equal(added.bot("entityGone"), 0, "entityGone");
-  assert.equal(added.client("vehicle_move"), 0, "vehicle_move");
-  assert.equal(added.client("set_passengers"), 0, "set_passengers");
-  assert.equal(world.clock.pendingGlobalTimers(), 0, "timers");
-  // A body that walks on goes on writing its own positions: only the ride's listeners and timers are checked then.
-  if (options.physicsRuns === true) return;
-  const packets = world.server.packets.length;
-  await world.clock.advance(SERVER_CLOCK_STOPPED_MS + 1_000);
-  assert.equal(world.server.packets.length, packets, "nothing is written once the ride is over");
-}
-
-/** The ride stopped for good where the server put the bot: no write for the boat after the packet, the bot at `to`. */
-async function assertStoppedAt(world: FakeHarness, result: CrossingResult, to: Vec3, writesAtPacket: number): Promise<void> {
-  await world.clock.advance(5_000);
-  assert.equal(vehicleMoves(world).length, writesAtPacket, "no vehicle_move after the packet");
-  assert.ok(flatApart(world.bot.entity.position, to) < 1, `the bot stands at the server's place, not the boat's: ${world.bot.entity.position}`);
-  assert.equal(result.status, "failed", result.detail);
-  assert.match(result.detail, MOVED_OFF);
-  assert.equal(world.bot.physicsEnabled, true, "physics on");
-  assert.equal(world.bot.vehicle, null, "the seat is forgotten");
-}
+import {
+  AHEAD, FAR, MOVED_OFF, RIDING_MS, SLOWEST_LIST_GAP_MS, afterTheWrite, assertNothingLeft, assertStoppedAt, boatHits, flatApart,
+  inScene, sendPositionOffTheBoat, thenTheList,
+} from "./boat-moved-off-fixtures.test.js";
 
 test("row a: a position 100 blocks off in the middle of the ride, and nothing else, ends the ride where the server put the bot", async () => {
   await inScene({}, async (world, added) => {
@@ -218,29 +132,7 @@ test("row f: a far position, then a list naming the bot again: nothing is writte
   });
 });
 
-test("row g: a position 7.9 blocks from the ride's place rides on, one 8.1 blocks away ends the ride", async () => {
-  for (const [apart, endsTheRide] of [[7.9, false], [8.1, true]] as const) {
-    await inScene({ landFromZ: 40 }, async (world, added) => {
-      let writesAtPacket = -1;
-      world.clock.after(RIDING_MS, () => {
-        world.server.sendPosition(world.bot.entity.position.offset(apart, 0, 0));
-        writesAtPacket = vehicleMoves(world).length;
-      });
-      const result = await settled(world, crossByBoat(world.bot, AHEAD, undefined, 100));
-      if (endsTheRide) {
-        assert.equal(result.status, "failed", `${apart}: ${result.detail}`);
-        assert.match(result.detail, MOVED_OFF);
-        assert.equal(vehicleMoves(world).length, writesAtPacket, `${apart}: no write after the packet`);
-      } else {
-        assert.equal(result.status, "crossed", `${apart}: ${result.detail}`);
-        assert.ok(vehicleMoves(world).length > writesAtPacket, `${apart}: the ride went on`);
-      }
-      await assertNothingLeft(world, added);
-    });
-  }
-});
-
-// Row a is the 20 tps case; this is the slow server's.
+// Row h's 10 tps case: the move at 10 tps ends the ride the same.
 test("row h: the move at 10 tps ends the ride the same", async () => {
   await inScene({ ticksPerSecond: 10 }, async (world, added) => {
     let writesAtPacket = -1;
@@ -486,35 +378,64 @@ test("row l: the move during a rowing leg away from a threat: the response reads
   });
 });
 
-test("row n: a position at the server's seat with the largest lead, a vehicle_move 3 blocks back, and a death with its respawn are not a move off", async () => {
-  await inScene({ landFromZ: 40 }, async (world, added) => {
-    let writesAtPacket = -1;
-    // The ride leads the server's boat by 20 steps of 0.35 blocks at most (STEPS_PER_TIME_PACKET x BOAT_STEP = 7 blocks).
-    world.clock.after(RIDING_MS, () => {
-      world.server.sendPosition(world.bot.entity.position.offset(0, 0, -7));
-      writesAtPacket = vehicleMoves(world).length;
+// R:s2 S2: a death during the get-off that a far position started is the death's result, not a move's. The death listener of the
+// ride is still on here (the ride has not stopped): this is the first of the two ways a death reaches the result.
+for (const ticksPerSecond of [20, 10]) {
+  test(`row p: a far position with no list, then a death while the get-off waits: the result is the death, no take-back (${ticksPerSecond} tps)`, async () => {
+    await inScene({ ticksPerSecond }, async (world, added) => {
+      world.clock.after(RIDING_MS, () => sendPositionOffTheBoat(world, FAR));
+      world.clock.after(RIDING_MS + 500, () => world.bot.emit("death"));
+      const result = await settled(world, crossByBoat(world.bot, AHEAD, undefined, 60));
+      assert.equal(result.status, "failed", result.detail);
+      assert.match(result.detail, /^rode \d+ blocks by boat and died during the ride$/);
+      assert.equal(boatHits(world), 0, "no hit on the boat");
+      await assertNothingLeft(world, added);
     });
-    const lead = await settled(world, crossByBoat(world.bot, AHEAD, undefined, 100));
-    assert.equal(lead.status, "crossed", lead.detail);
-    assert.ok(vehicleMoves(world).length > writesAtPacket);
-    await assertNothingLeft(world, added);
   });
-  await inScene({ landFromZ: 40 }, async (world, added) => {
-    world.clock.after(RIDING_MS, () => {
-      const at = world.bot.entity.position;
-      world.bot._client.emit("vehicle_move", { x: at.x, y: at.y - 0.5, z: at.z - 3, yaw: 0, pitch: 0 });
+}
+
+// R:s2 S2, the second way: the move came during the ride's stop, which stopped listening for deaths, so the get-off's own
+// death is the only one that can answer. Without its reading (`ended === "died"` in movedOffResult) the moved-off text returns.
+for (const ticksPerSecond of [20, 10]) {
+  test(`row p2: a far position during the ride's stop, then a death in the get-off: the result is the death (${ticksPerSecond} tps)`, async () => {
+    await inScene({ ticksPerSecond, landFromZ: 30 }, async (world, added) => {
+      let previous = -1;
+      let triggered = false;
+      world.server.onPacket("vehicle_move", (raw) => {
+        const z = (raw as { z: number }).z;
+        // The stop's first write repeats the last step's place: that is the move's cue (the stop has begun).
+        if (!triggered && z === previous) {
+          triggered = true;
+          afterTheWrite(() => {
+            sendPositionOffTheBoat(world, FAR);
+            world.clock.after(500, () => world.bot.emit("death"));
+          });
+        }
+        previous = z;
+      });
+      const result = await settled(world, crossByBoat(world.bot, AHEAD, undefined, 100));
+      assert.ok(triggered, "the move came during the stop");
+      assert.equal(result.status, "failed", result.detail);
+      assert.match(result.detail, /^rode \d+ blocks by boat and died during the ride$/);
+      assert.equal(boatHits(world), 0, "no hit on the boat");
+      await assertNothingLeft(world, added);
     });
-    const corrected = await settled(world, crossByBoat(world.bot, AHEAD, undefined, 100));
-    assert.equal(corrected.status, "crossed", corrected.detail);
-    await assertNothingLeft(world, added);
   });
-  await inScene({}, async (world, added) => {
-    world.clock.after(RIDING_MS, () => {
-      world.bot.emit("death");
-      world.bot.emit("respawn");
+}
+
+// R:s2 S2: a death in the normal get-off (no move at all): the result is the death, the boat is not taken back.
+for (const ticksPerSecond of [20, 10]) {
+  test(`row s: a death in the get-off after a normal end is the death's result: no take-back (${ticksPerSecond} tps)`, async () => {
+    await inScene({ ticksPerSecond, landFromZ: 30 }, async (world, added) => {
+      const stop = world.server.onPacket("entity_action", () => {
+        stop();
+        afterTheWrite(() => world.bot.emit("death"));
+      });
+      const result = await settled(world, crossByBoat(world.bot, AHEAD, undefined, 100));
+      assert.equal(result.status, "failed", result.detail);
+      assert.match(result.detail, /^rode \d+ blocks by boat and died during the ride$/);
+      assert.equal(boatHits(world), 0, "no hit on the boat");
+      await assertNothingLeft(world, added);
     });
-    const died = await settled(world, crossByBoat(world.bot, AHEAD, undefined, 60));
-    assert.match(died.detail, /died during the ride/);
-    await assertNothingLeft(world, added);
   });
-});
+}

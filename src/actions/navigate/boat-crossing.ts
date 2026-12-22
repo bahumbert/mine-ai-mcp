@@ -19,7 +19,7 @@ import { heldByBlockAt, liveBlockReader } from "../../navigation/index.js";
 import { isDeepOpenWater, type WaterAt } from "../../navigation/world/deep-water.js";
 import { blockHoldsWater, cutStep, lowBankAlong, SHORE_LOOKAHEAD, waterSurface } from "./boat-bank.js";
 import { BOAT_REACH, boatsCarried, isBoatEntity, isBoatItemName, nearestBoat } from "./boat-entities.js";
-import { getOff } from "./boat-get-off.js";
+import { getOff, type GetOffEnd } from "./boat-get-off.js";
 import { movedOffDetail, watchMovedOff, type MovedOffWatch } from "./boat-moved-off.js";
 import { type BoatLeft, boatLeftAfter, takeBoatBack, takeBoatBackReport } from "./boat-take-back.js";
 import { MOUNT_WALL_MS, mountBoat } from "./boat-mount.js";
@@ -203,9 +203,11 @@ async function rideAndLand(bot: Bot, ride: BoatRide, signal: AbortSignal | undef
   if (staysAtSea) {
     return { status: "failed", blocks: ridden, atSea: true, detail: `rode ${ridden} blocks by boat and stays at sea in its boat at ${Math.floor(x)} ${Math.floor(z)} (${stoppedBy})` };
   }
-  const { answered } = await getOff(bot, timing.getOffWallMs === undefined ? {} : { wallMs: timing.getOffWallMs });
+  const { answered, ended } = await getOff(bot, timing.getOffWallMs === undefined ? {} : { wallMs: timing.getOffWallMs });
+  // A death in the get-off that ends the ride is a death: no boat is taken back for a dead rider (its listener is gone by now).
+  if (ride.died || ended === "died") return diedDuringRide(Math.round(ride.ridden));
   // The server moved her during the get-off: no boat is fetched for a ride that is over.
-  if (ride.movedFar) return movedOffResult(bot, ride, signal);
+  if (ride.movedFar) return movedOffResult(bot, ride, signal, ended);
 
   // Only a boat within reach of where she stands now is hers to take back (else nothing goes to fetch it).
   const boat = nearestBoat(bot, new Vec3(x, y, z), BOAT_REACH, (entity) => entity.position.distanceTo(bot.entity.position) <= BOAT_REACH);
@@ -222,25 +224,35 @@ async function rideAndLand(bot: Bot, ride: BoatRide, signal: AbortSignal | undef
  * physics on in every case, a boat that kept her included), then {@link movedOffResult}.
  */
 async function movedOffRide(bot: Bot, ride: BoatRide, signal: AbortSignal | undefined, timing: CrossingTiming): Promise<CrossingResult> {
-  await getOff(bot, timing.getOffWallMs === undefined ? {} : { wallMs: timing.getOffWallMs });
-  return movedOffResult(bot, ride, signal);
+  const { ended } = await getOff(bot, timing.getOffWallMs === undefined ? {} : { wallMs: timing.getOffWallMs });
+  return movedOffResult(bot, ride, signal, ended);
 }
 
-/** The moved-off result once she is off: the boat is taken back only when it is in view and within reach of where she stands now. */
-async function movedOffResult(bot: Bot, ride: BoatRide, signal: AbortSignal | undefined): Promise<CrossingResult> {
+/**
+ * The moved-off result once she is off: the boat is taken back only when it is in view and within reach of where she stands
+ * now. A death, in the ride or in the get-off that ended it, keeps its own result (the get-off's end is read too: the ride's
+ * death listener is gone once it has stopped).
+ */
+async function movedOffResult(bot: Bot, ride: BoatRide, signal: AbortSignal | undefined, ended: GetOffEnd): Promise<CrossingResult> {
   const blocks = Math.round(ride.ridden);
+  if (ride.died || ended === "died") return diedDuringRide(blocks);
   // The boat she just left within reach of where she stands now, else the one under her feet: as any get-off's take-back finds it.
   const boat = boatToTakeBack(bot, ride.boat);
   const taken = boat === null ? null : await takeBoatBackReport(bot, boat, signal);
   return { status: "failed", blocks, detail: movedOffDetail(bot, blocks, ride.boat, taken) };
 }
 
+/** The result of a ride she died in: the boat is nobody's to take back, so nothing is written for it after the death. */
+function diedDuringRide(blocks: number): CrossingResult {
+  return { status: "failed", blocks, detail: `rode ${blocks} blocks by boat and died during the ride` };
+}
+
 /** The result of a ride an abort or a death cut short: still seated in the stopped boat, or dead. */
 async function interruptedRide(bot: Bot, ride: BoatRide, signal: AbortSignal | undefined, timing: CrossingTiming): Promise<CrossingResult> {
   const blocks = Math.round(ride.ridden);
-  if (ride.died) return { status: "failed", blocks, detail: `rode ${blocks} blocks by boat and died during the ride` };
+  if (ride.died) return diedDuringRide(blocks);
   const { x, z } = await ride.end();
-  if (ride.died) return { status: "failed", blocks, detail: `rode ${blocks} blocks by boat and died during the ride` };
+  if (ride.died) return diedDuringRide(blocks);
   if (ride.movedOff) return movedOffRide(bot, ride, signal, timing);
   const reason = signal?.reason instanceof Error ? signal.reason.message : String(signal?.reason);
   const detail = `rode ${blocks} blocks by boat and was stopped (${reason}); still seated in its boat at ${Math.floor(x)} ${Math.floor(z)}, the next movement gets off and takes the boat back`;
@@ -470,6 +482,8 @@ export class BoatRide {
         wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => this.#corrected || this.died || this.movedOff,
       });
       if (answer === "stalled") throw new Error("[BOAT_STOP_UNCONFIRMED] The server did not answer the boat stop. The rider remains seated; retry movement when the server responds.");
+      // Still seated: her place is the boat's even when a near position of the ride holds hers (the list will not follow it).
+      if (!this.died && !this.movedOff) this.#placeAtBoat(this.#position);
       return { ...this.#position };
     } finally {
       this.#unlisten();
@@ -512,9 +526,14 @@ export class BoatRide {
     position.z += way.z * BOAT_STEP;
     this.#bot._client.write("vehicle_move", { x: position.x, y: position.y, z: position.z, yaw: yawOf(way), pitch: 0, onGround: false });
     // Mineflayer does not move a passenger with its vehicle: kept where the boat is, unless the server has put her somewhere
-    // (a position came in the ride): that place is hers, and the list that follows gets her off there.
-    if (!this.#moved.placed) this.#bot.entity.position = new Vec3(position.x, position.y + 0.5, position.z);
+    // (a position came in the ride, until its lapse): that place is hers, and the list that follows gets her off there.
+    if (!this.#moved.placed) this.#placeAtBoat(position);
     await sleep(50);
+  }
+
+  /** Her client's place at the boat: the boat's place with her seat's height above it. */
+  #placeAtBoat(boat: { readonly x: number; readonly y: number; readonly z: number }): void {
+    this.#bot.entity.position = new Vec3(boat.x, boat.y + 0.5, boat.z);
   }
 }
 

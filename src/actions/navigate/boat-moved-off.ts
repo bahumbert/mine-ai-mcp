@@ -14,18 +14,29 @@
  */
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
+import { monotonicNow } from "../../utils/monotonic-clock.js";
+import { serverPacedWallMs, serverTickDeadline, type ServerTickDeadline } from "../../world/world-age.js";
 import { MAX_RIDE_LEAD_BLOCKS } from "./boat-server-progress.js";
 import { currentVehicle, NO_TELEPORT } from "./vehicle-sync.js";
 
 /** A server position farther than this from the ride's place is the server's word, not the boat's lead. */
 const FAR_POSITION_BLOCKS = MAX_RIDE_LEAD_BLOCKS + 1;
+/**
+ * Server ticks a near position keeps the bot's place the server's: the passenger list that ends the ride follows it in 15 to
+ * 207 ms (20 tps), so ten ticks is more than it needs. The window is the budget plus one time-packet interval (packet origin of
+ * `serverTickDeadline`): it ends once the world age has moved 30 ticks from the position (about 1.5 s at 20 tps, 3 s at 10),
+ * or 4.5 s of wall time with the server's clock stopped. After it the ride's steps write the
+ * boat's place again (review s2 S1).
+ */
+export const PLACED_LAPSE_TICKS = 10;
 
 export interface MovedOffWatch {
   /** The server moved the bot out of the ride: a far position (latched), or the seat gone. */
   readonly moved: boolean;
   /**
-   * A real server position came in the ride (any distance): the bot's place is the server's now, and the ride's steps write
-   * none of their own over it, so the get-off that follows a list resumes physics where the server put her (review B1).
+   * A real server position came in the ride (any distance), and its window ({@link PLACED_LAPSE_TICKS} plus a time-packet interval) has not passed yet: the bot's place is
+   * the server's for that time, and the ride's steps write none of their own over it, so the get-off that follows a list
+   * resumes physics where the server put her (review B1). Once they pass, the steps write the boat's place again (review s2 S1).
    */
   readonly placed: boolean;
   /** Only the far position, which stays known after the get-off has forgotten the seat. */
@@ -38,14 +49,14 @@ export interface MovedOffWatch {
 /** Watches one ride from the seat: `boatAt` is the ride's own place (its copy of the boat's), read at each position. */
 export function watchMovedOff(bot: Bot, boatAt: () => { readonly x: number; readonly z: number }): MovedOffWatch {
   let far = false;
-  let placed = false;
+  let placedUntil: ServerTickDeadline | undefined;
   let settleMoved: () => void = () => undefined;
   const whenMoved = new Promise<void>((resolve) => { settleMoved = resolve; });
   // Heard after Mineflayer's own handler (registered at login), which has set the bot's place to the packet's. The position
   // `resumePhysics` feeds (`NO_TELEPORT`) is the client's own and never counts.
   const onPosition = (packet: { readonly teleportId: number }) => {
     if (packet.teleportId === NO_TELEPORT) return;
-    placed = true;
+    placedUntil = serverTickDeadline(() => bot.time?.age, PLACED_LAPSE_TICKS, monotonicNow(), { origin: "packet", wallMs: serverPacedWallMs(PLACED_LAPSE_TICKS) });
     if (far) return;
     const at = bot.entity.position;
     const boat = boatAt();
@@ -57,7 +68,7 @@ export function watchMovedOff(bot: Bot, boatAt: () => { readonly x: number; read
   bot.on("dismount", settleMoved);
   return {
     get moved() { return far || currentVehicle(bot) === null; },
-    get placed() { return placed; },
+    get placed() { return placedUntil !== undefined && !placedUntil.passed(monotonicNow()); },
     get far() { return far; },
     whenMoved,
     close() {
