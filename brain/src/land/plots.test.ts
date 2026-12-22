@@ -417,6 +417,16 @@ test("an old home whose plot is refused says the way out: release the box that h
   assert.ok(result.refused.endsWith("; release_area #9 if it is no longer theirs"), result.refused);
 });
 
+test("an old home beside the bot's own plot says to build at least 21 blocks from that plot, never to release it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN, owner: "Ayla" });
+  const result = await findPlot(contextFor(runtime, { self: "Ayla", home: () => homeAt({ x: 15, y: 64, z: 0 }) }), "pen", {}, firstSpot);
+  assert.ok("refused" in result);
+  assert.ok(result.refused.startsWith("your home has no plot: [PLOT_OVERLAP] "), result.refused);
+  assert.ok(result.refused.endsWith("; improve or build your home at least 21 blocks from #1"), result.refused);
+  assert.doesNotMatch(result.refused, /release_area/u);
+});
+
 test("a pen's land is the home's; a farm's is the land nearest the bot", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: ORIGIN });

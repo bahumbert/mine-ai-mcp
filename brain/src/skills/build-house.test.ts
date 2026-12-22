@@ -115,6 +115,21 @@ test("a resumed house with saved materials says so, and that the step's material
   assert.ok(list.detail?.endsWith(`${SAVED_CLAUSE}, not the step's materials`), list.detail);
 });
 
+test("a resumed house whose step names only its saved materials does not say they were not used", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  const saved = { foundation: "dirt", wall: "oak_log" };
+  const same = await runStep({ skill: "build", structure: "house", size: "small", materials: { foundation: "dirt", wall: "oak_log" } }, resumingContext(runtime, saved));
+  assert.equal(same.status, "done", JSON.stringify(same));
+  assert.ok(same.detail?.endsWith(SAVED_CLAUSE), same.detail);
+  const one = await runStep({ skill: "build", structure: "house", size: "small", materials: { wall: "oak_log" } }, resumingContext(runtime, saved));
+  assert.equal(one.status, "done", JSON.stringify(one));
+  assert.ok(one.detail?.endsWith(SAVED_CLAUSE), one.detail);
+  const list = await runStep({ skill: "build", structure: "house", size: "small", materials: ["oak_log", "dirt"] }, resumingContext(runtime, saved));
+  assert.equal(list.status, "done", JSON.stringify(list));
+  assert.ok(list.detail?.endsWith(SAVED_CLAUSE), list.detail);
+});
+
 test("a resumed house with no saved materials says it resumed, without naming materials", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
@@ -405,15 +420,30 @@ test("a house reserves its 21 x 21 plot on the door and its house box in it", as
   assert.equal(runtime.plotRequests[0]?.owner, "Ayla");
 });
 
-test("a home plot another player's plot overlaps is refused, and not named as your home", async () => {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
-  runtime.seedLand({ home: { x: 15, y: 64, z: 2 }, owner: "Tom" });
-  const context = contextFor(runtime, { style: "medieval", self: "Ayla", areas: [] });
-  const detail = failedDetail(await runStep({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 2 }, context));
-  assert.match(detail, /its home plot would overlap /u);
-  assert.doesNotMatch(detail, /your home/u, "Tom's plot is not Ayla's home");
-});
+// A home plot that overlaps a row which is not the bot's own home: named with its owner, and no advice about a home of its own.
+const OVERLAP_NAMED_CASES = [
+  {
+    name: "another player's plot",
+    land: { home: { x: 15, y: 64, z: 2 }, owner: "Tom" },
+    detail: "the site of a small medieval house (door at 0 64 2): its home plot would overlap #1 'home' (owned by Tom); the nearest site clear of them has its door 7 blocks west, at -6 64 2: build there with those coordinates, or ask whoever asked you",
+  },
+  {
+    name: "the bot's own farm",
+    land: { home: { x: -30, y: 64, z: 0 }, farms: [{ x: 14, y: 63, z: 2 }], owner: "Ayla" },
+    detail: "the site of a small medieval house (door at 0 64 2): its home plot would overlap #2 'farm' (yours); the nearest site clear of them has its door 4 blocks south-west, at -3 64 2: build there with those coordinates, or ask whoever asked you",
+  },
+];
+
+for (const row of OVERLAP_NAMED_CASES) {
+  test(`a home plot overlapping ${row.name} is refused with its whole text, and no advice about a home of the bot's own`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+    runtime.seedLand(row.land);
+    const context = contextFor(runtime, { style: "medieval", self: "Ayla", areas: [] });
+    const detail = failedDetail(await runStep({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 2 }, context));
+    assert.equal(detail, row.detail);
+  });
+}
 
 test("a second house 15 blocks away is refused before gathering, and names the nearest clear site", async () => {
   const runtime = new FakeRuntime();
@@ -426,7 +456,7 @@ test("a second house 15 blocks away is refused before gathering, and names the n
   const before = runtime.submitted.length;
   const result = await runStep({ skill: "build", structure: "house", size: "small", x: door.x + 15, y: door.y, z: door.z }, context);
   const detail = failedDetail(result);
-  assert.match(detail, /its home plot would overlap your home #\d+: build at least 21 blocks from that door, or improve that house/u);
+  assert.equal(detail, "the site of a small medieval house (door at 15 64 2): its home plot would overlap your home #1: build at least 21 blocks from that door, or improve that house; the nearest site clear of them has its door 21 blocks east, at 21 64 2: build there with those coordinates, or ask whoever asked you");
   assert.doesNotMatch(detail, /missing /u, "the refusal comes before the shortfall of the bill");
   assert.equal(runtime.submitted.length, before, "nothing is walked to, fetched or protected");
 });

@@ -8,6 +8,7 @@ import { HOME_LIGHT_RANGE } from "../skills/light-plan.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isLevelingMargin, noteArea } from "../skills/protected-areas.ts";
+import { homeWayOut } from "./way-out.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import type { LevelOptions, Zone } from "../building/terrain.ts";
 import { farmPlot, type FarmSize } from "../farming/plot.ts";
@@ -283,17 +284,6 @@ export function unreadWork(places: readonly PlotPlace[]): PlaceWork[] {
 const KEEP_HOME_REASON = "Keep my own digging out of my home.";
 
 /**
- * The way out of a refused old home plot, when the store's rule names one: the row that holds the overlap (`decidePlot`, run on the same rows).
- * Null for any other refusal: the store's text already says what gives a plot back.
- */
-function homeWayOut(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): string | null {
-  const decision = homeDecision(areas, self, dimension, door);
-  if (decision.kind !== "plot_overlap") return null;
-  // Only another owner's row or a plot can block a home here: the bot has no plot in this dimension (`findPlot` asks for one).
-  return `release_area #${decision.row.regionId} if it is no longer theirs`;
-}
-
-/**
  * The places a wish names: both parts, that place; `side` alone, that side of each plot (the land's first plot first); `beside` alone, any side of that
  * plot; none, every place. A bare kind with several plots of it ("pen") means any of them. `unknownName`: the wish names a
  * plot the land has not.
@@ -398,7 +388,7 @@ export async function findPlot(
   if (homeHere !== null && (kind === "pen" ? homeLand(own, homeHere.door).length === 0 : own.length === 0)) {
     const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON, context.self);
     if ("refused" in reserved) {
-      const wayOut = homeWayOut(areas, self, status.dimension, homeHere.door);
+      const wayOut = homeWayOut(homePlotClash(areas, self, status.dimension, homeHere.door), self);
       return { refused: `your home has no plot: ${reserved.refused}${wayOut === null ? "" : `; ${wayOut}`}` };
     }
     areas = await context.runtime.protectedRegions();

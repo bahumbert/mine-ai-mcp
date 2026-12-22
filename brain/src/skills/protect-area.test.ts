@@ -99,6 +99,13 @@ function withHomePlot(runtime = new FakeRuntime()): FakeRuntime {
   return runtime;
 }
 
+/** Ayla's land with a home on HOME_DOOR, and the farms or pens given. */
+function seededLand(land: Omit<Parameters<FakeRuntime["seedLand"]>[0], "home" | "owner">): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOME_DOOR, owner: "Ayla", ...land });
+  return runtime;
+}
+
 const release = (runtime: FakeRuntime, extra: Parameters<typeof contextFor>[1] = {}) => runStep({ skill: "release_area", area: 1 }, contextFor(runtime, { self: "Ayla", ...extra }));
 
 test("release_area gives back a home plot that holds no house, with its built boxes; a second one finds nothing", async () => {
@@ -109,6 +116,46 @@ test("release_area gives back a home plot that holds no house, with its built bo
   const second = await release(runtime);
   assert.equal(second.status, "failed");
   assert.match(second.detail ?? "", /REGION_NOT_FOUND/u);
+});
+
+const buildRelease = (area: number) => `area #${area} is part of your land: it is given back with its build (a pen: pen do:"release")`;
+
+/** A release_area of an own box or plot that is refused with the step that gives it back; the refusal removes no row. */
+const REFUSED_RELEASES: readonly { name: string; setup: () => FakeRuntime; area: number; extra?: Parameters<typeof contextFor>[1]; detail: string }[] = [
+  { name: "the house box of a home plot with no house names that plot", setup: () => withHomePlot(), area: 20, detail: "area #20 is part of your land: it is given back with its home plot: release_area #1" },
+  { name: "the house box of a home plot with a house names no home plot", setup: () => withHomePlot(), area: 20, extra: { home: () => homeRecord("overworld") }, detail: buildRelease(20) },
+  { name: "a farm plot of a land with a home names no home plot", setup: () => seededLand({ farms: [{ x: 17, y: 64, z: 2 }] }), area: 2, detail: buildRelease(2) },
+  { name: "a pen plot of a land with a home names no home plot", setup: () => seededLand({ pens: [{ x: 18, y: 64, z: 2 }] }), area: 2, detail: buildRelease(2) },
+  {
+    name: "the house box of a second home plot of the land names that plot",
+    setup: () => {
+      const runtime = withHomePlot();
+      runtime.areas.push({ regionId: 3, label: "home", owner: "Ayla", min: { x: 30, y: 63, z: -8 }, max: { x: 50, y: 69, z: 12 }, plot: { kind: "home", centre: { x: 40, y: 64, z: 2 } }, landId: 1 });
+      runtime.areas.push({ regionId: 21, label: "small medieval house", owner: "Ayla", min: { x: 38, y: 63, z: 0 }, max: { x: 42, y: 69, z: 4 }, landId: 1 });
+      return runtime;
+    },
+    area: 21,
+    detail: "area #21 is part of your land: it is given back with its home plot: release_area #3",
+  },
+];
+
+for (const row of REFUSED_RELEASES) {
+  test(`release_area of ${row.name}, with the whole text, and removes no row`, async () => {
+    const runtime = row.setup();
+    const rows = runtime.areas.length;
+    const result = await runStep({ skill: "release_area", area: row.area }, contextFor(runtime, { self: "Ayla", ...row.extra }));
+    assert.deepEqual(result, { status: "failed", detail: row.detail });
+    assert.equal(runtime.areas.length, rows);
+  });
+}
+
+test("release_area of the house box names its home plot, and releasing that plot gives the box back", async () => {
+  const runtime = withHomePlot();
+  await runStep({ skill: "release_area", area: 20 }, contextFor(runtime, { self: "Ayla" }));
+  assert.equal(runtime.areas.length, 2, "the box is kept by the refusal");
+  const named = await release(runtime);
+  assert.deepEqual(named, { status: "done", detail: "released the home plot #1 and its 1 built box" });
+  assert.deepEqual(runtime.areas, []);
 });
 
 const houseAt = (dimension: string) => ({ size: "small" as const, style: "medieval", door: HOME_DOOR, facing: "north" as const, materials: {}, dimension });
@@ -224,6 +271,29 @@ test("protect_area for Tom inside another owner's plot, or refused as an overlap
     assert.equal(runtime.areas.length, 1);
   }
 });
+
+// Tom stands at x 18, outside the blocking plot (x -10..10) whose 21 x 21 box his home would overlap: he cannot be asked into it.
+function tomOutsideBlocking(owner: string): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, players: [{ username: "Tom", position: { x: 18.5, y: 64, z: 0.5 } }] };
+  runtime.areas.push({ regionId: 1, label: `${owner}'s home`, owner, min: { x: -10, y: 54, z: -10 }, max: { x: 10, y: 74, z: 10 }, plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null });
+  return runtime;
+}
+
+const TOO_CLOSE_CASES = [
+  // The bot's model reads it: "your" is the bot, so the home is named by its player.
+  { name: "the bot's own plot: names Tom's home and that plot, and protects nothing", owner: "Ayla", detail: "Tom's home is too close to #1 'Ayla's home' (yours) for a plot of its own: nothing was protected, tell Tom so" },
+  { name: "another owner's plot: names that plot and its owner, and protects nothing", owner: "Bob", detail: "Tom's home is too close to #1 'Bob's home' (owned by Bob) for a plot of its own: nothing was protected, tell Tom so" },
+];
+
+for (const row of TOO_CLOSE_CASES) {
+  test(`protect_area for Tom outside a plot that his home would overlap ${row.name}`, async () => {
+    const runtime = tomOutsideBlocking(row.owner);
+    const result = await runStep({ skill: "protect_area", player: "Tom", label: "Tom's home" }, aylaContext(runtime));
+    assert.deepEqual(result, { status: "failed", detail: row.detail });
+    assert.equal(runtime.areas.length, 1, "no plot is stored");
+  });
+}
 
 test("protect_area for Tom refused by the land limit names the store's refusal", async () => {
   const runtime = withTomInView(new FakeRuntime());

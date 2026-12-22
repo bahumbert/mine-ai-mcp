@@ -4,7 +4,7 @@ import { isCanopy } from "../block-kinds.ts";
 import { describeMaterials, shortfall, STRUCTURAL_ROLES, type MaterialCount } from "../building/blueprint.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carriedDoor, checkMaterials, cheapHouseBlocks, roleCells, rolesFromBlocks, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
-import { builderStand, chooseSite, planHouse, siteAt, styleOrDefault, type HousePlan, type Site } from "../building/plan.ts";
+import { builderStand, chooseSite, planHouse, siteAt, styleOrDefault, type HousePlan, type Materials, type Site } from "../building/plan.ts";
 import type { Style } from "../building/styles.ts";
 import type { HouseSize } from "../building/house.ts";
 import { levelBox } from "../building/terrain.ts";
@@ -19,7 +19,7 @@ import { ensureClaimSign, signToUse, type ClaimResult } from "./claim-sign.ts";
 import { levelZone } from "./level-zone.ts";
 import { distanceBetween, findPlayer, navigateInput } from "./positions.ts";
 import { houseInPlot, releaseArea } from "./protect-area.ts";
-import { boxesOverlap, describeOverlaps, nearestClearSpot, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
+import { areaNamed, boxesOverlap, describeOverlaps, nearestClearSpot, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
 import { sameCell } from "./structure-audit.ts";
 
 /** An unfinished house is resumed only by a build step this close to its door; farther away a new one is started. */
@@ -73,8 +73,12 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
         const where = clear === null
           ? `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
           : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
-        const named = clashing.plot?.kind === "home" && clashing.owner === context.self ? `your home #${clashing.regionId}` : describeOverlaps(context, [clashing]);
-        return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}): its home plot would overlap ${named}: build at least 21 blocks from that door, or improve that house; ${where}` };
+        const site = `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z})`;
+        // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5).
+        const overlapping = clashing.plot?.kind === "home" && clashing.owner === context.self
+          ? `your home #${clashing.regionId}: build at least 21 blocks from that door, or improve that house`
+          : areaNamed(clashing, context.self);
+        return { status: "failed", detail: `${site}: its home plot would overlap ${overlapping}; ${where}` };
       }
       const found = nearestClearSite(areas, style, step.size, plan.site, toward, (door) => homeClash(door) === undefined);
       const clear = found === null ? null : await groundedDoor(context.runtime, found);
@@ -107,11 +111,19 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), () => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity })).then(said);
 }
 
-/** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used. */
+/** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
 function resumedClause(resumed: UnfinishedHouse, kind: string, step: Extract<Step, { skill: "build" }>): string {
-  const saved = Object.entries(resumed.materials ?? {}).map(([role, block]) => `${role} ${block}`);
+  const savedMaterials = resumed.materials ?? {};
+  const saved = Object.entries(savedMaterials).map(([role, block]) => `${role} ${block}`);
   const withSaved = saved.length === 0 ? "" : ` with its saved materials (${saved.join(", ")})`;
-  return `; resumed your unfinished ${kind}${withSaved}${step.materials === undefined ? "" : ", not the step's materials"}`;
+  const others = step.materials !== undefined && namesOtherMaterials(savedMaterials, step.materials);
+  return `; resumed your unfinished ${kind}${withSaved}${others ? ", not the step's materials" : ""}`;
+}
+
+/** Whether the step names a role or a listed block that the saved materials do not hold (the same ones named again name none). */
+function namesOtherMaterials(saved: Materials, listed: Materials | string[]): boolean {
+  if (Array.isArray(listed)) return listed.some((block) => !Object.values(saved).includes(block));
+  return Object.entries(listed).some(([role, block]) => saved[role] !== block);
 }
 
 /** What a new house is made of: the step's role map or its list of full blocks filled into the structural roles; else the sentence that refuses them. */

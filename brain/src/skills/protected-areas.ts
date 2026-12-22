@@ -1,4 +1,5 @@
 // The protected areas a skill knows and checks: which a box overlaps, the nearest clear spot, and the agent's list of them.
+import { sameOwner } from "../../../src/world/protected-regions.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 
@@ -21,6 +22,11 @@ export function isLevelingMargin(area: { readonly label: string }): boolean {
 /** Protected areas a box overlaps, her leveling margins and `except` (the region of the work itself) left out. */
 export function overlapsOf(areas: readonly ProtectedArea[], box: { readonly min: Position; readonly max: Position }, except: readonly number[] = []): ProtectedArea[] {
   return areas.filter((area) => !except.includes(area.regionId) && !isLevelingMargin(area) && boxesOverlap(area, box));
+}
+
+/** "#2 'farm' (yours)", "#1 'home' (owned by Tom)": an area named by its id, its label and whose it is (`self` is the bot's name). */
+export function areaNamed(area: ProtectedArea, self: string | undefined): string {
+  return `#${area.regionId} '${area.label}' (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${area.owner}`})`;
 }
 
 /**

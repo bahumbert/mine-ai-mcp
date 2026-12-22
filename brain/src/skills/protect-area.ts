@@ -9,7 +9,7 @@ import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { DOORS_TAG } from "./house-parts.ts";
 import { penPlotOf, penStep, regionOf } from "./pen-note.ts";
 import { isSelf, unseenPlayer, whereIs } from "./positions.ts";
-import { boxesOverlap } from "./protected-areas.ts";
+import { areaNamed, boxesOverlap } from "./protected-areas.ts";
 
 /** What protect_area for the bot itself answers: its own land is made by building, not by this step (plan 2026-12-21-land-plots-w2 Task 12). */
 export const OWN_LAND_REFUSAL = "your own land comes with what you build: a house makes your home plot, and a farm or a pen adds one beside it";
@@ -31,6 +31,10 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
     if (blocking === undefined) return { status: "failed", detail: reserved.refused };
     // Their own plot beside where they stand: their home is protected already; another owner's: they stand in it.
     if (sameOwner(blocking.owner, step.player)) return { status: "done", detail: `${step.player}'s home is already protected as #${blocking.regionId}` };
+    // Outside the blocking plot the player has no better place to stand: their home is too close to it (plan 2026-12-22-level6-d-fixes-brain B5b, SF5).
+    if (!boxesOverlap(blocking, { min: cell, max: cell })) {
+      return { status: "failed", detail: `${step.player}'s home is too close to ${areaNamed(blocking, context.self)} for a plot of its own: nothing was protected, tell ${step.player} so` };
+    }
     return { status: "failed", detail: `ask ${step.player} to stand in their home, away from #${blocking.regionId}` };
   }
   return {
@@ -74,6 +78,18 @@ async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centr
 }
 
 /**
+ * The own home plot of the land that holds a built box (no plot of its own) in its columns, when that plot holds no house:
+ * the box is given back with its plot (`releaseHomePlot`), so the answer names it. A box of a farm or a pen, or of a house
+ * that stands, names no home plot.
+ */
+async function homePlotHoldingBox(context: SkillContext, regions: readonly ProtectedArea[], area: ProtectedArea): Promise<ProtectedArea | undefined> {
+  if (area.plot !== undefined) return undefined;
+  const dimension = (await context.runtime.status()).dimension;
+  return regions.find((known) => known.plot?.kind === "home" && sameOwner(known.owner, context.self ?? "") && (known.landId ?? known.regionId) === area.landId
+    && sameDimension(known, dimension) && insideColumns(area, known) && houseInPlot(context, known, known.dimension ?? dimension) === null);
+}
+
+/**
  * `release_area`: a home plot of the bot's own with no house is given back ({@link releaseHomePlot}); any other plot or
  * built box of its own land is given back with its build, never on its own; any other area is released.
  */
@@ -83,6 +99,8 @@ export async function releaseAreaStep(context: SkillContext, regionId: number): 
   const ownLand = area !== undefined && sameOwner(area.owner, context.self ?? "") && (area.plot !== undefined || (area.landId ?? null) !== null);
   if (ownLand) {
     if (area.plot?.kind === "home") return await releaseHomePlot(context, area, area.plot.centre);
+    const home = await homePlotHoldingBox(context, regions, area);
+    if (home !== undefined) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its home plot: release_area #${home.regionId}` };
     // The pen whose plot or fence box this is names its own release step (a pen of one kind: its kind; a pen for any kind: the bare step).
     const owner = (context.pens?.() ?? []).find((pen) => penPlotOf(regions, pen, context.self)?.regionId === regionId || regionOf(regions, pen, context.self)?.regionId === regionId);
     return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its build (a pen: ${penStep(owner ?? {}, "release")})` };
