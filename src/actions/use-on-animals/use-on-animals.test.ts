@@ -1,6 +1,6 @@
 /**
  * `use_on_animals` on the shared fake bot: a carried item used on grown animals, and what the game gave back
- * (contract check `animal-shear-milk`, facts `animal-farm.md` "Shearing and milking (G8)": shears on a grown white sheep drop
+ * (contract check `animal-shear-milk`, facts `animal-shear-and-milk.md` "Shearing and milking (G8)": shears on a grown white sheep drop
  * 1 to 3 white wool and shear it, an empty bucket on a grown cow becomes a milk bucket, a shorn sheep and a young animal give
  * nothing). The fake gives 2 wool a shearing. A walk is a navigation double that stands the bot where the test says.
  */

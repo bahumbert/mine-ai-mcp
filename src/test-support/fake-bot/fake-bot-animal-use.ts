@@ -1,7 +1,7 @@
 /**
  * The server's answer to an item used on an animal (`use_entity`, mouse 0, main hand), as the 1.21.4 server gave it (contract
  * check `animal-shear-milk`, Mine Labs 2026-12-14: 3 runs at each of 20 and 10 tps, and 3 more of each for the regrowth scene;
- * facts `animal-farm.md` "Shearing and milking (G8)"). In the tick after the packet, in this order: shears on a grown white
+ * facts `animal-shear-and-milk.md` "Shearing and milking (G8)"). In the tick after the packet, in this order: shears on a grown white
  * sheep spawn 1 to 3 separate `white_wool` drops of 1 each (the fake spawns 2, a value seen 5 times in 12), then the sheep's
  * wool byte becomes 16 and the shears' slot holds one more damage; the same sheep shorn again, a young sheep and a young cow
  * give nothing; an empty bucket on a grown cow takes one bucket off the stack and a `milk_bucket` takes a free slot (the held

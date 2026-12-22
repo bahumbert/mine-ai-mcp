@@ -1,6 +1,6 @@
 /**
  * The fake bot's answers to an item used on an animal, as contract check `animal-shear-milk` measured them on the 1.21.4
- * server (facts `animal-farm.md` "Shearing and milking (G8)"): shears on a grown sheep drop white wool (separate drops of 1)
+ * server (facts `animal-shear-and-milk.md` "Shearing and milking (G8)"): shears on a grown sheep drop white wool (separate drops of 1)
  * and shear it, one more damage on the shears, the wool and the slot one tick after the packet and after the drops; the shorn
  * sheep and a young animal give nothing; an empty bucket on a grown cow takes one bucket off the stack and puts a milk bucket
  * in a free slot (the held slot itself for the last bucket), and the cow gives again at once.

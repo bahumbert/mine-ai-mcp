@@ -1,7 +1,7 @@
 // A summoned young animal: the age the contract subjects accept, as `/summon` data on a real server and as client metadata on the fake.
 import type { Bot } from "mineflayer";
 
-/** The animals whose age the server keeps in `Age` and whose client metadata has a `baby` flag: cow and sheep measured (`animal-shear-milk`, facts `animal-farm.md` G8), chicken **(unverified)** until the b1 young trial runs on the real server; a mob with another young marker (a zombie's `IsBaby`) is refused. */
+/** The animals whose age the server keeps in `Age` and whose client metadata has a `baby` flag: cow and sheep measured (`animal-shear-milk`, facts `animal-shear-and-milk.md` G8), chicken **(unverified)** until the b1 young trial runs on the real server; a mob with another young marker (a zombie's `IsBaby`) is refused. */
 const AGE_BACKED = ["chicken", "cow", "sheep"];
 /** `/summon` data of a young animal: the age counts up from -24000 ticks to adult. */
 export const BABY_SNBT = "{Age:-24000}";

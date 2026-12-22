@@ -387,6 +387,70 @@ for (const [name, entities, tail, nearest] of [
   });
 }
 
+// Cows D and E for the tie between two groups of two, and F for a group of three that the nearer pair must lose to.
+const COW_D = 13;
+const COW_E = 14;
+const COW_F = 15;
+
+test("none near, a group elsewhere: the text names the cell where three cows stand together", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-30.5, 0.5), [COW_C]: cowAt(-30.5, 2.5), [COW_D]: cowAt(-31.5, 0.5) } });
+  const result = await f.run({ animal: "cow", to: TO });
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again; 3 stand within ${TEMPT_RANGE} blocks of x=-31 y=64 z=0`);
+  assert.equal(f.legs.length, 0);
+});
+
+test("none near, a group at the nearest cow: the text says the cow stands with two others and names no second cell", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(-12.5, 0.5), [COW_B]: cowAt(-12.5, 2.5), [COW_C]: cowAt(-13.5, 0.5) } });
+  const result = await f.run({ animal: "cow", to: TO });
+  assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 13.0 away at x=-13 y=64 z=0, 3 standing within ${TEMPT_RANGE} blocks of it: walk within ${TEMPT_RANGE} blocks of it, then call again`);
+});
+
+test("none near, protected cows are no group: the text is today's when the only pair is inside a protected area", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-30.5, 0.5), [COW_C]: cowAt(-30.5, 2.5), [COW_D]: cowAt(-31.5, 0.5) } });
+  setProtectedRegionsProvider(f.harness.bot, () => [{ regionId: 1, dimension: f.harness.bot.game.dimension, min: { x: -34, y: 60, z: -2 }, max: { x: -28, y: 70, z: 5 }, owner: "me", label: "pen" }]);
+  const result = await f.run({ animal: "cow", to: TO });
+  assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again`);
+});
+
+test("none near, two cows 10.0 apart are a group and 10.1 apart are not", async () => {
+  {
+    using near = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-20.5, 0.5), [COW_C]: cowAt(-30.5, 0.5) } });
+    const pair = await near.run({ animal: "cow", to: TO });
+    assert.equal(pair.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again; 2 stand within ${TEMPT_RANGE} blocks of x=-21 y=64 z=0`);
+  }
+  {
+    using apart = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-20.5, 0.5), [COW_C]: cowAt(-30.6, 0.5) } });
+    const alone = await apart.run({ animal: "cow", to: TO });
+    assert.equal(alone.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again`);
+  }
+});
+
+test("none near, two cows exactly TEMPT_RANGE apart are a group: the range is inclusive", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-20.5, 0.5), [COW_C]: cowAt(-30.55, 0.5) } });
+  const result = await f.run({ animal: "cow", to: TO });
+  assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again; 2 stand within ${TEMPT_RANGE} blocks of x=-21 y=64 z=0`);
+});
+
+test("none near, two groups of two: the text names the one nearer the bot, though the farther one is met first", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-40.5, 0.5), [COW_C]: cowAt(-40.5, 2.5), [COW_D]: cowAt(-20.5, 0.5), [COW_E]: cowAt(-20.5, 2.5) } });
+  const result = await f.run({ animal: "cow", to: TO });
+  assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again; 2 stand within ${TEMPT_RANGE} blocks of x=-21 y=64 z=0`);
+});
+
+test("none near, a group of three farther off beats a group of two nearer: the size counts before the distance", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-20.5, 0.5), [COW_C]: cowAt(-20.5, 2.5), [COW_D]: cowAt(-40.5, 0.5), [COW_E]: cowAt(-40.5, 2.5), [COW_F]: cowAt(-41.5, 0.5) } });
+  const result = await f.run({ animal: "cow", to: TO });
+  assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again; 3 stand within ${TEMPT_RANGE} blocks of x=-41 y=64 z=0`);
+});
+
+test("none near, a protected cow in range is counted before the group clause", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(14.5), [COW_B]: cowAt(-30.5, 0.5), [COW_C]: cowAt(-30.5, 2.5), [COW_D]: cowAt(-31.5, 0.5), [COW_E]: cowAt(-5.5, 0.5) } });
+  setProtectedRegionsProvider(f.harness.bot, () => [{ regionId: 2, dimension: f.harness.bot.game.dimension, min: { x: -7, y: 60, z: -2 }, max: { x: -4, y: 70, z: 3 }, owner: "me", label: "pen" }]);
+  const result = await f.run({ animal: "cow", to: TO });
+  assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again (1 inside protected areas); 3 stand within ${TEMPT_RANGE} blocks of x=-31 y=64 z=0`);
+});
+
 test("a cow at TEMPT_RANGE is a follower, one just past it is not", async () => {
   using f = lead({ position: new Vec3(0, 64, 0), entities: { [COW_A]: cowAt(-TEMPT_RANGE, 0), [COW_B]: cowAt(-TEMPT_RANGE - 0.01, 0) } });
   // The bot walks to the cell beside it, towards the cows: the follower at the range's edge is never farther than it was.

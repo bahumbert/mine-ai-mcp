@@ -215,10 +215,23 @@ export const joinedText = (joined: number): string => (joined > 0 ? `, ${joined}
 export const leadAnimalsOutcomes = {
   noFood: (animal: string, foods: readonly string[]) => `[LEAD_NO_FOOD] you carry no food ${animal} eats (${foods.join(", ")})`,
   foodGone: (food: string, followed: number, lost: number) => `[LEAD_NO_FOOD] the ${food} left your inventory; ${followed} following, ${lost} lost`,
-  noneNear: (animal: string, nearest: { readonly distance: number; readonly at: LeadCell } | null, protectedCount: number) =>
-    `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${
-      nearest === null ? "none loaded" : `the nearest is ${nearest.distance.toFixed(1)} away at ${placeText(nearest.at)}: walk within ${TEMPT_RANGE} blocks of it, then call again`
-    }${protectedCount > 0 ? ` (${protectedCount} inside protected areas)` : ""}`,
+  /** The refusal when no animal of the kind is near. `group` names the cell where two or more stand together: the nearest's own (`atNearest`) or another one's. */
+  noneNear: (
+    animal: string,
+    nearest: { readonly distance: number; readonly at: LeadCell } | null,
+    protectedCount: number,
+    group: { readonly size: number; readonly at: LeadCell; readonly atNearest: boolean } | null = null,
+  ) => {
+    const where = nearest === null ? "none loaded" : `the nearest is ${nearest.distance.toFixed(1)} away at ${placeText(nearest.at)}`;
+    const protectedText = protectedCount > 0 ? ` (${protectedCount} inside protected areas)` : "";
+    if (nearest === null || group === null) {
+      return `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${where}${nearest === null ? protectedText : `: walk within ${TEMPT_RANGE} blocks of it, then call again${protectedText}`}`;
+    }
+    if (group.atNearest) {
+      return `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${where}, ${group.size} standing within ${TEMPT_RANGE} blocks of it: walk within ${TEMPT_RANGE} blocks of it, then call again${protectedText}`;
+    }
+    return `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${where}: walk within ${TEMPT_RANGE} blocks of it, then call again${protectedText}; ${group.size} stand within ${TEMPT_RANGE} blocks of ${placeText(group.at)}`;
+  },
   allLost: (animal: string, where: LeadCell, lost: number) => `[LEAD_ALL_LOST] the ${animal} stopped following at ${placeText(where)}; ${lost} lost`,
   unreachable: (goal: LeadCell, reason: string, followed: number, lost: number) => `[LEAD_UNREACHABLE] could not walk to ${placeText(goal)}: ${reason}; ${followed} following, ${lost} lost`,
   detour: (goal: LeadCell, blocks: number) => `[LEAD_DETOUR] the way to ${placeText(goal)} is ${blocks.toFixed(1)} blocks round; the animals cannot follow so far`,

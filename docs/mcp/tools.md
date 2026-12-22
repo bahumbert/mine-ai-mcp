@@ -1140,7 +1140,8 @@ gate) and says `N more walked in` when `joined` is above 0. Both are optional fi
 without them reads as before.
 Errors carry
 a code: `LEAD_NO_FOOD`, `LEAD_NONE_NEAR` (with the nearest cow's distance and cell, or none
-loaded; the receipt's `nearest` carries that cell), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
+loaded; the receipt's `nearest` carries that cell; when two or more cows stand within the range of one another
+the text also names the cell where most of them stand together, and the count, so the walk can go there), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
 `LEAD_SERVER_STALLED` (the server's world age stopped). A cancel or a reflex
 returns the receipt so far and the call is not resumed. Defined in
 [src/actions/lead-animals/contract.ts](../../src/actions/lead-animals/contract.ts).
