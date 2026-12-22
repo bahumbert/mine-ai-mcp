@@ -87,7 +87,8 @@ const explorationEvidenceSchema = z.strictObject({
   newChunksRecorded: z.number().int().nonnegative(),
   start: positionSchema,
   end: positionSchema,
-  nearestFrontier: nearestFrontierSchema.nullable(),
+  /** Absent when it was not read; `null` when none is recorded. */
+  nearestFrontier: nearestFrontierSchema.nullable().optional(),
   biome: z
     .discriminatedUnion("status", [
       z.strictObject({ status: z.literal("entered"), name: z.string(), position: positionSchema }),

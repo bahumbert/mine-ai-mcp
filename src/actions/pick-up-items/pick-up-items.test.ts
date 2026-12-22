@@ -5,7 +5,8 @@ import { createFakeBot, createFakeClock, listenersAddedSince } from "../../test-
 import { countedTurnYield } from "../../test-support/counted-turn-yield.js";
 import type { TurnYieldOptions } from "../../utils/turn-yield.js";
 import { Vec3 } from "vec3";
-import { seedLastDeath, temporaryBotData } from "../../test-support/bot-data.js";
+import { holdBotDataRuns, seedLastDeath, temporaryBotData } from "../../test-support/bot-data.js";
+import { readDeathRowsOp } from "../../bot-data/operations/deaths.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { ITEM_GONE_SETTLE_TICKS } from "../../world/item-pickup.js";
 import { AGE_PACKET_TICKS, MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
@@ -317,6 +318,39 @@ for (const rate of [20, 10]) {
       await assertNothingLeft(scene);
     });
   }
+
+  // The reflex that claims the body while the pile read is held starts within 5 server ticks, not when the read answers.
+  // Either end of the request after it is tested: `return` ends the request, `resume` lets the held pile read go on.
+  for (const ending of ["return", "resume"] as const) test(`a reflex claim at 0.1 s while the pile read is held for 3 s starts within 5 server ticks, and the request ${ending === "return" ? "ends" : "resumes"} after it (${rate} tps)`, async t => {
+    const scene = recoveryScene(t, rate);
+    using _timers = scene.clock.install();
+    const runner = new ActionRunner({ clock: scene.clock });
+    const hold = holdBotDataRuns(scene.data, readDeathRowsOp);
+    const pending = runner.run(scene.action, { recover_death_items: true });
+    await scene.clock.advance(100);
+    assert.ok(hold.calls >= 1, "the pile read is held before the claim");
+    scene.drop();
+    const claimedAt = scene.server.gameTime;
+    const started = { at: null as number | null };
+    const claim = runner.claim("hunger_reflex", "food handoff", async () => {
+      started.at = scene.server.gameTime;
+      return { value: "ate", continuation: ending === "return" ? { kind: "return" as const, reason: null } : { kind: "resume" as const } };
+    });
+    assert.equal(claim.kind, "claimed");
+    await scene.clock.advance(3_000);
+    assert.ok(started.at !== null, "the reflex starts while the pile read is still held");
+    assert.ok(started.at - claimedAt <= 5, `the reflex starts ${started.at - claimedAt} server ticks after its claim, not within 5`);
+    if (claim.kind === "claimed") assert.equal(await scene.clock.settle(claim.outcome, 100), "ate");
+    hold.release();
+    await hold.committed;
+    const output = await scene.clock.settle(pending, 6_000);
+    if (ending === "return") {
+      assert.equal(output.result.status, "cancelled");
+      assert.equal(scene.calls.navigations, 0, "no walk starts for the cut request");
+    } else assert.equal(output.result.status, "succeeded", "error" in output.result ? output.result.error : "");
+    assert.equal(runner.status().busy, false);
+    await assertNothingLeft(scene);
+  });
 
   for (const exclusion of ["filter", "discard"] as const) test(`excluded recovery does not claim that a visible pile is absent (${rate} tps, ${exclusion})`, async t => {
     const scene = recoveryScene(t, rate);

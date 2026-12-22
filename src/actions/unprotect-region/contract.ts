@@ -30,5 +30,7 @@ export const unprotectRegionAnnotations = {
 } satisfies ToolAnnotations;
 
 export const unprotectRegionOutcomes = {
+  /** An unprotect cut before its write answered: the store keeps the write, so the region may be gone. */
+  maybeRemoved: "The region may have been removed: check before you unprotect it again.",
   notFound: (regionId: number) => `[REGION_NOT_FOUND] There is no protected region #${regionId}.`,
 } as const;

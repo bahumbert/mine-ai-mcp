@@ -142,6 +142,8 @@ export const protectRegionAnnotations = {
 } satisfies ToolAnnotations;
 
 export const protectRegionOutcomes = {
+  /** A protect cut before its write answered: the store keeps the write, so the region may exist. */
+  maybeStored: "The region may have been stored: check before you protect it again.",
   tooLarge: (side: number) => `[REGION_TOO_LARGE] A side of ${side} blocks is over the ${MAX_REGION_SIDE}-block limit.`,
   landLimitReached: () =>
     `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; first release an area that is no part of your own land ` +

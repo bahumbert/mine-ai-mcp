@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { holdBotDataRuns, persistentBotData, temporaryBotData } from "../../test-support/bot-data.js";
 import { watch } from "../../test-support/pending.js";
+import { settleWrites } from "../../test-support/stderr.js";
+import { ActionRunner } from "../../session/action-runner.js";
 import { saveNoteOp } from "../../bot-data/operations/notes.js";
 import { createNoteReadAction, parseNoteReadRequest } from "../note-read/index.js";
 import { createNoteSaveAction, parseNoteSaveRequest } from "./index.js";
@@ -53,6 +55,7 @@ test("notes persist across reopen, snapshot location and time, and read newest f
 
       const before = Date.now();
       const saved = await save.execute(save.parse(request), {});
+      assert.ok(saved.status === "succeeded");
       assert.ok(Date.parse(saved.note.rememberedAt) >= before);
       assert.ok(Date.parse(saved.note.rememberedAt) <= Date.now());
       assert.deepEqual(saved.note, {
@@ -109,6 +112,7 @@ test("an unavailable world clock stays unknown and a cancelled save writes nothi
   using data = temporaryBotData({ botId: "NoteBot" });
   const save = createNoteSaveAction(noteBotBeforeFirstTimePacket("NoteBot").bot, data);
   const saved = await save.execute(request, {});
+  assert.ok(saved.status === "succeeded");
   assert.equal(saved.note.worldAgeTicks, null);
   await assert.rejects(save.execute(request, { signal: AbortSignal.abort() }));
   assert.equal(data.read("SELECT * FROM notes").length, 1);
@@ -120,13 +124,84 @@ test("note_save answers after its note committed", async () => {
   const save = createNoteSaveAction(noteBot().bot, data);
   const pending = save.execute(request, {});
   const answered = watch(pending);
-  await new Promise((resolve) => setImmediate(resolve));
+  await settleWrites();
   assert.equal(hold.calls, 1, "the note is written by the store's note-save operation");
   assert.equal(answered.over, false, "the answer waits for the commit");
   hold.release();
   const saved = await pending;
-  assert.equal(saved.status, "succeeded");
+  assert.ok(saved.status === "succeeded");
   assert.equal(saved.note.note, request.note);
   assert.equal(saved.note.noteId, 1);
   assert.equal(data.read("SELECT * FROM notes").length, 1);
 });
+
+// The reflex that takes the body while the save is held starts within 5 server ticks; the cut save then answers at once.
+for (const [rate, ending] of [[20, "return"], [20, "resume"], [10, "return"], [10, "resume"]] as const) {
+  test(`a note_save cut by a reflex claim at 0.1 s while its commit is held for 3 s starts within 5 server ticks, answers at once that the note may have been saved, and sent again it ends (${ending}, ${rate} tps)`, async () => {
+    using data = temporaryBotData({ botId: "NoteBot" });
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const { bot, server } = createFakeBot({ clock, username: "NoteBot", position: { x: 12.5, y: 64, z: -3.25 }, server: { ticksPerSecond: rate } });
+    const save = createNoteSaveAction(bot, data);
+    const runner = new ActionRunner({ clock });
+    const hold = holdBotDataRuns(data, saveNoteOp);
+    const pending = runner.run(save, save.parse(request));
+    await clock.advance(100);
+    assert.equal(hold.calls, 1, "the commit is held before the claim");
+    const claimedAt = server.gameTime;
+    const started = { at: null as number | null };
+    const claim = runner.claim("hunger_reflex", "food handoff", async () => {
+      started.at = server.gameTime;
+      return { value: "ate", continuation: ending === "return" ? { kind: "return" as const, reason: null } : { kind: "resume" as const } };
+    });
+    assert.equal(claim.kind, "claimed");
+    await clock.advance(3_000);
+    assert.ok(started.at !== null, "the reflex starts while the commit is still held");
+    assert.ok(started.at - claimedAt <= 5, `the reflex starts ${started.at - claimedAt} server ticks after its claim, not within 5`);
+    if (claim.kind === "claimed") assert.equal(await clock.settle(claim.outcome, 100), "ate");
+    const run = await clock.settle(pending, 6_000);
+    assert.equal(run.result.status, "cancelled", "the cut save answers while the commit is still held");
+    const cancelled = run.result;
+    assert.deepEqual(cancelled, {
+      status: "cancelled",
+      note: null,
+      error: "The note may have been saved: check before you save it again.",
+    });
+    save.resultSchema.parse(cancelled);
+    const text = save.formatResult(cancelled);
+    assert.match(text, /may have been saved/);
+    assert.doesNotMatch(text, /\*\*Not saved/);
+    hold.release();
+    await hold.committed;
+    assert.equal(hold.calls, 1, "a task is not run again after the reflex");
+    assert.equal(data.read("SELECT * FROM notes").length, 1, "the held commit still lands, once");
+    assert.equal((await save.execute(request, {})).status, "succeeded");
+    assert.equal(data.read("SELECT * FROM notes").length, 2);
+    assert.equal(runner.status().busy, false);
+  });
+}
+
+for (const exit of ["request cancel", "active cancel"] as const) {
+  test(`a note_save cut while its commit is held answers at once that the note may have been saved (${exit})`, async () => {
+    using data = temporaryBotData({ botId: "NoteBot" });
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const save = createNoteSaveAction(createFakeBot({ clock, username: "NoteBot", position: { x: 12.5, y: 64, z: -3.25 } }).bot, data);
+    const runner = new ActionRunner({ clock });
+    const hold = holdBotDataRuns(data, saveNoteOp);
+    const pending = runner.run(save, save.parse(request));
+    await clock.advance(100);
+
+    if (exit === "request cancel") runner.cancelRequest(runner.request()!.id, "model cancel");
+    else runner.cancelActive("model cancel");
+    const run = await clock.settle(pending, 1_000);
+
+    assert.equal(run.result.status, "cancelled");
+    assert.equal("error" in run.result ? run.result.error : null, "The note may have been saved: check before you save it again.");
+    hold.release();
+    await hold.committed;
+    assert.equal(data.read("SELECT * FROM notes").length, 1);
+    assert.equal(runner.status().busy, false);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}

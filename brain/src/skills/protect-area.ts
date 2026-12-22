@@ -5,6 +5,7 @@ import type { Step } from "../actions.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { homePlotClash, insideColumns, ownPlots, protectPlot, releasePlot, sameDimension } from "../land/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
+import { errorCode } from "../runtime-errors.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { DOORS_TAG } from "./house-parts.ts";
 import { penPlotOf, penStep, regionOf } from "./pen-note.ts";
@@ -110,7 +111,10 @@ export async function releaseAreaStep(context: SkillContext, regionId: number): 
 
 export async function releaseArea(context: SkillContext, regionId: number): Promise<SkillResult> {
   const outcome = await context.runtime.unprotectRegion(regionId);
-  if (outcome.status === "failed") return { status: "failed", detail: outcome.error };
+  // A give-back cut before its answer may have removed the row: an area known here that the store no longer finds is gone.
+  const gone = outcome.status === "failed" && errorCode(outcome.error) === "REGION_NOT_FOUND" && (context.areas?.some((area) => area.regionId === regionId) ?? false);
+  if (outcome.status === "failed" && !gone) return { status: "failed", detail: outcome.error };
+  if (gone) context.landSurvey?.invalidate(regionId);
   const index = context.areas?.findIndex((area) => area.regionId === regionId) ?? -1;
   if (index !== -1) context.areas?.splice(index, 1);
   return { status: "done", detail: `released area #${regionId}: I may dig and place blocks there again` };

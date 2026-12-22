@@ -395,7 +395,8 @@ Save one `note` with required `context` explaining the motivation and circumstan
 for remembering it. The host adds the bot identity, UTC `rememberedAt`, dimension,
 feet position, and `worldAgeTicks`. Each call appends a note to `main.notes` in the
 current world's bot data. Notes survive restarts when bot-data storage is persistent.
-Saving uses the foreground task slot. Defined in
+Saving uses the foreground task slot. A save cancelled before the store answered
+returns `cancelled` with `note: null`: the note may have been saved. Defined in
 [src/actions/note-save/contract.ts](../../src/actions/note-save/contract.ts).
 
 `worldAgeTicks` is the latest server-reported world age, not time of day or personal
@@ -417,7 +418,9 @@ no automatic expiry. For older notes or different filters, query `main.notes` wi
 Delete this bot's own notes by id (`note_ids`, 1 to 500 positive integers, from
 `note_read` or `main.notes`). Another bot's notes are never deleted: ids that are not
 this bot's, or no longer exist, come back in `notDeleted`, the rest in `deleted`.
-Deleting cannot be undone and uses the foreground task slot. Defined in
+Deleting cannot be undone and uses the foreground task slot. A delete cancelled before
+the store answered returns `cancelled` with both lists empty: the notes may have been
+deleted. Defined in
 [src/actions/note-delete/contract.ts](../../src/actions/note-delete/contract.ts).
 
 ### `protect_region`
@@ -436,14 +439,16 @@ with cells in anyone else's (`[BUILD_PROTECTED_REGION]`). The same box for the s
 owner returns the existing region with `created: false`. Errors: `[REGION_TOO_LARGE]`,
 `[LAND_LIMIT_REACHED]`, `[PLOT_OVERLAP]`, `[PLOT_NOT_TOUCHING]` (a farm or pen must touch
 a plot of its land along at least 4 blocks of a side), `[BUILT_BOX_OUTSIDE_PLOT]`.
-Regions persist in `main.protected_regions`. Runs beside the
+Regions persist in `main.protected_regions`. A call cancelled before the store answered
+returns `cancelled`: the region may have been stored. Runs beside the
 foreground action. Defined in
 [src/actions/protect-region/contract.ts](../../src/actions/protect-region/contract.ts).
 
 ### `unprotect_region`
 
 Remove one protected region by `region_id`, so routes may dig and place there again.
-Error: `[REGION_NOT_FOUND]`. Runs beside the foreground action. Defined in
+Error: `[REGION_NOT_FOUND]`. A call cancelled before the store answered returns
+`cancelled`: the region may have been removed. Runs beside the foreground action. Defined in
 [src/actions/unprotect-region/contract.ts](../../src/actions/unprotect-region/contract.ts).
 
 ## Tools that move the bot across terrain

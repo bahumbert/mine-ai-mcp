@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ProtectedRegionStore } from "../../bot-data/protected-regions.js";
+import { protectPlotOp, protectRegionOp } from "../../bot-data/operations/setup.js";
 import { MAX_LANDS } from "../../world/plots.js";
-import { temporaryBotData } from "../../test-support/bot-data.js";
+import { holdBotDataRuns, temporaryBotData } from "../../test-support/bot-data.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { watch } from "../../test-support/pending.js";
+import { settleWrites } from "../../test-support/stderr.js";
 import { createUnprotectRegionAction, parseUnprotectRegionRequest } from "../unprotect-region/index.js";
 import { createProtectRegionAction, parseProtectRegionRequest } from "./index.js";
 
@@ -122,3 +125,47 @@ test("a plot refusal names what blocks it and the next step, and a built box nam
     error: `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; first release an area that is no part of your own land (another player's, or a box on its own).`,
   });
 });
+
+const boxInput = { corner_a: { x: -6, y: 63, z: -3 }, corner_b: { x: 0, y: 70, z: 3 }, label: "small medieval house", reason: "My own house." };
+const plotInput = { plot: { kind: "home", center: { x: 0, y: 64, z: 0 } }, label: "small medieval house", reason: "My own house." };
+
+// A box and a plot take different writes: each is cut while held, and sent again it is the existing region.
+type CutData = Parameters<typeof holdBotDataRuns>[0];
+const cutShapes = [
+  { shape: "box", input: boxInput, hold: (data: CutData) => holdBotDataRuns(data, protectRegionOp) },
+  { shape: "plot", input: plotInput, hold: (data: CutData) => holdBotDataRuns(data, protectPlotOp) },
+];
+for (const { shape, input, hold: holdWrite } of cutShapes) {
+  test(`a protect_region cut (${shape}) while its write is held answers at once, says the region may be stored, and sent again it is existing`, async (t) => {
+    const { bot } = createFakeBot({ username: "Ayla" });
+    const data = temporaryBotData({ closeAfter: t });
+    const regions = await ProtectedRegionStore.open(data);
+    const protect = createProtectRegionAction(bot, regions);
+    const hold = holdWrite(data);
+    const cut = new AbortController();
+    const running = protect.execute(protect.parse(input), { signal: cut.signal });
+    const answered = watch(running);
+    await settleWrites();
+    assert.equal(hold.calls, 1, "the write is held before the cancel");
+    assert.equal(answered.over, false, "the write is still held before the cancel");
+
+    cut.abort("cut while stored");
+    await settleWrites();
+    assert.equal(answered.over, true, "the cut protect does not wait for the held write");
+    const cancelled = await running;
+    assert.deepEqual(cancelled, {
+      status: "cancelled", created: false, region: null,
+      error: "The region may have been stored: check before you protect it again.",
+    });
+    const text = protect.formatResult(cancelled);
+    assert.match(text, /may have been stored/);
+    assert.doesNotMatch(text, /\*\*Not protected/);
+
+    hold.release();
+    await hold.committed;
+    const again = await protect.execute(protect.parse(input), {});
+    assert.ok(again.status === "succeeded");
+    assert.equal(again.created, false, "sent again, the region the cut write stored is the existing one");
+    assert.equal(again.region?.regionId, 1);
+  });
+}

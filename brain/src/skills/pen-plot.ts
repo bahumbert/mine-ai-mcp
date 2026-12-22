@@ -58,7 +58,8 @@ export async function reservePen(context: SkillContext, site: PenSite): Promise<
 
 /** Frees the plot and the fence box of the pen a note names, and no other; a pen with no plot (built before plots) frees its box. */
 export async function freePen(context: SkillContext, pen: KnownPen): Promise<SkillResult> {
-  const plot = penPlotOf(await context.runtime.protectedRegions(), pen, context.self);
+  // A plot only known here may be one a cut give-back removed: released again, it is forgotten.
+  const plot = penPlotOf(await context.runtime.protectedRegions(), pen, context.self) ?? penPlotOf(context.areas ?? [], pen, context.self);
   if (plot !== undefined) {
     const given = await releasePlot(context, plot);
     if (given.status !== "done") return given;

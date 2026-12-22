@@ -455,15 +455,15 @@ export async function protectBuilt(
   const request = { min: box.min, max: box.max, label, reason, land: plot.regionId, ...(owner !== undefined && { owner }) };
   let outcome = await context.runtime.protectRegion(request);
   if (outcome.status === "succeeded" && outcome.created === false && outcome.area.landId !== plot.landId) {
-    const released = await context.runtime.unprotectRegion(outcome.area.regionId);
-    if (released.status === "succeeded") {
-      forgetArea(context, outcome.area.regionId);
-      outcome = await context.runtime.protectRegion(request);
-      // Refused with the land (the store keeps no box then): the box alone, as it was before the plot.
-      if (outcome.status === "failed") {
-        const { land: _land, ...alone } = request;
-        outcome = await context.runtime.protectRegion(alone);
-      }
+    // Protected again whatever the give-back answered: one cut before its answer may have removed the box, and the
+    // store keeps one box for the same place and owner.
+    await context.runtime.unprotectRegion(outcome.area.regionId);
+    forgetArea(context, outcome.area.regionId);
+    outcome = await context.runtime.protectRegion(request);
+    // Refused with the land (the store keeps no box then): the box alone, as it was before the plot.
+    if (outcome.status === "failed") {
+      const { land: _land, ...alone } = request;
+      outcome = await context.runtime.protectRegion(alone);
     }
   }
   if (outcome.status === "succeeded") noteArea(context, outcome.area);
@@ -500,16 +500,27 @@ async function protectAlone(context: SkillContext, box: { readonly min: Position
   return outcome;
 }
 
+/** Forgets the areas `isGiven` names that are known here and no longer stored (a give-back cut before its answer). */
+function forgetUnstored(context: SkillContext, rows: readonly ProtectedArea[], isGiven: (area: ProtectedArea) => boolean): void {
+  for (const known of [...(context.areas ?? [])]) {
+    if (isGiven(known) && !rows.some((row) => row.regionId === known.regionId)) forgetArea(context, known.regionId);
+  }
+}
+
 /** Gives a plot and its built boxes back (`unprotect_region` each); removes them from `context.areas`. */
 export async function releasePlot(context: SkillContext, plot: Plot): Promise<SkillResult> {
   const self = context.self ?? "";
-  const rows = await context.runtime.protectedRegions();
+  const { values: rows, complete } = await context.runtime.readProtectedRegions();
   const own = rows.find((area) => area.regionId === plot.regionId);
   // The land as the store holds it now: a land whose first plot was released was handed on, so the kept `plot.landId` may be stale.
   const landId = own === undefined ? plot.landId : own.landId ?? own.regionId;
   // Its built boxes first (no plot of their own, the plot's land, inside its columns), then the plot itself.
-  const built = rows.filter((area) => area.plot === undefined && (area.landId ?? area.regionId) === landId && sameOwner(area.owner, self) && insideColumns(area, plot));
+  const isBuilt = (area: ProtectedArea) => area.plot === undefined && (area.landId ?? area.regionId) === landId && sameOwner(area.owner, self) && insideColumns(area, plot);
+  const built = rows.filter(isBuilt);
   const targets = own === undefined ? built : [...built, own];
+  // A read cut short does not show that a row is gone.
+  if (complete) forgetUnstored(context, rows, (area) => area.regionId === plot.regionId || isBuilt(area));
+  if (own === undefined) context.landSurvey?.invalidate(plot.regionId);
   for (const target of targets) {
     const outcome = await context.runtime.unprotectRegion(target.regionId);
     if (outcome.status === "failed") return { status: "failed", detail: outcome.error };

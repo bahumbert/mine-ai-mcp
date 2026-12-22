@@ -1,5 +1,6 @@
 import type { Bot } from "mineflayer";
 import type { PlotOutcome, ProtectOutcome, ProtectedRegionStore } from "../../bot-data/protected-regions.js";
+import { StoreWriteCut, waitForStore } from "../../bot-data/store-wait.js";
 import { describeProtectedRegion } from "../../world/protected-regions.js";
 import { defineAction } from "../action.js";
 import {
@@ -15,7 +16,7 @@ import {
 
 export function formatProtectRegionResult(result: ProtectRegionResult): string {
   if (result.status !== "succeeded" || result.region === null) {
-    return `**Not protected:** ${"error" in result ? result.error : "no region was stored."}`;
+    return `**${result.status === "cancelled" ? "Unconfirmed" : "Not protected"}:** ${"error" in result ? result.error : "no region was stored."}`;
   }
   const { region } = result;
   return (
@@ -83,11 +84,23 @@ export function createProtectRegionAction(bot: Bot, regions: ProtectedRegionStor
         reason: request.reason,
         createdBy: bot.username,
       };
-      if (request.plot !== undefined) {
-        const { kind, centre } = request.plot;
-        return plotResult(await regions.protectPlot({ ...stored, kind, centre }), kind);
+      try {
+        if (request.plot !== undefined) {
+          const { kind, centre } = request.plot;
+          const outcome = await waitForStore(regions.protectPlot({ ...stored, kind, centre }), context.signal, "write");
+          return plotResult(outcome, kind);
+        }
+        const outcome = await waitForStore(
+          regions.protect({ ...stored, min: request.min, max: request.max, land: request.land }),
+          context.signal,
+          "write",
+        );
+        return boxResult(outcome);
+      } catch (cause) {
+        // The store keeps the queued write and drops its answer: the region may exist, so the answer says so.
+        if (cause instanceof StoreWriteCut) return { status: "cancelled", region: null, created: false, error: protectRegionOutcomes.maybeStored };
+        throw cause;
       }
-      return boxResult(await regions.protect({ ...stored, min: request.min, max: request.max, land: request.land }));
     },
   });
 }

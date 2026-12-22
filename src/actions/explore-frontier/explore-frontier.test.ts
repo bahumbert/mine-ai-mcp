@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../../bot-data/index.js";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
-import type { NavigationRuntime } from "../../navigation/index.js";
-import { createMovements, type NavigationResult } from "../../navigation/index.js";
 import { frontierStartOperation } from "../../bot-data/operations/frontier.js";
-import { attachSessionFrontier, type FrontierChunk, type SessionFrontier } from "../../runtime/frontier.js";
+import { attachSessionFrontier } from "../../runtime/frontier.js";
 import { holdBotDataRuns } from "../../test-support/bot-data.js";
+import {
+  completedNavigation,
+  explorerBot,
+  fakeNavigation,
+  frontierFixture,
+  stoppedNavigation,
+  testDependencies,
+} from "../../test-support/explore-frontier.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { headingForVector, parseExploreFrontierRequest, unitVectorForHeading } from "./contract.js";
 import {
@@ -18,97 +23,6 @@ import {
   type ExploreFrontierDependencies,
 } from "./explore-frontier.js";
 
-interface TestFrontier extends SessionFrontier {
-  record(chunk: FrontierChunk): void;
-  setBoundary(boundary: number): void;
-  setError(error: string | null): void;
-  listenerCount(): number;
-  /** Holds the baseline's reply until `release` is called; `asked` settles once the action has asked for the baseline. */
-  holdBaseline(): { asked: Promise<void>; release: () => void };
-}
-
-function frontierFixture(initialBoundary = 0): TestFrontier {
-  let currentBoundary = initialBoundary;
-  let baselineGate: Promise<void> | null = null;
-  let baselineAsked = () => {};
-  let error: string | null = null;
-  let observedChunks = 1;
-  const listeners = new Set<(chunk: FrontierChunk) => void>();
-  const close = () => listeners.clear();
-  return {
-    status: () => ({ observedChunks, pendingChunks: 0, error, countError: null }),
-    started: async () => {},
-    idle: async () => {},
-    boundary: async () => {
-      baselineAsked();
-      await baselineGate;
-      return currentBoundary;
-    },
-    holdBaseline: () => {
-      let release!: () => void;
-      baselineGate = new Promise<void>((resolve) => (release = resolve));
-      const asked = new Promise<void>((resolve) => (baselineAsked = resolve));
-      return { asked, release };
-    },
-    chunksWithMaterial: () => 0,
-    onRecorded: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    close,
-    [Symbol.dispose]: close,
-    record: (chunk) => {
-      observedChunks += 1;
-      for (const listener of listeners) listener(chunk);
-    },
-    setBoundary: (next) => {
-      currentBoundary = next;
-    },
-    setError: (next) => {
-      error = next;
-    },
-    listenerCount: () => listeners.size,
-  };
-}
-
-/**
- * An explorer at the origin's corner (0, 64, 0) in the overworld, on the shared fake bot, awake and holding nothing in
- * use: the action's movement preparation (`session/prepare-body.ts`) lets go of the held item and would wake it.
- */
-function explorerBot() {
-  return createFakeBot({
-    position: new Vec3(0, 64, 0),
-    overrides: { deactivateItem: () => {}, isSleeping: false, wake: async () => {} },
-  });
-}
-
-function completedNavigation(): NavigationResult {
-  return { status: "completed", elapsedMs: 1 };
-}
-
-function stoppedNavigation(reason = "No path to the goal"): NavigationResult {
-  return { status: "stopped", reason, elapsedMs: 1 };
-}
-
-function testDependencies(navigate: ExploreFrontierDependencies["navigate"]): {
-  dependencies: ExploreFrontierDependencies;
-  movements: ReturnType<typeof createMovements>;
-} {
-  const movements = {
-    allowDigging: true,
-    allowPlacing: true,
-    scaffold: { itemType: 1, stateId: 2 },
-  } as unknown as ReturnType<typeof createMovements>;
-  return {
-    movements,
-    dependencies: {
-      createMovements: (() => movements) as typeof createMovements,
-      navigate,
-    },
-  };
-}
-
-const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;
 
 function biomeBotFixture(biomeAt: (feet: Vec3) => string) {
   const { bot } = explorerBot();

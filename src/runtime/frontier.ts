@@ -43,6 +43,8 @@ export interface SessionFrontier extends Disposable {
    */
   chunksWithMaterial(material: string): number | null;
   onRecorded(listener: (chunk: FrontierChunk) => void): () => void;
+  /** Tells `listener` each chunk seen before this call and not yet written, as it is written; never a later one. */
+  onPendingRecorded(listener: (chunk: FrontierChunk) => void): void;
   close(): void;
 }
 
@@ -211,6 +213,8 @@ class ChunkRecorder {
   private counted = false;
   private closed = false;
   private processing: Promise<void> | undefined;
+  /** The chunk being scanned and written: it is in neither `checks` nor `pending`. */
+  private writing: string | undefined;
   private readonly scanErrors = new Map<string, string>();
   private readonly bot: Bot;
   private readonly data: SqlBotData;
@@ -279,6 +283,14 @@ class ChunkRecorder {
     return () => this.listeners.delete(listener);
   }
 
+  onPendingRecorded(listener: (chunk: FrontierChunk) => void): void {
+    const seen = new Set([...this.checks.keys(), ...this.pending.keys(), this.writing]);
+    const remove = this.onRecorded((chunk) => {
+      if (seen.has(chunkKey(chunk))) listener(chunk);
+    });
+    void this.idle().then(remove, remove);
+  }
+
   started(): Promise<void> {
     return this.start;
   }
@@ -325,6 +337,7 @@ class ChunkRecorder {
     while (!this.closed && this.pending.size > 0) {
       const [key, chunk] = this.pending.entries().next().value!;
       this.pending.delete(key);
+      this.writing = key;
       using execution = new ExecutionScope({ bot: this.bot.username, operation: "frontier", targetId: null });
       try {
         const scanned = execution.runSync(`scan:${key}`, () => scanChunk(this.bot, chunk, this.sky));
@@ -335,6 +348,7 @@ class ChunkRecorder {
       } catch (cause) {
         this.scanErrors.set(key, `Chunk ${key}: ${message(cause)}`);
       }
+      this.writing = undefined;
       await yieldToEventLoop();
     }
     this.processing = undefined;
@@ -421,6 +435,7 @@ export function attachSessionFrontier(bot: Bot, data: SqlBotData): SessionFronti
     chunksWithMaterial: (material) => recorder.chunksWithMaterial(material),
     boundary: (dimension, direction) => recordedBoundary(data, dimension, direction),
     onRecorded: (listener) => recorder.onRecorded(listener),
+    onPendingRecorded: (listener) => recorder.onPendingRecorded(listener),
     close,
     [Symbol.dispose]: close,
   };

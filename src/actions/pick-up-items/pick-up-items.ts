@@ -14,6 +14,7 @@ import {
   type SqlBotData,
   snapshotInventory,
 } from '../../bot-data/index.js';
+import {waitForStore} from '../../bot-data/store-wait.js';
 import {createMovements, type NavigationRuntime, nearGoal} from '../../navigation/index.js';
 import {prepareBotForMovement} from '../../session/prepare-body.js';
 import type {ObserveRequest} from '../../session/request.js';
@@ -383,7 +384,8 @@ function begin(
             }
           }));
   return async (context: ActionContext): Promise<PickUpItemsResult> => {
-    const refusal = await prepare();
+    // The pile read is shared by the next attempt (`prepared`): only this wait is cut by the cancel.
+    const refusal = await waitForStore(prepare(), context.signal, 'read');
     if (refusal) return {status: 'failed', error: refusal, pickup: evidence(bot, request, before, state)};
     const routeFailure = await approach(bot, navigation, state, context.signal);
     if (routeFailure) return {status: 'failed', error: routeFailure, pickup: evidence(bot, request, before, state)};

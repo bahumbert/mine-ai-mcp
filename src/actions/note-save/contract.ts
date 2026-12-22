@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { botNoteSchema } from "../../bot-data/notes.js";
+import { afterGoalField } from "../action.js";
 
 export const NOTE_SAVE = "note_save" as const;
 export const NOTE_SAVE_DESCRIPTION =
@@ -19,10 +20,20 @@ export const noteSaveInputSchema = z.strictObject({
     ),
 });
 
-export const noteSaveResultSchema = z.strictObject({
-  status: z.literal("succeeded"),
-  note: botNoteSchema,
-});
+/**
+ * A save that is cut has no note to show: its answer carries `note: null` and says the note may have been saved. Only
+ * `succeeded` and `cancelled` occur, so the union is written out rather than built by `actionResultSchema`, which would
+ * make a succeeded note nullable too.
+ */
+export const noteSaveResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("succeeded"), note: botNoteSchema, afterGoal: afterGoalField.afterGoal }),
+  z.strictObject({ status: z.literal("cancelled"), note: z.null(), error: z.string() }),
+]);
+export type NoteSaveResult = z.output<typeof noteSaveResultSchema>;
+
+export const noteSaveOutcomes = {
+  maybeSaved: "The note may have been saved: check before you save it again.",
+} as const;
 
 export function parseNoteSaveRequest(input: unknown) {
   return noteSaveInputSchema.parse(input);

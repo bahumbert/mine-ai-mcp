@@ -5,12 +5,15 @@ import { saveNoteOp, type NoteSaveArgs } from "../../bot-data/operations/notes.j
 import type { SqlBotData } from "../../bot-data/sql-bot-data.js";
 import { defineAction } from "../action.js";
 import { markdownCodeBlock } from "../markdown.js";
+import { StoreWriteCut, waitForStore } from "../../bot-data/store-wait.js";
 import {
   NOTE_SAVE,
   NOTE_SAVE_DESCRIPTION,
   noteSaveInputSchema,
+  noteSaveOutcomes,
   noteSaveResultSchema,
   parseNoteSaveRequest,
+  type NoteSaveResult,
 } from "./contract.js";
 
 /** Store one bot note with the same observed location and clock as note_save; resolves after its commit. */
@@ -50,11 +53,19 @@ export function createNoteSaveAction(bot: Bot, data: SqlBotData) {
     execution: { kind: "task" },
     annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
     formatResult: (result) =>
-      `Saved note #${result.note.noteId}.\n\n${markdownCodeBlock(JSON.stringify(result.note, null, 2))}`,
-    execute: async (request, context) => {
+      result.status === "cancelled"
+        ? `**Unconfirmed:** ${result.error}`
+        : `Saved note #${result.note.noteId}.\n\n${markdownCodeBlock(JSON.stringify(result.note, null, 2))}`,
+    execute: async (request, context): Promise<NoteSaveResult> => {
       context.signal?.throwIfAborted();
-      const note = await saveBotNote(data, bot, request.note, request.context);
-      return { status: "succeeded", note };
+      try {
+        const note = await waitForStore(saveBotNote(data, bot, request.note, request.context), context.signal, "write");
+        return { status: "succeeded", note };
+      } catch (cause) {
+        // The store keeps the queued commit and drops its answer: the note may exist, so the answer says so.
+        if (cause instanceof StoreWriteCut) return { status: "cancelled", note: null, error: noteSaveOutcomes.maybeSaved };
+        throw cause;
+      }
     },
   });
 }
