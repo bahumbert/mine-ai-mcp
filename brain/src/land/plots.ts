@@ -465,6 +465,11 @@ export async function protectBuilt(
     if (released.status === "succeeded") {
       forgetArea(context, outcome.area.regionId);
       outcome = await context.runtime.protectRegion(request);
+      // Refused with the land (the store keeps no box then): the box alone, as it was before the plot.
+      if (outcome.status === "failed") {
+        const { land: _land, ...alone } = request;
+        outcome = await context.runtime.protectRegion(alone);
+      }
     }
   }
   if (outcome.status === "succeeded") noteArea(context, outcome.area);

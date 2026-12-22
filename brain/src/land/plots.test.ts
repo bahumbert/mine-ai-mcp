@@ -864,3 +864,24 @@ test("buildLevel of a pen at size 9 is centred on its middle, wherever the middl
   assert.equal(built.level, 70);
   assert.deepEqual(built.options, { below: 1 });
 });
+
+test("a built box stored with no land, when its second protect with the plot's land fails, is protected alone again: the store keeps the box", async () => {
+  const runtime = new FakeRuntime();
+  const [, farm] = runtime.seedLand({ home: ORIGIN, farms: [{ x: 17, y: 64, z: 0 }] }) as [Plot, Plot];
+  const box = { min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 } };
+  assert.equal((await runtime.protectRegion({ ...box, label: "shed", reason: "Keep my shed." })).status, "succeeded");
+  const protect = runtime.protectRegion.bind(runtime);
+  const requests: Array<{ land?: number }> = [];
+  runtime.protectRegion = async (request) => {
+    requests.push(request);
+    // The store's answer to a built box joined to a land that is no plot of its owner (`protect_region` contract); not a land-limit text.
+    if (requests.length === 2 && request.land !== undefined) return { status: "failed", error: protectRegionOutcomes.landNotPlot(request.land) };
+    return protect(request);
+  };
+  const context = contextFor(runtime, { areas: [] });
+  const built = await protectBuilt(context, farm, box, "shed", "Keep my shed.");
+  assert.equal(built.status, "succeeded");
+  assert.equal(requests.length, 3, "the first protect, the one with the land (refused), the box alone");
+  assert.equal(requests[2]?.land, undefined, "the box alone: no land");
+  assert.equal(runtime.areas.filter((area) => area.label === "shed").length, 1, "one box stored");
+});

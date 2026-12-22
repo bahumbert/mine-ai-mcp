@@ -104,7 +104,7 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "pen", "animals", "situation-event", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["room", "steps", "made", "failures", "players", "areas", "paused", "pen", "animals", "situation-event", "stay"]);
   assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
@@ -535,7 +535,7 @@ test("lately, paused and history have their shrink levels, and the order of ever
   const paused = part(workParts(workWorst()), "paused");
   assert.match(paused.render(1), /objective c.*objective d.*and 2 more/u);
   assert.match(paused.render(2), /objective d.*and 3 more/u);
-  const tiers = { work: workParts(workWorst()), goal: goalParts(goalWorst()), chat: chatParts(chatWorst(), true), narrate: narrateParts(narrateWorst(), "n", "t") };
+  const tiers = { work: workParts({ ...workWorst(), room: ROOM }), goal: goalParts(goalWorst()), chat: chatParts(chatWorst(), true), narrate: narrateParts(narrateWorst(), "n", "t") };
   for (const tier of ["work", "goal", "chat", "narrate"] as const) {
     for (const key of SHRINK_ORDER[tier]) assert.ok(tiers[tier].some((candidate) => candidate.key === key && candidate.maxLevel > 0), `${tier}.${key}`);
   }
@@ -686,7 +686,8 @@ test("fitPrompt reaches the event part when the deficit needs it", () => {
 });
 
 test("a near-budget prompt keeps the event part whole and cuts the earliest steps first", () => {
-  const input = workWorst();
+  // Without the room line, which is shed before the steps (llm-mind-budget.test.ts checks that).
+  const input = { ...workWorst(), room: undefined };
   const parts = workParts(input);
   const whole = fitPrompt("", parts, SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4);
   const fitted = fitPrompt("", parts, SHRINK_ORDER.work, whole.estimated - 1, 3.4);
@@ -756,4 +757,13 @@ test("narrate news quotes the objective and the detail in every branch, so a lin
   const plain = { persona, objective: "build a hut", history: [] };
   assert.equal(narrateText({ ...plain, outcome: "failed", detail: "no wood" }).news, 'You stopped working on "build a hut": "no wood".');
   assert.equal(narrateText({ ...plain, outcome: "done", detail: "finished" }).news, 'What you were asked ("build a hut") is done: "finished".');
+});
+
+const ROOM = "room for a farm: east of your home (flat), north of your home (14 blocks to level)";
+
+test("the room part follows the places and is shed first; no room line, no part (plan 2026-12-21-land-plots-w2 Task 13)", () => {
+  const withRoom = workParts({ ...workP50(), room: ROOM });
+  assert.equal(withRoom[withRoom.findIndex((candidate) => candidate.key === "places") + 1]?.key, "room");
+  assert.equal(part(withRoom, "room").render(0), `- Room: ${ROOM}.`);
+  assert.equal(workParts(workP50()).some((candidate) => candidate.key === "room"), false, "no room line: no part");
 });

@@ -1,7 +1,7 @@
 // Protecting another player's home from the bot's own digging and placing, and releasing protected areas (protect_area, release_area).
 import { sameOwner } from "../../../src/world/protected-regions.ts";
 import type { Step } from "../actions.ts";
-import { protectPlot, sameDimension } from "../land/plots.ts";
+import { homePlotClash, protectPlot, sameDimension } from "../land/plots.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isSelf, unseenPlayer, whereIs } from "./positions.ts";
 import { boxesOverlap } from "./protected-areas.ts";
@@ -21,14 +21,12 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   if (theirs !== undefined) return { status: "done", detail: `${step.player}'s home is already protected as #${theirs.regionId}` };
   const reserved = await protectPlot(context, "home", cell, step.label, `I chose to protect ${step.label}.`, step.player);
   if ("refused" in reserved) {
-    const overlap = /protected region #(\d+)/u.exec(reserved.refused);
-    if (reserved.refused.startsWith("[PLOT_OVERLAP]") && overlap !== null) {
-      const blocking = areas.find((area) => area.regionId === Number(overlap[1]));
-      // Their own plot beside where they stand: their home is protected already; another owner's: they stand in it.
-      if (blocking !== undefined && sameOwner(blocking.owner, step.player)) return { status: "done", detail: `${step.player}'s home is already protected as #${blocking.regionId}` };
-      return { status: "failed", detail: `ask ${step.player} to stand in his home, away from #${overlap[1]}` };
-    }
-    return { status: "failed", detail: reserved.refused };
+    // The row that blocks the plot, read from the stored rows (the store's refusal text is not parsed).
+    const blocking = homePlotClash(areas, step.player, snapshot.dimension, cell);
+    if (blocking === undefined) return { status: "failed", detail: reserved.refused };
+    // Their own plot beside where they stand: their home is protected already; another owner's: they stand in it.
+    if (sameOwner(blocking.owner, step.player)) return { status: "done", detail: `${step.player}'s home is already protected as #${blocking.regionId}` };
+    return { status: "failed", detail: `ask ${step.player} to stand in their home, away from #${blocking.regionId}` };
   }
   return {
     status: "done",

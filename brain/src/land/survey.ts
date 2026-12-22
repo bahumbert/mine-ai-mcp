@@ -8,7 +8,7 @@ import { REFUSAL_HOLD_MS, type TillFacts } from "../farming/site.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { lineOrder, plotPlaces, ROOM_PLACES, sameCentre, sideOf, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
-import { centreAt, countSpot, estimateSpot, readGround, type SurveyKind } from "./spot-work.ts";
+import { centreAt, countSpot, estimateSpot, readGround, zoneRead, type SurveyKind } from "./spot-work.ts";
 
 /** New counts a judge may make per kind: each is one level read (12 `view_blocks` calls). */
 export const LAND_COUNTS = 10;
@@ -16,7 +16,10 @@ export const LAND_COUNTS = 10;
 const LEFTOVER_COUNTS = 2;
 /** How long a land's counts are good for (an estimate): players and other bots move ground too. */
 export const LAND_SURVEY_MS = 30 * 60_000;
-/** A judge older than this (an estimate) is given up: another may start and its late answer is not kept. */
+/**
+ * A judge older than this (an estimate) is given up: another may start and its late answer is not kept. Also how long the
+ * work call leaves a land whose judge came to nothing (`resting`), so it judges it once a minute, not at every call.
+ */
 export const LAND_JUDGE_MAX_MS = 60_000;
 /** A step that moves ground ending within this many blocks of the land's box may have changed a count (the plan's reach). */
 const GROUND_STEP_REACH = 13;
@@ -45,8 +48,14 @@ interface KindRecord {
   readonly counts: Map<string, Measure>;
   /** Spots whose count failed (floating, not loaded, no soil): not counted again. */
   readonly dropped: Set<string>;
+  /** Of `dropped`, those whose count threw: nothing is known of their ground, so a further judge counts them again. */
+  readonly threw: Set<string>;
   /** A further judge would count more places. */
   stale: boolean;
+  /** A count of this judge threw (the count is dropped, the judge goes on; logged once). */
+  failed: boolean;
+  /** Some spot's ground is not loaded: its columns are unread, so no spot of it is estimated. */
+  unread: boolean;
 }
 
 /** A judge under way. */
@@ -71,6 +80,7 @@ interface Asked extends JudgeOptions {
   readonly areas: readonly ProtectedArea[];
   readonly standing: Position;
   readonly self: string;
+  readonly log: (line: string) => void;
 }
 
 type Place = Pick<PlotPlace, "beside" | "side">;
@@ -117,12 +127,33 @@ function roundsOrder(places: readonly PlotPlace[], measure: (place: PlotPlace) =
   return ordered;
 }
 
-/** One count of a spot: its work kept, or the spot dropped. */
+/** One count of a spot: its work kept, or the spot dropped (a count that throws drops that spot only, the judge goes on). */
 async function countOne(record: KindRecord, asked: Asked, measure: Measure): Promise<void> {
   const key = spotKey(measure.centre);
-  const work = await countSpot(asked.runtime, record.kind, measure.centre, asked.soil);
+  let work: number | null;
+  try {
+    work = await countSpot(asked.runtime, record.kind, measure.centre, asked.soil);
+  } catch (error) {
+    if (!record.failed) asked.log(`a count of the ground beside the land failed: ${String(error)}`);
+    record.failed = true;
+    record.threw.add(key);
+    work = null;
+  }
   if (work === null) record.dropped.add(key);
   else record.counts.set(key, { centre: measure.centre, work });
+}
+
+/** Resolves when `done` settles or `signal` aborts, whichever comes first: a joiner's own abort ends its wait, not the run's. */
+function untilAborted(done: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const end = (): void => {
+      signal.removeEventListener("abort", end);
+      resolve();
+    };
+    signal.addEventListener("abort", end, { once: true });
+    void done.then(end);
+  });
 }
 
 /** Whether a count was made of one of the place's spots, whatever it gave. */
@@ -163,14 +194,18 @@ async function countLeftovers(record: KindRecord, asked: Asked, budget: number):
   }
 }
 
-/** Reads the ground of the record's spots, estimates each, and counts what the budget allows. */
-async function measure(record: KindRecord, asked: Asked): Promise<void> {
+/**
+ * Reads the ground of the record's spots, estimates each, and counts what the budget allows. True when it came to nothing:
+ * no place counted because the counts failed or the ground is not loaded.
+ */
+async function measure(record: KindRecord, asked: Asked): Promise<boolean> {
   record.places = plotPlaces(record.kind, record.land, asked.areas, asked.standing, asked.self);
   record.estimates.clear();
   const spots = new Map<string, Position>();
   for (const place of record.places) for (const spot of place.spots) spots.set(spotKey(spot), spot);
   if (spots.size > 0) {
     const ground = await readGround(asked.runtime, record.kind, [...spots.values()], asked.standing);
+    record.unread = [...spots.values()].some((spot) => !zoneRead(record.kind, spot, ground));
     for (const [key, spot] of spots) {
       const estimate = estimateSpot(record.kind, spot, ground);
       if (estimate !== null) record.estimates.set(key, { centre: centreAt(record.kind, spot, estimate.level), work: estimate.work });
@@ -180,13 +215,19 @@ async function measure(record: KindRecord, asked: Asked): Promise<void> {
   const counted = record.places.filter((place) => countedOf(record, place) !== undefined).length;
   // Only an untried place keeps it stale: each is tried once, so a land of unfit ground is not judged again and again.
   const untried = record.places.some((place) => !triedOf(record, place) && candidatesOf(record, place).length > 0);
-  record.stale = asked.signal?.aborted === true || (counted < ROOM_PLACES && untried);
+  // A land whose counts all failed, or whose ground is not loaded, stays stale: it is judged again. Loaded ground with no
+  // dry spot is not: it is tried once.
+  const nothingCounted = counted === 0 && (record.failed || record.unread);
+  record.stale = asked.signal?.aborted === true || (counted < ROOM_PLACES && untried) || nothingCounted;
+  return nothingCounted;
 }
 
 /** The survey: one per agent (`SkillContext.landSurvey`). A kind's record holds one land at a time. */
 export class LandSurvey {
   readonly #records = new Map<SurveyKind, KindRecord>();
   readonly #running = new Map<SurveyKind, Run>();
+  /** Kinds whose last judge came to nothing (or threw), with its land and ground, and until when the work call leaves them. */
+  readonly #rests = new Map<SurveyKind, { readonly landId: number; readonly generation: number; readonly until: number }>();
   /** Held places by `kind|place`, with the plot they are beside and when the hold ends (monotonic ms). */
   readonly #holds = new Map<string, { readonly regionId: number; readonly until: number }>();
   #generation = 0;
@@ -204,10 +245,12 @@ export class LandSurvey {
     if (landId === undefined) return Promise.resolve();
     const now = monotonicNow();
     const running = this.#running.get(kind);
-    if (running !== undefined && running.landId === landId && running.generation === this.#generation && now - running.startedAt < LAND_JUDGE_MAX_MS) return running.done;
+    if (running !== undefined && running.landId === landId && running.generation === this.#generation && now - running.startedAt < LAND_JUDGE_MAX_MS) {
+      return options.signal === undefined ? running.done : untilAborted(running.done, options.signal);
+    }
     const run: Run = { land, landId, generation: this.#generation, startedAt: now, done: Promise.resolve() };
     this.#running.set(kind, run);
-    run.done = this.#run(run, { ...options, kind, runtime, areas, standing, self });
+    run.done = this.#run(run, { ...options, kind, runtime, areas, standing, self, log: this.log });
     return run.done;
   }
 
@@ -217,23 +260,45 @@ export class LandSurvey {
     const kept = prior !== undefined && prior.landId === run.landId && this.#fresh(prior) ? prior : undefined;
     const record: KindRecord = {
       kind: asked.kind, landId: run.landId, land: run.land, generation: run.generation, judgedAt: kept?.judgedAt ?? run.startedAt, standing: asked.standing,
-      places: [], estimates: new Map(), counts: new Map(kept?.counts), dropped: new Set(kept?.dropped), stale: true,
+      places: [], estimates: new Map(), counts: new Map(kept?.counts), dropped: new Set([...(kept?.dropped ?? [])].filter((key) => !kept?.threw.has(key))), threw: new Set(), stale: true, failed: false, unread: false,
     };
+    let cameToNothing = true;
     try {
-      await measure(record, asked);
+      cameToNothing = await measure(record, asked);
       if (this.#running.get(asked.kind) === run && run.generation === this.#generation) this.#records.set(asked.kind, record);
       this.#failing = false;
     } catch (error) {
       if (!this.#failing) this.log(`could not judge the ground beside the land: ${String(error)}`);
       this.#failing = true;
     } finally {
-      if (this.#running.get(asked.kind) === run) this.#running.delete(asked.kind);
+      if (this.#running.get(asked.kind) === run) {
+        this.#running.delete(asked.kind);
+        this.#rest(asked, run, cameToNothing);
+      }
     }
+  }
+
+  /** A judge that came to nothing rests its land; an aborted one tells nothing of the ground, so it rests none. */
+  #rest(asked: Asked, run: Run, cameToNothing: boolean): void {
+    if (cameToNothing && asked.signal?.aborted !== true) this.#rests.set(asked.kind, { landId: run.landId, generation: run.generation, until: monotonicNow() + LAND_JUDGE_MAX_MS });
+    else this.#rests.delete(asked.kind);
+  }
+
+  /** Whether the work call leaves `landId` for now: its last judge came to nothing under `LAND_JUDGE_MAX_MS` ago, the ground unchanged since. */
+  resting(kind: SurveyKind, landId: number): boolean {
+    const rest = this.#rests.get(kind);
+    return rest !== undefined && rest.landId === landId && rest.generation === this.#generation && monotonicNow() < rest.until;
   }
 
   /** Whether the record's counts are of the ground as it is: nothing changed since, and not too old. */
   #fresh(record: KindRecord): boolean {
     return record.generation === this.#generation && monotonicNow() - record.judgedAt < LAND_SURVEY_MS;
+  }
+
+  /** Whether a judge of `kind` is under way (the agent starts one only when none is). */
+  busy(kind: SurveyKind): boolean {
+    const run = this.#running.get(kind);
+    return run !== undefined && monotonicNow() - run.startedAt < LAND_JUDGE_MAX_MS;
   }
 
   /** Whether a judge of `kind` has answered for the land `landId` (none yet, or only failed ones: false). */

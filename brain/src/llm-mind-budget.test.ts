@@ -7,6 +7,7 @@ import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { ROOM_PLACES } from "./land/plots.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
@@ -426,6 +427,20 @@ test("the worst hungry menu (a 30-character item, five-digit distances and place
   assert.match(fitted.text, /You are hungry \(0\/20\) and carry no food/u);
   const event = situationEventPart(situation);
   for (let level = 0; level <= event.maxLevel; level++) assert.match(event.render(level), /look for food in new land/u, `level ${level}`);
+});
+
+test("the worst work call carries the room line at its longest, a farm and a pen of ROOM_PLACES places each, and sheds it first (plan 2026-12-21-land-plots-w2 Task 13)", () => {
+  const input = workWorst();
+  assert.equal(input.room?.match(/of your farm \d+ \(9999 blocks to level\)/gu)?.length, 2 * ROOM_PLACES, input.room ?? "no room line");
+  assert.match(input.room ?? "", /^room for a farm: .*; room for a pen: /u);
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+  const whole = fitPrompt(system, workParts(input), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4);
+  assert.ok(whole.text.includes(`- Room: ${input.room}.`), "unshrunk, the line is whole");
+  const oneOver = fitPrompt(system, workParts(input), SHRINK_ORDER.work, whole.estimated - 1, 3.4);
+  assert.deepEqual(oneOver.shrunk, ["room level 1"]);
+  assert.equal(oneOver.text.includes("- Room:"), false);
+  const fitted = fitPrompt(system, workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  console.log(`work worst: room line of ${input.room?.length} characters, ${fitted.text.includes("- Room:") ? "kept" : "shed"} to fit ${fitted.estimated}/${room("work")}`);
 });
 
 test("the worst respawn event keeps the fight reflex option at both shrink levels it is rendered at", () => {

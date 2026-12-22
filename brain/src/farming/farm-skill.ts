@@ -134,6 +134,11 @@ function horizontal(a: Position, b: Position): number {
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
+/** The farms a farm step with no place named may tend from `position`: of this dimension, their middle within {@link FARM_RANGE}. */
+export function farmsInReach(farms: readonly KnownFarm[], position: Position, dimension: string): KnownFarm[] {
+  return farms.filter((farm) => (farm.dimension === undefined || sameDimension(farm.dimension, dimension)) && horizontal(farm.centre, position) <= FARM_RANGE);
+}
+
 /**
  * Makes a crop farm the way a player starts one, or tends one she made (ADR-014): near a farm she knows (within
  * {@link FARM_RANGE} of its middle), and with no place named, that farm is tended, so ripe crops are harvested and
@@ -144,8 +149,7 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
   const snapshot = await context.runtime.status();
   // A step that names a place asks for a new farm there: the farm it stands by is not tended for it.
   if (step.beside === undefined && step.side === undefined) {
-    const known = await farmOnSoil(context, (context.farms ?? []).filter((candidate) =>
-      (candidate.dimension === undefined || sameDimension(candidate.dimension, snapshot.dimension)) && horizontal(candidate.centre, snapshot.position) <= FARM_RANGE));
+    const known = await farmOnSoil(context, farmsInReach(context.farms ?? [], snapshot.position, snapshot.dimension));
     if (known !== undefined) return tendKnown(context, snapshot, known, step.crop);
   }
   if (context.ownHouses?.().length === 0) return { status: "failed", detail: "a new farm needs a house of your own first: build one (a temporary one counts), then farm again" };

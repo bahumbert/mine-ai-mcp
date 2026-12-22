@@ -201,6 +201,8 @@ export interface WorkInput {
   readonly places: readonly KnownPlace[];
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
+  /** The places a farm or a pen can take beside its land, as `roomText` says them; absent when no kind is offered or none has a place. */
+  readonly room?: string;
   /** Steps taken for this objective, oldest first (the last few). */
   readonly steps: readonly StepRecord[];
   /** Objectives set aside for this one, to resume afterwards. */

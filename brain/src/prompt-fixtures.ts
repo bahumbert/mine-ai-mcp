@@ -20,6 +20,8 @@ import { Body, INSTANT_TYPING } from "./body.ts";
 import type { KnownPen } from "./memory.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBill } from "./building/pen-parts.ts";
+import { ROOM_PLACES, type PlaceWork, type Plot } from "./land/plots.ts";
+import { roomText } from "./land/room.ts";
 import type { PreferenceInput } from "./persona.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "./runtime-client.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
@@ -375,6 +377,13 @@ export function animalLearnedWorst(): Record<string, string> {
   return Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `${word(`tool${index}`)} gave ${word(`drop${index}`)}`]));
 }
 
+/** The room line at its longest (`roomText`): a farm and a pen, `ROOM_PLACES` places each beside two-digit farms, 4 digits of work. */
+function roomWorst(): string {
+  const land = Array.from({ length: 10 + ROOM_PLACES }, (_, index): Plot => { const at = { x: index * 16, y: 64, z: 0 }; return { regionId: index + 1, kind: "farm", centre: at, landId: 1, min: at, max: at }; });
+  const work = land.slice(-ROOM_PLACES).map((beside): PlaceWork => ({ beside, side: "south-east", spot: beside.centre, work: 9999 }));
+  return roomText((["farm", "pen"] as const).map((kind) => ({ kind, land, work })))!;
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
@@ -406,6 +415,7 @@ export function workWorst(): WorkInput {
     ownsTemporaryHouse: true,
     hasHome: true,
     canBreed: true,
+    room: roomWorst(),
     situation: askedAgainWorst(),
     stay: stayWorst(),
   };

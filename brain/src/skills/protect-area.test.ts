@@ -135,13 +135,20 @@ test("protect_area for Tom with his own plot beside where he stands answers alre
   assert.equal(runtime.areas.length, 1, "no plot is made");
 });
 
-test("protect_area for Tom inside another owner's plot asks Tom to stand in his home", async () => {
-  const runtime = withTomInView(new FakeRuntime());
-  runtime.areas.push({ regionId: 1, label: "Ayla's home", owner: "Ayla", min: { x: -10, y: 54, z: -10 }, max: { x: 10, y: 74, z: 10 }, plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null });
-  const result = await runStep({ skill: "protect_area", player: "Tom", label: "Tom's home" }, aylaContext(runtime));
-  assert.equal(result.status, "failed");
-  assert.equal(result.detail, "ask Tom to stand in his home, away from #1");
-  assert.equal(runtime.areas.length, 1);
+test("protect_area for Tom inside another owner's plot, or refused as an overlap, asks Tom to stand in their home, away from the blocking plot #1", async () => {
+  const blocking = { regionId: 1, label: "Ayla's home", owner: "Ayla", min: { x: -10, y: 54, z: -10 }, max: { x: 10, y: 74, z: 10 }, plot: { kind: "home" as const, centre: { x: 0, y: 64, z: 0 } }, landId: null };
+  const inside = withTomInView(new FakeRuntime());
+  inside.areas.push(blocking);
+  const overlap = withTomInView(new FakeRuntime());
+  overlap.areas.push(blocking);
+  // The stub's text is not a store text: the blocking plot is read from its row (#1), never from this refusal.
+  overlap.protectPlot = async () => ({ status: "failed", error: "[PLOT_OVERLAP] the box touches a plot of another player" });
+  for (const runtime of [inside, overlap]) {
+    const result = await runStep({ skill: "protect_area", player: "Tom", label: "Tom's home" }, aylaContext(runtime));
+    assert.equal(result.status, "failed");
+    assert.equal(result.detail, "ask Tom to stand in their home, away from #1");
+    assert.equal(runtime.areas.length, 1);
+  }
 });
 
 test("protect_area for Tom refused by the land limit names the store's refusal", async () => {

@@ -45,7 +45,7 @@ const ANIMALS_SHOWN = [Infinity, Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "made", "failures", "players", "areas", "paused", "pen", "animals", "situation-event", "stay"],
+  work: ["room", "steps", "made", "failures", "players", "areas", "paused", "pen", "animals", "situation-event", "stay"],
   goal: ["lately", "players", "areas", "hints", "stay"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
@@ -369,7 +369,7 @@ export function offersUseOn(input: Pick<WorkInput, "snapshot" | "situation">): b
  * home itself, plan 2026-12-19-animal-farm-pen-a4 f4) and no situation event decides (plan 2026-12-14-animal-farm-pen a8).
  * The one place that says it.
  */
-export function offersPen(input: Pick<WorkInput, "hasHome" | "situation">): boolean {
+export function offersPen(input: Pick<WorkInput, "hasHome"> & { readonly situation?: unknown }): boolean {
   return input.hasHome === true && input.situation === undefined;
 }
 
@@ -468,12 +468,22 @@ function penPart(input: WorkInput): PromptPart {
   return { key: "pen", render, maxLevel: BREED_LINES_SHOWN.length - 1, label, before: "\n" };
 }
 
+/** The room line (`roomText`): the places a farm or a pen can take beside its land; shed first (`SHRINK_ORDER`), none without one. */
+function roomPart(room: string | undefined): PromptPart[] {
+  if (room === undefined) return [];
+  return [{ key: "room", render: (level: number) => (level === 0 ? `- Room: ${room}.` : ""), maxLevel: 1, before: "\n" }];
+}
+
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
+  const situation = situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance);
+  const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [
-    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
+    ...situation.slice(0, afterPlaces),
+    ...roomPart(input.room),
+    ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
     penPart(input),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),

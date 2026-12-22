@@ -9,12 +9,14 @@ import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
 import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import { sameWords, type ChatLine, type Mind, type Objective, type ObjectiveEnd, type WorkDecision } from "./mind.ts";
-import { journalPreferences, type Persona } from "./persona.ts";
+import { offersPen } from "./prompt-parts.ts";
+import { journalPreferences, personaSkills, type Persona } from "./persona.ts";
 import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
 import { BodyWait } from "./agent/body-wait.ts";
 import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
+import { offersOf, RoomSurvey } from "./land/room-survey.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
@@ -98,6 +100,8 @@ export class Agent {
   private readonly chatHost: ChatRoutingHost;
   /** Runs the step the model chose and keeps what it did. */
   private readonly runner: StepRunner;
+  /** The survey's wiring for the work prompt: step ends, judges started beside the land, the room text (land/room-survey.ts). */
+  private readonly rooms: RoomSurvey;
   private readonly ownObjective: OwnObjectiveHost;
   /** The goal tier's pace. */
   private readonly guards: StepGuards;
@@ -168,6 +172,7 @@ export class Agent {
       observe: (snapshot) => this.situations.observe(snapshot),
       combatStance: this.stanceKeeper,
     });
+    this.rooms = new RoomSurvey({ survey: this.runner.landSurvey, runtime: options.runtime, self: options.persona.username, soil: this.soil, signal: () => this.runSignal, log: (line) => options.log(line) });
     this.ownObjective = {
       options,
       memory: this.memory,
@@ -399,8 +404,11 @@ export class Agent {
     if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model");
     if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap");
     work.taken += 1;
+    // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
+    const farmsBefore = [...this.memory.farms];
     const run = await this.runner.runChosenStep(work, decision, snapshot);
     const record = await this.runner.recordStep(work, decision, run, snapshot);
+    this.rooms.stepEnded(decision.step, snapshot, run.after?.position ?? snapshot.position, farmsBefore);
     if (record === null) return;
     const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
     if (verdict !== null) this.finish(work, "failed", verdict.text, verdict.ended);
@@ -416,7 +424,17 @@ export class Agent {
     const call = this.workCalls.begin();
     try {
       const paused = this.stack.slice(0, -1).map((below) => below.objective);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(), animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, farmOffered: this.memory.farmOffered(), canBreed: this.facts.breedableNear(snapshot), refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
+      // A situation work turns the pen line off (offersPen), as the prompt's own rule does; its question (laterInput) is built last, after this call's reads.
+      const farmOffered = this.memory.farmOffered();
+      const skills = personaSkills(persona, farmOffered);
+      // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
+      const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
+        farm: skills.includes("farm"),
+        pen: offersPen({ hasHome: this.memory.home !== null, situation: work.situation ?? undefined }) && skills.includes("pen"),
+      });
+      this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);
+      const room = this.rooms.room(offers, this.memory.areas, snapshot.dimension, snapshot.position);
+      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(), animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], ...(room === undefined ? {} : { room }), steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, farmOffered, canBreed: this.facts.breedableNear(snapshot), refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
       validation.commit();

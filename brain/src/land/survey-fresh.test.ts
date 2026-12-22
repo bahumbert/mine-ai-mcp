@@ -1,6 +1,7 @@
 // The survey kept fresh and the refusal hold (w2 Task 4b-3): what makes a land's counts stale, what a judge may keep, and
 // which places a refusal hides for a while.
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { REFUSAL_HOLD_MS } from "../farming/site.ts";
@@ -219,4 +220,79 @@ test("a hold on one place leaves the other directions and the pen's same place",
   assert.equal(sides(survey, landId).length, before - 1);
   const held: PlotSide = "east";
   assert.ok(survey.work("pen", landId).some((row) => row.side === held));
+});
+
+test("a joined judge ends when its own signal aborts, while the judge it joined is still held", async () => {
+  const { runtime, survey, read } = await homeLand();
+  const { areas, land } = await read();
+  const surfaceIn = runtime.surfaceIn.bind(runtime);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  runtime.surfaceIn = async (min, max) => {
+    await held;
+    return surfaceIn(min, max);
+  };
+  const first = survey.judge("farm", runtime, land, areas, ORIGIN, "self");
+  const stop = new AbortController();
+  let joinedDone = false;
+  const joined = survey.judge("farm", runtime, land, areas, ORIGIN, "self", { signal: stop.signal }).then(() => { joinedDone = true; });
+  stop.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(joinedDone, true, "the joiner's own abort ends it at once");
+  assert.equal(getEventListeners(stop.signal, "abort").length, 0);
+  release();
+  await Promise.all([first, joined]);
+});
+
+test("a joined judge that completes leaves no listener on its signal (plan 2026-12-21-land-plots-w2 Task 13)", async () => {
+  const { runtime, survey, read } = await homeLand();
+  const { areas, land } = await read();
+  const first = survey.judge("farm", runtime, land, areas, ORIGIN, "self");
+  const stop = new AbortController();
+  const joined = survey.judge("farm", runtime, land, areas, ORIGIN, "self", { signal: stop.signal });
+  assert.equal(getEventListeners(stop.signal, "abort").length, 1, "the joiner waits on its own signal too");
+  await Promise.all([first, joined]);
+  assert.equal(getEventListeners(stop.signal, "abort").length, 0);
+});
+
+test("a count that throws drops that spot only: the other places are still counted and the survey knows the land", async () => {
+  const { runtime, survey, read, landId } = await homeLand();
+  const { areas, land } = await read();
+  const blocksIn = runtime.blocksIn.bind(runtime);
+  let counts = 0;
+  runtime.blocksIn = async (min, max) => {
+    counts += 1;
+    if (counts === 1) throw new Error("view_blocks timed out");
+    return blocksIn(min, max);
+  };
+  await survey.judge("farm", runtime, land, areas, ORIGIN, "self");
+  assert.ok(counts > 1, "the judge goes on after the failed count");
+  assert.equal(survey.knows("farm", landId), true);
+  assert.ok(sides(survey, landId).length > 0, "the places that counted are in work()");
+});
+
+test("a count that throws every time leaves the land stale, and the failure is logged once", async () => {
+  const lines: string[] = [];
+  const { runtime, survey, judge, landId } = await homeLand([], (line) => lines.push(line));
+  runtime.blocksIn = async () => {
+    throw new Error("view_blocks timed out");
+  };
+  await judge();
+  assert.equal(survey.isStale("farm", landId), true, "nothing counted: the next work call judges it again");
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /view_blocks timed out/u);
+});
+
+test("spots whose count threw are counted again by a later judge (plan 2026-12-21-land-plots-w2 Task 13)", async () => {
+  const { runtime, survey, judge, landId } = await homeLand();
+  const blocksIn = runtime.blocksIn.bind(runtime);
+  runtime.blocksIn = async () => {
+    throw new Error("view_blocks timed out");
+  };
+  // Enough failing judges to try every spot of the lone home's places.
+  for (let call = 0; call < 20; call += 1) await judge();
+  assert.equal(survey.isStale("farm", landId), true, "still nothing counted: judged again");
+  runtime.blocksIn = blocksIn;
+  await judge();
+  assert.ok(survey.work("farm", landId).some((row) => "work" in row), "counted once the reads answer");
 });

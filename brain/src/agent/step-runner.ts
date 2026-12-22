@@ -104,7 +104,7 @@ export class StepRunner {
   private readonly visits = new ClaimVisits();
   private readonly gates = new PenGateWatch();
   /** What the land's places are worth in flattening work, judged once per land (one per bot: its counts are its own). */
-  private readonly landSurvey = new LandSurvey((line) => this.host.options.log(line));
+  readonly landSurvey = new LandSurvey((line) => this.host.options.log(line));
 
   constructor(private readonly host: StepRunnerHost) {}
 

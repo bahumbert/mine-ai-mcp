@@ -70,6 +70,11 @@ export function levelWorkAt(kind: SurveyKind, centre: Position, columns: Surface
  * row higher (its water on the next row, a2 D4) and keeps the less work, the lower row on a tie. Null when a column is not
  * read or none is dry.
  */
+/** Whether every column of the spot's zone is read: an unloaded column is not unfit ground, it is unknown. */
+export function zoneRead(kind: SurveyKind, centre: Position, columns: SurfaceArea): boolean {
+  return columnsOf(zoneOf(kind, centre), columns) !== null;
+}
+
 export function estimateSpot(kind: SurveyKind, centre: Position, columns: SurfaceArea): { readonly level: number; readonly work: number } | null {
   const zone = columnsOf(zoneOf(kind, centre), columns);
   if (zone === null) return null;
