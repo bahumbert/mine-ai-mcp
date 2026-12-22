@@ -38,11 +38,6 @@ export type Tier = (typeof TIERS)[number];
 /** A Minecraft username: 3 to 16 letters, digits or `_`. */
 const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,16}$/u;
 
-/** The log id of a character: its username in lower case, `_` written `-` (`Dark_Knight` gives `dark-knight`). */
-export function derivedId(username: string): string {
-  return username.toLowerCase().replaceAll("_", "-");
-}
-
 /** The work-loop and chat budgets that became fixed values (`engine-settings.ts`): a file that still names one is refused. */
 type FixedSettingName = "signLineChars" | "maxStepsPerObjective" | "maxSameStepInARow" | "maxSkillFailuresInARow" | "restAfterStopSeconds" | "narrateEverySeconds" | "chatBurstMs";
 
@@ -68,7 +63,7 @@ const MODELS_GONE = "models is not a persona setting now: delete the line, and s
 export const personaSchema = z.strictObject({
   /** Fixed for every character (`ENOUGH_FOOD_POINTS`): a file may repeat it, another value is refused with the reason. */
   foodReserve: z.literal(ENOUGH_FOOD_POINTS, { error: `foodReserve is fixed at ${ENOUGH_FOOD_POINTS} for every character now: delete the line` }).optional(),
-  /** Derived from `username` (`derivedId`); a file that still carries it must carry the derived value (superRefine). */
+  /** The username; a file that still carries it may hold the username or an old lower-case form of it (superRefine). */
   id: z.unknown().optional(),
   username: z.string().regex(USERNAME_PATTERN, "a valid Minecraft username"),
   /** Derived from `username` (the name it logs in with); a file that still carries it must carry that value. */
@@ -169,11 +164,12 @@ export const personaSchema = z.strictObject({
   /** Removed (owner 2026-12-22): models are the process's. An empty object parses, and the parsed persona holds one; anything else is refused. */
   models: z.record(z.string(), z.unknown(), { error: MODELS_GONE }).refine((models) => Object.keys(models).length === 0, { error: MODELS_GONE }).optional(),
 }).superRefine((file, ctx) => {
-  // Only once the username is valid: an issue about id would otherwise name a derived value the file cannot have.
+  // Only once the username is valid: an issue about id would otherwise name a value the file cannot have.
   if (typeof file.username !== "string" || !USERNAME_PATTERN.test(file.username)) return;
-  const id = derivedId(file.username);
-  if (file.id !== undefined && file.id !== id) {
-    ctx.addIssue({ code: "custom", path: ["id"], message: `id is derived from username ("${id}") now: delete the line` });
+  // The username, or its old lower-case form (`dark_knight`, `dark-knight`): the files of the earlier cuts still carry one.
+  const forms = [file.username, file.username.toLowerCase(), file.username.toLowerCase().replaceAll("_", "-")];
+  if (file.id !== undefined && (typeof file.id !== "string" || !forms.includes(file.id))) {
+    ctx.addIssue({ code: "custom", path: ["id"], message: `id is the username ("${file.username}") now: delete the line` });
   }
   const shown = file.displayName === undefined ? undefined : z.string().safeParse(file.displayName);
   if (shown !== undefined && (!shown.success || shown.data.trim() !== file.username)) {
@@ -187,7 +183,7 @@ export const personaSchema = z.strictObject({
     ...persona,
     // The file's food reserve is dropped: the parsed type keeps `foodReserve?: number` for the readers, never set by a parse.
     ...({} as { foodReserve?: number }),
-    id: derivedId(persona.username),
+    id: persona.username,
     displayName: persona.username,
     models: {} as Partial<Record<Tier, string>>,
     settings: {

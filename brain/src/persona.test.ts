@@ -38,7 +38,7 @@ test("a file may repeat the fixed food reserve and sets no other", () => {
 test("the personas are valid and build in a shipped style", noPersonas, async () => {
   for (const name of ["ayla", "vex", "real-world/ayla", "real-world/vex"]) {
     const persona = await loadPersona(fileURLToPath(new URL(`${name}.json`, PERSONAS)));
-    assert.equal(persona.id, name.split("/").at(-1));
+    assert.equal(persona.username.toLowerCase(), name.split("/").at(-1));
     assert.ok(persona.style !== undefined && STYLES.has(persona.style), `${name} style ${persona.style}`);
   }
 });
@@ -372,7 +372,7 @@ test("every packaged persona file loads", async () => {
 });
 
 const bare = { username: "Dark_Knight", stance: "companion", description: "d", voice: "v" };
-const named = { ...bare, id: "dark-knight", displayName: "Dark_Knight" };
+const named = { ...bare, id: "Dark_Knight", displayName: "Dark_Knight" };
 
 function issuesOf(file: unknown): { path: PropertyKey[]; message: string }[] {
   const result = personaSchema.safeParse(file);
@@ -381,22 +381,23 @@ function issuesOf(file: unknown): { path: PropertyKey[]; message: string }[] {
 
 test("id and displayName come from the username", () => {
   const parsed = personaSchema.parse(bare);
-  assert.equal(parsed.id, "dark-knight");
+  assert.equal(parsed.id, "Dark_Knight");
   assert.equal(parsed.displayName, "Dark_Knight");
 });
 
-test("an id and displayName a file still carries must be the derived ones", () => {
+test("an id and displayName a file still carries must be the username, or its old lower-case form", () => {
   const parsed = personaSchema.parse(named);
-  assert.equal(parsed.id, "dark-knight");
+  assert.equal(parsed.id, "Dark_Knight");
   assert.equal(parsed.displayName, "Dark_Knight");
-  const badId = issuesOf({ ...named, id: "dark_knight" });
-  assert.equal(badId.length, 1);
-  assert.deepEqual(badId[0]?.path, ["id"]);
-  assert.equal(badId[0]?.message, 'id is derived from username ("dark-knight") now: delete the line');
-  const numberId = issuesOf({ ...named, id: 5 });
-  assert.equal(numberId.length, 1, "a non-string id is refused too");
-  assert.deepEqual(numberId[0]?.path, ["id"]);
-  assert.equal(numberId[0]?.message, 'id is derived from username ("dark-knight") now: delete the line');
+  for (const id of ["dark_knight", "dark-knight"]) {
+    assert.equal(personaSchema.parse({ ...named, id }).id, "Dark_Knight", `${id} parses to the username`);
+  }
+  for (const id of ["DARK_KNIGHT", "knight", 5]) {
+    const issues = issuesOf({ ...named, id });
+    assert.equal(issues.length, 1, `${String(id)} is refused`);
+    assert.deepEqual(issues[0]?.path, ["id"]);
+    assert.equal(issues[0]?.message, 'id is the username ("Dark_Knight") now: delete the line');
+  }
   const badName = issuesOf({ ...named, displayName: "Knight" });
   assert.equal(badName.length, 1);
   assert.deepEqual(badName[0]?.path, ["displayName"]);

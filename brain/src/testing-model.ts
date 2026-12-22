@@ -10,7 +10,7 @@ import type { Scoring } from "./relations/types.ts";
 
 export function testPersona(overrides: Partial<Persona> = {}): Persona {
   return {
-    id: "ayla",
+    id: "Ayla",
     username: "Ayla",
     displayName: "Ayla",
     stance: "companion",
