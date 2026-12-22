@@ -100,8 +100,8 @@ export const breedAnimalsOutcomes = {
   /** `nearest` is given only when no grown one is in range: the clause then names the nearest grown one the call may use. */
   noPair: (animal: string, adults: number, young: number, within?: BreedWithin, nearest?: NearestGrownAnimal) =>
     (within === undefined
-      ? `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} within ${BREED_RANGE} blocks; two grown ones within ${PAIR_RANGE} blocks of each other that have not just bred or been fed are needed`
-      : `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} inside the box ${whereOf(within.min)} to ${whereOf(within.max)}, within ${BREED_RANGE} blocks of you; two grown ones inside it within ${PAIR_RANGE} blocks of each other that have not just bred or been fed are needed`)
+      ? `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} within ${BREED_RANGE} blocks; two grown ones within ${PAIR_RANGE} blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed`
+      : `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} inside the box ${whereOf(within.min)} to ${whereOf(within.max)}, within ${BREED_RANGE} blocks of you; two grown ones inside it within ${PAIR_RANGE} blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed`)
     + (nearest === undefined ? "" : nearestGrownClause(animal, nearest, within !== undefined)),
   unreachable: (animal: string, at: BreedPosition, reason: string, fed: number) =>
     `[BREED_UNREACHABLE] could not reach the ${animal} at ${whereOf(at)}: ${reason}; fed ${fed}`,

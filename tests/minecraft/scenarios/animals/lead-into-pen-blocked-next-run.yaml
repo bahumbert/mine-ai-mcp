@@ -6,7 +6,7 @@ description: >-
   Spec 2026-12-21 D4 (ranching-r3-fixes Task 5): a bring stopped inside its pen shuts the gates it opened, and the next walk
   finds them shut. The pen of the lead-into-pen scene (5x5, two shut gates on its west side, two grown cows 6 blocks west of
   it, 8 wheat) gets a stone block on its floor at x 18, so the walk in stops near x 17 and lead_animals fails
-  [LEAD_PEN_BLOCKED] with both gates left open (the food still in the hand, so the cows follow). Then the bot equips dirt
+  [LEAD_PEN_BLOCKED] and its stop shuts both gates it opened (the food still in the hand, so the cows follow). Then the bot equips dirt
   (the cows stop following) and navigates 6 blocks west of the gates. Witnesses, each latched on the one before it: A both
   gates read open at some tick (the bring opened them); B after A, both gates read shut (the stopped bring shut them, or the
   navigate after it did). The goal also needs both gates shut at completion. Red on the code before plan

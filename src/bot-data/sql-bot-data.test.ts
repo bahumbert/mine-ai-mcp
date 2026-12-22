@@ -11,7 +11,7 @@ import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnosti
 import type { BotDataScope } from "./bot-data-identity.js";
 import { closeSqlDatabase, SqlBotData, sqlWrite } from "./sql-bot-data.js";
 import { ProtectedRegionStore } from "./protected-regions.js";
-import { persistentBotData } from "../test-support/bot-data.js";
+import { persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
 import { queryBotData } from "../actions/query-bot-data/query-bot-data.js";
 
@@ -191,10 +191,10 @@ test("waits for a transient database lock while configuring persistent storage",
   // The locked and reopened file is a copy of a closed store's: under Bun the closed store's own connection can stay
   // open, with its shared lock, until a later garbage collection (seen in a test process of 56 files before this one,
   // reports/2026-12-21-lock-test-analysis.md), and the locker then fails at once with "database is locked".
-  const seeds = persistentBotData(t);
+  const seeds = persistentBotData(t, { directory: tmpfsDirectory() });
   const seed = seeds.open("locked-startup");
   seed.close();
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const file = path.join(storage.root, path.relative(seeds.root, persistentFile(seed)));
   mkdirSync(path.dirname(file), { recursive: true });
   const copier = new DatabaseSync(persistentFile(seed));

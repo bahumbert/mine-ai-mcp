@@ -323,7 +323,7 @@ for (const tps of RATES) {
     assert.ok(!uses.heard.some((use) => use.endsWith(" open")), "no shut use was sent");
   });
 
-  test(`a walk in that a wall stops ends with the feet and what the call holds, and says the gates are open ${rate}`, async () => {
+  test(`a walk in that a wall stops ends with the feet and what the call holds, and says the gates are shut ${rate}`, async () => {
     using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone" } });
     using uses = gateUses(f);
     const result = await f.runWith(leadIntoPen, penRequest());

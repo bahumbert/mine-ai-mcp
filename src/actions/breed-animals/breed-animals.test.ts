@@ -185,7 +185,7 @@ test("no pair: the grown and young counts within 16 blocks, and the pair rule in
   assert.equal(result.status, "failed");
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 2 grown and 1 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed",
+    "[BREED_NO_PAIR] 2 grown and 1 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed",
   );
   assert.deepEqual(f.sent(), []);
   assert.equal(f.walks(), 0);
@@ -666,14 +666,14 @@ test("within counts the box: the grown and young counts and the pair rule name i
   assert.equal(result.status, "failed");
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 1 grown and 1 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed",
+    "[BREED_NO_PAIR] 1 grown and 1 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed",
   );
   assert.deepEqual(f.sent(), []);
 });
 
 // Plan 2026-12-19-pf1-live-fixes Task 4: a refusal with no grown animal within 16 blocks names the nearest grown one loaded.
-const NO_PAIR_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed";
-const NO_PAIR_BOX_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed";
+const NO_PAIR_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed";
+const NO_PAIR_BOX_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed";
 
 test("no grown cow within 16: the nearest grown one loaded is named by its distance and cell", async () => {
   using f = farm({ entities: { [COW_A]: cowAt(40.5) } });
@@ -695,7 +695,7 @@ test("one grown cow in range with no partner: today's text, no clause", async ()
   const result = await f.run({ animal: "cow" });
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed",
+    "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed",
   );
 });
 
@@ -711,7 +711,7 @@ test("within: a grown cow inside the box beyond 16 blocks is named as inside the
   const result = await f.run({ animal: "cow", within: { min: { x: 30, y: 64, z: -2 }, max: { x: 45, y: 65, z: 2 } } });
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 30 64 -2 to 45 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed; the nearest grown cow loaded inside the box is 40 blocks away at x=40 y=64 z=0",
+    "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 30 64 -2 to 45 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred, nor been refused or fed in the last 30 seconds, are needed; the nearest grown cow loaded inside the box is 40 blocks away at x=40 y=64 z=0",
   );
 });
 

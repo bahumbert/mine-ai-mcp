@@ -13,7 +13,7 @@ import {
 import { SqlBotData } from "./sql-bot-data.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
-import { captureStderr } from "../test-support/stderr.js";
+import { captureStderr, settleWrites } from "../test-support/stderr.js";
 import { familyIndexOf } from "../world/item-families.js";
 
 /** The placement record with the families of a fake 1.21.4 server, the way the placers pass `familyIndexOf(bot)`. */
@@ -237,9 +237,9 @@ test("a store that refuses the write loses the record, never throws into the pla
   data.close();
 
   assert.doesNotThrow(() => recordPlacedContainer(data, placer(), placedBlock("chest")));
-  await new Promise((resolve) => setImmediate(resolve)); // the refusal is logged once the run settles
+  await settleWrites(); // the refusal is logged once the run settles
   assert.doesNotThrow(() => recordPlacedContainer(data, placer(), placedBlock("chest")));
-  await new Promise((resolve) => setImmediate(resolve));
+  await settleWrites();
 
   assert.equal(lines.length, 1, lines.join(""));
   assert.match(lines[0]!, /^\[placed-containers\] /u);

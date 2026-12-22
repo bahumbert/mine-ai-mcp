@@ -11,6 +11,7 @@ import { holdBotDataRuns, temporaryBotData } from "../test-support/bot-data.js";
 import { saveNoteOp } from "../bot-data/operations/notes.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { confirmFakeDigs } from "../test-support/life-saving-placements.js";
+import { captureStderr, settleWrites } from "../test-support/stderr.js";
 import * as placements from "./life-saving-placements.js";
 import { regionChangeRefusal, setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
 import { isBurning, isInFire, isInLava } from "../survival/perception/body.js";
@@ -132,7 +133,7 @@ test("a left placement's note does not hold the removal", async () => {
   assert.equal(data.read("SELECT * FROM notes").length, 1, "the note is written once");
 });
 
-test("a note that fails to write does not throw out of the removal: the attempt stays left and stderr names the failure", async () => {
+test("a note that fails to write does not throw out of the removal: the attempt stays left and stderr names the failure", async (t) => {
   const { bot, clock } = scene();
   using data = temporaryBotData();
   using _timers = clock.install();
@@ -143,27 +144,18 @@ test("a note that fails to write does not throw out of the removal: the attempt 
   });
   bot.entity.position.x = -4;
   placements.recordLifeSavingPlacement(bot, CELL, "block");
-  const written: string[] = [];
-  const stderrWrite = process.stderr.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => {
-    written.push(String(chunk));
-    return true;
-  }) as typeof process.stderr.write;
-  try {
-    const result = await clock.settle(remove(bot), 32_000, 1_000);
-    assert.equal(result.removed.length, 0);
-    assert.equal(result.left.length, 1, "the failed note leaves the attempt left; the removal does not throw");
-    hold.release();
-    await hold.committed;
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(
-      written.filter((line) => line.includes("[minecraft-bot-data]")),
-      ["[minecraft-bot-data] note-save failed: disk full\n"],
-    );
-    assert.equal(data.read("SELECT * FROM notes").length, 0);
-  } finally {
-    process.stderr.write = stderrWrite;
-  }
+  const written = captureStderr(t);
+  const result = await clock.settle(remove(bot), 32_000, 1_000);
+  assert.equal(result.removed.length, 0);
+  assert.equal(result.left.length, 1, "the failed note leaves the attempt left; the removal does not throw");
+  hold.release();
+  await hold.committed;
+  await settleWrites();
+  assert.deepEqual(
+    written.filter((line) => line.includes("[minecraft-bot-data]")),
+    ["[minecraft-bot-data] note-save failed: disk full\n"],
+  );
+  assert.equal(data.read("SELECT * FROM notes").length, 0);
 });
 
 test("a changed block or dimension is never dug, and one bot cannot consume another bot's ledger", async () => {

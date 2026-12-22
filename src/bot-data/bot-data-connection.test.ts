@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { persistentBotData } from "../test-support/bot-data.js";
+import { persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
 
 test("closing a store frees its file for an exclusive lock, in a fresh process", (t) => {
   // A fresh process: after many test files in one process, Bun can keep a closed store's connection open until a later
   // collection (reports/2026-12-21-lock-test-analysis.md), so the shared test process cannot assert this.
-  const { root } = persistentBotData(t);
+  const { root } = persistentBotData(t, { directory: tmpfsDirectory() });
   const script = `
     const { DatabaseSync } = await import("node:sqlite");
     const { SqlBotData } = await import(${JSON.stringify(new URL("./sql-bot-data.ts", import.meta.url).href)});
