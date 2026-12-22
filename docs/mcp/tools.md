@@ -1172,8 +1172,12 @@ whole batch at that table, and collect it before returning. This mode requires
 a table already in inventory, even if one exists nearby; otherwise it returns
 `WORKSTATION_NOT_CARRIED`. The `workstation` receipt records the placed position
 and whether pickup was observed. Failed crafting also attempts pickup. If
-pickup fails, the call cannot succeed and reports `WORKSTATION_NOT_RECOVERED`.
+pickup fails, the result reports `WORKSTATION_NOT_RECOVERED`.
 Cancellation releases control promptly and can leave the table behind.
+
+A table or furnace set down inside the bot's own home plot is the exception: it
+goes under the roof first, never by the door, is not picked up, and stays there
+for later use. The receipt then carries `keptAtHome: true`.
 
 A temporary furnace also requires a carried harvest tool; otherwise
 `WORKSTATION_NO_HARVEST_TOOL` refuses before placement.

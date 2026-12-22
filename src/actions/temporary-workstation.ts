@@ -10,6 +10,7 @@ import {
   STANDING_SPOT_RADIUS,
   type NearbyPlacement,
 } from "../world/nearby-placement.js";
+import { homePlotAt } from "../world/protected-regions.js";
 import type { WorldBlock } from "../world/placement.js";
 import { collectBlock } from "./collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "./collect-block/contract.js";
@@ -20,13 +21,15 @@ export const temporaryWorkstationInputSchema = z
   .boolean()
   .optional()
   .describe(
-    "Place a workstation already in inventory for this call, then collect it before returning. Fails if none is carried. Cancellation can leave the workstation behind.",
+    "Place a workstation already in inventory for this call, then collect it before returning; one set down inside your home plot stays there for later use. Fails if none is carried. Cancellation can leave the workstation behind.",
   );
 
 export const workstationEvidenceSchema = z.strictObject({
   block: z.enum(["crafting_table", "furnace"]),
   position: z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() }),
   recovered: z.boolean(),
+  /** True when the station was set down inside the bot's home plot and left there for later use (not picked up). */
+  keptAtHome: z.boolean().optional(),
 });
 
 type WorkstationEvidence = z.output<typeof workstationEvidenceSchema>;
@@ -167,6 +170,25 @@ async function setWorkstationDown(
     : { position: placement.position, block: null, placementError: placement.error };
 }
 
+/** Picks the station back up and says whether it is gone, or why it is not. */
+async function pickUpWorkstation(
+  bot: Bot,
+  name: WorkstationName,
+  position: Vec3,
+  context: ActionContext,
+  operations: WorkstationOperations,
+): Promise<{ recovered: boolean; recoveryError: string }> {
+  try {
+    const collected = await operations.collect(name, position, context);
+    const remaining = bot.blockAt(position);
+    if (collected.status !== "succeeded") return { recovered: false, recoveryError: collected.error };
+    const recovered = remaining !== null && remaining.name !== name;
+    return { recovered, recoveryError: recovered ? "" : "Removal of the placed workstation was not observed." };
+  } catch (cause) {
+    return { recovered: false, recoveryError: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
 /**
  * Own only this request's placed block; a failed operation still returns its workstation. An attempt a reflex aborts
  * leaves the block standing in `hold`, and the next attempt of the same request reuses it.
@@ -184,6 +206,8 @@ export async function useTemporaryWorkstation<Evidence extends object>(
   const setDown = await setWorkstationDown(bot, name, context, operations, hold);
   if (typeof setDown === "string") return failure(setDown);
   const { position } = setDown;
+  // A station in the bot's own home plot stays there for later use (plan 2026-12-21-land-plots-w3 Task 14a).
+  const keptAtHome = homePlotAt(bot, position) !== null;
   let result: ActionResult & Evidence;
   let recovered = false;
   let recoveryError = "";
@@ -197,28 +221,23 @@ export async function useTemporaryWorkstation<Evidence extends object>(
   } finally {
     // Cancellation hands the body to the session/reflex. Do not move after that handoff.
     if (!context.signal?.aborted) {
-      try {
-        const collected = await operations.collect(name, position, context);
-        const remaining = bot.blockAt(position);
-        recovered = collected.status === "succeeded" && remaining !== null && remaining.name !== name;
-        if (collected.status !== "succeeded") recoveryError = collected.error;
-        else if (!recovered) recoveryError = "Removal of the placed workstation was not observed.";
-      } catch (cause) {
-        recoveryError = cause instanceof Error ? cause.message : String(cause);
-      }
+      if (!keptAtHome) ({ recovered, recoveryError } = await pickUpWorkstation(bot, name, position, context, operations));
       // The request ends here whatever the recovery found: nothing is left for a later attempt to reuse.
       if (!context.signal?.aborted) forgetPlacement(hold);
     }
   }
   // An abort after the work was done is not the work failing: a succeeded answer carries it (and the station left standing) as `afterGoal`.
   if (result.status !== "succeeded") context.signal?.throwIfAborted();
-  const workstation = { block: name, position: { x: position.x, y: position.y, z: position.z }, recovered };
+  const workstation = { block: name, position: { x: position.x, y: position.y, z: position.z }, recovered, ...(keptAtHome ? { keptAtHome } : {}) };
   const cut = context.signal?.aborted ? abortReasonText(context.signal.reason) : undefined;
-  if (recovered && cut === undefined) return { ...result, workstation };
-  const error = `[WORKSTATION_NOT_RECOVERED] ${name} at ${position}: ${recoveryError || "the request was cut before it was picked up."}`;
-  if (result.status !== "succeeded") return { ...result, workstation, error: `${result.error} ${error}` };
+  // A station kept at home is what was meant: after a success it is no `afterGoal`, which reads as a fault.
+  if (cut === undefined && (recovered || (keptAtHome && result.status === "succeeded"))) return { ...result, workstation };
+  const note = keptAtHome
+    ? `${name} left at home at ${position.x}, ${position.y}, ${position.z} for later use.`
+    : `[WORKSTATION_NOT_RECOVERED] ${name} at ${position}: ${recoveryError || "the request was cut before it was picked up."}`;
+  if (result.status !== "succeeded") return { ...result, workstation, error: `${result.error} ${note}` };
   const said = result.afterGoal ?? "";
-  return { ...result, workstation, afterGoal: [said, cut && !said.includes(cut) ? cut : "", recovered ? "" : error].filter(Boolean).join(" ") };
+  return { ...result, workstation, afterGoal: [said, cut && !said.includes(cut) ? cut : "", note].filter(Boolean).join(" ") };
 }
 
 /** The words of an abort's reason, for a result that says what came after the goal (never empty: an empty text would say nothing). */
@@ -228,8 +247,7 @@ export function abortReasonText(reason: unknown): string {
 
 export function formatWorkstation(workstation?: WorkstationEvidence): string[] {
   if (!workstation) return [];
-  const { block, position, recovered } = workstation;
-  return [
-    `- Temporary ${block} at ${position.x}, ${position.y}, ${position.z}: ${recovered ? "collected back into inventory" : "not recovered"}`,
-  ];
+  const { block, position, recovered, keptAtHome } = workstation;
+  const state = keptAtHome ? "left at home for later use" : recovered ? "collected back into inventory" : "not recovered";
+  return [`- Temporary ${block} at ${position.x}, ${position.y}, ${position.z}: ${state}`];
 }

@@ -128,7 +128,9 @@ const bedSleepsNow = (bot: Bot) => isBedSleepTime(bot.time.timeOfDay) || (bot.is
  */
 function answerRefusedPlacement(bot: Bot, placement: RefusedBedPlacement): BedAvailability {
   if (placement.reason === "placement_failed") return { kind: "failed", error: sleepOutcomes.placementFailed(placement.error) };
-  const fullZone = placement.reason === "no_footprint" && usableSafeZoneAt(bot, bot.entity.position.floored()) !== null;
+  // In a zone the bot may use, the zone is not what is missing: its ground is full, or the home rule refused what it holds.
+  const fullZone = (placement.reason === "no_footprint" || placement.misses.home_refused > 0)
+    && usableSafeZoneAt(bot, bot.entity.position.floored()) !== null;
   const refusal = fullZone
     ? sleepOutcomes.placementFailed(placement.error)
     : sleepOutcomes.noSafeZone(placement.origins, describeBedMisses(placement.misses), bedSleepsNow(bot));

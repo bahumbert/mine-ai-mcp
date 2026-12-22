@@ -1,10 +1,13 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { cellIntersectsPlayerBody } from "../utils/index.js";
-import { isDryPlacementSite, isLiquid, supportsFlatPlacement } from "./block-classification.js";
+import { cellIntersectsPlayerBody, cellKey } from "../utils/index.js";
+import { isAir, isDryPlacementSite, isLiquid, supportsFlatPlacement } from "./block-classification.js";
+import { tagsOf } from "./block-tags.js";
+import { coverOver } from "./cover.js";
 import { placeBlock, findPlacementSupport, type WorldBlock } from "./placement.js";
 import { chestOpeningObstruction } from "./chest-clearance.js";
-import { anyRegionAt, foreignRegionAt } from "./protected-regions.js";
+import { hasItemFamily } from "./item-families.js";
+import { anyRegionAt, foreignRegionAt, homePlotAt, regionHolds, type ProtectedRegion } from "./protected-regions.js";
 import { CRAFTING_STATION } from "./workstations.js";
 
 /** Vanilla block-interaction reach, measured from the bot's feet cell like every other placement here. */
@@ -25,10 +28,139 @@ interface PlacementCell {
   readonly face: Vec3;
 }
 
+/** A cell's rank: lower is tried first; null refuses the cell. */
+type CellRank = (cell: Vec3) => number | null;
+
+/** Where the bot stands, or would stand: its feet cell and its body position. */
+interface Standing {
+  readonly feet: Vec3;
+  readonly body: Vec3;
+}
+
+/**
+ * A home plot the bot stands in, read for one synchronous choice of a cell: its door (the plot's centre cell), which of
+ * its cells are under a roof and the walk over the door's row.
+ */
+export interface HomeGround {
+  readonly region: ProtectedRegion;
+  readonly door: Vec3;
+  readonly underRoof: (cell: Vec3) => boolean;
+  readonly doorRow: DoorRow;
+}
+
+/**
+ * The plot's columns on the door's row, numbered along x first: where the walk starts (the door's column and its four
+ * sides: a shut door is solid, the cells beside it are still the way in) and which columns it reaches (1).
+ */
+interface DoorRow {
+  readonly width: number;
+  readonly starts: readonly number[];
+  readonly reached: Uint8Array;
+  readonly count: number;
+}
+
+function columnOf(region: ProtectedRegion, x: number, z: number): number {
+  return x - region.min.x + (z - region.min.z) * (region.max.x - region.min.x + 1);
+}
+
+/** The columns side steps from `starts` reach over the open ones, in rows of `width` columns. */
+function walkColumns(width: number, size: number, starts: readonly number[], isOpen: (column: number) => boolean): { reached: Uint8Array; count: number } {
+  const reached = new Uint8Array(size);
+  const next: number[] = [];
+  let count = 0;
+  const enter = (column: number) => {
+    if (reached[column] !== 0 || !isOpen(column)) return;
+    reached[column] = 1;
+    count += 1;
+    next.push(column);
+  };
+  starts.forEach(enter);
+  for (let column = next.pop(); column !== undefined; column = next.pop()) {
+    if (column % width > 0) enter(column - 1);
+    if (column % width < width - 1) enter(column + 1);
+    if (column >= width) enter(column - width);
+    if (column + width < size) enter(column + width);
+  }
+  return { reached, count };
+}
+
+/** Each cell's answer is worked out once: for one synchronous choice, in which nothing changes. */
+function oncePerCell<T>(answer: (cell: Vec3) => T): (cell: Vec3) => T {
+  const known = new Map<string, T>();
+  return (cell) => {
+    const key = cellKey(cell);
+    let value = known.get(key);
+    if (value === undefined) known.set(key, (value = answer(cell)));
+    return value;
+  };
+}
+
+/** The home plot holding the feet cell, its door's row walked; null when the feet are not in the bot's home plot. */
+export function homeGround(bot: Bot, feet: Vec3): HomeGround | null {
+  const region = homePlotAt(bot, feet);
+  if (region?.plot === undefined) return null;
+  const door = new Vec3(region.plot.centre.x, region.plot.centre.y, region.plot.centre.z);
+  const read = oncePerCell((cell) => bot.blockAt(cell));
+  // A solid non-leaf block above the cell, inside the plot's rows (the shared rule of `cover.ts`). An unloaded block
+  // above is not read as roof: the cell then ranks as open.
+  const underRoof = oncePerCell((cell) =>
+    coverOver(
+      (x, y, z) => {
+        const block = read(new Vec3(x, y, z));
+        return block === null ? null : { solid: block.boundingBox === "block", tags: tagsOf(block.name, bot.version) };
+      },
+      cell,
+      region.max.y,
+    ));
+  const width = region.max.x - region.min.x + 1;
+  const size = width * (region.max.z - region.min.z + 1);
+  const starts = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => columnOf(region, door.x + dx!, door.z + dz!));
+  // Feet and head both air: a player walks through the column.
+  const walkable = (column: number) => {
+    const cell = new Vec3(region.min.x + (column % width), door.y, region.min.z + Math.floor(column / width));
+    return isAir(read(cell)) && isAir(read(cell.offset(0, 1, 0)));
+  };
+  return { region, door, underRoof, doorRow: { width, starts, ...walkColumns(width, size, starts, walkable) } };
+}
+
+/**
+ * Whether blocks in `cells` cut a column the door reaches now off from it: a block on the door's row, or at its head
+ * height, closes its column. Reads no block: the walk goes again over the columns already reached.
+ */
+function cutsOffFromDoor(ground: HomeGround, cells: readonly Vec3[]): boolean {
+  const { width, starts, reached, count } = ground.doorRow;
+  const closed = new Set(cells
+    .filter((cell) => cell.y === ground.door.y || cell.y === ground.door.y + 1)
+    .map((cell) => columnOf(ground.region, cell.x, cell.z)));
+  let taken = 0;
+  for (const column of closed) taken += reached[column]!;
+  if (taken === 0) return false;
+  const after = walkColumns(width, reached.length, starts, (column) => reached[column] === 1 && !closed.has(column));
+  return after.count < count - taken;
+}
+
+/**
+ * The rank of cells (one cell, or the two of a bed) for a bot in its home plot: 0 under a roof, 1 in the open inside the
+ * plot, 2 outside every region, 3 outside the plot in the bot's own region; null refuses them. Refused: a cell in the
+ * door's 3 x 3 columns, a foreign region's cell, and a roofed cell whose filling cuts off a column the door reached
+ * (plan 2026-12-21-land-plots-w3 Task 14a).
+ */
+export function homeRank(bot: Bot, ground: HomeGround, cells: readonly Vec3[]): number | null {
+  if (cells.some((cell) => Math.abs(cell.x - ground.door.x) <= 1 && Math.abs(cell.z - ground.door.z) <= 1)) return null;
+  // Asked inside the plot too: another owner's box may be made over it, and the placement core refuses that cell.
+  if (cells.some((cell) => foreignRegionAt(bot, cell) !== null)) return null;
+  if (!cells.every((cell) => regionHolds(ground.region, cell.x, cell.y, cell.z))) {
+    return cells.some((cell) => anyRegionAt(bot, cell) !== null) ? 3 : 2;
+  }
+  const roofed = cells.map((cell) => ground.underRoof(cell));
+  if (roofed.some(Boolean) && cutsOffFromDoor(ground, cells)) return null;
+  return roofed.every(Boolean) ? 0 : 1;
+}
+
 /**
  * The nearest clear cell around the bot with a solid neighbour to place
- * against, floor-supported cells before wall-supported ones at the same
- * distance.
+ * against, lowest rank first, then floor-supported cells before wall-supported
+ * ones at the same distance.
  *
  * The seventh playthrough carried a crafting table it could not put down
  * for three calls running while a floor cell was demanded: a tunnel face
@@ -39,13 +171,11 @@ function chooseCell(
   bot: Bot,
   itemName: string,
   maxRadius: number,
-  /** False: cells outside every region only. True: the bot's own regions' cells too; another owner's never. */
-  allowOwnRegions: boolean,
-  /** Where the bot stands, or would stand: its feet cell and its body position. */
-  from: { readonly feet: Vec3; readonly body: Vec3 } = { feet: bot.entity.position.floored(), body: bot.entity.position },
+  rank: CellRank,
+  from: Standing,
 ): PlacementCell | null {
   const { feet, body } = from;
-  let chosen: { readonly cell: PlacementCell; readonly distance: number; readonly onFloor: boolean } | null = null;
+  let chosen: { readonly cell: PlacementCell; readonly distance: number; readonly onFloor: boolean; readonly tier: number } | null = null;
   for (let dx = -maxRadius; dx <= maxRadius; dx += 1) {
     for (let dz = -maxRadius; dz <= maxRadius; dz += 1) {
       for (const dy of SEARCH_HEIGHTS) {
@@ -54,21 +184,53 @@ function chooseCell(
         if (distance > NEARBY_PLACEMENT_REACH || cellIntersectsPlayerBody(position, body)) continue;
         if (!isDryPlacementSite(bot.blockAt(position), bot.version)) continue;
         if (chestOpeningObstruction(bot, itemName, position)) continue;
-        if ((allowOwnRegions ? foreignRegionAt(bot, position) : anyRegionAt(bot, position)) !== null) continue;
         const placement = findPlacementSupport(bot, position, supportsFlatPlacement);
-        if (placement) {
-          const { support, face } = placement;
-          const onFloor = face.y === 1;
-          const better =
-            chosen === null ||
-            distance < chosen.distance - 1e-9 ||
-            (Math.abs(distance - chosen.distance) < 1e-9 && onFloor && !chosen.onFloor);
-          if (better) chosen = { cell: { position, support, face }, distance, onFloor };
-        }
+        if (!placement) continue;
+        const tier = rank(position);
+        if (tier === null) continue;
+        const { support, face } = placement;
+        const onFloor = face.y === 1;
+        const better =
+          chosen === null ||
+          tier < chosen.tier ||
+          (tier === chosen.tier && distance < chosen.distance - 1e-9) ||
+          (tier === chosen.tier && Math.abs(distance - chosen.distance) < 1e-9 && onFloor && !chosen.onFloor);
+        if (better) chosen = { cell: { position, support, face }, distance, onFloor, tier };
       }
     }
   }
   return chosen?.cell ?? null;
+}
+
+/** Outside every region: the first pass of the chooser, the bot's own regions left for the second. */
+const outsideEveryRegion = (bot: Bot): CellRank => (cell) => (anyRegionAt(bot, cell) === null ? 0 : null);
+/** Anywhere but another owner's region: the second pass. */
+const notForeign = (bot: Bot): CellRank => (cell) => (foreignRegionAt(bot, cell) === null ? 0 : null);
+
+/** Furniture the bot puts down at home first: a station (crafting table, furnace) or a storage block (chest, shulker box). */
+function isHomeFurniture(bot: Bot, itemName: string): boolean {
+  return hasItemFamily(bot, itemName, "station") || hasItemFamily(bot, itemName, "storage");
+}
+
+/**
+ * The one rule for the cell a carried block goes to from a standing position. At home a table, a furnace or a chest goes
+ * under the roof first, then in the open plot, then outside (plan 2026-12-21-land-plots-w3 Task 14a). Elsewhere: outside
+ * every protected region first, the bot's own included: a block put down there could not be taken back up (live
+ * 2026-10-02: a crafting table left in the doorway of her own house). Inside its own region only when nothing else is
+ * free; inside another owner's never (the placement core refuses it as well, ADR-012). A home plot is read once for all
+ * the positions asked.
+ */
+function nearbyCellChooser(bot: Bot, itemName: string) {
+  const furniture = isHomeFurniture(bot, itemName);
+  let home: HomeGround | null = null;
+  return (maxRadius: number, from: Standing = { feet: bot.entity.position.floored(), body: bot.entity.position }): PlacementCell | null => {
+    const plot = furniture ? homePlotAt(bot, from.feet) : null;
+    if (plot === null) {
+      return chooseCell(bot, itemName, maxRadius, outsideEveryRegion(bot), from) ?? chooseCell(bot, itemName, maxRadius, notForeign(bot), from);
+    }
+    const ground = home?.region.regionId === plot.regionId ? home : (home = homeGround(bot, from.feet)!);
+    return chooseCell(bot, itemName, maxRadius, (position) => homeRank(bot, ground, [position]), from);
+  };
 }
 
 /** How far a bot is sent for a spot where a workstation fits: a few steps, not a trek. */
@@ -105,10 +267,9 @@ export function findStandingSpot(bot: Bot, maxRadius = STANDING_SPOT_RADIUS, ite
     }
   }
   spots.sort((left, right) => left.distance - right.distance);
+  const choose = nearbyCellChooser(bot, itemName);
   for (const { feet } of spots) {
-    const from = { feet, body: new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5) };
-    const found = chooseCell(bot, itemName, 3, false, from) ?? chooseCell(bot, itemName, 3, true, from);
-    if (found) return feet;
+    if (choose(3, { feet, body: new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5) })) return feet;
   }
   return null;
 }
@@ -134,10 +295,7 @@ export async function placeCarriedBlockNearby(
 ): Promise<NearbyPlacement> {
   const item = bot.inventory.items().find((candidate) => candidate.name === itemName);
   if (!item) return { kind: "no_item" };
-  // Outside every protected region first, the bot's own included: a block put down there could not be taken back
-  // up (live 2026-10-02: a crafting table left in the doorway of her own house). Inside its own region only when
-  // nothing else is free; inside another owner's never (the placement core refuses it as well, ADR-012).
-  const cell = chooseCell(bot, itemName, options.maxRadius ?? 3, false) ?? chooseCell(bot, itemName, options.maxRadius ?? 3, true);
+  const cell = nearbyCellChooser(bot, itemName)(options.maxRadius ?? 3);
   if (!cell) return { kind: "no_cell" };
   const result = await placeBlock(bot, {
     item,

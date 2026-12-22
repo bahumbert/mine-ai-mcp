@@ -5,7 +5,7 @@ import { registryNameSchema } from "../registry-name.js";
 
 export const PLACE_BLOCK = "place_block" as const;
 export const PLACE_BLOCK_DESCRIPTION =
-  "Place one carried block. With x, y, z it navigates into reach of that exact cell, which must be replaceable with adjacent solid support. Without them it picks the nearest clear cell within reach of where the bot stands that has a solid face to place against, floor first, then a wall, which is the way to put down a crafting table, furnace, or chest when the surroundings are unknown. Verifies the resulting block and inventory change.";
+  "Place one carried block. With x, y, z it navigates into reach of that exact cell, which must be replaceable with adjacent solid support. Without them it picks the nearest clear cell within reach of where the bot stands that has a solid face to place against, floor first, then a wall, which is the way to put down a crafting table, furnace, or chest when the surroundings are unknown; inside your home plot such a block goes under the roof first, never by the door. Verifies the resulting block and inventory change.";
 
 const coordinate = (axis: string) => z.number().int().safe().describe(`Absolute target block ${axis} coordinate.`);
 

@@ -4,9 +4,11 @@ import { Vec3 } from "vec3";
 import { craftingBot } from "../test-support/crafting.js";
 import { type FakeClock, createFakeClock } from "../test-support/fake-bot/index.js";
 import { startOwnPlacement, type OwnPlacement } from "../world/own-placement.js";
+import { plotBox } from "../world/plots.js";
 import type { WorldBlock } from "../world/placement.js";
+import { homePlotAt, type ProtectedRegion, setProtectedRegionsProvider } from "../world/protected-regions.js";
 import type { ActionResult } from "./action.js";
-import { useTemporaryWorkstation, type WorkstationOperations } from "./temporary-workstation.js";
+import { formatWorkstation, useTemporaryWorkstation, type WorkstationOperations } from "./temporary-workstation.js";
 
 /** A succeeded answer typed as the action's own result, so the helper's `Evidence` infers from the same type as `failure`. */
 const succeeded = (): ActionResult => ({ status: "succeeded" });
@@ -559,4 +561,86 @@ test("a workstation a reflex set down in the chosen cell before the send is not 
 
   assert.equal(result.status, "succeeded");
   assert.deepEqual(f.calls, ["place", "place", "collect"], "the request's own table was placed, the reflex's was not taken for it");
+});
+
+/** A home plot of the fixture's bot centred at (x, 64, 0): its box spans x-10..x+10. */
+function homeAt(f: ReturnType<typeof fixture>, x: number): void {
+  const box = plotBox("home", new Vec3(x, 64, 0));
+  const home: ProtectedRegion = {
+    regionId: 9, dimension: "overworld", owner: f.bot.username, label: "home", min: box.min, max: box.max,
+    plot: { kind: "home", centre: { x, y: 64, z: 0 } }, landId: null,
+  };
+  setProtectedRegionsProvider(f.bot, () => [home]);
+}
+
+test("a table set down at home is not picked up: success says nothing went wrong, a failure says where the table is", async () => {
+  for (const status of ["succeeded", "failed"] as const) {
+    const f = fixture();
+    homeAt(f, 0);
+    const result = await useTemporaryWorkstation(
+      f.bot,
+      "crafting_table",
+      {},
+      f.operations,
+      async () => {
+        f.calls.push("craft batch");
+        const outcome: ActionResult = status === "succeeded" ? { status } : { status, error: "craft failed." };
+        return outcome;
+      },
+      f.failure,
+    );
+
+    assert.deepEqual(f.calls, ["place", "craft batch"], "the table at home is not collected");
+    assert.deepEqual(result.workstation, { block: "crafting_table", position: { x: 1, y: 64, z: 0 }, recovered: false, keptAtHome: true });
+    if (result.status === "succeeded") assert.equal(result.afterGoal ?? "", "", "`afterGoal` reads as a fault");
+    else assert.equal(result.error, "craft failed. crafting_table left at home at 1, 64, 0 for later use.");
+  }
+});
+
+test("a table that lands just outside the home plot is picked up, though the bot stands inside it", async () => {
+  const f = fixture();
+  // The plot ends at x 0; the table lands at x 1.
+  homeAt(f, -10);
+  assert.ok(homePlotAt(f.bot, f.bot.entity.position.floored()), "the bot is at home");
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.workstation?.recovered, true);
+  assert.deepEqual(f.calls, ["place", "collect"]);
+});
+
+test("formatWorkstation: a table left at home says so, not collected and not 'not recovered'", () => {
+  const position = { x: 1, y: 64, z: 0 };
+  assert.deepEqual(
+    formatWorkstation({ block: "crafting_table", position, recovered: false, keptAtHome: true }),
+    ["- Temporary crafting_table at 1, 64, 0: left at home for later use"],
+  );
+  assert.deepEqual(
+    formatWorkstation({ block: "crafting_table", position, recovered: true }),
+    ["- Temporary crafting_table at 1, 64, 0: collected back into inventory"],
+  );
+  assert.deepEqual(
+    formatWorkstation({ block: "crafting_table", position, recovered: false }),
+    ["- Temporary crafting_table at 1, 64, 0: not recovered"],
+  );
+});
+
+test("a call cut after its work at home still says the station was left there, not that it was not recovered", async () => {
+  const f = fixture();
+  homeAt(f, 0);
+  const cut = new AbortController();
+  const result = await useTemporaryWorkstation(
+    f.bot,
+    "crafting_table",
+    { signal: cut.signal },
+    f.operations,
+    async () => {
+      cut.abort(new Error("a reflex took the body"));
+      return succeeded();
+    },
+    f.failure,
+  );
+
+  assert.equal(result.workstation?.keptAtHome, true);
+  assert.equal(result.status, "succeeded");
+  assert.match(result.afterGoal ?? "", /a reflex took the body.*crafting_table left at home at 1, 64, 0 for later use\./);
+  assert.doesNotMatch(result.afterGoal ?? "", /WORKSTATION_NOT_RECOVERED/);
 });

@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { hasItemFamily } from "../../world/item-families.js";
 import { tagsOf } from "../../world/block-tags.js";
+import { homeGround, homeRank } from "../../world/nearby-placement.js";
 import {
   type FlatPlacementMiss,
   placeBlock,
@@ -16,8 +17,11 @@ interface BedCandidate {
   readonly direction: Vec3;
 }
 
-/** Why a footprint is no bed site: the flat search's refusals, then the caller's gate. */
-export type BedPlacementMiss = FlatPlacementMiss | "outside_safe_zone";
+/**
+ * Why a footprint is no bed site: the flat search's refusals, then the caller's gate (`outside_safe_zone`), then the home
+ * rule (`home_refused`: the door's cells, a cut-off passage, a foreign region's cell at home).
+ */
+export type BedPlacementMiss = FlatPlacementMiss | "outside_safe_zone" | "home_refused";
 
 /** What a search that left no footprint to try saw: the footprints searched, and how many each rule refused. */
 export interface BedSearchRefusals {
@@ -53,6 +57,7 @@ const MISS_WORDS: Record<BedPlacementMiss, string> = {
   blocked: "blocked",
   unsupported: "without a full block under",
   outside_safe_zone: "outside a safe zone",
+  home_refused: "refused at home",
 };
 
 /** The beds tag: the game's own grouping of every bed block, one per colour. */
@@ -72,7 +77,8 @@ export function isBedBlock(bot: Bot, name?: string | null): boolean {
 
 /**
  * Describe bed meaning around the generic supported footprint search, summing its refusals over the four directions. The
- * candidates are those `allowed` takes, nearest first; the ones it refuses are counted `outside_safe_zone`.
+ * candidates are those `allowed` takes, nearest first; the ones it refuses are counted `outside_safe_zone`, the ones the home
+ * rule refuses `home_refused`.
  */
 function findBedPlacementCandidates(bot: Bot, maxRadius: number, allowed: BedFootprintGate): BedSearch {
   const searches = CARDINALS.map((direction) => ({
@@ -82,11 +88,23 @@ function findBedPlacementCandidates(bot: Bot, maxRadius: number, allowed: BedFoo
   const flat = searches.flatMap(({ direction, search }) =>
     search.candidates.map((foot) => ({ foot, head: foot.plus(direction), direction })),
   );
-  const candidates = flat.filter(({ foot, head }) => allowed(foot, head));
+  // At home the bed goes under the roof first, then in the open plot, then outside (plan 2026-12-21-land-plots-w3
+  // Task 14a); a footprint the home rule refuses is not a candidate. Away from home every footprint has rank 0.
+  const ground = homeGround(bot, bot.entity.position.floored());
+  const allowedFlat = flat.filter((candidate) => allowed(candidate.foot, candidate.head));
+  const candidates = allowedFlat.flatMap((candidate) => {
+    const tier = ground ? homeRank(bot, ground, [candidate.foot, candidate.head]) : 0;
+    return tier === null ? [] : [{ ...candidate, tier }];
+  });
 
   return {
-    candidates: candidates.sort((left, right) => bot.entity.position.distanceTo(left.foot) - bot.entity.position.distanceTo(right.foot)),
-    misses: { ...sumMisses(searches.map(({ search }) => search.misses)), outside_safe_zone: flat.length - candidates.length },
+    candidates: candidates.sort((left, right) =>
+      left.tier - right.tier || bot.entity.position.distanceTo(left.foot) - bot.entity.position.distanceTo(right.foot)),
+    misses: {
+      ...sumMisses(searches.map(({ search }) => search.misses)),
+      outside_safe_zone: flat.length - allowedFlat.length,
+      home_refused: allowedFlat.length - candidates.length,
+    },
     origins: searches.reduce((total, { search }) => total + search.origins, 0),
   };
 }
@@ -118,9 +136,13 @@ function noFootprintError(search: BedSearch, radius: number): string {
 /** The failure of a search with nothing left to try: the gate's refusal when the ground gave footprints, else the ground's. */
 function noCandidateFailure(search: BedSearch, radius: number): RefusedBedPlacement {
   const { origins, misses } = search;
-  const refused = misses.outside_safe_zone > 0;
+  const refused = misses.outside_safe_zone > 0 || misses.home_refused > 0;
+  // A refusal by the home rule happens only in the bot's own home, where the bed may go further in.
+  const next = misses.home_refused > 0
+    ? " At home a bed never goes by the door or where it would cut a room off: step further inside, or to another part of your home, and call sleep again."
+    : "";
   const error = refused
-    ? `No bed footprint within ${radius} blocks is allowed (of ${origins}: ${describeBedMisses(misses)}).`
+    ? `No bed footprint within ${radius} blocks is allowed (of ${origins}: ${describeBedMisses(misses)}).${next}`
     : noFootprintError(search, radius);
   return { kind: "failed", reason: refused ? "no_safe_zone" : "no_footprint", error, origins, misses };
 }

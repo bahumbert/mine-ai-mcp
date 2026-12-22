@@ -110,7 +110,8 @@ export function regionIndexSize(regions: readonly ProtectedRegion[]): number | n
 const exempt = (region: ProtectedRegion, exemptOwner: string | undefined) =>
   exemptOwner !== undefined && sameOwner(region.owner, exemptOwner);
 
-const holds = (region: ProtectedRegion, x: number, y: number, z: number) => {
+/** Whether the region's box holds the cell (its dimension and owner not asked). */
+export const regionHolds = (region: ProtectedRegion, x: number, y: number, z: number): boolean => {
   const { min, max } = region;
   return x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z;
 };
@@ -142,7 +143,7 @@ function firstRegionAt(
   if (regions.length > REGION_INDEX_THRESHOLD) {
     const entry = indexOf(regions).get(dimension);
     if (entry === undefined) return null;
-    const matches = (position: number) => !skip(regions[position]!) && holds(regions[position]!, x, y, z);
+    const matches = (position: number) => !skip(regions[position]!) && regionHolds(regions[position]!, x, y, z);
     const inColumn = (entry.columns.get(chunkKey(chunkOf(x), chunkOf(z))) ?? []).find(matches);
     // The first in array order, as the linear walk: a large region counts only when it comes before the column's match.
     const before = entry.large.find((position) => (inColumn === undefined || position < inColumn) && matches(position));
@@ -151,7 +152,7 @@ function firstRegionAt(
   }
   for (const region of regions) {
     if (region.dimension !== dimension || skip(region)) continue;
-    if (holds(region, x, y, z)) return region;
+    if (regionHolds(region, x, y, z)) return region;
   }
   return null;
 }
@@ -183,7 +184,7 @@ export function blockingRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion |
 export function homePlotAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return readProtectedRegions(bot).find((region) => region.plot?.kind === "home"
     && sameOwner(region.owner, bot.username) && region.dimension === bot.game.dimension
-    && holds(region, cell.x, cell.y, cell.z)) ?? null;
+    && regionHolds(region, cell.x, cell.y, cell.z)) ?? null;
 }
 
 /** Why a placement or dig was refused here, without the action's own words around it. */

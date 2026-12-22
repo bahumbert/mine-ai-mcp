@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { FakeBotOptions, FakeCell, FakeHarness } from "../../test-support/fake-bot/index.js";
+import { plotBox } from "../../world/plots.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { bedSiteAllowed } from "./bed-site.js";
 import type { SleepResult } from "./contract.js";
@@ -307,6 +308,22 @@ test("a bot in its own region with no footprint keeps BED_PLACEMENT_FAILED's no-
   region(h, new Vec3(0, 64, 0), new Vec3(0, 64, 0));
   const result = await oneSleep(h);
   assert.match(failure(result), /^\[BED_PLACEMENT_FAILED\] No nearby supported 2-block flat ground .*call sleep again\.$/);
+});
+
+test("at home with room only by the door, the refusal is a placement failure that says to step further in, not to find a safe zone", async () => {
+  // Stone all around but the 3 x 3 columns at the home plot's door, where no bed may go.
+  const cells = walledCells();
+  for (const x of [-1, 0, 1]) for (const z of [-1, 0, 1]) for (const y of [64, 65]) delete cells[`${x},${y},${z}`];
+  const h = carrier(20, { cells });
+  const box = plotBox("home", new Vec3(0, 64, 0));
+  setProtectedRegionsProvider(h.bot, () => [{
+    regionId: 6, dimension: "overworld", owner: h.bot.username, label: "home", min: box.min, max: box.max,
+    plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+  }]);
+  const result = await oneSleep(h);
+  assert.match(failure(result), /^\[BED_PLACEMENT_FAILED\] .*refused at home.*step further inside.*call sleep again\.$/);
+  assert.equal(placePackets(h), 0);
+  assert.equal(carried(h), 1);
 });
 
 test("a region one cell off the bot's own cell does not keep the placement failure: BED_NO_SAFE_ZONE", async () => {
