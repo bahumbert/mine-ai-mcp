@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import type { ContainerContent } from "../../bot-data/index.js";
 import { itemVariantKey, sameItemVariant } from "../../world/item-variant.js";
+import { openWindow } from "../open-window.js";
 import { useContainerOutcomes } from "./contract.js";
 import { transferByVariant } from "./variant-transfer.js";
 import { type ClickWaitTiming, watchClickAnswer } from "./window-answer.js";
@@ -38,11 +39,13 @@ export class UseContainerActionError extends Error {}
 
 
 export class OpenedContainer implements Disposable {
-  static async open(bot: Bot, block: ContainerBlock, timing?: ClickWaitTiming): Promise<OpenedContainer> {
+  /** Bounded by `WINDOW_OPEN_TICKS` server ticks; a cancel by `signal` rejects with the signal's reason, unwrapped. */
+  static async open(bot: Bot, block: ContainerBlock, timing?: ClickWaitTiming, signal?: AbortSignal): Promise<OpenedContainer> {
     try {
-      const window = await bot.openContainer(block);
+      const window = await openWindow(bot, () => bot.openContainer(block), signal);
       return new OpenedContainer(bot, window, timing);
     } catch (cause) {
+      signal?.throwIfAborted();
       throw new UseContainerActionError(useContainerOutcomes.openFailed(cause), { cause });
     }
   }

@@ -12,6 +12,7 @@ import type { WindowsExports } from "prismarine-windows";
 import { Vec3 } from "vec3";
 import type { FakeBot } from "./fake-bot.js";
 import type { ServerEntities } from "./fake-bot-entities.js";
+import { isOpaqueCube } from "../../world/chest-clearance.js";
 import { sameItemVariant } from "../../world/item-variant.js";
 import { type FakeInventory, type FakeSlot, itemOf, stacksOf } from "./fake-inventory.js";
 import { itemWithCount, stackNameOf } from "./item-variants.js";
@@ -43,8 +44,10 @@ export interface FakeWindows {
   closeOpenWindow(): void;
   /** The id of the window the server has open for the bot, or null. */
   readonly openWindowId: number | null;
-  /** Whether using the block at `location` opens a window (a container the harness holds): it is not a placement. */
+  /** Whether using the block at `location` opens a window (a container the harness holds; a chest under a solid block does not). */
   opensWindowAt(location: Vec3): boolean;
+  /** Whether a click on the block at `location` is taken as a use of it (a container the harness holds), so nothing is placed against it. */
+  takesUseAt(location: Vec3): boolean;
 }
 
 /** The client side asks the server to follow the client's inventory from now on, and to leave out its own prediction. */
@@ -62,7 +65,10 @@ const MENU_OF_BLOCK: Readonly<Record<string, string>> = {
   dispenser: "minecraft:generic_3x3",
   dropper: "minecraft:generic_3x3",
   hopper: "minecraft:hopper",
+  crafting_table: "minecraft:crafting",
 };
+/** The chests: a solid block above keeps them shut (`ChestBlock.isChestBlockedAt`, measured for chests only; a furnace or a table under one is unmeasured). */
+const CHEST_BLOCKS: ReadonlySet<string> = new Set(["chest", "trapped_chest"]);
 /** Vanilla numbers the windows it opens 1 to 100 and starts over (`ServerPlayer.nextContainerCounter`). */
 const LAST_WINDOW_ID = 100;
 /** The player window's main and hotbar slots, which every container window repeats after its own slots. */
@@ -147,6 +153,8 @@ class WindowServer implements FakeWindowServer {
   private open: OpenContainer | null = null;
   private lastWindowId = 0;
   private predicting = 0;
+  /** The shift the client holds, from its `entity_action` or `player_input` packets (`navigation/mineflayer/sneak.ts`). */
+  private sneaking = false;
   private readonly clickListeners = new Set<(click: { readonly slot: number; readonly mouseButton: number; readonly mode: number }) => void>();
 
   constructor(
@@ -161,6 +169,16 @@ class WindowServer implements FakeWindowServer {
       sameItem: sameItemVariant,
     };
     const { server } = parts;
+    // The shift as `setSneaking` writes it: `entity_action` 0 (down) and 1 (up) up to 1.21.5, the shift bit of `player_input` from 1.21.6.
+    server.onPacket("entity_action", (data) => {
+      const { actionId } = data as { actionId: number };
+      if (actionId === 0) this.sneaking = true;
+      else if (actionId === 1) this.sneaking = false;
+    });
+    server.onPacket("player_input", (data) => {
+      const { inputs } = data as { inputs?: { shift?: boolean } };
+      if (typeof inputs?.shift === "boolean") this.sneaking = inputs.shift;
+    });
     server.onPacket("block_place", (data) => {
       const { location } = data as { location: Vec3 };
       if (this.opensWindowAt(location)) server.answer(() => this.openContainer(location));
@@ -223,8 +241,30 @@ class WindowServer implements FakeWindowServer {
     this.closeOpen();
   }
 
+  /** A chest under a solid block stays shut (measured: contract check `window-open-ticks`, 1.21.4, no window within 100 ticks at 20 and 10 tps). */
   opensWindowAt(location: Vec3): boolean {
-    return this.menuAt(location) !== undefined;
+    if (this.menuAt(location) === undefined || this.sneakPlaces()) return false;
+    const name = this.parts.world.blockAt(location)?.name ?? "";
+    if (!CHEST_BLOCKS.has(name)) return true;
+    const above = this.parts.world.blockAt(location.offset(0, 1, 0));
+    return !(above && isOpaqueCube(above));
+  }
+
+  /**
+   * The click is a use of a container the harness holds, shut or not: nothing is placed against it, unless the bot sneaks with a
+   * block in hand (then the click places, and opens nothing).
+   */
+  takesUseAt(location: Vec3): boolean {
+    return this.menuAt(location) !== undefined && !this.sneakPlaces();
+  }
+
+  /**
+   * A sneaking click with a block in hand places the block against the clicked one instead of using it (the game's rule, the
+   * one `placement.ts` relies on by sneaking before it places). Unverified on the real server: `placement.test.ts` pins the packets
+   * the bot sends, not the game's answer; the main hand only.
+   */
+  private sneakPlaces(): boolean {
+    return this.sneaking && Boolean(this.bot.heldItem);
   }
 
   private copy(item: Item | null): Item | null {

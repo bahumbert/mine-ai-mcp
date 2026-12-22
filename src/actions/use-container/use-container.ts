@@ -414,7 +414,7 @@ async function attemptContainerUse(
 
     const obstruction = chestOpeningObstruction(bot, block.name, position);
     if (obstruction) return { status: "failed", error: obstruction, target: targetValue };
-    using container = await OpenedContainer.open(bot, block, dependencies.waitTiming);
+    using container = await OpenedContainer.open(bot, block, dependencies.waitTiming, context.signal);
     const observeAgain = () => observeContainer(bot, data, container, block, dependencies);
     const before = observeAgain();
     context.signal?.throwIfAborted();

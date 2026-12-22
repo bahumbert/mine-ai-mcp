@@ -166,6 +166,12 @@ test("the open_window answer takes the server's lag", async () => {
   assert.equal(window.type, "minecraft:generic_9x3");
 });
 
+test("a chest under glass opens: glass is transparent, so it leaves the lid free (the stone case is in open-window.test.ts)", async () => {
+  const { bot, clock } = createFakeBot({ position: BESIDE_THE_CHEST, cells: { ...CHEST_CELLS, "3,65,0": "glass" }, containers: { [CHEST]: {} } });
+  const window = await clock.settle(bot.openContainer(bot.blockAt(new Vec3(3, 64, 0))!), 5_000);
+  assert.equal(window.type, "minecraft:generic_9x3");
+});
+
 for (const containers of [{ [CHEST]: {} }, undefined]) {
   test(`an empty chest opens without placing the held block (containers ${containers === undefined ? "omitted" : "explicit"})`, async () => {
     const { bot, clock, world } = createFakeBot({ position: BESIDE_THE_CHEST, cells: CHEST_CELLS, carried: { cobblestone: 5 }, containers });

@@ -48,6 +48,7 @@ import { chestOpenTakeClose } from "./checks/chest-open-take-close.ts";
 import { clickWindowHotbarSwap } from "./checks/click-window-hotbar-swap.ts";
 import { clickWindowShiftMove } from "./checks/click-window-shift-move.ts";
 import { furnaceOutputTake } from "./checks/furnace-output-take.ts";
+import { windowOpenTicks10, windowOpenTicks20 } from "./checks/window-open-ticks.ts";
 import { furnaceTakeCorrected } from "./checks/furnace-take-corrected.ts";
 import { clickWindowOntoVariant } from "./checks/click-window-onto-variant.ts";
 import { clickWindowVariantSplit } from "./checks/click-window-variant-split.ts";
@@ -239,6 +240,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   clickWindowVariantSplit,
   variantTransferClicks,
   chestOpenTakeClose,
+  windowOpenTicks20,
+  windowOpenTicks10,
   itemVariantComponents,
   itemPickupAfterDelay,
   itemTakenByMob,

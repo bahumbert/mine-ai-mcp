@@ -1,0 +1,38 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-window-open-ticks-10
+tags:
+  - contract
+  - exclusive
+description: "Server ticks from a use of a chest, a furnace or a crafting table in reach to its window (20 opens each), and no window for a chest with a solid block above it within 100 ticks, at tick rate 10. Contract check tests/minecraft/contract/checks/window-open-ticks.ts, also run on the fake bot (bot-contract.test.ts); the numbers go to the facts file."
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: window-open-ticks-10
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 0 -60 0 chest
+  - setblock 0 -60 2 furnace
+  - setblock 0 -60 -2 crafting_table
+  - setblock -4 -60 0 chest
+  - setblock -4 -59 0 stone
+  - tick rate 10
+players:
+  - name: Actor
+    pos:
+      - -1.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

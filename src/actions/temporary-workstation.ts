@@ -17,6 +17,7 @@ import { collectBlock } from "./collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "./collect-block/contract.js";
 import type { ActionContext, ActionResult } from "./action.js";
 import { approachInSight, sightWalkWith, type SightApproach } from "./block-in-sight.js";
+import { openWindow } from "./open-window.js";
 import { placingWalk } from "./placing-walk.js";
 import { recoverWorkstationDrop, type DropClock } from "./workstation-drop.js";
 
@@ -119,7 +120,7 @@ export function workstationOperations(
       if (name === "furnace") {
         const block = bot.blockAt(new Vec3(position.x, position.y, position.z));
         if (block?.name === "furnace") {
-          const window = await bot.openFurnace(block);
+          const window = await openWindow(bot, () => bot.openFurnace(block), context.signal);
           try {
             if (window.inputItem() || window.outputItem() || window.fuelItem()) {
               return { status: "failed", error: "The temporary furnace still contains items; it was left in place." };
@@ -157,7 +158,7 @@ export function workstationOperations(
         // A furnace a stranger's items fill refuses the load: a fresh choice takes only an empty one.
         if (!fresh || block.name !== SMELTING_STATION) return true;
         failed = "its window did not open";
-        if (await furnaceIsEmpty(bot, block)) return true;
+        if (await furnaceIsEmpty(bot, block, context.signal)) return true;
         note?.(HOLDS_ITEMS);
         return false;
       } catch {
@@ -180,8 +181,8 @@ interface WorkstationSetDown {
 }
 
 /** Whether the furnace at `block` holds no item in any slot: the window is opened and closed here. */
-async function furnaceIsEmpty(bot: Bot, block: WorldBlock): Promise<boolean> {
-  const window = await bot.openFurnace(block);
+async function furnaceIsEmpty(bot: Bot, block: WorldBlock, signal?: AbortSignal): Promise<boolean> {
+  const window = await openWindow(bot, () => bot.openFurnace(block), signal);
   try {
     return !window.inputItem() && !window.fuelItem() && !window.outputItem();
   } finally {

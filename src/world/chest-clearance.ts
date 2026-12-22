@@ -5,7 +5,7 @@ import { tagsOf } from "./block-tags.js";
 import { familyIndexOf } from "./item-families.js";
 
 /** An opaque full cube: what shuts a chest's lid from above, and keeps a bed from being slept in. */
-function isOpaqueCube(block: { readonly transparent: boolean; readonly shapes: readonly (readonly number[])[] }): boolean {
+export function isOpaqueCube(block: { readonly transparent: boolean; readonly shapes: readonly (readonly number[])[] }): boolean {
   return (
     !block.transparent &&
     block.shapes.some(([x0, y0, z0, x1, y1, z1]) => x0 === 0 && y0 === 0 && z0 === 0 && x1 === 1 && y1 === 1 && z1 === 1)

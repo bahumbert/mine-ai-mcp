@@ -47,7 +47,11 @@ export function craftScene(ticksPerSecond: number) {
     slots: { [HOTBAR]: { name: "oak_log", count: 2 } },
     containers: { "3,64,0": {}, "3,64,1": { dirt: 5 } },
   });
-  const { bot } = harness;
+  const { bot, windows } = harness;
+  // The table's window is the case's own (`serveWindow`, sent when the case says so): the fake's crafting-table answer is off for
+  // TABLE here. A click on the table still takes the use (`takesUseAt`), so nothing is placed against it.
+  const opensAt = windows.opensWindowAt.bind(windows);
+  windows.opensWindowAt = (location) => !location.equals(TABLE) && opensAt(location);
   // The fake installs Mineflayer's window plugins and watches the player window at the first window call: before the listener counts.
   void bot.closeWindow(bot.inventory);
   bot.loadPlugin(require("mineflayer/lib/plugins/craft.js"));
@@ -89,8 +93,8 @@ type NotchItems = { toNotch(item: unknown): unknown };
 type WindowKinds = { windows: Record<string, { type: unknown }>; createWindow(id: number, type: string, title: string): { slots: unknown[]; inventoryStart: number } };
 
 /**
- * Orchestration stand-in, not a measured server answer: the fake server opens no window for a crafting table, so a case
- * serves one. `open_window` then `window_items` (the order of contract check `chest-open-take-close`), after a
+ * Orchestration stand-in, not a measured server answer: the scene turns off the fake's crafting-table window (measured on the
+ * real server, contract check `window-open-ticks`; the fake answers it for other scenes), so a case serves its own table window at the time it picks. `open_window` then `window_items` (the order of contract check `chest-open-take-close`), after a
  * `close_window` for a window still open (measured for a chest, then a table: facts `native-craft-window-ownership.md`;
  * a table, then a table, unverified). It answers no click and no craft: scenario `craft/craft-late-table.yaml` is the
  * real server's proof. Synchronous: nothing runs between its packets.

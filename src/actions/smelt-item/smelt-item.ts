@@ -49,7 +49,7 @@ type FurnaceBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 export interface SmeltItemDependencies {
   readonly createMovements: typeof createMovements;
   readonly navigate: Navigate;
-  readonly openFurnace: (bot: Bot, block: FurnaceBlock) => Promise<FurnaceWindow>;
+  readonly openFurnace: (bot: Bot, block: FurnaceBlock, signal?: AbortSignal) => Promise<FurnaceWindow>;
   readonly now: () => number;
   readonly pause: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -276,7 +276,7 @@ async function openRequestedFurnace(
   if (!block) return stop(smeltItemOutcomes.blockUnloaded);
   if (block.name !== SMELTING_STATION) return stop(smeltItemOutcomes.furnaceMissing(block.name));
   try {
-    return { kind: "open", furnace: await dependencies.openFurnace(bot, block) };
+    return { kind: "open", furnace: await dependencies.openFurnace(bot, block, context.signal) };
   } catch (cause) {
     context.signal?.throwIfAborted();
     return stop(smeltItemOutcomes.openFailed(cause));
