@@ -476,6 +476,12 @@ test("an McpError marked [RUNTIME_STOPPED] rejects with BodyStopped and keeps th
   }
 });
 
+test("a 503 whose text is marked [RUNTIME_STOPPED] is a stopped body, not a body away", async () => {
+  const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(new StreamableHTTPError(503, STOPPED_TEXT))]), async () => sessionClient([]));
+  await assert.rejects(runtime.blockSources(["wheat"]), (thrown: unknown) => thrown instanceof BodyStopped && thrown.message.startsWith("[RUNTIME_"));
+  assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+});
+
 test("a reply text marked [RUNTIME_STOPPED] rejects with BodyStopped", async () => {
   const runtime = McpBotRuntime.over(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: STOPPED_TEXT }] })]), async () => sessionClient([]));
   await assert.rejects(runtime.blockSources(["wheat"]), BodyStopped);
@@ -525,14 +531,31 @@ test("only a gone session, a lost connection or a killed runtime reconnects; oth
     return { message, reopened };
   };
   assert.match((await lostWith(new StreamableHTTPError(404, "session not found"))).message, /^\[BODY_RESTARTED\]/u);
+  assert.match((await lostWith(new StreamableHTTPError(503, "Minecraft runtime is starting or saving its failure."))).message, /^\[BODY_RESTARTED\]/u);
   assert.match((await lostWith(new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) }))).message, /^\[BODY_RESTARTED\]/u);
   assert.match((await lostWith(new McpError(ErrorCode.ConnectionClosed, "Connection closed"))).message, /^\[BODY_RESTARTED\]/u);
   assert.match((await lostWith(new McpError(ErrorCode.InternalError, "[RUNTIME_EXITED] Runtime exited"))).message, /^\[BODY_RESTARTED\]/u);
-  for (const error of [new McpError(ErrorCode.RequestTimeout, "Request timed out"), new McpError(ErrorCode.InvalidParams, "bad input"), new Error("boom")]) {
+  for (const error of [new McpError(ErrorCode.RequestTimeout, "Request timed out"), new McpError(ErrorCode.InvalidParams, "bad input"), new Error("boom"), new StreamableHTTPError(500, "internal failure")]) {
     const { message, reopened } = await lostWith(error);
     assert.equal(message, error.message);
     assert.equal(reopened, 0, `${error.message} must not reopen a live session`);
   }
+});
+
+test("a call the starting host refuses with 503 is a restarted body, reopen refused or not; the call after ready goes through", async () => {
+  // The host answers 503 to the call and to the reopen while it starts; the step must not see the raw 503 as a failure.
+  const starting = () => Promise.reject(new StreamableHTTPError(503, "Minecraft runtime is starting or saving its failure."));
+  const restarted = (thrown: unknown) => thrown instanceof Error && thrown.message.startsWith("[BODY_RESTARTED]");
+  let reopens = 0;
+  const runtime = McpBotRuntime.over(sessionClient([starting]), async () => {
+    reopens += 1;
+    if (reopens < 3) throw new StreamableHTTPError(503, "Minecraft runtime is starting or saving its failure.");
+    return sessionClient([async () => dropsReply()]);
+  });
+  await assert.rejects(runtime.blockSources(["wheat"]), restarted); // met in flight, reopen refused
+  await assert.rejects(runtime.blockSources(["wheat"]), restarted); // still starting: the next call reopens again
+  assert.deepEqual(await runtime.blockSources(["wheat"]), { wheat: [] });
+  assert.equal(reopens, 3);
 });
 
 test("a rationale longer than the contract's 200 characters is cut before it is sent", async () => {

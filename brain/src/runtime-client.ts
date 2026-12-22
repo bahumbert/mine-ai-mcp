@@ -10,7 +10,7 @@ export type { KnowledgeRead, SeenBlock } from "./runtime-query.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { readEventPage } from "./event-page.ts";
-import { isLostSession } from "./runtime-errors.ts";
+import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
 import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
 export { errorCode } from "./runtime-errors.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
@@ -503,7 +503,7 @@ export class McpBotRuntime implements BotRuntime {
 
   /** Calls a tool in JSON mode and returns `response.data`; refused and failed results are data, not exceptions. */
   private async call(name: string, args: Readonly<Record<string, unknown>>, rationale: string): Promise<unknown> {
-    if (this.lost !== null && !(await this.reconnect())) throw this.noSession(this.lost);
+    if (this.lost !== null && !(await this.reconnect())) throw this.noSession(this.lost, name);
     try {
       const data = await this.callOnce(name, args, rationale);
       if (this.stopped !== null) {
@@ -514,19 +514,19 @@ export class McpBotRuntime implements BotRuntime {
     } catch (error) {
       if (error instanceof BodyStopped) {
         this.lost = error;
-        throw this.noSession(error);
+        throw this.noSession(error, name);
       }
       if (!(error instanceof LostSession)) throw error;
       this.lost = error.cause;
-      if (await this.reconnect()) throw new Error(`[BODY_RESTARTED] the body restarted: ${name} was not done`);
-      throw error.cause;
+      if (await this.reconnect()) throw restartedError(name);
+      throw this.noSession(error.cause, name);
     }
   }
 
   /** The error a call throws while the session is lost; a stopped body is also what `bodyStopped()` reports. */
-  private noSession(error: Error): Error {
+  private noSession(error: Error, name: string): Error {
     if (error instanceof BodyStopped) this.stopped = error;
-    return error;
+    return isStartingRefusal(error) ? restartedError(name) : error;
   }
 
   /** Opens a new session after a lost one (the runtime was restarted); false while it is not reachable. */
