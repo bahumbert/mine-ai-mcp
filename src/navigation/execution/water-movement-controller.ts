@@ -2,7 +2,8 @@ import { COAST_TICKS, PLAYER_HALF_WIDTH } from "../../world/player-physics.js";
 import { holdSwimDepth } from "../world/swimming.js";
 import type { PlannedStep } from "../movements/movement.js";
 import { horizontalControlsToward } from "../steering/local-steering.js";
-import { blockPosition, samePosition, type Position3 } from "../world/world.js";
+import { blockPosition, type Position3 } from "../world/world.js";
+import { observedArrival } from "./drop-landing.js";
 import type {
   MovementControlIntent,
   MovementController,
@@ -67,8 +68,10 @@ export class WaterMovementController implements MovementController {
     // Surface only as far as the destination ceiling permits. Lifting into
     // its edge pins a swimmer in the adjoining falling column indefinitely.
     // At a solid ledge, release once the feet clear it to avoid a second hop.
+    // Out of the water, grounded at the target height or within half a block under it (farmland): no more jumping.
+    const ashore = snapshot.onGround && !snapshot.isInWater && position.y > this.#target.y - 0.5;
     const jump = this.execution.swimDepth === undefined
-      ? position.y < this.#target.y + (this.step.kind === "step_up" ? 0 : this.waterRise)
+      ? !ashore && position.y < this.#target.y + (this.step.kind === "step_up" ? 0 : this.waterRise)
       : this.execution.swimGrounded && position.y >= this.execution.swimDepth - 0.05
         ? false : holdSwimDepth(position.y, velocity.y, this.execution.swimDepth);
     // A solid ceiling over the target cell (a shore's lip, run 15 Finn): a body floating too high to fit under it
@@ -101,7 +104,7 @@ export class WaterMovementController implements MovementController {
         feet.z <= Math.max(this.step.from.z, cell.z),
     );
     if (!inCorridor) return { kind: "failed" };
-    const arrival = this.step.validArrivals.find((cell) => samePosition(cell, feet));
+    const arrival = observedArrival(snapshot.position, this.step.validArrivals, snapshot.onGround && !snapshot.isInWater);
     const centered = Math.hypot(snapshot.position.x - this.#target.x, snapshot.position.z - this.#target.z) <= 0.2;
     const settled = this.execution.end === "continuous" || Math.hypot(snapshot.velocity.x, snapshot.velocity.z) <= 0.03;
     const inDepth = this.execution.swimDepth === undefined ||

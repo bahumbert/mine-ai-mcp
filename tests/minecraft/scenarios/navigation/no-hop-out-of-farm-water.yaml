@@ -1,0 +1,29 @@
+template: ../../templates/flat-single-action.yaml
+name: no-hop-out-of-farm-water
+tags: [regression]
+description: >-
+  Plan 2026-12-21-land-plots-w2-a4. A level farm with one water cell. The Actor starts in the water and navigates three
+  cells east on the farmland. It lands once after leaving the water and never hops on the farmland.
+reset:
+  - "fill -8 -61 -8 10 -55 8 air"
+setup:
+  - "difficulty peaceful"
+  - "fill -3 -61 -2 4 -61 2 farmland[moisture=7]"
+  - "setblock 0 -61 0 water"
+geometry:
+  - fill: { block: stone, from: [-6, -62, -6], to: [8, -62, 6] }
+players:
+  - name: Actor
+    pos: [0.5, -61, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/farm-water-exit.ts]
+params:
+  target: [3, -60, 0]
+  water: [0, -61, 0]
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

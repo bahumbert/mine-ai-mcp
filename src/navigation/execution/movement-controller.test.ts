@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { STILL, facing, gapStep, movementStep, stepUpStep } from "../../test-support/navigation.js";
+import { facing, gapStep, movementStep, snap, stepUpStep } from "../../test-support/navigation.js";
 import { stoppingDistance } from "../../world/player-physics.js";
 import type { PlannedStep } from "../movements/movement.js";
 import type { Position3 } from "../world/world.js";
@@ -11,8 +11,7 @@ import {
   createMovementController,
 } from "./movement-controller.js";
 
-/** Every fixture here walks along +x unless it says otherwise. */
-const yaw = facing(1, 0);
+/** The two ways a movement ends: continuous passes through its node, settled stops on it. */
 const CONTINUOUS: MovementExecution = { end: "continuous" };
 const SETTLED: MovementExecution = { end: "settled" };
 /** The shipped water rise. Only a fixture about sinking beneath a ceiling names another. */
@@ -27,11 +26,6 @@ test("submerged arrival waits for a held depth band and seabed arrival waits for
   for (let tick = 0; tick < 3; tick++) assert.equal(controller.advance(landed).kind, "running");
   assert.equal(controller.advance(landed).kind, "arrived");
 });
-
-/** A physics snapshot. Anything unnamed is a still, dry, grounded body facing +x. */
-function snap(fields: Partial<MovementSnapshot> & { position: Position3 }): MovementSnapshot {
-  return { velocity: STILL, onGround: true, isInWater: false, climbing: false, yaw, ...fields };
-}
 
 /** Standing `projected` blocks along the run from the takeoff cell's centre, carrying `speed`. */
 function gapSnapshot(projected: number, speed: number): MovementSnapshot {

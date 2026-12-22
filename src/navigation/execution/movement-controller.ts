@@ -270,7 +270,9 @@ class PlannedMovementController implements MovementController {
     // on the ground the arrival check decides, and a landing inside the cell needs no correction.
     if (remaining < -0.08 && !snapshot.onGround) return recenterControls(snapshot, this.#target, 0.08);
     const carry = this.execution.carry === true && !this.#cancelling;
-    const jump = snapshot.position.y < this.#target.y &&
+    // Release jump at the target height, or grounded within half a block under it (farmland, a path, mud are lower
+    // than their node): a jump still held at touchdown hops again, and that hop's landing tramples a crop.
+    const jump = snapshot.position.y < this.#target.y && !(snapshot.onGround && snapshot.position.y > this.#target.y - 0.5) &&
       stepUpMayJump(snapshot, this.#start, this.#direction, remaining, this.execution);
     return {
       ...releasedControls,
@@ -280,8 +282,6 @@ class PlannedMovementController implements MovementController {
       // The rise delays arrival after the bot has crossed the target's horizontal boundary. Spend inherited speed
       // first instead of holding forward for that whole delay, unless the next step wants the speed (carry).
       forward: remaining > (carry ? 0.08 : Math.max(0.08, coast)),
-      // Release jump once the feet reach the target height. Holding it through
-      // touchdown starts a second hop before a settled final step can stop.
       jump,
     };
   }
@@ -400,7 +400,7 @@ class PlannedMovementController implements MovementController {
       this.#approachReleased &&
       this.step.kind === "drop" &&
       snapshot.onGround &&
-      position.y >= this.step.from.y - 0.05 &&
+      navigationFeet(position, true).y >= this.step.from.y &&
       horizontalMotion < 0.02 &&
       !arrival
     ) {
