@@ -232,6 +232,25 @@ test("shelterPhase is called true then false, the false also on a stop", async (
   }
 });
 
+// The shaft dig refused at depth 2 leaves the hole at depth 1: the memory is told it, open, once (plan T6: every exit tells).
+test("a bed shelter's shaft dig refused at depth 2 tells the hole at depth 1, open, once", async () => {
+  const r = rig();
+  intercept(r, (tool, input) => (tool === "raw_action" && isCell(input, { x: 0, y: 62, z: 0 }) ? failure("the block is too hard to dig") : null));
+  const holes: ShelterHole[] = [];
+  const result = await run({ ...r.context, onHole: (hole) => holes.push(hole) });
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.deepEqual(holes, [{ x: 0, y: 64, z: 0, depth: 1, roofed: false }]);
+});
+
+// A plain shelter whose dig stops at depth 1 is open, not dug: the detail says it was tried.
+test("a plain shelter whose dig is refused at depth 2 says tried, not dug", async () => {
+  const r = rig();
+  slabFloors(r);
+  intercept(r, (tool, input) => (tool === "raw_action" && isCell(input, { x: 0, y: 62, z: 0 }) ? failure("the block is too hard to dig") : null));
+  const result = await run(r.context);
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: tried a plain shelter"), detailOf(result));
+});
+
 test("a stop during the sleep answers stopped: no climb", async () => {
   const r = rig();
   r.runtime.failNext.sleep = { error: "cancelled by caller", effect: () => r.controller.abort() };

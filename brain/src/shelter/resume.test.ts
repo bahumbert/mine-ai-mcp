@@ -23,10 +23,13 @@ function contextAt(position: Position): ShelterContext {
 for (const [what, position, field] of [
   ["from inside the hole, above its floor", { x: 0.5, y: 63, z: 0.5 }, { open_own_plots: true }],
   ["from the floor of the bed pocket", { x: 1.5, y: 61, z: 0.5 }, { open_own_plots: true }],
+  ["from the roof of the hole, at the surface", { x: 0.5, y: 64, z: 0.5 }, { open_own_plots: true }],
   ["from beside the hole", { x: 2.5, y: 64, z: 0.5 }, {}],
+  ["from above the hole, higher than its roof", { x: 0.5, y: 65, z: 0.5 }, {}],
+  ["from one column aside, at the surface's height", { x: 1.5, y: 64, z: 0.5 }, {}],
   ["from a cave under the floor", { x: 0.5, y: 58, z: 0.5 }, {}],
 ] as const) {
-  test(`a return walk ${what} opens the bot's own plot only when it starts inside the hole`, async () => {
+  test(`a return walk ${what} opens the bot's own plot only when it starts in the hole or on its roof`, async () => {
     const walks: Readonly<Record<string, unknown>>[] = [];
     const act: ShelterAct = async (_tool, input) => { walks.push(input); return { status: "succeeded", error: null, code: null, preempted: false }; };
     const state = { spot: SPOT, depth: 3, landed: true, roof: null, causes: [] };

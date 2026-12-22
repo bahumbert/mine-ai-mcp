@@ -6,7 +6,7 @@ import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
-import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type ShelterHole } from "../memory.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, recallShelter, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
@@ -123,7 +123,7 @@ export class AgentMemory {
   pens: readonly KnownPen[] = [];
   /** The pens notes being saved now (a count: one save at a time, see {@link writePens}). */
   penSaves = 0;
-  /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
+  /** The hole it last dug in (see {@link rememberShelter}); null until a dig-in, or a restart's recall of the newest shelter note. */
   shelter: ShelterHole | null = null;
   readonly lately: string[] = [];
   /** Each finished step's activity and time over the last hour of play, oldest first. */
@@ -472,7 +472,7 @@ export class AgentMemory {
   }
 
   /**
-   * The hole it last dug in, for the monitor's map: a new one replaces the old, and the older notes are deleted once
+   * The hole it last dug in, for the monitor's map and the brain's walks after a restart (`recallShelter`): a new one replaces the old, and the older notes are deleted once
    * the new one is saved (one shelter note per bot). Never part of {@link knownPlaces}: the models learn of a hole from
    * the dig's own result.
    */
@@ -519,6 +519,7 @@ export class AgentMemory {
       this.building.unfinished = recalled.unfinished;
       this.savedUnfinished = JSON.stringify(recalled.unfinished);
       this.combatStance = recalled.combatStance;
+      this.shelter = recallShelter(await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username)));
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}`);
     } catch (error) {

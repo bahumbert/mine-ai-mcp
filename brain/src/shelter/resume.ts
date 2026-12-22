@@ -43,7 +43,7 @@ export interface ShelterContext {
   readonly needed?: ReadonlySet<string>;
   /** Called while she waits, so a watchdog sees the step is alive (plan T3b). */
   readonly alive?: () => void;
-  /** Called with the hole once the roof step is done (placed or not), never before it. */
+  /** Called with the hole at each depth the dig reaches, and as it is roofed or left open: once per depth, never a second time. */
   readonly onHole?: (hole: ShelterHole) => void;
   /** The waits' lengths; a test seam, the constants by default. */
   readonly timings?: Partial<ShelterTimings>;
@@ -105,6 +105,13 @@ export interface ShelterProgress {
   landed: boolean;
   roof: Roof | null;
   readonly causes: string[];
+  /** The depth last told to the memory through `onHole` for this spot; a hole is told once per depth. */
+  reported?: number;
+}
+
+/** Her feet stand in the hole's column, from its floor up to the surface cell: in the hole or on its roof (not one column aside). */
+function inHoleColumn(position: Position, spot: ShelterSpot, depth: number): boolean {
+  return depth > 0 && Math.floor(position.x) === spot.x && Math.floor(position.z) === spot.z && Math.floor(position.y) >= spot.y - depth && Math.floor(position.y) <= spot.y;
 }
 
 /** Places the carried block against the support, only when she was seen on the floor of the full-depth hole. */
@@ -170,7 +177,8 @@ export async function resumeShelter(context: ShelterContext, act: ShelterAct, st
     const target = { x: spot.x, y: spot.y - depth, z: spot.z, range: 0 };
     if (Math.floor(position.x) === target.x && Math.floor(position.y) === target.y && Math.floor(position.z) === target.z) return "returned";
     if (context.signal.aborted) return stopped;
-    const moved = await act("navigate", { ...target, ...holeWalkField(position, spot) });
+    const walk = inHoleColumn(position, spot, depth) ? OWN_PLOTS_OPEN : holeWalkField(position, spot);
+    const moved = await act("navigate", { ...target, ...walk });
     if (context.signal.aborted) return stopped;
     if (moved.status === "succeeded") return "returned";
     if (await context.dayCame()) return "end";

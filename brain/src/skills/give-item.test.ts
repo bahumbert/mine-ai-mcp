@@ -28,3 +28,12 @@ test("give_item walks to the player and drops the item with allow_equipped, so a
     ["drop_item", { items: [{ item_name: "cobblestone", count: 1 }], to_player: "Steve", allow_equipped: true }],
   ]);
 });
+
+test("give_item from the remembered hole: its walk carries open_own_plots (plan 2026-12-22-level6-leftovers-runtime T6)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 63, z: 0.5 }, players: [{ username: "Steve", position: { x: 4, y: 64, z: 0 } }], inventory: [{ name: "cobblestone", count: 1 }] };
+  const hole = { x: 0, y: 64, z: 0, depth: 3, roofed: true, at: "2026-12-22T10:00:00.000Z" };
+  await runStep(stepSchema.parse({ skill: "give_item", player: "Steve", item: "cobblestone", count: 1 }), contextFor(runtime, { shelter: () => hole }));
+  assert.equal(runtime.submitted.find((call) => call.tool === "navigate")?.input.open_own_plots, true);
+});

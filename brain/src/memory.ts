@@ -54,7 +54,7 @@ export interface KnownFarm {
 
 /**
  * The hole the character last dug in (`dig_shelter`): `x y z` its surface cell, `at` the wall-clock time (display
- * only). Kept for the monitor's map; no prompt reads it.
+ * only). Kept for the monitor's map, and read back by the brain after a restart (`recallShelter`); no prompt reads it.
  */
 export interface ShelterHole {
   readonly x: number;
@@ -473,6 +473,14 @@ export function staleShelterNotes(rows: readonly (readonly unknown[])[]): number
     if (parse(String(context ?? ""))?.kind === "shelter" && typeof id === "number") ids.push(id);
   }
   return ids.slice(1);
+}
+
+/** The hole of the newest shelter note, from rows of `note_id` and `context`, newest first: null when there is none or it does not parse. */
+export function recallShelter(rows: readonly (readonly unknown[])[]): ShelterHole | null {
+  const newest = rows[0];
+  if (newest === undefined) return null;
+  const memory = parse(String(newest[1] ?? ""));
+  return memory?.kind === "shelter" ? memory.hole : null;
 }
 
 /**
