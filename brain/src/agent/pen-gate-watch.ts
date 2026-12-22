@@ -55,6 +55,16 @@ async function luringItem(context: SkillContext, pens: readonly KnownPen[], afte
   })) ?? null;
 }
 
+/**
+ * Marks the open gates of a failed round as failed, except those whose answer never came (`unknownGates`, see `useOpenGates`): they may be shut,
+ * so the next step's end tries them again. A gate that failed before and now ends unknown leaves `failed` for the same reason.
+ */
+function markFailed(failed: Set<string>, open: readonly Position[], unknownGates: readonly Position[] = []): void {
+  const unknown = new Set(unknownGates.map(cellText));
+  for (const gate of open) if (!unknown.has(cellText(gate))) failed.add(cellText(gate));
+  for (const gate of unknownGates) failed.delete(cellText(gate));
+}
+
 /** The bot's signal is aborted or its body is stopped. */
 function stopped(context: SkillContext): boolean {
   return context.signal.aborted || context.runtime.bodyStopped() !== null;
@@ -168,7 +178,7 @@ export class PenGateWatch {
       log(`shut a gate of your pen at ${cellText(pen.gate)} after the step`);
     } else {
       if (result.kind === "failed" && !stopped(context)) {
-        for (const gate of open) failed.add(cellText(gate));
+        markFailed(failed, open, result.unknownGates);
         log(`could not shut a gate of your pen at ${cellText(pen.gate)} after the step: ${result.text}`);
       }
       this.keep(key, failed);
