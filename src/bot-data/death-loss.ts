@@ -56,7 +56,7 @@ export function nothingLostReason(last: DeathRecord, inventory: readonly Invento
 
 /**
  * The pile a trip goes to. The last death when it may have left one (no distance limit). Otherwise the newest
- * earlier death in `recent` (newest first, as `readRecentDeaths` returns them) that may have left a pile, lies in
+ * earlier death in `recent` (newest first, as `readDeathStatus` returns them) that may have left a pile, lies in
  * this dimension and within the trip limit of `from`. `beyond` is the newest earlier candidate past the limit, named
  * in the refusal; it is null when a pile was found.
  */

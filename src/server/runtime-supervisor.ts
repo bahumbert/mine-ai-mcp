@@ -28,7 +28,7 @@ import { answerFailure, routeSupervisorRequest, type PendingRequest } from "./ru
 /** What the watchdog or the child's exit observed; a failed restart has a code of its own. */
 export type ObservedFailureCode = "RUNTIME_UNRESPONSIVE" | "RUNTIME_EXITED";
 /**
- * The supervisor's decision after one failure. A `stall` restart counts against the window (`windowMs`); a `startup`
+ * The supervisor's decision after one failure. A `stall` restart counts against the window (`windowMs`); a `start-up`
  * retry counts failed start-ups in a row (`windowMs` 0) and waits `delayMs` before it spawns.
  */
 export interface RestartDecision {

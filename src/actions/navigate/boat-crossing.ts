@@ -43,7 +43,7 @@ const BOAT_UNDER_FEET_DEPTH = 1.2;
 const BOAT_HALF_WIDTH = 0.6875;
 
 // The bank reads moved to boat-bank.ts; the importers of this module keep their names (boat-crossing.test.ts must not change).
-export { cutStep, lowBankAlong, waterSurface } from "./boat-bank.js";
+export { cutStep, lowBankAlong } from "./boat-bank.js";
 
 export interface DeepWaterLine {
   /** The last dry surface column before the deep water, where the boat goes in; null when the bot is already on it. */

@@ -1,4 +1,4 @@
-// Bot-data operations for the executions group; registered by ./index.ts. Operations move here in Tasks B2-B9.
+// Bot-data operations for the executions group; registered by ./index.ts.
 import { defineBotDataOperation, rows } from "../bot-data-operations.js";
 
 /** One execution row, its record already serialised by the caller (`JSON.stringify`, so a bad record throws there). */

@@ -28,14 +28,14 @@ export interface BreakPlan {
 const breakPlans = new WeakMap<Bot, BreakPlans>();
 
 /** The cached break plans of one bot: the known plans by state id, and the version that counts their forgetting. */
-export interface BreakPlans {
+interface BreakPlans {
   readonly known: Map<number, BreakPlan>;
   /** Counts the times the plans were forgotten, so a table built on them knows when it has gone stale. */
   version: number;
 }
 
 /** Reads a bot's break plan per state id, and the version a table built on those plans is checked against. */
-export interface BreakPlanner {
+interface BreakPlanner {
   plan(stateId: number): BreakPlan;
   readonly version: number;
 }

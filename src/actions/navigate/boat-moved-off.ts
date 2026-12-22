@@ -79,7 +79,7 @@ export function watchMovedOff(bot: Bot, boatAt: () => { readonly x: number; read
 }
 
 /** What the take-back that followed did, as far as the detail needs it. */
-export interface TakeBackOutcome {
+interface TakeBackOutcome {
   readonly carried: boolean;
   readonly hits: number;
 }

@@ -20,7 +20,7 @@ import { attachHungerReflex } from "../survival/reflexes/hunger.js";
 import type { FootingRecovery } from "../survival/responses/footing.js";
 
 /** What the reflexes read and act through, handed over together. */
-export interface ReflexParts {
+interface ReflexParts {
   readonly reflexes: ReflexDriver;
   readonly navigation: NavigationRuntime;
   readonly runner: ActionRunner;

@@ -1,3 +1,4 @@
+// The farmland-landing driver: one navigate past a farmland field, failing when a planned move lands on the field from above.
 import { z } from "zod";
 import { Vec3 } from "vec3";
 import type { ClientCompletion } from "mine-labs/client";

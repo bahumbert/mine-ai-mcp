@@ -14,13 +14,6 @@ export function sameDimension(left: string, right: string): boolean {
 
 export type RecentDeath = z.infer<typeof playerDeathPayloadSchema> & { readonly observedAt: string };
 
-/** Read the newest valid death events, including old payloads. */
-export async function readRecentDeaths(data: SqlBotData, botId: string, limit = 8): Promise<RecentDeath[]> {
-  if (limit <= 0) return [];
-  const rows = await data.run(readDeathRowsOp, { botId });
-  return parseRecentDeaths(rows.deaths, limit);
-}
-
 /** Parse the death event rows, newest first, skipping corrupt or invalid ones, up to `limit` deaths. */
 function parseRecentDeaths(rows: readonly SqlBotDataRow[], limit: number): RecentDeath[] {
   const deaths: RecentDeath[] = [];

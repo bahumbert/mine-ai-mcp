@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { recordEvent } from "./event-log.js";
-import { readDeathStatus, readRecentDeaths } from "./last-death.js";
+import { readDeathStatus } from "./last-death.js";
 
 test("recent deaths skip malformed rows and return the newest eight for this bot", async (t) => {
   const data = temporaryBotData({ botId: "A", closeAfter: t });
@@ -11,7 +11,7 @@ test("recent deaths skip malformed rows and return the newest eight for this bot
     payload: { dimension: "overworld", position: { x: i, y: 64, z: 0 }, cause: null },
   });
   data.transaction((db) => db.prepare("INSERT INTO events (bot_id, event_type, observed_at, summary, payload_json) VALUES (?, ?, ?, ?, ?)").run("A", "player_death", "bad", "bad", "{}"));
-  assert.deepEqual((await readRecentDeaths(data, "A")).map((death) => death.position.x), [9, 8, 7, 6, 5, 4, 3, 2]);
+  assert.deepEqual((await readDeathStatus(data, "A", null)).recentDeaths.map((death) => death.position.x), [9, 8, 7, 6, 5, 4, 3, 2]);
 });
 
 test("a death's pile is marked checked by its own visit event, on the last death and its history entry", async (t) => {

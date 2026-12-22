@@ -20,7 +20,7 @@ import type { FootingRecovery } from "../survival/responses/footing.js";
 import { monotonicNow } from "../utils/index.js";
 
 /** What the incident facilities read from the runtime's options: the identity, the folder, the retention and provenance. */
-export interface IncidentOptions {
+interface IncidentOptions {
   readonly botData: Pick<SqlBotDataOptions, "identity">;
   readonly incidents?: {
     readonly directory?: string;
@@ -30,7 +30,7 @@ export interface IncidentOptions {
 }
 
 /** The observers and controllers the incident observer reads, handed over together. */
-export interface IncidentParts {
+interface IncidentParts {
   readonly navigation: NavigationRuntime;
   readonly perception: CombatPerception;
   readonly survival: SurvivalObserver;
@@ -48,7 +48,7 @@ export interface BodyIncidents {
 }
 
 /** Select an incident directory and register cleanup when the runtime owns it. */
-export function incidentDirectory(options: IncidentOptions, botData: SqlBotData, resources: AsyncDisposableStack): string {
+function incidentDirectory(options: IncidentOptions, botData: SqlBotData, resources: AsyncDisposableStack): string {
   if (options.incidents?.directory !== undefined) return options.incidents.directory;
   if (botData.location.kind === "persistent") return path.join(path.dirname(botData.location.file), "incidents");
   const directory = path.join(os.tmpdir(), "mine-ai-incidents", randomUUID());

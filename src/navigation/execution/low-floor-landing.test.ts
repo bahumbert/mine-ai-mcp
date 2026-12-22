@@ -115,7 +115,7 @@ const LOWER_ROWS = [{ lower: "farmland", floor: 62.9375 }, { lower: "mud", floor
 
 for (const rate of [20, 10])
 for (const { lower, floor } of LOWER_ROWS)
-test(`a step up from a ${lower} row onto farmland lands once, at ${rate} tps`, async () => {
+test(`a step up from a ${lower} row onto farmland never falls over one block, at ${rate} tps`, async () => {
   const walk = await fallsOf(twoRows(lower), new Vec3(0.5, floor, 0.5), 1, rate);
   assert.equal(walk.status, "succeeded");
   assert.ok(walk.falls.length > 0, "the bot never left the ground");
@@ -151,7 +151,7 @@ function levelFarm(): Record<string, FakeCell> {
 }
 
 for (const rate of [20, 10]) for (const x of [1, 3])
-test(`out of the farm's water onto level farmland lands once (to x ${x}), at ${rate} tps`, async () => {
+test(`out of the farm's water onto level farmland never falls over one block (to x ${x}), at ${rate} tps`, async () => {
   const walk = await fallsOf(levelFarm(), new Vec3(0.5, 63.4, 0.5), x, rate, { wet: true });
   assert.equal(walk.status, "succeeded");
   assert.ok(walk.falls.length > 0, "the bot never left the water");

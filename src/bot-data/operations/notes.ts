@@ -1,4 +1,4 @@
-// Bot-data operations for the notes group; registered by ./index.ts. Operations move here in Tasks B2-B9.
+// Bot-data operations for the notes group; registered by ./index.ts.
 import { defineBotDataOperation } from "../bot-data-operations.js";
 import { parseBotNote, type BotNote } from "../notes.js";
 

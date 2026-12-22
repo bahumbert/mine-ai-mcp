@@ -1,3 +1,4 @@
+// The footing reflex under held controls: a fall save is not owed while the held keys land the body safely, and is owed at once when they do not.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";

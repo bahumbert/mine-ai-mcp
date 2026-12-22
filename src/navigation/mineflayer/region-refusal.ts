@@ -4,7 +4,7 @@ import type { OwnRegionEscape, PolicyDecision } from "../movements/policy.js";
 import { protectedRegionAt, readProtectedRegions, regionRefusalText, routeRefusingRegion, sameOwner } from "../../world/protected-regions.js";
 import type { MineflayerMovementPolicyOptions } from "./movement-policy-options.js";
 
-/** Whether a route refuses the cell: its decision when a protected region other than the bot's own owns it, else null. */
+/** Whether a route refuses the cell: its decision when a protected region owns it, else null. Not refused: rows of `ignoreRegionsOwnedBy`, the bot's own while the escape has them open, and with `openOwnPlots` its own plots (not the boxes on them). */
 export type RegionRefusal = (x: number, y: number, z: number) => PolicyDecision | null;
 
 /**

@@ -1,4 +1,4 @@
-// The agent's wait while its body is stopped: the stop is logged and journaled once, each try waits a minute, and a called answer says the body back.
+// The agent's wait while its body is stopped: the stop is logged and journaled once, each try waits a minute, and an answered call says the body is back.
 import { MAX_ERROR_WAIT_MS } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BodyStopped } from "../runtime-stopped.ts";

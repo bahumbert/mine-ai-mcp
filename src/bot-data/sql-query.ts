@@ -62,17 +62,6 @@ export async function querySqlQuery<Row>(data: SqlBotData, query: BoundSqlQuery<
   return rows.map(query.definition.parseRow);
 }
 
-/** Execute one bound recipe on a connection already owned by a transaction. */
-export function allSqlQuery<Row>(database: DatabaseSync, query: BoundSqlQuery<Row>): Row[] {
-  return database.prepare(query.definition.sql).all(...query.values).map(query.definition.parseRow);
-}
-
-/** Execute one bound recipe for its first row on a connection already owned by a transaction. */
-export function getSqlQuery<Row>(database: DatabaseSync, query: BoundSqlQuery<Row>): Row | undefined {
-  const row = database.prepare(query.definition.sql).get(...query.values);
-  return row && query.definition.parseRow(row);
-}
-
 /** One catalog row as plain data: it crosses to a store worker as an operation's args, so no functions. */
 export interface ActionCatalogRow {
   readonly actionName: string;

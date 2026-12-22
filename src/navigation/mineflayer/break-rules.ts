@@ -84,7 +84,7 @@ export function opensOnlyIntoFlowingWater(world: WorldView, x: number, y: number
  */
 export const TERRAIN_BREAK_PENALTY = 25;
 
-/** The step decisions, shared: search asks about every cell it could stand in, and the answer names no cell. */
+/** The allowed step decision, shared: search asks about every cell it could stand in, and the answer names no cell. */
 export const ALLOWED_STEP: PolicyDecision = { kind: "allowed" };
 const OPENS_INTO_LIQUID: PolicyDecision = {
   kind: "prohibited",
@@ -99,7 +99,7 @@ const OPENS_INTO_LIQUID: PolicyDecision = {
 const UNDER_WATER: PolicyDecision = { kind: "prohibited", reason: BREAK_UNDER_WATER };
 
 /** The break refusals of one policy: by state, by cell, and the unloaded and prohibited evaluations it shares. */
-export function createStateBreaks(bot: Bot, options: MineflayerMovementPolicyOptions, protectedNames: readonly string[]) {
+function createStateBreaks(bot: Bot, options: MineflayerMovementPolicyOptions, protectedNames: readonly string[]) {
   const allowDoors = options.allowDoors ?? true;
   const protectedBlockIds = new Set(
     [...protectedNames, ...(options.protectedBlockNames ?? [])].flatMap((name) => {
