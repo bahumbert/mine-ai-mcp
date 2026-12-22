@@ -5,7 +5,7 @@ import type { ActOutcome } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
-import { penStep } from "./pen-note.ts";
+import { penStep, penWords } from "./pen-note.ts";
 import { afterPenCall, type VisitEnd } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
 import { answered } from "./step-outcome.ts";
@@ -32,11 +32,11 @@ export async function penChoice(context: SkillContext, step: Extract<Step, { ski
   const near = await penInsideNear(context);
   if ("why" in near) return notUsed(near.why);
   const answer = (await context.penCensus?.()) ?? { kind: "not_loaded" as const };
-  if (answer.kind === "not_loaded") return notUsed("your pen is not in view now");
-  if (answer.kind === "failed") return notUsed("the read of your pen failed");
+  if (answer.kind === "not_loaded") return notUsed(`${penWords(near.pen)} is not in view now`);
+  if (answer.kind === "failed") return notUsed(`the read of ${penWords(near.pen)} failed`);
   if (answer.kind === "no_pen") return notUsed("you have no pen");
   const grown = answer.census.animals.find((kind) => kind.name === step.animal)?.adults ?? 0;
-  if (grown < 2) return notUsed(`your pen holds ${grown} grown ${step.animal}: two are needed`, answer.census);
+  if (grown < 2) return notUsed(`${penWords(near.pen)} holds ${grown} grown ${step.animal}: two are needed`, answer.census);
   return { within: near.box, pen: near.pen, census: answer.census, unused: null };
 }
 

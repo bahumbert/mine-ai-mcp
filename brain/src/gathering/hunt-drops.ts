@@ -10,6 +10,7 @@ import { act } from "./gather-action.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
 import type { SkillContext } from "../skills.ts";
+import { penWords } from "../skills/pen-note.ts";
 import { foodSources } from "./food-source.ts";
 import { huntSources, type Knowledge } from "./how-to-get.ts";
 
@@ -143,7 +144,7 @@ async function herdLead(context: Pick<GatherContext, "runtime"> & Pick<SkillCont
 }
 
 /**
- * `your pen holds 3 grown cow` when the hunted mob is a kind of the own pen's last census with adults in it and the pen is in the
+ * `your cow pen holds 3 grown cow` (`your pen` for a pen of any kind) when the hunted mob is a kind of the own pen's last census with adults in it and the pen is in the
  * bot's dimension: a fact only, no advice (plan 2026-12-14-animal-farm-herd e6, review 2026-12-14). Null with no pen, no census, no
  * such kind, only young, another dimension, or a status that cannot be read.
  */
@@ -152,7 +153,7 @@ async function penHolds(context: Pick<GatherContext, "runtime"> & Pick<SkillCont
   const grown = pen?.census?.animals.find((kind) => kind.name === mob)?.adults ?? 0;
   if (pen === null || grown <= 0) return null;
   const snapshot = await context.runtime.status().catch(() => null);
-  return snapshot !== null && sameDimension(snapshot.dimension, pen.dimension) ? `your pen holds ${grown} grown ${mob}` : null;
+  return snapshot !== null && sameDimension(snapshot.dimension, pen.dimension) ? `${penWords(pen)} holds ${grown} grown ${mob}` : null;
 }
 
 /** How many other food animals a refused hunt names. */

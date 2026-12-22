@@ -44,6 +44,9 @@ export function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = 
   return { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, ...extra };
 }
 
+/** The start of a build's answer at a pen that stands whole (pen.ts `mendPen`): the pen by its words, at its gate. */
+export const penWhole = (gate = "x=0 y=64 z=-1", pen = "your pen"): string => `pen whole: ${pen} stands at gate ${gate}`;
+
 /** A fetch whose first collect can miss, then travel to a known dry place with changed equipment. */
 export function caveFetchRuntime(farther: boolean): FakeRuntime {
   const runtime = new FakeRuntime();

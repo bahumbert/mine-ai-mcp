@@ -432,7 +432,8 @@ export async function runLead(bot: Bot, navigation: NavigationRuntime, request: 
   if ("error" in chosen) return { ...receiptOf(bot, request, null, tally), status: "failed", error: chosen.error };
   const census = censusOf(bot, request.animal);
   if (census.near.length === 0) {
-    return { ...receiptOf(bot, request, chosen.food, tally), nearest: census.nearest?.at ?? null, status: "failed", error: leadAnimalsOutcomes.noneNear(request.animal, census.nearest, census.protectedCount, census.group) };
+    const group = census.group === null ? null : { size: census.group.size, at: census.group.at };
+    return { ...receiptOf(bot, request, chosen.food, tally), nearest: census.nearest?.at ?? null, group, status: "failed", error: leadAnimalsOutcomes.noneNear(request.animal, census.nearest, census.protectedCount, census.group) };
   }
   tally.followers.push(...census.near.map((animal): Follower => ({ id: animal.id, stalls: 0, lost: false })));
   context.observeProgress?.(() => ({

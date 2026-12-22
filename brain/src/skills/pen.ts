@@ -25,8 +25,8 @@ const NO_HOUSE = "you have no house; a pen is built by a house";
 const PEN_WORKS = "a pen is built close to your home, never elsewhere";
 /** What a bare build's answer adds: the way to a pen for one kind (plan 2026-12-21-several-pens Task 4a). */
 const ANIMAL_CLAUSE = `; add "animal":"<id>" to build a new pen for one kind`;
-/** What a built pen's answer says when its note could not be saved: the next step saves it, so no clause for another kind is added (`bareAnswer`). */
-const UNSAVED_NOTE = "the note of your pen could not be saved";
+/** The tail of a built pen's answer when its note could not be saved (`the note of <pen> could not be saved: send ...`): the next step saves it, so no clause for another kind is added (`bareAnswer`). */
+const UNSAVED_TAIL = "could not be saved: send";
 
 /**
  * The word a new pen's `animal` names must be a mob of this game, read before anything is reserved (plan 2026-12-21-several-pens
@@ -135,7 +135,7 @@ async function buildOnPlot(context: SkillContext, pen: KnownPen, site: PenSite, 
   let noted = false;
   try {
     noted = await save(context, pen);
-    if (!noted) return fail(`could not save the note of your pen: nothing was built; send ${penStep(pen, "build")} again`);
+    if (!noted) return fail(`could not save the note of ${penWords(pen)}: nothing was built; send ${penStep(pen, "build")} again`);
     const unfit = await prepareGround(context, site, ownRegions, pen);
     if (unfit !== null) return unfit;
     groundReady = true;
@@ -154,7 +154,7 @@ async function ensureRegion(context: SkillContext, pen: KnownPen, plan: PenPlan)
   const protection = plot === undefined
     ? await context.runtime.protectRegion({ min: plan.box.min, max: plan.box.max, label: PEN_LABEL, reason: PEN_REASON })
     : await protectBuilt(context, plot, plan.box, PEN_LABEL, PEN_REASON, context.self);
-  if (protection.status === "failed") return { failure: `could not protect the site of a size ${pen.size} pen: ${protection.error}` };
+  if (protection.status === "failed") return { failure: `could not protect the site of ${penWords(pen, { size: pen.size })}: ${protection.error}` };
   noteArea(context, protection.area);
   return { regionId: protection.area.regionId };
 }
@@ -182,7 +182,7 @@ async function finishPen(context: SkillContext, pen: KnownPen, mended: Mended | 
   if ("failure" in region) return fail(region.failure);
   if (context.signal.aborted) return { status: "stopped" };
   const before = await readRing(context.runtime, plan);
-  if (before.unread.length > 0) return fail(`the ring of your pen at ${cellText(pen.gate)} is not loaded: go there first`);
+  if (before.unread.length > 0) return fail(`the ring of ${penWords(pen)} at ${cellText(pen.gate)} is not loaded: go there first`);
   const todo = before.missing.filter((cell) => !before.foreign.some((other) => sameCell(other.cell, cell)));
   const outcome = todo.length === 0 ? null : await buildCells(context, pen, plan, todo);
   if (outcome !== null && "result" in outcome) return outcome.result;
@@ -194,7 +194,7 @@ async function finishPen(context: SkillContext, pen: KnownPen, mended: Mended | 
 async function ringBill(runtime: BotRuntime, inventory: readonly CarriedStack[], pen: KnownPen, plan: PenPlan, todo: readonly Position[]): Promise<string | null> {
   const parts = await carriedParts(runtime, inventory);
   const gates = todo.filter((cell) => isGateCell(plan, cell)).length;
-  return shortBill(`finishing your size ${pen.size} pen`, { fences: todo.length - gates, gates }, parts);
+  return shortBill(`finishing ${penWords(pen, { size: pen.size })}`, { fences: todo.length - gates, gates }, parts);
 }
 
 /** One `build_structure` of the missing cells, or the result that ends the step (a short bill, a cancel). */
@@ -204,7 +204,7 @@ async function buildCells(context: SkillContext, pen: KnownPen, plan: PenPlan, t
   if (bill !== null) return { result: fail(bill) };
   const parts = await carriedParts(context.runtime, inventory);
   const blocks = ringBlocks(plan, todo, { fence: parts.fence?.name ?? "", gate: parts.gate?.name ?? "" });
-  context.progress?.(`building a size ${pen.size} pen at gate ${cellText(pen.gate)}`);
+  context.progress?.(`building ${penWords(pen, { whose: "my", size: pen.size })} at gate ${cellText(pen.gate)}`);
   const built = await context.body.act("build_structure", { blocks, remove_wrong_blocks: false }, `Build the fence ring and gate of my size ${pen.size} pen.`, { signal: context.signal });
   return { error: built.error ?? (built.status === "succeeded" ? "" : `build_structure ${built.status}`) };
 }
@@ -214,16 +214,16 @@ async function settlePen(context: SkillContext, pen: KnownPen, plan: PenPlan, re
   const after = await readRing(context.runtime, plan);
   const standing = plan.ring.length - after.missing.length - after.unread.length;
   if (after.foreign.length > 0) return fail(foreignText(after, pen));
-  if (after.unread.length > 0) return fail(`the ring of your pen at ${cellText(pen.gate)} is not loaded: go there first`);
+  if (after.unread.length > 0) return fail(`the ring of ${penWords(pen)} at ${cellText(pen.gate)} is not loaded: go there first`);
   if (after.missing.length === 0) return readyPen(context, pen, regionId, mended);
   if (standing === 0) {
     const given = await freePen(context, { ...pen, regionId });
     if (given.status === "done") await save(context, null);
     const cause = error !== null && error !== "" ? error : "build_structure reported success but no fence stands in the ring";
-    return fail(`could not build the pen: ${cause}; ${given.status === "done" ? "its region is released" : `${penStep(pen, "release")} frees its site`}`);
+    return fail(`could not build ${penWords(pen)}: ${cause}; ${given.status === "done" ? "its region is released" : `${penStep(pen, "release")} frees its site`}`);
   }
   const why = error === null || error === "" ? "" : ` (${error})`;
-  return fail(`the pen is half built: ${standing} of ${plan.ring.length} ring cells stand${why}; send ${penStep(pen, "build")} again to finish it`);
+  return fail(`${penWords(pen)} is half built: ${standing} of ${plan.ring.length} ring cells stand${why}; send ${penStep(pen, "build")} again to finish it`);
 }
 
 /** The answer of a mend: what was put back, by its count of fences and its gate ("the gate put back" when only the gate was gone). */
@@ -236,7 +236,7 @@ function mendedText(mended: Mended): string {
 async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, mended: Mended | null): Promise<SkillResult> {
   const detail = mended === null ? `pen of size ${pen.size} built at gate ${cellText(pen.gate)}` : mendedText(mended);
   const saved = await save(context, { ...pen, state: "ready", regionId });
-  return { status: "done", detail: saved ? detail : `${detail}; ${UNSAVED_NOTE}: send ${penStep(pen, "build")} again to save it` };
+  return { status: "done", detail: saved ? detail : `${detail}; the note of ${penWords(pen)} ${UNSAVED_TAIL} ${penStep(pen, "build")} again to save it` };
 }
 
 /**
@@ -252,41 +252,44 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
 async function shutGate(context: SkillContext, pen: KnownPen, detail: string): Promise<SkillResult> {
   const shut: ShutResult = await shutGates(context, pen);
   if (shut.kind === "stopped") return { status: "stopped" };
-  if (shut.kind === "failed") return fail(`${detail}; ${notShutClause(shut.text)}`);
+  if (shut.kind === "failed") return fail(`${detail}; ${notShutClause(shut.text, penWords(pen))}`);
   if (shut.kind === "unread") return { status: "done", detail: `${detail}; the gates were not read` };
-  return { status: "done", detail: `${detail}; gate shut${shut.stillInside === undefined ? "" : `; ${stillInsideClause(shut.stillInside)}`}` };
+  return { status: "done", detail: `${detail}; gate shut${shut.stillInside === undefined ? "" : `; ${stillInsideClause(shut.stillInside, penWords(pen))}`}` };
 }
 
 /**
  * A pen with a note mended: a `building` note, or a ready one whose ring lost fences, is built up again the way a half pen is
  * (the note says `building` while the fences go in, the region is the pen's own); then its gate is shut from outside. A ring
- * cell holding another block is reported and left alone, never dug.
+ * cell holding another block is reported and left alone, never dug. The answer says when the place the step named (`placeNamed`) was not used.
  */
-async function mendPen(context: SkillContext, kept: KnownPen): Promise<SkillResult> {
+async function mendPen(context: SkillContext, kept: KnownPen, placeNamed: boolean): Promise<SkillResult> {
   const { runtime } = context;
   const status = await runtime.status();
   const away = Math.round(Math.hypot(status.position.x - kept.gate.x, status.position.z - kept.gate.z));
-  if (away > HOME_LIGHT_RANGE) return fail(`your pen at ${cellText(kept.gate)} is ${away} blocks away: go there first`);
+  if (away > HOME_LIGHT_RANGE) return fail(`${penWords(kept)} at ${cellText(kept.gate)} is ${away} blocks away: go there first`);
   const plan = planOf(kept);
   const before = await readRing(runtime, plan);
-  if (before.unread.length > 0) return fail(`the ring of your pen at ${cellText(kept.gate)} is not loaded: go there first`);
+  if (before.unread.length > 0) return fail(`the ring of ${penWords(kept)} at ${cellText(kept.gate)} is not loaded: go there first`);
   const todo = before.missing.filter((cell) => !before.foreign.some((other) => sameCell(other.cell, cell)));
   if (kept.state !== "building" && todo.length === 0) {
     if (before.foreign.length > 0) return fail(foreignText(before, kept));
-    return shutGate(context, kept, "pen whole");
+    return shutGate(context, kept, `pen whole: ${standingPen(kept)}${placeNamed ? ", so the place you named was not used" : ""}`);
   }
   // A ready pen's short bill is answered before its note turns `building`: the note stays ready, so the next step is still a mend of a ready pen.
   if (kept.state !== "building") {
     const bill = await ringBill(runtime, status.inventory, kept, plan, todo);
     if (bill !== null) return fail(bill);
   }
-  if (kept.state !== "building" && !await save(context, { ...kept, state: "building" })) return fail("could not save the note of your pen: nothing was put back");
+  if (kept.state !== "building" && !await save(context, { ...kept, state: "building" })) return fail(`could not save the note of ${penWords(kept)}: nothing was put back`);
   // A resumed build (a `building` note) keeps its "built" answer; only a ready pen whose ring lost cells is reported as mended.
   const gates = todo.filter((cell) => isGateCell(plan, cell)).length;
   const mended: Mended | null = kept.state === "building" ? null : { fences: todo.length - gates, gates };
   const built = await finishPen(context, { ...kept, state: "building" }, mended);
-  return built.status === "done" ? shutGate(context, kept, built.detail) : built;
+  return built.status === "done" ? shutGate(context, kept, `${built.detail}${placeNamed ? `; the place you named was not used: ${standingPen(kept)}` : ""}`) : built;
 }
+
+/** Which pen stands and where: `your cow pen stands at gate x=.. y=.. z=..`. */
+const standingPen = (pen: KnownPen): string => `${penWords(pen)} stands at gate ${cellText(pen.gate)}`;
 
 /** The clause a build of another size gets when the known pen stands: the size the pen keeps and what changes it (`release`). */
 function keptSizeClause(kept: KnownPen): string {
@@ -300,25 +303,25 @@ function keptSizeClause(kept: KnownPen): string {
  * dimension or built for another home; a pen with a note is mended (`mendPen`), whatever its state. A second pen is built only
  * for a kind with no pen of its own (`pen()`). A `done` answer for another size names the size the pen keeps.
  */
-async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord, dimension: string, size: number): Promise<SkillResult> {
+async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord, dimension: string, step: PenStep & { size: number }): Promise<SkillResult> {
   if (!sameDimension(kept.dimension, dimension)) return fail(`${penWords(kept)} at ${cellText(kept.gate)} is in ${kept.dimension}; ${penStep(kept, "release")} frees it`);
   if (!sameCell(kept.homeDoor, home.door)) {
     const away = Math.round(Math.hypot(kept.gate.x - home.door.x, kept.gate.z - home.door.z));
     return fail(`${penWords(kept)} at ${cellText(kept.gate)} is ${away} blocks from your home; ${penStep(kept, "release")} frees it`);
   }
-  const answer = await mendPen(context, kept);
-  return answer.status === "done" && size !== kept.size ? { ...answer, detail: `${answer.detail}${keptSizeClause(kept)}` } : answer;
+  const answer = await mendPen(context, kept, step.beside !== undefined || step.side !== undefined);
+  return answer.status === "done" && step.size !== kept.size ? { ...answer, detail: `${answer.detail}${keptSizeClause(kept)}` } : answer;
 }
 
 /**
  * Why a pen is not worked from where the bot stands: no home, a home in another dimension, or farther than
  * HOME_LIGHT_RANGE from the home's land (from its door while an old home has no plot); null when it is in reach.
  */
-async function penOutOfReach(context: SkillContext, home: HomeRecord | null, status: BotSnapshot): Promise<string | null> {
+async function penOutOfReach(context: SkillContext, home: HomeRecord | null, status: BotSnapshot, named: string): Promise<string | null> {
   if (home === null || !sameDimension(home.dimension, status.dimension)) return homeOutOfReach(home, status, PEN_WORKS);
   const land = homeLand(ownPlots(await context.runtime.protectedRegions(), context.self ?? "", status.dimension), home.door);
   if (land.length === 0) return homeOutOfReach(home, status, PEN_WORKS);
-  return landOutOfReach(land, status, PEN_WORKS) === null ? null : `your pen goes by your home: go there (door ${placeText(home.door)})`;
+  return landOutOfReach(land, status, PEN_WORKS) === null ? null : `${named} goes by your home: go there (door ${placeText(home.door)})`;
 }
 
 /**
@@ -338,9 +341,9 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
   if (kept?.state !== "ready" && context.ownHouses?.().length === 0) return fail(NO_HOUSE);
   const home = context.home?.() ?? null;
   const status = await context.runtime.status();
-  const outOfReach = await penOutOfReach(context, home, status);
+  const outOfReach = await penOutOfReach(context, home, status, penWords(kept ?? {}));
   if (home === null || outOfReach !== null) return fail(outOfReach ?? "");
-  if (kept !== null) return bareAnswer(step, await knownPen(context, kept, home, status.dimension, step.size));
+  if (kept !== null) return bareAnswer(step, await knownPen(context, kept, home, status.dimension, { ...step, size: step.size }));
   if (step.animal !== undefined) {
     const refused = await notAMob(context.runtime, step.animal);
     if (refused !== null) return fail(refused);
@@ -353,6 +356,6 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
  * answer whose note is not saved yet (the next step saves it) are answered as they are.
  */
 function bareAnswer(step: PenStep, answer: SkillResult): SkillResult {
-  const addsClause = answer.status === "done" && step.animal === undefined && !answer.detail.includes(UNSAVED_NOTE);
+  const addsClause = answer.status === "done" && step.animal === undefined && !answer.detail.includes(UNSAVED_TAIL);
   return addsClause ? { ...answer, detail: `${answer.detail}${ANIMAL_CLAUSE}` } : answer;
 }

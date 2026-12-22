@@ -17,8 +17,11 @@ const LEVEL_TOOL_LOSSES = { perClass: 6, total: 6 };
 const FILL_MARGIN = 4;
 const FILL_MARGIN_BELOW = 8;
 
-/** How a zone is levelled; `onGroundRefused` is told when the failure is the ground's own, not a tool or a block not got. */
-export type ZoneOptions = LevelOptions & { readonly fillWith?: string; readonly onGroundRefused?: () => void };
+/**
+ * How a zone is levelled; `onGroundRefused` is told when the failure is the ground's own, not a tool or a block not got. `progressName` is the
+ * zone's name in the progress lines (the bot's own voice, which may be told to a player) when it differs from the one the answers use.
+ */
+export type ZoneOptions = LevelOptions & { readonly fillWith?: string; readonly onGroundRefused?: () => void; readonly progressName?: string };
 
 /**
  * Makes `zone` flat with its walking level at `level` (feet height), the way a player would: carries the right tool
@@ -83,12 +86,13 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
   // would (live 2026-10-02: one table on a treetop stopped a whole site); anything else stops the job.
   const levelRun: LevelRun = { context, what, plan, area, reserved, onGroundRefused: options.onGroundRefused, toolLosses: new ToolLosses(LEVEL_TOOL_LOSSES), counts: { left: 0, done: 0 } };
   const run = (batches: readonly (readonly TerrainCell[])[]) => buildLevelBatches(levelRun, batches);
-  context.progress?.(`leveling ${what}: ${plan.dug > 0 ? "digging what stands above it" : "filling it"}`);
+  const progressName = options.progressName ?? what;
+  context.progress?.(`leveling ${progressName}: ${plan.dug > 0 ? "digging what stands above it" : "filling it"}`);
   const dug = await run([...plan.phases.fillFirst, ...plan.phases.dig]);
   if (dug !== null) return dug;
   const holes = cellCount(plan.phases.fillAfter);
   if (holes > 0) {
-    const filled = await fillHoles(context, what, plan.phases.fillAfter, holes, (stacks) => spareOf(stacks, reserved), (count, has) => fillBlockFor(count, has, options.fillWith), run);
+    const filled = await fillHoles(context, { what, progressName }, plan.phases.fillAfter,holes, (stacks) => spareOf(stacks, reserved), (count, has) => fillBlockFor(count, has, options.fillWith), run);
     if (filled !== null) return filled;
   }
   const { left } = levelRun.counts;
@@ -201,7 +205,7 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
 /** The holes, with what the dig brought; only the rest is fetched. Null when they are filled. */
 async function fillHoles(
   context: SkillContext,
-  what: string,
+  { what, progressName }: { readonly what: string; readonly progressName: string },
   batches: readonly (readonly TerrainCell[])[],
   holes: number,
   spareIn: (stacks: readonly { readonly name: string; readonly count: number }[]) => (item: string) => number,
@@ -214,7 +218,7 @@ async function fillHoles(
     const got = await getItems(context, [{ item: fill, count: holes - Math.max(0, has(fill)) }], `filling the holes of ${what}`);
     if (got.status !== "done") return got;
   }
-  context.progress?.(`filling the ${holes} holes of ${what} with ${fill}`);
+  context.progress?.(`filling the ${holes} holes of ${progressName} with ${fill}`);
   return run(batches.map((batch) => batch.map((cell) => ({ ...cell, block: fill }))));
 }
 

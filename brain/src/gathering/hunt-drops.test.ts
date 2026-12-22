@@ -371,6 +371,11 @@ test("the answer leads with the pen", async () => {
   assert.equal(detailOf(await assessHuntFailure(withPen(runtime, PEN_OF_THREE), "beef", "cow", REFUSED_COW)), "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (your pen holds 3 grown cow)", "the read of the sources failed: the pen is still named");
 });
 
+test("a pen of one kind is named by its kind", async () => {
+  const result = await assessHuntFailure(withPen(pigsNear(), { ...PEN_OF_THREE, animal: "cow" }), "beef", "cow", REFUSED_COW);
+  assert.ok(detailOf(result).includes("(your cow pen holds 3 grown cow; other food near:"), detailOf(result));
+});
+
 test("a hunt step passes its pen: the failed step's answer leads with it", async () => {
   const runtime = pigsNear();
   runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };

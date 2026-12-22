@@ -187,6 +187,8 @@ export const leadAnimalsResultSchema = actionResultSchema({
   at: positionSchema,
   /** The cell of the nearest loaded animal of the kind when none is within the range (a none-near refusal); null otherwise. Optional: an older runtime sends none. */
   nearest: positionSchema.nullable().optional(),
+  /** The group of the none-near refusal: the cell of the unprotected animal with the most of the kind within its range (itself counted) and that count, when two or more stand together; null otherwise. Optional: an older runtime sends none. */
+  group: z.strictObject({ size: z.number().int().positive(), at: positionSchema }).nullable().optional(),
   /** Animals of the kind that walked into the pen without being followers: inside the pen's fence line at the end, not noted inside before the gates first opened. 0 with no pen or a stop before the gates. Optional: an older runtime sends none. */
   joined: z.number().int().nonnegative().optional(),
   /** The cells of the animals of the kind outside the pen's fence line at the end, not followers and not protected; null when none, with no pen or a stop before the gates. Optional: an older runtime sends none. */

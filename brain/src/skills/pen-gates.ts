@@ -7,7 +7,7 @@ import type { KnownPen } from "../memory.ts";
 import type { BlockCell, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { navigateInput } from "./positions.ts";
-import { planOf } from "./pen-note.ts";
+import { penWords, planOf } from "./pen-note.ts";
 
 /**
  * How the gates of a pen stood after `shutGates`: shut, not all read (one unknown, never claimed shut), stopped by the signal, or failed with the words to say.
@@ -68,9 +68,9 @@ type UseRound = { readonly kind: "done"; readonly allShut: boolean } | { readonl
  * `use_gate` shut on each gate that reads open, in the pen's order. A stop is read before each gate's act; a refusal for the bot's own body ends the round
  * as `doorway`, so the caller steps out of the cell first.
  */
-async function useOpenGates(context: SkillContext, plan: PenPlan, cells: readonly BlockCell[]): Promise<UseRound> {
+async function useOpenGates(context: SkillContext, pen: KnownPen, cells: readonly BlockCell[]): Promise<UseRound> {
   let allShut = true;
-  for (const [index, gate] of plan.gates.entries()) {
+  for (const [index, gate] of planOf(pen).gates.entries()) {
     const open = cells[index]?.open;
     if (open !== true) {
       if (open !== false) allShut = false;
@@ -81,7 +81,7 @@ async function useOpenGates(context: SkillContext, plan: PenPlan, cells: readonl
     const shut = await context.body.act("use_gate", { x: gate.x, y: gate.y, z: gate.z, open: false }, "Shut the gate of my pen.", { signal: context.signal });
     if (shut.status === "succeeded") continue;
     if (context.signal.aborted) return { kind: "stopped" };
-    const text = shut.error ?? `shutting the gate of your pen ${shut.status}`;
+    const text = shut.error ?? `shutting the gate of ${penWords(pen)} ${shut.status}`;
     return shut.code === "GATE_DOORWAY_OCCUPIED" ? { kind: "doorway", text } : { kind: "failed", text };
   }
   return { kind: "done", allShut };
@@ -103,7 +103,7 @@ export async function shutGatesInPlace(context: SkillContext, pen: KnownPen, cel
   for (const [index, gate] of plan.gates.entries()) {
     if (cells[index]?.open === true && !(await inUseReach(context, gate))) return null;
   }
-  const round = await useOpenGates(context, plan, cells);
+  const round = await useOpenGates(context, pen, cells);
   return round.kind === "doorway" ? null : roundResult(round);
 }
 
@@ -144,16 +144,16 @@ export async function shutGates(context: SkillContext, pen: KnownPen): Promise<S
     if (there.status === "succeeded") {
       cells = await context.runtime.cellsAt(plan.gates);
     } else {
-      const refused = await afterRefusedWalk(context, plan, there.status === "failed", there.error ?? `walking out of your pen ${there.status}`);
+      const refused = await afterRefusedWalk(context, plan, there.status === "failed", there.error ?? `walking out of ${penWords(pen)} ${there.status}`);
       if (refused.kind !== "continue") return refused;
       cells = refused.cells;
     }
   }
-  let round = await useOpenGates(context, plan, cells);
+  let round = await useOpenGates(context, pen, cells);
   if (round.kind === "doorway") {
     const stepOut = await stepOutOfGate(context, plan, pen.facing, round.text);
     if (stepOut !== null) return stepOut;
-    round = await useOpenGates(context, plan, await context.runtime.cellsAt(plan.gates));
+    round = await useOpenGates(context, pen, await context.runtime.cellsAt(plan.gates));
     if (round.kind === "doorway") return { kind: "failed", text: round.text };
   }
   return roundResult(round);

@@ -16,7 +16,7 @@ import {
   breedCows, breedInPen, cellKey, failedResult, freshRead, inputsOf, penBring, penBuild, penHolding, runtimeAnswering,
   runtimeStandingAt, shutInputs, twoCowsBred, visiting, type Visit,
 } from "./breed-fixtures.test.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { contextFor, penWhole } from "./skill-fixtures.test.ts";
 
 test("breed runs breed_animals with the animal alone and words the runtime's done line", async () => {
   const runtime = runtimeAnswering(twoCowsBred);
@@ -109,11 +109,14 @@ test("a pair inside and a wild pair outside: in the pen sends the pen's box, no 
   assert.deepEqual(wild.submitted.map((call) => call.input), [{ animal: "cow" }]);
 });
 
+/** A pen of another kind than the step's: its refusals name the pen's kind, never the step's animal (plan 2026-12-22-level6-d-fixes-brain B10, s12 S2). */
+const sheepPen = () => ({ ...penHolding(COW_PAIR), animal: "sheep" });
+
 test("an old saved census naming two adults, a fresh read naming none: wild form, said in the detail", async () => {
   const runtime = runtimeStandingAt(NEAR_PEN);
-  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => freshRead([]) }));
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: sheepPen, penCensus: async () => freshRead([]) }));
   assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen holds 0 grown cow: two are needed`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your sheep pen holds 0 grown cow: two are needed`), JSON.stringify(result));
 });
 
 test("a fresh read naming two adults with a saved census naming none: the pen's box is sent (the mirror of the stale case)", async () => {
@@ -124,30 +127,30 @@ test("a fresh read naming two adults with a saved census naming none: the pen's 
 
 test("census not loaded: wild form, said in the detail", async () => {
   const runtime = runtimeStandingAt(NEAR_PEN);
-  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => ({ kind: "not_loaded" }) }));
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: sheepPen, penCensus: async () => ({ kind: "not_loaded" }) }));
   assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen is not in view now`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your sheep pen is not in view now`), JSON.stringify(result));
 });
 
 test("the read of the pen failed: wild form, said in the detail", async () => {
   const runtime = runtimeStandingAt(NEAR_PEN);
-  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => ({ kind: "failed", error: "view_animals timed out" }) }));
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: sheepPen, penCensus: async () => ({ kind: "failed", error: "view_animals timed out" }) }));
   assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}the read of your pen failed`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}the read of your sheep pen failed`), JSON.stringify(result));
 });
 
 test("a lone grown cow in the pen: wild form (the pen box needs two grown), said in the detail", async () => {
   const runtime = runtimeStandingAt(NEAR_PEN);
   const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 1, young: 0 }]), penCensus: async () => freshRead([{ name: "cow", adults: 1, young: 0 }]) }));
   assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen holds 1 grown cow: two are needed`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your cow pen holds 1 grown cow: two are needed`), JSON.stringify(result));
 });
 
 test("only young cows in the pen: wild form (young do not make the pair), said in the detail", async () => {
   const runtime = runtimeStandingAt(NEAR_PEN);
   const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 0, young: 2 }]), penCensus: async () => freshRead([{ name: "cow", adults: 0, young: 2 }]) }));
   assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen holds 0 grown cow: two are needed`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your cow pen holds 0 grown cow: two are needed`), JSON.stringify(result));
 });
 
 test("in the pen with no pen: wild form, said in the detail", async () => {
@@ -162,14 +165,14 @@ test("in the pen with the bot in another dimension: wild form, said in the detai
   runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
   const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => freshRead(COW_PAIR) }));
   assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen is in overworld`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your cow pen is in overworld`), JSON.stringify(result));
 });
 
 test("in the pen with the bot 17 blocks from the gate: wild form, said in the detail", async () => {
   const runtime = runtimeStandingAt({ x: 0, y: 64, z: 27 });
-  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => freshRead(COW_PAIR) }));
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: sheepPen, penCensus: async () => freshRead(COW_PAIR) }));
   assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen is 17 blocks away`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your sheep pen is 17 blocks away`), JSON.stringify(result));
 });
 
 // Breeds with no `in` never read the pen, so no pen box is sent whatever the pen holds: the bot spot is the only input.
@@ -184,8 +187,8 @@ test("a breed with no in never sends a pen box, whatever the pen holds", async (
 
 // The breed in the pen goes in through a gate and a walk opens it: the step reads the gates after the call and shuts them, once the food is put away
 // (plan 2026-12-19 l6-review-b-fixes Task 12, s2 B1 third site). The pen is the two-gate pen of `penHolding`; its ring stands in the fake world.
-const PEN_NOT_CHECKED = 'the pen was not checked after: stopped; pen do:"build","size":5,"animal":"cow" checks and shuts the gates';
-const FOOD_NOT_SHUT = 'the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"cow" shuts them';
+const PEN_NOT_CHECKED = 'your cow pen was not checked after: stopped; pen do:"build","size":5,"animal":"cow" checks and shuts the gates';
+const FOOD_NOT_SHUT = 'the gates of your cow pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"cow" shuts them';
 
 /** How many reads of the pen's gates (a `cellsAt`) the step made. */
 const gatesRead = (runtime: FakeRuntime): number => runtime.cellsRead.length;
@@ -205,13 +208,13 @@ test("breed in the pen: a refused use_gate is named, the young kept", async () =
   const refusal = useGateOutcomes.outOfReach(PEN_PLAN.gates[0]!, 7);
   visit.runtime.failNext.use_gate = { error: refusal };
   const result = await visit.run();
-  assert.deepEqual(result, { status: "done", detail: `${DONE_LINE}; the gates of your pen could not be shut: ${refusal}`, bred: FOOD_PUT_AWAY });
+  assert.deepEqual(result, { status: "done", detail: `${DONE_LINE}; the gates of your cow pen could not be shut: ${refusal}`, bred: FOOD_PUT_AWAY });
   assert.equal(visit.runtime.openCells.get(cellKey(PEN_PLAN.gates[0]!)), true, "the refused gate stays open");
 });
 
 test("breed in the pen: animals gone from the pen are named, the young born are no loss", async () => {
   const rows: { after: CensusAnswer; detail: string }[] = [
-    { after: freshRead([{ name: "cow", adults: 1, young: 0 }]), detail: `${DONE_LINE}; ${GATES_SHUT}; 1 cow left your pen` },
+    { after: freshRead([{ name: "cow", adults: 1, young: 0 }]), detail: `${DONE_LINE}; ${GATES_SHUT}; 1 cow left your cow pen` },
     { after: freshRead([{ name: "cow", adults: 2, young: 1 }]), detail: `${DONE_LINE}; ${GATES_SHUT}` },
   ];
   for (const { after, detail } of rows) {
@@ -276,7 +279,7 @@ test("breed without a pen box reads no gate", async () => {
   assert.deepEqual(await noIn.run(breedCows), { status: "done", detail: DONE_LINE, bred: FOOD_PUT_AWAY });
   const oneGrown = visiting({ result: FOOD_PUT_AWAY }, { before: freshRead([{ name: "cow", adults: 1, young: 0 }]) });
   const result = await oneGrown.run();
-  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen holds 1 grown cow: two are needed`), JSON.stringify(result));
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your cow pen holds 1 grown cow: two are needed`), JSON.stringify(result));
   for (const visit of [noIn, oneGrown]) {
     assert.deepEqual(visit.runtime.submitted.map((call) => call.tool), ["breed_animals"]);
     assert.equal(gatesRead(visit.runtime), 0, "the pen is not entered, so its gates are not read");
@@ -289,7 +292,7 @@ test("breed in a pen for any kind: a stop after the call answered says the pen w
   const visit = visiting({ result: FOOD_PUT_AWAY }, {}, anyKind);
   const opens = visit.runtime.succeedNext.breed_animals!;
   visit.runtime.succeedNext.breed_animals = { ...opens, effect: () => { opens.effect?.(); visit.controller.abort(); } };
-  assert.deepEqual(await visit.run(), { status: "done", detail: `${DONE_LINE}; the pen was not checked after: stopped; pen build checks and shuts the gates`, bred: FOOD_PUT_AWAY });
+  assert.deepEqual(await visit.run(), { status: "done", detail: `${DONE_LINE}; your pen was not checked after: stopped; pen build checks and shuts the gates`, bred: FOOD_PUT_AWAY });
 });
 
 test("breed in the pen: a stop after the call answered keeps its receipt, reads no gate and says the pen was not checked", async () => {
@@ -374,10 +377,10 @@ test("breed in the pen: a cancel that is not ours sends nothing after it", async
   const cancelled = failedResult({ ...NOTHING_FED, fed: 1, foodHeld: false }, "cancelled by caller; fed 1", "cancelled");
   const rows: { during: ForegroundTool; detail: string; sent: readonly string[]; gates: readonly boolean[] }[] = [
     // (a) the reflex cancels the call itself, after the walk in: it carries foodHeld false, but the body is not ours: nothing is sent.
-    { during: "breed_animals", detail: "cancelled by caller; fed 1; the gates of your pen were not read: your body was taken over; pen do:\"build\",\"size\":5,\"animal\":\"cow\" checks and shuts them", sent: ["breed_animals"], gates: [true, true] },
+    { during: "breed_animals", detail: "cancelled by caller; fed 1; the gates of your cow pen were not read: your body was taken over; pen do:\"build\",\"size\":5,\"animal\":\"cow\" checks and shuts them", sent: ["breed_animals"], gates: [true, true] },
     // (b) the reflex cancels the walk out; (c) the first use_gate: Task 2's failed text, the gates as the cancel left them (a cancelled fake action runs no effect).
-    { during: "navigate", detail: `${DONE_LINE}; the gates of your pen could not be shut: cancelled by caller`, sent: ["breed_animals", "navigate"], gates: [true, true] },
-    { during: "use_gate", detail: `${DONE_LINE}; the gates of your pen could not be shut: cancelled by caller`, sent: ["breed_animals", "navigate", "use_gate"], gates: [true, true] },
+    { during: "navigate", detail: `${DONE_LINE}; the gates of your cow pen could not be shut: cancelled by caller`, sent: ["breed_animals", "navigate"], gates: [true, true] },
+    { during: "use_gate", detail: `${DONE_LINE}; the gates of your cow pen could not be shut: cancelled by caller`, sent: ["breed_animals", "navigate", "use_gate"], gates: [true, true] },
   ];
   for (const { during, detail, sent, gates } of rows) {
     const reflex = new ReflexTakesTheBreed(during, during === "breed_animals" ? cancelled : null);
@@ -390,7 +393,7 @@ test("breed in the pen: a cancel that is not ours sends nothing after it", async
     reflex.letGo();
     if (during === "breed_animals") {
       // The end state: the bot inside, both gates open: the next pen build shuts them.
-      assert.deepEqual(await runStep(penBuild, visit.context), { status: "done", detail: `pen whole; gate shut; add "animal":"<id>" to build a new pen for one kind` });
+      assert.deepEqual(await runStep(penBuild, visit.context), { status: "done", detail: `${penWhole("x=0 y=64 z=10", "your cow pen")}; gate shut; add "animal":"<id>" to build a new pen for one kind` });
       assert.deepEqual(PEN_PLAN.gates.map((gate) => reflex.openCells.get(cellKey(gate))), [false, false]);
     } else {
       assert.equal((await visit.run()).status, "done", `${during}: the next breed from this state finishes`);
@@ -403,7 +406,7 @@ test("next action: pen build after a breed that kept the food shuts the open gat
   assert.ok((await visit.run()).status === "done");
   assert.deepEqual(PEN_PLAN.gates.map((gate) => visit.runtime.openCells.get(cellKey(gate))), [true, true], "the breed left both gates open and the bot where it was");
   const next = await runStep(penBuild, { ...visit.context, signal: new AbortController().signal });
-  assert.deepEqual(next, { status: "done", detail: `pen whole; gate shut; add "animal":"<id>" to build a new pen for one kind` });
+  assert.deepEqual(next, { status: "done", detail: `${penWhole("x=0 y=64 z=10", "your cow pen")}; gate shut; add "animal":"<id>" to build a new pen for one kind` });
   assert.deepEqual(inputsOf(visit.runtime, "use_gate"), shutInputs, "both gates shut by the next step");
   assert.deepEqual(PEN_PLAN.gates.map((gate) => visit.runtime.openCells.get(cellKey(gate))), [false, false]);
 });

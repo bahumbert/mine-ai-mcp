@@ -65,7 +65,7 @@ export const OWN_HOME: HomeRecord = {
   house: { size: "small", style: "medieval", door: PEN_GATE, facing: "north", materials: {} },
 };
 export const DONE_LINE = "fed 2 cow wheat: a young cow at 4 64 -3";
-export const GATES_SHUT = "the gates of your pen read shut";
+export const GATES_SHUT = "the gates of your cow pen read shut";
 export const inputsOf = (runtime: FakeRuntime, tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
 export const shutInputs = PEN_PLAN.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false }));
 /** The gates of {@link PEN_PLAN} as the fake reads them now (true: open). */

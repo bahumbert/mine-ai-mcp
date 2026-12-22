@@ -134,7 +134,7 @@ const PEN_GATES = planPen(PEN_GATE, "north", 5, 2).gates;
 const keyOf = ({ x, y, z }: Position): string => `${x},${y},${z}`;
 const gateInputs = (gates: readonly Position[]) => gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false }));
 const submittedTools = (runtime: FakeRuntime) => runtime.submitted.map((call) => call.tool);
-const GATES_SHUT = "the gates of your pen read shut";
+const GATES_SHUT = "the gates of your sheep pen read shut";
 const SHEARED = "used shears on 2 sheep: got 3 white_wool";
 /** The census the context's reader answers with: `adults` sheep inside. */
 const sheepRead = (adults: number): CensusAnswer => ({ kind: "census", census: census([{ name: "sheep", adults, young: 0 }])! });
@@ -211,7 +211,7 @@ test("use_on in the pen: a refused use_gate is named, the gains kept", async () 
   const rigged = usingInPen(PEN_GATES);
   const refusal = useGateOutcomes.outOfReach(PEN_GATES[0]!, 7);
   rigged.runtime.failNext.use_gate = { error: refusal };
-  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; the gates of your pen could not be shut: ${refusal}` });
+  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; the gates of your sheep pen could not be shut: ${refusal}` });
   assert.deepEqual(rigged.told, [{ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] }], "the gains are told as before");
   assert.equal(submittedTools(rigged.runtime).filter((tool) => tool === "use_gate").length, 1, "no retry");
   assert.deepEqual(rigged.openNow(), [true, true], "the refused gate stays open");
@@ -252,14 +252,14 @@ test("use_on in a pen for any kind: a stop after the use answered says the pen w
   const rigged = usingInPen(PEN_GATES, undefined, undefined, {});
   const armed = rigged.runtime.succeedNext.use_on_animals!;
   rigged.runtime.succeedNext.use_on_animals = { ...armed, effect: () => { armed.effect?.(); rigged.controller.abort(); } };
-  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; the pen was not checked after: stopped; pen build checks and shuts its gates` });
+  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; your pen was not checked after: stopped; pen build checks and shuts its gates` });
 });
 
 test("use_on in the pen: a stop after the use answered is done, reads no gate and says the pen was not checked", async () => {
   const rigged = usingInPen(PEN_GATES);
   const armed = rigged.runtime.succeedNext.use_on_animals!;
   rigged.runtime.succeedNext.use_on_animals = { ...armed, effect: () => { armed.effect?.(); rigged.controller.abort(); } };
-  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; the pen was not checked after: stopped; pen do:"build","size":5,"animal":"sheep" checks and shuts its gates` });
+  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; your sheep pen was not checked after: stopped; pen do:"build","size":5,"animal":"sheep" checks and shuts its gates` });
   assert.deepEqual(submittedTools(rigged.runtime), ["use_on_animals"], "no walk and no use_gate after a stop");
   assert.deepEqual(rigged.runtime.cellsRead, [], "the gates are not read after a stop");
   assert.equal(rigged.censusReads(), 1, "only the census before the visit");
@@ -285,10 +285,10 @@ test("use_on in the pen: a stop between the two use_gate calls is stopped with o
 
 test("use_on in the pen: animals gone from the pen are named, a count that could not be read is said", async () => {
   const rows: [string, readonly CensusAnswer[], string][] = [
-    ["2 sheep before, none after", [sheepRead(2), sheepRead(0)], "; 2 sheep left your pen"],
+    ["2 sheep before, none after", [sheepRead(2), sheepRead(0)], "; 2 sheep left your sheep pen"],
     ["a herd that did not fall says nothing", [sheepRead(2), sheepRead(3)], ""],
-    ["the count after was not loaded", [sheepRead(2), { kind: "not_loaded" }], "; your pen could not be counted after the visit"],
-    ["the count before failed", [{ kind: "failed", error: "view_animals failed" }, sheepRead(1)], "; your pen could not be counted before the visit"],
+    ["the count after was not loaded", [sheepRead(2), { kind: "not_loaded" }], "; your sheep pen could not be counted after the visit"],
+    ["the count before failed", [{ kind: "failed", error: "view_animals failed" }, sheepRead(1)], "; your sheep pen could not be counted before the visit"],
   ];
   for (const [name, reads, clause] of rows) assert.deepEqual(await usingInPen([], reads).run(), { status: "done", detail: `${SHEARED}; ${GATES_SHUT}${clause}` }, name);
 });
@@ -322,7 +322,7 @@ test("a use with no within that ends inside the pen shuts its gates, done or fai
   assert.deepEqual(failed.openNow(), [false, false]);
 });
 
-const FOOD_MAY_BE_HELD = '; the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"sheep" shuts them';
+const FOOD_MAY_BE_HELD = '; the gates of your sheep pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"sheep" shuts them';
 
 test("a use of the kind's food still held that ends inside the pen walks nowhere and says so", async () => {
   // `foodHeld` is told only for a food of the animal kind (`use-on-animals/contract.ts`): the step's item is the sheep's wheat.
@@ -356,7 +356,7 @@ test("a use in the pen whose body was taken sends nothing after it and says whic
     if (tool === "use_on_animals" && state.state === "pending") await rigged.runtime.cancel(state.actionId);
     return state;
   };
-  assert.deepEqual(await rigged.run(), { status: "failed", detail: 'cancelled by caller; the gates of your pen were not read: your body was taken over; pen do:"build","size":5,"animal":"sheep" checks and shuts them' });
+  assert.deepEqual(await rigged.run(), { status: "failed", detail: 'cancelled by caller; the gates of your sheep pen were not read: your body was taken over; pen do:"build","size":5,"animal":"sheep" checks and shuts them' });
   assert.deepEqual(submittedTools(rigged.runtime), ["use_on_animals"]);
   assert.deepEqual(rigged.runtime.cellsRead, []);
 });

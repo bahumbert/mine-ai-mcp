@@ -18,7 +18,7 @@ import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { PEN_LABEL } from "./pen.ts";
 import { ownHousesOf } from "./set-home.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { contextFor, penWhole } from "./skill-fixtures.test.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position): string => `${x},${y},${z}`;
@@ -36,8 +36,9 @@ const PAIR = planPen(at(0, 64, -1), "north", 5, 2);
  * the bot and then the lowest x, its middle at -18 64 0, pointing west away from the land, its gates on the home's side.
  */
 const NEW_PAIR = planPen(at(-15, 64, 0), "west", 5, 2);
-/** The pen built at NEW_PAIR, as the answer names it. */
-const NEW_BUILT = "pen of size 5 built at gate x=-15 y=64 z=0";
+/** NEW_PAIR's gate in words, and the pen built there as the answer names it. */
+const NEW_GATE = "x=-15 y=64 z=0";
+const NEW_BUILT = `pen of size 5 built at gate ${NEW_GATE}`;
 /** The clause a bare build's done answer ends with (pen.ts `ANIMAL_CLAUSE`; plan 2026-12-21-several-pens Task 4a). */
 const BARE_CLAUSE = '; add "animal":"<id>" to build a new pen for one kind';
 const FENCES = (count: number, name = "oak_fence"): CarriedStack => ({ name, count });
@@ -243,7 +244,7 @@ test("a new pen whose use_gate is refused is failed with the built detail and th
   rigged.runtime.failNext.use_gate = { error: refusal };
   assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `${NEW_BUILT}; the gates of your pen could not be shut: ${refusal}` });
   assert.equal(lastSave(rigged)?.state, "ready");
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole(NEW_GATE)}; gate shut${BARE_CLAUSE}` });
 });
 
 test("a new pen built with the bot inside its box, both gates shut, whose walk out is refused: done, the gates shut and the bot still inside, with the walk's error", async () => {
@@ -260,7 +261,7 @@ test("a new pen whose gate walk is stopped is stopped with its ready note, and t
   rigged.runtime.succeedEffects.navigate = () => rigged.controller.abort();
   assert.deepEqual(await rigged.run(penStep(5)), { status: "stopped" });
   assert.equal(lastSave(rigged)?.state, "ready");
-  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", detail: `${penWhole(NEW_GATE)}; gate shut${BARE_CLAUSE}` });
 });
 
 test("the bill is one fence kind (the larger stack) and both gates, counted before anything is protected, written or built", async () => {
@@ -520,15 +521,18 @@ test("a cancel inside the protect leaves a building note and one region the next
   assert.equal(lastSave(rigged)?.regionId, 3);
 });
 
-test("an unloaded ring is not guessed: the resume says to go there", async () => {
-  const rigged = rig();
-  rigged.runtime.areas.push(ownRegion(7, SIZE_5));
-  rigged.kept.pen = noteOf(SIZE_5, "building", 7);
-  rigged.runtime.world.set(keyOf(SIZE_5.ring[2]!), "unloaded");
-  const result = await rigged.run(penStep(5));
-  assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /^the ring of your pen at x=0 y=64 z=-1 is not loaded: go there first$/u);
-  assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
+test("an unloaded ring is not guessed: the resume says to go there, named by the pen's kind (a sheep row is B10, s12 S2)", async () => {
+  for (const animal of [undefined, "sheep"] as const) {
+    const rigged = rig();
+    rigged.runtime.areas.push(ownRegion(7, SIZE_5));
+    rigged.kept.pen = animal === undefined ? noteOf(SIZE_5, "building", 7) : { ...noteOf(SIZE_5, "building", 7), animal };
+    rigged.runtime.world.set(keyOf(SIZE_5.ring[2]!), "unloaded");
+    const result = await rigged.run(animal === undefined ? penStep(5) : stepSchema.parse({ skill: "pen", do: "build", size: 5, animal }));
+    assert.equal(result.status, "failed");
+    const named = animal === undefined ? "your pen" : `your ${animal} pen`;
+    assert.equal(detailOf(result), `the ring of ${named} at x=0 y=64 z=-1 is not loaded: go there first`);
+    assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
+  }
 });
 
 test("a pen of another dimension is answered, never replaced: release frees it, then a pen is built here", async () => {
@@ -574,7 +578,7 @@ test("a whole open ready pen only shuts its gate: no build, the note stays ready
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
   assert.deepEqual(rigged.saves, []);
   assert.equal(rigged.kept.pen?.state, "ready");
@@ -628,7 +632,7 @@ test("a refused use_gate fails the step with its text, and is not retried", asyn
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
   const refusal = useGateOutcomes.outOfReach(SIZE_5.gate, 7);
   rigged.runtime.failNext.use_gate = { error: refusal };
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `pen whole; the gates of your pen could not be shut: ${refusal}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `${penWhole()}; the gates of your pen could not be shut: ${refusal}` });
   assert.equal(calls(rigged.runtime, "use_gate").length, 1, "no retry");
 });
 
@@ -638,7 +642,7 @@ test("a closed gate on a whole ready pen is said shut, with nothing done", async
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), false);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(rigged.runtime.submitted, []);
 });
 
@@ -718,7 +722,7 @@ test("the bot in the gate's cell steps out first: the walk to the cell behind th
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), true);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["navigate", "use_gate"]);
   assert.deepEqual(calls(rigged.runtime, "navigate")[0], { x: 0, y: 64, z: 0, range: 0 }, "the cell behind the gate, facing north");
 });
@@ -728,7 +732,7 @@ test("an older runtime's ring read: no open on the gate is not shut by a guess, 
   standRing(rigged.runtime, SIZE_5);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; the gates were not read${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; the gates were not read${BARE_CLAUSE}` });
   assert.deepEqual(rigged.runtime.submitted, []);
 });
 
@@ -738,7 +742,7 @@ test("a build of another size on a ready pen says the size the pen keeps: a whol
   rigged.runtime.openCells.set(keyOf(SIZE_3_KEPT.gate), true);
   rigged.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${KEPT_SIZE_CLAUSE_3}${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${KEPT_SIZE_CLAUSE_3}${BARE_CLAUSE}` });
   assert.equal(rigged.kept.pen?.size, 3, "the note keeps its size 3");
 });
 
@@ -748,7 +752,7 @@ test("a build of the pen's own size on a ready pen keeps the old answer: no clau
   rigged.runtime.openCells.set(keyOf(SIZE_5.gate), true);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
 });
 
 test("a build of another size on a ready pen whose ring is gone says the size the pen keeps, after the mend, and the note keeps its size", async () => {
@@ -771,7 +775,7 @@ test("a build of another size on a ready pen whose gate is unread says the size 
   standRing(rigged.runtime, SIZE_3_KEPT);
   rigged.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; the gates were not read${KEPT_SIZE_CLAUSE_3}${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; the gates were not read${KEPT_SIZE_CLAUSE_3}${BARE_CLAUSE}` });
 });
 
 test("L2: a bring from a size 3 note gets the lead rule's own refusal text, and the note keeps nothing", async () => {
@@ -947,7 +951,7 @@ test("a whole open two-gate pen shuts both gates, each from the cell outside it"
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   const [first] = PAIR.gates;
   assert.deepEqual(calls(rigged.runtime, "navigate"), [{ x: first!.x, y: first!.y, z: first!.z + 1, range: 0 }], "one walk, to the cell behind the first gate");
   assert.deepEqual(calls(rigged.runtime, "use_gate"), PAIR.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false })));
@@ -960,7 +964,7 @@ test("a whole two-gate pen with one gate shut shuts only the open gate", async (
   rigged.kept.pen = pairOf("ready", 7);
   rigged.runtime.openCells.set(keyOf(PAIR.gates[0]!), false);
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: PAIR.gates[1]!.x, y: PAIR.gates[1]!.y, z: PAIR.gates[1]!.z, open: false }]);
 });
 
@@ -974,7 +978,7 @@ test("a gate the walk out left open (read shut before the walk) is read again af
   rigged.runtime.openCells.set(keyOf(PAIR.gates[0]!), true);
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), false);
   rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), PAIR.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false })));
 });
 
@@ -984,7 +988,7 @@ test("a pen whose gates all read shut walks nowhere and reads the gates once", a
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), false);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), []);
   assert.equal(gateReads(rigged.runtime), 1, "the second read is for after a walk only");
 });
@@ -996,7 +1000,7 @@ test("a walk out of the pen that is refused fails the step with its text: one re
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
   rigged.runtime.failNext.navigate = { error: "no route to the cell behind the gate" };
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: "pen whole; the gates of your pen could not be shut: no route to the cell behind the gate" });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `${penWhole()}; the gates of your pen could not be shut: no route to the cell behind the gate` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), []);
   assert.equal(gateReads(rigged.runtime), 2, "one read after the refused walk: the gates say whether the pen is shut (plan 2026-12-21-level6-c-review-fixes Task 3, S1)");
 });
@@ -1008,7 +1012,7 @@ test("a gate that reads unknown after the walk is left as it is and the pen is n
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
   rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.delete(keyOf(PAIR.gates[1]!));
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; the gates were not read${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; the gates were not read${BARE_CLAUSE}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: PAIR.gates[0]!.x, y: PAIR.gates[0]!.y, z: PAIR.gates[0]!.z, open: false }]);
 });
 
@@ -1019,7 +1023,7 @@ test("a gate that reads shut after the walk (shut meanwhile) is not used again",
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
   rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.set(keyOf(PAIR.gates[0]!), false);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: PAIR.gates[1]!.x, y: PAIR.gates[1]!.y, z: PAIR.gates[1]!.z, open: false }]);
 });
 
@@ -1032,7 +1036,7 @@ test("a second gate that refuses the shut is named by its refusal, and the step 
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
   const refusal = useGateOutcomes.outOfReach(PAIR.gates[1]!, 7);
   rigged.runtime.failNext.use_gate = { error: refusal };
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `pen whole; the gates of your pen could not be shut: ${refusal}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `${penWhole()}; the gates of your pen could not be shut: ${refusal}` });
   assert.equal(calls(rigged.runtime, "use_gate").length, 1, "no retry");
 });
 
@@ -1045,7 +1049,7 @@ test("a pen half shut by a refused second shut is shut by the next pen step", as
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
   rigged.runtime.failNext.use_gate = { error: useGateOutcomes.outOfReach(PAIR.gates[1]!, 7) };
   assert.equal((await rigged.run(penStep(5))).status, "failed", "the half-shut state");
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` }, "the next step finishes the shut");
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` }, "the next step finishes the shut");
 });
 
 test("a building two-gate note resumed: the build finishes, then both gates are shut from outside", async () => {
@@ -1107,7 +1111,7 @@ function culling(adults: number, young = 0): Rig {
 }
 
 const GATES_SHUT = "the gates of your pen read shut";
-const GATES_NOT_CHECKED = "the gates were not checked: stopped; pen build checks and shuts them";
+const GATES_NOT_CHECKED = "the gates of your pen were not checked: stopped; pen build checks and shuts them";
 
 /**
  * The hunt leaves `gates` of the pen open, added to what `huntLeaves` armed: a route opens a gate it passes and does not walk back to close it
@@ -1152,8 +1156,10 @@ test("the cull step takes an animal and a keep of 0 to 64; build and release tak
 test("cull 5 keep 2 kills 3: one hunt of the kind in the pen's own region, no drop, the answer from a fresh census", async () => {
   const rigged = culling(5, 1);
   huntLeaves(rigged, { kills: 3, gains: [{ item: "beef", count: 5 }, { item: "leather", count: 2 }], keep: 2, asked: 3 }, cowsRead(2, 1));
-  const result = await rigged.run(cullStep("cow", 2));
+  const progress: string[] = [];
+  const result = await rigged.run(cullStep("cow", 2), { progress: (fact) => progress.push(fact) });
   assert.deepEqual(result, { status: "done", detail: `culled 3 cow, got 5 beef, 2 leather; 2 grown and 1 young left; ${GATES_SHUT}` });
+  assert.deepEqual(progress, ["culling my cow in my pen down to 2"], "the progress is the bot's own voice: its pen is `my`, never `your`");
   assert.deepEqual(calls(rigged.runtime, "collect_mob_drop"), [{ mob_name: "cow", region_id: 7, max_kills: 3, keep_adults: 2 }], "the exact input: no drop_name, no count, no within");
 });
 
@@ -1218,11 +1224,15 @@ test("a hunt with no result of its own is told by the census: the grown ones few
   assert.deepEqual(await rigged.run(cullStep("cow", 3)), { status: "done", detail: `culled 2 cow, got nothing; 3 grown and 0 young left; ${GATES_SHUT}` });
 });
 
-test("cull: a pen not in view says go to its gate", async () => {
-  const unloaded = culling(5);
-  unloaded.runtime.animalsRead = { loaded: false, groups: [] };
-  assert.deepEqual(await unloaded.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go to its gate" });
-  assert.deepEqual(calls(unloaded.runtime, "collect_mob_drop"), [], "no hunt before a fresh census");
+test("cull: a pen not in view says go to its gate, named by its kind (a sheep row is B10, s12 S2)", async () => {
+  for (const animal of [undefined, "sheep"] as const) {
+    const unloaded = culling(5);
+    if (animal !== undefined) unloaded.kept.pen = { ...unloaded.kept.pen!, animal };
+    unloaded.runtime.animalsRead = { loaded: false, groups: [] };
+    const named = animal === undefined ? "your pen" : `your ${animal} pen`;
+    assert.deepEqual(await unloaded.run(cullStep(animal ?? "cow", 2)), { status: "failed", detail: `${named} is not in view now: go to its gate` });
+    assert.deepEqual(calls(unloaded.runtime, "collect_mob_drop"), [], "no hunt before a fresh census");
+  }
 });
 
 test("cull: a failed read says it failed and names the error", async () => {
@@ -1415,7 +1425,7 @@ test("cull: a stop between the two use_gate calls is stopped with one gate open"
 
 test("next action: pen build after a cull stopped between the gates shuts the open gate", async () => {
   const rigged = await cullStoppedBetweenGates();
-  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", detail: `pen whole; gate shut${BARE_CLAUSE}` });
+  assert.deepEqual(await rigged.run(penStep(5), { signal: new AbortController().signal }), { status: "done", detail: `${penWhole()}; gate shut${BARE_CLAUSE}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate").slice(1), gateInputs([PAIR.gates[1]!]), "only the gate still open is shut");
   assert.deepEqual(PAIR.gates.map((gate) => rigged.runtime.openCells.get(keyOf(gate))), [false, false]);
 });
@@ -1521,14 +1531,14 @@ const NONE_IN = { animal: "sheep", food: "wheat", followed: 1, inside: 0, lost: 
 test("bring: a lead with no animal inside is failed, not done (the gates read shut)", async () => {
   const rigged = bringing();
   rigged.runtime.succeedNext.lead_animals = { result: NONE_IN };
-  assert.deepEqual(await rigged.run(bringStep("sheep")), { status: "failed", detail: "none of the 1 sheep came into the pen (1 outside, 0 lost); the gates read shut" });
+  assert.deepEqual(await rigged.run(bringStep("sheep")), { status: "failed", detail: "none of the 1 sheep came into your pen (1 outside, 0 lost); the gates read shut" });
   assert.equal(rigged.saves.length, 0, "a failed bring saves no lastBrought");
 });
 
 test("bring: a lead with no animal inside and the gates not read is failed too", async () => {
   const rigged = bringing();
   rigged.runtime.succeedNext.lead_animals = { result: { ...NONE_IN, gateOpen: null } };
-  assert.deepEqual(await rigged.run(bringStep("sheep")), { status: "failed", detail: "none of the 1 sheep came into the pen (1 outside, 0 lost); the gates were not read" });
+  assert.deepEqual(await rigged.run(bringStep("sheep")), { status: "failed", detail: "none of the 1 sheep came into your pen (1 outside, 0 lost); the gates were not read" });
 });
 
 test("bring: one animal inside of three followed is done, the two outside counted", async () => {
@@ -1563,20 +1573,37 @@ function bringing5(): Rig {
 }
 
 /** The answer a refused lead settles with, as `leadAnimalsResultSchema` reads it: the receipt on a failed call, with its error and the nearest cell (null when none is loaded). */
-const refusedLead = (error: string, nearest: Position | null) => ({ status: "failed", error, animal: "cow", food: "wheat", followed: 0, inside: 0, lost: 0, gateOpen: null, at: at(0, 64, 0), nearest });
+const refusedLead = (error: string, nearest: Position | null, group: { size: number; at: Position } | null = null) => ({ status: "failed", error, animal: "cow", food: "wheat", followed: 0, inside: 0, lost: 0, gateOpen: null, at: at(0, 64, 0), nearest, group });
 
 test("bring refused for no animal near: the text says where the nearest is and whether a bring from this pen reaches it", async () => {
   const cases = [
-    [at(30, 74, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 30.2, at: { x: 30, y: 74, z: -1 } }, 0), "; it stands 30 blocks from your pen's gate (gate x=0 y=64 z=-1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
-    [at(95, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 95, at: { x: 95, y: 64, z: -1 } }, 0), "; it stands 95 blocks from your pen's gate (gate x=0 y=64 z=-1), beyond the 58 a bring from this pen reaches"],
-    [at(58, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 58, at: { x: 58, y: 64, z: -1 } }, 0), "; it stands 58 blocks from your pen's gate (gate x=0 y=64 z=-1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
-    [at(59, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 59, at: { x: 59, y: 64, z: -1 } }, 0), "; it stands 59 blocks from your pen's gate (gate x=0 y=64 z=-1), beyond the 58 a bring from this pen reaches"],
+    [at(30, 74, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 30.2, at: { x: 30, y: 74, z: -1 } }, 0), "; the nearest stands 30 blocks from your pen's gate (gate x=0 y=64 z=-1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
+    [at(95, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 95, at: { x: 95, y: 64, z: -1 } }, 0), "; the nearest stands 95 blocks from your pen's gate (gate x=0 y=64 z=-1), beyond the 58 a bring from this pen reaches"],
+    [at(58, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 58, at: { x: 58, y: 64, z: -1 } }, 0), "; the nearest stands 58 blocks from your pen's gate (gate x=0 y=64 z=-1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
+    [at(59, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 59, at: { x: 59, y: 64, z: -1 } }, 0), "; the nearest stands 59 blocks from your pen's gate (gate x=0 y=64 z=-1), beyond the 58 a bring from this pen reaches"],
   ] as const;
   for (const [nearest, error, clause] of cases) {
     const rigged = bringing5();
     rigged.runtime.failNext.lead_animals = { error, result: refusedLead(error, nearest) };
     assert.deepEqual(await rigged.run(bringStep()), { status: "failed", detail: `${error}${clause}` }, error);
     assert.deepEqual(rigged.saves, [], error);
+  }
+});
+
+test("bring refused for no animal near: a herd is named with its own distance and reach, never the nearest's (plan 2026-12-22-level6-d-fixes-brain B10, s7 S1)", async () => {
+  const nearest = at(30, 74, -1);
+  const gate = "(gate x=0 y=64 z=-1)";
+  // The herd at the nearest's own cell adds no second clause (its `atNearest` is set, as `runLead` sets it).
+  const cases = [
+    [at(90, 64, -1), false, `; the herd of 3 stands 90 blocks from your pen's gate ${gate}, beyond the 58 a bring from this pen reaches`],
+    [at(53, 64, -1), false, `; the herd of 3 stands 53 blocks from your pen's gate ${gate}: a bring needs them within 10.05 blocks of you and you within 48 of the gate`],
+    [nearest, true, ""],
+  ] as const;
+  for (const [herd, atNearest, herdClause] of cases) {
+    const rigged = bringing5();
+    const error = leadAnimalsOutcomes.noneNear("cow", { distance: 30.2, at: nearest }, 0, { size: 3, at: herd, atNearest });
+    rigged.runtime.failNext.lead_animals = { error, result: refusedLead(error, nearest, { size: 3, at: herd }) };
+    assert.deepEqual(await rigged.run(bringStep()), { status: "failed", detail: `${error}; the nearest stands 30 blocks from your pen's gate ${gate}: a bring needs them within 10.05 blocks of you and you within 48 of the gate${herdClause}` }, herdClause);
   }
 });
 
@@ -1611,15 +1638,19 @@ test("no pen, a pen of another dimension and a pen still being built are answere
   for (const rigged of [none, nether, building]) assert.deepEqual(rigged.runtime.submitted, [], "nothing submitted");
 });
 
-test("a pen 48 blocks away is in reach and one 49 away is answered with its gate, nothing sent", async () => {
+test("a pen 48 blocks away is in reach and one 49 away is answered with its gate, named by its kind, nothing sent (B10, s12 S2)", async () => {
   const edge = bringing();
   edge.runtime.snapshot = { ...edge.runtime.snapshot, position: at(48, 64, -1) };
   edge.runtime.succeedNext.lead_animals = { result: THREE_LED };
   assert.equal((await edge.run(bringStep())).status, "done", "48 blocks away is not too far");
-  const past = bringing();
-  past.runtime.snapshot = { ...past.runtime.snapshot, position: at(49, 64, -1) };
-  assert.deepEqual(await past.run(bringStep()), { status: "failed", detail: "your pen is 49 blocks away (gate x=0 y=64 z=-1): go there first" });
-  assert.deepEqual(past.runtime.submitted, []);
+  for (const animal of [undefined, "sheep"] as const) {
+    const past = bringing();
+    if (animal !== undefined) past.kept.pen = { ...pairOf("ready", 7), animal };
+    past.runtime.snapshot = { ...past.runtime.snapshot, position: at(49, 64, -1) };
+    const named = animal === undefined ? "your pen" : `your ${animal} pen`;
+    assert.deepEqual(await past.run(bringStep(animal ?? "cow")), { status: "failed", detail: `${named} is 49 blocks away (gate x=0 y=64 z=-1): go there first` });
+    assert.deepEqual(past.runtime.submitted, []);
+  }
 });
 
 test("a refused lead returns the runtime's text untouched and saves nothing: a pen too small, too large, no animals near", async () => {

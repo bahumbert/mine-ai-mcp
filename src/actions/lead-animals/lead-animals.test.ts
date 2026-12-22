@@ -398,12 +398,17 @@ test("none near, a group elsewhere: the text names the cell where three cows sta
   assert.equal(result.status, "failed");
   assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again; 3 stand within ${TEMPT_RANGE} blocks of x=-31 y=64 z=0`);
   assert.equal(f.legs.length, 0);
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.group, { size: 3, at: { x: -31, y: 64, z: 0 } }, "the receipt names the group's cell and its size (B10, s7 S1)");
 });
 
 test("none near, a group at the nearest cow: the text says the cow stands with two others and names no second cell", async () => {
   using f = lead({ entities: { [COW_A]: cowAt(-12.5, 0.5), [COW_B]: cowAt(-12.5, 2.5), [COW_C]: cowAt(-13.5, 0.5) } });
   const result = await f.run({ animal: "cow", to: TO });
   assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 13.0 away at x=-13 y=64 z=0, 3 standing within ${TEMPT_RANGE} blocks of it: walk within ${TEMPT_RANGE} blocks of it, then call again`);
+  // The herd stands at the nearest's own cell: the receipt's group is that cell and its size (B10, s7 S1).
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.group, { size: 3, at: { x: -13, y: 64, z: 0 } });
 });
 
 test("none near, protected cows are no group: the text is today's when the only pair is inside a protected area", async () => {
@@ -411,6 +416,8 @@ test("none near, protected cows are no group: the text is today's when the only 
   setProtectedRegionsProvider(f.harness.bot, () => [{ regionId: 1, dimension: f.harness.bot.game.dimension, min: { x: -34, y: 60, z: -2 }, max: { x: -28, y: 70, z: 5 }, owner: "me", label: "pen" }]);
   const result = await f.run({ animal: "cow", to: TO });
   assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again`);
+  assert.equal(result.status, "failed");
+  assert.equal(result.group, null, "protected cows form no group (B10, s7 S1)");
 });
 
 test("none near, two cows 10.0 apart are a group and 10.1 apart are not", async () => {

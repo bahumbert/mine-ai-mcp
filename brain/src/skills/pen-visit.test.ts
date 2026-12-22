@@ -32,13 +32,13 @@ test("fewerClause: a side that was not read says so and no number is taken from 
     { name: "a kind that rose", before: census(cows(1)), after: read(cows(3)), expected: null, want: "" },
     { name: "the expected count belongs to its own kind only", before: census(cows(2)), after: read(cows(1)), expected: { animal: "sheep", count: 1 }, want: "; 1 cow left your pen" },
   ];
-  for (const { name, before, after, expected, want } of rows) assert.equal(fewerClause(before, after, expected), want, name);
+  for (const { name, before, after, expected, want } of rows) assert.equal(fewerClause(before, after, expected, "your pen"), want, name);
 });
 
 test("fewerClause: each kind with a fall is named in the order of the census before; a young one lost counts like a grown one", () => {
   const before = census([{ name: "sheep", adults: 3, young: 0 }, { name: "cow", adults: 2, young: 1 }, { name: "pig", adults: 1, young: 0 }]);
   const after = read([{ name: "cow", adults: 2, young: 0 }, { name: "sheep", adults: 1, young: 0 }, { name: "pig", adults: 1, young: 0 }]);
-  assert.equal(fewerClause(before, after, null), "; 2 sheep left your pen; 1 cow left your pen");
+  assert.equal(fewerClause(before, after, null, "your pen"), "; 2 sheep left your pen; 1 cow left your pen");
 });
 
 test("visitBefore: the census read at once, or null when the pen cannot be read or the context has no reader", async () => {

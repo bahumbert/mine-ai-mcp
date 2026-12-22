@@ -26,10 +26,10 @@ function herdOf(census: PenCensus, animal: string): { adults: number; young: num
 }
 
 /** The refusal a read of the pen that gave no census stands for: a pen not loaded says go to its gate, a failed read says it failed and names the error. */
-function unreadText(answer: CensusAnswer): string {
+function unreadText(answer: CensusAnswer, named: string): string {
   if (answer.kind === "no_pen") return NO_PEN;
-  if (answer.kind === "failed") return `the animals of your pen could not be read: ${answer.error}`;
-  return "your pen is not in view now: go to its gate";
+  if (answer.kind === "failed") return `the animals of ${named} could not be read: ${answer.error}`;
+  return `${named} is not in view now: go to its gate`;
 }
 
 /** What a cull stands on once its pen is found: the kind and the number to keep, the pen's own region, a census read at once and the reader for the one after the hunt. */
@@ -51,9 +51,9 @@ async function cullPlace(context: SkillContext, step: PenStep): Promise<Cull | S
   const region = regionOf(await context.runtime.protectedRegions(), kept, context.self);
   if (region === undefined) return fail(`${penWords(kept)} has no protected region of its own: ${penStep(kept, "build")} mends it first`);
   const read = context.penCensus;
-  if (read === undefined) return fail("your pen cannot be read here");
+  if (read === undefined) return fail(`${penWords(kept)} cannot be read here`);
   const answer = await read();
-  if (answer.kind !== "census") return fail(unreadText(answer));
+  if (answer.kind !== "census") return fail(unreadText(answer, penWords(kept)));
   return { animal: step.animal, keep: step.keep, pen: kept, regionId: region.regionId, census: answer.census, read };
 }
 
@@ -65,7 +65,7 @@ function leftText(after: CensusAnswer, animal: string): string {
 }
 
 /** What a cull's answer says of the gates and the pen after a stop that came once the hunt had answered: neither was read, the stop ended the step before the visit. */
-const notChecked = (pen: Pick<KnownPen, "animal" | "size">): string => `the gates were not checked: stopped; ${penStep(pen, "build")} checks and shuts them`;
+const notChecked = (pen: Pick<KnownPen, "animal" | "size">): string => `the gates of ${penWords(pen)} were not checked: stopped; ${penStep(pen, "build")} checks and shuts them`;
 
 /**
  * The answer of a cull's hunt: its kills (its own count, else the grown ones the census lost), its loose drops, and what is left; the hunt's error leads a failed
@@ -77,7 +77,7 @@ function cullAnswer(cull: Cull, hunt: ActOutcome, visit: { readonly after: Censu
   const report = huntAnswerSchema.safeParse(hunt.result ?? {});
   const kills = report.data?.hunt?.kills ?? (visit?.after.kind === "census" ? Math.max(0, herdOf(cull.census, cull.animal).adults - herdOf(visit.after.census, cull.animal).adults) : null);
   const left = visit === null ? "the animals left were not counted" : leftText(visit.after, cull.animal);
-  const visited = visit === null ? `; ${notChecked(cull.pen)}` :`; ${visit.gates}${fewerClause(cull.census, visit.after, kills === null ? null : { animal: cull.animal, count: kills })}`;
+  const visited = visit === null ? `; ${notChecked(cull.pen)}` :`; ${visit.gates}${fewerClause(cull.census, visit.after, kills === null ? null : { animal: cull.animal, count: kills }, penWords(cull.pen))}`;
   if (hunt.status !== "succeeded" && hunt.status !== "partial") return fail(`${hunt.error ?? `collect_mob_drop ${hunt.status}`}; ${kills === null ? "" : `${kills} killed; `}${left}${visited}`);
   const gains = report.data?.hunt?.cull?.gains ?? [];
   // The hunt ends done with its kills when the inventory fills (`cull.end` `inventory_full`): the grown ones above the keep are still there, and why.
@@ -101,8 +101,8 @@ export async function cullPen(context: SkillContext, step: PenStep): Promise<Ski
   if ("status" in cull) return cull;
   if (context.signal.aborted) return { status: "stopped" };
   const grown = herdOf(cull.census, cull.animal).adults;
-  if (grown - cull.keep <= 0) return { status: "done", detail: `you have ${grown} grown ${cull.animal} in your pen; keep ${cull.keep} leaves none to cull` };
-  context.progress?.(`culling my ${cull.animal} in the pen down to ${cull.keep}`);
+  if (grown - cull.keep <= 0) return { status: "done", detail: `you have ${grown} grown ${cull.animal} in ${penWords(cull.pen)}; keep ${cull.keep} leaves none to cull` };
+  context.progress?.(`culling my ${cull.animal} in ${penWords(cull.pen, { whose: "my" })} down to ${cull.keep}`);
   const input = { mob_name: cull.animal, region_id: cull.regionId, max_kills: Math.min(grown - cull.keep, CULL_MAX_KILLS), keep_adults: cull.keep };
   const hunt = await context.body.act("collect_mob_drop", input, `Cull my grown ${cull.animal} in my pen down to ${cull.keep}.`, { signal: context.signal });
   // A stop after the hunt answered (a kill count, or a part of it) is read after the answer: the kills stand, and the gates and the pen are not visited (`answered`).

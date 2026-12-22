@@ -4,6 +4,7 @@ import type { Position } from "../building/blueprint.ts";
 import { planPen } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
 import type { SkillContext } from "../skills.ts";
+import { penWords } from "./pen-note.ts";
 
 /** How near the bot stands to its pen's gate for an action to work the pen's own animals: 16 blocks, horizontally (the spec's range; `penInReach` measures the same way). */
 export const PEN_REACH = 16;
@@ -19,8 +20,8 @@ export async function penInsideNear(context: SkillContext): Promise<{ readonly p
   const pen = context.pen?.() ?? null;
   if (pen === null) return { why: "you have no pen" };
   const status = await context.runtime.status();
-  if (!sameDimension(pen.dimension, status.dimension)) return { why: `your pen is in ${pen.dimension}` };
+  if (!sameDimension(pen.dimension, status.dimension)) return { why: `${penWords(pen)} is in ${pen.dimension}` };
   const away = Math.hypot(status.position.x - pen.gate.x, status.position.z - pen.gate.z);
-  if (away > PEN_REACH) return { why: `your pen is ${Math.round(away)} blocks away` };
+  if (away > PEN_REACH) return { why: `${penWords(pen)} is ${Math.round(away)} blocks away` };
   return { pen, box: planPen(pen.gate, pen.facing, pen.size, pen.gates ?? 1).inside };
 }

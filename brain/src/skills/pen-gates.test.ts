@@ -6,7 +6,7 @@ import { PenReadRuntime } from "../agent/pen-census-fixtures.test.ts";
 import { FACING_VECTOR } from "../building/blueprint.ts";
 import { planPen } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
-import { areaKey, type Position } from "../runtime-client.ts";
+import { areaKey, type ForegroundState, type ForegroundTool, type Position } from "../runtime-client.ts";
 import { navigateInput } from "./positions.ts";
 import { shutGates } from "./pen-gates.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -220,4 +220,26 @@ test("a gate not read after a walk stays unread, never shut (a guard)", async ()
   const runtime = rig(INSIDE, [undefined, undefined]);
   assert.deepEqual(await shutGates(contextFor(runtime), PEN), { kind: "unread" });
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["navigate"]);
+});
+
+/** A runtime whose `silent` call settles `cancelled` with no words (`ForegroundState.error` null). A stopgap: the type allows it, no real answer was measured. */
+class SilentlyCancelled extends PenReadRuntime {
+  constructor(private readonly silent: ForegroundTool) { super(); }
+
+  override async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>): Promise<ForegroundState> {
+    const state = await super.submit(tool, input);
+    return tool === this.silent && state.state === "settled" ? { state: "settled", actionId: state.actionId, status: "cancelled", error: null } : state;
+  }
+}
+
+test("a use or a walk that settles with no words is told by its own pen", async () => {
+  const use = new SilentlyCancelled("use_gate");
+  use.snapshot = { ...use.snapshot, position: OUTSIDE };
+  use.openCells.set(keyOf(PAIR.gates[0]!), true);
+  use.openCells.set(keyOf(PAIR.gates[1]!), false);
+  assert.deepEqual(await shutGates(contextFor(use), { ...PEN, animal: "cow" }), { kind: "failed", text: "shutting the gate of your cow pen cancelled" });
+  const walk = new SilentlyCancelled("navigate");
+  walk.snapshot = { ...walk.snapshot, position: INSIDE };
+  PAIR.gates.forEach((gate) => walk.openCells.set(keyOf(gate), false));
+  assert.deepEqual(await shutGates(contextFor(walk), { ...PEN, animal: "cow" }), { kind: "shut", stillInside: "walking out of your cow pen cancelled" });
 });

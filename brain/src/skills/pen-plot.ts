@@ -6,7 +6,7 @@ import type { KnownPen } from "../memory.ts";
 import type { BlockArea, BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone } from "./level-zone.ts";
-import { PEN_LABEL, PEN_REASON, cellText, fail, penPlotOf, penStep, regionOf } from "./pen-note.ts";
+import { PEN_LABEL, PEN_REASON, cellText, fail, penPlotOf, penStep, penWords, regionOf } from "./pen-note.ts";
 import { releaseArea } from "./protect-area.ts";
 
 /** The place of a new pen: its plan, the middle its plot is centred on, and whether the survey judged its ground. */
@@ -96,10 +96,10 @@ export async function prepareGround(context: SkillContext, site: PenSite, ownReg
   const onGroundRefused = (): void => {
     groundRefused = true;
   };
-  const levelled = await levelZone(context, zone, level, "your pen's ground", { ...options, onGroundRefused }, [], ownRegions);
+  const levelled = await levelZone(context, zone, level, `${penWords(pen)}'s ground`, { ...options, onGroundRefused, progressName: `${penWords(pen, { whose: "my" })}'s ground` }, [], ownRegions);
   if (levelled.status === "stopped" || context.signal.aborted) return { status: "stopped" };
   if (levelled.status === "failed") {
-    const why = `could not level the ground of your size ${size} pen: ${levelled.detail}`;
+    const why = `could not level the ground of ${penWords(pen, { size })}: ${levelled.detail}`;
     return groundRefused ? holdPlace(context, site, why, pen) : fail(`${why}: see to that, then send ${penStep(pen, "build")} again`);
   }
   return await readsFlat(context.runtime, site.plan) ? null : holdPlace(context, site, `the ground at gate ${gate} is still not flat, dry and clear after leveling`, pen);

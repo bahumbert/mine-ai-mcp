@@ -19,8 +19,12 @@ export const NO_PEN = "you have no pen: pen build first";
 export const fail = (detail: string): SkillResult => ({ status: "failed", detail });
 export const cellText = placeText;
 
-/** A pen in words a person reads: `your cow pen`, or `your pen` for the pen of any kind (plan 2026-12-21-several-pens Task 4b). */
-export const penWords = (pen: Pick<KnownPen, "animal">): string => (pen.animal === undefined ? "your pen" : `your ${pen.animal} pen`);
+/**
+ * A pen in words a person reads: `your cow pen`, or `your pen` for the pen of any kind (plan 2026-12-21-several-pens Task 4b). `whose` is `my`
+ * in a fact the bot says of itself (a progress line, which may be told to a player); `size` adds the pen's size (`your size 5 cow pen`).
+ */
+export const penWords = (pen: Pick<KnownPen, "animal">, { whose = "your", size }: { readonly whose?: "your" | "my"; readonly size?: number } = {}): string =>
+  [whose, size === undefined ? "" : `size ${size}`, pen.animal ?? "", "pen"].filter((word) => word !== "").join(" ");
 
 /**
  * The next step that names a pen (plan 2026-12-21-several-pens Task 4b): `pen do:"release"` (`,"animal":"cow"` for a pen of one kind), and the
@@ -65,6 +69,6 @@ export async function penInReach(context: SkillContext): Promise<KnownPen | Skil
   const status = await context.runtime.status();
   if (kept === null || !sameDimension(kept.dimension, status.dimension)) return fail(NO_PEN);
   const away = Math.hypot(status.position.x - kept.gate.x, status.position.z - kept.gate.z);
-  if (away > PEN_READ_RANGE) return fail(`your pen is ${Math.round(away)} blocks away (gate ${cellText(kept.gate)}): go there first`);
+  if (away > PEN_READ_RANGE) return fail(`${penWords(kept)} is ${Math.round(away)} blocks away (gate ${cellText(kept.gate)}): go there first`);
   return kept;
 }

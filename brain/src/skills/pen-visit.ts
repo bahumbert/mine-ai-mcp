@@ -14,10 +14,10 @@ export async function visitBefore(context: SkillContext): Promise<PenCensus | nu
 }
 
 /** The clause of a gate that could not be shut, with the words of why (shared by the pen's step and a visit's clause). */
-export const notShutClause = (text: string, pen = "your pen"): string => `the gates of ${pen} could not be shut: ${text}`;
+export const notShutClause = (text: string, pen: string): string => `the gates of ${pen} could not be shut: ${text}`;
 
 /** The clause of a bot that is still inside its pen after the walk out was refused (shared by the pen's step and a visit's clause). */
-export const stillInsideClause = (text: string, pen = "your pen"): string => `you are still inside ${pen}: ${text}`;
+export const stillInsideClause = (text: string, pen: string): string => `you are still inside ${pen}: ${text}`;
 
 /**
  * The pen's gates after a visit, as the clause the step's answer takes, or `stopped` when the signal aborted while they were shut.
@@ -25,11 +25,11 @@ export const stillInsideClause = (text: string, pen = "your pen"): string => `yo
  */
 export async function gatesAfterVisit(context: SkillContext, pen: KnownPen, elsewhere?: string): Promise<{ readonly stopped: true } | { readonly clause: string }> {
   const shut = await shutGates(context, pen);
-  const named = elsewhere ?? "your pen";
+  const named = elsewhere ?? penWords(pen);
   switch (shut.kind) {
     case "stopped": return { stopped: true };
     case "shut": return { clause: shut.stillInside === undefined ? `the gates of ${named} read shut` : `the gates of ${named} read shut; ${stillInsideClause(shut.stillInside, named)}` };
-    case "unread": return { clause: `a gate of ${elsewhere ?? penWords(pen)} could not be read: ${penStep(pen, "build")} checks and shuts it` };
+    case "unread": return { clause: `a gate of ${named} could not be read: ${penStep(pen, "build")} checks and shuts it` };
     case "failed": return { clause: notShutClause(shut.text, named) };
   }
 }
@@ -37,18 +37,18 @@ export async function gatesAfterVisit(context: SkillContext, pen: KnownPen, else
 /**
  * The animals that left the pen during a visit, as clauses for the answer: per kind of the census before, the fall of grown plus young,
  * less the `expected` count of its kind (the kills the step made); each kind with a fall left gives `; <n> <kind> left your pen`. A side of
- * the count that was not read says so and no number is claimed from the other.
+ * the count that was not read says so and no number is claimed from the other. `named` is the pen in words (`penWords`).
  */
-export function fewerClause(before: PenCensus | null, after: CensusAnswer, expected: { readonly animal: string; readonly count: number } | null): string {
+export function fewerClause(before: PenCensus | null, after: CensusAnswer, expected: { readonly animal: string; readonly count: number } | null, named: string): string {
   const unread = [...(before === null ? ["before"] : []), ...(after.kind === "census" ? [] : ["after"])];
-  if (before === null || after.kind !== "census") return unread.map((side) => `; your pen could not be counted ${side} the visit`).join("");
+  if (before === null || after.kind !== "census") return unread.map((side) => `; ${named} could not be counted ${side} the visit`).join("");
   const herd = (entries: PenCensus["animals"], name: string): number => {
     const kind = entries.find((entry) => entry.name === name);
     return (kind?.adults ?? 0) + (kind?.young ?? 0);
   };
   return before.animals.flatMap((kind) => {
     const missing = herd(before.animals, kind.name) - herd(after.census.animals, kind.name) - (expected?.animal === kind.name ? expected.count : 0);
-    return missing > 0 ? [`; ${missing} ${kind.name} left your pen`] : [];
+    return missing > 0 ? [`; ${missing} ${kind.name} left ${named}`] : [];
   }).join("");
 }
 
@@ -102,12 +102,12 @@ export async function afterPenCall(context: SkillContext, call: PenCall, result:
   const pick = context.pen?.() ?? null;
   const elsewhere = (pen: KnownPen): string | undefined => (pick === null || penKey(pen) === penKey(pick) ? undefined : `${penWords(pen)} at ${cellText(pen.gate)}`);
   const said = (clause: string) => ({ ...result, detail: `${result.detail}; ${clause}` });
-  if (end === "taken") return said(`the gates of ${elsewhere(sent!.pen) ?? "your pen"} were not read: your body was taken over; ${penStep(sent!.pen, "build")} checks and shuts them`);
+  if (end === "taken") return said(`the gates of ${elsewhere(sent!.pen) ?? penWords(sent!.pen)} were not read: your body was taken over; ${penStep(sent!.pen, "build")} checks and shuts them`);
   const pens = await pensAfter(context, pick, sent?.pen ?? null);
   const first = pens[0];
   if (first === undefined) return result;
-  if (end === "held") return said(`the gates of ${elsewhere(first) ?? "your pen"} were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then ${penStep(first, "build")} shuts them`);
-  if (context.signal.aborted) return said(notChecked(first, elsewhere(first) ?? "the pen"));
+  if (end === "held") return said(`the gates of ${elsewhere(first) ?? penWords(first)} were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then ${penStep(first, "build")} shuts them`);
+  if (context.signal.aborted) return said(notChecked(first, elsewhere(first) ?? penWords(first)));
   let detail = result.detail;
   for (const pen of pens) {
     const gates = await gatesAfterVisit(context, pen, elsewhere(pen));
@@ -116,7 +116,7 @@ export async function afterPenCall(context: SkillContext, call: PenCall, result:
     if (sent === null || penKey(pen) !== penKey(sent.pen)) continue;
     const after = (await context.penCensus?.()) ?? { kind: "not_loaded" as const };
     if (context.signal.aborted) return { status: "stopped" };
-    detail = `${detail}${fewerClause(sent.before, after, null)}`;
+    detail = `${detail}${fewerClause(sent.before, after, null, penWords(pen))}`;
   }
   return { ...result, detail };
 }

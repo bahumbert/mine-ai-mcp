@@ -25,7 +25,7 @@ const WEST = at(-18, 64, 0);
 const EAST = at(18, 64, 0);
 const WEST_PEN = planPen(at(-15, 64, 0), "west", 5);
 const EAST_PEN = planPen(at(15, 64, 0), "east", 5);
-const build = (size = 5, place: { beside?: string; side?: string } = {}) => stepSchema.parse({ skill: "pen", do: "build", size, ...place });
+const build = (size = 5, place: { beside?: string; side?: string; animal?: string } = {}) => stepSchema.parse({ skill: "pen", do: "build", size, ...place });
 const release = stepSchema.parse({ skill: "pen", do: "release" });
 const detailOf = (result: SkillResult): string => (result.status === "stopped" ? "" : result.detail);
 
@@ -183,6 +183,39 @@ for (const { name, columns, dugCell } of [
     assert.equal(rigged.runtime.areas.some((area) => area.label.startsWith("leveling ")), false, "the margin is given back");
   });
 }
+
+test("a kinded pen's levelling names the pen by its kind, in the progress and in the failure", async () => {
+  const rigged = rig();
+  raise(rigged, -30, -20);
+  rigged.runtime.failNext.build_structure = { error: "[BUILD_STOPPED] The build stopped: no way there." };
+  const progress: string[] = [];
+  const result = await rigged.run(build(5, { side: "west", animal: "cow" }), { progress: (fact) => progress.push(fact) });
+  assert.deepEqual(progress.filter((fact) => fact.startsWith("leveling ")), ["leveling my cow pen's ground: digging what stands above it"]);
+  assert.match(detailOf(result), /^could not level the ground of your size 5 cow pen: .*: send pen do:"build","size":5,"animal":"cow" again for another place$/u);
+
+  // A hole in the ground once the pen is reserved is filled: that progress line is the bot's own voice too.
+  const holed = rig();
+  const reserve = holed.runtime.protectRegion.bind(holed.runtime);
+  holed.runtime.protectRegion = async (request) => {
+    const outcome = await reserve(request);
+    if (!("kind" in request) && request.label === "pen") holed.runtime.world.set(key(at(-18, 63, 0)), "air");
+    return outcome;
+  };
+  const filling: string[] = [];
+  await holed.run(build(5, { side: "west", animal: "cow" }), { progress: (fact) => filling.push(fact) });
+  assert.deepEqual(filling.filter((fact) => fact.startsWith("filling ")), ["filling the 1 holes of my cow pen's ground with dirt"]);
+
+  // Another's region over the ground once the pen is reserved: the refusal itself names the pen's ground, in the answer's words.
+  const overlapped = rig();
+  raise(overlapped, -30, -20);
+  const protect = overlapped.runtime.protectRegion.bind(overlapped.runtime);
+  overlapped.runtime.protectRegion = async (request) => {
+    const outcome = await protect(request);
+    if (!("kind" in request) && request.label === "pen") overlapped.runtime.areas.push({ regionId: 99, label: "shed", owner: "Ana", min: at(-18, 63, -1), max: at(-17, 66, 0) });
+    return outcome;
+  };
+  assert.match(detailOf(await overlapped.run(build(5, { side: "west", animal: "cow" }))), /^could not level the ground of your size 5 cow pen: your cow pen's ground /u);
+});
 
 test("a levelling stopped mid-way gives the plot and the fence box back and drops the note", async () => {
   const rigged = rig();

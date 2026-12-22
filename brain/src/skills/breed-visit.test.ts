@@ -19,8 +19,8 @@ import { contextFor } from "./skill-fixtures.test.ts";
 
 /** A spot inside the pen of {@link PEN_PLAN} (x -2..2, z 5..9), where a walk to the animals leaves the bot. */
 const INSIDE = { x: 0.5, y: 64, z: 7.5 };
-const FOOD_NOT_SHUT = 'the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"cow" shuts them';
-const NOT_CHECKED = 'the pen was not checked after: stopped; pen do:"build","size":5,"animal":"cow" checks and shuts the gates';
+const FOOD_NOT_SHUT = 'the gates of your cow pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"cow" shuts them';
+const NOT_CHECKED = 'your cow pen was not checked after: stopped; pen do:"build","size":5,"animal":"cow" checks and shuts the gates';
 const toolsOf = (visit: Visit): string[] => visit.runtime.submitted.map((call) => call.tool);
 
 test("review s6 B2: a breed with no in that walks into the own pen leaves its gate shut after the step's end", async () => {
@@ -151,7 +151,7 @@ test("two pens, a breed with no in that ends in the one that is not the step's p
 test("two pens, a breed in the pick that ends in the other: both are shut, the census clause is the pick's alone", async () => {
   const visit = twoPenVisit();
   const result = await runStep(breedInPen, visit.context);
-  assert.deepEqual(result, { status: "done", detail: `${DONE_LINE}; ${PIG_SHUT}; ${GATES_SHUT}; 1 cow left your pen`, bred: FOOD_PUT_AWAY });
+  assert.deepEqual(result, { status: "done", detail: `${DONE_LINE}; ${PIG_SHUT}; ${GATES_SHUT}; 1 cow left your cow pen`, bred: FOOD_PUT_AWAY });
   assert.deepEqual([pigGates(visit.runtime), gatesOf(visit.runtime)], [[false, false], [false, false]]);
 });
 
