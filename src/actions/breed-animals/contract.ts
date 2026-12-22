@@ -72,7 +72,7 @@ export const breedAnimalsResultSchema = actionResultSchema({
   /** Grown and young animals of the kind within 16 blocks of the first parent after the young was seen (of the bot when none was). */
   adultsNear: z.number().int().nonnegative(),
   youngNear: z.number().int().nonnegative(),
-  /** True when the call was given `within` and could not put the food away (every hotbar slot held food of the kind): the herd still follows. Absent from an older runtime. */
+  /** True when the call ended with the food still in the hand: it was put away on every ending, and no hotbar slot could take it (every slot held food of the kind). The herd still follows a bot holding food. Absent when the call ended before the pair was chosen, and from an older runtime. */
   foodHeld: z.boolean().optional(),
 });
 export type BreedAnimalsResult = z.output<typeof breedAnimalsResultSchema>;
@@ -117,5 +117,5 @@ export const breedAnimalsOutcomes = {
   otherDimension: "you are in another dimension now",
 } as const;
 
-/** What a `within` call adds to its summary when no hotbar slot could take the food: the herd still follows the bot. */
+/** What a call adds to its summary when no hotbar slot could take the food: the herd still follows the bot. */
 export const FOOD_STILL_HELD = "; food still held";

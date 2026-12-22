@@ -1045,7 +1045,9 @@ holds the item, aims, uses it, and waits 40 world ticks for the server's
 answer. No table says which item works on which animal: the answer is what was
 observed. The drops that spawned beside the animal are picked up; an item
 swapped for another (a bucket for a milk bucket) is a gain; wear on the item is
-`worn`. An animal that gave nothing is `unchanged` and is not tried again in
+`worn`. A food of the kind (wheat on a cow) is put away when the call ends, as
+`breed_animals` does, and `foodHeld` says whether it could not be (absent for other
+items). An animal that gave nothing is `unchanged` and is not tried again in
 the call. The result carries `used`, `gained` (confirmed in the inventory),
 `onGround` (dropped items still lying there, as with a full inventory),
 `unchanged`, `worn` and `unknown` (uses sent whose answer was not seen because
@@ -1087,11 +1089,11 @@ is in love already or does not take the food), `BREED_LOVE_ENDED`,
 `max` corners included, grown by half a block on x and z, as `use_on_animals` takes it) limits the call to a pen:
 the pair and the counts are the box's, the pair and the bot's dimension are read
 again before each feed (an animal that left the box ends the call with
-`BREED_UNREACHABLE`), and when the call ends, whatever its end, the food leaves
-the hand (the selected slot from before the call if it holds no food, else an
+`BREED_UNREACHABLE`). Whatever the call's end, with or without `within`, the food
+leaves the hand (the selected slot from before the call if it holds no food, else an
 empty hotbar slot, else a hotbar item that is not food) so the herd does not
 follow the bot out. When every hotbar slot holds that food, it stays in the hand
-and the summary ends with `; food still held` (`foodHeld` in the result). A cancel or a reflex returns the receipt so far and the
+and the summary ends with `; food still held` (`foodHeld` in the result once the pair is chosen). A cancel or a reflex returns the receipt so far and the
 call is not resumed. Feeding is not killing: `collect_mob_drop` does that and
 spares young animals. Defined in
 [src/actions/breed-animals/contract.ts](../../src/actions/breed-animals/contract.ts).

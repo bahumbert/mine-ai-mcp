@@ -22,6 +22,7 @@ import { defineAction, type ActionContext } from "../action.js";
 import { aimAtEntity } from "../barter/barter.js";
 import { restAtLeast, restKeyOf, watchHearts } from "../breed-animals/breed-run.js";
 import { BREED_LOVE_TICKS } from "../breed-animals/contract.js";
+import { foodTestOf, stowAnimalFood } from "../breed-animals/stow-food.js";
 import {
   DROP_RADIUS,
   USE_ANSWER_TICKS,
@@ -329,11 +330,8 @@ function stoppedResult(run: Run, error: string): UseOnAnimalsResult {
 const reasonOf = (signal: AbortSignal | undefined): string =>
   signal?.reason instanceof Error ? signal.reason.message : String(signal?.reason ?? "cancelled");
 
-/**
- * Use the carried item on up to `count` grown animals of the kind, nearest first, and report what the game gave back. An
- * abort returns the receipt so far (`cancelled`); the call is not resumable.
- */
-export async function useOnAnimals(
+/** The call: the walks, the uses and their observations, and the receipt on every exit. */
+async function useOnAnimalsCall(
   bot: Bot,
   navigation: NavigationRuntime,
   request: UseOnAnimalsRequest,
@@ -380,6 +378,23 @@ export async function useOnAnimals(
     }
     return stoppedResult(run, cause instanceof Error ? cause.message : String(cause));
   }
+}
+
+/**
+ * Use the carried item on up to `count` grown animals of the kind, nearest first, and report what the game gave back. An
+ * abort returns the receipt so far (`cancelled`); the call is not resumable. A food of the kind is put away on every ending,
+ * as breed_animals does, and `foodHeld` says whether it could not be.
+ */
+export async function useOnAnimals(
+  bot: Bot,
+  navigation: NavigationRuntime,
+  request: UseOnAnimalsRequest,
+  context: ActionContext,
+): Promise<UseOnAnimalsResult> {
+  const startSlot = bot.quickBarSlot;
+  const result = await useOnAnimalsCall(bot, navigation, request, context);
+  if (!foodTestOf(bot, request.animal)(request.item)) return result;
+  return { ...result, foodHeld: stowAnimalFood(bot, request.animal, request.item, startSlot) };
 }
 
 /** The receipt as the model reads it: the done line, then what is still to do about it. */

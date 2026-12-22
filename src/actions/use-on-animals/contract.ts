@@ -67,6 +67,8 @@ export const useOnAnimalsResultSchema = actionResultSchema({
   worn: z.number().int().nonnegative(),
   /** Uses sent whose answer was not seen (the call stopped first): they may have given something. */
   unknown: z.number().int().nonnegative(),
+  /** Only for a food of the animal kind: true when the call ended with the food still in the hand (no hotbar slot could take it). Absent for other items. */
+  foodHeld: z.boolean().optional(),
 });
 
 /** What a running call shows: how many animals it has used the item on and what that gave so far. */

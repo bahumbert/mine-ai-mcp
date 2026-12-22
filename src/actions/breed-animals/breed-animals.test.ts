@@ -622,7 +622,7 @@ test("the next action from a done breed: a hunt of a cow runs to its end and tak
   f.stances.push(BESIDE_B);
   const bred = await f.run({ animal: "cow" });
   assert.equal(bred.status, "succeeded");
-  assert.equal(f.harness.bot.heldItem?.name, "wheat", "the food is still in the hand (the next action equips its own)");
+  assert.notEqual(f.harness.bot.heldItem?.name, "wheat", "the food is put away (the next action equips its own)");
   // Stopgap: the fake's spawn gives no entity type, which the hunt reads: the young gets its kind's here (a fake gap, reported), and the hunt must still leave it.
   const [young] = youngCows(f);
   Reflect.set(young!, "entityType", COW_TYPE);
@@ -835,14 +835,6 @@ test("a non-food hotbar item is taken when no hotbar slot is empty", async () =>
   assert.equal(result.status, "succeeded", result.error);
   assert.equal(heldName(f), "iron_sword");
   assert.equal(result.foodHeld, false);
-});
-
-test("without within the food stays in the hand and nothing is said of it", async () => {
-  using f = farm();
-  f.stances.push(BESIDE_B);
-  const result = await f.run({ animal: "cow" });
-  assert.equal(heldName(f), "wheat");
-  assert.equal(createBreedAnimalsAction(f.harness.bot, f.navigation).formatResult(result), "fed 2 cow wheat: a young cow at 2 64 0");
 });
 
 test("within is read again before each feed: the second cow steps out of the box inside the look at it; no second packet", async () => {

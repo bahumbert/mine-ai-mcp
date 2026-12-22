@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { createMovements, nearEntityGoal, type NavigationRuntime } from "../../navigation/index.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
-import { carriedFood, isFoodOf, tagsOfItemFor } from "../../world/animal-food.js";
+import { carriedFood, tagsOfItemFor } from "../../world/animal-food.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { snapshotEntityIds } from "../../world/item-pickup.js";
 import { observeMobAge } from "../../world/mob-age.js";
@@ -14,6 +14,7 @@ import { aimAtEntity } from "../barter/barter.js";
 import { insideBox, pickPair, type BreedCandidate } from "./breed-pair.js";
 import { type Run, type Stop, type Tally, markFedInLove, newTally, positionOf, restAtLeast, restKeyOf, restMapOf, watchHearts } from "./breed-run.js";
 import { recordYoung, unsend, waitForYoung } from "./breed-young.js";
+import { stowAnimalFood } from "./stow-food.js";
 import {
   BREED_ANIMALS,
   BREED_ANIMALS_DESCRIPTION,
@@ -38,8 +39,6 @@ import {
 
 /** How many times the food is put back in the hand and the aim redone when something changed them under the call. */
 const HOLD_ATTEMPTS = 2;
-/** Slots on the hotbar (`bot.inventory.hotbarStart` is the first). */
-const HOTBAR_SIZE = 9;
 
 export { breedRestOf, restKeyOf } from "./breed-run.js";
 
@@ -124,30 +123,6 @@ function recheckPair(run: Run, last: BreedPosition): Stop | null {
     return { error: breedAnimalsOutcomes.unreachable(request.animal, where, goneReason(run, candidate.id), tally.fed) };
   }
   return null;
-}
-
-/**
- * Take the food out of the hand when the call had `within`, so the herd does not follow the bot out of the pen: the slot the bot had selected
- * when the call began if it holds no food, else the first empty hotbar slot, else the first hotbar slot with an item that is not food. A hand that
- * holds something that is not food (a reflex's own item) is left alone. Returns true when no hotbar slot could take it: the food is still held.
- */
-function stowFood(run: Run): boolean {
-  const { bot, request, food, startSlot } = run;
-  const itemNames = Object.keys(bot.registry.itemsByName);
-  const tagsOfItem = tagsOfItemFor(bot);
-  const isFood = (name: string) => name === food || isFoodOf(request.animal, name, itemNames, tagsOfItem);
-  if (bot.heldItem === null || !isFood(bot.heldItem.name)) return false;
-  const itemIn = (slot: number) => bot.inventory.slots[bot.inventory.hotbarStart + slot] ?? null;
-  const takesFood = (slot: number) => itemIn(slot) === null || !isFood(itemIn(slot)!.name);
-  const hotbar = Array.from({ length: HOTBAR_SIZE }, (_, slot) => slot);
-  const target = [startSlot].find(takesFood) ?? hotbar.find((slot) => itemIn(slot) === null) ?? hotbar.find(takesFood);
-  if (target === undefined) return true;
-  try {
-    bot.setQuickBarSlot(target);
-  } catch {
-    return true;
-  }
-  return false;
 }
 
 const withinReach = (bot: Bot, animal: Entity): boolean => animal.position.distanceTo(bot.entity.position) <= BREED_REACH;
@@ -275,7 +250,7 @@ async function runPair(run: Run): Promise<Ending> {
 /**
  * Feed the two nearest grown animals of the kind that stand together and have not just bred, and report the young seen near
  * them. A cancel or a reflex ends the call with the receipt so far (`cancelled`); the call is not resumable. With `within` the
- * pair and the counts are the box's, and on every exit the food leaves the hand (`stowFood`).
+ * pair and the counts are the box's; on every exit, with or without `within`, the food leaves the hand (`stowAnimalFood`).
  */
 export async function breedAnimals(
   bot: Bot,
@@ -307,8 +282,8 @@ export async function breedAnimals(
   };
   const ending = await runPair(run);
   if (ending.status !== "succeeded") markFedInLove(run);
-  // The one place the hand is put right, whatever the ending was: a cancel or a reflex takeover ends the call here as an abort (a death is not tested: **(unverified)** that it reaches here as one).
-  const foodHeld = request.within === undefined ? undefined : stowFood(run);
+  // The one place the hand is put right, whatever the ending was and whether or not the call had `within`: a cancel or a reflex takeover ends the call here as an abort (a death is not tested: **(unverified)** that it reaches here as one).
+  const foodHeld = stowAnimalFood(bot, request.animal, run.food, run.startSlot);
   const receipt = receiptOf(bot, request, chosen.food, tally, foodHeld);
   if (ending.status === "succeeded") return { ...receipt, status: "succeeded" };
   const error = `${ending.error}${foodHeld === true ? FOOD_STILL_HELD : ""}`;
