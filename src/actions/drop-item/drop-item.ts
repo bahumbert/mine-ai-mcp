@@ -144,7 +144,7 @@ function refusedEntry(
     error,
   });
   const worn = wornSlot(bot, itemName);
-  if (worn) return refusal(dropItemOutcomes.worn(itemName, worn));
+  if (worn) return refusal(dropItemOutcomes.worn(itemName, worn, bot.getEquipmentDestSlot(worn)));
   if (!request.allowEquipped && progress.heldName === itemName) return refusal(dropItemOutcomes.held(itemName));
   return null;
 }
