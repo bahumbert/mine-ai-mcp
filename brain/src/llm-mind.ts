@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { describeStep, describeStepError, endOfWorkReply, skillUsage, stepKey, stepSchema } from "./actions.ts";
-import { stancesOf } from "./combat-stances.ts";
+import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { TEMPLATES } from "./building/templates.ts";
 import type { ChatModel, ChatTurn, CompleteOptions } from "./chat-model.ts";
@@ -543,7 +543,7 @@ export function signLinesSystemPrompt(persona: Persona): string {
 
 function skillList(persona: Persona, improveHouse = true, hasHome = false): string {
   const { family } = styleOrDefault(persona.style);
-  return personaSkills(persona).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items")).map((skill) => `- ${skillUsage(skill, family, TEMPLATES, stancesOf(persona))}`).join("\n");
+  return personaSkills(persona).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items")).map((skill) => `- ${skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES)}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view. */

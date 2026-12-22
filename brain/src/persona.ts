@@ -3,7 +3,6 @@ import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
-import { findStance, normaliseStanceName, stancesOf } from "./combat-stances.ts";
 import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, type EngineSettings } from "./engine-settings.ts";
 import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
@@ -43,28 +42,6 @@ const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,16}$/u;
 export function derivedId(username: string): string {
   return username.toLowerCase().replaceAll("_", "-");
 }
-
-/** A combat stance's field value, as the runtime's combat policy writes it (spec 2026-11-08-p4-06d-combat-stance, D1). */
-const stanceValue = z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.strictObject({ dig: z.boolean().optional(), place: z.boolean().optional() }),
-]);
-
-/** A persona's own stance: at most 20 fields, and engage_min_health must not exceed recover_to_health when both are named. */
-const ownCombatStance = z.record(z.string(), stanceValue)
-  .refine((combat) => Object.keys(combat).length <= 20, "a stance sets at most 20 fields")
-  .refine((combat) => {
-    const engage = combat.engage_min_health;
-    const recover = combat.recover_to_health;
-    return typeof engage !== "number" || typeof recover !== "number" || recover >= engage;
-  }, "recover_to_health must not be below engage_min_health");
-
-/** The persona's own stances by name: 6 at most, and no two equal after normalisation (`defend_run`, `defendrun`). */
-const ownCombatStances = z.record(z.string().regex(/^[a-z][a-z0-9_]{1,23}$/u, "a stance name: lower case, 2-24 characters, starts with a letter"), ownCombatStance)
-  .refine((stances) => Object.keys(stances).length <= 6, "a persona has at most 6 own stances")
-  .refine((stances) => new Set(Object.keys(stances).map(normaliseStanceName)).size === Object.keys(stances).length, "two own stances are equal after normalisation");
 
 /** The work-loop and chat budgets that became fixed values (`engine-settings.ts`): a file that still names one is refused. */
 type FixedSettingName = "signLineChars" | "maxStepsPerObjective" | "maxSameStepInARow" | "maxSkillFailuresInARow" | "restAfterStopSeconds" | "narrateEverySeconds" | "chatBurstMs";
@@ -107,8 +84,8 @@ export const personaSchema = z.strictObject({
   style: z.string().trim().refine((name) => STYLES.has(name), {
     error: (issue) => `style "${issue.input}" is not a house style (shipped: ${[...STYLES.keys()].join(", ")}): name one of them, or delete the line`,
   }).optional(),
-  /** Its own combat stances (spec D1); the built-ins are always there. A stance of a built-in name replaces it. */
-  combatStances: ownCombatStances.optional(),
+  /** Removed (owner 2026-12-22): every character has the three built-in stances. Any value is refused with the reason. */
+  combatStances: z.never({ error: "combatStances is gone: every character has the three built-in stances and picks one in game: delete it" }).optional(),
   /**
    * Removed (owner 2026-12-22): every player is heard, and the chat tier decides whether a line is for this character.
    * A file that still carries the empty list parses; a list of names is refused with the reason.
@@ -125,8 +102,8 @@ export const personaSchema = z.strictObject({
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
-    /** The combat stance it starts with: a built-in or one of its own, by name (normalised names match too). */
-    combatStance: z.string().default("balanced"),
+    /** Fixed for every character (`engine-settings.ts`): the stance it starts on is `balanced`; a file that names one is refused with the reason. */
+    combatStance: z.never({ error: "combatStance is gone: every character starts on balanced and picks its stance in game: delete the line" }).optional(),
     /** Removed (owner 2026-12-22): the process sets the goal-call cap (`--goal-calls-per-minute`); 6 is the fixed value a file may repeat. */
     goalCallsPerMinute: repeatedOnly(
       ENGINE_SETTINGS.goalCallsPerMinute,
@@ -202,10 +179,7 @@ export const personaSchema = z.strictObject({
   if (shown !== undefined && (!shown.success || shown.data.trim() !== file.username)) {
     ctx.addIssue({ code: "custom", path: ["displayName"], message: `displayName is the username ("${file.username}") now: delete the line` });
   }
-}).refine(
-  (persona) => findStance(stancesOf(persona), persona.settings.combatStance) !== undefined,
-  "settings.combatStance names no built-in or own stance",
-).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, ...persona }) => {
+}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;

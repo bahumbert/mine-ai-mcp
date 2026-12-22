@@ -4,7 +4,7 @@ import { ENGINE_SETTINGS, engineSettingsSchema } from "./engine-settings.ts";
 
 test("the fixed values are the ones every character ran on", () => {
   assert.deepEqual(ENGINE_SETTINGS, {
-    signLineChars: 15, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 60,
+    combatStance: "balanced", signLineChars: 15, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 60,
     narrateEverySeconds: 30, chatBurstMs: 1_500, goalCallsPerMinute: 6, digStraightDown: false,
     feelingMultipliers: { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 },
     chat:{ burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 },

@@ -1,4 +1,4 @@
-// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the goal-call cap, the food reserve, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
+// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the stance a character starts on, the goal-call cap, the food reserve, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
 import { z } from "zod";
 
 /**
@@ -19,7 +19,7 @@ const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).de
 /** A feeling's pull in the activity draw: 0 (never) to 10. */
 const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).default(fallback);
 
-/** The fixed engine settings: the work-loop and chat budgets, the activity pulls, digging straight down, the goal-call cap, the food reserve (`ENOUGH_FOOD_POINTS`, outside this object), and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
+/** The fixed engine settings: the work-loop and chat budgets, the activity pulls, digging straight down, the combat stance a character starts on, the goal-call cap, the food reserve (`ENOUGH_FOOD_POINTS`, outside this object), and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
 export const engineSettingsSchema = z.strictObject({
   /** Sign line width in characters: the same sign for every character (15 is the owner's value; spec 2026-11-15-p4-21-signs). */
   signLineChars: z.number().int().min(5).max(45).default(15),
@@ -45,6 +45,8 @@ export const engineSettingsSchema = z.strictObject({
   goalCallsPerMinute: z.number().int().min(1).max(120).default(6),
   /** Players never dig the block under their feet: routes then descend by staircase (runtime survival policy). */
   digStraightDown: z.boolean().default(false),
+  /** The combat stance every character starts on; in game it picks among the three built-in stances (`combat_stance`). */
+  combatStance: z.string().default("balanced"),
   /**
    * How strongly each feeling pulls when it picks its own objective (spec 2026-10-09-activity-draw): the chance of an
    * activity is its feeling's multiplier over the sum of them all. Never 0 by default, since a character does a hated

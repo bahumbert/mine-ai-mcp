@@ -261,73 +261,9 @@ test("safety settings: trusted names default to none, each bound refused one ste
   assert.equal(safety({ trustAll: true }), false, "a setting of ours only");
 });
 
-/** A persona fixture with its own combat stances and, optionally, its start stance; the safe parse only. */
-function personaWithStances(combatStances: Record<string, Record<string, unknown>>, combatStance?: string) {
-  return personaSchema.safeParse({ ...fixtureBase, combatStances, ...(combatStance === undefined ? {} : { settings: { combatStance } }) });
-}
-
-/** `count` stance fields named field01..fieldNN, each a number. */
-function fields(count: number): Record<string, number> {
-  return Object.fromEntries(Array.from({ length: count }, (_, index) => [`field${String(index + 1).padStart(2, "0")}`, 1]));
-}
-
-/** `count` own stances named own1..ownN, each one field. */
-function stances(count: number): Record<string, Record<string, unknown>> {
-  return Object.fromEntries(Array.from({ length: count }, (_, index) => [`own${index + 1}`, { hide: "never" }]));
-}
-
 test("a persona with no stance fields starts balanced", () => {
   const parsed = personaSchema.parse(fixtureBase);
-  assert.equal(parsed.combatStances, undefined);
   assert.equal(parsed.settings.combatStance, "balanced");
-});
-
-test("a persona's own stance parses and its start stance may name it", () => {
-  const parsed = personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 18 } }, "brawler");
-  assert.equal(parsed.success, true);
-  assert.equal(parsed.data?.settings.combatStance, "brawler");
-});
-
-test("a start stance naming no stance is refused; a built-in or its normalised name is accepted", () => {
-  assert.equal(personaWithStances({}, "ghost").success, false, "unknown start");
-  assert.equal(personaWithStances({}, "defend_and_run").success, true, "built-in start");
-  assert.equal(personaWithStances({}, "DefendAndRun").success, true, "normalised built-in start");
-});
-
-test("six own stances are accepted, seven are refused", () => {
-  assert.equal(personaWithStances(stances(6)).success, true, "six");
-  assert.equal(personaWithStances(stances(7)).success, false, "seven");
-});
-
-test("twenty fields in one stance are accepted, twenty-one are refused", () => {
-  assert.equal(personaWithStances({ brawler: fields(20) }).success, true, "twenty");
-  assert.equal(personaWithStances({ brawler: fields(21) }).success, false, "twenty-one");
-});
-
-test("a stance name of 2 or 24 characters is accepted, 1 or 25 refused", () => {
-  const name = (length: number) => `a${"b".repeat(length - 1)}`;
-  assert.equal(personaWithStances({ [name(2)]: { hide: "never" } }).success, true, "2 characters");
-  assert.equal(personaWithStances({ [name(24)]: { hide: "never" } }).success, true, "24 characters");
-  assert.equal(personaWithStances({ [name(1)]: { hide: "never" } }).success, false, "1 character");
-  assert.equal(personaWithStances({ [name(25)]: { hide: "never" } }).success, false, "25 characters");
-});
-
-test("a stance name must be lower-case snake case starting with a letter", () => {
-  assert.equal(personaWithStances({ brawler_x: { hide: "never" } }).success, true, "snake case");
-  assert.equal(personaWithStances({ Brawler: { hide: "never" } }).success, false, "capital letter");
-  assert.equal(personaWithStances({ "1brawler": { hide: "never" } }).success, false, "digit first");
-  assert.equal(personaWithStances({ "brawler-x": { hide: "never" } }).success, false, "hyphen");
-});
-
-test("two own stances equal after normalisation are refused", () => {
-  assert.equal(personaWithStances({ defend_run: { hide: "never" }, defendrun: { hide: "never" } }).success, false, "defend_run and defendrun");
-  assert.equal(personaWithStances({ balanced: { hide: "never" } }).success, true, "a built-in name is replaced, not a duplicate");
-});
-
-test("a stance naming engage_min_health above recover_to_health is refused; equal or below is accepted", () => {
-  assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 13 } }).success, false, "recover below engage");
-  assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 14 } }).success, true, "recover equal to engage");
-  assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 18 } }).success, true, "recover above engage");
 });
 
 test("the block that lights a home defaults to torch, may be another, and takes no spacing key (plan 2026-12-11-l6-light-at-home Task 3, owner O2)", () => {
@@ -353,7 +289,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the seven it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 58);
+  assert.equal(paths.length, 59);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {
@@ -476,6 +412,28 @@ test("a file with a displayName that is not the username is refused at load", ()
   const path = join(folder, "knight.json");
   await writeFile(path, JSON.stringify({ ...bare, displayName: "Knight" }));
   await assert.rejects(loadPersona(path), /\[PERSONA_INVALID\].*displayName is the username \("Dark_Knight"\) now: delete the line/su);
+}));
+
+test("a file sets no combat stance: every character starts on balanced and picks in game", () => {
+  for (const combatStance of ["balanced", "stand_and_fight", "ghost"]) {
+    assert.deepEqual(issuesOf({ ...fixtureBase, settings: { combatStance } }), [
+      { path: ["settings", "combatStance"], message: "combatStance is gone: every character starts on balanced and picks its stance in game: delete the line" },
+    ], combatStance);
+  }
+  for (const combatStances of [{}, { brawler: { hide: "never" } }]) {
+    assert.deepEqual(issuesOf({ ...fixtureBase, combatStances }), [
+      { path: ["combatStances"], message: "combatStances is gone: every character has the three built-in stances and picks one in game: delete it" },
+    ], JSON.stringify(combatStances));
+  }
+  const parsed = personaSchema.parse(fixtureBase);
+  assert.equal(parsed.settings.combatStance, "balanced");
+  assert.equal("combatStances" in parsed, false);
+});
+
+test("a file that names a combat stance is refused by the loader with the reason", () => withFixtureFolder(async (folder) => {
+  const path = join(folder, "stance.json");
+  await writeFile(path, JSON.stringify({ ...fixtureBase, settings: { combatStance: "balanced" } }));
+  await assert.rejects(loadPersona(path), /\[PERSONA_INVALID\].*combatStance is gone: every character starts on balanced and picks its stance in game: delete the line/su);
 }));
 
 test("a style is one of the shipped ones", () => {

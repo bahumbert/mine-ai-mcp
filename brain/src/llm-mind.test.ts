@@ -5,7 +5,8 @@ import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
-import { describeStep, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
 
@@ -21,16 +22,13 @@ test("work instructions say a place named by two numbers is x z, with no y, once
   assert.equal(workSystemPrompt(testPersona(), false).split(sentence).length - 1, 1);
 });
 
-test("the work tier offers the persona's own combat stances with short health and weapon facts", () => {
-  const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
-  const prompt = workSystemPrompt(persona, false);
-  assert.ok(prompt.includes("careful = pursue 17+, cover below 13, heal to 19, bow with arrows, else up close"));
-  assert.ok(prompt.includes("inherited = runtime defaults"));
-  assert.ok(prompt.includes('"skill":"combat_stance"'));
+test("the work tier offers the three built-in stances", () => {
+  const prompt = workSystemPrompt(testPersona(), false);
+  assert.ok(prompt.includes(`- ${skillUsage("combat_stance", "europe", TEMPLATES, BUILT_IN_STANCES)}`));
 });
 
 test("the goal tier lists its skills by name only, with no JSON forms, in the chat tier's sentence", () => {
-  const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
+  const persona = testPersona();
   const goal = goalSystemPrompt(persona, []);
   assert.doesNotMatch(goal, /"skill":"/u);
   assert.match(capabilities(persona), /^What you can do: follow player, .*, and combine these\nstep by step into bigger jobs\.\n$/u);

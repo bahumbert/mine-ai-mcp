@@ -3,7 +3,7 @@ import { describeStep, type Step } from "./actions.ts";
 import { Body, HUMAN_TYPING } from "./body.ts";
 import { BodyDown, bodyDownState, bodyDownWait } from "./body-down.ts";
 import { ModelUnavailable } from "./chat-model.ts";
-import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
+import { BUILT_IN_STANCES, type CombatStanceView } from "./combat-stances.ts";
 import { ConversationController } from "./conversation/controller.ts";
 import type { Conversation } from "./conversation/state.ts";
 import { TillFacts } from "./farming/site.ts";
@@ -124,7 +124,7 @@ export class Agent {
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
     this.facts = new GameFacts(options.runtime, options.log);
     this.memory = new AgentMemory(options, this.body);
-    this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: stancesOf(options.persona), log: options.log,
+    this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: BUILT_IN_STANCES, log: options.log,
       journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);

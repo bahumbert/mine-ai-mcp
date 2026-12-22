@@ -173,21 +173,6 @@ test("the worst goal prompt with a stance fits the goal room at floor", () => {
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
 });
 
-/** Six persona stances of 24-character names, each with the four facts `stanceUsage` prints (actions.ts:184-192). */
-function sixMaximalStances() {
-  return Object.fromEntries(Array.from({ length: 6 }, (_, index) => [filler(24, `own-${index}`), { engagement: "defend_only", engage_min_health: 16, critical_health: 12, recover_to_health: 20, prefer_ranged: true }]));
-}
-
-test("six maximal persona stances keep the work prompt within the work room at floor", () => {
-  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }) };
-  const system = workSystemPrompt(input.persona, true, input.hasHome === true);
-  for (const name of Object.keys(input.persona.combatStances ?? {})) {
-    assert.ok(system.includes(`${name} = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close`), `${name} prints its four facts`);
-  }
-  const fitted = fitPrompt(system, workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
-  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
-});
-
 test("the worst respawn keeps its death-trip facts whole at the work room (plan 2026-12-11-l5-death-trips T2 step 4)", () => {
   const input = { ...workWorst(), situation: situationWorst() };
   const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
@@ -199,11 +184,11 @@ test("the worst respawn keeps its death-trip facts whole at the work room (plan 
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 
-// The combined case below sheds its facts line even at 9000 (measured 2026-12-11: 8801 estimated, facts line dropped):
-// it is the stance, refusal and respawn at once; the test keeps its fit, not its facts.
-test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
+// The combined case below sheds its facts line (measured 2026-12-22 with the built-in stances: 10139 estimated against a work
+// room of 10264, facts line dropped): it is the stance, refusal and respawn at once; the test keeps its fit, not its facts.
+test("the combined work case (the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
-  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: askedAgainWorst(view) };
+  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona") }), combatStance: view, situation: askedAgainWorst(view) };
   const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.match(fitted.text, /Your last answer \{"skill":"dig_shelter","minutes":15\} was not offered/u);
