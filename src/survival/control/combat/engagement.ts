@@ -1,7 +1,8 @@
 import type { CombatDecisionFacts, CombatPurpose } from "../../policy/combat/decision.js";
 import { decideCombatResponse, isHealthHandover } from "../../policy/combat/decision.js";
 import type { HostileDirective } from "../../policy/combat/response.js";
-import type { CombatOutcome, CombatResult } from "./contract.js";
+import type { CombatDecision, CombatOutcome, CombatResult } from "./contract.js";
+import type { CombatExecutionSnapshot } from "./execution.js";
 
 export type FightOutcome = CombatOutcome | (CombatResult<"response_required"> & { readonly observation: string });
 export type EngagementRecovery =
@@ -19,6 +20,40 @@ export interface EngagementOperations {
   /** The caller's own goal, read at each decision turn: the combat layer knows no item, mob or count. */
   readonly satisfied?: () => boolean;
   readonly pursuitStopReason?: () => string | null;
+}
+
+/** Whose engagement boundaries the decision stream reports around one effect. */
+export interface EngagementReport {
+  readonly report: (event: CombatDecision) => void;
+  readonly targetId: number;
+  readonly execution: () => CombatExecutionSnapshot;
+  /** The signal that aborts the effect: a throw after its abort reads `cancelled`, any other `failed`. */
+  readonly signal: AbortSignal;
+  readonly opening: string;
+}
+
+/**
+ * Report `effect` as one engagement, `started` then `ended` however it settles: the `ended` event is what closes the
+ * combat phases the effect opened. End, the handoff, a deflection and a recovery all report through here.
+ */
+export async function reportEngagement<Result>(
+  { report, targetId, execution, signal, opening }: EngagementReport,
+  effect: Promise<Result>,
+  end: (result: Result) => { readonly outcome: string | null; readonly observation: string | null },
+): Promise<Result> {
+  const boundary = (state: "started" | "ended", outcome: string | null, observation: string | null) =>
+    report({ kind: "engagement", state, targetId, targetDistance: null, execution: execution(), outcome, observation });
+  boundary("started", null, opening);
+  let result: Result;
+  try {
+    result = await effect;
+  } catch (cause) {
+    boundary("ended", signal.aborted ? "cancelled" : "failed", cause instanceof Error ? cause.message : String(cause));
+    throw cause;
+  }
+  const { outcome, observation } = end(result);
+  boundary("ended", outcome, observation);
+  return result;
 }
 
 /** What the model reads when a fight hands over to the reflex's hide or evade. */
