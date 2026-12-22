@@ -69,7 +69,7 @@ export interface SqlBotDataOpenOptions extends SqlBotDataOptions {
   readonly replacementWaitMs?: number;
   /** The timers `close()` waits with; read at each call from the globals by default. */
   readonly timers?: BotDataTimers;
-  /** The timers of the replacement's bound: real time by default, never the fake clock's. */
+  /** The timers of the bounds of a first open and of a replacement's open: real time by default, never the fake clock's. */
   readonly replacementTimers?: BotDataTimers;
   /** The time and timer of the no-reply limit: real time by default, never the fake clock's. */
   readonly callLimitClock?: CallLimitClock;

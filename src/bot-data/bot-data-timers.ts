@@ -1,5 +1,5 @@
 // The waits and timers of the store worker's client: the close wait follows the globals (a test's fake clock), the
-// replacement's bound and the call limit are real time.
+// bound of a replacement's open, the bound of a first open and the call limit are real time.
 
 /** How long `close()` waits for the worker's `closed` answer before it stops the thread without waiting for it. */
 export const BOT_DATA_CLOSE_WAIT_MS = 2_000;
@@ -15,7 +15,8 @@ export const BOT_DATA_REPLACEMENT_WAIT_MS = 6_000;
 /**
  * How long a call may be in flight with no reply at all before the store stops. Real time. The longest commit hold
  * measured is 3.1 s (`reports/2026-12-21-host-stall-spike.md`) and the longest answer 653 ms; a store that still
- * answers, however slowly, is never stopped.
+ * answers, however slowly, is never stopped. The same constant bounds a first open that is not ready
+ * (`bot-data-worker.ts` `armOpenBound`): retuning it changes both.
  */
 export const STORE_CALL_LIMIT_MS = 60_000;
 
