@@ -1,4 +1,3 @@
-/// <reference types="bun" />
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -16,6 +15,10 @@ import { createFakeClock, flush } from "../test-support/fake-bot/index.js";
 import { closeIdleClientSessions, createMinecraftMcpHttpApplication } from "./http.js";
 import { createMinecraftMcpServer } from "./mcp.js";
 
+// The project compiles without Bun's types: the one call used here is declared as used.
+const { Bun } = globalThis as unknown as { Bun: { gc(synchronous: boolean): void } };
+
+/** A server with the single `observe` tool, for the session cases that run no action. */
 function observeServer(): McpServer {
   const server = new McpServer({ name: "http-contract-test", version: "1" });
   server.registerTool("observe", { description: "Observe a shared runtime" }, async () => ({
@@ -57,9 +60,8 @@ async function host(
   return { application, made, url: `http://127.0.0.1:${address.port}` };
 }
 
-/** Servers the collector has not freed. The collector scans the stack conservatively, so a freed server can survive a
- * pass: in the plan review 27 of 30 counts read 0 and the other 3 read 1, while 10 kept servers read 10. Cases assert
- * below 5, the midpoint, so one such survivor does not fail them and a kept server does. */
+/** Servers not yet collected; the stack scan is conservative (160 counts: at most 2 of 10 freed ones survive, kept
+ * servers read 10), so cases assert below 5 (2026-12-22). */
 async function alive(made: WeakRef<object>[]): Promise<number> {
   for (let pass = 0; pass < 3; pass += 1) {
     await flush();
@@ -135,7 +137,7 @@ test("an expiring client session whose close rejects does not reject the reaper"
     ["fresh", { lastActiveAt: 1_000, server: { connect: async () => {}, close: async () => {} } }],
   ]);
   assert.doesNotThrow(() => closeIdleClientSessions(sessions, 500, (message) => log.push(message)));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await flush();
   assert.deepEqual([...sessions.keys()], ["fresh"], "both expired sessions left the map, the fresh one stayed");
   assert.deepEqual(
     log.filter((line) => /close (refused|threw)/.test(line)).length,
@@ -216,18 +218,40 @@ test("shutdown frees every server", async (t) => {
   assert.ok(await alive(made) < 5, "shutdown keeps no server");
 });
 
-test("a DELETE leaves submitted work running", async (t) => {
-  let release!: () => void;
-  let signal: AbortSignal | undefined;
-  const done = new Promise<void>((resolve) => { release = resolve; });
+/** A promise with its resolver: a test resolves it when the state it names is reached. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+/**
+ * A runtime whose one action runs until `release`. `started` gives the run's signal; `waiting` gives the signal of the
+ * first request that is inside its wait for that action (its abort listener is registered).
+ */
+function heldActionRuntime() {
+  const started = deferred<AbortSignal>();
+  const waiting = deferred<AbortSignal>();
+  const held = deferred<void>();
   const runner = new ActionRunner();
   const action = defineAction({
     name: "test_foreground", description: "Test work", inputSchema: z.object({}),
     resultSchema: actionResultSchema({ collected: z.number() }), formatResult: (result) => `Collected ${result.collected}`,
     execution: { kind: "task" }, parse: () => ({}),
-    execute: async (_request, context) => { signal = context.signal; await done; return { status: "succeeded", collected: 3 }; },
+    execute: async (_request, context) => {
+      started.resolve(context.signal!);
+      await held.promise;
+      return { status: "succeeded", collected: 3 };
+    },
   });
   const service = new AsyncActions(runner, runner.run);
+  const wait = service.wait.bind(service);
+  // `wait` registers its abort listener before it first yields: the request is inside its wait on return (2026-12-22).
+  service.wait = (actionId, timeoutMs, signal) => {
+    const outcome = wait(actionId, timeoutMs, signal);
+    waiting.resolve(signal!);
+    return outcome;
+  };
   const survival: SurvivalStatus = {
     summary: "responding", request: runner.request(),
     owner: { current: "hostile_reflex", reserved: action.name, connected: true, transfer: null },
@@ -244,19 +268,36 @@ test("a DELETE leaves submitted work running", async (t) => {
     recordActionRequest: async () => 1,
     recordActionResponse: async () => {},
   };
+  return { runtime, action, service, started: started.promise, waiting: waiting.promise, release: () => held.resolve() };
+}
+
+test("a DELETE during a submission's wait leaves the submitted work running", async (t) => {
+  const { runtime, action, service, started, waiting, release } = heldActionRuntime();
+  t.after(release);
   const { application, url } = await host(t, undefined, undefined, () => createMinecraftMcpServer(runtime, "TestBot"));
   const first = new Client({ name: "submitter", version: "1" });
   const firstTransport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`));
   await first.connect(firstTransport);
-  const accepted = await first.callTool({
-    name: action.name,
-    arguments: { submission_id: "one", rationale: "Collect test items", response_format: "json" },
-  });
-  const actionId = (accepted.structuredContent as { response: { data: { actionId: string } } }).response.data.actionId;
+  const submission = { submission_id: "one", rationale: "Collect test items", response_format: "json" };
+  // Not awaited: the DELETE has to arrive while this call waits; the client's close rejects it (2026-12-22).
+  const call = first.callTool({ name: action.name, arguments: { ...submission, wait_timeout_ms: 10_000 } })
+    .catch(() => undefined);
+  const [signal, waitSignal] = await Promise.all([started, waiting]);
   await firstTransport.terminateSession();
   await first.close();
+  await call;
   assert.equal(application.clientSessionCount, 0, "the submitting session is gone");
-  assert.equal(signal?.aborted, false, "the DELETE left the running action's signal alone");
+  assert.equal(waitSignal.aborted, true, "the DELETE reached the waiting submission");
+  assert.equal(signal.aborted, false, "the DELETE left the running action's signal alone");
+  // A second session takes the answered handle and leaves too: its DELETE has no request in flight (2026-12-22).
+  const holder = new Client({ name: "handle-holder", version: "1" });
+  const holderTransport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`));
+  await holder.connect(holderTransport);
+  const handle = await holder.callTool({ name: action.name, arguments: submission });
+  const actionId = (handle.structuredContent as { response: { data: { actionId: string } } }).response.data.actionId;
+  await holderTransport.terminateSession();
+  await holder.close();
+  assert.equal(signal.aborted, false, "a DELETE after the answered handle left the work running");
   release();
   await service.settled();
   const second = new Client({ name: "reader", version: "1" });
