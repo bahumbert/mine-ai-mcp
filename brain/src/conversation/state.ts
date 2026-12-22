@@ -136,6 +136,15 @@ export function heardFarAway(message: Pick<PlayerMessage, "username" | "distance
   return first !== undefined && now - first >= FAR_NO_POSITION_MS;
 }
 
+/**
+ * Whether `name` is known to be beyond talk range: seen farther than `range`, or online with no position for a while.
+ * False when nothing is known of them (no look yet, a name not online).
+ */
+export function beyondTalkRange(name: string, look: Pick<BotSnapshot, "position" | "players"> | null, since: NoPositionSince, range: number, now: number): boolean {
+  const distance = lineDistance({ username: name }, look);
+  return distance === undefined ? heardFarAway({ username: name }, look, since, now) : distance > range;
+}
+
 /** Notes who is out of range; members out for `outOfRangeSeconds` are dropped from the record and returned. */
 export function checkRange(c: Conversation, self: string, at: Position, players: BotSnapshot["players"], limits: Limits, now: number): string[] {
   // A whisper carries any distance: only silence and the cap end a whispered talk.

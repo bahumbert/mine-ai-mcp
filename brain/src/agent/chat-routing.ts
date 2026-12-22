@@ -3,7 +3,7 @@ import { sleepMs } from "../wall-timers.ts";
 import type { AgentOptions } from "../agent.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { ConversationController } from "../conversation/controller.ts";
-import { heardFarAway, lineDistance, noteNoPosition, type NoPositionSince } from "../conversation/state.ts";
+import { beyondTalkRange, heardFarAway, lineDistance, noteNoPosition, type NoPositionSince } from "../conversation/state.ts";
 import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
@@ -165,11 +165,27 @@ export function namedIn(host: ChatRoutingHost, message: PlayerMessage): string[]
   });
 }
 
+/** How far talk goes: what the server carries (Localized Chat), else the persona's own talk distance. */
+function talkRangeOf(host: ChatRoutingHost): number {
+  return host.options.localizedChat?.range ?? host.options.persona.settings.conversation.stayingDistance;
+}
+
 /** Whether a player's line came from within talk range: its distance, else where the last look put them. */
 function withinTalkRange(host: ChatRoutingHost, message: PlayerMessage): boolean {
-  const range = host.options.localizedChat?.range ?? host.options.persona.settings.conversation.stayingDistance;
   const distance = lineDistance(message, host.state.lastLook);
-  return distance !== undefined && distance <= range;
+  return distance !== undefined && distance <= talkRangeOf(host);
+}
+
+/** Who the last look puts beyond talk range; the speaker of a whisper never is, and one whose line carries its distance is judged by it. */
+function farFrom(host: ChatRoutingHost, message: PlayerMessage): (name: string) => boolean {
+  const range = talkRangeOf(host);
+  return (name) => {
+    if (name.toLowerCase() === message.username.toLowerCase()) {
+      if (message.channel === "whisper") return false;
+      if (message.distance !== undefined) return message.distance > range;
+    }
+    return beyondTalkRange(name, host.state.lastLook, host.state.noPositionSince, range, monotonicNow());
+  };
 }
 
 /**
@@ -182,7 +198,7 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly st
   const agent = isOtherAgent(host, message.username);
   // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by.
   host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
-  host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message));
+  host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }
 
@@ -261,11 +277,12 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const distance = lineDistance(message, snapshot);
       const heardMessage = message.channel === "chat" && message.distance === undefined && distance !== undefined ? { ...message, distance } : message;
       const farAway = message.channel === "chat" && heardFarAway(message, snapshot, state.noPositionSince, monotonicNow());
+      const beyondTalk = farAway || (message.channel === "chat" && distance !== undefined && distance > talkRangeOf(host));
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
       const ownStock = await host.relations?.ownStock(snapshot);
-      const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, ownStock) }) };
+      const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }), ...(farAway && { heardFarAway: true }), ...(beyondTalk && { beyondTalk: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, ownStock) }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;

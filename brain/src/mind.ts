@@ -115,6 +115,8 @@ export interface ChatInput {
   readonly snapshot: BotSnapshot;
   /** The line carries no distance and its speaker is not listed (a spectator, or just left) or has been listed with no position for 3 s: heard from beyond talk range. */
   readonly heardFarAway?: boolean;
+  /** The line was said in chat from beyond talk range (a server without Localized Chat carries it anyway): hers only when it names her or goes on with her. */
+  readonly beyondTalk?: boolean;
   /** The speaker is another agent of the project, not a person: its line waits behind a person's for a model slot (spec 2026-11-18 D2). */
   readonly fromAgent?: boolean;
   /** How many earlier lines of the speaker were left out because they came faster than the message could be read (spec 2026-11-18-chat-flood-bounds D1). */

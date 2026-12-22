@@ -18,7 +18,7 @@ import { ask, SendBack } from "./model-ask.ts";
 import { speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
 import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, RequestHold } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
-import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
+import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, openToHer, othersChatting } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 export { describePreferences } from "./persona-feelings.ts";
@@ -115,8 +115,7 @@ export class LlmMind implements Mind {
     // 2026-10-09: "anyone got bread?" is answered). Such a line is still read by the model, told it is not addressed,
     // and only its reading as spoken to everyone and asking them something lets it through.
     const inTalk = input.conversation !== undefined;
-    // A member of her conversation is talking with her: the line is hers without her name (spec 2026-10-18).
-    const open = message.addressed || message.channel === "whisper" || talkingWithHer(input) || (inTalk && input.conversation?.others.some((name) => name.toLowerCase() === message.username.toLowerCase()) === true);
+    const open = openToHer(input);
     const leftAlone = (): ChatDecision => leftAloneDecision(input);
     // Only a line naming nobody, out of anyone else's conversation, may be to everyone; the others are left alone without
     // asking the model (bench 2026-10-09, each read as asking everyone whatever facts were given): it names someone else

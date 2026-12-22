@@ -243,17 +243,22 @@ export class ConversationController {
     return true;
   }
 
-  /** A line another character or player said, with the names it holds as words; `near`: a player within talk range (their nameless line joins). */
-  heard(speaker: string, text: string, named: readonly string[], channel: "chat" | "whisper", near = false): void {
+  /**
+   * A line another character or player said, with the names it holds as words; `near`: a player within talk range (their
+   * nameless line joins); `far`: who is known to be beyond talk range. A server without Localized Chat carries every line
+   * to everyone: a far speaker joins only by naming her, and a far name joins nothing (live t27o: two camps 90 blocks apart in one talk).
+   */
+  heard(speaker: string, text: string, named: readonly string[], channel: "chat" | "whisper", near = false, far: (name: string) => boolean = () => false): void {
     const { self } = this.deps;
     if (same(speaker, self)) return;
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
     const c = this.record;
     const namesHer = named.some((name) => same(name, self));
+    const around = named.filter((name) => !far(name));
     if (c === null) {
       if (!namesHer || this.isLastWord(speaker, now)) return;
-      const opened = openConversation({ self, opener: speaker, kind: "chance", members: named, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
+      const opened = openConversation({ self, opener: speaker, kind: "chance", members: around, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
       this.begin(opened, false);
       this.keep(speaker, text, wallNow);
       lineSaid(opened, now);
@@ -270,14 +275,14 @@ export class ConversationController {
       this.deps.budget.give();
     }
     if (!isMember(c, speaker)) {
-      if (!namesHer && !near && !named.some((name) => isMember(c, name))) return;
+      if (!namesHer && !near && (far(speaker) || !named.some((name) => isMember(c, name)))) return;
       addMembers(c, [speaker]);
       this.touched.add(speaker);
       this.journal("joined", c, { member: speaker, why: "spoke to the conversation" });
     }
     this.keep(speaker, text, wallNow);
     lineSaid(c, now);
-    for (const member of addMembers(c, named)) {
+    for (const member of addMembers(c, around)) {
       this.touched.add(member);
       this.journal("joined", c, { member, why: `named by ${speaker}` });
     }
