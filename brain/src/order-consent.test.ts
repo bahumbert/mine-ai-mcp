@@ -9,7 +9,23 @@ import type { ProtectedArea } from "./runtime-regions.ts";
 const MINUTE = 60_000;
 
 function persona(authority: readonly string[], safety: Record<string, unknown> = {}): Persona {
-  return personaSchema.parse({ id: "ayla", username: "Ayla", displayName: "Ayla", stance: "companion", description: "d", voice: "v", authority, settings: { safety } });
+  // A persona file sets only `trusted`; the two untrusted values are fixed, so the test writes them over the parsed persona.
+  const parsed = personaSchema.parse({
+    id: "ayla", username: "Ayla", displayName: "Ayla", stance: "companion", description: "d", voice: "v", authority,
+    settings: safety.trusted === undefined ? {} : { safety: { trusted: safety.trusted } },
+  });
+  const { untrustedShare, untrustedWindowMinutes } = safety as { untrustedShare?: number; untrustedWindowMinutes?: number };
+  return {
+    ...parsed,
+    settings: {
+      ...parsed.settings,
+      safety: {
+        ...parsed.settings.safety,
+        ...(untrustedShare === undefined ? {} : { untrustedShare }),
+        ...(untrustedWindowMinutes === undefined ? {} : { untrustedWindowMinutes }),
+      },
+    },
+  };
 }
 
 const order = (requester: string | null): Objective => ({ text: "do it", requester, purpose: null });

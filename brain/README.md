@@ -115,7 +115,7 @@ come back is the model's choice.
 ## Run
 
 Characters are not shipped with the code: write one per character as `personas/<id>.json` at the repository root
-(schema: `personaSchema` in `src/persona.ts`).
+(schema: `personaSchema` in `src/persona.ts`). The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) are fixed in `src/engine-settings.ts`; of these groups a persona file sets only `settings.conversation.sociability`, `settings.relations.temperament` (its `sensitivity` scales every score change) and `settings.safety.trusted`.
 
 A Minecraft server and one host per bot running (see the main README), e.g.:
 

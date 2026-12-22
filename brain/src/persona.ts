@@ -4,7 +4,9 @@ import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
 import { findStance, normaliseStanceName, stancesOf } from "./combat-stances.ts";
+import { ENGINE_SETTINGS } from "./engine-settings.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
+export { UNTRUSTED_WINDOW_MAX_MINUTES } from "./engine-settings.ts";
 
 /** How an agent relates to players by default (ADR-005: later a per-relation value, one global stance for now). */
 export const STANCES = ["companion", "neutral", "rival"] as const;
@@ -34,12 +36,6 @@ export const TIERS = ["chat", "action", "planner"] as const;
 export type Tier = (typeof TIERS)[number];
 
 const modelId = z.string().trim().min(1);
-
-/** The longest window an untrusted speaker's gives are counted over: a day; the tally forgets anything older. */
-export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
-
-/** The points one kind of relations event moves a score by: a whole number, -100 to 100. */
-const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).default(fallback);
 
 /** A combat stance's field value, as the runtime's combat policy writes it (spec 2026-11-08-p4-06d-combat-stance, D1). */
 const stanceValue = z.union([
@@ -123,27 +119,14 @@ export const personaSchema = z.strictObject({
      * 2026-10-09-chat-handling); 0 reads every line alone. Every reply waits at least this long after the last line.
      */
     chatBurstMs: z.number().int().min(0).max(10_000).default(1_500),
-    /** Bounds a player's chat flood puts on what the chat tier reads (spec 2026-11-18-chat-flood-bounds D1, D4). */
-    chat: z.strictObject({
-      /** A waiting message holds at most this many lines; older ones are left out and counted. */
-      burstMaxLines: z.number().int().min(1).max(100).default(8),
-      /** ... and at most this many characters (lines joined with a space). */
-      burstMaxChars: z.number().int().min(50).max(10_000).default(1_000),
-      /** A message is ready this many seconds after its first line, however fast the lines keep coming. */
-      burstMaxSeconds: z.number().int().min(1).max(120).default(8),
-      /** The most requests (orders on its stack, later ones included) it holds for one player at a time. */
-      openOrdersPerRequester: z.number().int().min(1).max(20).default(3),
-    }).prefault({}),
     /**
      * Whose word may make it let go of what it has (spec 2026-11-18-destructive-order-checks A, `order-consent.ts`): on
      * anyone else's it releases no area that is not theirs, keeps its house, and gives or drops at most a share of each item.
+     * The share and the window are fixed (`engine-settings.ts`).
      */
     safety: z.strictObject({
       /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
       trusted: z.array(z.string().min(1).max(16)).max(16).optional(),
-      /** The share of each item kind it carries that one untrusted speaker's orders may take, over the window. */
-      untrustedShare: z.number().min(0).max(1).default(0.25),
-      untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
     }).prefault({}),
     /** Players never dig the block under their feet: routes then descend by staircase (runtime survival policy). */
     digStraightDown: z.boolean().default(false),
@@ -163,49 +146,13 @@ export const personaSchema = z.strictObject({
       dislikes: feelingMultiplier(0.6),
       hates: feelingMultiplier(0.3),
     }).prefault({}),
-    /** Conversations with the characters and players in talk range (spec 2026-10-18-conversations-design). */
+    /** Conversations with those in talk range (spec 2026-10-18-conversations-design): only the chance to open one is the character's own; the rest is fixed (`engine-settings.ts`). */
     conversation: z.strictObject({
       /** Chance, at each check with someone near, that the character opens a conversation. */
       sociability: z.number().min(0).max(1).default(0.3),
-      /** Seconds between two checks for an opening. */
-      checkEverySeconds: z.number().int().min(1).max(3_600).default(30),
-      /** After a conversation, minutes before the same pair may open another by chance. */
-      pairCooldownMinutes: z.number().min(0).max(1_440).default(10),
-      /** Lines (all members) after which the conversation is wound up. */
-      maxLines: z.number().int().min(2).max(500).default(24),
-      /** Minutes after which the conversation is wound up. */
-      maxMinutes: z.number().min(1).max(240).default(6),
-      /** A member out of talk range this long leaves the conversation. */
-      outOfRangeSeconds: z.number().int().min(1).max(3_600).default(20),
-      /** No line from anyone this long ends the conversation. */
-      silenceSeconds: z.number().int().min(1).max(3_600).default(60),
-      /** In a group, a line naming nobody is answered after a random wait between these two ms values. */
-      groupReplyJitterMs: z.tuple([z.number().int().min(0).max(30_000), z.number().int().min(0).max(30_000)])
-        .refine(([from, to]) => from <= to, "the first value must not exceed the second").default([1_000, 4_000]),
-      /** A conversation opens between characters at most this many blocks apart (Manhattan). */
-      openingDistance: z.number().int().min(1).max(512).default(16),
-      /** Vanilla servers (no localized chat): the distance a member may stay at (Manhattan). */
-      stayingDistance: z.number().int().min(1).max(512).default(32),
-      /** The most lines of one conversation its gist reads (its last ones when it ran longer). */
-      gistLines: z.number().int().min(12).max(200).default(60),
     }).prefault({}),
-    /** Relationship records and trading between characters (spec 2026-10-19-relations-trading-design). */
+    /** Relationships (spec 2026-10-19-relations-trading-design): only the temperament is the character's own; the rest is fixed (`engine-settings.ts`). */
     relations: z.strictObject({
-      enabled: z.boolean().default(true),
-      /** Minutes after I hand my side over before an unpaid trade is broken. */
-      payBackMinutes: z.number().positive().max(1_440).default(10),
-      /** Minutes before an unanswered proposal is cancelled, and before "nobody has given yet" is told. */
-      startMinutes: z.number().positive().max(1_440).default(3),
-      /** A gain in the inventory may come from a partner at most this many blocks away (Manhattan). */
-      handoffDistance: z.number().int().min(1).max(64).default(4),
-      /** Minutes after which what a partner said it has or needs is forgotten. */
-      offersForgetMinutes: z.number().positive().max(10_080).default(60),
-      /** Trades open at once, one per partner. */
-      maxOpenTrades: z.number().int().min(1).max(20).default(3),
-      /** A trade partner counts only when seen and at most this many blocks away (Manhattan). */
-      tradeReach: z.number().int().min(1).max(256).default(32),
-      /** A trade partner is sought (drawn, planned, walked to or called) when seen and at most this many blocks away (Manhattan): the Localized Chat talk range, so a partner who hears the bot counts. The hand-over terms keep `tradeReach`. */
-      seekReach: z.number().int().min(1).max(256).default(64),
       /** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
       temperament: z.strictObject({
         /** The score of someone new, and what a score drifts back to. */
@@ -214,37 +161,6 @@ export const personaSchema = z.strictObject({
         sensitivity: z.number().min(0.2).max(3).default(1),
         /** Score points per hour the score drifts back towards the first impression. */
         forgiveness: z.number().min(0).max(50).default(5),
-      }).prefault({}),
-      /** Whether an order is taken is a roll on the speaker's score (owner 2026-10-31): the chance is logistic, 50 % at `halfAt`. */
-      obey: z.strictObject({
-        /** The score with a 50 % chance of taking an order. */
-        halfAt: z.number().int().min(-100).max(100).default(-4),
-        /** How gentle the slope is: larger is flatter. */
-        spread: z.number().min(1).max(50).default(4),
-        /** Minutes one roll holds for a speaker. */
-        moodMinutes: z.number().min(0.5).max(120).default(5),
-        /** A score move of at least this many points since the roll rolls again. */
-        rerollOnChange: z.number().int().min(1).max(100).default(10),
-      }).prefault({}),
-      /** The one-way score of each partner, -100..100: what moves it and by how much. */
-      score: z.strictObject({
-        amounts: z.strictObject({
-          tradeDone: scoreAmount(8), keptLate: scoreAmount(3), promiseBroken: scoreAmount(-20), giftReceived: scoreAmount(10),
-          requestHelped: scoreAmount(6), requestRefused: scoreAmount(-3), requestIgnored: scoreAmount(-5), hurt: scoreAmount(-25),
-        }).prefault({}),
-        /** The largest change one conversation's nudge makes (before sensitivity). */
-        nudgeMax: z.number().int().min(0).max(50).default(10),
-        /** Events kept in a relation's ledger. */
-        ledgerSize: z.number().int().min(3).max(30).default(10),
-        /** Only words the score in prompts ("you dislike him"); no code decides by them. */
-        bands: z.strictObject({
-          enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
-          like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),
-        }).refine((b) => b.enemy < b.dislike && b.dislike < b.like && b.like < b.friend, "bands must rise: enemy < dislike < like < friend").prefault({}),
-        /** Minutes a request waits for any answer before it counts as ignored. */
-        requestAnswerMinutes: z.number().min(0.5).max(60).default(2),
-        /** Seconds within which hits by one attacker count as one hurt. */
-        hurtDebounceSeconds: z.number().min(1).max(600).default(60),
       }).prefault({}),
     }).prefault({}),
     /**
@@ -259,7 +175,21 @@ export const personaSchema = z.strictObject({
 }).refine(
   (persona) => findStance(stancesOf(persona), persona.settings.combatStance) !== undefined,
   "settings.combatStance names no built-in or own stance",
-);
+).transform((persona) => {
+  // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
+  const engine = structuredClone(ENGINE_SETTINGS);
+  const { settings } = persona;
+  return {
+    ...persona,
+    settings: {
+      ...settings,
+      chat: engine.chat,
+      safety: { ...engine.safety, ...settings.safety },
+      conversation: { ...engine.conversation, ...settings.conversation },
+      relations: { ...engine.relations, ...settings.relations },
+    },
+  };
+});
 
 export type Persona = z.infer<typeof personaSchema>;
 

@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ENGINE_SETTINGS, engineSettingsSchema } from "./engine-settings.ts";
+
+test("the fixed values are the ones every character ran on", () => {
+  assert.deepEqual(ENGINE_SETTINGS, {
+    chat: { burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 },
+    safety: { untrustedShare: 0.25, untrustedWindowMinutes: 30 },
+    conversation: {
+      checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60,
+      groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
+    },
+    relations: {
+      enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3,
+      tradeReach: 32, seekReach: 64,
+      obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
+      score: {
+        amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 },
+        nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2, hurtDebounceSeconds: 60,
+      },
+    },
+  });
+});
+
+test("the moved bounds still refuse and accept what they did", () => {
+  const ok = (value: object) => engineSettingsSchema.safeParse(value).success;
+  assert.equal(ok({ conversation: { groupReplyJitterMs: [5, 1] } }), false);
+  assert.equal(ok({ conversation: { gistLines: 11 } }), false);
+  assert.equal(ok({ conversation: { gistLines: 201 } }), false);
+  assert.equal(ok({ conversation: { gistLines: 200 } }), true);
+  assert.equal(ok({ relations: { payBackMinutes: 0 } }), false);
+  assert.equal(ok({ relations: { payBackMinutes: 20 } }), true);
+  assert.equal(ok({ relations: { enabled: false } }), true);
+  assert.equal(ok({ relations: { score: { bands: { enemy: -10, dislike: -20 } } } }), false);
+  assert.equal(ok({ relations: { score: { bands: { like: 70 } } } }), false);
+  assert.equal(ok({ relations: { score: { bands: { enemy: -80, dislike: -30, like: 10, friend: 50 } } } }), true);
+  assert.equal(ok({ relations: { score: { ledgerSize: 2 } } }), false);
+  assert.equal(ok({ relations: { score: { amounts: { hurt: -101 } } } }), false);
+  assert.equal(ok({ relations: { tradeReach: 256 } }), true);
+  assert.equal(ok({ relations: { tradeReach: 0 } }), false);
+  assert.equal(ok({ relations: { tradeReach: 257 } }), false);
+  assert.equal(ok({ relations: { obey: { halfAt: -101 } } }), false);
+  assert.equal(ok({ relations: { obey: { spread: 0.5 } } }), false);
+  assert.equal(ok({ relations: { obey: { moodMinutes: 0.1 } } }), false);
+  assert.equal(ok({ relations: { obey: { rerollOnChange: 0 } } }), false);
+  assert.equal(ok({ relations: { obey: { halfAt: -20, spread: 6, moodMinutes: 1, rerollOnChange: 5 } } }), true);
+  assert.equal(ok({ chat: { burstMaxLines: 3 } }), true);
+  assert.equal(ok({ chat: { burstMaxLines: 0 } }), false);
+  assert.equal(ok({ chat: { burstMaxChars: 10 } }), false);
+  assert.equal(ok({ chat: { openOrdersPerRequester: 0 } }), false);
+  assert.equal(ok({ safety: { untrustedShare: 1 } }), true);
+  assert.equal(ok({ safety: { untrustedShare: 0 } }), true);
+  assert.equal(ok({ safety: { untrustedShare: 1.01 } }), false);
+  assert.equal(ok({ safety: { untrustedShare: -0.01 } }), false);
+  assert.equal(ok({ safety: { untrustedWindowMinutes: 1 } }), true);
+  assert.equal(ok({ safety: { untrustedWindowMinutes: 1440 } }), true);
+  assert.equal(ok({ safety: { untrustedWindowMinutes: 0 } }), false);
+  assert.equal(ok({ safety: { untrustedWindowMinutes: 1441 } }), false);
+  assert.equal(ok({ safety: { untrustedWindowMinutes: 1.5 } }), false);
+});

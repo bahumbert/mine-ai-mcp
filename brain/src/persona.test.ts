@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
+import { ENGINE_SETTINGS } from "./engine-settings.ts";
 import { loadPersona, personaSchema, personaSkills, preferencesSchema } from "./persona.ts";
 
 /** The characters are not shipped with the code (`personas/`): checked only where they are present. */
@@ -135,10 +136,6 @@ test("conversation settings default", () => {
   assert.deepEqual(personaSchema.parse(base).settings.conversation, defaults);
   assert.equal(personaSchema.safeParse({ ...base, settings: { conversation: { sociability: 1.5 } } }).success, false);
   assert.deepEqual(personaSchema.parse({ ...base, settings: { conversation: { sociability: 0.6 } } }).settings.conversation, { ...defaults, sociability: 0.6 });
-  assert.equal(personaSchema.safeParse({ ...base, settings: { conversation: { groupReplyJitterMs: [5, 1] } } }).success, false);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { conversation: { gistLines: 11 } } }).success, false);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { conversation: { gistLines: 201 } } }).success, false);
-  assert.equal(personaSchema.parse({ ...base, settings: { conversation: { gistLines: 200 } } }).settings.conversation.gistLines, 200);
 });
 
 test("relations settings default", () => {
@@ -153,55 +150,16 @@ test("relations settings default", () => {
     },
   };
   assert.deepEqual(personaSchema.parse(base).settings.relations, defaults);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { relations: { payBackMinutes: 0 } } }).success, false);
-  assert.deepEqual(personaSchema.parse({ ...base, settings: { relations: { payBackMinutes: 20 } } }).settings.relations, { ...defaults, payBackMinutes: 20 });
-  assert.equal(personaSchema.parse({ ...base, settings: { relations: { enabled: false } } }).settings.relations.enabled, false);
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { relations: { temperament: { sensitivity: 2 } } } }).settings.relations, { ...defaults, temperament: { ...defaults.temperament, sensitivity: 2 } });
 });
 
-test("bands out of order are refused", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
-  const withBands = (bands: object) => personaSchema.safeParse({ ...base, settings: { relations: { score: { bands } } } }).success;
-  assert.equal(withBands({ enemy: -10, dislike: -20 }), false);
-  assert.equal(withBands({ like: 70 }), false);
-  assert.equal(withBands({ enemy: -80, dislike: -30, like: 10, friend: 50 }), true);
-});
-
-test("temperament and score amounts are bounded", () => {
+test("temperament is bounded", () => {
   const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
   const ok = (relations: object) => personaSchema.safeParse({ ...base, settings: { relations } }).success;
   assert.equal(ok({ temperament: { sensitivity: 0.1 } }), false);
   assert.equal(ok({ temperament: { firstImpression: 31 } }), false);
   assert.equal(ok({ temperament: { forgiveness: 51 } }), false);
   assert.equal(ok({ temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } }), true);
-  assert.equal(ok({ score: { ledgerSize: 2 } }), false);
-  assert.equal(ok({ score: { amounts: { hurt: -101 } } }), false);
-});
-
-test("relations tradeReach defaults to 32 and must be 1 to 256", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
-  assert.equal(personaSchema.parse(base).settings.relations.tradeReach, 32);
-  assert.equal(personaSchema.parse({ ...base, settings: { relations: { tradeReach: 256 } } }).settings.relations.tradeReach, 256);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { relations: { tradeReach: 0 } } }).success, false);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { relations: { tradeReach: 257 } } }).success, false);
-});
-
-test("obey settings are bounded", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
-  const ok = (obey: object) => personaSchema.safeParse({ ...base, settings: { relations: { obey } } }).success;
-  assert.equal(ok({ halfAt: -101 }), false);
-  assert.equal(ok({ spread: 0.5 }), false);
-  assert.equal(ok({ moodMinutes: 0.1 }), false);
-  assert.equal(ok({ rerollOnChange: 0 }), false);
-  assert.equal(ok({ halfAt: -20, spread: 6, moodMinutes: 1, rerollOnChange: 5 }), true);
-});
-
-test("chat limits default and refuse out-of-range values", () => {
-  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
-  assert.deepEqual(personaSchema.parse(base).settings.chat, { burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 });
-  assert.equal(personaSchema.parse({ ...base, settings: { chat: { burstMaxLines: 3 } } }).settings.chat.burstMaxLines, 3);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { chat: { burstMaxLines: 0 } } }).success, false);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { chat: { burstMaxChars: 10 } } }).success, false);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { chat: { openOrdersPerRequester: 0 } } }).success, false);
 });
 
 const BOLDNESS_VALUES = ["cautious", "steady", "bold"];
@@ -262,20 +220,11 @@ test("every persona file in the private catalog states its boldness itself, one 
   }
 });
 
-test("safety settings: trust and the untrusted share default when absent, each bound refused one step past it", () => {
+test("safety settings: trusted names default to none, each bound refused one step past it", () => {
   const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
   const safety = (value: Record<string, unknown>) => personaSchema.safeParse({ ...base, settings: { safety: value } }).success;
   assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedShare: 0.25, untrustedWindowMinutes: 30 });
   assert.equal(personaSchema.parse({ ...base, settings: {} }).settings.safety.trusted, undefined, "a file without safety parses");
-  assert.equal(safety({ untrustedShare: 1 }), true);
-  assert.equal(safety({ untrustedShare: 0 }), true);
-  assert.equal(safety({ untrustedShare: 1.01 }), false);
-  assert.equal(safety({ untrustedShare: -0.01 }), false);
-  assert.equal(safety({ untrustedWindowMinutes: 1 }), true);
-  assert.equal(safety({ untrustedWindowMinutes: 1440 }), true);
-  assert.equal(safety({ untrustedWindowMinutes: 0 }), false);
-  assert.equal(safety({ untrustedWindowMinutes: 1441 }), false);
-  assert.equal(safety({ untrustedWindowMinutes: 1.5 }), false, "whole minutes");
   const names = (count: number) => Array.from({ length: count }, (_, index) => `Player${index}`);
   assert.equal(safety({ trusted: names(16) }), true);
   assert.equal(safety({ trusted: names(17) }), false);
@@ -363,4 +312,45 @@ test("the block that lights a home defaults to torch, may be another, and takes 
   assert.equal(personaSchema.safeParse({ ...base, settings: { light: { block: "" } } }).success, false, "an empty block name");
   assert.equal(personaSchema.safeParse({ ...base, settings: { light: { spacingInterior: 6 } } }).success, false, "no interior spacing key");
   assert.equal(personaSchema.safeParse({ ...base, settings: { light: { spacingArea: 6 } } }).success, false, "no area spacing key");
+});
+
+/** Every leaf path of an engine-settings object; an array is one leaf. */
+function leafPaths(value: unknown, prefix: string[] = []): string[][] {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return [prefix];
+  return Object.entries(value).flatMap(([key, child]) => leafPaths(child, [...prefix, key]));
+}
+
+/** A settings object holding one value at a path. */
+function settingsAt(path: string[], value: unknown): Record<string, unknown> {
+  return path.reduceRight<unknown>((inner, key) => ({ [key]: inner }), value) as Record<string, unknown>;
+}
+
+test("a persona file names no fixed value", () => {
+  const paths = leafPaths(ENGINE_SETTINGS);
+  assert.equal(paths.length, 44);
+  for (const path of paths) {
+    const pick = path.reduce<unknown>((inner, key) => (inner as Record<string, unknown>)[key], ENGINE_SETTINGS);
+    const refused = personaSchema.safeParse({ ...fixtureBase, settings: settingsAt(path, pick) }).success === false;
+    assert.ok(refused, `a file naming ${path.join(".")} is refused`);
+  }
+});
+
+test("a persona file sets its sociability, temperament and trusted names, and keeps the fixed values", () => {
+  const parsed = personaSchema.parse({
+    ...fixtureBase,
+    settings: { conversation: { sociability: 0.6 }, relations: { temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } }, safety: { trusted: ["Mia"] } },
+  });
+  assert.deepEqual(parsed.settings.conversation, { ...ENGINE_SETTINGS.conversation, sociability: 0.6 });
+  assert.deepEqual(parsed.settings.relations, { ...ENGINE_SETTINGS.relations, temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } });
+  assert.deepEqual(parsed.settings.safety, { ...ENGINE_SETTINGS.safety, trusted: ["Mia"] });
+  assert.deepEqual(parsed.settings.chat, ENGINE_SETTINGS.chat);
+});
+
+test("two personas share no settings object", () => {
+  const file = { ...fixtureBase, settings: {} };
+  const first = personaSchema.parse(file);
+  const second = personaSchema.parse(file);
+  (first.settings.conversation.groupReplyJitterMs as number[]).push(9);
+  assert.deepEqual(second.settings.conversation.groupReplyJitterMs, [1_000, 4_000]);
+  assert.deepEqual(ENGINE_SETTINGS.conversation.groupReplyJitterMs, [1_000, 4_000]);
 });
