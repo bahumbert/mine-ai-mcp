@@ -3,6 +3,7 @@ import { EMPTY, LIQUIDS } from "../building/terrain.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
+import { isFree } from "../building/pen-site.ts";
 import { farmBox, farmPlot, type FarmPlot } from "./plot.ts";
 
 /** How far (blocks, per axis) from the first spot a new farm's middle may be moved to find tillable ground. */
@@ -255,4 +256,47 @@ export async function farmStandsOnSoil(runtime: BotRuntime, plot: FarmPlot, fact
   const tags = await tagsOf(runtime, soilNames(area, plot));
   const wrong = problems(plot, area, tags, false, facts).wrong.reduce((sum, entry) => sum + Number.parseInt(entry, 10), 0);
   return wrong * 2 < plot.size * plot.size;
+}
+
+/** A grown farm checked in place: its plot (never moved) and the cells whose soil is farmland, or why it is not kept. */
+export type GrowthChoice = { readonly plot: FarmPlot; readonly farmland: ReadonlySet<string> } | { readonly refusal: string };
+
+/**
+ * Whether a planted farm can grow where it stands (spec 2026-12-21-farm-grows-design D4). Its soil is checked as a new
+ * site's, then each cell whose soil is not farmland needs air, or a block the game tags replaceable that is no fluid
+ * (lava and water carry that tag too, and a fluid is no free cell), over its soil; any other block there is counted
+ * "occupied (name)", except water or a solid block, which the soil check already counts "roofed". Nothing is moved.
+ * A cell not loaded is never taken for air.
+ */
+export async function growthSite(runtime: BotRuntime, grown: FarmPlot, facts?: TillFacts): Promise<GrowthChoice> {
+  const box = plotBox(grown, 0, -1, SKY_HEIGHT);
+  const area = await runtime.blocksIn(box.min, box.max);
+  const tags = await tagsOf(runtime, soilNames(area, grown));
+  const found = problems(grown, area, tags, true, facts);
+  const farmland = new Set<string>();
+  const occupied = new Map<string, number>();
+  let unknown = found.unknown;
+  for (let x = grown.min.x; x <= grown.max.x; x += 1) for (let z = grown.min.z; z <= grown.max.z; z += 1) {
+    if (x === grown.water.x && z === grown.water.z) continue;
+    const y = soilRow(grown, area, tags, x, z, facts);
+    if (y === null) continue;
+    const soil = area.blocks.get(areaKey(x, y, z));
+    if (isUnknown(soil)) continue;
+    if (soil === "farmland") {
+      farmland.add(`${x},${z}`);
+      continue;
+    }
+    const above = area.blocks.get(areaKey(x, y + 1, z));
+    if (isUnknown(above)) {
+      unknown += 1;
+      continue;
+    }
+    if (isFree(area, { x, y: y + 1, z })) continue;
+    // Water or a solid block over the soil is already counted "roofed" by problems: one fault, one count.
+    if (above === "water" || area.kinds[above!]?.solid === true) continue;
+    occupied.set(above!, (occupied.get(above!) ?? 0) + 1);
+  }
+  const why = [...found.wrong, ...[...occupied].map(([block, count]) => `${count} occupied (${block})`), ...(unknown > 0 ? [`${unknown} not loaded`] : [])];
+  if (why.length > 0) return { refusal: `the ring there is ${why.join(", ")}` };
+  return { plot: grown, farmland };
 }

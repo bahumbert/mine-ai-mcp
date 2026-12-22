@@ -5,8 +5,10 @@ import { FakeRuntime } from "../testing.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { fill } from "../test-support/fill-box.ts";
-import { farmBox, farmPlot } from "./plot.ts";
-import { chooseSite, farmStandsOnSoil, REFUSAL_HOLD_MS, TillFacts } from "./site.ts";
+import { levelBox } from "../building/terrain.ts";
+import { plotBox as landPlotBox } from "../../../src/world/plots.ts";
+import { FARM_SIZES, farmBox, farmPlot } from "./plot.ts";
+import { chooseSite, farmStandsOnSoil, growthSite, REFUSAL_HOLD_MS, TillFacts } from "./site.ts";
 
 /** A fake runtime on flat dirt up to y 63 that counts its area reads and kind lookups. */
 class CountingRuntime extends FakeRuntime {
@@ -394,4 +396,101 @@ test("with a site rule, a clear plot outside it and an asked plot over a region 
   const holdsWest = { holds: (candidate: { min: Position }) => candidate.min.x <= 0, refusal: RULE_REFUSAL };
   const found = await chooseSite(new CountingRuntime(), asked, undefined, [westWall], holdsWest);
   assert.match(refusalOf(found), /is clear of protected area #13 'west wall'/u);
+});
+
+/** A grown 5x5 plot at (0, 63, 0): its 3x3 planted (farmland under wheat, the middle water), its outer ring grass with air above. */
+function grownRuntime(): CountingRuntime {
+  const runtime = new CountingRuntime();
+  fill(runtime, { x: -2, y: 63, z: -2 }, { x: 2, y: 63, z: 2 }, "grass_block");
+  fill(runtime, { x: -1, y: 63, z: -1 }, { x: 1, y: 63, z: 1 }, "farmland");
+  fill(runtime, { x: -1, y: 64, z: -1 }, { x: 1, y: 64, z: 1 }, "wheat");
+  runtime.world.set("0,63,0", "water");
+  runtime.world.set("0,64,0", "air");
+  return runtime;
+}
+const grown = farmPlot({ x: 0, y: 63, z: 0 }, 5);
+const planted3x3Keys = [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((z) => `${x},${z}`)).filter((key) => key !== "0,0").sort();
+
+const growthRefusalOf = async (runtime: CountingRuntime, plot: ReturnType<typeof farmPlot>): Promise<string> => {
+  const found = await growthSite(runtime, plot, undefined);
+  return "refusal" in found ? found.refusal : "";
+};
+
+test("a grown ring that fits is kept in place: its plot comes back with the farmland of the planted 3x3 (a1)", async () => {
+  const found = await growthSite(grownRuntime(), grown, undefined);
+  if (!("plot" in found)) assert.fail(found.refusal);
+  assert.deepEqual(found.plot, grown);
+  assert.deepEqual([...found.farmland].sort(), planted3x3Keys);
+});
+
+test("lava over a ring cell is occupied: the game tags it replaceable, but it is a fluid", async () => {
+  const runtime = grownRuntime();
+  runtime.world.set("2,64,0", "lava");
+  runtime.blockTags = { ...runtime.blockTags, lava: ["replaceable"] };
+  runtime.blockKindOverrides = { lava: { fluid: true } };
+  assert.equal(await growthRefusalOf(runtime, grown), "the ring there is 1 occupied (lava)");
+});
+
+test("a solid block over a ring cell is counted once, as roofed", async () => {
+  const runtime = grownRuntime();
+  runtime.world.set("2,64,0", "stone");
+  assert.equal(await growthRefusalOf(runtime, grown), "the ring there is 1 roofed");
+});
+
+test("water over a ring cell is counted once, as roofed, even though the game tags it replaceable", async () => {
+  const runtime = grownRuntime();
+  runtime.world.set("2,64,0", "water");
+  runtime.blockTags = { ...runtime.blockTags, water: ["replaceable"] };
+  assert.equal(await growthRefusalOf(runtime, grown), "the ring there is 1 roofed");
+});
+
+test("a ring cell refused, named by its count: water (a2), air over air, a pit (a2b), under a roof (a2c), not loaded (a2d)", async () => {
+  const refusals: readonly { readonly id: string; readonly set: (runtime: CountingRuntime) => void; readonly named: RegExp }[] = [
+    { id: "a2 water", set: (runtime) => runtime.world.set("2,63,0", "water"), named: /1 water/u },
+    { id: "a2b air over air", set: (runtime) => { runtime.world.set("2,63,0", "air"); runtime.world.set("2,62,0", "air"); }, named: /1 air/u },
+    { id: "a2c roofed", set: (runtime) => runtime.world.set("2,65,0", "stone"), named: /1 roofed/u },
+    { id: "a2d not loaded", set: (runtime) => runtime.world.set("2,63,0", "unloaded"), named: /1 not loaded/u },
+  ];
+  for (const row of refusals) {
+    const runtime = grownRuntime();
+    row.set(runtime);
+    assert.match(await growthRefusalOf(runtime, grown), row.named, row.id);
+  }
+});
+
+test("a torch over a ring cell is occupied and refused; short grass there (replaceable) is no obstacle (a6)", async () => {
+  const torch = grownRuntime();
+  torch.world.set("2,64,0", "torch");
+  assert.match(await growthRefusalOf(torch, grown), /1 occupied \(torch\)/u);
+  const grass = grownRuntime();
+  grass.world.set("2,64,0", "short_grass");
+  assert.equal("plot" in (await growthSite(grass, grown, undefined)), true);
+});
+
+test("a ring cell with air at soil level over grass one block lower is a ring cell on that lower soil: fit; a torch at soil level then refuses (a9)", async () => {
+  const lower = grownRuntime();
+  lower.world.set("2,63,0", "air");
+  lower.world.set("2,62,0", "grass_block");
+  assert.equal("plot" in (await growthSite(lower, grown, undefined)), true);
+  lower.world.set("2,63,0", "torch");
+  assert.match(await growthRefusalOf(lower, grown), /1 occupied \(torch\)/u);
+});
+
+test("the growth box and the leveling zone of every size lie inside the farm's plot, the largest with one block spare each side (a8, spec D3)", () => {
+  const centre = { x: 3, y: 63, z: -5 };
+  const land = landPlotBox("farm", centre);
+  for (const size of FARM_SIZES) {
+    const plot = farmPlot(centre, size);
+    const box = farmBox(plot);
+    const zone = { minX: plot.min.x, maxX: plot.max.x, minZ: plot.min.z, maxZ: plot.max.z };
+    const level = levelBox(zone, plot.water.y + 1);
+    for (const inner of [box, level]) {
+      assert.ok(inner.min.x >= land.min.x && inner.max.x <= land.max.x && inner.min.z >= land.min.z && inner.max.z <= land.max.z, `${size}: ${JSON.stringify(inner)}`);
+    }
+  }
+  const largest = farmBox(farmPlot(centre, FARM_SIZES[FARM_SIZES.length - 1]!));
+  assert.equal(largest.min.x - land.min.x, 1);
+  assert.equal(land.max.x - largest.max.x, 1);
+  assert.equal(largest.min.z - land.min.z, 1);
+  assert.equal(land.max.z - largest.max.z, 1);
 });
