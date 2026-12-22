@@ -215,7 +215,7 @@ export function leftoverCheck(h: FakeHarness): (navigation: NavigationRuntime) =
     await h.clock.advance(SERVER_CLOCK_STOPPED_MS + 1_000);
     assert.equal(h.clock.pendingGlobalTimers(), idle, "no timer left");
     for (const event of ["time", "physicsTick", "entitySpawn", "entityGone", "playerCollect", "message", "death"]) assert.equal(added(event), 0, event);
-    // One stays for the bot's life: the dig planner's cache (`movement-policy.ts` breakPlanner). The pickup's own is gone.
+    // One stays for the bot's life: the dig planner's cache (`break-plans.ts` breakPlanner). The pickup's own is gone.
     assert.equal(inventoryAdded("updateSlot"), 1, "updateSlot");
   };
 }

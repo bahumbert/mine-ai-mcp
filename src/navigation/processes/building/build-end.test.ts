@@ -298,7 +298,7 @@ async function besideRefilledDig(ticksPerSecond: number) {
   /**
    * The navigator closed once, then no deadline left on the clock and no listener left on the bot (T6). The one listener
    * pair left is the break planner's per-bot cache, registered on its first dig and kept for the bot's life
-   * (`movement-policy.ts` `breakPlanner`, the `entityEffect` and `entityEffectEnd` listeners).
+   * (`break-plans.ts` `breakPlanner`, the `entityEffect` and `entityEffectEnd` listeners).
    */
   const close = async () => {
     if (closed) return;

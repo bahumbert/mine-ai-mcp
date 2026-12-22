@@ -376,7 +376,7 @@ test("a 10 tps collection gets its world-tick stall window and the next call sta
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const harness = createFakeBot({ clock, server: { ticksPerSecond: 10 } });
-  // The bot-wide break cache keeps its listeners for the bot's lifetime (movement-policy.ts, 2026-11-18).
+  // The bot-wide break cache keeps its listeners for the bot's lifetime (break-plans.ts, 2026-11-18).
   createMovements(harness.bot);
   const request = parseCollectBlockRequest({ block_name: "stone" });
   const waitForStop: MineRun = async (_bot, mining) => new Promise((_resolve, reject) => {

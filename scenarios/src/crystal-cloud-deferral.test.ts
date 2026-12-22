@@ -33,7 +33,7 @@ function scene(rate: number) {
   };
   cloud();
   const seen: number[] = [], destroyed: number[] = [];
-  createMovements(h.bot); // Establish movement-policy.ts's per-bot break cache before measuring call-scoped listeners.
+  createMovements(h.bot); // Establish break-plans.ts's per-bot break cache before measuring call-scoped listeners.
   columnRevision(h.bot); // Cave observation shares this bot-lifetime cache (2026-12-03 join).
   const added = listenersAddedSince(h.bot);
   const call = (respond: (id: number) => ReturnType<EndActionCall>): EndActionCall => async (_name, input, admit) => {
