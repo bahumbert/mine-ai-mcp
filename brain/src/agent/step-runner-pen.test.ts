@@ -243,6 +243,29 @@ test("a step beside its pen that walks the bot to the cell behind the gate: the 
   assert.equal(gateCalls(runtime).length, callsAfterFirst, "the gate reads shut: the watch makes no call at the second step's end");
 });
 
+// Run 5's order of events (Lena): a bring ends outside with the gate shut, then a breed with no `in` walks into the pen and leaves it open.
+test("a bring, then a breed with no in that walks into the pen: its gate is shut and the bot ends outside", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = fencedRuntime(false);
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
+  runtime.succeedNext.lead_animals = { result: { animal: "cow", food: "wheat", followed: 2, inside: 2, lost: 0, gateOpen: false, at: { x: 0, y: 64, z: 0 } } };
+  runtime.succeedNext.breed_animals = {
+    result: { animal: "cow", food: "wheat", fed: 2, foodUnconfirmed: 0, foodHeld: false, young: { entityId: 41, position: { x: 0.5, y: 64, z: -2.5 } }, parents: [], dimension: "minecraft:overworld", adultsNear: 2, youngNear: 1 },
+    effect: () => { runtime.openCells.set(gateKey, true); runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -2.5 } }; },
+  };
+  const { runner, memory } = penRunner(runtime, []);
+  memory.keepSeen({ ...FENCED, animal: "cow" });
+  const run = async (step: Step) => clock.settle(runner.runChosenStep(newWork({ text: "tend the herd", requester: null, purpose: null }), decision(step), await runtime.status()), 1_000);
+  await run({ skill: "pen", do: "bring", animal: "cow" } as Step);
+  const bred = await run({ skill: "breed", animal: "cow" } as Step);
+  assert.equal(bred.result.status, "done");
+  assert.equal(runtime.openCells.get(gateKey), false, "the gate the walk in opened is shut");
+  assert.deepEqual(bred.after?.position, { x: 0, y: 64, z: 0 }, "the step ends outside, behind the gate");
+});
+
 test("a body stop during the watch's use ends the step with the stop: the step rejects with BodyStopped", async () => {
   await assert.rejects(stepBesideGate(true, { stopOn: "use_gate" }), BodyStopped);
 });

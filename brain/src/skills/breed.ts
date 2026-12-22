@@ -6,7 +6,7 @@ import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
 import { penStep } from "./pen-note.ts";
-import { fewerClause, gatesAfterVisit } from "./pen-visit.ts";
+import { afterPenCall, type VisitEnd } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
 import { answered } from "./step-outcome.ts";
 
@@ -45,8 +45,8 @@ export async function penChoice(context: SkillContext, step: Extract<Step, { ski
  * step's failure text, whatever fed so far. A done call hands its receipt on as `bred`: the herd note reads it, never the
  * text. A done call always has its young and its food (the runtime settles `succeeded` with both); an answer that does
  * not read as a receipt is still a done step. A `in: "pen"` the pen could not serve is said after the call's own text
- * (`"in":"pen" not used`), and the pair is then picked near the bot. A breed that went into the pen ends by reading and shutting its
- * gates (`visitClauses`; plan 2026-12-19 l6-review-b-fixes Task 12, s2 B1).
+ * (`"in":"pen" not used`), and the pair is then picked near the bot. A breed that went into a pen, sent there or ending in it, ends
+ * by reading and shutting its gates ({@link afterPenCall}; plans 2026-12-19 l6-review-b-fixes Task 12, 2026-12-22-level6-d-fixes-brain B3b).
  */
 export async function breed(context: SkillContext, step: Extract<Step, { skill: "breed" }>, why: string): Promise<SkillResult> {
   const choice = await penChoice(context, step);
@@ -65,8 +65,8 @@ export async function breed(context: SkillContext, step: Extract<Step, { skill: 
   if (result.status === "stopped") return result;
   // A stop after the call answered is read after the answer (plan 2026-12-20-goal-met-reads-done Task 6a): the young were born, so the step is done with its receipt and the pen visit is not run.
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-  if (choice.pen !== null && context.signal.aborted) return withPenNote(choice, stoppedBeforeVisit(outcome, result, choice.pen), receipt);
-  const visited = choice.pen === null ? result : await visitClauses(context, choice.pen, choice.census, outcome, result);
+  const sent = choice.pen === null ? null : { pen: choice.pen, before: choice.census };
+  const visited = await afterPenCall(context, { end: endOf(outcome), sent, notChecked: penNotChecked }, result);
   if (visited.status === "stopped") return visited;
   return withPenNote(choice, visited, receipt);
 }
@@ -77,55 +77,21 @@ function withPenNote(choice: PenChoice, visited: Exclude<SkillResult, { status: 
   return said.status === "done" && receipt !== null ? { ...said, bred: receipt } : said;
 }
 
-/** What a breed in the pen says when a stop came once the call had answered and its food was put away: the gates and the pen were not read after it. */
-const penNotChecked = (pen: KnownPen): string => `the pen was not checked after: stopped; ${penStep(pen, "build")} checks and shuts the gates`;
-/** What a breed in the pen says when the food may still be in the bot's hand: the gates are not shut, the herd would follow. */
-const foodMayStillBeHeld = (pen: KnownPen): string => `the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then ${penStep(pen, "build")} shuts them`;
-/** What a breed in the pen says when a survival reflex or a death took the body: nothing is sent to the gates now. */
-const bodyTakenOver = (pen: KnownPen): string => `the gates of your pen were not read: your body was taken over; ${penStep(pen, "build")} checks and shuts them`;
+/** What a breed says of a pen when a stop came once the call had answered and its food was put away: the gates and the pen were not read after it. */
+const penNotChecked = (pen: KnownPen, named: string): string => `${named} was not checked after: stopped; ${penStep(pen, "build")} checks and shuts the gates`;
 /** The runtime's codes of the refusals it returns before the run and before `stowFood`, with no `foodHeld` (`breed-animals.ts:297,310`); `BREED_NO_FOOD` is also `foodGone`'s code, told apart by `foodHeld`. */
 const REFUSED_BEFORE_ENTRY: readonly string[] = ["BREED_NO_PAIR", "BREED_NO_FOOD_TAG", "BREED_NO_FOOD"];
 
 /**
- * How a breed call that sent `within` ended, decided in this order and from the outcome, never the text: `taken` (a cancel that is not
- * ours: a reflex or a death took the body; its result carries `foodHeld: false` too, so the status comes first), `never_entered` (the
- * body refused it, or the runtime refused it before the run with no `foodHeld`), `put_away` (it ran, `foodHeld` false), `held` (it ran
- * and `foodHeld` is true or was not told). `foodHeld` is read with the action's own union: a failed or cancelled result carries `error`,
- * which `receiptOf` (the done variant) does not accept.
+ * How a breed call ended ({@link VisitEnd}), decided in this order and from the outcome, never the text: `taken` (a cancel that is not
+ * ours: its result carries `foodHeld: false` too, so the status comes first), `never_entered` (the body refused it, or the runtime
+ * refused it before the run with no `foodHeld`), `put_away` (it ran, `foodHeld` false), `held` (it ran and `foodHeld` is true or was not
+ * told). `foodHeld` is read with the action's own union: a failed or cancelled result carries `error`, which `receiptOf` (the done
+ * variant) does not accept.
  */
-function endOf(outcome: ActOutcome): "taken" | "never_entered" | "put_away" | "held" {
+function endOf(outcome: ActOutcome): VisitEnd {
   if (outcome.status === "cancelled") return "taken";
   const foodHeld = breedAnimalsResultSchema.safeParse(outcome.result).data?.foodHeld;
   if (outcome.status === "refused" || (foodHeld === undefined && outcome.code !== null && REFUSED_BEFORE_ENTRY.includes(outcome.code))) return "never_entered";
   return foodHeld === false ? "put_away" : "held";
-}
-
-/**
- * The end of a breed that sent `within` and answered, then a stop: the visit is not run (no walk, no gate read, no census), and the answer says what
- * that leaves, by `endOf`: food still held says the herd would follow (`foodMayStillBeHeld`), food put away says the pen was not checked, a call
- * that never entered adds nothing.
- */
-function stoppedBeforeVisit(outcome: ActOutcome, result: Exclude<SkillResult, { status: "stopped" }>, pen: KnownPen): Exclude<SkillResult, { status: "stopped" }> {
-  const end = endOf(outcome);
-  if (end === "never_entered" || end === "taken") return result;
-  return { ...result, detail: `${result.detail}; ${end === "held" ? foodMayStillBeHeld(pen) : penNotChecked(pen)}` };
-}
-
-/**
- * The end of a breed that sent `within` (the bot may have gone into the pen): a walk in opens a gate and does not shut it. Four ends
- * (`endOf`): a body taken over reads and sends nothing and says so; a call that never entered adds nothing; with the food put away the
- * gates are read and shut and the pen is counted again for the animals that left; with the food held or not told nothing is walked (a walk
- * out with the food in hand makes the herd follow through the open gate) and the answer says why. A stop, also after the second census read,
- * returns `stopped`, the gates as they are. The status of the call stays its own.
- */
-async function visitClauses(context: SkillContext, pen: KnownPen, before: PenCensus | null, outcome: ActOutcome, result: Exclude<SkillResult, { status: "stopped" }>): Promise<SkillResult> {
-  const end = endOf(outcome);
-  if (end === "never_entered") return result;
-  if (end === "taken") return { ...result, detail: `${result.detail}; ${bodyTakenOver(pen)}` };
-  if (end === "held") return { ...result, detail: `${result.detail}; ${foodMayStillBeHeld(pen)}` };
-  const gates = await gatesAfterVisit(context, pen);
-  if ("stopped" in gates) return { status: "stopped" };
-  const after = (await context.penCensus?.()) ?? { kind: "not_loaded" as const };
-  if (context.signal.aborted) return { status: "stopped" };
-  return { ...result, detail: `${result.detail}; ${gates.clause}${fewerClause(before, after, null)}` };
 }

@@ -161,6 +161,8 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.chestItem === undefined ? {} : { chestItem: situation.chestItem }),
     difficulty: situation.difficulty,
     inventory: situation.inventory.stacks.map(({ name, count, durability, families }) => ({ name, count, durability, families })),
+    // Both hands lure an animal that follows the item (the selected slot and the off-hand).
+    held: situation.inventory.stacks.filter((stack) => stack.held || stack.location === "off-hand").map((stack) => stack.name),
     foods: situation.inventory.foods,
     ...(situation.inventory.rawFood === undefined ? {} : { rawFood: situation.inventory.rawFood }),
     mobs: mobSpecies(situation.nearby.mobs),

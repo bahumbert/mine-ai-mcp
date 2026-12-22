@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
-import { useOnAnimalsOutcomes } from "#src/actions/use-on-animals/contract.ts";
+import { useOnAnimalsOutcomes, useOnAnimalsResultSchema } from "#src/actions/use-on-animals/contract.ts";
 import { stepSchema } from "../actions.ts";
 import type { CensusAnswer } from "../agent/pen-census.ts";
 import { planPen } from "../building/pen.ts";
@@ -169,7 +169,7 @@ test("no within when the fresh read counts no sheep, even with a note that does"
  * (a route opens a gate it passes and does not walk back to close it: facts `animal-pen-and-gate.md` "Walking in is the weak moment"). A `use_gate` that
  * succeeds leaves the gate in the asked state. `reads` are the answers of the pen's census reader, in order: the one before the visit, then the one after.
  */
-function usingInPen(open: readonly Position[], reads: readonly CensusAnswer[] = [sheepRead(2), sheepRead(2)], onRead: (readNumber: number) => void = () => undefined, extra: Partial<KnownPen> = { animal: "sheep" }) {
+function usingInPen(open: readonly Position[], reads: readonly CensusAnswer[] = [sheepRead(2), sheepRead(2)], onRead: (readNumber: number) => void = () => undefined, extra: Partial<KnownPen> = { animal: "sheep" }, step = shearSheep) {
   const runtime = runtimeAnswering(twoSheared);
   for (const gate of PEN_GATES) runtime.openCells.set(keyOf(gate), false);
   runtime.succeedEffects.use_gate = (input) => runtime.openCells.set(keyOf(input as unknown as Position), input.open === true);
@@ -184,7 +184,7 @@ function usingInPen(open: readonly Position[], reads: readonly CensusAnswer[] = 
     runtime, controller, told,
     censusReads: () => censusReads,
     openNow: () => PEN_GATES.map((gate) => runtime.openCells.get(keyOf(gate))),
-    run: () => runStep(shearSheep, contextFor(runtime, { signal: controller.signal, pen: () => penOf(TWO_SHEEP, extra), penCensus, rememberAnimalUse: (use) => told.push(use) })),
+    run: () => runStep(step, contextFor(runtime, { signal: controller.signal, pen: () => penOf(TWO_SHEEP, extra), pens:() => [penOf(TWO_SHEEP, extra)], penCensus, rememberAnimalUse: (use) => told.push(use) })),
   };
 }
 
@@ -291,6 +291,74 @@ test("use_on in the pen: animals gone from the pen are named, a count that could
     ["the count before failed", [{ kind: "failed", error: "view_animals failed" }, sheepRead(1)], "; your pen could not be counted before the visit"],
   ];
   for (const [name, reads, clause] of rows) assert.deepEqual(await usingInPen([], reads).run(), { status: "done", detail: `${SHEARED}; ${GATES_SHUT}${clause}` }, name);
+});
+
+const feedSheep = stepSchema.parse({ skill: "use_on", animal: "sheep", item: "wheat" });
+/** A whole `use_on_animals` result as the runtime settles it, built by the action's own schema. */
+const fedResult = (receipt: Readonly<Record<string, unknown>>, error?: string): Readonly<Record<string, unknown>> =>
+  useOnAnimalsResultSchema.parse(error === undefined ? { ...receipt, status: "succeeded" } : { ...receipt, status: "failed", error });
+
+/** A use the pen's read does not put in the pen (no sheep counted), whose walk to the animals ends inside it with both gates open. */
+function usingFromOutside(answer: Readonly<Record<string, unknown>> = fedResult(twoSheared), error?: string, step = shearSheep) {
+  const rigged = usingInPen([], [{ kind: "census", census: census([{ name: "cow", adults: 3, young: 0 }])! }], undefined, undefined, step);
+  const walkIn = () => {
+    for (const gate of PEN_GATES) rigged.runtime.openCells.set(keyOf(gate), true);
+    rigged.runtime.snapshot = { ...rigged.runtime.snapshot, position: { x: 0.5, y: 64, z: 7.5 } };
+  };
+  if (error === undefined) rigged.runtime.succeedNext.use_on_animals = { result: answer, effect: walkIn };
+  else rigged.runtime.failNext.use_on_animals = { error, result: answer, effect: walkIn };
+  rigged.runtime.walkOnNavigate = true;
+  return rigged;
+}
+
+test("a use with no within that ends inside the pen shuts its gates, done or failed", async () => {
+  const done = usingFromOutside();
+  assert.deepEqual(await done.run(), { status: "done", detail: `${SHEARED}; ${GATES_SHUT}` });
+  assert.deepEqual(done.runtime.submitted[0]?.input, { animal: "sheep", item: "shears" }, "no within was sent");
+  assert.deepEqual(done.openNow(), [false, false]);
+  const gone = useOnAnimalsOutcomes.itemGone("shears", 2, [{ item: "white_wool", count: 3 }]);
+  const failed = usingFromOutside(fedResult(twoSheared, gone), gone);
+  assert.deepEqual(await failed.run(), { status: "failed", detail: `${gone}; ${GATES_SHUT}` });
+  assert.deepEqual(failed.openNow(), [false, false]);
+});
+
+const FOOD_MAY_BE_HELD = '; the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"sheep" shuts them';
+
+test("a use of the kind's food still held that ends inside the pen walks nowhere and says so", async () => {
+  // `foodHeld` is told only for a food of the animal kind (`use-on-animals/contract.ts`): the step's item is the sheep's wheat.
+  const fed = { ...twoSheared, item: "wheat", gained: [], worn: 0, foodHeld: true };
+  const rigged = usingFromOutside(fedResult(fed), undefined, feedSheep);
+  assert.deepEqual(await rigged.run(), { status: "done", detail: `used wheat on 2 sheep: nothing came of it${FOOD_MAY_BE_HELD}` });
+  assert.deepEqual(submittedTools(rigged.runtime), ["use_on_animals"]);
+});
+
+test("a use that ends inside with the call interrupted (no `foodHeld` told) walks nowhere and says so", async () => {
+  const error = "[RUNTIME_INTERRUPTED] the body stopped";
+  const rigged = usingFromOutside({ kind: "runtime_failure", status: "failed", error }, error, feedSheep);
+  assert.deepEqual(await rigged.run(), { status: "failed", detail: `${error}${FOOD_MAY_BE_HELD}` });
+  assert.deepEqual(submittedTools(rigged.runtime), ["use_on_animals"]);
+});
+
+test("a use refused because the item is not carried adds nothing, though the bot stands inside", async () => {
+  const notCarried = useOnAnimalsOutcomes.notCarried("shears");
+  const rigged = usingFromOutside(fedResult({ ...twoSheared, used: 0, gained: [], worn: 0 }, notCarried), notCarried);
+  assert.deepEqual(await rigged.run(), { status: "failed", detail: notCarried });
+  assert.deepEqual(rigged.runtime.cellsRead, []);
+});
+
+test("a use in the pen whose body was taken sends nothing after it and says which step shuts the gates", async () => {
+  const rigged = usingInPen(PEN_GATES);
+  // A reflex takes the body: the call is pending one wait, then cancelled with no abort of ours.
+  rigged.runtime.durations.use_on_animals = 1;
+  const submit = rigged.runtime.submit.bind(rigged.runtime);
+  rigged.runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    if (tool === "use_on_animals" && state.state === "pending") await rigged.runtime.cancel(state.actionId);
+    return state;
+  };
+  assert.deepEqual(await rigged.run(), { status: "failed", detail: 'cancelled by caller; the gates of your pen were not read: your body was taken over; pen do:"build","size":5,"animal":"sheep" checks and shuts them' });
+  assert.deepEqual(submittedTools(rigged.runtime), ["use_on_animals"]);
+  assert.deepEqual(rigged.runtime.cellsRead, []);
 });
 
 test("another step runs to its end after a use (new end state: holding the item used)", async () => {

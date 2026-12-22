@@ -37,7 +37,7 @@ export const viewStatusSchema = z.object({
       bedItem: z.string().nullable().optional(),
       chestItem: z.string().nullable().optional(),
       inventory: z.object({
-        stacks: z.array(z.object({ name: z.string(), count: z.number(), durability: z.object({ remaining: z.number(), maximum: z.number() }).nullable().default(null), families: z.array(z.string()).default([]) })),
+        stacks: z.array(z.object({ name: z.string(), count: z.number(), durability: z.object({ remaining: z.number(), maximum: z.number() }).nullable().default(null), families: z.array(z.string()).default([]), location: z.string().optional(), held: z.boolean().default(false) })),
         foods: z.array(z.object({ name: z.string(), count: z.number(), points: z.number(), saturation: z.number(), cooksInto: z.object({ name: z.string(), points: z.number() }).nullable().optional() })).default([]),
         rawFood: z.object({ allow: z.enum(["emergency_only", "always", "never"]), hungerAtMost: z.number(), healthBelow: z.number(), regenerationHunger: z.number() }).optional(),
       }),

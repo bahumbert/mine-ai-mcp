@@ -1,13 +1,13 @@
-// The gate watch: at a step's end the bot shuts an open gate of a pen it stands next to, from outside (plan 2026-12-21-ranching-r3-fixes-a2 Task a2-2).
+// The gate watch: at a step's end the bot shuts an open gate of a pen it stands next to, from outside (plan 2026-12-21-ranching-r3-fixes-a2 Task a2-2), and walks out of a pen of its own it stands in with no food of its animals in hand (plan 2026-12-22-level6-d-fixes-brain Task B3b).
 import { GATE_REACH } from "#src/actions/use-gate/contract.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { shutGates } from "../skills/pen-gates.ts";
+import { endsInPen, shutGates } from "../skills/pen-gates.ts";
 import { cellText, planOf } from "../skills/pen-note.ts";
 
-/** A gate is read from this far (horizontal, to the middle of the gate cell): the use's reach plus 2 blocks for the bot's own step. */
+/** A gate is read from this far (in three dimensions, to the middle of the gate cell at its floor): the use's reach plus 2 blocks for the bot's own step. */
 const WATCH_RANGE = GATE_REACH + 2;
 
 /**
@@ -22,19 +22,37 @@ type PenOutcome = "next" | "stop";
 /** Set once a walk to a gate starts (before it, so a throw after the walk still reads "walked"). */
 type WalkTrace = { walked: boolean };
 
-/** Whether the position is inside the box in x and z (its edges count; y is not checked). */
-function insideBox(box: { readonly min: Position; readonly max: Position }, at: Position): boolean {
-  return at.x >= box.min.x && at.x <= box.max.x && at.z >= box.min.z && at.z <= box.max.z;
+/** The pens of its dimension that the bot stands in, in any state. */
+function pensAround(pens: readonly KnownPen[], after: BotSnapshot): readonly KnownPen[] {
+  return pens.filter((pen) => sameDimension(pen.dimension, after.dimension) && endsInPen(pen, after.position));
 }
 
-/** Whether the position is inside the box of any pen of its dimension, in any state. */
-function insideAnyPen(pens: readonly KnownPen[], after: BotSnapshot): boolean {
-  return pens.some((pen) => sameDimension(pen.dimension, after.dimension) && insideBox(planOf(pen).box, after.position));
-}
-
-/** Horizontal distance from the position to the middle of the pen's first gate cell. */
+/** Distance from the feet to the middle of the pen's first gate cell, at the gate's floor. */
 function gateDistance(pen: KnownPen, at: Position): number {
-  return Math.hypot(pen.gate.x + 0.5 - at.x, pen.gate.z + 0.5 - at.z);
+  return Math.hypot(pen.gate.x + 0.5 - at.x, pen.gate.y - at.y, pen.gate.z + 0.5 - at.z);
+}
+
+/** The kinds a pen's note puts in it: the kind it keeps and those its census counts. */
+function kindsIn(pen: KnownPen): readonly string[] {
+  const counted = (pen.census?.animals ?? []).filter((kind) => kind.adults + kind.young > 0).map((kind) => kind.name);
+  return pen.animal === undefined ? counted : [pen.animal, ...counted];
+}
+
+/**
+ * The item in the bot's hands that an animal of these pens follows (`view_block_drops` `tempts`), or null. With no kind in the pens'
+ * notes, the animals in sight count. A kind the runtime does not answer for counts as following what is held.
+ */
+async function luringItem(context: SkillContext, pens: readonly KnownPen[], after: BotSnapshot): Promise<string | null> {
+  const held = after.held ?? [];
+  if (held.length === 0) return null;
+  const noted = pens.flatMap(kindsIn);
+  const kinds = [...new Set(noted.length > 0 ? noted : after.mobs.filter((mob) => mob.kind === "animal").map((mob) => mob.name))];
+  if (kinds.length === 0) return null;
+  const read = await context.runtime.mobWhereabouts(kinds);
+  return held.find((item) => kinds.some((kind) => {
+    const tempts = read[kind]?.tempts;
+    return tempts === undefined || (tempts?.includes(item) ?? false);
+  })) ?? null;
 }
 
 /** The bot's signal is aborted or its body is stopped. */
@@ -47,14 +65,16 @@ export class PenGateWatch {
   private readonly failed = new Map<string, Set<string>>();
 
   /**
-   * Shuts the open gates of each ready pen that the bot stands within the watch range of, unless the bot stands inside a pen's box (then nothing is done at all).
-   * A pen out of range, of another dimension or not ready forgets its failed shuts. A runtime error is logged once and does not throw.
+   * Shuts the open gates of each ready pen that the bot stands within the watch range of. A bot inside a pen does only that pen's
+   * check ({@link shutAround}). A pen out of range, of another dimension or not ready forgets its failed shuts. A runtime error is
+   * logged once and does not throw.
    */
   async shut(context: SkillContext, pens: readonly KnownPen[], after: BotSnapshot, log: (line: string) => void): Promise<WatchEnd> {
     const trace: WalkTrace = { walked: false };
     const finish = (stop: boolean): WatchEnd => (trace.walked ? "walked" : stop ? "stopped" : "done");
     try {
-      if (insideAnyPen(pens, after)) return finish(false);
+      const around = pensAround(pens, after);
+      if (around.length > 0) return finish((await this.shutAround(context, around, after, log, trace)) === "stop");
       for (const pen of pens) {
         if (stopped(context)) return finish(true);
         if ((await this.shutPen(context, pen, after, log, trace)) === "stop") return finish(true);
@@ -65,6 +85,36 @@ export class PenGateWatch {
       log(`could not check the gates of your pen: ${error instanceof Error ? error.message : String(error)}`);
       return finish(false);
     }
+  }
+
+  /**
+   * A step that ended inside a ready pen of its own (a stop or a reflex cut the visit): with an item in hand that its animals follow,
+   * nothing is done and a line says so; else the bot walks out and the gates are shut ({@link shutGates}). Tried at each such end: a
+   * bot still inside has nothing else that gets it out with the gates shut.
+   */
+  private async shutAround(context: SkillContext, around: readonly KnownPen[], after: BotSnapshot, log: (line: string) => void, trace: WalkTrace): Promise<PenOutcome> {
+    const ready = around.filter((pen) => pen.state === "ready");
+    const pen = ready[0];
+    if (pen === undefined) return "next";
+    if (stopped(context)) return "stop";
+    const at = cellText(pen.gate);
+    const lure = await luringItem(context, ready, after);
+    if (lure !== null) {
+      log(`stayed in your pen at ${at} with ${lure} in hand: its gates are left as they are`);
+      return "next";
+    }
+    if (stopped(context)) return "stop";
+    const wasOpen = (await context.runtime.cellsAt(planOf(pen).gates)).some((cell) => cell?.open === true);
+    trace.walked = true;
+    const result = await shutGates(context, pen);
+    if (result.kind === "shut") {
+      this.failed.delete(penKey(pen));
+      if (result.stillInside !== undefined) log(`could not walk out of your pen at ${at} after the step: ${result.stillInside}`);
+      else log(wasOpen ? `shut a gate of your pen at ${at} after the step` : `walked out of your pen at ${at} after the step: its gates read shut`);
+    } else if (result.kind === "failed" && !stopped(context)) {
+      log(`could not shut a gate of your pen at ${at} after the step: ${result.text}`);
+    }
+    return result.kind === "stopped" || stopped(context) ? "stop" : "next";
   }
 
   /** Checks one pen: out of range or not ready forgets its failed shuts; in range, the open gates not yet failed are shut. */

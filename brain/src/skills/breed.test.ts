@@ -4,31 +4,19 @@
 // inside with a gate open) have their next-action tests at the end (plan 2026-12-19 l6-review-b-fixes Task 12).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { breedAnimalsOutcomes, breedAnimalsResultSchema } from "#src/actions/breed-animals/contract.ts";
+import { breedAnimalsOutcomes } from "#src/actions/breed-animals/contract.ts";
 import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
 import type { CensusAnswer } from "../agent/pen-census.ts";
 import { stepSchema } from "../actions.ts";
-import { planPen } from "../building/pen.ts";
-import type { KnownPen } from "../memory.ts";
-import type { HomeRecord } from "../mind.ts";
 import type { ForegroundState, ForegroundTool } from "../runtime-client.ts";
-import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
+import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import {
+  BEHIND_GATE, COW_PAIR, DONE_LINE, FOOD_HELD, FOOD_PUT_AWAY, GATES_SHUT, NEAR_PEN, NOTHING_FED, PEN_PLAN,
+  breedCows, breedInPen, cellKey, failedResult, freshRead, inputsOf, penBring, penBuild, penHolding, runtimeAnswering,
+  runtimeStandingAt, shutInputs, twoCowsBred, visiting, type Visit,
+} from "./breed-fixtures.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
-
-const breedCows = stepSchema.parse({ skill: "breed", animal: "cow" });
-
-/** What `breed_animals` settles with when two cows were fed wheat and a young stood by them (`BreedAnimalsReceipt`). */
-const twoCowsBred = {
-  animal: "cow", food: "wheat", fed: 2, foodUnconfirmed: 0, young: { entityId: 41, position: { x: 4.5, y: 64, z: -2.5 } },
-  parents: [{ x: 3.5, y: 64, z: -2.5 }, { x: 5.5, y: 64, z: -2.5 }], dimension: "minecraft:overworld", adultsNear: 2, youngNear: 1,
-};
-
-function runtimeAnswering(result: Readonly<Record<string, unknown>>): FakeRuntime {
-  const runtime = new FakeRuntime();
-  runtime.succeedNext.breed_animals = { result };
-  return runtime;
-}
 
 test("breed runs breed_animals with the animal alone and words the runtime's done line", async () => {
   const runtime = runtimeAnswering(twoCowsBred);
@@ -93,35 +81,8 @@ test("a done breed with the food put away has no such clause", async () => {
 });
 
 // A pen of 5 by 5 whose gate is at 0 64 10, entered from the south (facing north): its inside is x -2..2, z 5..9 (`planPen`).
-const PEN_GATE = { x: 0, y: 64, z: 10 };
 const PEN_INSIDE = { min: { x: -2, y: 64, z: 5 }, max: { x: 2, y: 64, z: 9 } };
-/** The bot 16 blocks from the gate, horizontally: the edge of the range, inside it. */
-const NEAR_PEN = { x: 0, y: 64, z: 26 };
 const NOT_USED = '; "in":"pen" not used: ';
-const breedInPen = stepSchema.parse({ skill: "breed", animal: "cow", in: "pen" });
-
-/** A ready pen note whose last (saved) census holds these animals. */
-function penHolding(animals: readonly { readonly name: string; readonly adults: number; readonly young: number }[]): KnownPen {
-  const plan = planPen(PEN_GATE, "north", 5);
-  return {
-    state: "ready", box: plan.box, gate: PEN_GATE, facing: "north", size: 5, dimension: "overworld", madeAt: "2026-12-19T10:00:00.000Z",
-    homeDoor: PEN_GATE, gates: 2, animal: "cow",
-    census: { seenAt: "2026-12-19T10:05:00.000Z", changedAt: "2026-12-19T10:05:00.000Z", animals, gateOpen: false, gateMissing: 0, gone: 0 },
-  };
-}
-
-/** A fresh read of the pen that names these animals: a whole census answer (`penCensus`). */
-function freshRead(animals: readonly { readonly name: string; readonly adults: number; readonly young: number }[]): CensusAnswer {
-  return { kind: "census", census: { seenAt: "2026-12-19T10:06:00.000Z", changedAt: "2026-12-19T10:06:00.000Z", animals, gateOpen: false, gateMissing: 0, gone: 0 } };
-}
-
-const COW_PAIR = [{ name: "cow", adults: 2, young: 0 }];
-
-/** The runtime standing at this spot in the overworld, answering a breed with two cows bred. */
-function runtimeStandingAt(position: { readonly x: number; readonly y: number; readonly z: number }, runtime: FakeRuntime = runtimeAnswering(twoCowsBred)): FakeRuntime {
-  runtime.snapshot = { ...runtime.snapshot, position };
-  return runtime;
-}
 
 test("the pen's read names two grown cows inside, the step says in the pen: the pen's inside box is sent", async () => {
   const runtime = runtimeStandingAt(NEAR_PEN);
@@ -222,64 +183,8 @@ test("a breed with no in never sends a pen box, whatever the pen holds", async (
 
 // The breed in the pen goes in through a gate and a walk opens it: the step reads the gates after the call and shuts them, once the food is put away
 // (plan 2026-12-19 l6-review-b-fixes Task 12, s2 B1 third site). The pen is the two-gate pen of `penHolding`; its ring stands in the fake world.
-const PEN_PLAN = planPen(PEN_GATE, "north", 5, 2);
-const cellKey = ({ x, y, z }: { readonly x: number; readonly y: number; readonly z: number }): string => `${x},${y},${z}`;
-/** The cell behind the first gate, outside the pen: where the walk out of the pen goes (`shutGates`). */
-const BEHIND_GATE = { x: PEN_PLAN.gates[0]!.x, y: PEN_PLAN.gates[0]!.y, z: PEN_PLAN.gates[0]!.z + 1 };
-const OWN_HOME: HomeRecord = {
-  name: "home", door: PEN_GATE, facing: "north", dimension: "overworld",
-  min: { x: -2, y: 63, z: 10 }, max: { x: 2, y: 68, z: 14 },
-  house: { size: "small", style: "medieval", door: PEN_GATE, facing: "north", materials: {} },
-};
-const DONE_LINE = "fed 2 cow wheat: a young cow at 4 64 -3";
-const GATES_SHUT = "the gates of your pen read shut";
 const PEN_NOT_CHECKED = 'the pen was not checked after: stopped; pen do:"build","size":5,"animal":"cow" checks and shuts the gates';
 const FOOD_NOT_SHUT = 'the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen do:"build","size":5,"animal":"cow" shuts them';
-const inputsOf = (runtime: FakeRuntime, tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
-const shutInputs = PEN_PLAN.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false }));
-const FOOD_PUT_AWAY = { ...twoCowsBred, foodHeld: false };
-const FOOD_HELD = { ...twoCowsBred, foodHeld: true };
-
-/**
- * What the runtime settles a failed or cancelled `breed_animals` with: the whole action result, `status` and `error` included
- * (`breed-animals.ts:322-324` returns `{ ...receipt, status, error }`); built by the action's own schema so a field it refuses fails here.
- * The receipt of a call that fed nobody is `NOTHING_FED`; `foodHeld` is absent on a refusal before the run (`breed-animals.ts:297,310`).
- */
-function failedResult(receipt: Readonly<Record<string, unknown>>, error: string, status: "failed" | "cancelled" = "failed"): Readonly<Record<string, unknown>> {
-  return breedAnimalsResultSchema.parse({ ...receipt, status, error });
-}
-const NOTHING_FED = { ...twoCowsBred, fed: 0, young: null, parents: [], adultsNear: 0, youngNear: 0 };
-
-interface Visit {
-  readonly runtime: FakeRuntime;
-  readonly controller: AbortController;
-  readonly context: SkillContext;
-  run(step?: typeof breedInPen): Promise<SkillResult>;
-}
-
-/**
- * A bot 16 blocks from a ready two-gate pen whose ring stands and whose two gates read shut; the breed's call answers `answer` and leaves both
- * gates open (a walk in opens the gate it passes and does not close it: `opened-passages.ts`, facts `animal-pen-and-gate.md` "Walking in is the weak moment"),
- * a `use_gate` leaves the gate in the state asked, a navigate reaches its cell. The pen read answers `reads.before` the first time (the step's own
- * read before the call: two cows), `reads.after` after that. A done answer carries `status: "succeeded"` as the runtime's result does; a failed one is the
- * runtime's whole result, built by `failedResult` (`status`, `error`, the receipt). `walkedIn: false` is a call that ended before the bot went in: it opens no gate.
- */
-function visiting(answer: { readonly result?: Readonly<Record<string, unknown>>; readonly error?: string; readonly walkedIn?: boolean; readonly runtime?: FakeRuntime }, reads: { readonly before?: CensusAnswer; readonly after?: CensusAnswer } = {}, pen: KnownPen = penHolding(COW_PAIR)): Visit {
-  const runtime = runtimeStandingAt(NEAR_PEN, answer.runtime);
-  runtime.walkOnNavigate = true;
-  runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
-  for (const cell of PEN_PLAN.ring) runtime.world.set(cellKey(cell), PEN_PLAN.gates.some((gate) => cellKey(gate) === cellKey(cell)) ? "oak_fence_gate" : "oak_fence");
-  for (const gate of PEN_PLAN.gates) runtime.openCells.set(cellKey(gate), false);
-  runtime.succeedEffects.use_gate = (input) => runtime.openCells.set(cellKey(input as { x: number; y: number; z: number }), input.open === true);
-  const opensGates = answer.walkedIn === false ? () => undefined : () => { for (const gate of PEN_PLAN.gates) runtime.openCells.set(cellKey(gate), true); };
-  if (answer.error === undefined) runtime.succeedNext.breed_animals = { result: { status: "succeeded", ...answer.result }, effect: opensGates };
-  else runtime.failNext.breed_animals = { error: answer.error, ...(answer.result !== undefined && { result: answer.result }), effect: opensGates };
-  const controller = new AbortController();
-  let read = 0;
-  const penCensus = async (): Promise<CensusAnswer> => (read++ === 0 ? reads.before ?? freshRead(COW_PAIR) : reads.after ?? freshRead(COW_PAIR));
-  const context = contextFor(runtime, { self: "self", signal: controller.signal, home: () => OWN_HOME, pen: () => pen, penCensus, rememberPen: async () => true });
-  return { runtime, controller, context, run: (step = breedInPen) => runStep(step, context) };
-}
 
 /** How many reads of the pen's gates (a `cellsAt`) the step made. */
 const gatesRead = (runtime: FakeRuntime): number => runtime.cellsRead.length;
@@ -491,9 +396,6 @@ test("breed in the pen: a cancel that is not ours sends nothing after it", async
     }
   }
 });
-
-const penBuild = stepSchema.parse({ skill: "pen", do: "build", size: 5 });
-const penBring = stepSchema.parse({ skill: "pen", do: "bring", animal: "cow" });
 
 test("next action: pen build after a breed that kept the food shuts the open gate", async () => {
   const visit = visiting({ result: { ...twoCowsBred, foodHeld: true } });

@@ -26,6 +26,13 @@ test("parseStatus leaves sightings unset when the runtime sends none", () => {
   assert.equal(parseStatus(statusReply()).sightings, undefined);
 });
 
+test("parseStatus names what is in the bot's hands: the held stack and the off-hand one, nothing else", () => {
+  const stack = (name: string, location: string, held: boolean) => ({ slot: 0, location, name, count: 1, held, durability: null, families: [] });
+  const stacks = [stack("stone", "main", false), stack("wheat", "hotbar", true), stack("carrot", "off-hand", false)];
+  assert.deepEqual(parseStatus(statusReply({ inventory: { stacks, foods: [] } })).held, ["wheat", "carrot"]);
+  assert.deepEqual(parseStatus(statusReply({ inventory: { stacks: [stack("stone", "main", false)], foods: [] } })).held, []);
+});
+
 test("a species with a protected adult and a baby outside: protected is the adults, free is the baby's nearest", () => {
   const baby = { name: "sheep", kind: "animal", hostile: false, count: 1, age: "baby", nearest: { distance: 5, position: { x: 5, y: 64, z: 0 } } };
   const adults = { name: "sheep", kind: "animal", hostile: false, count: 2, age: "adult", protected: 2, nearest: { distance: 3, position: { x: 3, y: 64, z: 0 } } };

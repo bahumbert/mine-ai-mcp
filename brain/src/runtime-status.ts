@@ -35,6 +35,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   /** The server difficulty (`peaceful`...); `unknown` or unset when the runtime did not say. */
   readonly difficulty?: string;
   readonly inventory: readonly CarriedStack[];
+  /** The item names in the bot's hands (the held stack and the off-hand); unset in a snapshot no `view_status` reply made. */
+  readonly held?: readonly string[];
   /** Carried foods, most filling first; empty when it carries none. */
   readonly foods: readonly CarriedFood[];
   /** The raw-food rule in force; unset from an older runtime. */

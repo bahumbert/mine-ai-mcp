@@ -1,11 +1,13 @@
 // use_on: use a carried item on the grown animals of a kind (`use_on_animals`), say what the game gave back and tell the agent what it learned (plan 2026-12-14-animal-farm-shearing f4).
+import { runtimeFailureSchema } from "#src/actions/action.js";
 import { useOnAnimalsOutcomes, useOnAnimalsResultSchema, type UseOnAnimalsReceipt } from "#src/actions/use-on-animals/contract.js";
 import type { Step } from "../actions.ts";
+import type { ActOutcome } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
 import { penStep } from "./pen-note.ts";
-import { fewerClause, gatesAfterVisit, visitBefore } from "./pen-visit.ts";
+import { afterPenCall, visitBefore, type VisitEnd } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
 import { answered } from "./step-outcome.ts";
 
@@ -33,16 +35,22 @@ async function insideOwnPen(context: SkillContext, animal: string): Promise<{ re
   return countedInside(near.pen, animal) ? { ...near, before: null } : null;
 }
 
+/** What a use says of a pen when a stop came once the call had answered: the gates and the pen were not read after it. */
+const penNotChecked = (pen: KnownPen, named: string): string => `${named} was not checked after: stopped; ${penStep(pen, "build")} checks and shuts its gates`;
+/** The runtime's codes of the refusals it returns before the run (`use-on-animals.ts` `useOnAnimalsCall`). */
+const REFUSED_BEFORE_ENTRY: readonly string[] = ["USE_NOT_AN_ANIMAL", "USE_NOT_CARRIED"];
+
 /**
- * What a use in the pen says after it: the gates read and shut from outside ({@link gatesAfterVisit}), the pen counted again, and the animals
- * gone from it named ({@link fewerClause}; the use kills none, so none are expected gone). Null when a stop came while the gates were shut:
- * the step is then stopped. Plan 2026-12-19 l6-review-b-fixes Task 3 (review s2 B1, second site).
+ * How a use call ended ({@link VisitEnd}), from the outcome, never the text: `taken` (a cancel that is not ours), `never_entered`
+ * (refused before the run), `held` (`foodHeld` true: the item is a food of the kind and no hotbar slot took it; or untold, the call
+ * having ended with no result of the action's own: nothing shows the food was put away), else `put_away` (the action tells `foodHeld`
+ * for every food of the kind, so an item its result says nothing of is not one).
  */
-async function penAfterUse(context: SkillContext, pen: KnownPen, before: PenCensus | null): Promise<string | null> {
-  const gates = await gatesAfterVisit(context, pen);
-  if ("stopped" in gates) return null;
-  const after = (await context.penCensus?.()) ?? { kind: "no_pen" as const };
-  return context.signal.aborted ? null : `; ${gates.clause}${fewerClause(before, after, null)}`;
+function endOf(outcome: ActOutcome): VisitEnd {
+  if (outcome.status === "cancelled") return "taken";
+  if (outcome.status === "refused" || (outcome.code !== null && REFUSED_BEFORE_ENTRY.includes(outcome.code))) return "never_entered";
+  if (outcome.result === undefined || runtimeFailureSchema.safeParse(outcome.result).success) return "held";
+  return useOnAnimalsResultSchema.safeParse(outcome.result).data?.foodHeld === true ? "held" : "put_away";
 }
 
 /**
@@ -64,7 +72,7 @@ function describeReceipt(receipt: UseOnAnimalsReceipt): string {
  * gave nothing, a failed one and a stopped one tell nothing, so an older note stays. Near its pen the step reads the pen's
  * census first; when that read (or, if it did not load, the pen's note) counts the kind inside, the call takes the pen's
  * inside box as `within` ({@link insideOwnPen}), and after the call (done or failed, its status stays its own) shuts the
- * pen's gates and says so, with the animals gone ({@link penAfterUse}).
+ * gates of that pen, and of a pen of its own the bot ends in with no `within`, and says so ({@link afterPenCall}).
  */
 export async function useOn(context: SkillContext, step: Extract<Step, { skill: "use_on" }>, why: string): Promise<SkillResult> {
   const own = await insideOwnPen(context, step.animal);
@@ -74,8 +82,6 @@ export async function useOn(context: SkillContext, step: Extract<Step, { skill: 
   const receipt = outcome.status === "succeeded" ? receiptOf(useOnAnimalsResultSchema, outcome.result) : null;
   if (receipt !== null && receipt.gained.length > 0) context.rememberAnimalUse?.({ animal: step.animal, item: step.item, gained: receipt.gained });
   const result = resultOf("use_on_animals", outcome, receipt === null ? `used ${step.item} on ${step.animal}` : describeReceipt(receipt));
-  if (own === null || result.status === "stopped") return result; // `resultOf` answers done or failed only; its declared type also holds `stopped`, which narrows the detail below
-  if (context.signal.aborted) return { ...result, detail: `${result.detail}; the pen was not checked after: stopped; ${penStep(own.pen, "build")} checks and shuts its gates` };
-  const visit = await penAfterUse(context, own.pen, own.before);
-  return visit === null ? { status: "stopped" } : { ...result, detail: `${result.detail}${visit}` };
+  if (result.status === "stopped") return result; // `resultOf` answers done or failed only; its declared type also holds `stopped`
+  return await afterPenCall(context, { end: endOf(outcome), sent: own, notChecked: penNotChecked }, result);
 }

@@ -95,7 +95,6 @@ test("a gate 6.5 blocks from the bot's place is read: the watch's reach", async 
 const NOT_READ: ReadonlyArray<readonly [string, KnownPen[], Position, string | undefined]> = [
   ["a pen of another dimension", [FENCED], OUTSIDE, NETHER],
   ["a pen being built", [{ ...FENCED, state: "building" }], OUTSIDE, undefined],
-  ["a gate 7 blocks from the bot's place", [FENCED], { x: 7.5, y: 64, z: -0.5 }, undefined],
 ];
 for (const [name, pens, position, dimension] of NOT_READ) {
   test(`${name} is not read and nothing is called: its gate stays as it is`, async () => {
@@ -112,7 +111,17 @@ function shutOnUseRuntime(): PenReadRuntime {
   return runtime;
 }
 
-// The box's edges count as inside, one step past each edge is outside: the watch's two sides of each bound (T10).
+/** The bot holds these items, and the game says a cow follows wheat (`view_block_drops` `tempts`, its food tag). */
+function holding(runtime: PenReadRuntime, held: readonly string[], tempts: readonly string[] | null = ["wheat"]): PenReadRuntime {
+  runtime.snapshot = { ...runtime.snapshot, held };
+  runtime.whereabouts = { cow: { mob: "cow", hostile: false, tempts: tempts === null ? null : [...tempts] } };
+  return runtime;
+}
+const COW_PEN: KnownPen = { ...FENCED, animal: "cow" };
+const LEFT_HELD = "stayed in your pen at x=0 y=64 z=-1 with wheat in hand: its gates are left as they are";
+
+// The box's edges count as inside, one step past each edge is outside: the watch's two sides of each bound (T10). With the
+// kind's food in hand an inside bot reads nothing, so the gate reads tell the two sides apart.
 const { min, max } = FENCED.box;
 const EDGES: ReadonlyArray<readonly [string, Position, boolean]> = [
   ["on the east edge", { x: max.x, y: 64, z: -3 }, true],
@@ -121,22 +130,169 @@ const EDGES: ReadonlyArray<readonly [string, Position, boolean]> = [
   ["one step past the west edge", { x: min.x - 0.5, y: 64, z: -3 }, false],
   ["on the north edge", { x: 0.5, y: 64, z: min.z }, true],
   ["one step past the north edge", { x: 0.5, y: 64, z: min.z - 0.5 }, false],
-  ["on the south edge", { x: 0.5, y: 64, z: max.z }, true],
-  ["one step past the south edge", { x: 0.5, y: 64, z: max.z + 0.5 }, false],
+  ["on the south edge", { x: -1.5, y: 64, z: max.z }, true],
+  ["one step past the south edge", { x: -1.5, y: 64, z: max.z + 0.5 }, false],
+  ["in the gate cell", { x: 0.5, y: 64, z: -0.5 }, true],
+  ["on the lowest level", { x: 0.5, y: min.y, z: -3 }, true],
+  ["just under the lowest level", { x: 0.5, y: min.y - 0.1, z: -3 }, false],
+  ["just under the top of the highest level", { x: 0.5, y: max.y + 0.9, z: -3 }, true],
+  ["above the highest level", { x: 0.5, y: max.y + 1, z: -3 }, false],
 ];
 for (const [name, at, inside] of EDGES) {
-  test(`a bot ${name} of the pen's box ${inside ? "is inside: nothing is read" : "is outside: its gate is read once"}`, async () => {
-    const runtime = fencedRuntime(false);
-    await shutAt(runtime, new PenGateWatch(), [FENCED], at);
+  test(`a bot ${name} of the pen's box ${inside ? "is inside: with the food in hand nothing is read" : "is outside: its gate is read once"}`, async () => {
+    const runtime = holding(fencedRuntime(false), ["wheat"]);
+    await shutAt(runtime, new PenGateWatch(), [COW_PEN], at);
     assert.equal(readsOf(runtime, GATE), inside ? 0 : 1);
   });
 }
 
-test("a bot standing inside a pen's box does nothing at all: the held food case, with another pen's gate open and in reach", async () => {
-  const runtime = withNearPen(fencedRuntime(true), true);
-  const { result, lines } = await shutAt(runtime, new PenGateWatch(), [FENCED, NEAR_PEN], INSIDE);
+test("a bot inside its pen with the food of its animals in hand: nothing is read or called, one line says why, another pen's open gate included", async () => {
+  const runtime = holding(withNearPen(fencedRuntime(true), true), ["wheat"]);
+  const { result, lines } = await shutAt(runtime, new PenGateWatch(), [COW_PEN, NEAR_PEN], INSIDE);
   assert.equal(result, "done");
-  assert.deepEqual([runtime.cellsRead.length, runtime.submitted.length, lines], [0, 0, []]);
+  assert.deepEqual([runtime.cellsRead.length, runtime.submitted.length, lines], [0, 0, [LEFT_HELD]]);
+});
+
+const HANDS_FREE: ReadonlyArray<readonly [string, readonly string[], readonly string[] | null]> = [
+  ["nothing in hand", [], ["wheat"]],
+  ["a sword in hand", ["stone_sword"], ["wheat"]],
+  ["wheat in hand by a kind that follows no item", ["wheat"], null],
+];
+for (const [name, held, tempts] of HANDS_FREE) {
+  test(`a step's end inside its pen with ${name}: the bot walks out and the gate is shut, the other pen is left for the next end`, async () => {
+    const runtime = holding(withNearPen(fencedRuntime(true), true), held, tempts);
+    shutOnUse(runtime);
+    runtime.walkOnNavigate = true;
+    const { result, lines } = await shutAt(runtime, new PenGateWatch(), [COW_PEN, NEAR_PEN], INSIDE);
+    assert.equal(result, "walked");
+    assert.deepEqual(tools(runtime), ["navigate", "use_gate"]);
+    assert.deepEqual(runtime.submitted[0]?.input, { x: 0, y: 64, z: 0, range: 0 }, "the walk goes to the cell behind the gate");
+    assert.equal(runtime.openCells.get(GATE_KEY), false);
+    assert.deepEqual(lines, ["shut a gate of your pen at x=0 y=64 z=-1 after the step"]);
+    assert.equal(readsOf(runtime, NEAR_GATE), 0);
+  });
+}
+
+test("a step's end inside its pen whose gates read shut still walks the bot out, and says so without claiming a shut", async () => {
+  const runtime = holding(fencedRuntime(false), []);
+  runtime.walkOnNavigate = true;
+  const { result, lines } = await shutAt(runtime, new PenGateWatch(), [COW_PEN], INSIDE);
+  assert.equal(result, "walked");
+  assert.deepEqual(tools(runtime), ["navigate"]);
+  assert.deepEqual(lines, ["walked out of your pen at x=0 y=64 z=-1 after the step: its gates read shut"]);
+});
+
+test("a walk out refused inside a pen with shut gates says the bot is still inside, and the next step's end tries again", async () => {
+  const runtime = holding(fencedRuntime(false), []);
+  runtime.failNext.navigate = { error: WALK_ERROR };
+  const watch = new PenGateWatch();
+  const first = await shutAt(runtime, watch, [COW_PEN], INSIDE);
+  assert.deepEqual(first.lines, [`could not walk out of your pen at x=0 y=64 z=-1 after the step: ${WALK_ERROR}`]);
+  runtime.walkOnNavigate = true;
+  await shutAt(runtime, watch, [COW_PEN], INSIDE);
+  assert.deepEqual(tools(runtime), ["navigate", "navigate"]);
+});
+
+const KINDS_HELD: ReadonlyArray<readonly [string, KnownPen, boolean]> = [
+  ["the census of an any-kind pen counts cows", { ...FENCED, census: { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 0, young: 1 }], gateOpen: false, gateMissing: 0, gone: 0 } }, true],
+  ["the census counts no cow any more", { ...FENCED, animal: "pig", census: { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 0, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } }, false],
+];
+for (const [name, pen, left] of KINDS_HELD) {
+  test(`wheat in hand where ${name}: the gates are ${left ? "left" : "shut"}`, async () => {
+    const runtime = holding(fencedRuntime(true), ["wheat"]);
+    runtime.whereabouts = { ...runtime.whereabouts, pig: { mob: "pig", hostile: false, tempts: ["carrot"] } };
+    shutOnUse(runtime);
+    runtime.walkOnNavigate = true;
+    await shutAt(runtime, new PenGateWatch(), [pen], INSIDE);
+    assert.deepEqual(tools(runtime), left ? [] : ["navigate", "use_gate"]);
+  });
+}
+
+test("an any-kind pen with no census: the animals in sight count, so wheat beside a cow leaves the gates, wheat with none shuts them", async () => {
+  for (const [mobs, expected] of [[[{ name: "cow", kind: "animal" as const, hostile: false, count: 1, distance: 3 }], []], [[], ["navigate", "use_gate"]]] as const) {
+    const runtime = holding(fencedRuntime(true), ["wheat"]);
+    runtime.snapshot = { ...runtime.snapshot, mobs };
+    shutOnUse(runtime);
+    runtime.walkOnNavigate = true;
+    await shutAt(runtime, new PenGateWatch(), [FENCED], INSIDE);
+    assert.deepEqual(tools(runtime), expected);
+  }
+});
+
+test("a runtime that does not say what the kind follows: the held item is treated as food", async () => {
+  const runtime = holding(fencedRuntime(true), ["stone_sword"]);
+  runtime.whereabouts = { cow: { mob: "cow", hostile: false } };
+  await shutAt(runtime, new PenGateWatch(), [COW_PEN], INSIDE);
+  assert.deepEqual(tools(runtime), []);
+});
+
+test("another owner's pen, which the bot keeps no note of, is never touched from inside, though it keeps a pen of its own elsewhere", async () => {
+  const runtime = holding(fencedRuntime(true), []);
+  const elsewhere: KnownPen = { ...NEAR_PEN, gate: { x: 40, y: 64, z: -1 }, box: planPen({ x: 40, y: 64, z: -1 }, "north", 3, 1).box };
+  const { result } = await shutAt(runtime, new PenGateWatch(), [elsewhere], INSIDE);
+  assert.equal(result, "done");
+  assert.deepEqual([runtime.cellsRead.length, runtime.submitted.length], [0, 0]);
+});
+
+test("the body away during the walk out, then back: the next step's end shuts the gate", async () => {
+  const runtime = holding(fencedRuntime(true), []);
+  shutOnUse(runtime);
+  runtime.walkOnNavigate = true;
+  runtime.stopBodyOn("navigate");
+  const watch = new PenGateWatch();
+  const first = await shutAt(runtime, watch, [COW_PEN], INSIDE);
+  assert.deepEqual([first.result, first.lines, runtime.openCells.get(GATE_KEY)], ["walked", [], true]);
+  runtime.restoreBody();
+  await shutAt(runtime, watch, [COW_PEN], INSIDE);
+  assert.equal(runtime.openCells.get(GATE_KEY), false);
+});
+
+test("inside its pen with an aborted signal the watch reads and calls nothing", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const runtime = holding(fencedRuntime(true), []);
+  const { result } = await shutAt(runtime, new PenGateWatch(), [COW_PEN], INSIDE, { signal: controller.signal });
+  assert.equal(result, "stopped");
+  assert.deepEqual([runtime.cellsRead.length, runtime.submitted.length], [0, 0]);
+});
+
+const CUT_WALKS: ReadonlyArray<readonly [string, (runtime: PenReadRuntime, controller: AbortController) => void, readonly string[]]> = [
+  ["a cancel that lands during it", (runtime, controller) => { runtime.succeedEffects.navigate = () => controller.abort(); }, []],
+  ["a reflex that takes the body", (runtime) => { runtime.failNext.navigate = { error: "cancelled by caller", status: "partial" }; }, ["could not shut a gate of your pen at x=0 y=64 z=-1 after the step: cancelled by caller"]],
+];
+for (const [name, cut, logged] of CUT_WALKS) {
+  test(`a walk out from inside cut by ${name} claims no shut, and the next step's end shuts the gate`, async () => {
+    const controller = new AbortController();
+    const runtime = holding(fencedRuntime(true), []);
+    shutOnUse(runtime);
+    cut(runtime, controller);
+    const watch = new PenGateWatch();
+    const first = await shutAt(runtime, watch, [COW_PEN], INSIDE, { signal: controller.signal });
+    assert.deepEqual([first.result, first.lines, tools(runtime), runtime.openCells.get(GATE_KEY)], ["walked", logged, ["navigate"], true]);
+    delete runtime.succeedEffects.navigate;
+    await shutAt(runtime, watch, [COW_PEN], INSIDE);
+    assert.equal(runtime.openCells.get(GATE_KEY), false);
+  });
+}
+
+// The distance is taken in three dimensions from the feet to the middle of the first gate (s6 S1); "a gate 6.5 blocks" above reads it, level.
+const DISTANCES: ReadonlyArray<readonly [string, Position, number]> = [
+  ["6.6 blocks away, level", { x: 7.1, y: 64, z: -0.5 }, 0],
+  ["6.4 blocks over it", { x: 0.5, y: 70.4, z: -0.5 }, 1],
+  ["6.6 blocks over it", { x: 0.5, y: 70.6, z: -0.5 }, 0],
+];
+for (const [name, at, reads] of DISTANCES) {
+  test(`a gate ${name} is ${reads === 1 ? "read" : "not read"}`, async () => {
+    const runtime = fencedRuntime(false);
+    await shutAt(runtime, new PenGateWatch(), [FENCED], at);
+    assert.equal(readsOf(runtime, GATE), reads);
+  });
+}
+
+test("a bot in a mine under its pen is not walked up to the gate (s6 S1)", async () => {
+  const runtime = shutOnUseRuntime();
+  await shutAt(runtime, new PenGateWatch(), [FENCED], { x: 0.5, y: 14, z: 0.5 });
+  assert.deepEqual(runtime.submitted, []);
 });
 
 test("a bot inside a building pen's box does nothing either: the box holds it whatever the state", async () => {

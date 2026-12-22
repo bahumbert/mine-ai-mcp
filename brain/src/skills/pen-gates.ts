@@ -19,11 +19,21 @@ export type ShutResult =
   | { readonly kind: "stopped" }
   | { readonly kind: "failed"; readonly text: string };
 
-/** Whether the bot stands inside the pen's box (x and z; a bot unplaced by the runtime stands outside). */
+/** Whether the feet are in the pen's fence box: x and z up to its edges, the height of its cells (a bot in a mine under the pen is outside). */
+function inPenBox(box: { readonly min: Position; readonly max: Position }, at: Position): boolean {
+  return at.x >= box.min.x && at.x <= box.max.x && at.z >= box.min.z && at.z <= box.max.z && at.y >= box.min.y && at.y < box.max.y + 1;
+}
+
+/** Whether a bot left here ended in the pen: in its fence box, or in a gate cell (the gate's outer half is past the box's edge). */
+export function endsInPen(pen: KnownPen, at: Position): boolean {
+  const plan = planOf(pen);
+  return inPenBox(plan.box, at) || plan.gates.some((gate) => Math.floor(at.x) === gate.x && Math.floor(at.y) === gate.y && Math.floor(at.z) === gate.z);
+}
+
+/** Whether the bot stands inside the pen's box (a bot unplaced by the runtime stands outside). */
 async function standsInside(context: SkillContext, box: { readonly min: Position; readonly max: Position }): Promise<boolean> {
   const { position } = await context.runtime.status();
-  if (position === null) return false;
-  return position.x >= box.min.x && position.x <= box.max.x && position.z >= box.min.z && position.z <= box.max.z;
+  return position !== null && inPenBox(box, position);
 }
 
 /** A refused walk out that leaves an open gate within use reach of the bot, outside the box: the gates read after it, and the shut goes on (`continue`). */
