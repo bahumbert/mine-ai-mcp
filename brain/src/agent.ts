@@ -13,6 +13,7 @@ import { offersPen } from "./prompt-parts.ts";
 import { journalPreferences, personaSkills, type Persona } from "./persona.ts";
 import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
+import { bodyAway } from "./runtime-errors.ts";
 import { BodyWait } from "./agent/body-wait.ts";
 import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
@@ -454,9 +455,9 @@ export class Agent {
       validation.commit();
       // The model server is away: no reply was given, so none is bad. The work loop waits and asks again.
       if (error instanceof ModelUnavailable) throw error;
-      // The body was stopped while it thought (a call threw the stop): no reply was given, so none is bad; the stop is waited for.
+      // The body was stopped, lost or restarted while it thought (a call threw it): no reply was given, so none is bad; the work loop asks again after its wait.
       const stopped = error instanceof BodyStopped ? error : this.options.runtime.bodyStopped();
-      if (stopped !== null) throw stopped;
+      if (stopped !== null || bodyAway(error)) throw stopped ?? error;
       const sentBack = String(error).includes("[LLM_SENT_BACK]");
       if (sentBack) work.sentBacks += 1;
       else work.badReplies += 1;
