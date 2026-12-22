@@ -102,11 +102,24 @@ export class TradeController implements BoardPeer {
    * The speaker's agreed trades always count. The trade done just before the line was heard (`heardAt`) counts too, also after a refusal (its giver no longer holds the items),
    * but only with nothing open or offered by the speaker, as `onDecision` ignores a repeat: an accept of my own proposal agrees it.
    * `afterRefusal` (the checks refused the reply's trade): a trade of another partner counts too when the speaker has no trade or offer with me either way.
+   * A bot's line heard after the end counts as said before it, for an accept (`doneBefore`).
    */
   restatement(d: TradeDecision, speaker: string, o: { readonly afterRefusal: boolean; readonly heardAt?: number }): Trade | undefined {
     const nothingOpen = this.openWith(speaker) === undefined && this.offerFromPartner(speaker) === undefined;
     const others = o.afterRefusal && nothingOpen && this.deps.board?.offerFrom(this.deps.self, speaker) === undefined;
-    return restatedTrade(this.deps.book.trades(), d, speaker, { others, done: nothingOpen, now: this.clocks().wallNow, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
+    const heardAt = this.doneBefore(d, speaker, o.heardAt);
+    return restatedTrade(this.deps.book.trades(), d, speaker, { others, done: nothingOpen, now: this.clocks().wallNow, ...(heardAt !== undefined && { heardAt }) });
+  }
+
+  /**
+   * The bound for a done trade to be repeated: a line heard after its end is a new ask, so this is `heardAt`; none (undefined) for
+   * my accept of a swap a bot of this brain has no offer of on the board. Its line is late talk about the trade just done
+   * ("I'm handing over the bread now!", its model answering an older line; all 12 repeats of live t27a-t27e, 2026-12-22): a new
+   * swap of a bot comes as an offer. A gift asked for again keeps the bound (spec 2026-11-07-gift-asked-for D5).
+   */
+  private doneBefore(d: TradeDecision, speaker: string, heardAt: number | undefined): number | undefined {
+    const lateTalk = d.action === "accept" && d.give.length > 0 && d.get.length > 0 && this.deps.board?.isLocal(speaker) === true;
+    return lateTalk ? undefined : heardAt;
   }
 
   /** The proposal the partner (a bot of this brain) posted to me, still open. */
@@ -144,7 +157,7 @@ export class TradeController implements BoardPeer {
       const first = giverFirst(terms.give, terms.get, terms.first);
       if (first !== terms.first && (d.action === "propose" || d.action === "accept")) this.deps.log(`trade: a gift has one giver: first set to ${first}`);
       const deal = { self: this.deps.self, partner: speaker, give: terms.give, get: terms.get, first, now };
-      const repeated = d.action !== "decline" && d.action !== "cancel" && mine === undefined && theirOffer === undefined ? repeatOfDone(this.deps.book.trades(), speaker, terms, now, seen?.heardAt) : undefined;
+      const repeated = d.action !== "decline" && d.action !== "cancel" && mine === undefined && theirOffer === undefined ? repeatOfDone(this.deps.book.trades(), speaker, terms, now, this.doneBefore(d, speaker, seen?.heardAt)) : undefined;
       if (repeated !== undefined) return this.note(null, `trade: a ${d.action} of ${speaker} ignored, it repeats ${repeated.id}, done ${Math.round((now - (repeated.endedAt ?? now)) / 1000)} s ago`);
       if (d.action === "propose") {
         const id = await this.proposals.propose(deal, at, mine, theirOffer, seen, this.carriedNow(snapshot));

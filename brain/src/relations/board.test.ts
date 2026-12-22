@@ -179,6 +179,48 @@ test("F9: Ayla's late accept of the swap that was just done is no counter-offer:
   state.now = t0;
 });
 
+// Live t27a-t27e (2026-12-22): "I'm handing over the bread now!", said by the partner bot 7-17 s after the trade was done, was answered with an accept: all 12 repeats.
+test("an accept of a line a bot said after the trade was done, with no offer of it on the board, is no counter-offer", async () => {
+  state.now = t0;
+  const { board, finn, ayla } = pair();
+  const id = await ayla8LogsDone(finn, ayla);
+  state.now += 10_000;
+  const late = { heardAt: state.now - 3_000 };
+  assert.equal(ayla.c.restatement(accept(logs(8), bread(8), "them"), "Finn", { afterRefusal: false, ...late })?.id, id, "the reply loses its trade, and its order is no new one");
+  assert.equal(await ayla.c.onDecision(accept(logs(8), bread(8), "them"), "Finn", ayla.snapshot(), late), null);
+  assert.equal(ayla.book.get("Finn")!.trades.length, 1);
+  assert.equal(board.offerFrom("Ayla", "Finn"), undefined);
+  state.now = t0;
+});
+
+test("after a done trade a new swap still opens: other terms, my own proposal, or an offer of the partner on the board", async () => {
+  for (const [name, decision, offered] of [["other terms", accept(logs(7), bread(8), "them"), false], ["my proposal", propose(logs(8), bread(8), "them"), false], ["their offer", accept(logs(8), bread(8), "them"), true]] as const) {
+    state.now = t0;
+    const { board, finn, ayla } = pair();
+    await ayla8LogsDone(finn, ayla);
+    state.now += 10_000;
+    if (offered) board.post({ id: "Finn-Ayla-new", proposer: "Finn", partner: "Ayla", give: bread(8), get: logs(8), first: "me", postedAt: state.now });
+    const late = { heardAt: state.now - 3_000, ...(offered && { seenOfferId: "Finn-Ayla-new" }) };
+    assert.equal(ayla.c.restatement(decision, "Finn", { afterRefusal: false, ...late }), undefined, name);
+    assert.notEqual(await ayla.c.onDecision(decision, "Finn", ayla.snapshot(), late), null, name);
+  }
+  state.now = t0;
+});
+
+test("a player who asks for the same swap again after it was done is agreed with: a player has no board to offer on", async () => {
+  state.now = t0;
+  const board = new TradeBoard();
+  const ayla = bot("Ayla", board);
+  const id = (await ayla.c.onDecision(accept(logs(8), bread(8)), "Theo", ayla.snapshot(), { heardAt: t0 }))!;
+  await ayla.book.update("Theo", (r) => ({ ...r, trades: r.trades.map((trade) => ({ ...trade, state: "done" as const, endedAt: t0 + 1_000 })) }));
+  state.now += 10_000;
+  const again = await ayla.c.onDecision(accept(logs(8), bread(8)), "Theo", ayla.snapshot(), { heardAt: state.now - 3_000 });
+  assert.notEqual(again, null);
+  assert.equal(ayla.latest("Theo")!.state, "agreed");
+  assert.notEqual(ayla.book.get("Theo")!.trades.length, 1, `${id} and the new one`);
+  state.now = t0;
+});
+
 test("F9: the same terms after 2 min 1 s are a counter-offer again", async () => {
   state.now = t0;
   const { board, finn, ayla } = pair();
