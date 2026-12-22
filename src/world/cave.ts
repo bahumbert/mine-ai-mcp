@@ -16,6 +16,8 @@ export interface CaveReader {
   caveTarget(target: BlockPosition): boolean | null;
   /** The cave rule's surface of a column: the top of its first solid block that is no tree and no water; null when unknown. */
   surfaceAt(x: number, z: number): number | null;
+  /** Columns the memo holds now: a test or a later run reads it to see the memo stays small. */
+  readonly columnsHeld: number;
 }
 
 interface Column {
@@ -137,6 +139,10 @@ class CaveScan implements CaveReader {
     this.#revision = columnRevision(bot);
     this.#minY = (bot.game as typeof bot.game & { minY: number }).minY;
     this.#remaining = this.#budget = options.readsPerScan ?? CAVE_READS_PER_SCAN;
+  }
+
+  get columnsHeld(): number {
+    return this.#columns.size;
   }
 
   beginScan(): void {

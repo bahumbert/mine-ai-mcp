@@ -263,3 +263,54 @@ test("failed closing write and throwing remover still finish cleanup once", asyn
   await f.clock.advance(10000);
   assert.equal(closingWrites, 1);
 });
+
+test("a long walk keeps the memo of one column and the walk back records the same stays", async (t) => {
+  const cells: Record<string, string> = {};
+  for (let x = 0; x <= 18; x += 2) cells[`${x},70,0`] = "stone";
+  const f = fixture(t, { cells });
+  using _timers = f.clock.install();
+  const clientAdded = listenersAddedSince(f.bot._client);
+  const watched = f.watcher();
+  const walk = (x: number, z: number) => {
+    arrive(f.bot, x, 64, z);
+    assert.equal(watched.columnsHeld, 1, `memo size at x ${x} z ${z}`);
+  };
+  for (let x = 1; x <= 59; x++) walk(x, 0);
+  f.world.setCell(new Vec3(4, 70, 0), "air");
+  for (let x = 58; x >= 0; x--) walk(x, 0);
+  for (let z = 1; z <= 5; z++) walk(0, z);
+  const events = (await f.events()).map((event) => {
+    const position = (event.payload as { position: { x: number; z: number } }).position;
+    return [event.type, position.x, position.z];
+  });
+  assert.deepEqual(events, [
+    ["cave_entered", 0, 0], ["cave_left", 1, 0], ["cave_entered", 2, 0], ["cave_left", 3, 0], ["cave_entered", 4, 0],
+    ["cave_left", 5, 0], ["cave_entered", 6, 0], ["cave_left", 7, 0], ["cave_entered", 8, 0], ["cave_left", 9, 0],
+    ["cave_entered", 10, 0], ["cave_left", 11, 0], ["cave_entered", 12, 0], ["cave_left", 13, 0], ["cave_entered", 14, 0],
+    ["cave_left", 15, 0], ["cave_entered", 16, 0], ["cave_left", 17, 0], ["cave_entered", 18, 0], ["cave_left", 19, 0],
+    ["cave_entered", 18, 0], ["cave_left", 17, 0], ["cave_entered", 16, 0], ["cave_left", 15, 0], ["cave_entered", 14, 0],
+    ["cave_left", 13, 0], ["cave_entered", 12, 0], ["cave_left", 11, 0], ["cave_entered", 10, 0], ["cave_left", 9, 0],
+    ["cave_entered", 8, 0], ["cave_left", 7, 0], ["cave_entered", 6, 0], ["cave_left", 5, 0], ["cave_entered", 2, 0],
+    ["cave_left", 1, 0], ["cave_entered", 0, 0], ["cave_left", 0, 1],
+  ]);
+  assert.equal(events.length, 38);
+  assert.equal(f.added("blockUpdate"), 0);
+  assert.equal(clientAdded("unload_chunk"), 0);
+  watched.stop();
+  assert.equal(f.added("respawn"), 0);
+});
+
+test("a column taller than one scan is finished over several samples while the bot stands still", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.bot.game, { height: 1024 });
+  f.world.setCell(new Vec3(0, 900, 0), "oak_leaves");
+  f.world.setCell(new Vec3(0, 70, 0), "stone");
+  using _timers = f.clock.install();
+  const watched = f.watcher();
+  assert.equal((await f.events()).length, 0);
+  await f.clock.advance(5000);
+  assert.deepEqual((await f.events()).map((event) => event.type), ["cave_entered"]);
+  await f.clock.advance(5000);
+  assert.equal((await f.events()).length, 1);
+  watched.stop();
+});
