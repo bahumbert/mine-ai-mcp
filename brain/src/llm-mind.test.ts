@@ -1218,9 +1218,9 @@ test("the explore send-back names the place from each explore text a block can g
   const cases: ReadonlyArray<readonly [string, string, string | null]> = [
     ["open place, hyphenated way, negative coordinates", "the nearest oak_log you know of is 13 blocks north-west, around -20 -30: get_items oak_log goes there and gathers it", "13 blocks north-west, around -20 -30"],
     ["place known before the walk", "you already know of oak_log 20 blocks east, around 30 4: get_items oak_log fetches it", "20 blocks east, around 30 4"],
-    ["roofed nearest, open place offered", `the nearest oak_log you know of lies roofed over at 3 60 4; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
+    ["roofed nearest, open place offered", `the nearest oak_log you know of lies roofed over at x=3 y=60 z=4; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
     ["seen only under a roof, open place offered after a death note", `the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; you died 2 times within 10 blocks of it lately; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
-    ["roofed nearest, no open place", "the nearest oak_log you know of lies under water at 3 60 4", null],
+    ["roofed nearest, no open place", "the nearest oak_log you know of lies under water at x=3 y=60 z=4", null],
     ["seen only under a roof, no open place", "the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; get_items oak_log goes there only after any place in the open", null],
     ["mostly water", "the oak_log you know of farther away was seen only in chunks that are mostly water (1 place, nearest around 3 4): it may lie under water, and get_items does not go there; explore toward land you have not seen, use another material, or say so", null],
     ["across the water", "the nearest oak_log you know of is across the water, 30 blocks north-east, around 20 -20: take a boat (get_items oak_boat); with a boat carried, get_items oak_log again also goes to the places across the water, nearest first, or go_to 20 -20 yourself. Or use another material, or say so (none near)", null],

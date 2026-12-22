@@ -155,7 +155,7 @@ test("a resumed house given coordinates whose site walk fails says it resumed in
   const step = stepSchema.parse({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 2 });
   const result = await runStep(step, resumingContext(runtime, { foundation: "dirt", wall: "oak_log" }));
   assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(failedDetail(result), /^could not reach the site of a small medieval house at 0 64 2: \[NAVIGATION_NO_PATH\] no path to 0 64 2; resumed your unfinished/u);
+  assert.match(failedDetail(result), /^could not reach the site of a small medieval house at x=0 y=64 z=2: \[NAVIGATION_NO_PATH\] no path to 0 64 2; resumed your unfinished/u);
   assert.ok(failedDetail(result).endsWith(SAVED_CLAUSE), failedDetail(result));
 });
 
@@ -192,7 +192,7 @@ test("a house is built behind the bot in batches facing the requester, the door 
   };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { requester: "steve", style: "unknown-style", remember: (place) => places.push(place) }));
   assert.equal(result.status, "done");
-  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at -2 64 0 facing east; no claim sign yet:/u);
+  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at x=-2 y=64 z=0 facing east; no claim sign yet:/u);
   // The gable ridge runs across the door's axis, two blocks behind it; its centre is straight behind the door.
   assert.deepEqual(places, [{ name: "the small medieval house you built for steve", detail: "door -2 64 0 facing east; stand on its roof at -4 70 0", house: { size: "small", style: "medieval", door: { x: -2, y: 64, z: 0 }, facing: "east", materials: {}, owner: "steve", dimension: "minecraft:overworld" } }]);
   const calls = builds(runtime);
@@ -354,7 +354,7 @@ test("asked to build far from an unfinished house, she starts a new one where sh
   assert.equal((await runStep({ skill: "build", structure: "house", size: "small" }, context)).status, "failed");
   runtime.snapshot = { ...runtime.snapshot, position: { x: 20.5, y: 64, z: 0.5 } };
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(second.status === "done" ? second.detail : "", /door at 2[0-9] 64/u);
+  assert.match(second.status === "done" ? second.detail : "", /door at x=2[0-9] y=64/u);
 });
 
 test("a build the runtime stopped reports the audit it returned: what was left and why", async () => {
@@ -426,12 +426,12 @@ const OVERLAP_NAMED_CASES = [
   {
     name: "another player's plot",
     land: { home: { x: 15, y: 64, z: 2 }, owner: "Tom" },
-    detail: "the site of a small medieval house (door at 0 64 2): its home plot would overlap #1 'home' (owned by Tom); the nearest site clear of them has its door 7 blocks west, at -6 64 2: build there with those coordinates, or ask whoever asked you",
+    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #1 'home' (owned by Tom); the nearest site clear of them has its door 7 blocks west, at x=-6 y=64 z=2: build there with those coordinates, or ask whoever asked you",
   },
   {
     name: "the bot's own farm",
     land: { home: { x: -30, y: 64, z: 0 }, farms: [{ x: 14, y: 63, z: 2 }], owner: "Ayla" },
-    detail: "the site of a small medieval house (door at 0 64 2): its home plot would overlap #2 'farm' (yours); the nearest site clear of them has its door 4 blocks south-west, at -3 64 2: build there with those coordinates, or ask whoever asked you",
+    detail: "the site of a small medieval house (door at x=0 y=64 z=2): its home plot would overlap #2 'farm' (yours); the nearest site clear of them has its door 4 blocks south-west, at x=-3 y=64 z=2: build there with those coordinates, or ask whoever asked you",
   },
 ];
 
@@ -457,7 +457,7 @@ test("a second house 15 blocks away is refused before gathering, and names the n
   const before = runtime.submitted.length;
   const result = await runStep({ skill: "build", structure: "house", size: "small", x: door.x + 15, y: door.y, z: door.z }, context);
   const detail = failedDetail(result);
-  assert.equal(detail, "the site of a small medieval house (door at 15 64 2): its home plot would overlap your home #1: build at least 21 blocks from that door, or improve that house; the nearest site clear of them has its door 21 blocks east, at 21 64 2: build there with those coordinates, or ask whoever asked you");
+  assert.equal(detail, "the site of a small medieval house (door at x=15 y=64 z=2): its home plot would overlap your home #1: build at least 21 blocks from that door, or improve that house; the nearest site clear of them has its door 21 blocks east, at x=21 y=64 z=2: build there with those coordinates, or ask whoever asked you");
   assert.doesNotMatch(detail, /missing /u, "the refusal comes before the shortfall of the bill");
   assert.equal(runtime.submitted.length, before, "nothing is walked to, fetched or protected");
 });
@@ -558,7 +558,7 @@ test("after a refused second house, a build at the suggested door succeeds", asy
   assert.deepEqual(runtime.plotRequests[0]!.centre, door, "the first house's door");
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
   const refused = failedDetail(await runStep({ skill: "build", structure: "house", size: "small", x: door.x + 15, y: door.y, z: door.z }, context));
-  const suggested = /at (-?\d+) (-?\d+) (-?\d+): build there/u.exec(refused);
+  const suggested = /at x=(-?\d+) y=(-?\d+) z=(-?\d+): build there/u.exec(refused);
   assert.ok(suggested, `the refusal names a clear door: ${refused}`);
   runtime.walkOnNavigate = true;
   const next = await runStep({ skill: "build", structure: "house", size: "small", x: Number(suggested[1]), y: Number(suggested[2]), z: Number(suggested[3]) }, context);
@@ -871,7 +871,7 @@ test("a house at given coordinates has its door there and is built from in front
   const building = { unfinished: null };
   const result = await runStep(stepSchema.parse({ skill: "build", x: 20, y: 64, z: 4 }), contextFor(runtime, { requester: "steve", style: "medieval", building }));
   assert.equal(result.status, "done");
-  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at 20 64 4 facing south/u);
+  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at x=20 y=64 z=4 facing south/u);
   // In front of the door (south of it, toward Steve), clear of the house.
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 20, y: 64, z: 6, range: 1 });
 });
@@ -887,7 +887,7 @@ test("sent to a remote known site that the walk cannot reach, build fails with t
   runtime.failNext.navigate = { error: "[NAVIGATION_NO_PATH] no path to 258 64 7" };
   const stranded = await clock.settle(runStep(step, context), 10_000);
   assert.equal(stranded.status, "failed");
-  assert.match(stranded.status === "failed" ? stranded.detail : "", /^could not reach the site of a small medieval house at 258 64 5: \[NAVIGATION_NO_PATH\] no path to 258 64 7$/u);
+  assert.match(stranded.status === "failed" ? stranded.detail : "", /^could not reach the site of a small medieval house at x=258 y=64 z=5: \[NAVIGATION_NO_PATH\] no path to 258 64 7$/u);
   assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "protect_region" || tool === "build_structure"), [], "no area protected and no block placed before the walk");
   // The next build at the same coordinates starts from the same state: the walk is asked again and the house is built.
   runtime.walkOnNavigate = true;
@@ -922,13 +922,13 @@ test("a new house over a protected area is refused before anything is protected,
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /^the site of a small medieval house \(door at -?\d+ 64 -?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door \d+ blocks [a-z-]+, at (-?\d+) 64 (-?\d+): build there with those coordinates/u);
+  assert.match(detail, /^the site of a small medieval house \(door at x=-?\d+ y=64 z=-?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door \d+ blocks [a-z-]+, at x=(-?\d+) y=64 z=(-?\d+): build there with those coordinates/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
   assert.deepEqual(runtime.areas, [old]);
 
   // Built where it said: clear of the old house.
   runtime.walkOnNavigate = true;
-  const [, x, z] = /at (-?\d+) 64 (-?\d+): build there/u.exec(detail)!;
+  const [, x, z] = /at x=(-?\d+) y=64 z=(-?\d+): build there/u.exec(detail)!;
   const there = await runStep({ skill: "build", structure: "house", size: "small", x: Number(x), y: 64, z: Number(z) }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
   assert.equal(there.status, "done", JSON.stringify(there));
 });
@@ -1186,9 +1186,9 @@ test("the nearest clear site is named at the walking level of its column, not at
     const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
     return result.status === "failed" ? result.detail : "";
   };
-  const flat = /at (-?\d+) (-?\d+) (-?\d+): build there/u.exec(await ask(null))!;
+  const flat = /at x=(-?\d+) y=(-?\d+) z=(-?\d+): build there/u.exec(await ask(null))!;
   assert.equal(flat[2], "64");
-  const lowered = /at (-?\d+) (-?\d+) (-?\d+): build there/u.exec(await ask({ x: Number(flat[1]), z: Number(flat[3]) }))!;
+  const lowered = /at x=(-?\d+) y=(-?\d+) z=(-?\d+): build there/u.exec(await ask({ x: Number(flat[1]), z: Number(flat[3]) }))!;
   assert.deepEqual([lowered[1], lowered[2], lowered[3]], [flat[1], "61", flat[3]], "the column's ground is 4 lower: the door stands on it");
 });
 
@@ -1410,7 +1410,7 @@ async function askOverArea(areas: ProtectedArea[], places: KnownPlace[], step: E
   return failedDetail(result);
 }
 
-const siteOf = (door: { x: number; y: number; z: number }) => `the site of a small medieval house (door at ${door.x} ${door.y} ${door.z}) overlaps protected area #12 'small medieval house'`;
+const siteOf = (door: { x: number; y: number; z: number }) => `the site of a small medieval house (door at x=${door.x} y=${door.y} z=${door.z}) overlaps protected area #12 'small medieval house'`;
 
 test("a new house over the area of her own finished house says it is her house, with no site to build at", async () => {
   const style = await ownHouseAndArea();
@@ -1436,7 +1436,7 @@ test("two areas of hers over the site, each holding a house of hers, are both na
   // The second area starts one block past the first door and holds the temporary house's door, two blocks from it.
   const second = { ...style.area, regionId: 13, label: "second house", min: { ...style.area.min, x: door.x + 1 } };
   const other = { ...temporary.place, house: { ...temporary.place.house!, door: { ...door, x: door.x + 2 } } };
-  const named = `the site of a small medieval house (door at ${door.x} ${door.y} ${door.z}) overlaps protected areas #12 'small medieval house' (yours: the house you built there), #13 'second house' (yours: the house you built there)`;
+  const named = `the site of a small medieval house (door at x=${door.x} y=${door.y} z=${door.z}) overlaps protected areas #12 'small medieval house' (yours: the house you built there), #13 'second house' (yours: the house you built there)`;
   assert.equal(await askOverArea([style.area, second], [style.place, other], undefined, { ownHouse: () => other }), `${named}; improve_house swaps its temporary parts`);
   assert.equal(await askOverArea([style.area, second], [style.place, other], undefined, { ownHouse: () => null }), named);
 });
@@ -1496,7 +1496,7 @@ test("a site 30 blocks from her house, inside her wide area, gets the clear site
   const door = place.house!.door;
   const wide = { ...area, min: { ...area.min, x: door.x - 40, z: door.z - 40 }, max: { ...area.max, x: door.x + 40, z: door.z + 40 } };
   const far = await askOverArea([wide], [place], { skill: "build", structure: "house", size: "small", own: true, x: door.x + 30, y: door.y, z: door.z });
-  assert.match(far, /^the site of a small medieval house \(door at 30 64 -?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door /u, far);
+  assert.match(far, /^the site of a small medieval house \(door at x=30 y=64 z=-?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door /u, far);
   assert.doesNotMatch(far, /the house you built there/u);
 });
 

@@ -1,4 +1,5 @@
 // Making room in the inventory and giving items up: drop_item, with its chest deposit and the room made for crafts.
+import { placeText } from "#src/world/place-text.js";
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
@@ -87,11 +88,11 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   const after = await context.runtime.status();
   const free = Math.max(0, INVENTORY_SLOTS - after.inventory.length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
-  const where = `in your chest at ${chest.x} ${chest.y} ${chest.z}`;
+  const where = `in your chest at ${placeText(chest)}`;
   // A partial deposit does not say which items moved: the step names no count, and every kind still carried after it is owed a drop.
   if (partAbort) {
     const carriedAfter = (item: string) => after.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
-    return { head: `part of the deposit reached your chest at ${chest.x} ${chest.y} ${chest.z} (${outcome.error ?? "use_container partial"})`, room, rest: entries.filter((entry) => carriedAfter(entry.item) > 0), partly: true };
+    return { head: `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? "use_container partial"})`, room, rest: entries.filter((entry) => carriedAfter(entry.item) > 0), partly: true };
   }
   return { head: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} ${where}`, room, rest: entries.filter((entry) => held.has(entry.item) && carried(entry.item) > 0) };
 }

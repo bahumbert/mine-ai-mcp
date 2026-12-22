@@ -1,4 +1,5 @@
 // Building a house from the persona's style (build): the site, its protection and leveling, then the parts.
+import { placeText } from "#src/world/place-text.js";
 import { MAX_LISTED_BLOCKS, type Step } from "../actions.ts";
 import { isCanopy } from "../block-kinds.ts";
 import { describeMaterials, shortfall, STRUCTURAL_ROLES, type MaterialCount } from "../building/blueprint.ts";
@@ -67,14 +68,14 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const clashing = homeClash(plan.site.door);
     if (blocked.length > 0 || clashing !== undefined) {
       const yours = own && blocked.length > 0 ? overHousesOfHers(context, blocked, snapshot.dimension, siteBox(plan)) : null;
-      if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}) ${yours}` };
+      if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}) ${yours}` };
       if (blocked.length === 0 && clashing !== undefined) {
         const near = nearestClearSite(areas, style, step.size, plan.site, toward, (door) => homeClash(door) === undefined);
         const clear = near === null ? null : await groundedDoor(context.runtime, near);
         const where = clear === null
           ? `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
-          : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
-        const site = `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z})`;
+          : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${placeText(clear)}: build there with those coordinates, or ask whoever asked you`;
+        const site = `the site of ${what} (door at ${placeText(plan.site.door)})`;
         // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5).
         const overlapping = clashing.plot?.kind === "home" && clashing.owner === context.self
           ? `your home #${clashing.regionId}: build at least 21 blocks from that door, or improve that house`
@@ -85,8 +86,8 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
       const clear = found === null ? null : await groundedDoor(context.runtime, found);
       const where = clear === null
         ? `no site clear of protected areas within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
-        : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
-      return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}) ${describeOverlaps(context, blocked)}; ${where}` };
+        : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${placeText(clear)}: build there with those coordinates, or ask whoever asked you`;
+      return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}) ${describeOverlaps(context, blocked)}; ${where}` };
     }
     const sign = await signToFetch(context.runtime);
     const missing = shortfall(signedBill(plan.bill, sign), snapshot.inventory);
@@ -99,10 +100,10 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   }
   if (at !== null) {
     const stand = builderStand(plan.site);
-    context.progress?.(`walking to the site of ${what} at ${at.x} ${at.y} ${at.z}`);
+    context.progress?.(`walking to the site of ${what} at ${placeText(at)}`);
     const there = await context.body.act("navigate", navigateInput(stand, 1), `Walk to the site of ${what}.`, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
-    if (there.status !== "succeeded") return said({ status: "failed", detail: `could not reach the site of ${what} at ${at.x} ${at.y} ${at.z}: ${there.error ?? there.status}` });
+    if (there.status !== "succeeded") return said({ status: "failed", detail: `could not reach the site of ${what} at ${placeText(at)}: ${there.error ?? there.status}` });
   }
   // The bill is not scaffolding while the house is built: the walks of the site's leveling used the very blocks it needs
   // (live 2026-10-04: 16 of 36 cobblestone).
@@ -409,7 +410,7 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
   await rememberHouse(context, sitePlan, claimRecord);
   // Cleared only once the house is remembered: a brain killed in between still has its note.
   noteUnfinished(context, null);
-  return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
+  return { status: "done", detail: `built ${what}, door at ${placeText(door)} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }
 
 /**

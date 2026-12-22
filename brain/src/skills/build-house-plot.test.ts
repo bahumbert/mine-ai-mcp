@@ -220,7 +220,7 @@ for (const [where, x] of [["the same door", 0], ["6 blocks from the door", 6]] a
     await next.memory.recallMemory();
     const result = await runStep({ ...BUILD, x, y: 64, z: 2 }, next.context);
     assert.equal(result.status, "done", detailOf(result));
-    assert.match(detailOf(result), /^built a small medieval house, door at 0 64 2 .*resumed your unfinished/u);
+    assert.match(detailOf(result), /^built a small medieval house, door at x=0 y=64 z=2 .*resumed your unfinished/u);
     assert.equal(homePlots(runtime), 1);
     assert.deepEqual(labels(runtime).filter((label) => label.startsWith("leveling ")), []);
   });

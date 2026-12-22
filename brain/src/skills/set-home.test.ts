@@ -32,7 +32,7 @@ test("standing inside a house's box makes that house the home, even when another
   // (8.5, 64, 6.5) is in B's box (x 8..16, z 0..8); A's door (8 64 11) is 4.5 blocks away, B's door 5.7.
   const { context, homes } = setUp({ x: 8.5, y: 64, z: 6.5 }, [A, B]);
   const result = await runStep({ skill: "set_home" }, context);
-  assert.deepEqual(result, { status: "done", detail: "this is your home now: house B, door 12 64 2" });
+  assert.deepEqual(result, { status: "done", detail: "this is your home now: house B, door x=12 y=64 z=2" });
   assert.equal(homes.length, 1);
   const box = houseBox(planHouse(styleOrDefault("medieval"), "small", { door: B.house!.door, facing: "north" }).batches.flat());
   assert.deepEqual(homes[0], { name: "house B", door: B.house!.door, facing: "north", dimension: "overworld", ...box, house: B.house });
@@ -42,7 +42,7 @@ test("outside every box the nearest door within 16 blocks is the home, and 17 bl
   const near = houseAt("house A", { x: 16, y: 64, z: 0 });
   const at16 = setUp({ x: 0, y: 64, z: 0 }, [near]);
   assert.equal(SET_HOME_RANGE, 16);
-  assert.deepEqual(await runStep({ skill: "set_home" }, at16.context), { status: "done", detail: "this is your home now: house A, door 16 64 0" });
+  assert.deepEqual(await runStep({ skill: "set_home" }, at16.context), { status: "done", detail: "this is your home now: house A, door x=16 y=64 z=0" });
   assert.equal(at16.homes[0]?.name, "house A");
   const far = houseAt("house A", { x: 17, y: 64, z: 0 });
   const at17 = setUp({ x: 0, y: 64, z: 0 }, [far]);
@@ -91,7 +91,7 @@ test("the house already home is said done without a new record", async () => {
   const { context, homes } = setUp({ x: 12.5, y: 64, z: 4.5 }, [B]);
   assert.equal((await runStep({ skill: "set_home" }, context)).status, "done");
   assert.equal(homes.length, 1);
-  assert.deepEqual(await runStep({ skill: "set_home" }, context), { status: "done", detail: "this is your home now: house B, door 12 64 2" });
+  assert.deepEqual(await runStep({ skill: "set_home" }, context), { status: "done", detail: "this is your home now: house B, door x=12 y=64 z=2" });
   assert.equal(homes.length, 1, "the same door and dimension: nothing saved twice");
 });
 
