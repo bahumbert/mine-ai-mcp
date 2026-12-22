@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import test from "node:test";
-import { collectionSchedule, mustReleaseAtClose } from "./close-sql-database.js";
+import { createCollectionSchedule, mustReleaseAtClose } from "./close-sql-database.js";
 import { persistentBotData, temporaryBotData } from "../test-support/bot-data.js";
 
 test("a persistent store is collected at close on every platform, a temporary one only on Windows", () => {
@@ -58,7 +58,7 @@ test("temporary stores do not pile up open handles", { skip: process.platform !=
 });
 
 test("a temporary close is collected at the given count, and a required one restarts it", () => {
-  const due = collectionSchedule(3);
+  const due = createCollectionSchedule(3);
   assert.equal(due("temporary", "linux"), false);
   assert.equal(due("temporary", "linux"), false);
   assert.equal(due("temporary", "linux"), true);

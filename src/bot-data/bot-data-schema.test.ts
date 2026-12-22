@@ -182,8 +182,9 @@ test("every frontier reader stays within its CPU budget over 31 355 seen chunks"
   seedSeenChunks(data, 31_355);
   updateBotStatus(data, botStatusAt("bot1", 1600, 1200));
   // Budgets in ms of CPU time. The nearest-frontier read was measured at 39 to 74 ms at load 12 to 22 (2026-12-22):
-  // its budget is twice that worst, 150 ms. frontier_navigation (26 to 48 ms) takes the same 150 ms, the plan's figure
-  // for the two heavy readers. The other six stay under 25 ms in every reading; their budget is 50 ms.
+  // its budget is twice that worst, 150 ms. frontier_navigation (26 to 48 ms) takes the same 150 ms because both heavy
+  // readers scan `is_frontier` for every chunk, so they share one budget: twice the worst reading of the pair.
+  // The other six stay under 25 ms in every reading; their budget is 50 ms.
   const readers: ReadonlyArray<readonly [string, number, () => unknown]> = [
     ["nearest frontier", 150, () => readSqlQuery(data, nearestFrontierQuery.bind({ botId: "bot1", dimension: DIMENSION }))],
     ["frontier_navigation", 150, () => data.read("SELECT * FROM frontier_navigation WHERE bot_id = 'bot1' AND dimension = 'overworld' ORDER BY distance_blocks LIMIT 20")],
