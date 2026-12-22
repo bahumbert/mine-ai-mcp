@@ -1,4 +1,4 @@
-// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the goal-call cap, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
+// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the goal-call cap, the food reserve, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
 import { z } from "zod";
 
 /**
@@ -6,6 +6,9 @@ import { z } from "zod";
  * `persona.ts`); the process may set the goal-call cap (plans 2026-12-22-persona-engine-settings and
  * 2026-12-22-persona-older-settings).
  */
+
+/** Hunger points of food carried that count as enough for now: a full bar. (unverified: an estimate of a Minecraft day's needs for a working player; the model sees the numbers and decides.) The food reserve of every character (plan 2026-12-22-persona-second-cut Task 4). */
+export const ENOUGH_FOOD_POINTS = 20;
 
 /** The longest window an untrusted speaker's gives are counted over: a day; the tally forgets anything older. */
 export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
@@ -16,7 +19,7 @@ const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).de
 /** A feeling's pull in the activity draw: 0 (never) to 10. */
 const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).default(fallback);
 
-/** The fixed engine settings: the work-loop and chat budgets, the activity pulls, digging straight down, the goal-call cap, and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
+/** The fixed engine settings: the work-loop and chat budgets, the activity pulls, digging straight down, the goal-call cap, the food reserve (`ENOUGH_FOOD_POINTS`, outside this object), and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
 export const engineSettingsSchema = z.strictObject({
   /** Sign line width in characters: the same sign for every character (15 is the owner's value; spec 2026-11-15-p4-21-signs). */
   signLineChars: z.number().int().min(5).max(45).default(15),

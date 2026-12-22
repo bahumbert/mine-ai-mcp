@@ -4,7 +4,7 @@ import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
 import { findStance, normaliseStanceName, stancesOf } from "./combat-stances.ts";
-import { ENGINE_SETTINGS, type EngineSettings } from "./engine-settings.ts";
+import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, type EngineSettings } from "./engine-settings.ts";
 import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 export { UNTRUSTED_WINDOW_MAX_MINUTES } from "./engine-settings.ts";
@@ -89,7 +89,8 @@ const MODELS_GONE = "models is not a persona setting now: delete the line, and s
  * that is the account the character speaks and acts through.
  */
 export const personaSchema = z.strictObject({
-  foodReserve: z.number().int().min(0).max(64).optional(),
+  /** Fixed for every character (`ENOUGH_FOOD_POINTS`): a file may repeat it, another value is refused with the reason. */
+  foodReserve: z.literal(ENOUGH_FOOD_POINTS, { error: `foodReserve is fixed at ${ENOUGH_FOOD_POINTS} for every character now: delete the line` }).optional(),
   /** Derived from `username` (`derivedId`); a file that still carries it must carry the derived value (superRefine). */
   id: z.unknown().optional(),
   username: z.string().regex(USERNAME_PATTERN, "a valid Minecraft username"),
@@ -204,12 +205,14 @@ export const personaSchema = z.strictObject({
 }).refine(
   (persona) => findStance(stancesOf(persona), persona.settings.combatStance) !== undefined,
   "settings.combatStance names no built-in or own stance",
-).transform(({ listensTo: _gone, id: _id, displayName: _name, ...persona }) => {
+).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
   return {
     ...persona,
+    // The file's food reserve is dropped: the parsed type keeps `foodReserve?: number` for the readers, never set by a parse.
+    ...({} as { foodReserve?: number }),
     id: derivedId(persona.username),
     displayName: persona.username,
     models: {} as Partial<Record<Tier, string>>,

@@ -66,7 +66,7 @@ export function goalCallsLimit(text: string | undefined): number | undefined {
 
 /**
  * Every agent's persona, loaded, each with the process's goal-call cap when one is set (the cap is one value for every
- * agent of the process; it replaces a persona's own). `main.ts` has no other source of the personas.
+ * agent of the process; it replaces the fixed value of `engine-settings.ts`). `main.ts` has no other source of the personas.
  */
 export async function loadAgentPersonas(paths: readonly string[], limit: number | undefined, load: (path: string) => Promise<Persona>): Promise<Persona[]> {
   return Promise.all(

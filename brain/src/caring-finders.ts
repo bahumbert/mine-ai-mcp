@@ -1,6 +1,7 @@
 // Raw caring needs derived from the bot's observed condition.
 import { describePlaces } from "#src/world/sighting-words.js";
 import { animalsNearby } from "./animals-nearby.ts";
+import { ENOUGH_FOOD_POINTS } from "./engine-settings.ts";
 import { sitesClause, type HomeSite } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
@@ -30,8 +31,6 @@ export const FIRST_TOOL_FAMILIES = ["pickaxe", "axe"] as const;
 const WORN_SHARE = 0.1;
 /** ... or with this many uses left or fewer, whatever its tier. */
 const WORN_USES = 16;
-/** Hunger points of food carried that count as enough for now: a full bar. (unverified: an estimate of a Minecraft day's needs for a working player; the model sees the numbers and decides.) */
-const ENOUGH_FOOD_POINTS = 20;
 /** Hunger at or under this is starving: sprinting stops at 6 (unverified: the game's sprint rule, no measurement or Mineflayer line cited). */
 const STARVING = 6;
 /** Hunger at or under this is hungry with little food carried (estimate). */

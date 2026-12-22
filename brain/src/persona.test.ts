@@ -21,10 +21,18 @@ test("sign line length defaults to 15", () => {
   assert.equal(personaSchema.parse(base).settings.signLineChars, 15);
 });
 
-test("food reserve accepts whole points from 0 to 64", () => {
+test("a file may repeat the fixed food reserve and sets no other", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
-  for (const foodReserve of [0, 64]) assert.equal(personaSchema.safeParse({ ...base, foodReserve }).success, true);
-  for (const foodReserve of [-1, 65, 2.5]) assert.equal(personaSchema.safeParse({ ...base, foodReserve }).success, false);
+  const parsed = personaSchema.safeParse({ ...base, foodReserve: 20 });
+  assert.equal(parsed.success, true);
+  assert.equal("foodReserve" in (parsed.data ?? {}), false, "the parsed persona carries no file food reserve");
+  for (const foodReserve of [19, 21, 0, "20"]) {
+    const refused = personaSchema.safeParse({ ...base, foodReserve });
+    assert.equal(refused.success, false, `foodReserve ${String(foodReserve)} refused`);
+    assert.deepEqual(refused.error?.issues.map((issue) => [issue.path.join("."), issue.message]), [
+      ["foodReserve", "foodReserve is fixed at 20 for every character now: delete the line"],
+    ]);
+  }
 });
 
 test("the personas are valid and build in a shipped style", noPersonas, async () => {
