@@ -89,7 +89,7 @@ export class BotDataWorkerClient extends EventEmitter {
   /** Queues one named operation on the worker. A stopped store rejects at once; the args are cloned by the caller. */
   call(name: string, args: unknown): Promise<unknown> {
     if (this.phase === "stopped") {
-      return Promise.reject(new BotDataWorkerLost(`bot-data store stopped: ${this.stopCause}`));
+      return Promise.reject(new BotDataWorkerLost(stoppedMessage(this.stopCause)));
     }
     if (this.phase === "closing" || this.phase === "closed") return Promise.reject(new Error("SqlBotData is closed."));
     const worker = this.worker;
@@ -338,7 +338,11 @@ export class BotDataWorkerClient extends EventEmitter {
       return;
     }
     process.stderr.write(`[minecraft-bot-data] bot-data worker lost: ${cause}\n`);
-    this.rejectPending(new BotDataWorkerLost(`bot-data worker lost: ${cause}`));
+    // The model reads this as its call's failure: whether the write committed is unknown, and the replacement takes calls.
+    this.rejectPending(new BotDataWorkerLost(
+      `bot-data worker lost: ${cause}. The store is restarting: what this call wrote may or may not have been saved; ` +
+        "check what is already done before you call it again.",
+    ));
     this.restarts++;
     this.phase = "restarting";
     this.spawn();
@@ -365,7 +369,7 @@ export class BotDataWorkerClient extends EventEmitter {
       this.terminate(worker);
     }
     process.stderr.write(`[minecraft-bot-data] bot-data store stopped: ${cause}\n`);
-    this.rejectPending(new BotDataWorkerLost(`bot-data store stopped: ${cause}`));
+    this.rejectPending(new BotDataWorkerLost(stoppedMessage(cause)));
     this.emit("stopped");
   }
 
@@ -384,6 +388,11 @@ export class BotDataWorkerClient extends EventEmitter {
       process.stderr.write(`[minecraft-bot-data] queue pending ${this.pending.size} above ${QUEUE_ALARM_HIGH}\n`);
     }
   }
+}
+
+/** A stopped store stays stopped for the life of the process, and every call says so. */
+function stoppedMessage(cause: string): string {
+  return `bot-data store stopped: ${cause}. Nothing can be saved or read until this bot is restarted.`;
 }
 
 function messageOf(error: unknown): string {

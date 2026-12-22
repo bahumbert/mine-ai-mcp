@@ -1,14 +1,14 @@
 // Bot-data operations for the queries group; registered by ./index.ts. The model's read-only SQL runs here as one operation.
 import { constants, type DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import type { QueryBotDataInput } from "../../actions/query-bot-data/contract.js";
+import { defineBotDataOperation } from "../bot-data-operations.js";
 import {
   QUERY_BOT_DATA_MAX_RESULT_BYTES,
   QUERY_BOT_DATA_MAX_ROWS,
   botDataQueryResultSchema,
   type BotDataQueryResult,
   type QueryBotDataCell,
-  type QueryBotDataInput,
-} from "../../actions/query-bot-data/contract.js";
-import { defineBotDataOperation } from "../bot-data-operations.js";
+} from "../query-result.js";
 
 const ALLOWED_QUERY_ACTIONS = new Set<number>([
   constants.SQLITE_SELECT,

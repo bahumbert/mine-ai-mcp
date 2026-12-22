@@ -232,6 +232,11 @@ export class SqlBotData {
     void this.close();
   }
 
+  /** The runtime's disposal waits for a worker store's close (bounded by `closeWaitMs`), so the thread ends before its owner does. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
   /** No SQLite reads: health stays available during contention, and retains evidence after recovery. */
   diagnostics() {
     if (this.backing.kind === "worker") return this.backing.remote.diagnostics();

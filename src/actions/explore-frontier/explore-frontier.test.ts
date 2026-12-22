@@ -5,7 +5,9 @@ import { SqlBotData } from "../../bot-data/index.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { createMovements, type NavigationResult } from "../../navigation/index.js";
-import type { FrontierChunk, SessionFrontier } from "../../runtime/frontier.js";
+import { frontierStartOperation } from "../../bot-data/operations/frontier.js";
+import { attachSessionFrontier, type FrontierChunk, type SessionFrontier } from "../../runtime/frontier.js";
+import { holdBotDataRuns } from "../../test-support/bot-data.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { headingForVector, parseExploreFrontierRequest, unitVectorForHeading } from "./contract.js";
 import {
@@ -34,7 +36,7 @@ function frontierFixture(initialBoundary = 0): TestFrontier {
   const listeners = new Set<(chunk: FrontierChunk) => void>();
   const close = () => listeners.clear();
   return {
-    status: () => ({ observedChunks, pendingChunks: 0, error }),
+    status: () => ({ observedChunks, pendingChunks: 0, error, countError: null }),
     started: async () => {},
     idle: async () => {},
     boundary: async () => {
@@ -362,6 +364,42 @@ test("explores with botData and populates nearestFrontier from frontier_navigati
     distanceBlocks: 40.8,
     heading: 101.3,
   });
+});
+
+test("a start count that failed does not refuse exploration: the action explores, and health names the count", async (t) => {
+  // The store's start count read fails; the recording itself works. Health names the count; exploration is not refused for it.
+  const data = SqlBotData.create({
+    storage: { kind: "temporary" },
+    identity: { worldId: "explore-count", scope: { kind: "shared" } },
+  });
+  const start = holdBotDataRuns(data, frontierStartOperation, { fail: new Error("store gone") });
+  const { bot } = explorerBot();
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  start.release();
+  let legs = 0;
+  const runRoute: ExploreFrontierDependencies["navigate"] = async () => {
+    legs += 1;
+    bot.entity.position = new Vec3(16, 64, 0);
+    return completedNavigation();
+  };
+  const { dependencies } = testDependencies(runRoute);
+  const result = await exploreFrontier(
+    bot,
+    parseExploreFrontierRequest({ heading: 90, chunks: 1 }),
+    {},
+    frontier,
+    dependencies,
+    data,
+  );
+
+  assert.ok(legs > 0, `the action explored: ${JSON.stringify(result)}`);
+  assert.doesNotMatch(JSON.stringify(result), /FRONTIER_UNAVAILABLE/);
+  assert.match(String(frontier.status().countError), /material counts were not read.*store gone/);
+  assert.equal(frontier.status().error, null, "the count is not the recording's error");
 });
 
 test("explores a diagonal as one normalized direction", async () => {

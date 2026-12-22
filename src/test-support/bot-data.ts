@@ -1,4 +1,5 @@
 /** Bot-data stores for tests: in memory by default, or persistent under a temp root that outlives a reopen. */
+import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -75,7 +76,7 @@ export async function openReplayableBotData(t: TestContext, worldId: string) {
   let opened: SqlBotData | undefined;
   // Registered before the temp root's own hook: the store has closed, and written its lifecycle line, before the folder goes.
   t.after(() => opened?.close());
-  const storage = persistentBotData(t, { directory: existsSync("/dev/shm") ? "/dev/shm" : tmpdir() });
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const workers: Worker[] = [];
   const data = await SqlBotData.open({
     storage: { kind: "persistent", root: storage.root },
@@ -92,6 +93,47 @@ export async function openReplayableBotData(t: TestContext, worldId: string) {
     },
   };
 }
+
+/** `Atomics.waitAsync` (ES2024) is not in the project's lib; this is its standard signature, used as is. */
+const waitAsyncOf = (Atomics as unknown as {
+  waitAsync(array: Int32Array, index: number, value: number, timeout: number): { value: Promise<string> | string };
+}).waitAsync;
+
+/**
+ * A hold on a store worker's commits, for a test of a thread that a commit holds, or that dies with a call in flight.
+ * Pass `commitHold` to the store's options. `arm` makes the next commit wait, `held` settles once the store's thread
+ * waits, `release` lets commits run, and `killHeld` ends the worker that holds one and lets its replacement commit.
+ */
+export function commitGate() {
+  // Word 0: a commit waits while it is 1; word 1: the store's thread sets it as it starts to wait.
+  const flag = new Int32Array(new SharedArrayBuffer(8));
+  const held = async (): Promise<void> => {
+    assert.equal(await waitAsyncOf(flag, 1, 0, 10_000).value, "ok", "a commit is held");
+  };
+  const release = (): void => {
+    Atomics.store(flag, 0, 0);
+    Atomics.notify(flag, 0);
+  };
+  return {
+    commitHold: { flag, maxMs: 10_000 },
+    arm(): void {
+      // Earlier commits set word 1 too: cleared before the hold, so `held` sees the held commit's mark.
+      Atomics.store(flag, 1, 0);
+      Atomics.store(flag, 0, 1);
+    },
+    held,
+    release,
+    holding: (): boolean => Atomics.load(flag, 0) === 1,
+    async killHeld(worker: Worker): Promise<void> {
+      await held();
+      await worker.terminate();
+      release();
+    },
+  };
+}
+
+/** The parent folder for a persistent store whose subject is not durability (test-writing T3). */
+export const tmpfsDirectory = (): string => (existsSync("/dev/shm") ? "/dev/shm" : tmpdir());
 
 /**
  * Holds the store's runs of one operation until `release`, so a test can see what waits on its commit. `committed`

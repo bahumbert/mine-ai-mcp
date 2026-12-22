@@ -56,11 +56,6 @@ export function defineSqlQuery<const Names extends readonly string[], Row>(defin
   return Object.freeze(query);
 }
 
-/** Execute one bound recipe through the bot-data read-only boundary. */
-export function readSqlQuery<Row>(data: SqlBotData, query: BoundSqlQuery<Row>): Row[] {
-  return data.read(query.definition.sql, ...query.values).map(query.definition.parseRow);
-}
-
 /** Execute one bound recipe through the store's read operation; the rows are parsed on the caller's side. */
 export async function querySqlQuery<Row>(data: SqlBotData, query: BoundSqlQuery<Row>): Promise<Row[]> {
   const rows = await data.query(query.definition.sql, ...query.values);

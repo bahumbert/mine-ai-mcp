@@ -4,6 +4,7 @@ export * from "./bot-status.js";
 export * from "./container-observations.js";
 export * from "./death-loss.js";
 export * from "./event-log.js";
+export * from "./held-posts.js";
 export * from "./last-death.js";
 export * from "./nearest-frontier.js";
 export * from "./observed-write.js";

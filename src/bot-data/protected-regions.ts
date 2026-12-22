@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { BlockCorner, ProtectedRegion } from "../world/protected-regions.js";
 import type { PlotKind } from "../world/plots.js";
+import type { BotDataOperation } from "./bot-data-operations.js";
+import { BotDataWorkerLost } from "./bot-data-worker.js";
 import { listRegionsOp, protectPlotOp, protectRegionOp, unprotectRegionOp } from "./operations/setup.js";
 import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 
@@ -115,7 +117,7 @@ export class ProtectedRegionStore {
   }
 
   async protect(request: RegionRequest, now: Date = new Date()): Promise<ProtectOutcome> {
-    const { decision, regions } = await this.#data.run(protectRegionOp, {
+    const { decision, regions } = await this.#write(protectRegionOp, {
       request,
       createdAt: now.toISOString(),
       maxSide: MAX_REGION_SIDE,
@@ -134,7 +136,7 @@ export class ProtectedRegionStore {
   }
 
   async protectPlot(request: PlotRegionRequest, now: Date = new Date()): Promise<PlotOutcome> {
-    const { decision, regions } = await this.#data.run(protectPlotOp, { request, createdAt: now.toISOString() });
+    const { decision, regions } = await this.#write(protectPlotOp, { request, createdAt: now.toISOString() });
     this.#regions = parseRegions(regions);
     switch (decision.kind) {
       case "limit_reached":
@@ -150,14 +152,28 @@ export class ProtectedRegionStore {
 
   /** Removes one region; null when there is no such region. */
   async unprotect(regionId: number): Promise<ProtectedRegion | null> {
-    const { region, regions } = await this.#data.run(unprotectRegionOp, { regionId });
+    const { region, regions } = await this.#write(unprotectRegionOp, { regionId });
     this.#regions = parseRegions(regions);
     return region === null ? null : parseRegion(region);
   }
 
-  /** Reads the stored regions again: the death path of the store, once a store worker starts over (Task B9a). */
+  /** Reads the stored regions again. */
   async reload(): Promise<void> {
     this.#regions = parseRegions(await this.#data.run(listRegionsOp, undefined));
+  }
+
+  /**
+   * Runs one change of the list. A change that died with its store worker may have committed, so the list is read again
+   * from the replacement before the caller hears of the loss: the next route and the next call see what is stored.
+   */
+  async #write<A, R>(operation: BotDataOperation<A, R>, args: A): Promise<R> {
+    try {
+      return await this.#data.run(operation, args);
+    } catch (cause) {
+      // A stopped store cannot be read: the list stays as it was.
+      if (cause instanceof BotDataWorkerLost) await this.reload().catch(() => {});
+      throw cause;
+    }
   }
 
   #stored(regionId: number): ProtectedRegion {

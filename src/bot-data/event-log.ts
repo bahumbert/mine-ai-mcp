@@ -3,6 +3,7 @@ import { combatExecutionSnapshotSchema } from "../survival/control/combat/execut
 import { survivalReceiptSchema } from "../survival/evidence/contract.js";
 import { changesSchema, policyLifetimeSchema, policySnapshotSchema } from "../survival/policy/contract.js";
 import { combatPolicySchema } from "../survival/policy/combat/contract.js";
+import type { BotDataPoster } from "./held-posts.js";
 import type { SqlBotData } from "./sql-bot-data.js";
 import { readNotificationRowsOp, recordEventOp } from "./operations/calls.js";
 
@@ -423,7 +424,7 @@ export const notificationSummarySchema = z.strictObject({
 export type NotificationSummary = z.output<typeof notificationSummarySchema>;
 
 /** Append one typed observation to the durable event chronology: parsed here, written by a posted operation. */
-export function recordEvent(data: SqlBotData, botId: string, input: BotEventInput): void {
+export function recordEvent(data: BotDataPoster, botId: string, input: BotEventInput): void {
   const owner = eventBotId(botId);
   const event = botEventInputSchema.parse(input);
   data.post(recordEventOp, { botId: owner, event });

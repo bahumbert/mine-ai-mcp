@@ -66,15 +66,14 @@ import { routeAroundHostiles } from "../survival/reflexes/hostile-routing.js";
 import { attachHungerReflex } from "../survival/reflexes/hunger.js";
 import { FootingRecovery } from "../survival/responses/footing.js";
 import { attachSessionFrontier, type SessionFrontier, type SessionFrontierStatus } from "./frontier.js";
-import { observeEquipmentEvents } from "./equipment-events.js";
 import { observeNavigationEvents } from "./navigation-events.js";
 import { observeCombatResourceEvents } from "./combat-resource-events.js";
-import { currentVehicle, recoverPhysics, watchVehicle } from "../actions/navigate/vehicle-sync.js";
+import { currentVehicle, recoverPhysics } from "../actions/navigate/vehicle-sync.js";
 import { watchServerSeat } from "../actions/navigate/server-seat-watch.js";
 import { observeReflexActivity } from "./reflex-activity.js";
 import { observeBotStatus } from "./bot-status.js";
-import { ChatCommandRing } from "./chat-commands.js";
-import { observePlayerEvents } from "./player-events.js";
+import type { ChatCommandRing } from "./chat-commands.js";
+import { openStoreListening } from "./open-store-listening.js";
 import { snapshotTools } from "../world/tool-tiers.js";
 
 export interface MinecraftRuntimeOptions {
@@ -344,8 +343,7 @@ interface BodyIncidents {
 /**
  * `routesAsEscape` reaches the navigation built after the runner, which needs it only once a pinned bot escapes.
  * The action runner and the body observations it reads: physics ticks (the stall watch's clock), server repositions,
- * and the vehicle the server lets her off. A stall or a reflex limit is recorded and physics turned
- * back on where she is (run 14b).
+ * and the seat the server keeps. A stall or a reflex limit is recorded and physics turned back on where she is (run 14b).
  */
 function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack, record: BodyIncidents): { readonly runner: ActionRunner; readonly routes: RouteOutcomes } {
   resources.use(serverTickPace(bot));
@@ -400,7 +398,6 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
     bot.off("death", died); bot.off("game", resetProgress);
     pinned.close();
   });
-  resources.defer(watchVehicle(bot));
   resources.defer(watchServerSeat(bot).stop);
   return { runner, routes };
 }
@@ -409,16 +406,12 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
 function observeBotEvents(
   bot: Bot,
   botData: SqlBotData,
-  runner: ActionRunner,
   navigation: NavigationRuntime,
-  commandLines: { readonly prefix: string; readonly ring: ChatCommandRing } | null,
   resources: AsyncDisposableStack,
 ): void {
   resources.adopt(createMobSightings(bot), (sightings) => sightings.dispose());
   resources.adopt(watchCaves(bot, botData), (watcher) => watcher.stop());
   const stops = [
-    observePlayerEvents(bot, botData, (reason) => runner.cancelActive(reason, { kind: "death" }), commandLines ?? undefined),
-    observeEquipmentEvents(bot, botData),
     observeNavigationEvents(navigation, bot.username, botData),
     observeBotStatus(bot, botData),
   ];
@@ -442,9 +435,10 @@ function notifySurvivalReceipt(observer: MinecraftRuntimeOptions["onSurvivalRece
 /** Own every long-lived facility attached to one connected Minecraft bot. */
 export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntimeOptions): Promise<MinecraftRuntime> {
   await using resources = createRuntimeResources(bot);
-  const botData = resources.use(SqlBotData.create(options.botData));
-  // Read or written before anything attaches: a failed read or install leaves no listener or timer behind. The region list is
-  // one per bot: routes read it through the provider, the region tools write it (ADR-012).
+  const { botData, chatCommands, cancelOnDeath } = await openStoreListening(bot, options.botData, options.chatCommandPrefix, resources);
+  // Read or written before anything that acts attaches: a failed read or install leaves no timer behind, and the stack
+  // removes the listeners of `openStoreListening`. The region list is one per bot: routes read it through the provider,
+  // the region tools write it (ADR-012).
   const [openExecutions, protectedRegions] = await Promise.all([openExecutionRecords(botData, bot.username),
     ProtectedRegionStore.open(botData), installMinecraftKnowledge(botData, bot.registry)]);
   setProtectedRegionsProvider(bot, () => protectedRegions.list());
@@ -453,6 +447,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   // The incident observer is built after the runner and reads it: the runner records through this until it exists.
   const bodyIncidents: BodyIncidents = { physicsStalled: () => {}, reflexLimit: () => {} };
   const { runner, routes } = createBodyRunner(bot, () => navigation.routesAsEscape(), options, resources, bodyIncidents);
+  cancelOnDeath(runner.cancelActive);
   const reflexes = resources.use(new ReflexDriver(bot, runner, { lifeSaving: { data: botData, navigate: (route) => navigation.navigate(route) } }));
   const navigation = createForegroundNavigation(bot, runner, routes, resources, () => combat.activeEngagement() !== null);
   const frontier = resources.use(attachSessionFrontier(bot, botData));
@@ -544,9 +539,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const ended = (reason: string) => connectionLost(`Minecraft connection ended: ${reason}`);
   bot.once("end", ended);
   resources.defer(() => { bot.off("end", ended); });
-  const commandLines = options.chatCommandPrefix ? { prefix: options.chatCommandPrefix, ring: new ChatCommandRing() } : null;
-  const chatCommands = commandLines?.ring ?? null;
-  observeBotEvents(bot, botData, runner, navigation, commandLines, resources);
+  observeBotEvents(bot, botData, navigation, resources);
   let bodyDimension = bot.game.dimension;
   const retireWorld = () => {
     if (bodyDimension === bot.game.dimension) return;

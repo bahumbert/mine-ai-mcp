@@ -1,13 +1,18 @@
 import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import type { Worker } from "node:worker_threads";
 import { Vec3 } from "vec3";
-import { SqlBotData } from "../bot-data/index.js";
+import { captureStderr } from "../test-support/stderr.js";
+import { saveBotNote } from "../actions/note-save/note-save.js";
+import { BotDataWorkerLost, SqlBotData } from "../bot-data/index.js";
 import type { BotDataOperation } from "../bot-data/bot-data-operations.js";
-import { frontierStartOperation } from "../bot-data/operations/frontier.js";
+import { frontierStartOperation, recordChunkOperation } from "../bot-data/operations/frontier.js";
 import { observeExecution } from "../execution/execution-scope.js";
-import { holdBotDataRuns } from "../test-support/bot-data.js";
-import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { commitGate, holdBotDataRuns, tmpfsDirectory } from "../test-support/bot-data.js";
+import { type FakeBotOptions, createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { stateObservation } from "../navigation/index.js";
 import { blockClass } from "../navigation/mineflayer/world.js";
 import { materialSkyMarks, type SkyMark } from "../world/chunk-sky.js";
@@ -36,7 +41,7 @@ function biomeId(name: string): number {
 }
 
 /** One column at chunk (-2, 4) whose sections hold the version's state ids, as Prismarine's palettes give them. */
-function fixture(surfaceWaterCells = 129) {
+function fixture(surfaceWaterCells = 129, { bot: botOptions, data = temporaryBotData() }: { bot?: FakeBotOptions; data?: SqlBotData } = {}) {
   const ores = ["stone", "oak_log", "prismarine", "coal_ore", "diamond_ore", "gravel", "copper_ore", "deepslate_copper_ore",
     "gold_ore", "deepslate_gold_ore", "redstone_ore", "deepslate_redstone_ore", "lapis_ore", "deepslate_lapis_ore",
     "deepslate_diamond_ore"];
@@ -64,12 +69,12 @@ function fixture(surfaceWaterCells = 129) {
   };
   // Strings as the game hands them (`prismarine-world/src/world.js:195-203`; the typings say numbers).
   const columns = [{ chunkX: "-2", chunkZ: "4", column }];
-  const { bot } = createFakeBot();
+  const harness = createFakeBot(botOptions);
+  const { bot } = harness;
   // Stopgap that stays (T3b-B): the tests script this column's containers (a palette of materials over empty cells, 64 biome
   // samples, a read counter, a read that throws) and every chunk answers it; the fake's columns hold the world's real cells.
   Object.assign(bot.world, { getColumns: () => columns, getColumn: () => column });
-  const data = temporaryBotData();
-  return { events: bot, bot, column, data };
+  return { events: bot, bot, column, data, server: harness.server };
 }
 
 test("records useful materials and counted biomes once for each loaded chunk", async (t) => {
@@ -97,6 +102,7 @@ test("records useful materials and counted biomes once for each loaded chunk", a
     observedChunks: 2,
     pendingChunks: 0,
     error: null,
+    countError: null,
   });
   assert.deepEqual(recorded, [
     { dimension: "overworld", chunkX: -2, chunkZ: 4 },
@@ -221,7 +227,7 @@ test("a recorded-chunk listener cannot poison frontier health or later listeners
 
   await frontier.idle();
 
-  assert.deepEqual(frontier.status(), { observedChunks: 1, pendingChunks: 0, error: null });
+  assert.deepEqual(frontier.status(), { observedChunks: 1, pendingChunks: 0, error: null, countError: null });
   assert.deepEqual(recorded, [{ dimension: "overworld", chunkX: -2, chunkZ: 4 }]);
 });
 
@@ -540,7 +546,8 @@ test("after a failed start the counts cover the chunks recorded since, seenInWor
   start.release();
   await frontier.idle();
 
-  assert.match(String(frontier.status().error), /Frontier material counts were not read.*recorded since.*a restart reads them again.*store gone/);
+  assert.match(String(frontier.status().countError), /Frontier material counts were not read.*recorded since.*a restart reads them again.*store gone/);
+  assert.equal(frontier.status().error, null, "the count is not a recording error");
   // The spawn ring is written after the failed start and counted: a count from memory, a lower bound of what the store holds.
   assert.equal(frontier.chunksWithMaterial("oak_log"), 1);
   events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
@@ -1181,5 +1188,194 @@ for (const row of [
     clock.stepWallClock(row.wallStepMs);
     seen("oak_log");
     assert.equal(scans.count > afterFirst, row.rescanned);
+  });
+}
+
+/**
+ * A store on its worker whose commits can be held, so a death finds calls in flight. `killHeld` waits until the
+ * store's thread holds a commit, ends the running worker and lets the replacement commit.
+ */
+async function killableStore(t: TestContext) {
+  captureStderr(t);
+  const root = mkdtempSync(path.join(tmpfsDirectory(), "frontier-death-"));
+  const gate = commitGate();
+  const workers: Worker[] = [];
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root },
+    identity: { worldId: "frontier-death", scope: { kind: "shared" } },
+    commitHold: gate.commitHold,
+    onWorker: (worker) => workers.push(worker),
+  });
+  t.after(async () => {
+    await data.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return {
+    data,
+    hold: gate.arm,
+    killHeld: () => gate.killHeld(workers.at(-1)!),
+    async stop() {
+      const stopped = new Promise<void>((resolve) => data.on("stopped", resolve));
+      await workers.at(-1)!.terminate();
+      await stopped;
+    },
+  };
+}
+
+test("a store worker that dies during the frontier's start leaves no error: the replacement is asked again", async (t) => {
+  const store = await killableStore(t);
+  const { bot, data } = fixture(129, { data: store.data });
+  store.hold();
+  // The flag recheck is in its commit and the spawn chunk's read is queued behind it.
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => frontier.close());
+  await store.killHeld();
+  await frontier.idle();
+  assert.deepEqual(frontier.status(), { observedChunks: 1, pendingChunks: 0, error: null, countError: null });
+});
+
+test("a chunk whose write died with the store worker is written by the replacement; a stopped store is reported", async (t) => {
+  const store = await killableStore(t);
+  const { events, bot, data } = fixture(129, { data: store.data });
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => frontier.close());
+  await frontier.idle();
+  store.hold();
+  events.emit("chunkColumnLoad", new Vec3(-16, 0, 64));
+  await store.killHeld();
+  await frontier.idle();
+  assert.deepEqual(frontier.status(), { observedChunks: 2, pendingChunks: 0, error: null, countError: null });
+
+  await store.stop();
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 80));
+  await frontier.idle();
+  assert.match(frontier.status().error ?? "", /bot-data store stopped: second death/);
+});
+
+/**
+ * Loses the reply of the first run of `operation`: it runs, commits, and fails as a call whose worker died before it
+ * answered. A thread's death at that moment cannot be timed from outside.
+ */
+function loseReplyOnce<A, R>(data: SqlBotData, operation: BotDataOperation<A, R>): void {
+  const run = data.run.bind(data);
+  let lost = false;
+  data.run = (async (ran: BotDataOperation<unknown, unknown>, args: unknown) => {
+    const reply = await run(ran, args);
+    if (ran.name === operation.name && !lost) {
+      lost = true;
+      throw new BotDataWorkerLost("bot-data worker lost");
+    }
+    return reply;
+  }) as SqlBotData["run"];
+}
+
+test("a chunk whose committed write lost its reply is still counted, its materials kept, and told", async (t) => {
+  const { events, bot, data } = fixture(129);
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  const told: number[] = [];
+  frontier.onRecorded((chunk) => told.push(chunk.chunkX));
+  loseReplyOnce(data, recordChunkOperation);
+  events.emit("chunkColumnLoad", new Vec3(-16, 0, 64));
+  await frontier.idle();
+
+  assert.deepEqual(told, [-1]);
+  assert.equal(frontier.status().observedChunks, 2);
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 2);
+  assert.equal(frontier.status().error, null);
+});
+
+test("a start whose reply was lost reads the counts again", async (t) => {
+  const { bot, data } = fixture(129);
+  const first = attachSessionFrontier(bot, data);
+  await first.idle();
+  first.close();
+  loseReplyOnce(data, frontierStartOperation);
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+
+  assert.deepEqual(frontier.status(), { observedChunks: 1, pendingChunks: 0, error: null, countError: null });
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 1);
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a held commit leaves the bot ticking at ${ticksPerSecond} tps`, async (t) => {
+    const root = mkdtempSync(path.join(tmpfsDirectory(), "frontier-hold-"));
+    const gate = commitGate();
+    const store = await SqlBotData.open({
+      storage: { kind: "persistent", root },
+      identity: { worldId: "frontier-hold", scope: { kind: "shared" } },
+      commitHold: gate.commitHold,
+    });
+    const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
+    using _installed = clock.install();
+    const { events, bot, server, data } = fixture(129, { bot: { clock, server: { ticksPerSecond } }, data: store });
+    const frontier = attachSessionFrontier(bot, data);
+    const recorded: Array<{ dimension: string; chunkX: number; chunkZ: number }> = [];
+    frontier.onRecorded((chunk) => recorded.push(chunk));
+    t.after(async () => {
+      gate.release();
+      frontier.close();
+      await store.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    // The store's thread answers in real time, awaited as it is: `clock.settle` gives it only the event-loop turns of its
+    // fake steps (under 100 ms in all), and failed 11 runs in 15 on one CPU.
+    await frontier.started();
+    await frontier.idle();
+    recorded.length = 0;
+
+    gate.arm();
+    events.emit("chunkColumnLoad", new Vec3(-32, 0, 48));
+    events.emit("chunkColumnLoad", new Vec3(-16, 0, 64));
+    events.emit("chunkColumnLoad", new Vec3(-32, 0, 80));
+    await gate.held();
+
+    // The bot's thread is free while the commit waits: a message is answered and the server keeps its ticks.
+    const channel = new MessageChannel();
+    const answered = new Promise<void>((resolve) => {
+      channel.port1.onmessage = () => resolve();
+    });
+    channel.port2.postMessage("ping");
+    await clock.settle(answered, 10_000);
+    channel.port1.close();
+    channel.port2.close();
+    assert.equal(gate.holding(), true, "the hold is still on");
+    assert.deepEqual(recorded.map((chunk) => [chunk.chunkX, chunk.chunkZ]), [], "no chunk is told while its commit is held");
+    assert.equal(frontier.status().pendingChunks, 2, "two chunks wait in the recorder behind the held write");
+
+    let beats = 0;
+    const beat = setInterval(() => {
+      beats += 1;
+    }, 250);
+    const before = server.gameTime;
+    await clock.advance(2_000);
+    clearInterval(beat);
+    assert.equal(server.gameTime - before, 2 * ticksPerSecond, "the server keeps its ticks while the commit waits");
+    assert.equal(beats, 8, "the bot's thread runs its 250 ms timer while the commit waits");
+
+    gate.release();
+    await frontier.idle();
+    assert.deepEqual(
+      recorded.map((chunk) => [chunk.chunkX, chunk.chunkZ]),
+      [
+        [-2, 3],
+        [-1, 4],
+        [-2, 5],
+      ],
+    );
+
+    await saveBotNote(data, bot, "held note", "held");
+    assert.deepEqual(await data.query("SELECT note FROM notes"), [{ note: "held note" }]);
+    assert.equal(data.diagnostics().queue.pending, 0, "nothing is left queued");
   });
 }

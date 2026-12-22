@@ -135,6 +135,22 @@ test("the reply waits for the response row", async (t) => {
   assert.equal(written, true);
 });
 
+test("a notification read that fails after the action leaves its reply standing and logs one line", async (t) => {
+  const stderr = captureStderr(t);
+  let runs = 0;
+  const client = await connectedClient(t, {
+    beforeRun: () => { runs += 1; },
+    notificationSummary: async () => { throw new Error("bot-data worker lost: exit code 1"); },
+  });
+  const reply = await client.callTool({ name: action.name, arguments: { rationale: "Keep the reply of a run action." } });
+
+  assert.notEqual(reply.isError, true, "an action that ran is not answered as a failed call");
+  assert.match(JSON.stringify(reply.content), /Value: \*\*2\*\*/);
+  assert.equal(runs, 1);
+  assert.equal(stderr.length, 1);
+  assert.match(stderr[0] ?? "", /^\[mine-ai-mcp\] Notifications not read after the call: bot-data worker lost/);
+});
+
 test("a response row that fails to write leaves the reply standing and logs one line", async (t) => {
   const stderr = captureStderr(t);
   const client = await connectedClient(t, {

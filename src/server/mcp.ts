@@ -15,7 +15,7 @@ import { VIEW_STATUS } from "../actions/view-status/contract.js";
 import type { ActionRequestInput, ActionResponseInput } from "../bot-data/action-call-log.js";
 import { notificationSummarySchema, type NotificationSummary } from "../bot-data/event-log.js";
 import type { ActionRunner } from "../session/action-runner.js";
-import { formatNotifications } from "./notifications.js";
+import { formatNotifications, notificationsAfterCall } from "./notifications.js";
 import type { SurvivalStatus } from "../survival/evidence/contract.js";
 import { formatSurvivalStatus } from "../survival/evidence/format.js";
 import type { AsyncActions } from "../session/async-actions.js";
@@ -211,7 +211,7 @@ export function createMinecraftMcpServer(runtime: ActionRuntime, username: strin
           request: { ...input, rationale: acceptedRationale, response_format: format },
         });
         const output = await runtime.run(action, input, extra.signal, requestId);
-        const rendered = response(action, output, format, await runtime.notificationSummary());
+        const rendered = response(action, output, format, await notificationsAfterCall(() => runtime.notificationSummary()));
         const foreground = action.name === VIEW_STATUS ? runtime.asyncActions?.status() : undefined;
         const reply = (() => {
           if (!foreground) return rendered;

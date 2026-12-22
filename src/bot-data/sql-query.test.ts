@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { installMinecraftKnowledge } from "./minecraft-knowledge.js";
-import { actionCatalogRows, defineSqlQuery, installActionQueryCatalogOp, readSqlQuery } from "./sql-query.js";
+import { actionCatalogRows, defineSqlQuery, installActionQueryCatalogOp, querySqlQuery } from "./sql-query.js";
 import { openReplayableBotData, temporaryBotData } from "../test-support/bot-data.js";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 
@@ -19,7 +19,7 @@ test("binds one canonical query definition for both execution and catalog inspec
     parseRow: (row) => ({ value: Number(row.value) }),
   });
 
-  assert.deepEqual(readSqlQuery(data, query.bind({ value: 42 })), [{ value: 42 }]);
+  assert.deepEqual(await querySqlQuery(data, query.bind({ value: 42 })), [{ value: 42 }]);
 
   await data.run(installActionQueryCatalogOp, actionCatalogRows([{ actionName: "test", queries: [query] }]));
   assert.deepEqual(

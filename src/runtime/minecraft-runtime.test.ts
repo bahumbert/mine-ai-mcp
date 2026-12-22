@@ -8,6 +8,7 @@ import type { Bot, BotEvents } from "mineflayer";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import type { Worker } from "node:worker_threads";
 import { Vec3 } from "vec3";
 import { readRecentEventsResultSchema } from "../actions/read-recent-events/contract.js";
 import * as incidentLog from "../bot-data/incident-log.js";
@@ -19,9 +20,11 @@ import { monotonicNow } from "../utils/index.js";
 import { createCombatController } from "../survival/index.js";
 import { serverPacedWallMs } from "../world/world-age.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
-import { persistentBotData } from "../test-support/bot-data.js";
+import { commitGate, persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
 import { captureStderr } from "../test-support/stderr.js";
-import { SqlBotData, readSqlQuery } from "../bot-data/index.js";
+import { SqlBotData, querySqlQuery } from "../bot-data/index.js";
+import type { SqlBotDataOpenOptions } from "../bot-data/sql-bot-data.js";
+import { ridersOf } from "../actions/navigate/vehicle-sync.js";
 import { loadOpenExecutionsOp } from "../bot-data/operations/executions.js";
 import { chunkScannedAtOperation, frontierRecheckOperation, frontierStartOperation } from "../bot-data/operations/frontier.js";
 import { installMinecraftKnowledgeOp } from "../bot-data/minecraft-knowledge.js";
@@ -188,9 +191,9 @@ for (const ending of ["close", "disconnect", "end"] as const) {
     assert.equal(runtime.close(), closing);
     await closing;
     const data = stores.open(worldId, scope);
-    const caveEvents = () => readSqlQuery(data, unreadEventsPageQuery.bind({ botId: bot.username, readThroughEventId: 0, limit: 100 }))
+    const caveEvents = async () => (await querySqlQuery(data, unreadEventsPageQuery.bind({ botId: bot.username, readThroughEventId: 0, limit: 100 })))
       .filter(event => event.type.startsWith("cave_"));
-    assert.deepEqual(caveEvents().map(event => event.type), ["cave_entered", "cave_left"]);
+    assert.deepEqual((await caveEvents()).map(event => event.type), ["cave_entered", "cave_left"]);
     for (const event of ["death", "spawn", "respawn", "forcedMove"]) assert.equal(added(event), 0, event);
     assert.equal(clock.pendingGlobalTimers(), timers);
     world.setCell(new Vec3(0, 70, 0), "air");
@@ -198,11 +201,39 @@ for (const ending of ["close", "disconnect", "end"] as const) {
     bot.emit("forcedMove");
     bot.emit("spawn");
     await clock.advance(10_000);
-    assert.deepEqual(caveEvents().map(event => event.type), ["cave_entered", "cave_left"]);
+    assert.deepEqual((await caveEvents()).map(event => event.type), ["cave_entered", "cave_left"]);
     assert.equal(clock.pendingGlobalTimers(), timers);
     assert.equal(stderr.some(line => line.includes("cave-watch")), false, "no writes attempted through the closed runtime store");
   });
 }
+
+test("a runtime on a persistent tmpfs store starts, answers view_status and query_bot_data, and stops", async (t) => {
+  const stores = persistentBotData(t, { directory: tmpfsDirectory() });
+  const runtime = await createMinecraftRuntime(runtimeBot(), {
+    botData: {
+      storage: { kind: "persistent", root: stores.root },
+      identity: { worldId: "persistent-tmpfs", scope: { kind: "bot", botId: "runtime-bot" } },
+    },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  assert.equal(runtime.status().botData.diagnostics.executor, "worker");
+  const view = runtime.actions.find(action => action.name === "view_status")!;
+  assert.ok((await runtime.run(view, {})).result);
+  const query = runtime.actions.find(action => action.name === "query_bot_data")!;
+  const catalog = await runtime.run(query, {
+    sql: "SELECT action_name, query_id FROM knowledge.action_queries ORDER BY action_name, query_id",
+  });
+  const answer = catalog.result as { status: string; query?: { rows: unknown[] } };
+  assert.equal(answer.status, "succeeded");
+  assert.ok(answer.query && answer.query.rows.length > 0);
+  await runtime.close();
+  assert.equal(
+    (runtime.status().botData.diagnostics as { state?: string }).state,
+    "closed",
+    "close waits for the store's worker to close",
+  );
+});
 
 for (const failing of [
   { name: "open-record read", operation: loadOpenExecutionsOp.name, message: "open read failed" },
@@ -237,7 +268,7 @@ test("no store call is awaited after the first listener, except the frontier's s
   const order: string[] = [];
   const on = bot.on.bind(bot);
   bot.on = ((eventName: keyof BotEvents, listener: (...args: never[]) => void) => {
-    order.push("listener");
+    order.push(`listener ${eventName}`);
     return on(eventName, listener);
   }) as typeof bot.on;
   const run = SqlBotData.prototype.run;
@@ -257,15 +288,116 @@ test("no store call is awaited after the first listener, except the frontier's s
     createCombatController: () => combatController,
   });
   t.after(() => runtime.close());
-  const firstListener = order.indexOf("listener");
+  // Before the store's reads only what records an event the server says once is attached (before the store opens).
+  const recorders = new Set(["chat", "whisper", "death", "spawn", "health", "respawn", "forcedMove", "entityGone", "heldItemChanged"]
+    .map((event) => `listener ${event}`));
+  // The first listener of anything that acts, or watches for an action.
+  const firstListener = order.findIndex((entry) => entry.startsWith("listener ") && !recorders.has(entry));
+  const early = order.slice(0, order.findIndex((entry) => entry.startsWith("store ")));
+  assert.deepEqual(early.filter((entry) => !recorders.has(entry)), [], "nothing that acts attaches before the store's reads");
   assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) >= 0, "the knowledge install is a store call");
-  assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) < firstListener, "before the first listener");
+  assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) < firstListener, "before anything acts");
   // The frontier's start, and the chunk recorder's read of a chunk's last scan: `ChunkRecorder.remember` issues that read
   // synchronously, not awaited, both from chunk-load listeners and from the spawn-ring loop in `attachSessionFrontier`, so it
   // is not a start-up await. Every other store call after the first listener fails this test.
   const allowed = new Set([frontierStartOperation.name, frontierRecheckOperation.name, chunkScannedAtOperation.name]);
   const lateAwaited = order.slice(firstListener).filter((entry) => entry.startsWith("store ") && !allowed.has(entry.slice("store ".length)));
   assert.deepEqual(lateAwaited, []);
+});
+
+test("a store worker that dies under a running bot fails that action, frees the body, and the next actions work", async (t) => {
+  captureStderr(t);
+  const workers: Worker[] = [];
+  let store: SqlBotData | undefined;
+  const open = SqlBotData.open;
+  t.mock.method(SqlBotData, "open", async (options: SqlBotDataOpenOptions) => {
+    store = await open.call(SqlBotData, { ...options, onWorker: (worker: Worker) => workers.push(worker) });
+    return store;
+  });
+  const gate = commitGate();
+  const stores = persistentBotData(t, { directory: tmpfsDirectory() });
+  const runtime = await createMinecraftRuntime(runtimeBot(), {
+    botData: {
+      storage: { kind: "persistent", root: stores.root },
+      identity: { worldId: "worker-death", scope: { kind: "bot", botId: "runtime-bot" } },
+      commitHold: gate.commitHold,
+    },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  const action = (name: string) => runtime.actions.find((candidate) => candidate.name === name)!;
+  const query = async (sql: string) =>
+    (await runtime.run(action("query_bot_data"), { sql })).result as { status: string; query?: { rows: unknown[] } };
+  const knowledge = "SELECT (SELECT count(*) FROM knowledge.blocks) AS blocks, (SELECT count(*) FROM knowledge.action_queries) AS queries";
+  const before = await query(knowledge);
+  assert.equal(before.status, "succeeded");
+  gate.arm();
+  const saving = runtime.run(action("note_save"), { note: "lost note", context: "the worker dies" });
+  const restarted = new Promise<void>((resolve) => store!.on("restarted", resolve));
+  await gate.killHeld(workers[0]!);
+
+  const lost = await saving;
+  assert.equal(lost.result.status, "failed");
+  assert.match((lost.result as { error?: string }).error ?? "", /bot-data worker lost.*may or may not have been saved; check what is already done before you call it again/);
+  assert.equal(runtime.status().busy, false, "the body is free");
+
+  await restarted;
+  const saved = await runtime.run(action("note_save"), { note: "next note", context: "after the restart" });
+  assert.equal(saved.result.status, "succeeded");
+  assert.deepEqual((await query("SELECT note FROM notes")).query?.rows, [["next note"]]);
+  assert.deepEqual((await query(knowledge)).query?.rows, before.query?.rows, "the replacement has the knowledge and the catalog");
+  assert.equal((runtime.status().botData.diagnostics as { state?: string }).state, "running");
+  assert.equal(workers.length, 2);
+});
+
+test("what the server says only once while the store is still opening is kept", async (t) => {
+  const bot = runtimeBot();
+  const open = SqlBotData.open;
+  const run = SqlBotData.prototype.run;
+  t.mock.method(SqlBotData, "open", async (options: SqlBotDataOpenOptions) => {
+    bot.emit("chat", "Steve", "during the open", null, {} as never, null);
+    bot.emit("death");
+    bot._client.emit("set_passengers", { entityId: 41, passengers: [7] });
+    // Entity status 49: the head slot's item broke (LivingEntity.handleEntityEvent).
+    bot._client.emit("entity_status", { entityId: bot.entity.id, entityStatus: 49 });
+    return open.call(SqlBotData, options);
+  });
+  t.mock.method(SqlBotData.prototype, "run", function (this: SqlBotData, operation: Parameters<typeof run>[0], args: Parameters<typeof run>[1]) {
+    if (operation.name === installMinecraftKnowledgeOp.name) bot.emit("whisper", "Alex", "during the reads", null, {} as never, null);
+    return run.call(this, operation, args);
+  });
+  const stores = persistentBotData(t, { directory: tmpfsDirectory() });
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: {
+      storage: { kind: "persistent", root: stores.root },
+      identity: { worldId: "start-window", scope: { kind: "bot", botId: "runtime-bot" } },
+    },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  const read = runtime.actions.find((candidate) => candidate.name === "read_recent_events")!;
+  const { events } = readRecentEventsResultSchema.parse((await runtime.run(read, {})).result);
+  assert.deepEqual(
+    events.map((event) => [event.type, event.type === "player_message" ? event.payload.message : ""]),
+    [["player_message", "during the open"], ["player_death", ""], ["equipment_broken", ""], ["player_message", "during the reads"]],
+  );
+  assert.deepEqual(ridersOf(bot, 41), [7]);
+});
+
+test("a store that does not open leaves no listener for what was to be kept", async (t) => {
+  const bot = runtimeBot();
+  const slotListeners = bot.inventory.listenerCount("updateSlot");
+  t.mock.method(SqlBotData, "open", () => Promise.reject(new Error("open failed")));
+  const packets = listenersAddedSince(bot._client);
+  await assert.rejects(createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "open-failed", scope: { kind: "bot", botId: "bot" } } },
+    createCombatController: () => combatController,
+  }), /open failed/);
+  for (const event of ["set_passengers", "death_combat_event", "entity_status"]) assert.equal(packets(event), 0, event);
+  for (const event of ["chat", "whisper", "death", "health", "respawn", "spawn", "forcedMove", "entityGone", "heldItemChanged"]) {
+    assert.equal(added(bot, event), 0, event);
+  }
+  assert.equal(bot.inventory.listenerCount("updateSlot"), slotListeners);
 });
 
 test("temporary incident folders are removed after close without affecting another runtime", async () => {
@@ -735,7 +867,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     busy: false,
     activeAction: null,
     owner: "idle",
-    frontier: { observedChunks: 0, pendingChunks: 0, error: null },
+    frontier: { observedChunks: 0, pendingChunks: 0, error: null, countError: null },
     incidents: {
       samples: 0,
       recordingMs: 0,

@@ -4,13 +4,8 @@ import type { Vec3 } from "vec3";
 import { monotonicNow } from "../utils/monotonic-clock.js";
 import { findLoadedBlockPositions } from "../world/loaded-block-scan.js";
 import { SqlBotData } from "../bot-data/index.js";
-import {
-  chunkKey,
-  chunkScannedAtOperation,
-  frontierRecheckOperation,
-  frontierStartOperation,
-  recordChunkOperation,
-} from "../bot-data/operations/frontier.js";
+import { chunkKey, chunkScannedAtOperation, frontierRecheckOperation } from "../bot-data/operations/frontier.js";
+import { FrontierCounts, onceMoreIfLost } from "./frontier-counts.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
 import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
@@ -21,7 +16,13 @@ import { treePartTest } from "../world/target-situation.js";
 export interface SessionFrontierStatus {
   observedChunks: number;
   pendingChunks: number;
+  /** What failed in recording (the spawn ring, the flags, the scans, the writes). A failed start count is `countError`. */
   error: string | null;
+  /**
+   * Why the start did not read the material counts: they then hold only the chunks recorded since. Health reports it;
+   * exploration is not refused for it, since the recording itself works.
+   */
+  countError: string | null;
 }
 
 export interface FrontierChunk {
@@ -196,16 +197,16 @@ const RECHECK_FAILED =
  * that commit are told to the listeners. One recorder per session.
  */
 class ChunkRecorder {
-  observedChunks = 0;
+  private readonly counts: FrontierCounts;
   private storageError: string | null = null;
+  /** Why the start did not read the material counts: kept until close, since nothing retries it. */
+  private countError: string | null = null;
   /** Why the spawn ring was not read, or the kept flags not rechecked, at attach: kept until close. */
   private readonly attachErrors: string[] = [];
   private readonly pending = new Map<string, PendingChunk>();
   /** The chunks whose last scan time the store is being asked for: not asked again until its answer. */
   private readonly checks = new Map<string, Promise<void>>();
   private readonly listeners = new Set<(chunk: FrontierChunk) => void>();
-  /** Material counts of the recorded chunks, per dimension: the start's reply, then each write's change. */
-  private readonly materials = new Map<string, Map<string, number>>();
   /** True once the start has answered: a count is `null` before that. After a failed start the counts hold only this session's writes. */
   private counted = false;
   private closed = false;
@@ -219,6 +220,7 @@ class ChunkRecorder {
   constructor(bot: Bot, data: SqlBotData) {
     this.bot = bot;
     this.data = data;
+    this.counts = new FrontierCounts(data);
     this.sky = { observe: (stateId) => stateObservation(bot, stateId), isTreePart: treePartTest(bot) };
     this.start = this.begin(data, bot.game.dimension);
   }
@@ -226,18 +228,16 @@ class ChunkRecorder {
   /** The session's start: the flag recheck, then the counts. Neither failure stops the session, and both are reported in health. */
   private async begin(data: SqlBotData, dimension: string): Promise<void> {
     try {
-      await data.run(frontierRecheckOperation, { dimension });
+      await onceMoreIfLost(() => data.run(frontierRecheckOperation, { dimension }));
     } catch (cause) {
       // The recheck is the first step of an attach: its failure is reported first, as it was before the store.
       this.attachErrors.unshift(`${RECHECK_FAILED}: ${message(cause)}`);
     }
     try {
-      const reply = await data.run(frontierStartOperation, undefined);
-      this.observedChunks = reply.observedChunks;
-      for (const [counted, material, count] of reply.materialCounts) this.materialCounts(counted).set(material, count);
+      await this.counts.read();
     } catch (cause) {
       // Nothing retries the start: the counts then hold only the chunks written since (a lower bound), and health says so.
-      this.recordAttachError("Frontier material counts were not read at attach (crafting counts only the chunks recorded since, and a restart reads them again)", cause);
+      this.countError = `Frontier material counts were not read at attach (crafting counts only the chunks recorded since, and a restart reads them again): ${message(cause)}`;
     }
     this.counted = true;
   }
@@ -250,8 +250,7 @@ class ChunkRecorder {
     if (this.closed || !column) return;
     const key = chunkKey(chunk);
     if (this.pending.has(key) || this.checks.has(key)) return;
-    const check: Promise<void> = this.data
-      .run(chunkScannedAtOperation, { key })
+    const check: Promise<void> = onceMoreIfLost(() => this.data.run(chunkScannedAtOperation, { key }))
       .then(
         (scannedAt) => {
           if (!this.closed) {
@@ -295,14 +294,15 @@ class ChunkRecorder {
   /** The recorded chunks of the bot's dimension that hold `material`; `null` until the start has counted them. */
   chunksWithMaterial(material: string): number | null {
     if (!this.counted) return null;
-    return this.materials.get(this.bot.game.dimension)?.get(material) ?? 0;
+    return this.counts.of(this.bot.game.dimension, material);
   }
 
   status(): SessionFrontierStatus {
     return {
-      observedChunks: this.observedChunks,
+      observedChunks: this.counts.observedChunks,
       pendingChunks: this.pending.size,
       error: this.storageError ?? (this.attachErrors.join("; ") || null) ?? this.scanErrors.values().next().value ?? null,
+      countError: this.countError,
     };
   }
 
@@ -310,25 +310,6 @@ class ChunkRecorder {
     this.closed = true;
     this.pending.clear();
     this.listeners.clear();
-  }
-
-  private materialCounts(dimension: string): Map<string, number> {
-    let counts = this.materials.get(dimension);
-    if (counts === undefined) {
-      counts = new Map();
-      this.materials.set(dimension, counts);
-    }
-    return counts;
-  }
-
-  /** Keeps the counts in step with a write: a rescan takes its old materials off, and a written chunk adds its own. */
-  private countWrite(dimension: string, materialsBefore: string[] | null, materials: readonly string[], inserted: boolean): void {
-    const counts = this.materialCounts(dimension);
-    // Never below none: after a failed start a rescan can take off a chunk this session never counted.
-    for (const material of materialsBefore ?? []) counts.set(material, Math.max(0, (counts.get(material) ?? 0) - 1));
-    if (inserted || materialsBefore !== null) {
-      for (const material of materials) counts.set(material, (counts.get(material) ?? 0) + 1);
-    }
   }
 
   private queue(chunk: PendingChunk): void {
@@ -347,10 +328,7 @@ class ChunkRecorder {
       using execution = new ExecutionScope({ bot: this.bot.username, operation: "frontier", targetId: null });
       try {
         const scanned = execution.runSync(`scan:${key}`, () => scanChunk(this.bot, chunk, this.sky));
-        const { inserted, materialsBefore } = await execution.run(`write:${key}`, () => this.data.run(recordChunkOperation, scanned));
-        this.countWrite(chunk.dimension, materialsBefore, scanned.materials, inserted);
-        if (inserted) {
-          this.observedChunks += 1;
+        if (await execution.run(`write:${key}`, () => this.counts.record(scanned))) {
           this.notifyRecorded({ dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ });
         }
         this.scanErrors.delete(key);

@@ -8,7 +8,7 @@ import { acceptanceSchema, refusalSchema, submissionMetadataSchema, type AsyncAc
 import { waitForActionInputSchema, cancelActionInputSchema, WAIT_FOR_ACTION_DESCRIPTION, CANCEL_ACTION_DESCRIPTION } from "../session/async-actions.js";
 import { combatResourcesSchema, progressSchema, reflexActivitySchema } from "../session/progress.js";
 import { requestSchema } from "../survival/evidence/contract.js";
-import { formatNotifications } from "./notifications.js";
+import { formatNotifications, notificationsAfterCall } from "./notifications.js";
 import { survivalStatusSchema, type SurvivalStatus } from "../survival/evidence/contract.js";
 import { formatPolicyReminder, formatProtocol } from "./async-format.js";
 import { toolChangeSchema } from "../world/tool-tiers.js";
@@ -103,7 +103,7 @@ export function registerAsyncTools(server: McpServer, runtime: Runtime, render: 
       const data = output.parse(await invoke(input, requestId, extra.signal, rationale)) as Record<string, unknown>;
       const result = data.output as Output | undefined;
       const isError = data.state === "refused" || data.state === "storage_failed" || result?.result.status === "failed" || result?.result.status === "cancelled";
-      const notifications = await runtime.notificationSummary();
+      const notifications = await notificationsAfterCall(() => runtime.notificationSummary());
       const action = result ? runtime.actions.find((entry) => entry.name === result.action) : undefined;
       const policyReminder = result?.progress ? formatPolicyReminder(data.survival as SurvivalStatus | undefined, result.progress.reflexActivity) : null;
       const markdown = result && action

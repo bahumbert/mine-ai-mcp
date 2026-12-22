@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
@@ -70,6 +71,24 @@ function fileOf(data: SqlBotData): string {
 function nextEvent(data: SqlBotData, event: "restarted" | "stopped"): Promise<void> {
   return new Promise((resolve) => data.on(event, () => resolve()));
 }
+
+// check-reads: src/**/*.ts
+test("the store worker's script takes in no package but zod and none of the action modules", async () => {
+  // The worker loads what this bundle holds: the game's client or its data tables there would be loaded twice per bot.
+  // The per-line gate rule (check 19) cannot see what an allowed import imports in turn.
+  // The project compiles without Bun's types: the one call used here is declared as used.
+  const { Bun } = globalThis as unknown as {
+    Bun: { build(options: { entrypoints: string[]; target: "bun"; metafile: true }): Promise<{ metafile: { inputs: object } }> };
+  };
+  const entry = fileURLToPath(new URL("./bot-data-worker-thread.ts", import.meta.url));
+  const inputs = Object.keys((await Bun.build({ entrypoints: [entry], target: "bun", metafile: true })).metafile.inputs);
+  assert.ok(inputs.some((input) => input.endsWith("operations/setup.ts")), "the operations are in the bundle");
+  const packages = new Set(inputs.flatMap((input) => /node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(input)?.[1] ?? []));
+  assert.deepEqual([...packages], ["zod"]);
+  // Outside src/bot-data: the freeze-watch sections the connection marks, and the plot rule (a leaf: check 19's allow line).
+  const outside = inputs.filter((input) => !/node_modules\/|src\/bot-data\//.test(input)).map((input) => input.slice(input.indexOf("src/")));
+  assert.deepEqual(outside.sort(), ["src/diagnostics/freeze-watch.ts", "src/world/plots.ts"]);
+});
 
 test("a persistent store runs on a worker and reads what earlier posts wrote", async (t) => {
   const data = await SqlBotData.open({ storage: { kind: "persistent", root: tmpRoot(t) }, identity, ...quiet });

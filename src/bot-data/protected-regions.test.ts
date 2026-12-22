@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import test from "node:test";
+import type { Worker } from "node:worker_threads";
 import { MAX_LANDS } from "../world/plots.js";
-import { persistentBotData, temporaryBotData } from "../test-support/bot-data.js";
+import { commitGate, persistentBotData, temporaryBotData, tmpfsDirectory } from "../test-support/bot-data.js";
+import { captureStderr } from "../test-support/stderr.js";
 import { ProtectedRegionStore, type PlotRegionRequest, type RegionRequest } from "./protected-regions.js";
-import type { SqlBotData } from "./sql-bot-data.js";
+import { BotDataWorkerLost, SqlBotData } from "./sql-bot-data.js";
 
 const house: RegionRequest = {
   dimension: "overworld", min: { x: -6, y: 63, z: -3 }, max: { x: 0, y: 70, z: 3 },
@@ -178,7 +178,7 @@ test("a farm or pen plot must share PLOT_CONTACT blocks of a side with its land"
 
 test("reload reads the regions another store on the same file wrote", async (t) => {
   // tmpfs (test-writing T3): the subject is what a second connection sees, not durability
-  const storage = persistentBotData(t, { directory: existsSync("/dev/shm") ? "/dev/shm" : tmpdir() });
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   using writer = storage.open("regions-reload");
   using reader = storage.open("regions-reload");
   const written = await ProtectedRegionStore.open(writer);
@@ -205,4 +205,35 @@ test("regions persist with bot data and are removed by id", async (t) => {
   assert.equal(await store.unprotect(1), null);
   assert.deepEqual(store.list().map((region) => region.regionId), [2]);
   assert.equal(reopened.read("SELECT created_by_bot_id FROM protected_regions")[0]?.created_by_bot_id, "Ayla");
+});
+
+test("a region write lost with its store worker reads the list again before it fails: it may have committed", async (t) => {
+  captureStderr(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
+  const gate = commitGate();
+  const workers: Worker[] = [];
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root: storage.root },
+    identity: { worldId: "regions-lost", scope: { kind: "shared" } },
+    commitHold: gate.commitHold,
+    onWorker: (worker) => workers.push(worker),
+  });
+  t.after(() => data.close());
+  const store = await ProtectedRegionStore.open(data);
+  // A row another connection wrote stands for one this store committed whose answer died with the worker.
+  using other = storage.open("regions-lost");
+  await (await ProtectedRegionStore.open(other)).protect(house);
+  const loseWrite = async (write: () => Promise<unknown>) => {
+    gate.arm();
+    const lost = assert.rejects(write(), BotDataWorkerLost);
+    await gate.killHeld(workers.at(-1)!);
+    await lost;
+  };
+
+  assert.deepEqual(store.list(), []);
+  await loseWrite(() => store.protect(farBox(2)));
+  assert.deepEqual(store.list().map((region) => region.label), [house.label]);
+  // The second death stops the store: the write still fails as lost, and the list stays as it was.
+  await loseWrite(() => store.protect(farBox(3)));
+  assert.deepEqual(store.list().map((region) => region.label), [house.label]);
 });

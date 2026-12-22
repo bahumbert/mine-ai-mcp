@@ -120,7 +120,8 @@ test("MCP accepts immediately, retains work across client reconnect, and deliver
 
 
 /** A server with one foreground task whose response row is written by `recordActionResponse`. */
-async function connectQuickTask(t: TestContext, recordActionResponse: (reply: unknown) => Promise<void>): Promise<Client> {
+async function connectQuickTask(t: TestContext, recordActionResponse: (reply: unknown) => Promise<void>,
+  notificationSummary = async () => ({ unreadCount: 0 })): Promise<Client> {
   const runner = new ActionRunner();
   const quick = defineAction({
     name: "test_quick", description: "Test work", inputSchema: z.object({}),
@@ -130,7 +131,7 @@ async function connectQuickTask(t: TestContext, recordActionResponse: (reply: un
   });
   const server = createMinecraftMcpServer({
     actions: [quick], run: runner.run, asyncActions: new AsyncActions(runner, runner.run),
-    notificationSummary: async () => ({ unreadCount: 0 }), recordActionRequest: async () => 1, recordActionResponse,
+    notificationSummary, recordActionRequest: async () => 1, recordActionResponse,
   }, "TestBot");
   const client = new Client({ name: "async-response", version: "1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -171,6 +172,19 @@ test("a foreground response row that fails to write leaves the reply standing an
   assert.equal((reply.structuredContent as { response: { data: { state: string } } }).response.data.state, "accepted");
   assert.equal(stderr.length, 1);
   assert.match(stderr[0] ?? "", /^\[mine-ai-mcp\] Call 1 log failed after response: /);
+});
+
+test("a foreground notice read lost with the store worker leaves the reply standing", async (t) => {
+  const stderr = captureStderr(t);
+  const client = await connectQuickTask(t, async () => {}, async () => { throw new Error("bot-data worker lost: exit code 1"); });
+  const reply = await client.callTool({
+    name: "test_quick", arguments: { submission_id: "notice", rationale: "Keep the reply of an accepted action." },
+  });
+
+  assert.notEqual(reply.isError, true);
+  assert.match(JSON.stringify(reply.content), /Action ID/);
+  assert.equal(stderr.length, 1);
+  assert.match(stderr[0] ?? "", /^\[mine-ai-mcp\] Notifications not read after the call: /);
 });
 
 test("initial waits return typed results or progress, deduplicate retries, and cancellation stops only the wait", async (t) => {

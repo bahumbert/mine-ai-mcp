@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Vec3 } from "vec3";
 import { unreadEventsPageQuery } from "../actions/read-recent-events/read-recent-events.js";
-import { readSqlQuery } from "../bot-data/index.js";
+import { querySqlQuery } from "../bot-data/index.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions } from "../test-support/fake-bot/index.js";
 import { captureStderr, settleWrites } from "../test-support/stderr.js";
@@ -19,7 +19,7 @@ function fixture(t: TestContext, options: FakeBotOptions = {}) {
   caveReader(harness.bot);
   const added = listenersAddedSince(harness.bot);
   const data = temporaryBotData({ botId: harness.bot.username });
-  const events = () => readSqlQuery(data, unreadEventsPageQuery.bind({ botId: harness.bot.username, readThroughEventId: 0, limit: 100 }));
+  const events = () => querySqlQuery(data, unreadEventsPageQuery.bind({ botId: harness.bot.username, readThroughEventId: 0, limit: 100 }));
   const watchers: ReturnType<typeof watchCaves>[] = [];
   const watcher = () => {
     const watched = watchCaves(harness.bot, data);
@@ -42,15 +42,15 @@ for (const health of [0, 1]) {
     const timers = f.clock.pendingGlobalTimers();
     const watched = f.watcher();
     const expected = health === 0 ? [] : ["cave_entered"];
-    assert.deepEqual(f.events().map((event) => event.type), expected);
+    assert.deepEqual((await f.events()).map((event) => event.type), expected);
     await f.clock.advance(5000);
-    assert.deepEqual(f.events().map((event) => event.type), expected);
+    assert.deepEqual((await f.events()).map((event) => event.type), expected);
     watched.stop();
     for (const event of ownedEvents) assert.equal(f.added(event), 0, event);
     assert.equal(f.clock.pendingGlobalTimers(), timers);
-    const count = f.events().length;
+    const count = (await f.events()).length;
     await f.clock.advance(10000);
-    assert.equal(f.events().length, count);
+    assert.equal((await f.events()).length, count);
     assert.equal(f.clock.pendingGlobalTimers(), timers);
   });
 }
@@ -59,19 +59,19 @@ test("initial open clears stale state, entering and leaving are sampled once at 
   const f = fixture(t, { position: { x: -0.2, y: 64.9, z: 0.8 } });
   using _timers = f.clock.install();
   const watched = f.watcher();
-  assert.deepEqual(f.events().map((event) => event.type), ["cave_left"]);
-  assert.deepEqual(f.events()[0]!.payload, { position: { x: -1, y: 64, z: 0 }, dimension: "overworld" });
+  assert.deepEqual((await f.events()).map((event) => event.type), ["cave_left"]);
+  assert.deepEqual((await f.events())[0]!.payload, { position: { x: -1, y: 64, z: 0 }, dimension: "overworld" });
   f.world.setCell(new Vec3(-1, 70, 0), "stone");
   await f.clock.advance(4999);
-  assert.equal(f.events().length, 1);
+  assert.equal((await f.events()).length, 1);
   await f.clock.advance(1);
-  assert.equal(f.events()[1]!.type, "cave_entered");
-  assert.equal(f.events()[1]!.observedAt, "1970-01-01T00:00:05.000Z");
+  assert.equal((await f.events())[1]!.type, "cave_entered");
+  assert.equal((await f.events())[1]!.observedAt, "1970-01-01T00:00:05.000Z");
   await f.clock.advance(5000);
-  assert.equal(f.events().length, 2, "a repeated true does not start another stay");
+  assert.equal((await f.events()).length, 2, "a repeated true does not start another stay");
   f.world.setCell(new Vec3(-1, 70, 0), "air");
   await f.clock.advance(5000);
-  assert.deepEqual(f.events().map((event) => event.type), ["cave_left", "cave_entered", "cave_left"]);
+  assert.deepEqual((await f.events()).map((event) => event.type), ["cave_left", "cave_entered", "cave_left"]);
   watched.stop();
 });
 
@@ -79,10 +79,10 @@ test("walking into a cave starts immediately there and leaving records the new f
   const f = fixture(t, { cells: { "0,70,0": "stone" } });
   using _timers = f.clock.install();
   const watched = f.watcher();
-  assert.equal(f.events()[0]!.type, "cave_entered");
+  assert.equal((await f.events())[0]!.type, "cave_entered");
   f.bot.entity.position.set(2.8, 64, 0.3);
   await f.clock.advance(5000);
-  assert.deepEqual(f.events()[1]!.payload, { position: { x: 2, y: 64, z: 0 }, dimension: "overworld" });
+  assert.deepEqual((await f.events())[1]!.payload, { position: { x: 2, y: 64, z: 0 }, dimension: "overworld" });
   watched.stop();
 });
 
@@ -90,19 +90,19 @@ test("unloaded feet stay unknown, including between a known cave and recovery", 
   const f = fixture(t, { loadedColumns: [] });
   using _timers = f.clock.install();
   const watched = f.watcher();
-  assert.equal(f.events().length, 0);
+  assert.equal((await f.events()).length, 0);
   f.world.setCell(new Vec3(0, 70, 0), "stone");
   await f.clock.advance(5000);
-  assert.equal(f.events()[0]!.type, "cave_entered");
+  assert.equal((await f.events())[0]!.type, "cave_entered");
   f.bot._client.emit("unload_chunk", { chunkX: 0, chunkZ: 0 });
   f.world.setCell(new Vec3(0, 64, 0), "void");
   await f.clock.advance(5000);
-  assert.equal(f.events().length, 1, "unknown never closes the stay");
+  assert.equal((await f.events()).length, 1, "unknown never closes the stay");
   f.world.setCell(new Vec3(0, 64, 0), "air");
   await f.clock.advance(5000);
-  assert.equal(f.events().length, 1, "recovered true continues the stay");
+  assert.equal((await f.events()).length, 1, "recovered true continues the stay");
   watched.stop();
-  assert.equal(f.events()[1]!.type, "cave_left");
+  assert.equal((await f.events())[1]!.type, "cave_left");
 });
 
 test("sampling continues when physics and server ticks stop", async (t) => {
@@ -115,7 +115,7 @@ test("sampling continues when physics and server ticks stop", async (t) => {
   f.world.setCell(new Vec3(0, 70, 0), "stone");
   await f.clock.advance(5000);
   assert.equal(f.bot.time.age, age);
-  assert.equal(f.events()[1]!.type, "cave_entered");
+  assert.equal((await f.events())[1]!.type, "cave_entered");
   watched.stop();
 });
 
@@ -125,16 +125,16 @@ test("respawn closes old coordinates and waits for arrival before reading new ge
   const watched = f.watcher();
   f.bot.game.dimension = "the_nether";
   f.bot.emit("respawn");
-  assert.deepEqual(f.events()[1]!.payload, { position: { x: 0, y: 64, z: 0 }, dimension: "overworld" });
+  assert.deepEqual((await f.events())[1]!.payload, { position: { x: 0, y: 64, z: 0 }, dimension: "overworld" });
   f.bot.emit("spawn");
   await f.clock.advance(5000);
-  assert.equal(f.events().length, 2, "spawn cannot bypass the arrival gate");
+  assert.equal((await f.events()).length, 2, "spawn cannot bypass the arrival gate");
   arrive(f.bot, 5.9, 74, 0.3);
-  assert.deepEqual(f.events()[2]!.payload, { position: { x: 5, y: 74, z: 0 }, dimension: "the_nether" });
-  assert.equal(f.events()[2]!.type, "cave_entered");
+  assert.deepEqual((await f.events())[2]!.payload, { position: { x: 5, y: 74, z: 0 }, dimension: "the_nether" });
+  assert.equal((await f.events())[2]!.type, "cave_entered");
   f.bot.emit("respawn");
   arrive(f.bot, 8, 74, 0);
-  assert.equal(f.events()[4]!.type, "cave_left", "same-dimension respawn resets geometry too");
+  assert.equal((await f.events())[4]!.type, "cave_left", "same-dimension respawn resets geometry too");
   watched.stop();
 });
 
@@ -144,16 +144,16 @@ for (const arrivalFirst of [false, true]) {
     using _timers = f.clock.install();
     const watched = f.watcher();
     f.bot.emit("death");
-    assert.equal(f.events()[1]!.type, "cave_left");
+    assert.equal((await f.events())[1]!.type, "cave_left");
     f.bot.game.dimension = "the_end";
     f.bot.emit("respawn");
     if (arrivalFirst) arrive(f.bot, 5, 74, 0);
     else f.bot.emit("spawn");
     await f.clock.advance(5000);
-    assert.equal(f.events().length, 2);
+    assert.equal((await f.events()).length, 2);
     if (arrivalFirst) f.bot.emit("spawn");
     else arrive(f.bot, 5, 74, 0);
-    assert.equal(f.events()[2]!.type, "cave_entered");
+    assert.equal((await f.events())[2]!.type, "cave_entered");
     watched.stop();
   });
 }
@@ -166,12 +166,12 @@ test("death closes at last sampled feet and no timer or forced move reopens unti
   await f.clock.advance(5000);
   f.bot.entity.position.set(7, 64, 0);
   f.bot.emit("death");
-  assert.deepEqual(f.events()[1]!.payload, { position: { x: 1, y: 64, z: 0 }, dimension: "overworld" });
+  assert.deepEqual((await f.events())[1]!.payload, { position: { x: 1, y: 64, z: 0 }, dimension: "overworld" });
   arrive(f.bot, 0, 64, 0);
   await f.clock.advance(5000);
-  assert.equal(f.events().length, 2);
+  assert.equal((await f.events()).length, 2);
   f.bot.emit("spawn");
-  assert.equal(f.events()[2]!.type, "cave_entered");
+  assert.equal((await f.events())[2]!.type, "cave_entered");
   watched.stop();
 });
 
@@ -184,7 +184,7 @@ for (const pending of ["death", "respawn"] as const) {
     f.bot.emit(pending);
     watched.stop();
     watched.stop();
-    assert.equal(f.events().length, 2);
+    assert.equal((await f.events()).length, 2);
     for (const event of ownedEvents) assert.equal(f.added(event), 0, event);
     assert.equal(f.clock.pendingGlobalTimers(), timers);
     f.data.close();
@@ -219,17 +219,17 @@ test("a failed sample is lost without retry, later transitions recover and failu
   fail = false;
   await f.clock.advance(5000);
   assert.equal(attempts, 2, "failed transitions advance observed state");
-  assert.equal(f.events().length, 0);
+  assert.equal((await f.events()).length, 0);
   f.world.setCell(new Vec3(0, 70, 0), "air");
   await f.clock.advance(5000);
-  assert.equal(f.events()[0]!.type, "cave_left");
+  assert.equal((await f.events())[0]!.type, "cave_left");
   fail = true;
   f.world.setCell(new Vec3(0, 70, 0), "stone");
   await f.clock.advance(5000);
   assert.equal(stderr.length, 2, "successful write resets failure deduplication");
   fail = false;
   watched.stop();
-  assert.equal(f.events()[1]!.type, "cave_left");
+  assert.equal((await f.events())[1]!.type, "cave_left");
 });
 
 test("failed closing write and throwing remover still finish cleanup once", async (t) => {
