@@ -1,4 +1,5 @@
 // What the bot lacks that an animal drops (food, a bed's wool) and the words that tell it (plan 2026-12-16-l6-explore-enough Task 8, spec D6).
+import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { bedNeedFires, findCaringNeeds, type BedSources } from "./caring-finders.ts";
 import type { FoodWay } from "./gathering/how-to-get.ts";
 import { carried } from "./gathering/stacks.ts";
@@ -48,8 +49,9 @@ export function foodFor(eats: readonly string[], inventory: BotSnapshot["invento
 
 /**
  * The food a breed line names for a kind (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2): the first carried food
- * of `eats`, else the first fetched one, else the first usable farmed one whose crop is the food itself, then any usable
- * farmed one. A farmed food is usable when its seed is fetched or carried. A `rare` or `none` food is never named, and a food
+ * of `eats` carried at `BREED_FOOD_MIN` or more, whatever its way (how rare it is matters to getting it, not to using it, s5 S2);
+ * else the first carried one that is not `rare` or `none`; else the first fetched one, else the first usable farmed one whose
+ * crop is the food itself, then any usable farmed one. A farmed food is usable when its seed is fetched or carried. A food
  * with no way in `ways` reads as fetched. `grows` is set when the named food is farmed. Null: no food to name, so no breed entry.
  */
 export function breedChoice(eats: readonly string[], inventory: BotSnapshot["inventory"], ways: ReadonlyMap<string, FoodWay>): { food: string; others: number; carried: number; grows?: { crop: string; seed: string } } | null {
@@ -58,7 +60,8 @@ export function breedChoice(eats: readonly string[], inventory: BotSnapshot["inv
     const way = wayOf(item);
     return way.way === "farm" && (way.seedFetch || carried(inventory, way.seed) > 0) ? way : null;
   };
-  const food = eats.find((item) => carried(inventory, item) > 0 && wayOf(item).way !== "rare" && wayOf(item).way !== "none")
+  const food = eats.find((item) => carried(inventory, item) >= BREED_FOOD_MIN)
+    ?? eats.find((item) => carried(inventory, item) > 0 && wayOf(item).way !== "rare" && wayOf(item).way !== "none")
     ?? eats.find((item) => wayOf(item).way === "fetch")
     ?? eats.find((item) => usableFarm(item)?.crop === item)
     ?? eats.find((item) => usableFarm(item) !== null);

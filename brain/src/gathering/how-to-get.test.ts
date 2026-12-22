@@ -2,9 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
+import { craftingBot, craftingRecipe, craftingRegistry } from "#src/test-support/crafting.ts";
+import { planCraftingFromInventory } from "#src/utils/craft-plan.ts";
+import { sourcesOf } from "#src/world/block-drops.ts";
 import { mobNotItemAnswer } from "#src/world/mob-drops.ts";
 import { livingWaysOf } from "#src/world/protected-animals.ts";
-import type { CraftingNeeds, DropSource, MobSource } from "../runtime-client.ts";
+import { breedChoice } from "../animal-uses.ts";
+import type { BotSnapshot, CraftingNeeds, DropSource, ItemCount, MobSource } from "../runtime-client.ts";
 import { type FakeRecipe, FakeRuntime } from "../testing.ts";
 import { FOOD_WAY_DEPTH, type FoodWay, foodWay, unknownItem } from "./how-to-get.ts";
 
@@ -268,4 +272,95 @@ test("a farm whose seed is planted from it resolves, each crop farmed from its s
     return blockSources.call(runtime, items);
   };
   assert.deepEqual(await foodWay(runtime, "x"), { way: "farm", crop: "x", seed: "s", seedFetch: false });
+});
+
+// ---- the real planner over the game's recipes and loot tables (plan 2026-12-22-level6-d-fixes-brain Task B4, s5 S1, S2) ----
+
+/**
+ * A hay bale is made of 9 wheat and wheat is made back from a bale (the 1.21.4 recipes), with a golden apple and sugar (made
+ * of sugar cane) beside them.
+ */
+const HAY_RECIPES = [
+  craftingRecipe("hay_block", 1, { wheat: 9 }, true),
+  craftingRecipe("wheat", 9, { hay_block: 1 }),
+  craftingRecipe("golden_apple", 1, { gold_ingot: 8, apple: 1 }, true),
+  craftingRecipe("sugar", 1, { sugar_cane: 1 }),
+];
+
+/** The crop and block facts `blockSources` gives the game's loot tables (a crop only planted, a wild block, both). */
+const onlyPlanted = (item: string) => {
+  const sources = sourcesOf(item, "1.21.4");
+  return sources.some((source) => source.planted) && !sources.some((source) => !source.planted);
+};
+const dropsItself = (item: string) => sourcesOf(item, "1.21.4").some((source) => !source.planted && source.block === item);
+
+/**
+ * The runtime's planner as `runtime-client.ts` maps it: `craft-plan.ts` runs on the crafting fake with the carried items and
+ * the explored (`seen`) counts, the loot tables behind its crop and own-block marks, and the game's block sources.
+ */
+class PlannedRuntime extends FakeRuntime {
+  constructor(
+    private readonly bag: Readonly<Record<string, number>>,
+    private readonly seenCounts: Readonly<Record<string, number>>,
+  ) {
+    super();
+  }
+
+  override async craftingNeeds(items: readonly ItemCount[]): Promise<CraftingNeeds> {
+    const targets = items.map(({ item, count }) => ({ ...craftingRegistry.itemsByName[item]!, count }));
+    const { plan } = planCraftingFromInventory(craftingBot(this.bag, true, HAY_RECIPES).bot, targets, {
+      seen: (item) => ({ count: this.seenCounts[item] ?? 0, nearest: null }),
+      cropOnly: onlyPlanted,
+      gatheredAsItself: dropsItself,
+    });
+    const recipes = plan.steps.map((step) => ({ result: step.item, ingredients: step.ingredients.map((ingredient) => ({ item: ingredient.item, count: ingredient.count })) }));
+    const complete = plan.status === "ready" || plan.status === "missing_materials";
+    return { status: plan.status, missing: plan.missingMaterials, ...(complete && { recipes }), ...(plan.ingredients && { ingredients: plan.ingredients }) };
+  }
+
+  override async blockSources(items: readonly string[]): Promise<Readonly<Record<string, readonly DropSource[]>>> {
+    return Object.fromEntries(items.map((item) => [item, sourcesOf(item, "1.21.4")]));
+  }
+}
+
+/** The breed line's food for a cow or a horse eating `eats`, with `carried` in the bag and `seen` explored. */
+async function breedFoodWith(eats: readonly string[], carried: Readonly<Record<string, number>>, seen: Readonly<Record<string, number>>) {
+  const runtime = new PlannedRuntime(carried, seen);
+  const ways = new Map<string, FoodWay>();
+  for (const food of eats) ways.set(food, await foodWay(runtime, food));
+  const inventory = Object.entries(carried).map(([name, count]) => ({ name, count, families: [] })) as BotSnapshot["inventory"];
+  return breedChoice(eats, inventory, ways);
+}
+
+test("wheat with a bale seen is fetched from the bale, never none: with none carried, and with 16 carried (s5 S1)", async () => {
+  // The seen bale is the route the planner names (hay_block, gathered and crafted back into wheat): a fetch, not a farm.
+  assert.deepEqual(await foodWay(new PlannedRuntime({}, { hay_block: 1 }), "wheat"), { way: "fetch" });
+  assert.deepEqual(await foodWay(new PlannedRuntime({ wheat: 16 }, { hay_block: 1 }), "wheat"), { way: "fetch" });
+});
+
+test("wheat with a bale carried and none in hand is fetched: the planner is ready from the carried bale, so get_items crafts it (s5 S1)", async () => {
+  assert.deepEqual(await foodWay(new PlannedRuntime({ hay_block: 1 }, {}), "wheat"), { way: "fetch" });
+});
+
+test("a cow's breed line keeps 16 wheat named: with no hay known (the farm form), with a bale seen, with a bale carried (s5 S1)", async () => {
+  assert.equal((await breedFoodWith(["wheat"], {}, {}))?.grows?.crop, "wheat");
+  assert.equal((await breedFoodWith(["wheat"], { wheat: 16 }, {}))?.carried, 16);
+  assert.equal((await breedFoodWith(["wheat"], { wheat: 16 }, { hay_block: 1 }))?.carried, 16);
+  assert.equal((await breedFoodWith(["wheat"], { wheat: 16, hay_block: 1 }, {}))?.carried, 16);
+});
+
+test("a cow's breed line with 0 wheat and a bale seen or carried names wheat as fetched, no farm grows (s5 S1)", async () => {
+  const seen = await breedFoodWith(["wheat"], {}, { hay_block: 1 });
+  assert.equal(seen?.food, "wheat");
+  assert.equal(seen?.grows, undefined);
+  const carried = await breedFoodWith(["wheat"], { hay_block: 1 }, {});
+  assert.equal(carried?.food, "wheat");
+  assert.equal(carried?.grows, undefined);
+});
+
+test("golden apples carried name the line: 4 name them, not sugar or the farm; 2 name them; 1 keeps the rare filter, so wheat (s5 S2)", async () => {
+  const eats = ["wheat", "sugar", "hay_block", "apple", "golden_apple"];
+  assert.equal((await breedFoodWith(eats, { golden_apple: 4 }, {}))?.food, "golden_apple");
+  assert.equal((await breedFoodWith(["wheat", "golden_apple"], { golden_apple: 2 }, {}))?.food, "golden_apple");
+  assert.equal((await breedFoodWith(["wheat", "golden_apple"], { golden_apple: 1 }, {}))?.food, "wheat");
 });

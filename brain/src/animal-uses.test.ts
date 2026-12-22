@@ -1,6 +1,7 @@
 // What a bot lacks (food, a bed's wool) and what an animal drops that fills it (plan 2026-12-16-l6-explore-enough Task 8).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { breedChoice, openNeeds, penClause, usesOf, type OpenNeeds } from "./animal-uses.ts";
 import type { BedSources } from "./caring-finders.ts";
 import type { FoodWay } from "./gathering/how-to-get.ts";
@@ -132,6 +133,17 @@ test("breedChoice: a pig whose foods are all own-seed farms with none carried is
   const ways = new Map<string, FoodWay>([["carrot", OWN_SEED_CARROT], ["potato", OWN_SEED_POTATO]]);
   assert.equal(breedChoice(["carrot", "potato"], NOTHING_CARRIED, ways), null);
   assert.deepEqual(breedChoice(["carrot", "potato"], carriedOf("carrot"), ways), { food: "carrot", others: 1, carried: 1, grows: { crop: "carrot", seed: "carrot" } });
+});
+
+test("breedChoice: a food carried at BREED_FOOD_MIN or more is named whatever its way; one carried below it keeps the way filter (s5 S2)", () => {
+  const ways = new Map<string, FoodWay>([["golden_apple", { way: "none" }], ["apple", RARE], ["wheat", WHEAT_FARM]]);
+  const holding = (name: string, count: number) => snapshotWith([{ name, count, families: [] }]).inventory;
+  assert.equal(breedChoice(["golden_apple", "wheat"], holding("golden_apple", BREED_FOOD_MIN - 1), ways)?.food, "wheat", "below the minimum: the filter applies");
+  assert.deepEqual(breedChoice(["golden_apple", "wheat"], holding("golden_apple", BREED_FOOD_MIN), ways), { food: "golden_apple", others: 1, carried: BREED_FOOD_MIN });
+  assert.deepEqual(breedChoice(["apple", "wheat"], holding("apple", BREED_FOOD_MIN), ways), { food: "apple", others: 1, carried: BREED_FOOD_MIN });
+  assert.equal(breedChoice(["apple", "wheat"], holding("apple", BREED_FOOD_MIN - 1), ways)?.food, "wheat", "a rare food below the minimum is never named");
+  const mixed = snapshotWith([{ name: "wheat", count: 1, families: [] }, { name: "golden_apple", count: BREED_FOOD_MIN, families: [] }]).inventory;
+  assert.equal(breedChoice(["wheat", "golden_apple"], mixed, ways)?.food, "golden_apple", "a food at the minimum wins over an earlier food held below it");
 });
 
 test("breedChoice: rare or none foods give no line, and a food missing from the ways (its read failed) is read as fetched", () => {
