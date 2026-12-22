@@ -227,21 +227,26 @@ test("the interrupted request returns with the [REFLEX_LIMIT] reason", async () 
 });
 
 test("a claim made on the physicsTick after a resume preempts the resumed action: one owner at a time", async () => {
-  const runner = new ActionRunner();
+  // Always yields a turn before it resumes (on its own, only once 8 ms of real time passed): the later order, every run.
+  const runner = new ActionRunner({ turnYield: { budgetMs: 0 } });
   const order: string[] = [];
   const attempts = { count: 0 };
+  let resume!: () => void;
+  const resumed = new Promise<void>((resolve) => { resume = resolve; });
   const action = resumableAction(async (request, context) => {
     attempts.count += 1;
     order.push(`attempt ${attempts.count} starts`);
     if (attempts.count === 1) await hangingUntilAborted()(request, context).catch(() => {});
-    else await hangingUntilAborted()(request, context).catch(() => order.push("attempt 2 stopped"));
+    else {
+      resume();
+      await hangingUntilAborted()(request, context).catch(() => order.push("attempt 2 stopped"));
+    }
     return { status: "succeeded" };
   });
   const running = runner.run(action, { block_name: "stone" });
   await flush();
   runner.claim("hunger_reflex", "[HUNGER]", async () => ({ value: "ate", continuation: { kind: "resume" as const } }));
-  // The next physicsTick is a macrotask: the resume has been entered by then.
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await Promise.race([resumed, running]);
   assert.equal(attempts.count, 2);
   assert.equal(runner.status().owner, "foreground");
   const second = runner.claim("hunger_reflex", "[HUNGER] again", async () => {

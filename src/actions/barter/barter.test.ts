@@ -196,7 +196,16 @@ test("a take during a reflex takeover is recorded at the resume", async (t) => {
     await new Promise<void>((resolve) => signal!.addEventListener("abort", () => resolve(), { once: true }));
     return { status: "stopped" as const, reason: "aborted", elapsedMs: 0 };
   }) as NavigationRuntime["navigate"] };
-  const runner = new ActionRunner();
+  // Always yields a turn before it resumes (on its own, only once 8 ms of real time passed): the later order, every run.
+  const runner = new ActionRunner({ turnYield: { budgetMs: 0 } });
+  // The first attempt never offers (its walk hangs), so this is the resumed one's offer, its wait for the piglin armed.
+  const activate = f.bot.activateEntity;
+  const offered = new Promise<void>((resolve) => {
+    f.bot.activateEntity = async (target) => {
+      await activate(target);
+      setImmediate(resolve);
+    };
+  });
   const pending = runner.run(runnerAction({ ...f, navigation }), request());
   await turn();
   const claim = runner.claim("hostile_reflex", "move away", async () => {
@@ -206,7 +215,8 @@ test("a take during a reflex takeover is recorded at the resume", async (t) => {
     return { value: null, continuation: { kind: "resume" as const } };
   });
   assert.equal(claim.kind, "claimed");
-  await turn();
+  await Promise.race([offered, pending]);
+  assert.equal(f.offers(), 1, "the resumed attempt offers gold");
   f.complete();
   const output = await pending;
   if (!("barter" in output.result)) throw new Error("expected barter evidence");
