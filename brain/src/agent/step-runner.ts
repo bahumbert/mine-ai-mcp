@@ -56,7 +56,7 @@ interface StepRunnerHost {
   readonly soil: TillFacts;
   /** When each player (lower case) last said anything. */
   readonly lastHeard: ReadonlyMap<string, number>;
-  progress(work: Work, fact: string): void;
+  progress(work: Work, fact: string, now?: true): void;
   journalState(step: string | null): void;
   runSignal(): AbortSignal;
   neededWork(work: Work): Work;
@@ -326,9 +326,9 @@ export class StepRunner {
       alive: gain.alive,
       ...(requester !== null && { heardFrom: () => this.host.lastHeard.get(requester.toLowerCase()) ?? started }),
       // Only an order is narrated (owner, 2026-10-02); its own goals show in the monitor.
-      ...(requester !== null && { progress: (fact: string) => {
+      ...(requester !== null && { progress: (fact: string, now?: true) => {
         gain.alive();
-        this.host.progress(work, fact);
+        this.host.progress(work, fact, now);
       } }),
     };
   }

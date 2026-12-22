@@ -92,8 +92,8 @@ export interface SkillContext {
   readonly landSurvey?: LandSurvey;
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
-  /** Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}). */
-  readonly progress?: (fact: string) => void;
+  /** Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}); `now` asks for the line at once, whatever the narration cadence (a body stopped a build). */
+  readonly progress?: (fact: string, now?: true) => void;
   /** Told where a fetch is travelling to (a place it saw the block), and null when it arrived or gave up: getting nearer counts as progress for the no-gain stop. */
   readonly heading?: (target: { readonly x: number; readonly z: number } | null) => void;
   /** Told that the step is alive without doing anything the brain can see (a follower holding beside a player who stands still): resets the silence limit. */

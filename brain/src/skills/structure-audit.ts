@@ -11,9 +11,26 @@ export function sameCell(left: Cell, right: Cell): boolean {
 /** The part of `build_structure`'s audit that names the cells it left refused (src/actions/build-structure/contract.ts `left`). */
 const refusedAuditSchema = z.object({
   structure: z.object({
-    left: z.array(z.object({ reason: z.string(), count: z.number(), named: z.array(z.object({ x: z.number(), y: z.number(), z: z.number(), cause: z.string().optional() })) })),
+    left: z.array(z.object({ reason: z.string(), count: z.number(), named: z.array(z.object({ x: z.number(), y: z.number(), z: z.number(), cause: z.string().optional(), detail: z.string().optional() })) })),
   }),
 });
+
+/**
+ * The detail of the first named cell of a refused group whose cause is `entity` (a player or a mob in the cell), when
+ * the build is not short of blocks (a missing block is the cause, whatever a body stands in); null otherwise. A policy,
+ * route or placement cell is not this.
+ */
+export function bodyRefusalDetail(result: Readonly<Record<string, unknown>> | undefined): string | null {
+  const parsed = refusedAuditSchema.safeParse(result);
+  if (!parsed.success) return null;
+  if (parsed.data.structure.left.some((group) => group.reason === "block_not_carried")) return null;
+  for (const group of parsed.data.structure.left) {
+    if (group.reason !== "refused") continue;
+    const detail = group.named.find((cell) => cell.cause === "entity")?.detail;
+    if (detail !== undefined && detail !== "") return detail;
+  }
+  return null;
+}
 
 /**
  * The cells a `build_structure` audit says were refused for good: by policy (named ones only: the runtime names a few

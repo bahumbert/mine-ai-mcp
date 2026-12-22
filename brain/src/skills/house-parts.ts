@@ -10,7 +10,7 @@ import { carried } from "../gathering/stacks.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { areaKey, type Position } from "../runtime-client.ts";
 import { getItems } from "./get-items.ts";
-import { auditSuffix, refusedCells, sameCell, wantsFooting, type Cell } from "./structure-audit.ts";
+import { auditSuffix, bodyRefusalDetail, refusedCells, sameCell, wantsFooting, type Cell } from "./structure-audit.ts";
 
 /** The game's door blocks, every wood and metal (iron doors included). */
 export const DOORS_TAG = "doors";
@@ -152,6 +152,10 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
       // refused again on a resume is the one that would be refused for good, so the site is given up.
       // A stop that is no refusal keeps the cells an earlier one named (refusal A, a tool failure, refusal A again is a repeat).
       const refused = refusedCells(outcome.result);
+      // A body in a cell stops the part: the players hear it now, not only at the end of the build. Not when a lost tool
+      // stopped it (the body is then no more than a cell in the audit).
+      const blocked = lost.status === "none" ? bodyRefusalDetail(outcome.result) : null;
+      if (blocked !== null) context.progress?.(`I stopped building ${options.told ?? what}: ${blocked}`, true);
       options.leave(Math.min(index, plan.batches.length - 1), refused.length > 0 ? refused : undefined);
       const repeated = options.again !== "" && refused.some((cell) => options.refusedBefore?.some((before) => sameCell(before, cell)) === true);
       if (repeated) options.abandon?.();
