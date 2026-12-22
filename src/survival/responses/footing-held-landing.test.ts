@@ -313,3 +313,19 @@ for (const rate of [20, 10]) test(`the reflex claims on the first tick after the
     assert.equal(save.mock.calls.length, 1);
   } finally { save.mockRestore(); }
 });
+
+// The door's cells are replaced: the landing cell (feet at -57) or the cell over it (head, -56) holds the hazard.
+for (const [name, cells] of [
+  ["fire at the feet", { "4,-57,-1": "fire", "4,-56,-1": "air" }],
+  ["lava at the feet", { "4,-57,-1": "lava", "4,-56,-1": "air" }],
+  ["a cactus at the feet", { "4,-57,-1": "cactus", "4,-56,-1": "air" }],
+  ["lava at the head", { "4,-57,-1": "air", "4,-56,-1": "lava" }],
+] as const) {
+  test(`held forward, a landing with ${name} is not safe: the save is owed`, async () => {
+    await using scene = await jump({ cells: doorCells((door) => Object.assign(door, cells)) });
+    scene.hold("forward");
+    scene.fly(PEAK);
+    scene.fly(T10);
+    assert.equal(scene.recovery.needed, true);
+  });
+}

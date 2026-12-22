@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import type { WorldView } from "../../navigation/world/world.js";
-import { footprintColumns } from "../../world/player-physics.js";
+import { footprintColumns, PLAYER_STANDING_HEIGHT } from "../../world/player-physics.js";
 
 /** The fall the game forgives: no damage for a landing this far below the peak. */
 export const SAFE_FALL = 3;
@@ -85,17 +85,26 @@ function flownToGround(bot: Bot, world: Pick<WorldView, "blockAt">, peakY: numbe
     engine.simulatePlayer(state, blocks);
     if (unloaded || state.isInWater || state.isInLava || peakY - state.pos.y > SAFE_FALL) return false;
     // The first grounded state ends it: the engine's ground branch writes the attributes it shares with the bot.
-    if (state.onGround) return !hurtsToStandOn(world, state.pos);
+    if (state.onGround) return !isUnsafeLanding(world, state.pos);
   }
   return false;
 }
 
-/** A block under the body's footprint that damages it, or a cell there that cannot be read. */
-function hurtsToStandOn(world: Pick<WorldView, "blockAt">, feet: Vec3): boolean {
-  const y = Math.floor(feet.y - 0.001);
+/**
+ * True when a landing at these feet owes the save: the support under the footprint is unloaded, damaging or lava, or a
+ * cell the body fills (the feet's cell up to the head's) is unloaded, damaging, lava or holds a liquid.
+ */
+function isUnsafeLanding(world: Pick<WorldView, "blockAt">, feet: Vec3): boolean {
+  const support = Math.floor(feet.y - 0.001);
+  const bodyBottom = Math.floor(feet.y);
+  const bodyTop = Math.floor(feet.y + PLAYER_STANDING_HEIGHT - 0.001);
   for (const { x, z } of footprintColumns(feet)) {
-    const block = world.blockAt(x, y, z);
+    const block = world.blockAt(x, support, z);
     if (block.kind !== "loaded" || block.traits.damaging || block.traits.liquid === "lava") return true;
+    for (let y = bodyBottom; y <= bodyTop; y++) {
+      const inside = world.blockAt(x, y, z);
+      if (inside.kind !== "loaded" || inside.traits.damaging || inside.traits.liquid !== null) return true;
+    }
   }
   return false;
 }

@@ -5,8 +5,9 @@ import { Vec3 } from "vec3";
 import { createNavigateAction } from "../../actions/navigate/navigate.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { createFakeBot, createFakeClock, type FakeCell } from "../../test-support/fake-bot/index.js";
-import { movementStep, snap, stepUpStep } from "../../test-support/navigation.js";
+import { executeBotMovement, movementStep, snap, stepUpStep } from "../../test-support/navigation.js";
 import { createNavigationRuntime } from "../index.js";
+import { MineflayerBot, mineflayerBotSurface } from "../mineflayer/bot.js";
 import { createMovementController, type MovementTick } from "./movement-controller.js";
 
 function running(tick: MovementTick) {
@@ -21,6 +22,20 @@ test(`a settled step up that landed one sixteenth under its node does not jump a
   const controller = createMovementController(stepUpStep("up", 0, 1), snap({ position: at(0.5, 62.9375) }), { end: "settled" }, 0.6);
   assert.equal(controller.initialControls.jump, true);
   assert.equal(running(controller.advance(snap({ position: at(x, 63.9375), velocity: { x: 0.11, y: 0, z: 0 } }))).jump, false);
+});
+
+// The other way onto the destination's floor: lifted off a lower one, down beside the column (a knock), no hop there.
+test("a step up that came down beside its destination, higher than the floor it left, does not jump again", () => {
+  const controller = createMovementController(stepUpStep("up", 0, 1), snap({ position: at(0.5, 62.9375) }), { end: "settled" }, 0.6);
+  running(controller.advance(snap({ position: at(0.5, 63.4), onGround: false })));
+  assert.equal(running(controller.advance(snap({ position: { x: 0.5, y: 63.9375, z: 1.5 } }))).jump, false);
+});
+
+// Float: -2.3 + 0.3 is above -2, so a body against that face must still not count as standing in the column past it.
+for (const [where, from, to, x] of [["x 0", -1, 0, -0.2999999999999999], ["x -2", -3, -2, -2.3], ["x 2, walking -x", 2, 1, 2.3]] as const)
+test(`a step up from deep snow, the body touching the tread at ${where}, still jumps`, () => {
+  const controller = createMovementController(stepUpStep("up", from, to), snap({ position: at(x, 63.625) }), { end: "settled" }, 0.6);
+  assert.equal(controller.initialControls.jump, true);
 });
 
 test("a drop that stalled on the edge of farmland is pushed again", () => {
@@ -114,8 +129,17 @@ test("out of water onto a floor one sixteenth under its node, the jump is releas
   // Farmland under water deep enough to count: the body is still a swimmer, moving and at rest.
   assert.equal(running(controller.advance(snap({ position: at(1.45, 63.9375), isInWater: true }))).jump, true);
   assert.equal(running(controller.advance(snap({ position: at(1.5, 63.9375), isInWater: true }))).jump, true);
+  // Out of the water in the air first: a dry landing one sixteenth under the node counts only after that lift.
+  running(controller.advance(snap({ position: at(1.45, 63.7), onGround: false })));
   assert.equal(running(controller.advance(snap({ position: at(1.45, 63.9375), velocity: { x: 0.11, y: 0, z: 0 } }))).jump, false);
   assert.equal(controller.advance(snap({ position: at(1.5, 63.9375) })).kind, "arrived");
+});
+
+test("out of water onto a floor one sixteenth under its node with no lift, the step up keeps its jump", () => {
+  const wet = snap({ position: at(0.5, 63.4), isInWater: true, onGround: false });
+  const controller = createMovementController(stepUpStep("out", 0, 1), wet, { end: "settled" }, 0.6);
+  // Walked onto the floor without an airborne tick: the body has not left the ground, so the jump is still held.
+  assert.equal(running(controller.advance(snap({ position: at(1.45, 63.9375), velocity: { x: 0.11, y: 0, z: 0 } }))).jump, true);
 });
 
 /** A level farm with one water cell at x 0. */
@@ -146,4 +170,84 @@ test(`a cancel in the air over the farmland, ${how}, lands once and holds no con
   assert.equal(walk.falls.length, 1, `landings ${JSON.stringify(walk.falls)}`);
   assert.ok(walk.falls[0] <= 1, `the landing fell ${walk.falls[0]}`);
   assert.deepEqual([walk.jump, walk.forward], [false, false]);
+});
+
+/** A floor of snow `low` at x <= 0 and a stone floor under `top` from x 1 on: the step from the one onto the other. */
+function snowStep(low: FakeCell, top: FakeCell): Record<string, FakeCell> {
+  const cells: Record<string, FakeCell> = {};
+  for (let x = -3; x <= 4; x++) for (let z = -2; z <= 2; z++) {
+    if (x >= 1) { cells[`${x},63,${z}`] = "stone"; cells[`${x},64,${z}`] = top; } else cells[`${x},63,${z}`] = low;
+  }
+  return cells;
+}
+const snow = (layers: number): FakeCell => ({ name: "snow", properties: { layers } });
+
+// Deep snow under the takeoff: the body stands half a block under its node before it jumps, so the jump is owed until it has left the ground.
+for (const rate of [20, 10])
+for (const [lowLayers, lowHeight, topLayers] of [[6, 0.625, 4], [6, 0.625, 5], [7, 0.75, 4], [7, 0.75, 5]] as const)
+test(`a step up from ${lowLayers} snow layers onto ${topLayers} arrives, at ${rate} tps`, async () => {
+  const { bot, clock } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate },
+    simulatePhysics: true, groundY: 62, position: new Vec3(-1.5, 63 + lowHeight, 0.5), cells: snowStep(snow(lowLayers), snow(topLayers)) });
+  using _timers = clock.install();
+  await using runtime = createNavigationRuntime(bot);
+  const walk = await clock.settle(new ActionRunner().run(createNavigateAction(bot, runtime),
+    { x: 3, z: 0, near_y: 64, range: 1, dig: false, scaffold: false }), 60_000);
+  assert.equal(walk.result.status, "succeeded");
+});
+
+test("a step up that begins in the air jumps again when it lands on its node's floor", () => {
+  const controller = createMovementController(stepUpStep("up", 0, 1), snap({ position: at(0.5, 63.6), onGround: false }), { end: "settled" }, 0.6);
+  assert.equal(running(controller.advance(snap({ position: at(0.5, 63.9375) }))).jump, true);
+});
+
+/**
+ * One step up from x 0 to x 1, run by the real actuator on the game's physics. Returns how the step ended and the height
+ * of each touchdown; `lifts` counts the times the body left the ground upwards. `velocity`: the step is handed a body in
+ * the air. `knock`: a zombie's hit cuts the first lift.
+ */
+async function oneStepUp(cells: Record<string, FakeCell>, groundY: number, start: Vec3, ticksPerSecond: number,
+  { velocity, knock = false }: { velocity?: Vec3; knock?: boolean } = {}) {
+  const { bot, clock, combat } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond },
+    simulatePhysics: true, groundY, position: start, cells,
+    entities: knock ? { 2: { name: "zombie", position: new Vec3(2.5, 65, 0.5) } } : {} });
+  using _timers = clock.install();
+  bot.entity.onGround = velocity === undefined;
+  if (velocity) bot.entity.velocity.update(velocity);
+  let ground = bot.entity.onGround, last = start.y, lifts = 0, knocked = false;
+  const landings: number[] = [];
+  const watch = () => {
+    const { y } = bot.entity.position;
+    if (ground && !bot.entity.onGround && y > last) lifts++;
+    if (!ground && bot.entity.onGround) landings.push(y);
+    ground = bot.entity.onGround;
+    last = y;
+    if (knock && !knocked && !ground) { knocked = true; combat.hurtBot(1, 2); }
+  };
+  bot.on("physicsTick", watch);
+  const step = await clock.settle(executeBotMovement(new MineflayerBot(mineflayerBotSurface(bot), { revision: 1 }), stepUpStep("up", 0, 1), { end: "settled" }), 30_000);
+  bot.off("physicsTick", watch);
+  return { kind: step.kind, landings, lifts };
+}
+
+for (const rate of [20, 10])
+test(`a first jump cut by a knock that lands the body back on a deep-snow takeoff floor jumps again and arrives, at ${rate} tps`, async () => {
+  const walk = await oneStepUp(snowStep(snow(6), snow(4)), 62, new Vec3(0.5, 63.625, 0.5), rate, { knock: true });
+  assert.equal(walk.landings[0], 63.625, "the knock did not land the body back on the takeoff floor");
+  // The end on the upper snow (64.375) takes a second jump: the rise from 63.625 is more than a walked step.
+  assert.deepEqual([walk.kind, walk.landings.at(-1)], ["completed", 64.375]);
+});
+
+// Pressed against the tread the body only touches the destination's column: it is not on that floor and owes its jump.
+test("a step up from deep snow, pressed against its tread, jumps and arrives", async () => {
+  const walk = await oneStepUp(snowStep(snow(6), snow(4)), 62, new Vec3(0.7, 63.625, 0.5), 20);
+  assert.deepEqual([walk.kind, walk.landings.at(-1)], ["completed", 64.375]);
+});
+
+// Handed over in the air (a knock, a drop): the touchdown on the farmland is the landing, not a new takeoff.
+for (const rate of [20, 10])
+for (const [where, x] of [["in the target column", 1.2], ["on the lip", 0.8]] as const)
+test(`a step up that begins in the air and lands on the farmland ${where} does not hop, at ${rate} tps`, async () => {
+  const walk = await oneStepUp(twoRows("farmland"), 61, new Vec3(x, 64.3, 0.5), rate, { velocity: new Vec3(0.12, -0.1, 0) });
+  assert.equal(walk.landings[0], 63.9375, "the body did not land on the farmland");
+  assert.deepEqual([walk.kind, walk.lifts], ["completed", 0]);
 });

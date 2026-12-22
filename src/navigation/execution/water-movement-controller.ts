@@ -27,6 +27,8 @@ export class WaterMovementController implements MovementController {
   readonly #target: Position3;
   #ticks = 0;
   #depthTicks = 0;
+  /** Set once the body has been out of the water in the air: the step up's landing counts from then on. */
+  #airborneOutOfWater = false;
 
   constructor(
     readonly step: PlannedStep,
@@ -68,8 +70,12 @@ export class WaterMovementController implements MovementController {
     // Surface only as far as the destination ceiling permits. Lifting into
     // its edge pins a swimmer in the adjoining falling column indefinitely.
     // At a solid ledge, release once the feet clear it to avoid a second hop.
-    // Out of the water, grounded at the target height or within half a block under it (farmland): no more jumping.
-    const ashore = snapshot.onGround && !snapshot.isInWater && position.y > this.#target.y - 0.5;
+    // Out of the water, grounded at the target height or within half a block under it (farmland): no more jumping. A
+    // step up keeps its jump until its body has come out of the water in the air, so a floor under the node is not
+    // taken for the landing before the body has left the water.
+    if (!snapshot.isInWater && !snapshot.onGround) this.#airborneOutOfWater = true;
+    const risenAshore = this.step.kind !== "step_up" || this.#airborneOutOfWater;
+    const ashore = risenAshore && snapshot.onGround && !snapshot.isInWater && position.y > this.#target.y - 0.5;
     const jump = this.execution.swimDepth === undefined
       ? !ashore && position.y < this.#target.y + (this.step.kind === "step_up" ? 0 : this.waterRise)
       : this.execution.swimGrounded && position.y >= this.execution.swimDepth - 0.05
