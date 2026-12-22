@@ -50,7 +50,8 @@ export class RoomSurvey {
 
   /**
    * A step ended at `end`, begun at `start` (the bot's place when the step was chosen) with the farms known then. A farm step with
-   * no `beside` or `side` that tends a known farm (its dimension, within FARM_RANGE of `start`: farm-skill's rule) moves no ground.
+   * no `beside` or `side` that tends a known farm (its dimension, within FARM_RANGE of `start`: farm-skill's rule) moves no ground
+   * outside the land's plots: a growth works inside the farm's plot, and a new farm's plot drops the counts when it is reserved.
    */
   stepEnded(step: Step, start: { readonly position: Position; readonly dimension: string }, end: Position, farms: readonly KnownFarm[]): void {
     const tended = step.skill === "farm" && step.beside === undefined && step.side === undefined && farmsInReach(farms, start.position, start.dimension).length > 0;

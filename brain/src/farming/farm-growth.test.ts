@@ -2,6 +2,9 @@
  * Tests of `tendPlot` (plan 2026-12-21-farm-grows Task G1a): whether a tend planted its ring, so a growth step can tell
  * a grown tend from one that only left seeds out. `made.remember` is `"if-grown"` in most rows: the farm is remembered
  * only when the tend grew it (spec D2); the default `"always"` remembers any tend that answered, as before.
+ *
+ * The growth after a tend (plan Task G1b) is tested in `farm-growth-ring.test.ts` (the growth) and
+ * `farm-growth-stops.test.ts` (its stops and failures), over the scene of `farm-growth-scene.test.ts`.
  */
 import assert from "node:assert/strict";
 import test from "node:test";

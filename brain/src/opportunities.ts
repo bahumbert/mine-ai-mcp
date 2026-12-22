@@ -5,6 +5,7 @@ import type { BlockRole } from "./building/blueprint.ts";
 import { PEN_SIZES } from "./building/pen.ts";
 import { penBillCounts } from "./building/pen-parts.ts";
 import type { CheapHouse } from "./building/materials.ts";
+import { carriesFamily } from "./inventory-room.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
@@ -120,7 +121,7 @@ function noFarm(facts: OpportunityFacts): Opportunity[] {
   if (!facts.ownHome || facts.farms.length > 0) return [];
   const inventory = facts.snapshot.inventory;
   const missing = [
-    ...(inventory.some((stack) => stack.name.endsWith("_hoe")) ? [] : ["no hoe"]),
+    ...(carriesFamily(inventory, "hoe") ? [] : ["no hoe"]),
     ...(inventory.some((stack) => stack.name === "bucket" || stack.name === "water_bucket") ? [] : ["no bucket"]),
   ];
   const carried = missing.length === 0 ? "" : `; you carry ${missing.join(", ")}`;

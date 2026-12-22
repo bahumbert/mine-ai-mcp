@@ -123,6 +123,15 @@ test("a new farm is protected, leveled, watered from a filled bucket, tilled and
   assert.ok(facts.some((fact) => /fetching water/u.test(fact)), facts.join(" | "));
 });
 
+test("of two known farms in reach, the nearest is tended, not the first remembered (plan 2026-12-21-farm-grows n1)", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }], { x: 7.5, y: 64, z: 0.5 }, new FakeRuntime(), false);
+  const farmAt = (x: number): KnownFarm => ({ crop: "wheat_seeds", size: 3, centre: { x, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } });
+  const result = await runStep({ skill: "farm" }, contextFor(runtime, { farms: [farmAt(0), farmAt(8)] }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const tend = runtime.submitted.find((call) => call.tool === "tend_crops")!.input;
+  assert.deepEqual([tend.x1, tend.x2], [7, 9]);
+});
+
 test("a new farm with no size is 3x3: one tend over its 3 cells, 8 planted (spec D2)", async () => {
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 30 }, { name: "water_bucket", count: 1 }]);
   const remembered: KnownFarm[] = [];

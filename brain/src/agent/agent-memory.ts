@@ -30,7 +30,7 @@ const KNOWN_PLACES = 8;
 /** Outcomes of its own objectives remembered for the goal tier. */
 const OWN_MEMORY = 5;
 /** Farms it remembers and every tier sees. */
-const KNOWN_FARMS = 4;
+export const KNOWN_FARMS = 4;
 /** What uses of an item on an animal gave, kept by (animal, item): the newest of each is what it knows. */
 const KNOWN_ANIMAL_USES = 8;
 /** Activity records read back at start: more than an hour of steps. */

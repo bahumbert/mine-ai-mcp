@@ -114,7 +114,8 @@ test("no farm yet says what a new one takes and which of the hoe and the bucket 
   const none = texts(settled({ farms: [] }));
   assert.deepEqual(none, ["(farming) you have no farm yet: a new one takes a hoe, a bucket for its water and seeds to plant (wheat_seeds come from breaking grass); you carry no hoe, no bucket; get_items fetches what is missing, then farm"]);
   const ready = settled({ farms: [] });
-  const inventory = [...ready.snapshot.inventory, { name: "stone_hoe", count: 1 }, { name: "water_bucket", count: 1 }];
+  // The runtime reports each stack's families: a hoe is found by them, not by its name (a datapack's item of the hoes tag).
+  const inventory = [...ready.snapshot.inventory, { name: "iron_sickle", count: 1, families: ["hoe"] }, { name: "water_bucket", count: 1 }];
   assert.match(texts({ ...ready, snapshot: { ...ready.snapshot, inventory } })[0]!, /seeds to plant \(wheat_seeds come from breaking grass\); get_items/u);
   assert.deepEqual(texts(settled({ farms: [], ownHome: false })), []);
 });
