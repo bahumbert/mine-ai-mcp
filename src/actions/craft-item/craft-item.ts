@@ -424,14 +424,16 @@ export function beginCraftItem(
     );
     // The batch's baseline was taken after placement. Restore the caller's baseline
     // and final count without counting the recovered table as newly crafted output.
+    // A station used where it stands was never carried: nothing was placed, spent or recovered.
     if (result.workstation) {
+      const { standing, recovered, block, position } = result.workstation;
       for (const item of result.craft.items) {
-        if (item.item !== result.workstation.block) continue;
+        if (item.item !== block) continue;
         item.inventoryBefore = tablesBefore;
         item.inventoryAfter = carriedCount(bot, item.item);
-        item.usedForWorkstation = result.workstation.recovered ? 0 : 1;
+        item.usedForWorkstation = standing || recovered ? 0 : 1;
       }
-      result.craft.craftingTablePlaced = result.workstation.position;
+      if (!standing) result.craft.craftingTablePlaced = position;
     }
     return result;
   };

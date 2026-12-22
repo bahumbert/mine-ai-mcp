@@ -12,16 +12,18 @@ import {
 } from "../world/nearby-placement.js";
 import { homePlotAt } from "../world/protected-regions.js";
 import type { WorldBlock } from "../world/placement.js";
+import { SMELTING_STATION } from "../world/workstations.js";
 import { collectBlock } from "./collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "./collect-block/contract.js";
 import type { ActionContext, ActionResult } from "./action.js";
+import { approachInSight, type SightWalk } from "./block-in-sight.js";
 import { recoverWorkstationDrop, type DropClock } from "./workstation-drop.js";
 
 export const temporaryWorkstationInputSchema = z
   .boolean()
   .optional()
   .describe(
-    "Place a workstation already in inventory for this call, then collect it before returning; one set down inside your home plot stays there for later use. Fails if none is carried. Cancellation can leave the workstation behind.",
+    "Use a workstation for this call. At home, a crafting table or furnace already standing on the home plot is used where it stands, and nothing is placed. Otherwise a workstation already in inventory is placed for this call and collected before returning; one set down inside your home plot stays there for later use. Fails if none is standing on the home plot or carried. Cancellation can leave the workstation behind.",
   );
 
 export const workstationEvidenceSchema = z.strictObject({
@@ -30,6 +32,8 @@ export const workstationEvidenceSchema = z.strictObject({
   recovered: z.boolean(),
   /** True when the station was set down inside the bot's home plot and left there for later use (not picked up). */
   keptAtHome: z.boolean().optional(),
+  /** True when the call used a station that already stood on the home plot: nothing was placed for it. */
+  standing: z.boolean().optional(),
 });
 
 type WorkstationEvidence = z.output<typeof workstationEvidenceSchema>;
@@ -45,6 +49,43 @@ export interface WorkstationOperations {
     position: WorkstationEvidence["position"],
     context: ActionContext,
   ): Promise<ActionResult>;
+  /**
+   * Walks the bot to see a standing block of this name that it may use (a station left at home); true when the walk ends in
+   * sight of it. `fresh` is a choice made for this call (not a block this request already used): then a furnace that holds
+   * any item is not taken, since a stranger's items refuse the load. Without it no standing station is used.
+   */
+  seeStanding?(block: WorldBlock, context: ActionContext, fresh: boolean): Promise<boolean>;
+}
+
+/**
+ * The standing station each request already used, by its own hold: a resumed attempt goes back to it first (a reflex that
+ * aborted a smelt left the request's input and fuel in it). Never a placement: a standing block is never picked up.
+ */
+const standingKept = new WeakMap<OwnPlacement, Vec3>();
+
+/** Whether the bot stands in its own home plot: a station it sets down there stays for later (Task 14a). */
+function atHomePlot(bot: Bot): boolean {
+  return homePlotAt(bot, bot.entity.position.floored()) !== null;
+}
+
+/**
+ * The nearest standing block of `name` inside the bot's own home plot, when the bot stands in that plot: a station set down
+ * there stays for later use (plan 2026-12-21-land-plots-w3 Task 14b). Null when the bot is not at home or none stands there.
+ */
+export function standingStationAtHome(bot: Bot, name: string): WorldBlock | null {
+  const plot = homePlotAt(bot, bot.entity.position.floored());
+  const id = bot.registry.blocksByName[name]?.id;
+  if (!plot || id === undefined) return null;
+  const { min, max } = plot;
+  const centre = new Vec3(Math.floor((min.x + max.x) / 2), Math.floor((min.y + max.y) / 2), Math.floor((min.z + max.z) / 2));
+  // Half the plot's diagonal reaches each of its corners from the centre.
+  const reach = Math.ceil(Math.hypot(max.x - min.x, max.y - min.y, max.z - min.z) / 2);
+  const origin = bot.entity.position;
+  const [nearest] = bot
+    .findBlocks({ matching: id, point: centre, maxDistance: reach, count: 64 })
+    .filter((position) => homePlotAt(bot, position)?.regionId === plot.regionId)
+    .sort((a, b) => a.distanceTo(origin) - b.distanceTo(origin));
+  return nearest ? bot.blockAt(nearest) : null;
 }
 
 export function workstationOperations(
@@ -91,6 +132,19 @@ export function workstationOperations(
       const drop = await recoverWorkstationDrop(bot, navigation, name, position, carriedBefore, context, { clock: dropClock });
       return drop.status === "succeeded" ? drop : { ...drop, error: `${drop.error} (${collected.error})` };
     },
+    seeStanding: async (block, context, fresh) => {
+      const walk: SightWalk = (goal, { allowDigging }) =>
+        navigation.navigate({ movements: createMovements(bot, allowDigging ? undefined : { allowDigging: false }), goal, signal: context.signal });
+      try {
+        if ((await approachInSight(bot, block.position, walk)).kind !== "in_sight") return false;
+        // A furnace a stranger's items fill refuses the load: a fresh choice takes only an empty one.
+        return !fresh || block.name !== SMELTING_STATION || (await furnaceIsEmpty(bot, block));
+      } catch {
+        // A walk that throws did not bring the block into sight; an abort still ends the call.
+        context.signal?.throwIfAborted();
+        return false;
+      }
+    },
   };
 }
 
@@ -99,6 +153,18 @@ interface WorkstationSetDown {
   /** Null when the block stands but the placement was not confirmed: nothing may start, the block is still recovered. */
   readonly block: WorldBlock | null;
   readonly placementError: string;
+  /** A station that already stood on the home plot and is used where it stands: never placed here, never picked up. */
+  readonly standing?: boolean;
+}
+
+/** Whether the furnace at `block` holds no item in any slot: the window is opened and closed here. */
+async function furnaceIsEmpty(bot: Bot, block: WorldBlock): Promise<boolean> {
+  const window = await bot.openFurnace(block);
+  try {
+    return !window.inputItem() && !window.fuelItem() && !window.outputItem();
+  } finally {
+    window.close();
+  }
 }
 
 /**
@@ -125,6 +191,29 @@ async function heldWorkstation(
   }
 }
 
+/**
+ * The standing station this request used before, walked back to while it still stands there. Not seen again: null, and the
+ * call takes its usual choice. Its contents are not checked: a resumed attempt's own leftovers are its to clear.
+ */
+async function keptStanding(
+  bot: Bot,
+  name: WorkstationName,
+  context: ActionContext,
+  operations: WorkstationOperations,
+  hold: OwnPlacement,
+): Promise<WorkstationSetDown | null> {
+  const cell = standingKept.get(hold);
+  if (!cell || !operations.seeStanding) return null;
+  const block = bot.blockAt(cell);
+  if (block?.name !== name) {
+    standingKept.delete(hold);
+    return null;
+  }
+  if (!(await operations.seeStanding(block, context, false))) return null;
+  context.signal?.throwIfAborted();
+  return { position: cell, block, placementError: "", standing: true };
+}
+
 /** Reuse the held workstation, or place the carried one (once walking to open ground if there is no cell); a string is the refusal. */
 async function setWorkstationDown(
   bot: Bot,
@@ -135,17 +224,30 @@ async function setWorkstationDown(
 ): Promise<WorkstationSetDown | string> {
   const held = await heldWorkstation(bot, name, hold, context.signal);
   if (held !== null) return held;
-  if (carriedCount(bot, name) < 1) return `[WORKSTATION_NOT_CARRIED] No ${name} is carried for temporary use.`;
-  // Read from the registry for every block, not by name: what a block needs to be picked up is the game's rule.
-  const tools = bot.registry.blocksByName[name]?.harvestTools;
-  if (tools && !bot.inventory.items().some((item) => Object.hasOwn(tools, item.type))) {
-    const names = Object.keys(tools).map((id) => bot.registry.items[Number(id)]?.name).filter(Boolean);
-    return `[WORKSTATION_NO_HARVEST_TOOL] A ${name} needs a harvest tool (${names.join(", ")}) to pick up again; carry one before placing it.`;
+  // A station left standing in the home plot is used where it stands (plan 2026-12-21-land-plots-w3 Task 14b): walked to,
+  // not placed and not picked up, so a carried one is needed only when this one is not seen.
+  const kept = await keptStanding(bot, name, context, operations, hold);
+  if (kept) return kept;
+  const home = standingStationAtHome(bot, name);
+  if (home && operations.seeStanding && (await operations.seeStanding(home, context, true))) {
+    standingKept.set(hold, home.position);
+    context.signal?.throwIfAborted();
+    return { position: home.position, block: home, placementError: "", standing: true };
   }
-  // Picking it back up needs a free slot: the slot it leaves may fill with what it makes (live 2026-10-02: a full
-  // inventory left a furnace inside the house being built, a cell the build may not dig).
-  if (bot.inventory.emptySlotCount?.() === 0) {
-    return `[WORKSTATION_NO_ROOM] ${name}: no free inventory slot to pick it back up afterwards; make room first.`;
+  if (carriedCount(bot, name) < 1) return `[WORKSTATION_NOT_CARRIED] No ${name} is carried for temporary use.`;
+  // At home the station stays where it is set down, so picking it up is not needed and neither refusal below applies.
+  // Away from home, what a block needs to be picked up is read from the registry, not by name: the game's rule.
+  if (!atHomePlot(bot)) {
+    const tools = bot.registry.blocksByName[name]?.harvestTools;
+    if (tools && !bot.inventory.items().some((item) => Object.hasOwn(tools, item.type))) {
+      const names = Object.keys(tools).map((id) => bot.registry.items[Number(id)]?.name).filter(Boolean);
+      return `[WORKSTATION_NO_HARVEST_TOOL] A ${name} needs a harvest tool (${names.join(", ")}) to pick up again; carry one before placing it.`;
+    }
+    // Picking it back up needs a free slot: the slot it leaves may fill with what it makes (live 2026-10-02: a full
+    // inventory left a furnace inside the house being built, a cell the build may not dig).
+    if (bot.inventory.emptySlotCount?.() === 0) {
+      return `[WORKSTATION_NO_ROOM] ${name}: no free inventory slot to pick it back up afterwards; make room first.`;
+    }
   }
   const sent = (cells: readonly Vec3[]) => recordPlacementSent(hold, cells, bot.time?.age);
   let placement = await operations.place(name, context.signal, sent);
@@ -206,8 +308,9 @@ export async function useTemporaryWorkstation<Evidence extends object>(
   const setDown = await setWorkstationDown(bot, name, context, operations, hold);
   if (typeof setDown === "string") return failure(setDown);
   const { position } = setDown;
-  // A station in the bot's own home plot stays there for later use (plan 2026-12-21-land-plots-w3 Task 14a).
-  const keptAtHome = homePlotAt(bot, position) !== null;
+  // A station in the bot's own home plot stays there for later use (plan 2026-12-21-land-plots-w3 Task 14a); a standing one
+  // is never picked up by this call, wherever it stands.
+  const keptAtHome = setDown.standing === true || homePlotAt(bot, position) !== null;
   let result: ActionResult & Evidence;
   let recovered = false;
   let recoveryError = "";
@@ -223,12 +326,21 @@ export async function useTemporaryWorkstation<Evidence extends object>(
     if (!context.signal?.aborted) {
       if (!keptAtHome) ({ recovered, recoveryError } = await pickUpWorkstation(bot, name, position, context, operations));
       // The request ends here whatever the recovery found: nothing is left for a later attempt to reuse.
-      if (!context.signal?.aborted) forgetPlacement(hold);
+      if (!context.signal?.aborted) {
+        forgetPlacement(hold);
+        standingKept.delete(hold);
+      }
     }
   }
   // An abort after the work was done is not the work failing: a succeeded answer carries it (and the station left standing) as `afterGoal`.
   if (result.status !== "succeeded") context.signal?.throwIfAborted();
-  const workstation = { block: name, position: { x: position.x, y: position.y, z: position.z }, recovered, ...(keptAtHome ? { keptAtHome } : {}) };
+  const workstation = {
+    block: name,
+    position: { x: position.x, y: position.y, z: position.z },
+    recovered,
+    ...(keptAtHome ? { keptAtHome } : {}),
+    ...(setDown.standing ? { standing: true } : {}),
+  };
   const cut = context.signal?.aborted ? abortReasonText(context.signal.reason) : undefined;
   // A station kept at home is what was meant: after a success it is no `afterGoal`, which reads as a fault.
   if (cut === undefined && (recovered || (keptAtHome && result.status === "succeeded"))) return { ...result, workstation };
@@ -247,7 +359,9 @@ export function abortReasonText(reason: unknown): string {
 
 export function formatWorkstation(workstation?: WorkstationEvidence): string[] {
   if (!workstation) return [];
-  const { block, position, recovered, keptAtHome } = workstation;
-  const state = keptAtHome ? "left at home for later use" : recovered ? "collected back into inventory" : "not recovered";
+  const { block, position, recovered, keptAtHome, standing } = workstation;
+  const state = standing
+    ? "used where it stands at home (nothing placed)"
+    : keptAtHome ? "left at home for later use" : recovered ? "collected back into inventory" : "not recovered";
   return [`- Temporary ${block} at ${position.x}, ${position.y}, ${position.z}: ${state}`];
 }

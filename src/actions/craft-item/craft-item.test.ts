@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
-import { craftingBot } from "../../test-support/crafting.js";
+import { Vec3 } from "vec3";
+import { craftingBot, tableOperations } from "../../test-support/crafting.js";
 import { createFakeClock } from "../../test-support/fake-bot/index.js";
+import { setHomePlot } from "../../test-support/home-plot.js";
 import {
+  beginCraftItem,
   createCraftItemAction,
   formatCraftItemResult,
   parseCraftItemRequest,
@@ -21,6 +24,25 @@ test("the craft evidence takes a tableWindow with or without it, and refuses a n
   assert.throws(() => craftEvidenceSchema.parse({ ...base, tableWindow: { opens: -1, waitTicksMax: 0 } }));
 });
 const navigation = {} as NavigationRuntime;
+
+test("a table standing at home that a temporary craft uses is reported as used where it stands, not as placed", async () => {
+  const scene = craftingBot({ cobblestone: 3, stick: 2 }, false, [], { cells: { "4,64,0": "crafting_table" } });
+  const { bot, counts, harness } = scene;
+  setHomePlot(bot, new Vec3(1, 64, 0));
+  bot.entity.position = new Vec3(3.5, 64, 0.5);
+  const calls: string[] = [];
+  const operations = { ...tableOperations(bot, harness.world, counts, calls), seeStanding: async () => true };
+  const run = beginCraftItem(bot, navigation, { items: [{ itemName: "stone_pickaxe", count: 1 }], temporaryWorkstation: true }, () => {}, undefined, operations);
+
+  const result = await run({ signal: new AbortController().signal });
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(calls, [], "the standing table is used: nothing is placed or collected");
+  assert.equal(result.workstation?.standing, true);
+  assert.equal(result.craft.craftingTablePlaced, undefined, "a table never placed is not reported as placed");
+  assert.doesNotMatch(formatCraftItemResult(result), /Placed a carried crafting table/);
+  assert.match(formatCraftItemResult(result), /used where it stands at home/);
+});
 
 test("parses, normalizes, and combines a non-empty item batch", () => {
   assert.deepEqual(

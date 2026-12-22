@@ -7,8 +7,16 @@ import { startOwnPlacement, type OwnPlacement } from "../world/own-placement.js"
 import { plotBox } from "../world/plots.js";
 import type { WorldBlock } from "../world/placement.js";
 import { homePlotAt, type ProtectedRegion, setProtectedRegionsProvider } from "../world/protected-regions.js";
+import type { NavigationRuntime } from "../navigation/index.js";
+import { setHomePlot } from "../test-support/home-plot.js";
 import type { ActionResult } from "./action.js";
-import { formatWorkstation, useTemporaryWorkstation, type WorkstationOperations } from "./temporary-workstation.js";
+import {
+  formatWorkstation,
+  standingStationAtHome,
+  useTemporaryWorkstation,
+  workstationOperations,
+  type WorkstationOperations,
+} from "./temporary-workstation.js";
 
 /** A succeeded answer typed as the action's own result, so the helper's `Evidence` infers from the same type as `failure`. */
 const succeeded = (): ActionResult => ({ status: "succeeded" });
@@ -563,6 +571,121 @@ test("a workstation a reflex set down in the chosen cell before the send is not 
   assert.deepEqual(f.calls, ["place", "place", "collect"], "the request's own table was placed, the reflex's was not taken for it");
 });
 
+/** A furnace window the fake bot opens: its input slot holds raw iron when `items`, nothing else is in it. */
+function furnaceHolding(items: boolean) {
+  return {
+    inputItem: () => (items ? { name: "raw_iron", count: 2 } : null),
+    fuelItem: () => null,
+    outputItem: () => null,
+    close: () => undefined,
+  };
+}
+
+/** The real standing check on the fake bot: its walk moves the bot to `arrive` (or leaves it where it is, or throws `walkError`). */
+function realStanding(f: ReturnType<typeof homeWorld>, arrive: Vec3 | null, walkError?: Error): WorkstationOperations {
+  const navigation = {
+    navigate: async () => {
+      if (walkError) throw walkError;
+      if (arrive) f.bot.entity.position = arrive;
+      return {};
+    },
+  } as unknown as NavigationRuntime;
+  return workstationOperations(f.bot, navigation);
+}
+
+const freshContext = () => ({ signal: new AbortController().signal });
+
+test("the real standing check walks the bot until a station is in sight, and answers yes", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, {});
+  const see = realStanding(f, new Vec3(3.5, 64, 0.5)).seeStanding!;
+  assert.equal(await see(f.bot.blockAt(new Vec3(4, 64, 0))!, freshContext(), true), true);
+  assert.deepEqual(f.bot.entity.position, new Vec3(3.5, 64, 0.5), "the walk took the bot there");
+});
+
+test("the real standing check answers no when the walk does not bring the station into sight, or the walk throws", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, {});
+  const block = f.bot.blockAt(new Vec3(4, 64, 0))!;
+  assert.equal(await realStanding(f, null).seeStanding!(block, freshContext(), true), false, "the walk stays short: 7.5 blocks away");
+  const thrown = homeWorld({ "4,64,0": "crafting_table" }, {});
+  const seeThrown = realStanding(thrown, null, new Error("no route")).seeStanding!;
+  assert.equal(await seeThrown(thrown.bot.blockAt(new Vec3(4, 64, 0))!, freshContext(), true), false, "a walk that throws does not bring it into sight");
+});
+
+test("an abort during the standing walk ends the call, and nothing is placed", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, { crafting_table: 1 });
+  const controller = new AbortController();
+  const navigation = {
+    navigate: async () => {
+      controller.abort(new Error("reflex took the body"));
+      throw new Error("walk stopped");
+    },
+  } as unknown as NavigationRuntime;
+  const operations = { ...f.operations, seeStanding: workstationOperations(f.bot, navigation).seeStanding! };
+  await assert.rejects(
+    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, operations, async () => succeeded(), f.failure),
+    /reflex took the body/,
+  );
+  assert.deepEqual(f.calls, [], "a carried table is not placed by a call that was aborted");
+});
+
+test("a standing furnace holding a stranger's items is not taken for a fresh call: a carried furnace is placed as before", async () => {
+  const f = homeWorld({ "4,64,0": "furnace" }, { furnace: 1 });
+  Object.assign(f.bot, { openFurnace: async () => furnaceHolding(true) });
+  const operations = { ...f.operations, seeStanding: realStanding(f, new Vec3(3.5, 64, 0.5)).seeStanding! };
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(f.calls, ["place furnace"], "at home the placed furnace stays where it is set down");
+  assert.deepEqual(result.workstation?.position, { x: 2, y: 64, z: 2 }, "the placed one is the carried furnace");
+  assert.equal(result.workstation?.standing, undefined);
+});
+
+test("a standing furnace the bot opens empty is taken for a fresh call: nothing is placed or collected", async () => {
+  const f = homeWorld({ "4,64,0": "furnace" }, {});
+  Object.assign(f.bot, { openFurnace: async () => furnaceHolding(false) });
+  const operations = { ...f.operations, seeStanding: realStanding(f, new Vec3(3.5, 64, 0.5)).seeStanding! };
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(f.calls, []);
+  assert.equal(result.workstation?.standing, true);
+});
+
+test("an aborted call's standing furnace is walked back to before a nearer one, its items not checked on the way back", async () => {
+  // The first call takes the furnace at -2 (the nearest); its smelt leaves items in it; the bot then stands by the other one.
+  const f = homeWorld({ "-2,64,0": "furnace", "4,64,0": "furnace" }, {});
+  let leftovers = false;
+  Object.assign(f.bot, { openFurnace: async () => furnaceHolding(leftovers) });
+  const operations = { ...f.operations, seeStanding: realStanding(f, new Vec3(-3.5, 64, 0.5)).seeStanding! };
+  const hold = startOwnPlacement();
+  const controller = new AbortController();
+  await assert.rejects(
+    useTemporaryWorkstation(f.bot, "furnace", { signal: controller.signal }, operations, async () => {
+      leftovers = true;
+      controller.abort(new Error("reflex took the body"));
+      controller.signal.throwIfAborted();
+      return succeeded();
+    }, f.failure, hold),
+    /reflex took the body/,
+  );
+
+  f.bot.entity.position = new Vec3(3.5, 64, 0.5);
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, operations, async () => succeeded(), f.failure, hold);
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(result.workstation?.position, { x: -2, y: 64, z: 0 }, "the furnace of the aborted call, not the nearer one");
+  assert.equal(result.workstation?.standing, true);
+  assert.deepEqual(f.calls, [], "nothing is placed");
+});
+
+test("the standing station at home is the nearest one inside the plot: one outside it, or past its corner, is not one", () => {
+  // The plot runs x -9..11 and z -10..10 about (1, 64, 0): (12, 64, 0) is outside it, (11, 64, 10) is its far corner.
+  const outside = homeWorld({ "12,64,0": "crafting_table" }, {});
+  assert.equal(standingStationAtHome(outside.bot, "crafting_table"), null);
+  const corner = homeWorld({ "11,64,10": "crafting_table" }, {});
+  assert.deepEqual(standingStationAtHome(corner.bot, "crafting_table")?.position, new Vec3(11, 64, 10));
+  const two = homeWorld({ "3,64,0": "crafting_table", "-2,64,0": "crafting_table" }, {});
+  assert.deepEqual(standingStationAtHome(two.bot, "crafting_table")?.position, new Vec3(-2, 64, 0), "the nearer one to the bot at (-3.5, 64, 0.5)");
+});
+
 /** A home plot of the fixture's bot centred at (x, 64, 0): its box spans x-10..x+10. */
 function homeAt(f: ReturnType<typeof fixture>, x: number): void {
   const box = plotBox("home", new Vec3(x, 64, 0));
@@ -605,6 +728,88 @@ test("a table that lands just outside the home plot is picked up, though the bot
   const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
   assert.equal(result.workstation?.recovered, true);
   assert.deepEqual(f.calls, ["place", "collect"]);
+});
+
+/**
+ * A bot standing in its own home plot (centre 1, 64, 0: x -9..11, z -10..10) on the fake world, with `cells` standing in it.
+ * `seen` is what the walk to a standing station answers; the placement and the collect write the fake world.
+ */
+function homeWorld(cells: Record<string, string>, carried: Record<string, number>, seen = true) {
+  const f = craftingBot(carried, false, [], { cells });
+  f.bot.entity.position = new Vec3(-3.5, 64, 0.5);
+  setHomePlot(f.bot, new Vec3(1, 64, 0));
+  const calls: string[] = [];
+  const operations: WorkstationOperations = {
+    place: async (name, _signal, onPlacementSent) => {
+      calls.push(`place ${name}`);
+      const position = new Vec3(2, 64, 2);
+      onPlacementSent?.([position]); // the real placement calls it right before the packet
+      f.harness.world.setCell(position, name);
+      const id = f.bot.registry.itemsByName[name]!.id;
+      f.counts.set(id, (f.counts.get(id) ?? 0) - 1);
+      return { kind: "placed", position, block: f.bot.blockAt(position)! };
+    },
+    moveToOpenGround: async () => false,
+    collect: async (name, position) => {
+      calls.push(`collect ${name}`);
+      f.harness.world.setCell(new Vec3(position.x, position.y, position.z), "air");
+      return succeeded();
+    },
+    seeStanding: async (block) => {
+      calls.push(`see ${block.name}`);
+      return seen;
+    },
+  };
+  const failure = (error: string): ActionResult => ({ status: "failed", error });
+  return { ...f, calls, operations, failure };
+}
+
+test("a table left standing at home serves a temporary call that carries none: walked into sight, none placed, left there", async () => {
+  for (const name of ["crafting_table", "furnace"] as const) {
+    const f = homeWorld({ "4,64,0": name }, {});
+    const result = await useTemporaryWorkstation(f.bot, name, {}, f.operations, async (block) => {
+      f.calls.push(`work ${block.name}`);
+      return succeeded();
+    }, f.failure);
+    assert.equal(result.status, "succeeded", name);
+    assert.deepEqual(f.calls, [`see ${name}`, `work ${name}`], `${name}: the standing one is used, nothing is placed`);
+    assert.deepEqual(result.workstation, { block: name, position: { x: 4, y: 64, z: 0 }, recovered: false, keptAtHome: true, standing: true });
+  }
+});
+
+test("a standing table the walk does not bring into sight is not used: a carried one is placed instead", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, { crafting_table: 1 }, false);
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(f.calls, ["see crafting_table", "place crafting_table"]);
+  assert.deepEqual(result.workstation?.position, { x: 2, y: 64, z: 2 }, "the carried table is the one used, the walled one is not");
+});
+
+test("at home a full inventory does not refuse: the table goes under the roof and stays, nothing to pick back up", async () => {
+  const f = homeWorld({}, { crafting_table: 1 });
+  (f.bot.inventory as { emptySlotCount?: () => number }).emptySlotCount = () => 0;
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(f.calls, ["place crafting_table"]);
+  assert.equal(result.workstation?.keptAtHome, true);
+});
+
+test("at home a furnace without a harvest tool is placed and stays: no pick-up needs one", async () => {
+  const f = homeWorld({}, { furnace: 1 });
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(f.calls, ["place furnace"]);
+  assert.equal(result.workstation?.keptAtHome, true);
+});
+
+test("away from home a full inventory still refuses before placement, as today", async () => {
+  const f = homeWorld({}, { crafting_table: 1 });
+  f.bot.entity.position = new Vec3(60.5, 64, 0.5);
+  (f.bot.inventory as { emptySlotCount?: () => number }).emptySlotCount = () => 0;
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  if (result.status === "succeeded") throw new Error("expected refusal");
+  assert.match(result.error ?? "", /WORKSTATION_NO_ROOM/);
+  assert.deepEqual(f.calls, []);
 });
 
 test("formatWorkstation: a table left at home says so, not collected and not 'not recovered'", () => {

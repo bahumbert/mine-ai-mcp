@@ -16,7 +16,7 @@ export type { CraftMaterial, CraftPlanEvidence, CraftStep, RequestedCraftItem } 
 
 export const CRAFT_ITEM = "craft_item" as const;
 export const CRAFT_ITEM_DESCRIPTION =
-  "Recursively craft every requested item from one shared inventory plan. When a recipe needs a crafting table and none is in reach, a carried one is placed on a cell chosen beside the bot. With temporary_workstation=true, requires a carried table and recovers it after the whole batch (one set down inside your home plot stays there for later use). Reports the selected recipe trees and missing leaf materials without gathering resources.";
+  "Recursively craft every requested item from one shared inventory plan. When a recipe needs a crafting table and none is in reach, a carried one is placed on a cell chosen beside the bot. With temporary_workstation=true, a crafting table standing on the home plot is used where it stands (nothing is placed); otherwise it requires a carried table and recovers it after the whole batch (one set down inside your home plot stays there for later use). Reports the selected recipe trees and missing leaf materials without gathering resources.";
 
 export const craftItemInputSchema = craftingRequestInputSchema.extend({
   temporary_workstation: temporaryWorkstationInputSchema,

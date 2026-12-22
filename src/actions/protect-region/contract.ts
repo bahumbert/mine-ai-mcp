@@ -37,7 +37,9 @@ export const protectRegionInputSchema = z.strictObject({
   plot: z
     .strictObject({
       kind: z.enum(["home", "farm", "pen"]).describe("home: the house; farm or pen: a plot of the same land."),
-      center: blockSchema.describe("The plot's centre block (its ground row is the row of the centre)."),
+      center: blockSchema.describe(
+        "The plot's centre block: a home takes the block at its door (the feet block the bot stands on there), a farm the water, a pen the middle of its ground; the plot's rows run from the centre's row.",
+      ),
     })
     .optional()
     .describe("A plot of a land; give it alone, with no corners, centre, radius or land."),
