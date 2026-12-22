@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { seenFromHere } from "../actions/block-in-sight.js";
+import { createFakeBot, createFakeClock, type FakeCell } from "../test-support/fake-bot/index.js";
+import {
+  closedHouse, fill, fullHouse, fullHouseBesideASealedRoom, homePlot, insideHouse, setDoor,
+} from "../test-support/home-house.js";
 import { cellKey } from "../utils/index.js";
 import { findStandingSpot, homeGround, homeRank, placeCarriedBlockNearby } from "./nearby-placement.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
-import { plotBox } from "./plots.js";
-
-/** Every cell of the box becomes `name`; later calls overwrite earlier ones. */
-function fill(cells: Record<string, string>, name: string, [x0, y0, z0]: number[], [x1, y1, z1]: number[]): void {
-  for (let x = x0!; x <= x1!; x += 1)
-    for (let y = y0!; y <= y1!; y += 1) for (let z = z0!; z <= z1!; z += 1) cells[cellKey(new Vec3(x, y, z))] = name;
-}
 
 /** Open air above, stone up to y=59 and the feet of the bot at (0, 62, 0). */
 function botIn(cells: Record<string, string>) {
@@ -180,16 +178,8 @@ test("a placement cut before the packet is sent reports no cell: nothing of it i
 });
 
 /** The home plot of `Ayla` (plan 2026-12-21-land-plots-w3 14a): its centre is the door's column, its box `plotBox` gives. */
-function homePlot(centre: Vec3 = new Vec3(0, 62, 0)): ProtectedRegion {
-  const box = plotBox("home", centre);
-  return {
-    regionId: 9, dimension: "overworld", owner: "Ayla", label: "Ayla's home", min: box.min, max: box.max,
-    plot: { kind: "home", centre: { x: centre.x, y: centre.y, z: centre.z } }, landId: null,
-  };
-}
-
 /** Ayla at `feet` inside her home plot, a table carried, a mocked clock. */
-function homeBot(cells: Record<string, string>, feet: Vec3, item = "crafting_table") {
+function homeBot(cells: Record<string, FakeCell>, feet: Vec3, item = "crafting_table") {
   const harness = createFakeBot({
     cells, groundY: null, position: { x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5 }, carried: { [item]: 1 },
     username: "Ayla", gameMode: "creative", clock: createFakeClock({ mode: "mocked" }),
@@ -273,39 +263,55 @@ function smallHouse(): Record<string, string> {
   return cells;
 }
 
-/** Each way the small house is changed, and whether the furnace still has a place inside it. */
-const HOUSES: readonly { readonly house: string; readonly inside: boolean; readonly change: (cells: Record<string, string>) => void }[] = [
-  { house: "with a bed and a table", inside: true, change: () => undefined },
+/** Each way the small house is changed that leaves the furnace a place inside it. */
+const HOUSES: readonly { readonly house: string; readonly change: (cells: Record<string, string>) => void }[] = [
+  { house: "with a bed and a table", change: () => undefined },
   // The walk starts from the door's walkable neighbours too.
-  { house: "whose door cell is solid", inside: true, change: (cells) => fill(cells, "stone", [0, 62, 0], [0, 62, 0]) },
+  { house: "whose door cell is solid", change: (cells) => fill(cells, "stone", [0, 62, 0], [0, 62, 0]) },
   // No walk through the air above: a walker does not come in from the sky.
-  { house: "open to the sky", inside: true, change: (cells) => delete cells[cellKey(new Vec3(4, 66, 0))] },
-  {
-    house: "with no free cell but the bot's",
-    inside: false,
-    change: (cells) => {
-      for (let x = 3; x <= 5; x += 1) for (let z = -1; z <= 1; z += 1) if (x !== 3 || z !== 0) fill(cells, "stone", [x, 62, z], [x, 65, z]);
-    },
-  },
+  { house: "open to the sky", change: (cells) => delete cells[cellKey(new Vec3(4, 66, 0))] },
 ];
 
-for (const { house, inside, change } of HOUSES) {
-  test(`a furnace in a small house ${house} goes ${inside ? "inside" : "outside on the plot"}, never on the passage that would cut it off`, async () => {
+const isInSmallHouse = (cell: Vec3) => cell.x >= 3 && cell.x <= 5 && Math.abs(cell.z) <= 1;
+
+/** The passage's feet and its head both close its column: neither is a place for a block. */
+function assertPassageRefused(bot: Bot): void {
+  const ground = homeGround(bot, new Vec3(3, 62, 0))!;
+  for (const y of [62, 63]) assert.equal(homeRank(bot, ground, [new Vec3(2, y, 0)]), null, `the passage at y=${y}`);
+}
+
+for (const { house, change } of HOUSES) {
+  test(`a furnace in a small house ${house} goes inside, never on the passage that would cut it off`, async () => {
     const cells = smallHouse();
     change(cells);
     const { bot, clock } = homeBot(cells, new Vec3(3, 62, 0), "furnace");
-    // The passage's feet and its head both close its column.
-    const ground = homeGround(bot, new Vec3(3, 62, 0))!;
-    for (const y of [62, 63]) assert.equal(homeRank(bot, ground, [new Vec3(2, y, 0)]), null, `the passage at y=${y}`);
+    assertPassageRefused(bot);
     using _timers = clock.install();
     const result = await clock.settle(placeCarriedBlockNearby(bot, "furnace"), 50);
     assert.equal(result.kind, "placed", JSON.stringify(result));
     if (result.kind !== "placed") return;
     assert.notDeepEqual(result.position, new Vec3(2, 62, 0), "the cut-off passage is refused");
-    const isInside = result.position.x >= 3 && result.position.x <= 5 && Math.abs(result.position.z) <= 1;
-    assert.equal(isInside, inside, JSON.stringify(result.position));
+    assert.equal(isInSmallHouse(result.position), true, JSON.stringify(result.position));
   });
 }
+
+test("a small house with no free cell but the bot's sends the furnace only where the bot can see: from a standing spot, else nowhere", async () => {
+  const cells = smallHouse();
+  for (let x = 3; x <= 5; x += 1) for (let z = -1; z <= 1; z += 1) if (x !== 3 || z !== 0) fill(cells, "stone", [x, 62, z], [x, 65, z]);
+  const { bot, clock } = homeBot(cells, new Vec3(3, 62, 0), "furnace");
+  assertPassageRefused(bot);
+  using _timers = clock.install();
+  // Every free cell of the plot is behind a wall from here.
+  assert.equal((await clock.settle(placeCarriedBlockNearby(bot, "furnace"), 50)).kind, "no_cell");
+  const { walk, walks } = walking(bot);
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "furnace", { walk }), 50);
+  assert.equal(walks.length, 1, JSON.stringify(walks));
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  if (result.kind !== "placed") return;
+  // The one roofed cell left, the bot's own, now in sight from the spot it walked to.
+  assert.deepEqual(result.position, new Vec3(3, 62, 0));
+  assert.equal(seenFromHere(bot, result.position), true, JSON.stringify(result.position));
+});
 
 test("at home a cell under leaves is not under a roof: a table goes in the open, not under the leaves", async () => {
   const cells = roofedFloor(50, 51, 50, 51);
@@ -360,4 +366,231 @@ test("outside the bot's home plot the nearest cell is taken, as before", async (
   const result = await harness.clock.settle(placeCarriedBlockNearby(harness.bot, "crafting_table"), 50);
   assert.equal(result.kind, "placed");
   if (result.kind === "placed") assert.deepEqual(result.position, new Vec3(1, 62, 0));
+});
+
+// Only seen blocks at home (plan 2026-12-22-level6-d-fixes-runtime R10, review 2026-12-22-p4-level6-d s8 F2, F3).
+
+/**
+ * A closed stone house x -2..2, z 0..4 on stone ground, roof at y=65, inside x -1..1, z 1..3, y 62..64. The home plot's
+ * centre (0, 62, 0), its door, is in the front wall.
+ */
+
+const OUTSIDE = new Vec3(3, 62, 2);
+
+for (const item of ["crafting_table", "chest", "furnace"]) {
+  test(`from outside its house a ${item} goes to a cell the bot sees, never through the wall`, async () => {
+    const { bot, clock } = homeBot(closedHouse(), OUTSIDE, item);
+    using _timers = clock.install();
+    const result = await clock.settle(placeCarriedBlockNearby(bot, item), 50);
+    assert.equal(result.kind, "placed", JSON.stringify(result));
+    if (result.kind !== "placed") return;
+    assert.equal(insideHouse(result.position), false, JSON.stringify(result.position));
+    assert.equal(seenFromHere(bot, result.position), true, JSON.stringify(result.position));
+  });
+
+  // Rays of this full house, counted 2026-12-22 (furnace): 37 for one choice from the bot's cell; 183 with a walk offered
+  // (every standing spot asked); from outside its wall 14 and 28.
+  test(`inside its full house a ${item} is not put through the wall: no cell is seen`, async () => {
+    const { bot, clock, server } = homeBot(fullHouse(), new Vec3(0, 62, 1), item);
+    using _timers = clock.install();
+    const result = await clock.settle(placeCarriedBlockNearby(bot, item), 50);
+    assert.equal(result.kind, "no_cell", JSON.stringify(result));
+    assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, 0);
+  });
+
+  test(`away from home a ${item} takes the nearest cell, seen or not, as before`, async () => {
+    // The last one's only free cell is behind stone, so that no eye of the bot sees its floor.
+    const walled: Record<string, string> = {};
+    fill(walled, "stone", [-6, 50, -6], [6, 66, 6]);
+    fill(walled, "air", [0, 62, 0], [0, 63, 0]);
+    fill(walled, "air", [2, 62, 0], [2, 62, 0]);
+    // Glass over it: a chest put there could still be opened.
+    fill(walled, "glass", [2, 63, 0], [2, 63, 0]);
+    for (const [feet, cells, expected] of [
+      [OUTSIDE, closedHouse(), new Vec3(3, 62, 1)],
+      [new Vec3(0, 62, 1), fullHouse(), new Vec3(-1, 62, 1)],
+      [new Vec3(0, 62, 0), walled, new Vec3(2, 62, 0)],
+    ] as const) {
+      const { bot, clock } = homeBot(cells, feet, item);
+      setProtectedRegionsProvider(bot, () => []);
+      using _timers = clock.install();
+      const result = await clock.settle(placeCarriedBlockNearby(bot, item), 50);
+      assert.equal(result.kind, "placed", JSON.stringify(result));
+      if (result.kind === "placed") assert.deepEqual(result.position, expected);
+    }
+  });
+}
+
+/** `closedHouse` with a way in at the home door: nothing in it, or a shut oak door. */
+function houseWithDoor(door: "open" | "shut"): Record<string, FakeCell> {
+  return setDoor(closedHouse(), door);
+}
+
+/** A walk that brings the bot to the middle of the cell asked for; `walks` holds each cell asked. */
+function walking(bot: Bot) {
+  const walks: Vec3[] = [];
+  return {
+    walks,
+    walk: async (spot: Vec3) => {
+      walks.push(spot);
+      bot.entity.position = spot.offset(0.5, 0, 0.5);
+    },
+  };
+}
+
+for (const door of ["open", "shut"] as const) {
+  for (const item of ["crafting_table", "chest", "furnace"]) {
+    test(`a house with its door ${door} and room only out of sight: the bot walks once to see it and puts its ${item} inside`, async () => {
+      const { bot, clock } = homeBot(houseWithDoor(door), OUTSIDE, item);
+      const { walk, walks } = walking(bot);
+      using _timers = clock.install();
+      const result = await clock.settle(placeCarriedBlockNearby(bot, item, { walk }), 50);
+      assert.equal(walks.length, 1, JSON.stringify(walks));
+      assert.equal(result.kind, "placed", JSON.stringify(result));
+      if (result.kind !== "placed") return;
+      assert.equal(insideHouse(result.position), true, JSON.stringify(result.position));
+      assert.equal(seenFromHere(bot, result.position), true, JSON.stringify(result.position));
+    });
+  }
+}
+
+test("a walk that stops short or throws leaves the choice to what the bot sees from where it is", async () => {
+  const fails: readonly ((spot: Vec3) => Promise<void>)[] = [async () => undefined, async () => { throw new Error("no path"); }];
+  for (const walk of fails) {
+    const { bot, clock } = homeBot(closedHouse(), OUTSIDE);
+    using _timers = clock.install();
+    const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table", { walk }), 50);
+    assert.equal(result.kind, "placed", JSON.stringify(result));
+    if (result.kind !== "placed") continue;
+    assert.equal(insideHouse(result.position), false);
+    assert.equal(seenFromHere(bot, result.position), true);
+  }
+});
+
+test("a roofed spot no route reaches does not hide ground the bot can walk to", async () => {
+  const { bot, clock } = homeBot(fullHouseBesideASealedRoom(), new Vec3(0, 62, 1));
+  const walks: Vec3[] = [];
+  const walk = async (spot: Vec3) => {
+    walks.push(spot);
+    if (spot.x >= 5) throw new Error("no path");
+    bot.entity.position = spot.offset(0.5, 0, 0.5);
+  };
+  using _timers = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table", { walk }), 50);
+  assert.equal(result.kind, "placed", `${JSON.stringify(result)} after ${walks}`);
+  assert.equal(walks.length, 2, String(walks));
+});
+
+test("with nothing in sight from home the bot walks to a spot of its home plot, where the home rule still holds", async () => {
+  // Stone all around three open shafts: the bot's at the plot's edge (x 10), one just outside the plot, one far inside it.
+  const cells: Record<string, string> = {};
+  fill(cells, "stone", [-12, 50, -6], [16, 80, 6]);
+  fill(cells, "air", [10, 62, 0], [10, 72, 0]);
+  fill(cells, "air", [12, 62, 0], [13, 72, 0]);
+  fill(cells, "air", [4, 62, 0], [5, 72, 0]);
+  const { bot, clock } = homeBot(cells, new Vec3(10, 62, 0), "furnace");
+  const { walk, walks } = walking(bot);
+  using _timers = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "furnace", { walk }), 50);
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  assert.equal(walks.length, 1, String(walks));
+  assert.ok(walks[0]!.x <= 10, `walked out of the plot to ${walks[0]}`);
+});
+
+test("an abort in the walk ends the placement with nothing sent", async () => {
+  const { bot, clock, server } = homeBot(closedHouse(), OUTSIDE);
+  const controller = new AbortController();
+  const walk = async () => {
+    controller.abort(new Error("reflex took the body"));
+    throw controller.signal.reason;
+  };
+  using _timers = clock.install();
+  await assert.rejects(clock.settle(placeCarriedBlockNearby(bot, "crafting_table", { walk, signal: controller.signal }), 50), /reflex took the body/);
+  assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, 0);
+});
+
+test("with a roofed cell in sight, and with no roofed cell at all, the bot does not walk", async () => {
+  for (const cells of [roofedFloor(4, 6, -3, 3), roofedFloor(50, 51, 50, 51)]) {
+    const { bot, clock } = homeBot(cells, new Vec3(2, 62, 0));
+    const { walk, walks } = walking(bot);
+    using _timers = clock.install();
+    const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table", { walk }), 50);
+    assert.equal(result.kind, "placed", JSON.stringify(result));
+    assert.deepEqual(walks, []);
+  }
+});
+
+test("the walk to open ground takes a spot that sees a roofed cell before a nearer one that sees the yard", () => {
+  const { bot } = homeBot(closedHouse(), OUTSIDE, "furnace");
+  const spot = findStandingSpot(bot, 8, "furnace")!;
+  // Inside the closed house is the only place that sees its floor.
+  assert.equal(insideHouse(spot), true, JSON.stringify(spot));
+});
+
+test("when the floor under a cell is hidden, the block is set against the next face the bot sees", async () => {
+  // A one-block hole two blocks off, roofed: its floor is hidden by the near edge, its far wall is in sight.
+  const cells = roofedFloor(2, 2, 0, 0);
+  delete cells[cellKey(new Vec3(2, 61, 0))];
+  const { bot, clock, server } = homeBot(cells, new Vec3(0, 62, 0));
+  setProtectedRegionsProvider(bot, () => [homePlot(new Vec3(-5, 62, 0))]);
+  using _timers = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table"), 50);
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  if (result.kind !== "placed") return;
+  assert.deepEqual(result.position, new Vec3(2, 61, 0));
+  const [sent] = server.packets.filter((packet) => packet.name === "block_place");
+  assert.deepEqual((sent!.data as { location: Vec3 }).location, new Vec3(3, 61, 0));
+});
+
+/**
+ * Three layouts where the cell on a chest or a bed (`under`) is the nearest or the only roofed one: the review's (in the
+ * closed house), a house with no other free floor, and an open floor with a roof over that one column.
+ */
+function lidLayouts(under: "chest" | "white_bed") {
+  const house = closedHouse();
+  house[cellKey(new Vec3(-1, 62, 2))] = under;
+  const full = smallHouse();
+  for (const [x, z] of [[3, -1], [3, 1], [4, 0], [4, 1], [5, 0]] as const) full[cellKey(new Vec3(x, 62, z))] = under;
+  const column = roofedFloor(2, 2, 0, 0);
+  column[cellKey(new Vec3(2, 62, 0))] = under;
+  return [
+    { layout: "the closed house", cells: house, feet: new Vec3(-1, 62, 1) },
+    { layout: "a small house with a full floor", cells: full, feet: new Vec3(3, 62, 0) },
+    { layout: "one roofed column", cells: column, feet: new Vec3(1, 62, 0) },
+  ];
+}
+
+for (const under of ["chest", "white_bed"] as const) {
+  for (const item of ["crafting_table", "furnace"]) {
+    test(`a ${item} is never put on top of a ${under}`, async () => {
+      for (const { layout, cells, feet } of lidLayouts(under)) {
+        const { bot, clock } = homeBot(cells, feet, item);
+        using _timers = clock.install();
+        // Long enough for the fake server to refuse a block it will not put down.
+        const result = await clock.settle(placeCarriedBlockNearby(bot, item), 10_000);
+        if (result.kind === "no_cell") continue;
+        assert.equal(result.kind, "placed", `${layout}: ${JSON.stringify(result)}`);
+        if (result.kind === "placed") assert.notEqual(bot.blockAt(result.position.offset(0, -1, 0))!.name, under, layout);
+      }
+    });
+  }
+}
+
+test("away from home too a full block is not put on a chest; a chest, which leaves the lid free, is sent there", async () => {
+  // The only free cell is over a chest.
+  for (const [item, sent] of [["crafting_table", 0], ["chest", 1]] as const) {
+    const cells: Record<string, string> = {};
+    fill(cells, "stone", [-6, 50, -6], [6, 66, 6]);
+    fill(cells, "air", [0, 62, 0], [0, 63, 0]);
+    cells[cellKey(EAST)] = "air";
+    // Glass over the pocket: a chest put there could still be opened.
+    cells[cellKey(EAST.offset(0, 1, 0))] = "glass";
+    cells[cellKey(EAST.offset(0, -1, 0))] = "chest";
+    const { bot, clock, server } = homeBot(cells, new Vec3(0, 62, 0), item);
+    setProtectedRegionsProvider(bot, () => []);
+    using _timers = clock.install();
+    // What the server answers is not this case's subject: the cell is chosen, or none is.
+    const result = await clock.settle(placeCarriedBlockNearby(bot, item), 10_000);
+    assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, sent, `${item}: ${JSON.stringify(result)}`);
+  }
 });

@@ -63,7 +63,7 @@ test("candidates and none allowed: no_safe_zone, each refused candidate counted,
   assert.equal(result.kind, "failed");
   if (result.kind !== "failed" || result.reason !== "no_safe_zone") return assert.fail(JSON.stringify(result));
   assert.equal(result.origins, 960);
-  assert.deepEqual(result.misses, { unloaded: 0, body: 4, wet: 0, blocked: 320, unsupported: 320, outside_safe_zone: 316, home_refused: 0 });
+  assert.deepEqual(result.misses, { unloaded: 0, body: 4, wet: 0, blocked: 320, unsupported: 320, outside_safe_zone: 316, home_refused: 0, out_of_sight: 0 });
   assert.match(result.error, /316 outside a safe zone/);
   assert.equal(placePackets(harness), 0);
 });

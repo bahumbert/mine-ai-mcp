@@ -17,6 +17,7 @@ import { collectBlock } from "./collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "./collect-block/contract.js";
 import type { ActionContext, ActionResult } from "./action.js";
 import { approachInSight, type SightWalk } from "./block-in-sight.js";
+import { placingWalk } from "./placing-walk.js";
 import { recoverWorkstationDrop, type DropClock } from "./workstation-drop.js";
 
 export const temporaryWorkstationInputSchema = z
@@ -94,12 +95,15 @@ export function workstationOperations(
   dropClock?: DropClock,
 ): WorkstationOperations {
   return {
-    place: (name, signal, onPlacementSent) => placeCarriedBlockNearby(bot, name, { signal, onPlacementSent }),
+    place: (name, signal, onPlacementSent) =>
+      placeCarriedBlockNearby(bot, name, { signal, onPlacementSent, walk: placingWalk(bot, navigation.navigate, signal) }),
     moveToOpenGround: async (name, context) => {
       const spot = findStandingSpot(bot, STANDING_SPOT_RADIUS, name);
       if (!spot) return false;
-      // Arriving short of it is not a failure here: the second placement is the judge.
-      await navigation.navigate({ movements: createMovements(bot), goal: exactBlockGoal(spot), signal: context.signal });
+      // Arriving short of it is not a failure here: the second placement is the judge. At home the walk digs nothing: a
+      // spot behind the house's own wall is left alone.
+      const movements = createMovements(bot, atHomePlot(bot) ? { allowDigging: false } : undefined);
+      await navigation.navigate({ movements, goal: exactBlockGoal(spot), signal: context.signal });
       return true;
     },
     collect: async (name, position, context) => {
@@ -259,7 +263,9 @@ async function setWorkstationDown(
   }
   if (placement.kind === "no_item") return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_item.`;
   if (placement.kind === "no_cell") {
-    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (no dry, clear cell within ${STANDING_SPOT_RADIUS} blocks: in water, a tunnel or a crowded spot); move to open dry ground first.`;
+    // At home a station goes only where the bot sees it: a free cell behind a wall is none.
+    const [sight, inside] = atHomePlot(bot) ? [" in sight", " or step inside"] : ["", ""];
+    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (no dry, clear cell${sight} within ${STANDING_SPOT_RADIUS} blocks: in water, a tunnel or a crowded spot); move to open dry ground${inside} first.`;
   }
   // A placement may report unsettled inventory even though the block appeared.
   // That cell is still ours to recover, but no crafting/cooking may begin.

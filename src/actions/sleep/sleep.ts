@@ -19,6 +19,7 @@ import {
 import type { ObserveRequest } from "../../session/request.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
+import { placingWalk } from "../placing-walk.js";
 import { describeNavigation } from "../navigation-result.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
 import { bedHead } from "./bed-head.js";
@@ -128,8 +129,8 @@ const bedSleepsNow = (bot: Bot) => isBedSleepTime(bot.time.timeOfDay) || (bot.is
  */
 function answerRefusedPlacement(bot: Bot, placement: RefusedBedPlacement): BedAvailability {
   if (placement.reason === "placement_failed") return { kind: "failed", error: sleepOutcomes.placementFailed(placement.error) };
-  // In a zone the bot may use, the zone is not what is missing: its ground is full, or the home rule refused what it holds.
-  const fullZone = (placement.reason === "no_footprint" || placement.misses.home_refused > 0)
+  // In a zone the bot may use, the zone is not what is missing: its ground is full, out of sight, or refused by the home rule.
+  const fullZone = (placement.reason === "no_footprint" || placement.misses.home_refused > 0 || placement.misses.out_of_sight > 0)
     && usableSafeZoneAt(bot, bot.entity.position.floored()) !== null;
   const refusal = fullZone
     ? sleepOutcomes.placementFailed(placement.error)
@@ -142,11 +143,11 @@ function answerRefusedPlacement(bot: Bot, placement: RefusedBedPlacement): BedAv
 
 /**
  * The bed to sleep in: the request's own, a free one the bot can use from where it stands, one placed from the inventory
- * on an allowed site (else `answerRefusedPlacement`), or, with no bed carried, the nearest free one however far at a
+ * on an allowed site (at home a few steps first when that ground is out of sight; else `answerRefusedPlacement`), or, with no bed carried, the nearest free one however far at a
  * sleeping hour (approachBed walks to it), by day one out of reach is only named. `placed` is true only for a bed standing in the request's own cells: a free bed found instead
  * is not ours, whatever the carried count says (review 2026-10-19: carried fewer beds because a reflex used one).
  */
-async function findOrPlaceBed(bot: Bot, ownBed: SentBed, signal?: AbortSignal): Promise<BedAvailability> {
+async function findOrPlaceBed(bot: Bot, navigation: NavigationRuntime, ownBed: SentBed, signal?: AbortSignal): Promise<BedAvailability> {
   // The bed this request's own packet put down (foot and head cells, recorded at the send), kept across attempts so a
   // resumed sleep uses it and never places another; a bed in those cells that our packet did not put there is not ours.
   const sent = await awaitOwnPlacement(bot, ownBed, (block) => isBedBlock(bot, block.name), signal);
@@ -165,7 +166,7 @@ async function findOrPlaceBed(bot: Bot, ownBed: SentBed, signal?: AbortSignal): 
   const placement = await placeCarriedBed(bot, signal, (cells, item) => {
     recordPlacementSent(ownBed, cells, bot.time?.age);
     Object.assign(ownBed, { item, carriedAtSend: carriedCount(bot, item) });
-  }, (foot, head) => bedSiteAllowed(bot, foot, head) !== null);
+  }, (foot, head) => bedSiteAllowed(bot, foot, head) !== null, placingWalk(bot, navigation.navigate, signal));
   if (placement.kind === "placed") {
     rememberOwnBed(bot, placement.block);
     return { kind: "available", bed: { block: placement.block, placed: true } };
@@ -514,7 +515,7 @@ async function sleepSteps(
     };
   }
 
-  const availability = await findOrPlaceBed(bot, memory, signal);
+  const availability = await findOrPlaceBed(bot, navigation, memory, signal);
   if (availability.kind === "failed") {
     return {
       status: "failed",

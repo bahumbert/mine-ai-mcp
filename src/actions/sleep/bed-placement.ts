@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { hasItemFamily } from "../../world/item-families.js";
 import { tagsOf } from "../../world/block-tags.js";
-import { homeGround, homeRank } from "../../world/nearby-placement.js";
+import { findViewingSpot, homeGround, homeRank, walkToView, type Footprint, type HomeGround, type ViewWalk, STANDING_SPOT_RADIUS } from "../../world/nearby-placement.js";
 import {
   type FlatPlacementMiss,
   placeBlock,
@@ -19,9 +19,10 @@ interface BedCandidate {
 
 /**
  * Why a footprint is no bed site: the flat search's refusals, then the caller's gate (`outside_safe_zone`), then the home
- * rule (`home_refused`: the door's cells, a cut-off passage, a foreign region's cell at home).
+ * rule (`home_refused`: the door's cells, a cut-off passage, a foreign region's cell at home), then, at home, the sight of
+ * the floor under its foot (`out_of_sight`).
  */
-export type BedPlacementMiss = FlatPlacementMiss | "outside_safe_zone" | "home_refused";
+export type BedPlacementMiss = FlatPlacementMiss | "outside_safe_zone" | "home_refused" | "out_of_sight";
 
 /** What a search that left no footprint to try saw: the footprints searched, and how many each rule refused. */
 export interface BedSearchRefusals {
@@ -40,7 +41,8 @@ type BedPlacementResult =
   | RefusedBedPlacement;
 
 interface BedSearch extends BedSearchRefusals {
-  readonly candidates: BedCandidate[];
+  /** Each with its home rank: 0 under a roof (every footprint away from home). */
+  readonly candidates: (BedCandidate & { readonly tier: number })[];
 }
 
 type BedFootprintGate = (foot: Vec3, head: Vec3) => boolean;
@@ -58,6 +60,7 @@ const MISS_WORDS: Record<BedPlacementMiss, string> = {
   unsupported: "without a full block under",
   outside_safe_zone: "outside a safe zone",
   home_refused: "refused at home",
+  out_of_sight: "out of sight",
 };
 
 /** The beds tag: the game's own grouping of every bed block, one per colour. */
@@ -75,12 +78,8 @@ export function isBedBlock(bot: Bot, name?: string | null): boolean {
   return typeof name === "string" && tagsOf(name, bot.version).includes(BEDS_TAG);
 }
 
-/**
- * Describe bed meaning around the generic supported footprint search, summing its refusals over the four directions. The
- * candidates are those `allowed` takes, nearest first; the ones it refuses are counted `outside_safe_zone`, the ones the home
- * rule refuses `home_refused`.
- */
-function findBedPlacementCandidates(bot: Bot, maxRadius: number, allowed: BedFootprintGate): BedSearch {
+/** The flat, supported bed footprints around the bot in the four directions, with each search's own refusals. */
+function flatBedFootprints(bot: Bot, maxRadius: number) {
   const searches = CARDINALS.map((direction) => ({
     direction,
     search: searchFlatPlacements(bot, [ORIGIN, direction], maxRadius),
@@ -88,25 +87,68 @@ function findBedPlacementCandidates(bot: Bot, maxRadius: number, allowed: BedFoo
   const flat = searches.flatMap(({ direction, search }) =>
     search.candidates.map((foot) => ({ foot, head: foot.plus(direction), direction })),
   );
+  return { flat, searches: searches.map(({ search }) => search) };
+}
+
+/** At home the bed is set down only where its foot's floor is in sight from `body`. */
+const footSeen = (ground: HomeGround, body: Vec3, foot: Vec3) => ground.sees(body, foot, foot.offset(0, -1, 0));
+
+/**
+ * Describe bed meaning around the generic supported footprint search, summing its refusals over the four directions. The
+ * candidates are those `allowed` takes, nearest first; the ones it refuses are counted `outside_safe_zone`, the ones the home
+ * rule refuses `home_refused`, the ones at home whose floor the bot does not see `out_of_sight`.
+ */
+function findBedPlacementCandidates(bot: Bot, maxRadius: number, allowed: BedFootprintGate): BedSearch {
+  const { flat, searches } = flatBedFootprints(bot, maxRadius);
   // At home the bed goes under the roof first, then in the open plot, then outside (plan 2026-12-21-land-plots-w3
   // Task 14a); a footprint the home rule refuses is not a candidate. Away from home every footprint has rank 0.
   const ground = homeGround(bot, bot.entity.position.floored());
   const allowedFlat = flat.filter((candidate) => allowed(candidate.foot, candidate.head));
-  const candidates = allowedFlat.flatMap((candidate) => {
+  const ranked = allowedFlat.flatMap((candidate) => {
     const tier = ground ? homeRank(bot, ground, [candidate.foot, candidate.head]) : 0;
     return tier === null ? [] : [{ ...candidate, tier }];
   });
+  const candidates = ground ? ranked.filter(({ foot }) => footSeen(ground, bot.entity.position, foot)) : ranked;
 
   return {
     candidates: candidates.sort((left, right) =>
       left.tier - right.tier || bot.entity.position.distanceTo(left.foot) - bot.entity.position.distanceTo(right.foot)),
     misses: {
-      ...sumMisses(searches.map(({ search }) => search.misses)),
+      ...sumMisses(searches.map((search) => search.misses)),
       outside_safe_zone: flat.length - allowedFlat.length,
-      home_refused: allowedFlat.length - candidates.length,
+      home_refused: allowedFlat.length - ranked.length,
+      out_of_sight: ranked.length - candidates.length,
     },
-    origins: searches.reduce((total, { search }) => total + search.origins, 0),
+    origins: searches.reduce((total, search) => total + search.origins, 0),
   };
+}
+
+/** Whether the bed search of a bot standing at `feet` reaches a footprint at `foot` (`searchFlatPlacements`). */
+function bedSearchReaches(feet: Vec3, foot: Vec3): boolean {
+  const offset = foot.minus(feet);
+  const across = Math.max(Math.abs(offset.x), Math.abs(offset.z));
+  return across >= 1 && across <= BED_SEARCH_RADIUS && Math.abs(offset.y) <= 1;
+}
+
+/**
+ * The few steps before the bed is put down at home: to a spot that sees a roofed footprint when none is in sight from
+ * here, then, with still nothing to take, to a spot that sees any footprint.
+ */
+async function walkBedIntoSight(bot: Bot, allowed: BedFootprintGate, walk: ViewWalk, signal?: AbortSignal): Promise<void> {
+  const ground = homeGround(bot, bot.entity.position.floored());
+  if (ground === null) return;
+  const here = () => findBedPlacementCandidates(bot, BED_SEARCH_RADIUS, allowed).candidates;
+  if (here().some(({ tier }) => tier === 0)) return;
+  const around = flatBedFootprints(bot, BED_SEARCH_RADIUS + STANDING_SPOT_RADIUS).flat.filter(({ foot, head }) => allowed(foot, head));
+  const spotSeeing = (takes: (cells: readonly [Vec3, Vec3]) => boolean) => {
+    const footprints: Footprint[] = around.flatMap(({ foot, head }) =>
+      takes([foot, head]) ? [{ cells: [foot, head], seenFrom: (body: Vec3) => footSeen(ground, body, foot) }] : []);
+    return findViewingSpot(bot, ground, footprints, bedSearchReaches);
+  };
+  // The roof is asked first: a column scan, far cheaper than the home rule.
+  await walkToView(spotSeeing((cells) => cells.every((cell) => ground.underRoof(cell)) && homeRank(bot, ground, cells) === 0), walk, signal);
+  // A roofed spot no route reaches must not hide ground the bot can walk to.
+  if (here().length === 0) await walkToView(spotSeeing((cells) => homeRank(bot, ground, cells) !== null), walk, signal);
 }
 
 function sumMisses(parts: readonly Record<FlatPlacementMiss, number>[]): Record<FlatPlacementMiss, number> {
@@ -136,11 +178,14 @@ function noFootprintError(search: BedSearch, radius: number): string {
 /** The failure of a search with nothing left to try: the gate's refusal when the ground gave footprints, else the ground's. */
 function noCandidateFailure(search: BedSearch, radius: number): RefusedBedPlacement {
   const { origins, misses } = search;
-  const refused = misses.outside_safe_zone > 0 || misses.home_refused > 0;
-  // A refusal by the home rule happens only in the bot's own home, where the bed may go further in.
-  const next = misses.home_refused > 0
-    ? " At home a bed never goes by the door or where it would cut a room off: step further inside, or to another part of your home, and call sleep again."
-    : "";
+  const refused = misses.outside_safe_zone > 0 || misses.home_refused > 0 || misses.out_of_sight > 0;
+  // Refusals by the home rule and by sight happen only in the bot's own home, where it may walk.
+  const next = [
+    misses.home_refused > 0 &&
+      " At home a bed never goes by the door or where it would cut a room off: step further inside, or to another part of your home, and call sleep again.",
+    misses.out_of_sight > 0 &&
+      " At home a bed is not put where you cannot see, through a wall or a shut door: walk to where you can see free ground (through a door) and call sleep again.",
+  ].filter(Boolean).join("");
   const error = refused
     ? `No bed footprint within ${radius} blocks is allowed (of ${origins}: ${describeBedMisses(misses)}).${next}`
     : noFootprintError(search, radius);
@@ -151,15 +196,20 @@ function noCandidateFailure(search: BedSearch, radius: number): RefusedBedPlacem
  * Select a carried bed and try the nearest valid bed footprints. `onPlacementSent` hears each footprint (foot and head)
  * and the bed item's name right before the placement packet goes out, so a caller cut off after it knows where its bed
  * may stand and which bed it was; a footprint abandoned before the send is never announced. `allowed` refuses footprints
- * before the nearest 8 are chosen.
+ * before the nearest 8 are chosen. With `walk`, a bot at home takes a few steps once when the ground worth taking is out of
+ * sight.
  */
 export async function placeCarriedBed(
   bot: Bot,
   signal?: AbortSignal,
   onPlacementSent?: (cells: readonly Vec3[], itemName: string) => void,
   allowed: BedFootprintGate = () => true,
+  walk?: ViewWalk,
 ): Promise<BedPlacementResult> {
-  const bedItem = bot.inventory.items().find((item) => isBedItem(bot, item.name));
+  const carriedBed = () => bot.inventory.items().find((item) => isBedItem(bot, item.name));
+  if (carriedBed() && walk) await walkBedIntoSight(bot, allowed, walk, signal);
+  // Read after the walk: the stack may have moved on the way.
+  const bedItem = carriedBed();
   if (!bedItem) return { kind: "failed", reason: "missing_bed", error: "No bed found in inventory to place." };
 
   const search = findBedPlacementCandidates(bot, BED_SEARCH_RADIUS, allowed);

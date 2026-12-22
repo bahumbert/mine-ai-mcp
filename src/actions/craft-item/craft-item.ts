@@ -27,6 +27,7 @@ import { livingWaysOf } from "../../world/protected-animals.js";
 import { unknownItemAnswer } from "../../world/mob-drops.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { markdownCodeBlock, unconfirmedCount } from "../markdown.js";
+import { placingWalk } from "../placing-walk.js";
 import {
   formatWorkstation,
   useTemporaryWorkstation,
@@ -315,6 +316,7 @@ async function stationForBatch(
         planOptions,
         onCrafted: recordCrafted(progress),
         pending: progress.pending,
+        walk: placingWalk(bot, navigation.navigate, context.signal),
         approach: async (table) => {
           try {
             return (await reachCraftingTable(bot, navigation, table, context.signal)).kind === "in_sight";

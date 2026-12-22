@@ -1194,7 +1194,9 @@ Cancellation releases control promptly and can leave the table behind.
 
 A table or furnace set down inside the bot's own home plot is the exception: it
 goes under the roof first, never by the door, is not picked up, and stays there
-for later use. The receipt then carries `keptAtHome: true`.
+for later use. It is set down only against a face the bot can see, never through
+a wall or a shut door, after a few steps to a spot that sees it when needed. The
+receipt then carries `keptAtHome: true`.
 
 A temporary furnace also requires a carried harvest tool; otherwise
 `WORKSTATION_NO_HARVEST_TOOL` refuses before placement.
@@ -1318,8 +1320,10 @@ with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
 server ticks, so a slow server gets the same game time.
 A carried bed is placed only inside a
 safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground;
-elsewhere the call uses a free bed standing in a safe zone, else answers `[BED_NO_SAFE_ZONE]`. Before it sleeps in a bed
-it placed outside every safe zone, it
+elsewhere the call uses a free bed standing in a safe zone, else answers `[BED_NO_SAFE_ZONE]`. Inside the bot's own home
+plot the bed is placed only where the bot can see the floor under its foot, never through a wall or a shut door; it walks
+a few steps once when that is needed, and the refusal counts such ground `out of sight`. Before it sleeps in a bed it
+placed outside every safe zone, it
 closes a roof opened over its head with a carried building block, if it has one (only that one cell, and only when the
 rest of the pocket around the bed is closed). The answer then names that block and its cell in `roofClosed`, and says
 so in a sentence (a cancelled call carries no evidence, so it names neither). After a night slept to the morning, a bed that `sleep` itself placed
@@ -1359,7 +1363,10 @@ coordinates `x`, `y`, `z` the bot navigates within reach of that exact cell,
 verifies an adjacent solid support face, places the block, and confirms the
 cell changed. With `block_name` alone it picks the nearest clear, supported
 cell within reach of where it stands, which is how to put down a crafting
-table, furnace, or chest without knowing the surroundings. A named cell holding
+table, furnace, or chest without knowing the surroundings. Inside the bot's own
+home plot such a block goes under the roof first, never by the door, and only
+where the bot can see it, after a few steps to a spot that sees it when needed.
+No block that would shut a chest or cover a bed is put on top of one. A named cell holding
 water or lava is filled rather than refused, because vanilla replaces a fluid
 cell with the block placed into it; a cell chosen for the bot is always dry.
 The result's

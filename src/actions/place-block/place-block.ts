@@ -36,6 +36,7 @@ import {
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { unconfirmedCount } from "../markdown.js";
+import { placingWalk } from "../placing-walk.js";
 import {
   parsePlaceBlockRequest,
   placeBlockAnnotations,
@@ -227,8 +228,13 @@ async function placeNearby(run: PlaceRun, context: ActionContext): Promise<Place
   const { bot, request, inventoryBefore, dependencies } = run;
   const earlier = await earlierPlacement(run, context);
   if (earlier !== null) return earlier;
+  const result = await dependencies.placeNearby(bot, request.blockName, {
+    signal: context.signal,
+    onPlacementSent: recordSent(run),
+    walk: placingWalk(bot, dependencies.navigate, context.signal, dependencies.createMovements),
+  });
+  // Read after the call: at home the bot may have walked a few steps first.
   const feet = bot.entity.position.floored();
-  const result = await dependencies.placeNearby(bot, request.blockName, { signal: context.signal, onPlacementSent: recordSent(run) });
   switch (result.kind) {
     case "placed":
       run.chosen = result.position;

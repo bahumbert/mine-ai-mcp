@@ -16,6 +16,7 @@ import {
 } from "../../world/index.js";
 import { executeCraftPlan } from "../../world/crafting.js";
 import { CRAFTING_STATION } from "../../world/workstations.js";
+import type { ViewWalk } from "../../world/nearby-placement.js";
 import { BLOCK_USE_REACH, approachInSight, seenFromHere, type SightApproach, type SightWalk } from "../block-in-sight.js";
 import { standingStationAtHome } from "../temporary-workstation.js";
 import { craftItemOutcomes } from "./contract.js";
@@ -48,6 +49,8 @@ interface StationOptions {
    * it such a table is not used, and a carried one is placed instead.
    */
   readonly approach?: (table: WorldBlock) => Promise<boolean>;
+  /** Walks to a spot that sees where a carried table goes at home; without it the table is placed from where the bot stands. */
+  readonly walk?: ViewWalk;
 }
 
 /** The table a craft request sets down and the temporary workstation holds: the item the request credits and recovers. */
@@ -113,7 +116,7 @@ export async function prepareCraftingStation(
   bot: Bot,
   items: readonly CraftTarget[],
   required: boolean,
-  { hold, signal, planOptions = {}, onCrafted, pending, place = placeCarriedBlockNearby, approach }: StationOptions,
+  { hold, signal, planOptions = {}, onCrafted, pending, place = placeCarriedBlockNearby, approach, walk }: StationOptions,
 ): Promise<CraftingStation> {
   if (!required) return { kind: "ready", craftingTable: null };
   const kept = await keptTable(bot, hold, signal);
@@ -145,7 +148,7 @@ export async function prepareCraftingStation(
   // Recorded at the send, before the placement can throw an abort: a block set in that wait is this request's table,
   // found again by the next attempt. An abort before the send records nothing.
   const sent = (cells: readonly Vec3[]) => recordPlacementSent(hold.own, cells, bot.time?.age);
-  const placement = await place(bot, CRAFTING_TABLE_ITEM, { signal, onPlacementSent: sent });
+  const placement = await place(bot, CRAFTING_TABLE_ITEM, { signal, onPlacementSent: sent, walk });
   if (placement.kind !== "placed") {
     forgetPlacement(hold.own);
     return { kind: "failed", error: craftItemOutcomes.craftingTableRequired };
