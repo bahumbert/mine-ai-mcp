@@ -18,6 +18,8 @@ export const SITE_RISE = 3;
 const SOIL_TAG = "dirt";
 /** What the runtime reports for a cell of a chunk that is not loaded. */
 const UNLOADED = "unloaded";
+/** The lava block's name: the game tags it replaceable, so its tag never says it is a fault over the soil (block tags: `src/world/data/block-tags/1.21.4.json`). */
+export const LAVA = "lava";
 
 /** Different places (chunks of a plot's middle) a till must fail at before a block name is refused. */
 const REFUSED_AFTER_PLACES = 2;
@@ -112,6 +114,12 @@ function groundOf(area: BlockArea, x: number, z: number, bottom: number, top: nu
   return null;
 }
 
+/** Whether lava stands within {@link SKY_HEIGHT} above the cell: a lava cell over a new farm's soil is no farm (B2 T4). */
+function lavaOver(area: BlockArea, x: number, y: number, z: number): boolean {
+  for (let up = 1; up <= SKY_HEIGHT; up += 1) if (area.blocks.get(areaKey(x, y + up, z)) === LAVA) return true;
+  return false;
+}
+
 /** The read cell as the soil-row rule sees it; null when it is not known. */
 function soilRowBlock(area: BlockArea, x: number, y: number, z: number): SoilRowBlock | null {
   const name = area.blocks.get(areaKey(x, y, z));
@@ -147,6 +155,11 @@ function problems(plot: FarmPlot, area: BlockArea, tags: Tags, newSite: boolean,
       continue;
     }
     const middle = x === plot.water.x && z === plot.water.z;
+    // Lava over the cell counts whatever the cell's own block is, before the soil test (a stone cell under lava is not "stone").
+    if (newSite && lavaOver(area, x, y, z)) {
+      counts.set("occupied (lava)", (counts.get("occupied (lava)") ?? 0) + 1);
+      continue;
+    }
     if (newSite && block === "air") {
       // A hollow one block deep over solid ground is filled with dirt by the leveling; air over air is a pit, not soil.
       const below = area.blocks.get(areaKey(x, y - 1, z));
@@ -283,8 +296,8 @@ function cutOff(grown: FarmPlot, area: BlockArea, farmland: ReadonlySet<string>,
  * Whether a planted farm can grow where it stands (spec 2026-12-21-farm-grows-design D4). Its soil is checked as a new
  * site's, then each cell whose soil is not farmland needs air, ground cover ({@link isGroundCoverTags}), or a block the
  * game tags replaceable that is no fluid (lava and water carry that tag too, and a fluid is no free cell), over its soil;
- * any other block there is counted "occupied (name)", except water or a solid block, which the soil check already counts
- * "roofed". A farmland cell one row lower keeps a way in from the grown ring's edge, as the leveling reads it
+ * any other block there is counted "occupied (name)", except water and a solid block, which the soil check already counts
+ * "roofed", and lava, which it counts "occupied (lava)". A farmland cell one row lower keeps a way in from the grown ring's edge, as the leveling reads it
  * (`lowerColumns`), else the size is refused. Nothing is moved. A cell not loaded is never taken for air.
  */
 export async function growthSite(runtime: BotRuntime, grown: FarmPlot, facts?: TillFacts): Promise<GrowthChoice> {
@@ -312,8 +325,8 @@ export async function growthSite(runtime: BotRuntime, grown: FarmPlot, facts?: T
       continue;
     }
     if (isFree(area, { x, y: y + 1, z }) || isCover(area, { x, y: y + 1, z })) continue;
-    // Water or a solid block over the soil is already counted "roofed" by problems: one fault, one count.
-    if (above === "water" || area.kinds[above!]?.solid === true) continue;
+    // Water, lava or a solid block over the soil is already counted by problems ("roofed", "occupied (lava)"): one fault, one count.
+    if (above === "water" || above === LAVA || area.kinds[above!]?.solid === true) continue;
     occupied.set(above!, (occupied.get(above!) ?? 0) + 1);
   }
   const closed = cutOff(grown, area, farmland, facts);

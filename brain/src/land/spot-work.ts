@@ -3,7 +3,7 @@
 import { soilRowOf, type SoilRowBlock } from "../../../src/world/farm-soil-row.ts";
 import type { PlotKind } from "../../../src/world/plots.ts";
 import { EMPTY, LIQUIDS, levelWork, type LevelPlan, type Zone } from "../building/terrain.ts";
-import type { TillFacts } from "../farming/site.ts";
+import { LAVA, type TillFacts } from "../farming/site.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { areaKey, columnKey, type BlockArea, type SurfaceArea, type SurfaceColumn } from "../runtime-types.ts";
 import { planLevelFor } from "../skills/level-zone.ts";
@@ -116,16 +116,21 @@ export async function readGround(runtime: BotRuntime, kind: SurveyKind, spots: r
 
 /**
  * The count of a spot: the levelling of the build at `centre`, read the way the build reads it. Null when it floats after
- * the deeper re-read, a cell is not loaded, or (a farm) the plan leaves a soil row the farm's soil test refuses (with
- * what `facts` says a hoe failed on).
+ * the deeper re-read, a cell is not loaded, the levelling fills lava first (B2 T4: no spot is offered over lava), or (a
+ * farm) the plan leaves a soil row the farm's soil test refuses (with what `facts` says a hoe failed on).
  */
 export async function countSpot(runtime: BotRuntime, kind: SurveyKind, centre: Position, facts: TillFacts | undefined): Promise<number | null> {
   const built = buildLevel(kind, centre, SPOT_SIZE, farmSoilTest(facts));
   const { plan, area, floating } = await planLevelFor(runtime, built.zone, built.level, built.options);
-  if (floating) return null;
+  if (floating || fillsLava(plan, area)) return null;
   const work = levelWork(plan, area);
   if (work === null || (kind === "farm" && !soilHolds(built, centre, plan, area))) return null;
   return work;
+}
+
+/** Whether the levelling fills a cell with lava first: its liquid is read as work by `levelWork`, so the count says nothing of it. */
+function fillsLava(plan: LevelPlan, area: BlockArea): boolean {
+  return plan.phases.fillFirst.flat().some((cell) => area.blocks.get(areaKey(cell.x, cell.y, cell.z)) === LAVA);
 }
 
 /**

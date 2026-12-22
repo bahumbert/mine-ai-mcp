@@ -6,7 +6,7 @@ import { FakeRuntime } from "../testing.ts";
 import { buildLevel } from "./build-level.ts";
 import { roomLine } from "./places.ts";
 import { landNear, ownPlots, type Plot } from "./plots.ts";
-import { estimateSpot, levelWorkAt, SURVEY_TILES } from "./spot-work.ts";
+import { countSpot, estimateSpot, levelWorkAt, SURVEY_TILES } from "./spot-work.ts";
 import { LandSurvey, LAND_COUNTS } from "./survey.ts";
 import { levelWork } from "../building/terrain.ts";
 import { planLevelFor } from "../skills/level-zone.ts";
@@ -276,6 +276,17 @@ test("a tree column digs down from its top, and liquid at or above the level cou
   flat.set(columnKey(4, 4), { groundY: 64, surfaceY: 66, topY: 65, wet: false, lava: true, tree: false });
   assert.equal(levelWorkAt("farm", FARM_CENTRE, flat, 64), 9);
 });
+
+for (const [kind, centre] of [["farm", { x: 0, y: 63, z: 0 }], ["pen", { x: 0, y: 64, z: 0 }]] as const) {
+  test(`a ${kind} spot with lava at its feet row is no counted spot: countSpot is null, and water there still counts (B2 T4)`, async () => {
+    const lava = new FakeRuntime();
+    lava.world.set("1,64,1", "lava");
+    assert.equal(await countSpot(lava, kind, centre, undefined), null);
+    const water = new FakeRuntime();
+    water.world.set("1,64,1", "water");
+    assert.equal(typeof (await countSpot(water, kind, centre, undefined)), "number");
+  });
+}
 
 test("a place past the 10th has a spot that is not judged", async () => {
   const runtime = new FakeRuntime();

@@ -398,6 +398,33 @@ test("with a site rule, a clear plot outside it and an asked plot over a region 
   assert.match(refusalOf(found), /is clear of protected area #13 'west wall'/u);
 });
 
+test("lava two above a soil cell of the asked plot: the plot is not fit, and a clear plot near is chosen (B2 T4)", async () => {
+  const runtime = new CountingRuntime();
+  runtime.world.set("-2,65,2", "lava");
+  const moved = siteOf(await chooseSite(runtime, asked));
+  assert.ok(moved !== null);
+  assert.notDeepEqual(moved, asked);
+});
+
+test("lava over every near plot: the refusal counts 25 occupied (lava) (B2 T4)", async () => {
+  const runtime = new CountingRuntime();
+  layer(runtime, 65, "lava");
+  assert.equal(refusalOf(await chooseSite(runtime, asked)), "no ground to farm within 16 blocks around y 63: the plot there is 25 occupied (lava); walk to grass or dirt under the open sky and farm there");
+});
+
+test("stone soil under lava counts occupied (lava), not stone (B2 T4)", async () => {
+  const runtime = new CountingRuntime();
+  layer(runtime, 63, "stone");
+  fill(runtime, { x: -2, y: 64, z: 2 }, { x: 2, y: 64, z: 6 }, "lava");
+  assert.equal(refusalOf(await chooseSite(runtime, asked)), "no ground to farm within 16 blocks around y 63: the plot there is 25 occupied (lava); walk to grass or dirt under the open sky and farm there");
+});
+
+test("a remembered farm under lava still stands on soil: the lava rule is for a new site only (B2 T4, control)", async () => {
+  const runtime = new CountingRuntime();
+  fill(runtime, { x: -2, y: 65, z: 2 }, { x: 2, y: 65, z: 6 }, "lava");
+  assert.equal(await farmStandsOnSoil(runtime, asked), true);
+});
+
 /** A grown 5x5 plot at (0, 63, 0): its 3x3 planted (farmland under wheat, the middle water), its outer ring grass with air above. */
 function grownRuntime(): CountingRuntime {
   const runtime = new CountingRuntime();
@@ -430,6 +457,31 @@ test("lava over a ring cell is occupied: the game tags it replaceable, but it is
   runtime.blockKindOverrides = { lava: { fluid: true } };
   assert.equal(await growthRefusalOf(runtime, grown), "the ring there is 1 occupied (lava)");
 });
+
+for (const [name, cell] of [
+  ["three above a ring cell is occupied too: the ring is refused as with lava two above", "2,66,0"],
+  ["two above a farmland cell of the planted farm refuses the growth the same way", "1,65,0"],
+] as const) {
+  test(`lava ${name} (B2 T4)`, async () => {
+    const runtime = grownRuntime();
+    runtime.world.set(cell, "lava");
+    assert.equal(await growthRefusalOf(runtime, grown), "the ring there is 1 occupied (lava)");
+  });
+}
+
+// The soil one row lower: lava 6 above it is the last block lavaOver reads, 7 above is past it (T10: both sides of the bound).
+for (const [name, y, refusal] of [
+  ["six above the soil is occupied", 68, "the ring there is 1 occupied (lava)"],
+  ["seven above the soil is not", 69, ""],
+] as const) {
+  test(`lava ${name} (B2 T4)`, async () => {
+    const runtime = grownRuntime();
+    runtime.world.set("2,63,0", "air");
+    runtime.world.set("2,62,0", "dirt");
+    runtime.world.set(`2,${y},0`, "lava");
+    assert.equal(await growthRefusalOf(runtime, grown), refusal);
+  });
+}
 
 test("a solid block over a ring cell is counted once, as roofed", async () => {
   const runtime = grownRuntime();
