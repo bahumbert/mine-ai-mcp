@@ -11,6 +11,8 @@ import { beginCraftItem, type CraftItemRequest } from "./index.js";
 
 const navigation = {} as NavigationRuntime;
 const freshAttempt = () => ({ signal: new AbortController().signal });
+/** A grid craft of a crafting table from 4 planks, with the temporary workstation flag (plan 2026-12-22-live-run5-fixes T4). */
+const tableFromPlanks = { item: "crafting_table", input: "oak_planks", inGrid: 4, temporaryWorkstation: true } as const;
 
 const count = (counts: Map<number, number>, bot: ReturnType<typeof craftingBot>["bot"], name: string) =>
   counts.get(bot.registry.itemsByName[name]!.id) ?? 0;
@@ -419,20 +421,28 @@ function holdFirstNativeCraft(bot: Bot, onCall: () => void) {
 
 for (const ticksPerSecond of [20, 10]) {
   /**
-   * A 2x2 craft the first attempt took its logs into, abandoned by a reflex. `answer.apply` is what the server does
-   * `answer.afterTicks` of ITS ticks after the resume starts (the executor's close of window 0 sent the grid back).
+   * A 2x2 craft the first attempt took its input into, abandoned by a reflex. `logs` is the input carried at the start;
+   * `grid` says which item is requested, what it is made of and how many of the input the grid holds (one log by default).
+   * `answer.apply` is what the server does `answer.afterTicks` of ITS ticks after the resume starts (the executor's close
+   * of window 0 sent the grid back).
    */
   async function abandonedGridCraft(
     count: number,
     logs: number,
     answer?: { afterTicks: number; apply: (scene: { counts: Map<number, number>; bot: Bot; native: ReturnType<typeof holdFirstNativeCraft> }) => void },
+    grid: { readonly item: string; readonly input: string; readonly inGrid: number; readonly temporaryWorkstation: boolean } = {
+      item: "oak_planks",
+      input: "oak_log",
+      inGrid: 1,
+      temporaryWorkstation: false,
+    },
   ) {
     const clock = createFakeClock({ mode: "mocked" });
     const installed = clock.install();
-    const { bot, counts, craftCalls, harness } = craftingBot({ oak_log: logs }, false, [], { clock, server: { ticksPerSecond } });
-    const logId = bot.registry.itemsByName.oak_log!.id;
-    const native = holdFirstNativeCraft(bot, () => counts.set(logId, logs - 1)); // the grid holds one log
-    const run = beginCraftItem(bot, navigation, { items: [{ itemName: "oak_planks", count }] }, () => {});
+    const { bot, counts, craftCalls, harness } = craftingBot({ [grid.input]: logs }, false, [], { clock, server: { ticksPerSecond } });
+    const inputId = bot.registry.itemsByName[grid.input]!.id;
+    const native = holdFirstNativeCraft(bot, () => counts.set(inputId, logs - grid.inGrid));
+    const run = beginCraftItem(bot, navigation, { items: [{ itemName: grid.item, count }], temporaryWorkstation: grid.temporaryWorkstation }, () => {});
     const first = new AbortController();
     const running = run({ signal: first.signal });
     await native.hasStarted;
@@ -454,6 +464,21 @@ for (const ticksPerSecond of [20, 10]) {
     const result = await scene.clock.settle(scene.resumed, 6_000);
     assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
     assert.deepEqual(scene.craftCalls, ["oak_planks"]);
+  });
+
+  test(`a resume of a batch that needs no table waits for the abandoned planks and crafts without a table (${ticksPerSecond} tps)`, async () => {
+    // Plan 2026-12-22-live-run5-fixes T4 case 5: the grid held all 4 planks; they come back 20 ticks into the resume.
+    using scene = await abandonedGridCraft(
+      1,
+      4,
+      { afterTicks: 20, apply: ({ counts, bot }) => counts.set(bot.registry.itemsByName.oak_planks!.id, 4) },
+      { item: "crafting_table", input: "oak_planks", inGrid: 4, temporaryWorkstation: true },
+    );
+    const result = await scene.clock.settle(scene.resumed, 6_000);
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(scene.craftCalls, ["crafting_table"]);
+    assert.equal(result.craft.items[0]!.gained, 1);
+    assert.equal(result.workstation, undefined, "no table is set down for it");
   });
 
   test(`a receipt the abandoned call proves while the resume waits is credited before the resume plans (${ticksPerSecond} tps)`, async () => {
@@ -488,6 +513,26 @@ for (const ticksPerSecond of [20, 10]) {
     const result = await scene.clock.settle(scene.resumed, 30_000);
     assert.equal(result.status, "failed", "the log was never returned: the client's counts are what is planned from");
     assert.match(result.error, /CRAFT_MATERIALS_MISSING/);
+    assert.ok(scene.clock.now() - startedAt >= 20_000, "the wait held for the stopped-clock bound");
+    assert.equal(scene.clock.pendingGlobalTimers(), 0);
+  });
+
+  test(`a second abort during the wait of a batch that needs no table ends the attempt at once (${ticksPerSecond} tps)`, async () => {
+    using scene = await abandonedGridCraft(1, 4, undefined, tableFromPlanks);
+    const ended = assert.rejects(scene.resumed, /second reflex/);
+    await scene.clock.advance(250, 50);
+    scene.second.abort(new Error("second reflex"));
+    await ended;
+    assert.equal(scene.clock.pendingGlobalTimers(), 0);
+  });
+
+  test(`with the server stopped, the wait of a batch that needs no table ends once after the clock-stopped bound (${ticksPerSecond} tps)`, async () => {
+    using scene = await abandonedGridCraft(1, 4, undefined, tableFromPlanks);
+    scene.harness.server.stop();
+    const startedAt = scene.clock.now();
+    const result = await scene.clock.settle(scene.resumed, 30_000);
+    assert.equal(result.status, "failed", "the planks never returned: nothing is crafted");
+    assert.match(result.error, /WORKSTATION_NOT_CARRIED/, "no table is carried for the table path");
     assert.ok(scene.clock.now() - startedAt >= 20_000, "the wait held for the stopped-clock bound");
     assert.equal(scene.clock.pendingGlobalTimers(), 0);
   });
