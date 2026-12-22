@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 import { Agent } from "./agent.ts";
-import { chatSlotsFor, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
+import { chatSlotsFor, goalCallsLimit, loadAgentPersonas, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
 import { BRAIN_LOG_FILE, BrainLog } from "./brain-log.ts";
 import { OpenAiCompatibleModel } from "./chat-model.ts";
 import { readLocalizedChat } from "./chat-range.ts";
@@ -17,7 +17,7 @@ import { loadPersona, type Persona, type Tier } from "./persona.ts";
 import { McpBotRuntime } from "./runtime-client.ts";
 import { TillFacts } from "./farming/site.ts";
 
-const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
+const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
 
   --agent            A persona file and the MCP endpoint of the bot host playing it (repeat for more agents).
                      The persona's username must match that host's --username.
@@ -48,6 +48,9 @@ const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--
                      many bots they talk to (env MINE_AI_SPEAKER_CHAT_PER_MINUTE, MINE_AI_SPEAKER_CHAT_BURST). A held line
                      is read at the next token: 60 / per-minute seconds after the last one (the bots share the tokens, so the
                      last of N bots reading the same player waits up to N times that).
+  --goal-calls-per-minute
+                     Model calls a minute each agent may make for its own goal, 1 to 120 (default: env
+                     MINE_AI_GOAL_CALLS_PER_MINUTE, else the persona's, 6); orders and chat are never held back.
   --start-gap        Seconds between one agent's start and the next one's (default 0: all at once). The model server
                      queues first calls from many bots at once for a minute or more.
   --start-when-free  Also start the next agent only once a model slot is free (needs --model-slots).
@@ -177,7 +180,9 @@ async function main(): Promise<void> {
     return;
   }
   const specs = readSpecs(values.agent);
-  const personas = await Promise.all(specs.map((spec) => loadPersona(spec.personaPath)));
+  const goalCalls = goalCallsLimit(values["goal-calls-per-minute"] ?? env("MINE_AI_GOAL_CALLS_PER_MINUTE"));
+  if (goalCalls !== undefined) console.log(`goal calls per minute: ${goalCalls}`);
+  const personas = await loadAgentPersonas(specs.map((spec) => spec.personaPath), goalCalls, loadPersona);
   const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
   const usernames = personas.map((persona) => persona.username);
   const otherAgentsFile = values["other-agents-file"];
