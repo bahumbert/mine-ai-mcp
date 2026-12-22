@@ -31,10 +31,10 @@ export function penForStep(pens: readonly KnownPen[], step: Step, at: StepPlace)
     case "pen":
       return penStepPick(pens, here, step, at);
     case "breed":
-      if (step.in === "pen") return pickInReach(here, bringRungs(step.animal, at), at, PEN_REACH);
+      if (step.in === "pen") return pickInReach(here, feedRungs(step.animal, at, BREED_GROWN), at, PEN_REACH);
       return pick(here, nearestRungs(at));
     case "use_on":
-      return pickInReach(here, bringRungs(step.animal, at), at, PEN_REACH);
+      return pickInReach(here, feedRungs(step.animal, at, USE_GROWN), at, PEN_REACH);
     default:
       return pick(here, nearestRungs(at));
   }
@@ -68,7 +68,11 @@ function pickInReach(pens: readonly KnownPen[], rungs: readonly Rung[], at: Step
   return pick(inReach.length > 0 ? inReach : pens, rungs);
 }
 
-/** bring, and a breed or use_on: the pen for the kind, a pen for any kind holding it, a pen for any kind, a pen holding it, any. */
+/** Grown animals a breed needs in its pen (a pair), and a use_on needs (the runtime takes grown animals only). */
+const BREED_GROWN = 2;
+const USE_GROWN = 1;
+
+/** bring: the pen for the kind, a pen for any kind holding it, a pen for any kind, a pen holding it, any. */
 function bringRungs(kind: string, at: StepPlace): readonly Rung[] {
   const order = nearestTo(at);
   return [
@@ -77,6 +81,22 @@ function bringRungs(kind: string, at: StepPlace): readonly Rung[] {
     { match: (pen) => pen.animal === undefined, order },
     { match: (pen) => holds(pen, kind), order },
     { match: () => true, order },
+  ];
+}
+
+/**
+ * breed in the pen and use_on: first a pen in reach holding `grown` grown animals of the kind (most grown first, a tie to the
+ * pen of the kind), then bring's order. The animals are already inside, so an empty pen of the kind does not win them.
+ */
+function feedRungs(kind: string, at: StepPlace, grown: number): readonly Rung[] {
+  const order = nearestTo(at);
+  const ofKind = (pen: KnownPen) => (pen.animal === kind ? 1 : 0);
+  return [
+    {
+      match: (pen) => pen.state === "ready" && horizontalReach(pen, at) <= PEN_REACH && adults(pen, kind) >= grown,
+      order: (a, b) => adults(b, kind) - adults(a, kind) || ofKind(b) - ofKind(a) || order(a, b),
+    },
+    ...bringRungs(kind, at),
   ];
 }
 

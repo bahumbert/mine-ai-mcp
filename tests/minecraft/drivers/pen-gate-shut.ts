@@ -148,8 +148,9 @@ async function buildPen(scene: Scene, bot: Bot, home: Home, signal: AbortSignal)
   await waitFor(bot, "the pen step ends", PEN_TICKS, () => penSteps(scene).length >= 1, signal);
   assert.ok(stepOf(scene.events, "pen") !== undefined, `the pen step is done: ${JSON.stringify(scene.events.filter(event => event.kind === "step"))}`);
   const buildTicks = bot.time.age - takenAt;
-  const pen = scene.agent["memory"].pen;
-  assert.equal(pen?.state, "ready", "the pen's note is ready after its build");
+  const pen = scene.agent["memory"].pens[0];
+  assert.ok(pen, "the pen is kept in the agent's memory");
+  assert.equal(pen.state, "ready", "the pen's note is ready after its build");
   // A new pen is built with two gates; a note from before the change has one (`KnownPen.gates` absent).
   return { gate: pen.gate, facing: pen.facing, size: pen.size, plan: planPen(pen.gate, pen.facing, pen.size, pen.gates ?? 1), buildTicks };
 }

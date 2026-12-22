@@ -27,7 +27,7 @@ import { carriedOf, getsAnimalUses, isHungrySituation, type Work } from "./work.
 /** What the home and the pen say about the ranch (the agent's memory, read late by a closure: the memory is built after the facts). */
 export interface RanchFacts {
   readonly home: HomeRecord | null;
-  /** The home's pens and the pens for any kind (`memory.pens`); each fact picks its own with `penForStep`. */
+  /** Every pen kept (`memory.pens`: any home and dimension, each fact refuses the ones it cannot use); each fact picks its own with `penForStep`. */
   readonly pens: readonly KnownPen[];
   readonly places: readonly KnownPlace[];
   /** The bot's own name: its plots are the ones it owns (`ownPlots`). */
@@ -45,7 +45,7 @@ export interface BreedFood {
   readonly animal: string;
   readonly adults: number;
   readonly where: "pen" | "near";
-  /** The `animal` of the pen the line names (`in your cow pen`); null for a pen for any kind. A `near` line names the nearest bringable pen the same way. */
+  /** The `animal` of the pen the line names (`in your cow pen`); null for a pen for any kind. A `near` line names the nearest bringable pen (by its box, not `penForStep`) the same way. */
   readonly pen: string | null;
   readonly food: string;
   readonly others: number;

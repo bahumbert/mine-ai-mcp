@@ -14,7 +14,7 @@ import { RESUME_RANGE } from "../skills/build-house.ts";
 import { isHomeHouse, ownHousesOf } from "../skills/set-home.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
 import { StayWatch } from "./stay.ts";
-import { dropPen, keepSeenPen, nearestReadyPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
+import { dropPen, keepSeenPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
 import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
 import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
@@ -405,19 +405,12 @@ export class AgentMemory {
     this.memorize({ kind: "farm", farm });
   }
 
-  /** The pen the bot works at: the nearest ready pen of its dimension to where it was last seen, else the first pen kept (what the readers of one pen still see, plan 2026-12-21-several-pens "Left out"). */
-  get pen(): KnownPen | null {
-    return nearestReadyPen(this.pens, this.lastPosition) ?? this.pens[0] ?? null;
-  }
-
   /** Keeps a pen a read saw, with no note (see {@link keepSeenPen}). */
   keepSeen(pen: KnownPen): void { keepSeenPen(this, pen); }
 
-  /** Saves the pen into the list (null: the pen the bot works at is taken out). True when the note was seen to succeed. */
-  async savePen(pen: KnownPen | null): Promise<boolean> {
-    if (pen !== null) return writePens(this, this.body, this.options.log, withPen(this.pens, pen));
-    const gone = this.pen;
-    return gone === null ? true : this.dropPen(gone);
+  /** Saves the pen into the list (a pen of the same key is replaced). True when the note was seen to succeed. */
+  async savePen(pen: KnownPen): Promise<boolean> {
+    return writePens(this, this.body, this.options.log, withPen(this.pens, pen));
   }
 
   /** Takes a pen out of the list and saves the list (see {@link dropPen}); a pen not kept answers true with no note. */

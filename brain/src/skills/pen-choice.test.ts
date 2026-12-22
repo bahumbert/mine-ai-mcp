@@ -196,3 +196,89 @@ test("a pen holding only young counts as holding a kind for bring, and is not th
   assert.equal(penForStep([pen(5, { kinds: [] }), young], bring("cow"), BOT), young);
   assert.equal(penForStep([young, grown], cull("cow"), BOT), grown);
 });
+
+test("s12 S1 proof 1: breed in the pen takes the pen holding grown cows over an empty cow pen beside it", () => {
+  const cowPen = pen(5, { animal: "cow", kinds: [] });
+  const shared = pen(10, { kinds: [{ name: "cow", adults: 4 }] });
+  assert.equal(penForStep([cowPen, shared], breedInPen("cow"), BOT), shared);
+  assert.equal(penForStep([shared, cowPen], breedInPen("cow"), BOT), shared);
+});
+
+test("s12 S1 proof 2: use_on cow takes the pen holding a grown cow over an empty cow pen in reach", () => {
+  const cowPen = pen(5, { animal: "cow", kinds: [] });
+  const shared = pen(10, { kinds: [{ name: "cow", adults: 4 }] });
+  assert.equal(penForStep([cowPen, shared], useOn("cow"), BOT), shared);
+});
+
+test("s12 S1 proof 5 (control): a sheep pen empty beside the pen holding cows keeps that pen for breed and use_on", () => {
+  const sheepPen = pen(5, { animal: "sheep", kinds: [] });
+  const shared = pen(10, { kinds: [{ name: "cow", adults: 4 }] });
+  assert.equal(penForStep([sheepPen, shared], breedInPen("cow"), BOT), shared);
+  assert.equal(penForStep([sheepPen, shared], useOn("cow"), BOT), shared);
+});
+
+test("s12 S1: breed in the pen takes the pen with most grown cows; on a tie the pen of the kind", () => {
+  const fewer = pen(4, { kinds: [{ name: "cow", adults: 2 }] });
+  const most = pen(12, { kinds: [{ name: "cow", adults: 5 }] });
+  assert.equal(penForStep([fewer, most], breedInPen("cow"), BOT), most);
+  const kindPen = pen(10, { animal: "cow", kinds: [{ name: "cow", adults: 2 }] });
+  assert.equal(penForStep([fewer, kindPen], breedInPen("cow"), BOT), kindPen);
+});
+
+test("s12 S1: use_on takes a pen with one grown cow over the cow pen beside it; breed needs two grown", () => {
+  const holder = pen(5, { kinds: [{ name: "cow", adults: 1 }] });
+  const cowPen = pen(10, { animal: "cow", kinds: [] });
+  assert.equal(penForStep([cowPen, holder], useOn("cow"), BOT), holder);
+  assert.equal(penForStep([cowPen, holder], breedInPen("cow"), BOT), cowPen);
+});
+
+test("s12 S1 reach: the grown-cow pen at 16 blocks is taken (in reach), at 17 blocks the empty cow pen in reach keeps the step (plan 2026-12-22-level6-d-fixes-brain B2, review item 1)", () => {
+  const cowPen = pen(5, { animal: "cow", kinds: [] });
+  const at16 = pen(16, { kinds: [{ name: "cow", adults: 4 }] });
+  assert.equal(penForStep([cowPen, at16], breedInPen("cow"), BOT), at16, "16 blocks: in reach");
+  const at17 = pen(17, { kinds: [{ name: "cow", adults: 4 }] });
+  assert.equal(penForStep([cowPen, at17], breedInPen("cow"), BOT), cowPen, "17 blocks: out of reach, the cow pen in reach stays");
+});
+
+test("s12 S1 reach: with no pen in reach, the census rung does not apply: a grown-cow pen at 25 blocks is left to today's order (the cow pen at 20)", () => {
+  const cowPen = pen(20, { animal: "cow", kinds: [] });
+  const far = pen(25, { kinds: [{ name: "cow", adults: 4 }] });
+  assert.equal(penForStep([cowPen, far], breedInPen("cow"), BOT), cowPen);
+});
+
+test("s12 S1 grown: breed takes a pen with 2 grown cows over an empty cow pen; with 1 grown it keeps the cow pen (BREED_GROWN is 2)", () => {
+  const cowPen = pen(5, { animal: "cow", kinds: [] });
+  const two = pen(10, { kinds: [{ name: "cow", adults: 2 }] });
+  assert.equal(penForStep([cowPen, two], breedInPen("cow"), BOT), two);
+  const one = pen(10, { kinds: [{ name: "cow", adults: 1 }] });
+  assert.equal(penForStep([cowPen, one], breedInPen("cow"), BOT), cowPen);
+});
+
+test("s12 S1 order: the census rung takes the pen with more grown cows first, then the pen for the kind, then the nearer (review item 4)", () => {
+  const cowPen = pen(5, { animal: "cow", kinds: [{ name: "cow", adults: 2 }] });
+  const shared = pen(10, { kinds: [{ name: "cow", adults: 4 }] });
+  assert.equal(penForStep([cowPen, shared], breedInPen("cow"), BOT), shared, "more grown beats the pen for the kind");
+  const far = pen(10, { kinds: [{ name: "cow", adults: 2 }] });
+  const near = pen(5, { kinds: [{ name: "cow", adults: 2 }] });
+  assert.equal(penForStep([far, near], breedInPen("cow"), BOT), near, "a tie: the nearer");
+});
+
+test("s12 S1 ready: a building pen with more grown cows does not take the breed step from a ready pen of the kind (review item 5)", () => {
+  const ready = pen(5, { animal: "cow", kinds: [{ name: "cow", adults: 2 }] });
+  const half = { ...pen(10, { kinds: [{ name: "cow", adults: 4 }] }), state: "building" as const };
+  assert.equal(penForStep([half, ready], breedInPen("cow"), BOT), ready);
+});
+
+test("s12 S1 young: use_on takes a pen with a grown cow, not one with young only (USE_GROWN is 1, grown counts adults)", () => {
+  const young = pen(10, { kinds: [{ name: "cow", adults: 0, young: 2 }] });
+  const sheepPen = pen(5, { animal: "sheep", kinds: [] });
+  assert.equal(penForStep([sheepPen, young], useOn("cow"), BOT), young, "the young pen, not the empty sheep pen nearer");
+  const cowPen = pen(5, { animal: "cow", kinds: [] });
+  assert.equal(penForStep([cowPen, young], useOn("cow"), BOT), cowPen, "no grown cow anywhere: the cow pen");
+});
+
+test("s12 S1: no census read yet, breed in the pen keeps today's order", () => {
+  const cowPen = pen(5, { animal: "cow" });
+  const other = pen(10);
+  assert.equal(penForStep([other, cowPen], breedInPen("cow"), BOT), cowPen);
+});

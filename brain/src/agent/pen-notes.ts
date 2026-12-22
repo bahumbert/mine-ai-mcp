@@ -1,9 +1,7 @@
 // The pens the character keeps, as one list (plan 2026-12-21-several-pens D1): a pen is replaced by its key, removed by it,
-// the bot's pen is the nearest ready one, and the list is saved as one note at a time.
-import { sameDimension } from "../bot-data-sql.ts";
+// and the list is saved as one note at a time. Which pen a step means is picked by pen-choice.ts.
 import type { Body } from "../body.ts";
 import { penKey, queuePensNote, savePensNote, type KnownPen } from "../memory.ts";
-import type { Position } from "../runtime-client.ts";
 
 /** The pens an agent memory keeps, and how many pens notes are being saved now (see {@link writePens}). */
 export interface PenNotes {
@@ -23,25 +21,6 @@ export function withPen(pens: readonly KnownPen[], pen: KnownPen): readonly Know
 export function withoutPen(pens: readonly KnownPen[], pen: KnownPen): readonly KnownPen[] {
   const key = penKey(pen);
   return pens.filter((known) => penKey(known) !== key);
-}
-
-/** The ready pen nearest to where the bot was last seen, in its dimension; none when the place is unknown or no pen is ready there. */
-export function nearestReadyPen(
-  pens: readonly KnownPen[],
-  here: { readonly position: Position; readonly dimension: string } | null,
-): KnownPen | null {
-  if (here === null) return null;
-  let nearest: KnownPen | null = null;
-  let nearestDistance = Infinity;
-  for (const pen of pens) {
-    if (pen.state !== "ready" || !sameDimension(pen.dimension, here.dimension)) continue;
-    const distance = Math.hypot(pen.gate.x - here.position.x, pen.gate.y - here.position.y, pen.gate.z - here.position.z);
-    if (distance < nearestDistance) {
-      nearest = pen;
-      nearestDistance = distance;
-    }
-  }
-  return nearest;
 }
 
 /**

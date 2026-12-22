@@ -565,10 +565,24 @@ test("breedFood: 2 grown cows in a cow pen, 4 in a pen for any kind 36 blocks of
   assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 0, y: 64, z: -2 }, "cow", 2)), [{ animal: "cow", adults: 2, where: "pen", pen: "cow", food: "wheat", others: 0, carried: 0 }]);
 });
 
-test("breedFood: a pen for any kind holding 2 grown cows gives the line with no kind of pen named", async () => {
-  const { runtime, facts } = penFacts({ ...READY, pens: [penNote({ census: CENSUS_OF_COWS(2) })] });
+test("breedFood: a pen for any kind holding 2 grown cows gives the line with no kind of pen named, also beside an empty cow pen nearer the bot (plan 2026-12-22-level6-d-fixes-brain B2, review S1 proof 4)", async () => {
+  const cowPenEmpty = penNote({ box: { min: { x: 10, y: 64, z: -12 }, max: { x: 14, y: 64, z: -8 } }, gate: { x: 12, y: 64, z: -8 }, animal: "cow", census: CENSUS_OF_COWS(0) });
+  const { runtime, facts } = penFacts({ ...READY, pens: [penNote({ census: CENSUS_OF_COWS(2) }), cowPenEmpty] });
   runtime.whereabouts = { cow: eatingAnswer("cow", ["wheat"]) };
-  assert.deepEqual(await facts.breedFood(NOBODY_AT()), [{ animal: "cow", adults: 2, where: "pen", pen: null, food: "wheat", others: 0, carried: 0 }]);
+  assert.deepEqual(await facts.breedFood(NOBODY_AT({ x: 7, y: 64, z: -10 })), [{ animal: "cow", adults: 2, where: "pen", pen: null, food: "wheat", others: 0, carried: 0 }]);
+});
+
+test("breedFood: the breed line stays when an empty cow pen is added beside a pen for any kind holding 4 cows: the line is the pen of 4, pen named by none (plan 2026-12-21-several-pens, review S1 proof 4)", async () => {
+  const shared = penNote({ census: CENSUS_OF_COWS(4) });
+  const cowPenEmpty = penNote({ box: { min: { x: 10, y: 64, z: -12 }, max: { x: 14, y: 64, z: -8 } }, gate: { x: 12, y: 64, z: -8 }, animal: "cow", census: CENSUS_OF_COWS(0) });
+  const bot = { ...mobsIn(), position: { x: 7, y: 64, z: -10 }, dimension: "minecraft:overworld" };
+  const entry = { animal: "cow", adults: 4, where: "pen", pen: null, food: "wheat", others: 0, carried: 0 };
+  const alone = penFacts({ ...READY, pens: [shared] });
+  alone.runtime.whereabouts = { cow: eatingAnswer("cow", ["wheat"]) };
+  assert.deepEqual(await alone.facts.breedFood(bot), [entry], "the pen for any kind alone: one entry");
+  const beside = penFacts({ ...READY, pens: [shared, cowPenEmpty] });
+  beside.runtime.whereabouts = { cow: eatingAnswer("cow", ["wheat"]) };
+  assert.deepEqual(await beside.facts.breedFood(bot), [entry], "the empty cow pen nearer the bot does not take the line from the pen of 4");
 });
 
 test("penBillFor: a sheep pen only and 2 grown cows in sight: the bill is for cow, and the cow's clause is the pen-less one", async () => {

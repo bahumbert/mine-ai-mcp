@@ -59,7 +59,7 @@ export function penBillText(bill: PenBill, level: 0 | 1): string {
   const kind = bill.forAnimal;
   if (level === 1) return `- Pen: none${kind === undefined ? "" : ` for ${kind}`}; size ${bill.size} takes ${bill.fences} fences and ${bill.gates} fence gates; you carry ${bill.carriedFences} and ${bill.carriedGates}.`;
   if (bill.largest === null) {
-    return `- Pen: you have no pen${kind === undefined ? "" : ` for ${kind}`}; the smallest that takes animals, size ${bill.size}, takes ${bill.fences} fences and ${bill.gates} fence gates (each of one kind of the game's fences and fence_gates); you carry ${bill.carriedFences} fences and ${bill.carriedGates} fence gates: get_items fetches the rest, then pen build${kind === undefined ? "" : ` "animal":"${kind}"`}.`;
+    return `- Pen: you have no pen${kind === undefined ? "" : ` for ${kind}`}; the smallest that takes animals, size ${bill.size}, takes ${bill.fences} fences and ${bill.gates} fence gates (each of one kind of the game's fences and fence_gates); you carry ${bill.carriedFences} fences and ${bill.carriedGates} fence gates: get_items fetches the rest, then ${kind === undefined ? "pen build" : `pen do:"build","size":${bill.size},"animal":"${kind}"`}.`;
   }
   return `- Pen: you have no pen${kind === undefined ? "" : ` for ${kind}`}; you carry the ${bill.fences} fences and ${bill.gates} fence gates a size ${bill.size} pen takes (fences for size ${bill.largest} at most).`;
 }

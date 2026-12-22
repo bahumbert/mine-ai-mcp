@@ -689,7 +689,7 @@ test("a pen read that succeeds saves her census on the pen note, and its line is
   agent["memory"].pens = [FENCED];
   const line = await chatPenLine(agent["memory"], { runtime, log: () => {} }, runtime.snapshot, new AbortController().signal);
   assert.match(line ?? "", /^your pen 1 blocks away: 2 cow; \d+ min ago$/u);
-  assert.equal(agent["memory"].pen?.census?.animals[0]?.adults, 2, "the read's census is saved on the note");
+  assert.equal(agent["memory"].pens[0]?.census?.animals[0]?.adults, 2, "the read's census is saved on the note");
 });
 
 test("a pen note whose line cannot be made is left out, the chat line is answered, and no timer is left", async () => {

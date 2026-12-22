@@ -42,8 +42,8 @@ interface Rig {
   run(step: Step): Promise<SkillResult>;
 }
 
-/** A bot beside HOME on flat ground with fences and gates to build two pens; the pens the agent keeps are `pens`, as a note list. */
-/** `surveyed` false: the steps get no land survey, so no place is judged (the ground of a place it did not judge is held, not levelled). */
+/** A bot beside HOME on flat ground with fences and gates to build two pens; the pens the agent keeps are `pens`, as a note list.
+ * `surveyed` false: the steps get no land survey, so no place is judged (the ground of a place it did not judge is held, not levelled). */
 function rig(pens: KnownPen[] = [], surveyed = true): Rig {
   const runtime = new PenReadRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: at(0, 64, 0), inventory: INVENTORY };

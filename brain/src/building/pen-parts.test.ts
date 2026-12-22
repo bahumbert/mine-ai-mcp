@@ -44,9 +44,9 @@ test("a bill for one kind (forAnimal): level 1 names the kind (plan 2026-12-21-s
   assert.equal(line, "- Pen: none for cow; size 5 takes 22 fences and 2 fence gates; you carry 0 and 0.");
 });
 
-test("a bill for one kind at level 0: the kind in the no-pen text, and `then pen build \"animal\"` when no size is carried for", () => {
+test("a bill for one kind at level 0: the kind in the no-pen text, and `then pen do:\"build\",\"size\":5,\"animal\":\"cow\"` (the size the bill names, so the step can be sent as written) when no size is carried for (plan 2026-12-21-several-pens, review N1)", () => {
   const bill = { ...penBill({ fence: null, gate: null }), forAnimal: "cow" };
-  assert.equal(penBillText(bill, 0), `- Pen: you have no pen for cow; the smallest that takes animals, size 5, takes 22 fences and 2 fence gates (each of one kind of the game's fences and fence_gates); you carry 0 fences and 0 fence gates: get_items fetches the rest, then pen build "animal":"cow".`);
+  assert.equal(penBillText(bill, 0), `- Pen: you have no pen for cow; the smallest that takes animals, size 5, takes 22 fences and 2 fence gates (each of one kind of the game's fences and fence_gates); you carry 0 fences and 0 fence gates: get_items fetches the rest, then pen do:"build","size":5,"animal":"cow".`);
   assert.equal(penBillText({ ...penBill({ fence: FENCE, gate: GATE }), forAnimal: "cow" }, 0), `- Pen: you have no pen for cow; you carry the 22 fences and 2 fence gates a size 5 pen takes (fences for size 5 at most).`);
 });
 

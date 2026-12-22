@@ -50,7 +50,7 @@ test("the pen is read on the line after the home read, before the home goals are
   const { source, snapshot } = await penSource(runtime);
   source.memory.setHome({ name: "the small medieval house you built", door: { x: 0, y: 64, z: 2 }, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", facing: "north", door: { x: 0, y: 64, z: 2 }, materials: {}, dimension: "overworld" } });
   await caringFor(source, snapshot, 1);
-  assert.deepEqual(shape(source.memory.pen?.census)?.animals, [{ name: "cow", adults: 3, young: 1 }]);
+  assert.deepEqual(shape(source.memory.pens[0]?.census)?.animals, [{ name: "cow", adults: 3, young: 1 }]);
   assert.deepEqual(order.slice(0, 2), ["knownContainers", "viewAnimals"], "the home read, then the pen read");
 });
 
@@ -62,12 +62,12 @@ test("a failing pen read leaves the census unchanged and caringFor still returns
   const logs: string[] = [];
   const { source, snapshot } = await penSource(runtime, (line) => { logs.push(line); });
   await caringFor(source, snapshot, 1);
-  const saved = source.memory.pen?.census;
+  const saved = source.memory.pens[0]?.census;
   assert.notEqual(saved, undefined);
   runtime.failAnimals = "[VIEW_ANIMALS_FAILED] the box is busy";
   await clock.advance(30_000, 1_000);
   const { needs } = await caringFor(source, { ...snapshot, bedItem: "white_bed" }, 1);
-  assert.deepEqual(source.memory.pen?.census, saved, "the last census kept");
+  assert.deepEqual(source.memory.pens[0]?.census, saved, "the last census kept");
   assert.equal(logs.filter((line) => line.startsWith("could not read the animals of your pen")).length, 1);
   assert.ok(needs.some((need) => need.kind === "bed"), "the needs are still worked out");
 });
@@ -80,9 +80,9 @@ test("a runtime with no viewAnimals reads nothing and logs nothing: no blocksIn 
   runtime.cellsAt = async (...args) => { calls.push("cellsAt"); return cellsAt.apply(runtime, args); };
   const logs: string[] = [];
   const { source, snapshot } = await penSource(runtime, (line) => { logs.push(line); });
-  const before = source.memory.pen;
+  const before = source.memory.pens[0];
   await caringFor(source, snapshot, 1);
   assert.deepEqual(calls, []);
   assert.deepEqual(logs, []);
-  assert.equal(source.memory.pen, before, "the note unchanged");
+  assert.equal(source.memory.pens[0], before, "the note unchanged");
 });
