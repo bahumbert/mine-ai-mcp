@@ -6,7 +6,7 @@ import { newRelation, withSaid } from "../relations/record.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { until } from "../testing.ts";
 import { agentFor, clockUntil, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
-import { ACCEPT, MIN, moodyAgent, PREFS, savedRelations, tradingRuntime } from "./trade-fixtures.test.ts";
+import { ACCEPT, ACCEPT_THEO, duringTrade, heldTrade, MIN, moodyAgent, PREFS, savedRelations, tradingRuntime } from "./trade-fixtures.test.ts";
 
 /** Theo in sight, an empty bag, and 10 bread in a chest 10 blocks away that Ayla placed (or `placedBy` did). */
 function breadInChest(placedBy = "Ayla"): FakeRuntime {
@@ -31,6 +31,22 @@ test("a deal on bread that lies in her own chest is agreed, fetched and handed o
   const calls = runtime.submitted.filter((call) => call.tool === "use_container" || call.tool === "drop_item").map((call) => [call.tool, JSON.stringify(call.input.items)]);
   const items = JSON.stringify([{ item_name: "bread", count: 5 }]);
   assert.deepEqual(calls, [["use_container", items], ["drop_item", items]]);
+});
+
+test("what a partner left in her chest is counted as paid, and she walks to the chest and takes it out", async (t) => {
+  const { runtime, board, agent, chat } = duringTrade(t);
+  runtime.simulateInventory = true;
+  runtime.succeedEffects.use_container = () => runtime.addItem("iron_ingot", 5);
+  chat.reply(ACCEPT_THEO);
+  await agent.handle(say("Theo", "Ayla, take the deal"));
+  await until(() => heldTrade(agent)?.state === "agreed");
+  board.leftInChest("Theo-Ayla-1", "Theo", "Ayla", { x: 10, y: 64, z: 0 }, [{ item: "iron_ingot", count: 5 }]);
+  await until(() => runtime.submitted.some((call) => call.tool === "use_container"));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "use_container")?.input, { operation: "withdraw", x: 10, y: 64, z: 0, items: [{ item_name: "iron_ingot", count: 5 }] });
+  assert.deepEqual(heldTrade(agent)?.received, [{ item: "iron_ingot", count: 5 }]);
+  assert.ok(runtime.submitted.findIndex((call) => call.tool === "drop_item") < runtime.submitted.findIndex((call) => call.tool === "use_container"), "her own side went first");
+  const relations = (agent as unknown as { relations: AgentRelations }).relations;
+  await until(() => !relations.trades.busy());
 });
 
 test("a deal on bread in another bot's chest is sent back and never agreed", async (t) => {

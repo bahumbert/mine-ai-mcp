@@ -8,6 +8,7 @@ import { findPlayer } from "../skills/positions.ts";
 import { timeoutSignal } from "../wall-timers.ts";
 import { carriedOf, holdsBack, sideText, spareFor } from "./items.ts";
 import { fetchFromOwnChests } from "./own-chest-fetch.ts";
+import { type ChestOfPartner, fetchKey, fetchLeft, leaveInChest } from "./partner-chest.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
 
 /** How far around itself a collect looks for the partner's items. */
@@ -28,10 +29,12 @@ const REWALK_MOVED = 3;
 export type Handoff =
   | { readonly kind: "give"; readonly tradeId: string; readonly partner: string; readonly items: readonly ItemCount[] }
   | { readonly kind: "collect"; readonly tradeId: string; readonly items: readonly ItemCount[] }
-  | { readonly kind: "await"; readonly tradeId: string; readonly partner: string };
+  | { readonly kind: "await"; readonly tradeId: string; readonly partner: string }
+  /** Their side, left in my own `chest` while I was out of sight: counted already, only to be taken out. */
+  | { readonly kind: "fetch"; readonly tradeId: string; readonly chest: Position; readonly items: readonly ItemCount[] };
 
-/** What the agent's stack and the controller call a hand-off by: the trade id, except a wait, which shares its trade with the give or the collect on top of it. */
-export const handoffKey = (h: Handoff): string => (h.kind === "await" ? awaitKey(h.tradeId) : h.tradeId);
+/** What the agent's stack and the controller call a hand-off by: the trade id, except a wait and a fetch from my chest, which share their trade with a give or a collect. */
+export const handoffKey = (h: Handoff): string => (h.kind === "await" ? awaitKey(h.tradeId) : h.kind === "fetch" ? fetchKey(h.tradeId) : h.tradeId);
 export const awaitKey = (tradeId: string): string => `await:${tradeId}`;
 
 /** Whether `h` is my give for a trade with `name` (any case): the hand-off an order of theirs, let through by that trade, waits below or goes under (spec 2026-11-08-trading-p2-fixes D3). */
@@ -40,6 +43,7 @@ export const isGiveTo = (h: Handoff | undefined, name: string | null): boolean =
 /** The objective text of a hand-off, as the monitor and the logs show it. */
 export function describeHandoff(h: Handoff): string {
   if (h.kind === "await") return `wait for ${h.partner} to give their side (trade)`;
+  if (h.kind === "fetch") return `take ${sideText(h.items)} the partner of my trade left in my chest (trade)`;
   return h.kind === "give" ? `hand over ${sideText(h.items)} to ${h.partner} (trade)` : `pick up ${sideText(h.items)} the partner of my trade gave me (trade)`;
 }
 
@@ -110,6 +114,8 @@ export interface PartnerWitness {
   readonly unclaimed: () => readonly ItemCount[] | null;
   /** Tells the partner I cannot reach it where it stands. */
   readonly cannotReach: () => void;
+  /** Its own chest, for my side while it is out of sight. */
+  readonly chest?: ChestOfPartner;
   /** Told when its record cannot be read (the partner is read as a player then). */
   readonly log?: (line: string) => void;
   /** The clock the wait for its record runs on (monotonic unless a test moves it). */
@@ -165,6 +171,9 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     if (context.signal.aborted) return { status: "stopped" };
     if (lacking !== null) return { status: "failed", detail: lacking, reason: "items_gone" };
   }
+  const byChest = async (due: readonly ItemCount[]): Promise<SkillResult | null> => witness?.chest === undefined || back?.stillDue() === false ? null : leaveInChest(context, partner, due, witness.chest, credit);
+  const inChest = await byChest(left);
+  if (inChest !== null) return inChest;
   const unconfirmed: ItemCount[] = [];
   let sure = true;
   for (const { item, count } of left) {
@@ -174,7 +183,9 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     const { result, taken, settled, droppedAt, others } = await giveTo(context, partner, item, count);
     if (result.status !== "done") {
       tellUnreachable(result, witness);
-      return result;
+      // The partner may have walked out of sight while I came: nothing of this item was tossed.
+      const inChestNow = result.status === "failed" ? await byChest(left.slice(left.findIndex((l) => l.item === item))) : null;
+      return inChestNow ?? result;
     }
     const seen = Math.min(count, taken ?? 0);
     // A runtime that names no recipient says nothing; for a player that stays a credit, for a partner of this brain it is a toss to confirm.
@@ -313,7 +324,8 @@ async function walkIfFarOrMoved(context: SkillContext, partner: string, openingD
   return there;
 }
 
-/** Runs one hand-off: a hand-over for each entry of my side (`credit` hears what the partner took), or `pick_up_items` around me for each entry of theirs. */
+/** Runs one hand-off: a hand-over for each entry of my side (`credit` hears what the partner took), `pick_up_items` around me for each entry of theirs, or a walk to my chest for what they left there. */
 export function runHandoff(context: SkillContext, h: Exclude<Handoff, { kind: "await" }>, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<SkillResult> {
+  if (h.kind === "fetch") return fetchLeft(context, h);
   return h.kind === "give" ? giveMySide(context, h.partner, h.items, credit, back, witness) : collectTheirSide(context, h.items);
 }

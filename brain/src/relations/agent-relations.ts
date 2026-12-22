@@ -18,6 +18,7 @@ import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness,
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { NO_STOCK, ownChestsLines, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
+import { ownChestFor } from "./partner-chest.ts";
 import { notObeyingLine, openingRelationLines, openOfferLine, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
@@ -83,6 +84,7 @@ export class AgentRelations {
     this.trades = new TradeController({
       self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => Date.now(),
       takeHandoff: deps.takeHandoff, journal: deps.journal, log, ...(deps.board !== undefined && { board: deps.board }),
+      ownChest: (from) => ownChestFor(deps.runtime, persona.username, from),
     });
   }
 
@@ -345,6 +347,7 @@ export class AgentRelations {
   /** Runs one hand-off and tells the controller how it ended. */
   async runHandoff(h: Handoff, context: SkillContext): Promise<HandoffEnd> {
     if (h.kind === "await") return this.awaitPayment(h.tradeId, h.partner, context);
+    if (h.kind === "fetch") return this.fetchLeft(h, context);
     let end: HandoffEnd;
     try {
       // A give queued behind a long order may find its trade ended meanwhile (a deadline broke it): nothing is given.
@@ -379,11 +382,25 @@ export class AgentRelations {
     return end;
   }
 
-  /** What a give to a character of this brain may ask of the partner: its own record of the trade, and a call to come down; undefined for a player. */
-  private witnessOf(h: Exclude<Handoff, { kind: "await" }>): PartnerWitness | undefined {
+  /** The fetch of what a partner left in my chest: the trade counted it already, so only the fetch itself is told how it ended. */
+  private async fetchLeft(h: Extract<Handoff, { kind: "fetch" }>, context: SkillContext): Promise<HandoffEnd> {
+    let end: HandoffEnd = { outcome: "dropped", detail: "stopped" };
+    try {
+      end = handoffOutcome(await runHandoff(context, h));
+    } finally {
+      this.trades.fetchEnded(end.outcome === "done");
+    }
+    return end;
+  }
+
+  /** What a give to a character of this brain may ask of the partner: its own record of the trade, a call to come down, and its chest while it is out of sight; undefined for a player. */
+  private witnessOf(h: Exclude<Handoff, { kind: "await" | "fetch" }>): PartnerWitness | undefined {
     const { board, persona, clock = monotonicClock } = this.deps;
     if (h.kind !== "give" || board?.isLocal(h.partner) !== true) return undefined;
-    return { unclaimed: () => this.trades.unclaimedByPartner(h.tradeId), cannotReach: () => board.cannotReach(h.tradeId, persona.username, h.partner), clock, log: this.deps.log };
+    return {
+      unclaimed: () => this.trades.unclaimedByPartner(h.tradeId), cannotReach: () => board.cannotReach(h.tradeId, persona.username, h.partner), clock, log: this.deps.log,
+      chest: { find: (from) => board.chestOf(h.partner, from), left: (at, items) => board.leftInChest(h.tradeId, persona.username, h.partner, at, items) },
+    };
   }
 
   /** The wait for their side: it ends when their payment is credited, at the bound, or when stopped; it never counts as a give. */
