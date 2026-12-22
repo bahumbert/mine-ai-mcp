@@ -476,15 +476,71 @@ test("release_area of a cow pen's plot says to release the cow pen by its kind, 
   const rigged = rig();
   assert.equal((await rigged.run(build(5))).status, "done");
   assert.equal((await rigged.run(build(5, "cow"))).status, "done");
-  const [, cow] = rigged.pens as [KnownPen, KnownPen];
+  const [any, cow] = rigged.pens as [KnownPen, KnownPen];
   const { plot } = await plotAndRegion(rigged, cow);
   assert.notEqual(plot, undefined, "the cow pen has its plot");
   const area = plot!.regionId;
+  const anyId = (await plotAndRegion(rigged, any)).plot!.regionId;
   assert.deepEqual(await rigged.run(stepSchema.parse({ skill: "release_area", area })), {
     status: "failed",
-    detail: `area #${area} is part of your land: it is given back with its build (a pen: pen do:"release","animal":"cow")`,
+    detail: `area #${area} is part of your land: it is given back with its build, your cow pen at gate ${cellText(cow.gate)}: pen do:"release","animal":"cow"; your other pens: area #${anyId} is your pen for any kind at gate ${cellText(any.gate)}: pen do:"release"`,
   });
   assert.notEqual((await plotAndRegion(rigged, cow)).plot, undefined, "the refusal gives nothing back");
+});
+
+test("release_area of a plot of a pen for any kind names that pen, its release step, and the other pens with their own steps", async () => {
+  const rigged = rig();
+  assert.equal((await rigged.run(build(5))).status, "done");
+  assert.equal((await rigged.run(build(5, "sheep"))).status, "done");
+  const [any, sheep] = rigged.pens as [KnownPen, KnownPen];
+  const { plot: anyPlot } = await plotAndRegion(rigged, any);
+  const { plot: sheepPlot } = await plotAndRegion(rigged, sheep);
+  assert.notEqual(anyPlot, undefined, "the any-kind pen has its plot");
+  assert.notEqual(sheepPlot, undefined, "the sheep pen has its plot");
+  const rows = rigged.runtime.areas.length;
+  const detail = detailOf(await rigged.run(stepSchema.parse({ skill: "release_area", area: anyPlot!.regionId })));
+  assert.equal(
+    detail,
+    `area #${anyPlot!.regionId} is part of your land: it is given back with its build, your pen for any kind at gate ${cellText(any.gate)}: pen do:"release"; your other pens: area #${sheepPlot!.regionId} is your sheep pen at gate ${cellText(sheep.gate)}: pen do:"release","animal":"sheep"`,
+  );
+  assert.equal(rigged.pens.length, 2, "the refusal drops no pen");
+  assert.equal(rigged.runtime.areas.length, rows, "the refusal drops no row");
+  // Next action: the step the message gives for the sheep pen frees the sheep pen only.
+  const bySheep = detailOf(await rigged.run(stepSchema.parse({ skill: "release_area", area: sheepPlot!.regionId })));
+  assert.equal(
+    bySheep,
+    `area #${sheepPlot!.regionId} is part of your land: it is given back with its build, your sheep pen at gate ${cellText(sheep.gate)}: pen do:"release","animal":"sheep"; your other pens: area #${anyPlot!.regionId} is your pen for any kind at gate ${cellText(any.gate)}: pen do:"release"`,
+  );
+  assert.equal((await rigged.run(release("sheep"))).status, "done");
+  assert.deepEqual(rigged.pens, [any]);
+  assert.equal((await plotAndRegion(rigged, sheep)).plot, undefined, "the sheep pen's plot is given back");
+  assert.notEqual((await plotAndRegion(rigged, any)).plot, undefined, "the any-kind pen keeps its plot");
+});
+
+test("release_area of a pen's fence box names that pen and its release step", async () => {
+  const rigged = rig();
+  assert.equal((await rigged.run(build(5))).status, "done");
+  const [any] = rigged.pens as [KnownPen];
+  const { region } = await plotAndRegion(rigged, any);
+  assert.notEqual(region, undefined, "the pen has its fence box");
+  assert.equal(
+    detailOf(await rigged.run(stepSchema.parse({ skill: "release_area", area: region!.regionId }))),
+    `area #${region!.regionId} is part of your land: it is given back with its build, your pen for any kind at gate ${cellText(any.gate)}: pen do:"release"`,
+  );
+});
+
+test("release_area of a pen for any kind, read from a far gate, says to go to its gate before the release step", async () => {
+  const near = noteOf(FIRST_PEN, undefined, 7);
+  const far = noteOf(planPen(at(15, 64, 0), "east", 5, 2), undefined, 8);
+  const rigged = rig([near, far]);
+  // Each pen's region is its plot: the plot is centred on its box, as `penPlotOf` reads it.
+  for (const [pen, regionId] of [[near, 7], [far, 8]] as const) {
+    rigged.runtime.areas.push({ regionId, label: "pen", owner: "self", min: pen.box.min, max: pen.box.max, plot: { kind: "pen", centre: { x: (pen.box.min.x + pen.box.max.x) / 2, y: pen.gate.y, z: (pen.box.min.z + pen.box.max.z) / 2 } }, landId: 5 });
+  }
+  // The bot stands at the far pen's gate, so the step's pick is the far pen, not the one the refusal names.
+  rigged.runtime.snapshot = { ...rigged.runtime.snapshot, position: { x: far.gate.x, y: far.gate.y, z: far.gate.z } };
+  const detail = detailOf(await rigged.run(stepSchema.parse({ skill: "release_area", area: 7 })));
+  assert.match(detail, /your pen for any kind at gate .*: go to its gate first, then pen do:"release"/u, detail);
 });
 
 test("after a breed stopped with a sheep pen beside the cow pen, the cow build shuts the cow pen's gates and leaves the sheep pen's open", async () => {

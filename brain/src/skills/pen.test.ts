@@ -17,6 +17,7 @@ import type { AnimalsRead, CarriedStack, Position, ProtectedArea } from "../runt
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import type { FakeRuntime } from "../testing.ts";
 import { PEN_LABEL } from "./pen.ts";
+import { cellText } from "./pen-note.ts";
 import { ownHousesOf } from "./set-home.ts";
 import { contextFor, NO_OTHER_PEN, penWhole } from "./skill-fixtures.test.ts";
 
@@ -91,7 +92,7 @@ function rig(inventory: CarriedStack[] = [FENCES(23), GATE(2)], options: { home?
   const penCensus = () => censusNow(holder, runtime, () => undefined);
   return {
     runtime, controller, kept, saves, failSave,
-    run: (step, extra = {}) => runStep(step, contextFor(runtime, { self: "self", signal: controller.signal, home: () => home, pen: () => kept.pen, rememberPen, penCensus, ...extra })),
+    run: (step, extra = {}) => runStep(step, contextFor(runtime, { self: "self", signal: controller.signal, home: () => home, pen: () => kept.pen, pens: () => (kept.pen === null ? [] : [kept.pen]), rememberPen, penCensus, ...extra })),
   };
 }
 
@@ -792,7 +793,7 @@ test("release_area refuses the pen's own plot, and pen do:release then frees tha
   const rigged = rig();
   rigged.kept.pen = noteOf(SIZE_5, "ready", 4);
   rigged.runtime.areas.push({ ...ownRegion(4, SIZE_5), plot: { kind: "pen", centre: { x: 0, y: 64, z: 0 } }, landId: 5 });
-  assert.deepEqual(await rigged.run(stepSchema.parse({ skill: "release_area", area: 4 })), { status: "failed", detail: 'area #4 is part of your land: it is given back with its build (a pen: pen do:"release")' });
+  assert.deepEqual(await rigged.run(stepSchema.parse({ skill: "release_area", area: 4 })), { status: "failed", detail: `area #4 is part of your land: it is given back with its build, your pen for any kind at gate ${cellText(rigged.kept.pen!.gate)}: pen do:"release"` });
   assert.deepEqual(calls(rigged.runtime, "unprotect_region"), []);
   assert.equal(rigged.runtime.areas.length, 1, "the pen's plot is still protected");
   assert.equal((await rigged.run(releaseStep)).status, "done");

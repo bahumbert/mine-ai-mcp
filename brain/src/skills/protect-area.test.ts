@@ -2,6 +2,7 @@
 // (plan 2026-12-21-land-plots-w2 Task 12). Runs through `runStep`, the dispatch the model's steps reach.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { KnownPen } from "../memory.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -52,7 +53,7 @@ const RELEASE_CASES: ReadonlyArray<{ name: string; area: ProtectedArea; status: 
     name: "release_area refuses a farm plot of its own land, and keeps it",
     area: { regionId: 5, label: "farm", owner: "Ayla", min: { x: -6, y: 60, z: -6 }, max: { x: 6, y: 74, z: 6 }, plot: { kind: "farm", centre: { x: 0, y: 64, z: 0 } }, landId: null },
     status: "failed",
-    detail: 'area #5 is part of your land: it is given back with its build (a pen: pen do:"release")',
+    detail: "area #5 is your farm's plot: it is given back with its build",
     left: 1,
   },
   {
@@ -118,13 +119,13 @@ test("release_area gives back a home plot that holds no house, with its built bo
   assert.match(second.detail ?? "", /REGION_NOT_FOUND/u);
 });
 
-const buildRelease = (area: number) => `area #${area} is part of your land: it is given back with its build (a pen: pen do:"release")`;
+const buildRelease = (area: number) => `area #${area} is part of your land: it is given back with its build`;
 
 /** A release_area of an own box or plot that is refused with the step that gives it back; the refusal removes no row. */
 const REFUSED_RELEASES: readonly { name: string; setup: () => FakeRuntime; area: number; extra?: Parameters<typeof contextFor>[1]; detail: string }[] = [
   { name: "the house box of a home plot with no house names that plot", setup: () => withHomePlot(), area: 20, detail: "area #20 is part of your land: it is given back with its home plot: release_area #1" },
   { name: "the house box of a home plot with a house names no home plot", setup: () => withHomePlot(), area: 20, extra: { home: () => homeRecord("overworld") }, detail: buildRelease(20) },
-  { name: "a farm plot of a land with a home names no home plot", setup: () => seededLand({ farms: [{ x: 17, y: 64, z: 2 }] }), area: 2, detail: buildRelease(2) },
+  { name: "a farm plot of a land with a home names no home plot", setup: () => seededLand({ farms: [{ x: 17, y: 64, z: 2 }] }), area: 2, detail: "area #2 is your farm's plot: it is given back with its build" },
   { name: "a pen plot of a land with a home names no home plot", setup: () => seededLand({ pens: [{ x: 18, y: 64, z: 2 }] }), area: 2, detail: buildRelease(2) },
   {
     name: "the house box of a second home plot of the land names that plot",
@@ -302,4 +303,27 @@ test("protect_area for Tom refused by the land limit names the store's refusal",
   assert.equal(result.status, "failed");
   assert.match(result.detail ?? "", /^\[LAND_LIMIT_REACHED\]/u);
   assert.equal(runtime.areas.length, 0);
+});
+
+const SHEEP_PEN: KnownPen = {
+  state: "ready",
+  box: { min: { x: 30, y: 63, z: 0 }, max: { x: 34, y: 67, z: 4 } },
+  gate: { x: 30, y: 64, z: 2 },
+  facing: "east",
+  size: 5,
+  dimension: "minecraft:overworld",
+  madeAt: "t0",
+  homeDoor: { x: 0, y: 64, z: 0 },
+  regionId: 9,
+  animal: "sheep",
+};
+
+test("release_area of a farm plot with a sheep pen known names no pen as its owner, and gives no release step", async () => {
+  const runtime = new FakeRuntime();
+  runtime.areas.push({ regionId: 5, label: "farm", owner: "Ayla", min: { x: -6, y: 60, z: -6 }, max: { x: 6, y: 74, z: 6 }, plot: { kind: "farm", centre: { x: 0, y: 64, z: 0 } }, landId: null });
+  const result = await runStep({ skill: "release_area", area: 5 }, contextFor(runtime, { self: "Ayla", pens: () => [SHEEP_PEN] }));
+  assert.equal(result.status, "failed");
+  assert.match(result.detail, /^area #5 is your farm's plot and none of your pens: it is given back with its build, never on its own; your pens: /u);
+  assert.match(result.detail, /your sheep pen at gate /u);
+  assert.doesNotMatch(result.detail, /do:/u);
 });

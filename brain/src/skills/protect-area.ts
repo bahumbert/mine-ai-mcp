@@ -1,15 +1,17 @@
 // Protecting another player's home from the bot's own digging and placing, and releasing protected areas (protect_area, release_area).
 import { placeText } from "../../../src/world/place-text.ts";
 import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
-import type { Step } from "../actions.ts";
+import { type Step, stepSchema } from "../actions.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { homePlotClash, ownPlots, sameDimension } from "../land/plots.ts";
 import { protectPlot, releasePlot } from "../land/reserve.ts";
+import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { errorCode } from "../runtime-errors.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { DOORS_TAG } from "./house-parts.ts";
-import { penPlotOf, penStep, regionOf } from "./pen-note.ts";
+import { penForStep, type StepPlace } from "./pen-choice.ts";
+import { cellText, penPlotOf, penStep, penWords, regionOf } from "./pen-note.ts";
 import { isSelf, unseenPlayer, whereIs } from "./positions.ts";
 import { areaNamed, boxesOverlap } from "./protected-areas.ts";
 
@@ -103,11 +105,53 @@ export async function releaseAreaStep(context: SkillContext, regionId: number): 
     if (area.plot?.kind === "home") return await releaseHomePlot(context, area, area.plot.centre);
     const home = await homePlotHoldingBox(context, regions, area);
     if (home !== undefined) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its home plot: release_area #${home.regionId}` };
-    // The pen whose plot or fence box this is names its own release step (a pen of one kind: its kind; a pen for any kind: the bare step).
-    const owner = (context.pens?.() ?? []).find((pen) => penPlotOf(regions, pen, context.self)?.regionId === regionId || regionOf(regions, pen, context.self)?.regionId === regionId);
-    return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its build (a pen: ${penStep(owner ?? {}, "release")})` };
+    return { status: "failed", detail: await releaseRefusal(context, regions, regionId, area) };
   }
   return await releaseArea(context, regionId);
+}
+
+/** The region id of a pen's plot or fence box in the land as it is now (`penPlotOf`, else `regionOf`), when the land holds one. */
+function penAreaId(regions: readonly ProtectedArea[], pen: KnownPen, self: string | undefined): number | undefined {
+  return penPlotOf(regions, pen, self)?.regionId ?? regionOf(regions, pen, self)?.regionId;
+}
+
+/** A pen in words with its gate: `your cow pen at gate x=.. y=.. z=..`, or `your pen for any kind at gate ...`. */
+function penName(pen: KnownPen): string {
+  return `${penWords(pen)}${pen.animal === undefined ? " for any kind" : ""} at gate ${cellText(pen.gate)}`;
+}
+
+/** A pen's entry in a list: its area id when the land holds it (`area #4 is your cow pen at gate ...`), then its name. */
+function penEntry(regions: readonly ProtectedArea[], self: string | undefined, pen: KnownPen): string {
+  const id = penAreaId(regions, pen, self);
+  return `${id === undefined ? "" : `area #${id} is `}${penName(pen)}`;
+}
+
+/** The step that gives a pen back, or first a walk to its gate when the pen the step picks from here is another one. */
+function releaseHow(pens: readonly KnownPen[], pen: KnownPen, at: StepPlace): string {
+  const step = penStep(pen, "release");
+  const picked = penForStep(pens, stepSchema.parse({ skill: "pen", do: "release", ...(pen.animal !== undefined && { animal: pen.animal }) }), at);
+  return picked === pen ? step : `go to its gate first, then ${step}`;
+}
+
+/**
+ * The refusal of a release of an own plot or box with no house: the pen whose it is names its release step, the other
+ * pens are named after it; with pens but none whose, the bot is told so and shown its pens without a step; with no pen
+ * known, the area is given back with its build.
+ */
+async function releaseRefusal(context: SkillContext, regions: readonly ProtectedArea[], regionId: number, area: ProtectedArea): Promise<string> {
+  const subject = area.plot?.kind === "farm" ? "your farm's plot" : "part of your land";
+  const pens = context.pens?.() ?? [];
+  const owner = pens.find((pen) => penPlotOf(regions, pen, context.self)?.regionId === regionId || regionOf(regions, pen, context.self)?.regionId === regionId);
+  if (owner !== undefined) {
+    const snapshot = await context.runtime.status();
+    const at = { position: snapshot.position, dimension: snapshot.dimension };
+    const others = pens.filter((pen) => pen !== owner);
+    const otherText = others.length === 0 ? "" : `; your other pens: ${others.map((pen) => `${penEntry(regions, context.self, pen)}: ${releaseHow(pens, pen, at)}`).join("; ")}`;
+    return `area #${regionId} is part of your land: it is given back with its build, ${penName(owner)}: ${releaseHow(pens, owner, at)}${otherText}`;
+  }
+  if (pens.length === 0) return `area #${regionId} is ${subject}: it is given back with its build`;
+  const list = pens.map((pen) => penEntry(regions, context.self, pen)).join("; ");
+  return `area #${regionId} is ${subject} and none of your pens: it is given back with its build, never on its own; your pens: ${list}`;
 }
 
 export async function releaseArea(context: SkillContext, regionId: number): Promise<SkillResult> {
