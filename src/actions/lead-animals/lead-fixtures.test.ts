@@ -190,7 +190,8 @@ export function lead(options: LeadOptions = {}): Lead {
     leftOpen.push([...gates]);
     return answerLeftOpen?.(gates) ?? gates.filter(kept).length;
   };
-  const navigation = { navigate: walkOn, keepLeftOpen } as unknown as NavigationRuntime;
+  // No gate use waits for an answer here; a test with the real navigator puts its own two in place (`lead-pen-gate-use.test.ts`).
+  const navigation = { navigate: walkOn, keepLeftOpen, awaitsUse: () => false, settle: () => undefined } as unknown as NavigationRuntime;
   const self: Lead = {
     harness, navigation, legs, routes, planner, leftOpen,
     walkOn: (walkOptions) => walkTo(walkOptions, targetOf(walkOptions.goal)),

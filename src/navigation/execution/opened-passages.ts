@@ -10,7 +10,7 @@ import {
   type Position3,
   type WorldView,
 } from "../world/world.js";
-import { useDeadline, type LeftOpenEntry, type LeftOpenPassages, type PassageState } from "./left-open-passages.js";
+import { useDeadline, useMayBeQueued, type LeftOpenEntry, type LeftOpenPassages, type PassageState } from "./left-open-passages.js";
 
 export interface OpenedPassage {
   readonly group: string;
@@ -57,6 +57,12 @@ export function leftPassage(world: WorldView, { unanswered, ...gate }: LeftGate,
   const shut = unanswered === "opening" ? passageAt(world, gate, false) : null;
   return shut && { passage: shut, state: "opening", due: useDeadline(readAge) };
 }
+
+/**
+ * When an unanswered use stops being awaited: "deadline", its ticks or the real-time backstop (a run's own hold); "server-ticks", only the world's
+ * ticks (a sender outside a run, which a stalled server must not let send a second use).
+ */
+export type UseExpiry = "deadline" | "server-ticks";
 
 /** A doorway a run knows: the one it opened or inherited, its state and how long its unanswered use is waited for. */
 interface Tracked {
@@ -138,22 +144,36 @@ export class OpenedPassages {
     });
   }
 
-  /** A use sent and not answered: the gate does not read what it asked, and its deadline has not passed. */
-  #awaited(entry: Tracked | LeftOpenEntry): boolean {
-    const { passage, state, due } = entry;
-    if (due === undefined) return false;
-    const answered = state === "opening" ? this.#someOpen(passage) : passage.cells.every((cell) => this.#reads(passage, cell, false));
-    return !answered && !due.passed(monotonicNow());
+  /** A use sent and not answered: the gate does not read what it asked, and `expiry` has not ended the wait. */
+  #awaited(entry: Tracked | LeftOpenEntry, expiry: UseExpiry = "deadline"): boolean {
+    const { due } = entry;
+    if (due === undefined || this.#answered(entry)) return false;
+    return expiry === "server-ticks" ? useMayBeQueued(due, monotonicNow()) : !due.passed(monotonicNow());
+  }
+
+  /** The gate reads what the entry's use asked. */
+  #answered({ passage, state }: Tracked | LeftOpenEntry): boolean {
+    return state === "opening" ? this.#someOpen(passage) : passage.cells.every((cell) => this.#reads(passage, cell, false));
   }
 
   /**
-   * A use of the passage at `position` was sent and its answer is still waited for, by this run or one whose gate this run has not taken: a run
-   * sends no use of it meanwhile (the server toggles a door on every use, so a second one shuts what the first opened).
+   * A use of the passage at `position` was sent and its answer is still waited for, by this run or one whose gate this run has not taken: nobody
+   * sends a use of it meanwhile (the server toggles a door on every use, so a second one shuts what the first opened).
    */
-  awaitsUse(position: BlockPosition): boolean {
+  awaitsUse(position: BlockPosition, expiry: UseExpiry = "deadline"): boolean {
     const own = [...this.#opened.values()];
     const handed = this.#leftOpen?.peek(this.dimension) ?? [];
-    return [...own, ...handed].some((entry) => this.#required(entry.passage, [position]) && this.#awaited(entry));
+    return [...own, ...handed].some((entry) => this.#required(entry.passage, [position]) && this.#awaited(entry, expiry));
+  }
+
+  /**
+   * Forgets the answered uses of the passage at `position`, this run's and the registry's: somebody toggling the gate later must not make one
+   * unanswered again. A sender calls it right before a use of its own.
+   */
+  settle(position: BlockPosition): void {
+    const settled = (entry: Tracked | LeftOpenEntry) => entry.due !== undefined && this.#required(entry.passage, [position]) && this.#answered(entry);
+    for (const [group, entry] of this.#opened) if (settled(entry)) this.#opened.delete(group);
+    this.#leftOpen?.drop(this.dimension, settled);
   }
 
   #reads(passage: OpenedPassage, cell: BlockPosition, open: boolean): boolean {
@@ -249,7 +269,8 @@ export class OpenedPassages {
     for (const [group, entry] of this.#opened) {
       if (this.#awaited(entry)) continue;
       const { passage, state } = entry;
-      if (this.#someOpen(passage)) Object.assign(entry, { state: "open", due: undefined });
+      // A shut the run has stopped waiting for may still sit in a stalled server's queue: its deadline stays for a sender outside the run (`awaitsUse`).
+      if (this.#someOpen(passage)) Object.assign(entry, { state: "open", due: state === "opening" ? undefined : entry.due });
       else if (passage.cells.every((cell) => this.#reads(passage, cell, false))) {
         this.#opened.delete(group);
         // An opening that never took is nobody's close.

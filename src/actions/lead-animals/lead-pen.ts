@@ -118,12 +118,15 @@ function forget(openedGates: LeadCell[], gate: LeadCell): void {
 }
 
 /**
- * One gate use of the call. A use sent with no answer (the call was cut after it, or the server is late) is noted: the gate may still turn. The signal is read first,
- * so a cancel already in before the call never reads as a use sent.
+ * One gate use of the call. A use that ends with the gate's state unknown (the call was cut, or the server is late) is noted: the gate may still turn. The signal
+ * is read first, so a cancel already in before the call notes nothing. A use of the gate still unanswered from before the call is waited for, never sent twice.
  */
 async function useOnGate(run: Run, gate: LeadCell, open: boolean): Promise<UseGateResult> {
   run.signal?.throwIfAborted();
-  const used = await useGate(run.bot, { x: gate.x, y: gate.y, z: gate.z, open }, { signal: run.signal });
+  const used = await useGate(run.bot, { x: gate.x, y: gate.y, z: gate.z, open }, { signal: run.signal }, {
+    awaitsUse: (cell) => run.navigation.awaitsUse(cell),
+    settle: (cell) => run.navigation.settle(cell),
+  });
   if (used.status !== "failed" && used.status !== "succeeded" && used.open === null) run.tally.unanswered.set(gate, open ? "opening" : "closing");
   else run.tally.unanswered.delete(gate);
   return used;
@@ -141,11 +144,14 @@ async function openGate(run: Run, gate: LeadCell, openedGates: LeadCell[], recor
   return opened.status === "succeeded" ? null : { error: opened.error };
 }
 
-/** Open every gate from the outside cell, one use each. A gate already open before the call is not the call's (it did not open it) and is not recorded. */
+/**
+ * Open every gate from the outside cell, one use each. A gate already open before the call is not the call's (it did not open it) and is not recorded. One
+ * whose earlier use has no answer may read open and still turn shut, so that the call opens it: it is recorded.
+ */
 async function openGates(run: Run, frame: PenFrame, openedGates: LeadCell[]): Promise<Stop | null> {
   run.tally.phase = "opening the gates";
   for (const gate of frame.gates) {
-    const stop = await openGate(run, gate, openedGates, gateReadsOpen(run.bot, gate) !== true);
+    const stop = await openGate(run, gate, openedGates, gateReadsOpen(run.bot, gate) !== true || run.navigation.awaitsUse(gate));
     if (stop !== null) return stop;
   }
   return null;
@@ -360,11 +366,13 @@ async function shutOpenedAtStop(run: Run, frame: PenFrame, openedGates: LeadCell
 
 /**
  * The gates the call opened and left open, or whose use has no answer yet (a cancel, a reflex, a death, a late server, or a stop the body is in): handed to the
- * navigator, which keeps them for its next run and closes them then (`NavigationRuntime.keepLeftOpen`). Nothing is handed when the call has none.
+ * navigator, which keeps them for its next run and closes them then (`NavigationRuntime.keepLeftOpen`). Nothing is handed when the call has none. A gate
+ * whose use the navigator already waits for stays as it has it: handed again, a plain open gate would replace that use.
  */
 function handOpenGates(navigation: NavigationRuntime, run: Run, openedGates: readonly LeadCell[]): void {
-  if (openedGates.length === 0) return;
-  navigation.keepLeftOpen(openedGates.map((gate) => {
+  const left = openedGates.filter((gate) => !navigation.awaitsUse(gate));
+  if (left.length === 0) return;
+  navigation.keepLeftOpen(left.map((gate) => {
     const unanswered = awaitedUse(run, gate);
     return unanswered === null ? gate : { ...gate, unanswered };
   }));

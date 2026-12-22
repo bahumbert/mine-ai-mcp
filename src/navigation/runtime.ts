@@ -35,9 +35,10 @@ import type { NavigationEvent, TelemetrySink } from "./telemetry/index.js";
 /**
  * Everything one connected bot's navigation offers.
  *
- * Route execution and in-place excavation share the same world and bot adapter.
+ * Route execution and in-place excavation share the same world and bot adapter. A sender of a gate use outside a route asks `awaitsUse` and
+ * `settle`, which are the navigator's own.
  */
-export interface NavigationRuntime extends AsyncDisposable {
+export interface NavigationRuntime extends AsyncDisposable, Pick<Navigator, "awaitsUse" | "settle"> {
   /** First planned open-sky destination of a foreground route; reporting never changes execution. */
   coverExit(): CoverExit | null;
   /** Called when a new foreground action is admitted, including actions without routes. */
@@ -322,6 +323,8 @@ export function createNavigationRuntime(bot: Bot, options: NavigationRuntimeOpti
     setStepFieldProvider: (provider) => navigator.setStepFieldProvider(provider),
     setRouteAdmissionProvider: (provider) => navigator.setRouteAdmissionProvider(provider),
     keepLeftOpen: (gates) => navigator.keepLeftOpen(gates),
+    awaitsUse: (position) => navigator.awaitsUse(position),
+    settle: (position) => navigator.settle(position),
     get active() {
       return requests.guarded || diving.active || navigator.active !== null;
     },

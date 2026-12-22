@@ -6,6 +6,10 @@
 // not read the server's answer. A real server answers within a tick, so the scene makes the answer slow: it holds the client's block updates from
 // the cut's write for 20 to 40 server ticks. Run 4 must send no second use (the server would shut the gate under it). Witnesses: D run 4 succeeds,
 // E the gate's uses of runs 3 and 4 are two in all (run 3 opens, run 4 closes behind it), F the gate reads shut.
+// Phase 3 (plan 2026-12-22-level6-e-fixes Task T1, review 2026-12-22-p4-level6-e s2 F1): from beside the gate, `use_gate` opens it, a `use_gate`
+// shut is cut on the write of its use, and a second shut is asked at once while the answer is held back as in phase 2. It must send no use of
+// its own (the server would open the gate again). Witnesses: G the cut shut sent its use and ended cancelled, H the second shut succeeds,
+// I it sent no use, J the gate reads shut.
 import { z } from "zod";
 import { viewBlocksResultSchema } from "@aibengineering/mine-ai-mcp";
 import type { ClientCompletion } from "mine-labs/client";
@@ -21,6 +25,7 @@ const paramsSchemaIn = (arena: ArenaFrame) => z.strictObject({
   gate: arenaCell(arena),
   through: arenaCell(arena),
   away: arenaCell(arena),
+  beside: arenaCell(arena),
 });
 
 type Cell = { readonly x: number; readonly y: number; readonly z: number };
@@ -61,16 +66,69 @@ function slowBlockUpdates(client: Client) {
   };
 }
 
-export async function run(context: ScenarioContext): Promise<ClientCompletion> {
-  const { gate, through, away } = paramsSchemaIn(context.arena).parse(context.scenario.params);
-  const client = (context.bot as unknown as { _client: Client })._client;
-  const walk = (target: Cell, signal?: AbortSignal) => context.call("navigate", { ...target, range: 0, dig: false, scaffold: false }, { signal });
-  const gateOpen = async (): Promise<boolean | undefined> => {
-    const output = await context.call("view_blocks", { cells: [gate] });
-    return viewBlocksResultSchema.parse(output.result).blocks.cells[0]?.open;
+const reads = (open: boolean | undefined) => (open === undefined ? "no state" : open ? "open" : "shut");
+
+/** What every phase does with the one gate: walk, read it, wait for the server, and see the client's uses of it. */
+function sceneOf(context: ScenarioContext, gate: Cell) {
+  return {
+    context,
+    gate,
+    client: (context.bot as unknown as { _client: Client })._client,
+    walk: (target: Cell, signal?: AbortSignal) => context.call("navigate", { ...target, range: 0, dig: false, scaffold: false }, { signal }),
+    gateOpen: async (): Promise<boolean | undefined> => {
+      const output = await context.call("view_blocks", { cells: [gate] });
+      return viewBlocksResultSchema.parse(output.result).blocks.cells[0]?.open;
+    },
+    answered: () => waitServerTicks(context.bot, STATE_TICKS),
   };
-  const reads = (open: boolean | undefined) => (open === undefined ? "no state" : open ? "open" : "shut");
-  const answered = () => waitServerTicks(context.bot, STATE_TICKS);
+}
+
+type Scene = ReturnType<typeof sceneOf>;
+
+/**
+ * Runs `act` while the client has not read the answer to a cut use, released `STATE_TICKS` later: what `act` gave, the uses of the gate sent
+ * meanwhile, how the wait ended and how many updates it had held.
+ */
+async function whileAnswerHeld<Output>(scene: Scene, updates: ReturnType<typeof slowBlockUpdates>, act: () => Promise<Output>) {
+  let uses = 0;
+  using _count = watchUses(scene.client, scene.gate, () => { uses += 1; });
+  const released = scene.answered().then((waited) => ({ waited, held: updates.release() }));
+  const output = await act();
+  const { waited, held } = await released;
+  return { output, uses, waited, held };
+}
+
+/** Phase 3: `use_gate` from beside the gate opens it, a shut is cut on its use, and a second shut is asked at once (witnesses G to J). */
+async function cutShutThenShutAgain(scene: Scene, updates: ReturnType<typeof slowBlockUpdates>, beside: Cell): Promise<ClientCompletion> {
+  const near = await scene.walk(beside);
+  if (near.result.status !== "succeeded") return { status: "failed", detail: `phase 3: the walk beside the gate failed; ${near.summary}` };
+  const useGate = (open: boolean, signal?: AbortSignal) => scene.context.call("use_gate", { ...scene.gate, open }, { signal });
+  const opened = await useGate(true);
+  if (opened.result.status !== "succeeded") return { status: "failed", detail: `phase 3: the gate did not open; ${opened.summary}` };
+  const cut = new AbortController();
+  let cutShut: Awaited<ReturnType<typeof useGate>>;
+  {
+    using _cut = watchUses(scene.client, scene.gate, () => { updates.start(); cut.abort("cut at the shut's use"); });
+    cutShut = await useGate(false, cut.signal);
+  }
+  if (!cut.signal.aborted || cutShut.result.status !== "cancelled") return { status: "failed", detail: `witness G: expected a use and a cancel; ${cutShut.summary}` };
+  const { output: again, uses, waited, held } = await whileAnswerHeld(scene, updates, () => useGate(false));
+  if (waited !== "moved") return { status: "failed", detail: `phase 3: the server clock stood still while the answer was held; ${again.summary}` };
+  if (held === 0) return { status: "failed", detail: `phase 3 met no held answer: the case did not occur; ${again.summary}` };
+  if (again.result.status !== "succeeded") return { status: "failed", detail: `witness H: the second shut expected succeeded after ${uses} uses of its own; ${again.summary}` };
+  if (uses !== 0) return { status: "failed", detail: `witness I: the second shut sent ${uses} uses of the gate, expected none; ${again.summary}` };
+  if (await scene.answered() !== "moved") return { status: "failed", detail: `phase 3: the server clock stood still before the gate read; ${again.summary}` };
+  const openAtEnd = await scene.gateOpen();
+  if (openAtEnd !== false) {
+    return { status: "failed", detail: `witness J: the gate reads ${reads(openAtEnd)} after the second shut, expected shut; ${again.summary}` };
+  }
+  return { status: "succeeded", detail: again.summary };
+}
+
+export async function run(context: ScenarioContext): Promise<ClientCompletion> {
+  const { gate, through, away, beside } = paramsSchemaIn(context.arena).parse(context.scenario.params);
+  const scene = sceneOf(context, gate);
+  const { client, walk, gateOpen, answered } = scene;
   /** A walk through the gate, cancelled on the write of its use of it; `onUse` runs first. */
   const cutWalk = async (onUse: () => void = () => {}) => {
     const cut = new AbortController();
@@ -100,16 +158,9 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   using updates = slowBlockUpdates(client);
   const third = await cutWalk(updates.start);
   if (!third.used || third.result.status !== "cancelled") return { status: "failed", detail: `run 3: expected a use and a cancel; ${third.summary}` };
-  let laterUses = 0;
-  let fourth: Awaited<ReturnType<typeof walk>>;
-  {
-    using _count = watchUses(client, gate, () => { laterUses += 1; });
-    const released = answered().then((waited) => ({ waited, held: updates.release() }));
-    fourth = await walk(through);
-    const { waited, held } = await released;
-    if (waited !== "moved") return { status: "failed", detail: `run 4: the server clock stood still while the answer was held; ${fourth.summary}` };
-    if (held === 0) return { status: "failed", detail: `run 4 met no held answer: the case did not occur; ${fourth.summary}` };
-  }
+  const { output: fourth, uses: laterUses, waited, held } = await whileAnswerHeld(scene, updates, () => walk(through));
+  if (waited !== "moved") return { status: "failed", detail: `run 4: the server clock stood still while the answer was held; ${fourth.summary}` };
+  if (held === 0) return { status: "failed", detail: `run 4 met no held answer: the case did not occur; ${fourth.summary}` };
   // Witness D: the walk through the gate whose use was still unanswered crossed it.
   if (fourth.result.status !== "succeeded") {
     return { status: "failed", detail: `witness D: run 4 expected succeeded after ${laterUses} uses of its own; ${fourth.summary}` };
@@ -121,5 +172,8 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   if (openAfterFourth !== false) {
     return { status: "failed", detail: `witness F: the gate reads ${reads(openAfterFourth)} after run 4, expected shut; ${fourth.summary}` };
   }
-  return { status: "succeeded", detail: `both cuts opened the gate; run 2 ${second.summary}; run 4 ${fourth.summary} with one use; the gate reads shut` };
+
+  const phaseThree = await cutShutThenShutAgain(scene, updates, beside);
+  if (phaseThree.status !== "succeeded") return phaseThree;
+  return { status: "succeeded", detail: `both cuts opened the gate; run 2 ${second.summary}; run 4 ${fourth.summary} with one use; a cut shut, then ${phaseThree.detail} with no use; the gate reads shut` };
 }

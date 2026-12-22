@@ -422,3 +422,65 @@ for (const rate of [20, 10]) {
     assert.equal(navigator.keepLeftOpen([{ ...DOOR, unanswered: "closing" }]), 0, "it reads shut: the close was answered, nothing to keep");
   });
 }
+
+// ---- what a sender of a use outside navigation asks (`awaitsUse`, `settle`; plan 2026-12-22-level6-e-fixes Task T1) ----------------------------
+
+/** The rig with the open door handed to the navigator as unanswered on its close; the server's age is heard before the hand-over. */
+async function handedClosingDoor(rate: number) {
+  const rig = promptDoorNavigation(rate);
+  const installed = rig.clock.install();
+  setDoor(rig.world, true);
+  await rig.clock.advance(2_000, 25);
+  rig.navigator.keepLeftOpen([{ ...DOOR, unanswered: "closing" }]);
+  return { ...rig, [Symbol.dispose]: () => installed[Symbol.dispose]() };
+}
+
+for (const rate of [20, 10]) {
+  test(`awaitsUse says an unanswered close is awaited at its cell and in its dimension only, until the answer or 40 server ticks, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    const { clock, world, bot, navigator } = rig;
+    assert.equal(navigator.awaitsUse(DOOR), true);
+    assert.equal(navigator.awaitsUse({ ...DOOR, x: 2 }), false, "another cell");
+    bot.current = { ...bot.current, dimension: "the_nether" };
+    assert.equal(navigator.awaitsUse(DOOR), false, "another dimension");
+    bot.current = observation(-1, 63, 0);
+    setDoor(world, false);
+    assert.equal(navigator.awaitsUse(DOOR), false, "answered");
+    setDoor(world, true);
+    await clock.advance((90 * 1_000) / rate, 25);
+    assert.equal(navigator.awaitsUse(DOOR), false, "past its 40 ticks");
+  });
+
+  test(`awaitsUse counts the server's ticks: a clock that stands still keeps the use awaited past the real-time backstop, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    rig.fake.server.stop();
+    await rig.clock.advance(30_000, 250);
+    assert.equal(rig.navigator.awaitsUse(DOOR), true, "the use may still sit in the server's queue");
+  });
+
+  test(`settle drops an answered use, so a later toggle does not make it awaited again, and keeps an unanswered one, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    const { world, navigator } = rig;
+    navigator.settle(DOOR);
+    assert.equal(navigator.awaitsUse(DOOR), true, "unanswered: kept");
+    setDoor(world, false);
+    navigator.settle(DOOR);
+    setDoor(world, true);
+    assert.equal(navigator.awaitsUse(DOOR), false, "answered, then somebody opened it");
+  });
+
+  test(`a run that took an unanswered close answers awaitsUse, and settling it there keeps it from being handed back, at ${rate} tps`, async () => {
+    using rig = await handedClosingDoor(rate);
+    const { clock, world, navigator, policy } = rig;
+    const started = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy });
+    if (started.kind !== "started") return assert.fail("busy");
+    assert.equal(navigator.awaitsUse(DOOR), true, "the run holds the entry now");
+    setDoor(world, false);
+    navigator.settle(DOOR);
+    setDoor(world, true);
+    assert.equal(navigator.awaitsUse(DOOR), false);
+    started.handle.cancel("test over");
+    await clock.settle(started.handle.outcome, 60_000);
+    assert.equal(navigator.awaitsUse(DOOR), false, "not handed back");
+  });
+}

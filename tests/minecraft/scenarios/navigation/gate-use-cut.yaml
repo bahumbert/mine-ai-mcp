@@ -10,6 +10,9 @@ description: >-
   Then (plan 2026-12-22-level6-leftovers-runtime-w2 Task T3) a second cut, and a walk through at once while the scene holds the
   server's answer back: D it succeeds, E it sends one use of the gate (its close), F the gate reads shut. Red on the code
   before Task T3 (it sends a second open, which shuts the gate).
+  Then (plan 2026-12-22-level6-e-fixes Task T1) a `use_gate` shut cut on its use, and a second shut at once while the answer is held: G the
+  cut sent its use, H the second succeeds, I it sends no use, J the gate reads shut. Red on the code before Task T1 (the second sends a use,
+  which opens the gate again).
 
 reset:
   # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
@@ -38,8 +41,10 @@ params:
   gate: { x: 0, y: -60, z: 0 }
   through: { x: 4, y: -60, z: 0 }
   away: { x: -5, y: -60, z: 0 }
+  # Within reach of the gate and clear of its cell, for `use_gate` (phase 3).
+  beside: { x: 2, y: -60, z: 0 }
 
-# The scene's one wait on purpose (the held answer, about 40 server ticks at most) is far under the joined 520-tick guard, which stays (S1);
+# The scene's two waits on purpose (each held answer, about 40 server ticks at most) are far under the joined 520-tick guard, which stays (S1);
 # timeout 60 s is the wall hang detector (T7).
 goal:
   kind: all
