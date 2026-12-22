@@ -76,6 +76,12 @@ export const DRAGON_PHASE_NAMES = [
   "hovering",
 ] as const;
 
+const nearbyMobEntitySchema = z.strictObject({
+  entityId: z.number().int().nonnegative(),
+  distance: z.number().nonnegative(),
+  position: positionSchema,
+});
+
 export const nearbyMobSchema = z.strictObject({
   name: z.string().min(1),
   kind: z.enum(MOB_KINDS),
@@ -84,11 +90,16 @@ export const nearbyMobSchema = z.strictObject({
     .describe("The species is in the game's hostile mob category, the one collect_mob_drop refuses without a shield."),
   age: z.enum(MOB_AGES),
   count: z.number().int().positive().describe("Loaded mob count for this species and observed age group."),
-  nearest: z.strictObject({
-    entityId: z.number().int().nonnegative(),
-    distance: z.number().nonnegative(),
-    position: positionSchema,
-  }),
+  nearest: nearbyMobEntitySchema,
+  protected: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("How many of this group stand inside a protected area: hunts and leads leave them."),
+  free: nearbyMobEntitySchema
+    .optional()
+    .describe("The nearest of the group outside every protected area; set only when `protected` is set and some are not."),
   breedable: z
     .strictObject({
       food: z.string().min(1).describe("The food item the bot carries for this kind (the first of its food items it holds)."),

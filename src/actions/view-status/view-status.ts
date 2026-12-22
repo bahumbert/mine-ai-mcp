@@ -18,7 +18,7 @@ import {
   preferredScaffoldItem,
 } from "../../navigation/mineflayer/movement-policy.js";
 import { waterLandingSupply } from "../../navigation/mineflayer/water-landing.js";
-import { HOSTILE_OBSERVATION_RANGE, isHostileSpecies } from "../../survival/perception/combat/threats.js";
+import { HOSTILE_OBSERVATION_RANGE } from "../../survival/perception/combat/threats.js";
 import { statusThreatLines, statusThreats } from "./status-threat.js";
 import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
 import type { HostileContext } from "../../survival/control/combat/context.js";
@@ -41,15 +41,13 @@ import {
 } from "../../world/end-fight.js";
 import { dayPhase, ticksToMinutes, ticksUntilDay, ticksUntilNight } from "../../world/index.js";
 import { isItemEntity } from "../../world/item-pickup.js";
-import { observeMobAge } from "../../world/mob-age.js";
-import { withBreedable } from "./view-status-breedable.js";
-import { withInWater } from "./view-status-water.js";
+import { observeMobs } from "./observe-mobs.js";
+import { distanceBetween, round, roundedPosition } from "./geometry.js";
 import { observeVehicle } from "./vehicle.js";
 import { conditionFactsLine, observeConditionFacts } from "./condition-facts.js";
 import { defineAction } from "../action.js";
 import {
   DRAGON_PHASE_NAMES,
-  MOB_KINDS,
   VIEW_STATUS,
   VIEW_STATUS_DESCRIPTION,
   parseViewStatusRequest,
@@ -58,7 +56,6 @@ import {
   viewStatusInputSchema,
   type LiveSituation,
   type MobilityBlocker,
-  type MobKind,
   type ViewStatusResult,
 } from "./contract.js";
 
@@ -276,49 +273,6 @@ function observePlayers(bot: Bot, origin: Position3): LiveNearby["players"] {
     });
 }
 
-/**
- * Every loaded mob, grouped by species and observed age, nearest first, at any distance.
- *
- * The hostile list beside it answers which threats the combat policy counts and
- * how close they are, within its own range. This answers what is loaded, so a
- * model can pick a species to hunt without listing `bot.entities` by hand. A
- * cow sixty blocks away belongs in exactly one of those two.
- *
- * Membership is the registry's own entity type, which `MOB_KINDS` lists: those
- * types occur only inside minecraft-data's two mob categories, so a player, a
- * dropped item, a projectile, a boat, and the bot's own entity carry none of
- * them and never reach the grouping.
- */
-function observeMobs(bot: Bot, origin: Position3): LiveNearby["mobs"] {
-  const groups = new Map<string, LiveNearby["mobs"][number]>();
-  for (const entity of Object.values(bot.entities ?? {})) {
-    const registered = entity?.position ? bot.registry.entities[entity.entityType ?? -1] : undefined;
-    const kind = registered?.type;
-    if (!registered || !isMobKind(kind)) continue;
-    const nearest = {
-      entityId: entity.id,
-      distance: distanceBetween(origin, entity.position),
-      position: roundedPosition(entity.position),
-    };
-    const age = observeMobAge(bot, entity);
-    const group = `${registered.name}:${age}`;
-    const seen = groups.get(group);
-    if (!seen) {
-      groups.set(group, { name: registered.name, kind, hostile: isHostileSpecies(bot, registered.name), age, count: 1, nearest });
-      continue;
-    }
-    seen.count += 1;
-    if (nearest.distance < seen.nearest.distance) seen.nearest = nearest;
-  }
-  return [...groups.values()]
-    .map((group) => withInWater(bot, withBreedable(bot, origin, group)))
-    .sort((left, right) => left.nearest.distance - right.nearest.distance || left.name.localeCompare(right.name));
-}
-
-function isMobKind(type: string | undefined): type is MobKind {
-  return MOB_KINDS.includes(type as MobKind);
-}
-
 /** How many loaded drops the report lists, nearest first; a mined-out quarry can hold far more. */
 const DROPPED_ITEM_LIMIT = 16;
 
@@ -349,14 +303,6 @@ function readableDroppedItem(entity: Bot["entity"]) {
   }
 }
 
-function distanceBetween(origin: Position3, target: Position3): number {
-  return round(Math.hypot(target.x - origin.x, target.y - origin.y, target.z - origin.z), 1);
-}
-
-function roundedPosition(position: Position3): Position3 {
-  return { x: round(position.x, 2), y: round(position.y, 2), z: round(position.z, 2) };
-}
-
 /** Render the bot's position and recorded death history. */
 function positionLines(situation: LiveSituation): string[] {
   const { position, lastDeath, recentDeaths } = situation;
@@ -371,11 +317,6 @@ function positionLines(situation: LiveSituation): string[] {
     `- Recent deaths: ${recentDeaths?.length ?? 0}, newest ${newest == null ? "unknown" : `${newest} ticks ago`}`,
     ...(situation.sightings ? [`- Out of sight (${SIGHTING_LEAD}): ${situation.sightings.map(({ species, places }) => describePlaces(species, places, { lead: false })).join("; ")}`] : []),
   ];
-}
-
-function round(value: number, digits: number): number {
-  const factor = 10 ** digits;
-  return Math.round(value * factor) / factor;
 }
 
 export function formatViewStatusResult(result: ViewStatusResult): string {

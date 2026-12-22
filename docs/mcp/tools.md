@@ -152,7 +152,7 @@ loaded dropped item nearest first (up to sixteen), and a summary of every loaded
 species with its count, whether it is in the game's hostile category (the one `collect_mob_drop` refuses without
 a shield), and the nearest one's entity ID, distance and position, at any distance. A grown, not hostile animal species
 carries `breedable` (the food item, how many the bot carries, and how many grown ones are free to breed within sixteen blocks)
-when the bot holds two or more of its food and two or more such ones stand free. Defined in
+when the bot holds two or more of its food and two or more such ones stand free. `protected` counts how many of a species stand inside a protected area (hunts and leads leave them), and `free` gives the nearest one of that species outside every protected area, set only when `protected` is set and some are not. Defined in
 [src/actions/view-status/contract.ts](../../src/actions/view-status/contract.ts).
 
 `situation.inCave` is a fresh observation at the bot's floored feet: `true` in a
