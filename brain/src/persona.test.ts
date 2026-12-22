@@ -42,13 +42,6 @@ test("a persona with an impossible Minecraft username is rejected", () => {
   assert.equal(result.success, false);
 });
 
-test("per-tier models are optional overrides", () => {
-  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
-  assert.deepEqual(personaSchema.parse(base).models, {});
-  assert.equal(personaSchema.parse({ ...base, models: { planner: "big-model" } }).models.planner, "big-model");
-  assert.equal(personaSchema.safeParse({ ...base, models: { dialogue: "rules" } }).success, false);
-});
-
 test("preferences name four different activities: one loved, one liked, one disliked, one hated", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const preferences = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" };
@@ -94,16 +87,43 @@ test("a persona file that still carries the removed step time limit parses; the 
   assert.equal(personaSchema.safeParse({ ...base, settings: { maxStepMinutes: 10 } }).success, true);
 });
 
-test("feeling multipliers default to the owner's pick and each may be set from 0 to 10 (spec 2026-10-09-activity-draw)", () => {
+test("a file may repeat a fixed feeling multiplier and sets no other (spec 2026-10-09-activity-draw; fixed 2026-12-22)", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
-  const defaults = { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 };
+  const defaults: Record<string, number> = { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 };
   assert.deepEqual(personaSchema.parse(base).settings.feelingMultipliers, defaults);
-  assert.deepEqual(personaSchema.parse({ ...base, settings: {} }).settings.feelingMultipliers, defaults);
-  assert.deepEqual(personaSchema.parse({ ...base, settings: { feelingMultipliers: { loves: 5, hates: 0 } } }).settings.feelingMultipliers, { ...defaults, loves: 5, hates: 0 }, "the others keep their defaults");
-  assert.equal(personaSchema.parse({ ...base, settings: { feelingMultipliers: { neutral: 10 } } }).settings.feelingMultipliers.neutral, 10);
-  assert.equal(personaSchema.safeParse({ ...base, settings: { feelingMultipliers: { loves: 11 } } }).success, false, "above 10");
-  assert.equal(personaSchema.safeParse({ ...base, settings: { feelingMultipliers: { hates: -0.1 } } }).success, false, "below 0");
-  assert.equal(personaSchema.safeParse({ ...base, settings: { feelingMultipliers: { adores: 3 } } }).success, false, "a feeling of ours");
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { feelingMultipliers: {} } }).settings.feelingMultipliers, defaults);
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { feelingMultipliers: { loves: 2 } } }).settings.feelingMultipliers, defaults);
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { feelingMultipliers: defaults } }).settings.feelingMultipliers, defaults);
+  for (const [name, value] of [["loves", 5], ["likes", 1], ["neutral", 0], ["dislikes", 0.5], ["hates", 0]] as const) {
+    const issues = issuesOf({ ...base, settings: { feelingMultipliers: { [name]: value } } });
+    assert.equal(issues.length, 1, name);
+    assert.deepEqual(issues[0]?.path, ["settings", "feelingMultipliers", name], name);
+    assert.equal(issues[0]?.message, `feelingMultipliers.${name} is fixed at ${defaults[name]} for every character now: delete the line`, name);
+  }
+  const unknown = issuesOf({ ...base, settings: { feelingMultipliers: { adores: 3 } } });
+  assert.deepEqual(unknown, [{ path: ["settings", "feelingMultipliers"], message: "feelingMultipliers is fixed for every character now: delete the line" }], "a feeling of ours");
+});
+
+test("the settings that left the file: a file may repeat the fixed value, anything else is refused with the reason", () => {
+  const parsed = personaSchema.parse({ ...fixtureBase, settings: { digStraightDown: false, goalCallsPerMinute: 6 }, models: {} });
+  assert.equal(parsed.settings.digStraightDown, false);
+  assert.equal(parsed.settings.goalCallsPerMinute, 6);
+  assert.deepEqual(parsed.models, {});
+  assert.deepEqual(personaSchema.parse(fixtureBase).models, {});
+  assert.equal("lowHealthAt" in parsed.settings, false);
+  const refusals: [Record<string, unknown>, string[], string][] = [
+    [{ settings: { digStraightDown: true } }, ["settings", "digStraightDown"], "digStraightDown is fixed at false for every character now: delete the line"],
+    [{ settings: { goalCallsPerMinute: 2 } }, ["settings", "goalCallsPerMinute"], "goalCallsPerMinute is not a persona setting now: delete the line, and set MINE_AI_GOAL_CALLS_PER_MINUTE (or --goal-calls-per-minute) for every bot"],
+    [{ settings: { lowHealthAt: 6 } }, ["settings", "lowHealthAt"], "lowHealthAt is gone: the runtime's critical health applies: delete the line"],
+    [{ models: { chat: "m" } }, ["models"], "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot"],
+    [{ models: { dialogue: "rules" } }, ["models"], "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot"],
+  ];
+  for (const [extra, path, message] of refusals) {
+    const issues = issuesOf({ ...fixtureBase, ...extra });
+    assert.equal(issues.length, 1, JSON.stringify(extra));
+    assert.deepEqual(issues[0]?.path, path, JSON.stringify(extra));
+    assert.equal(issues[0]?.message, message, JSON.stringify(extra));
+  }
 });
 
 test("a persona allowed to build may improve its house, give it up and look up other families' houses too", () => {
@@ -323,19 +343,24 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
   return path.reduceRight<unknown>((inner, key) => ({ [key]: inner }), value) as Record<string, unknown>;
 }
 
-test("a persona file names no fixed value", () => {
+test("a persona file names no fixed value but the seven it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 51);
+  assert.equal(paths.length, 58);
+  const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
+  let accepted = 0;
   for (const path of paths) {
     const pick = path.reduce<unknown>((inner, key) => (inner as Record<string, unknown>)[key], ENGINE_SETTINGS);
-    const refused = personaSchema.safeParse({ ...fixtureBase, settings: settingsAt(path, pick) }).success === false;
-    assert.ok(refused, `a file naming ${path.join(".")} is refused`);
+    const parses = personaSchema.safeParse({ ...fixtureBase, settings: settingsAt(path, pick) }).success;
+    assert.equal(parses, repeatable.has(path.join(".")), `a file naming ${path.join(".")} is ${repeatable.has(path.join(".")) ? "accepted" : "refused"}`);
+    if (parses) accepted += 1;
   }
+  assert.equal(accepted, 7);
 });
 
 test("a file that names a budget that became fixed is told so", () => {
   const engine: Record<string, unknown> = ENGINE_SETTINGS;
-  const fixedKeys = Object.keys(engine).filter((key) => typeof engine[key] === "number");
+  // goalCallsPerMinute is a number too, but its refusal has its own message (the test below).
+  const fixedKeys = Object.keys(engine).filter((key) => typeof engine[key] === "number" && key !== "goalCallsPerMinute");
   assert.equal(fixedKeys.length, 7);
   for (const key of fixedKeys) {
     const result = personaSchema.safeParse({ ...fixtureBase, settings: { [key]: engine[key] } });
@@ -359,7 +384,6 @@ test("a parsed persona holds the fixed budgets, whatever its file", () => {
     { signLineChars: settings.signLineChars, maxStepsPerObjective: settings.maxStepsPerObjective, maxSameStepInARow: settings.maxSameStepInARow, maxSkillFailuresInARow: settings.maxSkillFailuresInARow, restAfterStopSeconds: settings.restAfterStopSeconds, narrateEverySeconds: settings.narrateEverySeconds, chatBurstMs: settings.chatBurstMs, goalCallsPerMinute: settings.goalCallsPerMinute },
     { signLineChars: 15, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 60, narrateEverySeconds: 30, chatBurstMs: 1_500, goalCallsPerMinute: 6 },
   );
-  assert.equal(personaSchema.parse({ ...fixtureBase, settings: { goalCallsPerMinute: 2 } }).settings.goalCallsPerMinute, 2);
   // Type level: a fixed budget of a parsed persona is a number, so the readers' arithmetic holds (checked by `bun run check`).
   const chatBurstIsNumber: Persona["settings"]["chatBurstMs"] extends number ? true : never = true;
   assert.equal(chatBurstIsNumber, true);

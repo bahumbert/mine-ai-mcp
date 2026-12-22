@@ -36,12 +36,12 @@ code gives basic functions, settings and safety checks, the models decide.
    same step ending the same way 3 times in a row (`maxSameStepInARow`, fixed) ends the objective as
    failed, so a model that keeps retrying never spins until the step cap.
 5. **Goal tier** (planner model): with nothing to do, picks the next concrete objective towards its own goal, at most
-   `settings.goalCallsPerMinute` model calls a minute for its own work (orders and chat are never held back). It
+   `--goal-calls-per-minute` (env `MINE_AI_GOAL_CALLS_PER_MINUTE`, default 6) model calls a minute for its own work (orders and chat are never held back). It
    also sees **things that could use doing** (`src/opportunities.ts`: a tool nearly worn out, little food carried, a
    farm left a while, an unfinished house, no house of its own and what one still needs, no bed; at most 6, each
    tagged with its kind of work) and **how it spent the last hour** by activity; it weighs them with its tastes and
    may ignore them all.
-6. **Settings the runtime keeps**: `settings.digStraightDown` (default false: routes descend by staircase), set on the
+6. **Settings the runtime keeps**: `digStraightDown` (fixed false: routes descend by staircase), set on the
    runtime's survival policy at start and again whenever a snapshot shows it reset (death, dimension change).
 7. **Time per activity** (`src/activities.ts`, `src/time-spent.ts`): every finished step has a kind of work
    (building, farming, mining, woodcutting, digging, foraging, hunting, mob combat, exploring, crafting, cooking…),
@@ -115,7 +115,7 @@ come back is the model's choice.
 ## Run
 
 Characters are not shipped with the code: write one per character as `personas/<id>.json` at the repository root
-(schema: `personaSchema` in `src/persona.ts`). The name it logs in with is `username`; its log id and display name come from it. `style` names a house style of `building-styles/`. The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `settings.conversation.sociability`, `settings.relations.temperament` (its `sensitivity` scales every score change) and `settings.safety.trusted`; a file that still names one of the budgets is refused with the reason.
+(schema: `personaSchema` in `src/persona.ts`). The name it logs in with is `username`; its log id and display name come from it. `style` names a house style of `building-styles/`. The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the pull of each feeling, digging straight down, the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `settings.conversation.sociability`, `settings.relations.temperament` (its `sensitivity` scales every score change) and `settings.safety.trusted`; `goalCallsPerMinute` and models are process settings. A file may repeat the fixed value of a pull, of digging (`false`) or of the goal-call cap (6); any other value, a `lowHealthAt`, a model id or one of the budgets is refused with the reason.
 
 A Minecraft server and one host per bot running (see the main README), e.g.:
 
@@ -154,8 +154,8 @@ MINE_AI_LLM_TIMEOUT_MS=30000
 MINE_AI_LLM_REASONING_EFFORT=none   # thinking models: "none" turns thinking off, else every call thinks first
 ```
 
-A persona may pin its own models (`"models": {"chat": "...", "planner": "..."}`); `--chat-model`,
-`--action-model` and `--planner-model` override everything.
+Models are set for the whole process: `--chat-model`, `--action-model` and `--planner-model`, else
+`MINE_AI_LLM_<TIER>_MODEL`, else `MINE_AI_LLM_MODEL`.
 
 A persona may give its own combat stances (`"combatStances": {"brawler": {"engage_min_health": 14, "recover_to_health": 18}}`):
 at most 6, each at most 20 fields, names of 2 to 24 characters from lower-case letters, digits and `_` (a letter first),
@@ -168,7 +168,7 @@ value (a string, number, boolean, or `{dig, place}` object); the runtime checks 
 
 | File | Role |
 |---|---|
-| `src/main.ts` | CLI: personas × MCP URLs → agents; tier models from CLI/persona/env |
+| `src/main.ts` | CLI: personas × MCP URLs → agents; tier models from CLI/env |
 | `src/persona.ts` | Persona schema (ADR-004/005/011): goal, authority, skills, settings |
 | `src/agent.ts` | Chat handling, objective stack, work loop, own-goal pacing, settings kept on the runtime |
 | `src/inbox.ts` | The lines heard, before the chat tier: bursts of one speaker joined, replies superseded |

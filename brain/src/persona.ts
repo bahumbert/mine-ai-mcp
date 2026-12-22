@@ -4,7 +4,7 @@ import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
 import { findStance, normaliseStanceName, stancesOf } from "./combat-stances.ts";
-import { ENGINE_SETTINGS } from "./engine-settings.ts";
+import { ENGINE_SETTINGS, type EngineSettings } from "./engine-settings.ts";
 import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 export { UNTRUSTED_WINDOW_MAX_MINUTES } from "./engine-settings.ts";
@@ -35,8 +35,6 @@ export type Preferences = z.infer<typeof preferencesSchema>;
 /** The LLM tiers of a mind (ADR-008). */
 export const TIERS = ["chat", "action", "planner"] as const;
 export type Tier = (typeof TIERS)[number];
-
-const modelId = z.string().trim().min(1);
 
 /** A Minecraft username: 3 to 16 letters, digits or `_`. */
 const USERNAME_PATTERN = /^[A-Za-z0-9_]{3,16}$/u;
@@ -75,8 +73,16 @@ type FixedSettingName = "signLineChars" | "maxStepsPerObjective" | "maxSameStepI
 const fixedNow = (key: FixedSettingName) =>
   z.never({ error: `${key} is fixed at ${ENGINE_SETTINGS[key]} for every character now: delete the line` }).optional();
 
-/** A feeling's pull in the activity draw: 0 (never) to 10. */
-const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).default(fallback);
+/** A setting that became a fixed value: a file may repeat the fixed value; any other is refused with the reason. */
+const repeatedOnly = <T extends number | boolean>(value: T, error: string) => z.literal(value, { error }).optional();
+
+/** A feeling's multiplier became a fixed value: the file may repeat it (`engine-settings.ts`). */
+const feelingFixed = (name: keyof EngineSettings["feelingMultipliers"]) => repeatedOnly(
+  ENGINE_SETTINGS.feelingMultipliers[name],
+  `feelingMultipliers.${name} is fixed at ${ENGINE_SETTINGS.feelingMultipliers[name]} for every character now: delete the line`,
+);
+
+const MODELS_GONE = "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot";
 
 /**
  * A character, as data (ADR-004). The Minecraft username must match the `--username` of the bot's host, because
@@ -120,8 +126,11 @@ export const personaSchema = z.strictObject({
   settings: z.strictObject({
     /** The combat stance it starts with: a built-in or one of its own, by name (normalised names match too). */
     combatStance: z.string().default("balanced"),
-    /** Model calls per minute for its own goal; orders and chat are never held back. */
-    goalCallsPerMinute: z.number().int().min(1).max(120).default(6),
+    /** Removed (owner 2026-12-22): the process sets the goal-call cap (`--goal-calls-per-minute`); 6 is the fixed value a file may repeat. */
+    goalCallsPerMinute: repeatedOnly(
+      ENGINE_SETTINGS.goalCallsPerMinute,
+      "goalCallsPerMinute is not a persona setting now: delete the line, and set MINE_AI_GOAL_CALLS_PER_MINUTE (or --goal-calls-per-minute) for every bot",
+    ),
     /** Removed (owner, 2026-10-10: a step stops when it gains nothing, not on the clock); persona files that still carry it parse. */
     maxStepMinutes: z.number().optional(),
     /** The fixed budgets, refused here with the reason (plan 2026-12-22-persona-older-settings). */
@@ -141,24 +150,20 @@ export const personaSchema = z.strictObject({
       /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
       trusted: z.array(z.string().min(1).max(16)).max(16).optional(),
     }).prefault({}),
-    /** Players never dig the block under their feet: routes then descend by staircase (runtime survival policy). */
-    digStraightDown: z.boolean().default(false),
+    /** Fixed for every character (`engine-settings.ts`): a file may repeat `false`, not set it to `true`. */
+    digStraightDown: repeatedOnly(ENGINE_SETTINGS.digStraightDown, "digStraightDown is fixed at false for every character now: delete the line"),
     /** Ignored since P4-18 (spec D7), as `maxStepMinutes`; persona files that still carry it parse. */
     shelterAtNight: z.boolean().optional(),
-    /** Health below which a situation asks the model; otherwise the runtime's critical_health applies (P4-18 D1). */
-    lowHealthAt: z.number().min(1).max(19).optional(),
-    /**
-     * How strongly each feeling pulls when it picks its own objective (spec 2026-10-09-activity-draw): the chance of an
-     * activity is its feeling's multiplier over the sum of them all. A character may be more or less driven by its
-     * tastes; never 0 by default, since it does a hated thing sometimes. Defaults are the owner's pick, 2026-10-09.
-     */
+    /** Removed (owner 2026-12-22): the runtime's critical health applies. Any value is refused with the reason. */
+    lowHealthAt: z.never({ error: "lowHealthAt is gone: the runtime's critical health applies: delete the line" }).optional(),
+    /** Fixed for every character (`engine-settings.ts`): a file may repeat each value, another is refused with the reason. */
     feelingMultipliers: z.strictObject({
-      loves: feelingMultiplier(2),
-      likes: feelingMultiplier(1.5),
-      neutral: feelingMultiplier(1),
-      dislikes: feelingMultiplier(0.6),
-      hates: feelingMultiplier(0.3),
-    }).prefault({}),
+      loves: feelingFixed("loves"),
+      likes: feelingFixed("likes"),
+      neutral: feelingFixed("neutral"),
+      dislikes: feelingFixed("dislikes"),
+      hates: feelingFixed("hates"),
+    }, { error: "feelingMultipliers is fixed for every character now: delete the line" }).optional(),
     /** Conversations with those in talk range (spec 2026-10-18-conversations-design): only the chance to open one is the character's own; the rest is fixed (`engine-settings.ts`). */
     conversation: z.strictObject({
       /** Chance, at each check with someone near, that the character opens a conversation. */
@@ -183,8 +188,8 @@ export const personaSchema = z.strictObject({
      */
     light: z.strictObject({ block: z.string().min(1).default("torch") }).prefault({}),
   }).prefault({}),
-  /** Per-tier model ids for this character; missing tiers use the `MINE_AI_LLM_<TIER>_MODEL` defaults. */
-  models: z.strictObject({ chat: modelId.optional(), action: modelId.optional(), planner: modelId.optional() }).default({}),
+  /** Removed (owner 2026-12-22): models are the process's. An empty object parses, and the parsed persona holds one; anything else is refused. */
+  models: z.record(z.string(), z.unknown(), { error: MODELS_GONE }).refine((models) => Object.keys(models).length === 0, { error: MODELS_GONE }).optional(),
 }).superRefine((file, ctx) => {
   // Only once the username is valid: an issue about id would otherwise name a derived value the file cannot have.
   if (typeof file.username !== "string" || !USERNAME_PATTERN.test(file.username)) return;
@@ -207,6 +212,7 @@ export const personaSchema = z.strictObject({
     ...persona,
     id: derivedId(persona.username),
     displayName: persona.username,
+    models: {} as Partial<Record<Tier, string>>,
     settings: {
       ...settings,
       ...fixed,

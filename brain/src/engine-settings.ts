@@ -1,10 +1,10 @@
-// The fixed engine values (work-loop and chat budgets, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
+// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the goal-call cap, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
 import { z } from "zod";
 
 /**
- * The engine values every character runs on: a persona file sets none of them (plans
- * 2026-12-22-persona-engine-settings and 2026-12-22-persona-older-settings). The few a file may still set are in
- * `persona.ts`, beside their schema.
+ * The engine values every character runs on: a persona file sets none of them (it may repeat some as they are:
+ * `persona.ts`); the process may set the goal-call cap (plans 2026-12-22-persona-engine-settings and
+ * 2026-12-22-persona-older-settings).
  */
 
 /** The longest window an untrusted speaker's gives are counted over: a day; the tally forgets anything older. */
@@ -13,7 +13,10 @@ export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
 /** The points one kind of relations event moves a score by: a whole number, -100 to 100. */
 const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).default(fallback);
 
-/** The fixed engine settings: the work-loop and chat budgets, and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
+/** A feeling's pull in the activity draw: 0 (never) to 10. */
+const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).default(fallback);
+
+/** The fixed engine settings: the work-loop and chat budgets, the activity pulls, digging straight down, the goal-call cap, and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
 export const engineSettingsSchema = z.strictObject({
   /** Sign line width in characters: the same sign for every character (15 is the owner's value; spec 2026-11-15-p4-21-signs). */
   signLineChars: z.number().int().min(5).max(45).default(15),
@@ -35,6 +38,22 @@ export const engineSettingsSchema = z.strictObject({
    * 2026-10-09-chat-handling); 0 reads every line alone. Every reply waits at least this long after the last line.
    */
   chatBurstMs: z.number().int().min(0).max(10_000).default(1_500),
+  /** Model calls a minute for each character's own goal; orders and chat are never held back. The process may set it (`--goal-calls-per-minute`, `brain-args.ts`). */
+  goalCallsPerMinute: z.number().int().min(1).max(120).default(6),
+  /** Players never dig the block under their feet: routes then descend by staircase (runtime survival policy). */
+  digStraightDown: z.boolean().default(false),
+  /**
+   * How strongly each feeling pulls when it picks its own objective (spec 2026-10-09-activity-draw): the chance of an
+   * activity is its feeling's multiplier over the sum of them all. Never 0 by default, since a character does a hated
+   * thing sometimes. Defaults are the owner's pick, 2026-10-09.
+   */
+  feelingMultipliers: z.strictObject({
+    loves: feelingMultiplier(2),
+    likes: feelingMultiplier(1.5),
+    neutral: feelingMultiplier(1),
+    dislikes: feelingMultiplier(0.6),
+    hates: feelingMultiplier(0.3),
+  }).prefault({}),
   /** Bounds a player's chat flood puts on what the chat tier reads (spec 2026-11-18-chat-flood-bounds D1, D4). */
   chat: z.strictObject({
     /** A waiting message holds at most this many lines; older ones are left out and counted. */
