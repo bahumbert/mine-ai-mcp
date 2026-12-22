@@ -2,16 +2,11 @@ import { ProtectedRegionStore } from "../bot-data/protected-regions.js";
 import { setProtectedRegionsProvider } from "../world/protected-regions.js";
 import type { BlockHighlighter } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
-import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import type { Action, ActionOutput, ActionResult } from "../actions/index.js";
 import { actionSqlQueries, createActions, StrongholdEyeFlights } from "../actions/index.js";
 import { AsyncActions, ExecutionStore, openExecutionRecords, type ExecutionRecord } from "../session/async-actions.js";
 import {
   readRequestIncidents,
-  recordIncident,
   type IncidentReference,
   type IncidentRetention,
 } from "../bot-data/incident-log.js";
@@ -31,39 +26,27 @@ import {
   type SqlBotDataOptions,
 } from "../bot-data/index.js";
 import { observeIncidents } from "../diagnostics/incident-observer.js";
-import { INCIDENT_HISTORY_MS, type IncidentProvenance } from "../diagnostics/incident-recorder.js";
-import { ExecutionScope, observeExecution } from "../execution/execution-scope.js";
+import type { IncidentProvenance } from "../diagnostics/incident-recorder.js";
+import { ExecutionScope } from "../execution/execution-scope.js";
 import { RouteOutcomes, type NavigationRuntime } from "../navigation/index.js";
 import { createForegroundNavigation } from "./foreground-cover.js";
 import { watchCaves } from "./cave-watch.js";
 import type { StepFieldProvider } from "../navigation/step-field.js";
 import { ActionRunner, type ActionRunnerStatus } from "../session/action-runner.js";
-import type { ReflexLimitKind } from "../session/abort.js";
 import { createPinnedEscape } from "../session/pinned-escape.js";
 import { PinnedWatch } from "../session/pinned-watch.js";
-import { attachIdleWaterControl } from "../survival/baseline/idle-water.js";
-import { monotonicNow } from "../utils/index.js";
 import { serverTickPace } from "../world/server-tick-pace.js";
 import { swingReadiness } from "../survival/weapons/swing-readiness.js";
 import { ReflexDriver } from "../survival/control/driver.js";
 import type { SurvivalReceipt, SurvivalStatus } from "../survival/evidence/contract.js";
 import { attachSurvivalReceipts } from "../survival/evidence/receipts.js";
 import { SurvivalObserver } from "../survival/evidence/status.js";
-import { attachEndermanGazeControl } from "../survival/guards/enderman-gaze.js";
 import { createCombatController, type CombatController } from "../survival/index.js";
 import { CombatPerception } from "../survival/perception/combat/observations.js";
-import { attachBreathReflex } from "../survival/reflexes/breath.js";
 import { isInWater } from "../survival/perception/body.js";
 import { createRuntimeResources } from "./runtime-resources.js";
 import { createMobSightings } from "../world/mob-sightings.js";
-import { attachDragonReflex } from "../survival/reflexes/dragon.js";
-import { attachFireReflex } from "../survival/reflexes/fire.js";
-import { attachFootingReflex } from "../survival/reflexes/footing.js";
-import { guardFooting } from "../survival/weapons/footing-guard.js";
 import { createFootingClaim } from "../survival/control/combat/context.js";
-import { attachHostileReflex } from "../survival/reflexes/hostile.js";
-import { routeAroundHostiles } from "../survival/reflexes/hostile-routing.js";
-import { attachHungerReflex } from "../survival/reflexes/hunger.js";
 import { FootingRecovery } from "../survival/responses/footing.js";
 import { attachSessionFrontier, type SessionFrontier, type SessionFrontierStatus } from "./frontier.js";
 import { observeNavigationEvents } from "./navigation-events.js";
@@ -75,6 +58,15 @@ import { observeBotStatus } from "./bot-status.js";
 import type { ChatCommandRing } from "./chat-commands.js";
 import { openStoreListening } from "./open-store-listening.js";
 import { snapshotTools } from "../world/tool-tiers.js";
+import { attachReflexes } from "./attach-reflexes.js";
+import {
+  notifySurvivalReceipt,
+  openIncidents,
+  recordCombatDecisions,
+  recordExecutions,
+  type BodyIncidents,
+  type Incidents,
+} from "./runtime-incidents.js";
 
 export interface MinecraftRuntimeOptions {
   readonly botData: SqlBotDataOptions;
@@ -334,12 +326,6 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
   }
 }
 
-/** What the runner records into the incident log when it stops a body owner. */
-interface BodyIncidents {
-  physicsStalled: (action: string) => void;
-  reflexLimit: (reflex: string, limit: ReflexLimitKind) => void;
-}
-
 /**
  * `routesAsEscape` reaches the navigation built after the runner, which needs it only once a pinned bot escapes.
  * The action runner and the body observations it reads: physics ticks (the stall watch's clock), server repositions,
@@ -418,18 +404,43 @@ function observeBotEvents(
   for (const stop of stops) resources.defer(stop);
 }
 
-/** Select an incident directory and register cleanup when the runtime owns it. */
-function incidentDirectory(options: MinecraftRuntimeOptions, botData: SqlBotData, resources: AsyncDisposableStack): string {
-  if (options.incidents?.directory !== undefined) return options.incidents.directory;
-  if (botData.location.kind === "persistent") return path.join(path.dirname(botData.location.file), "incidents");
-  const directory = path.join(os.tmpdir(), "mine-ai-incidents", randomUUID());
-  resources.defer(async () => { try { await rm(directory, { recursive: true, force: true }); } catch { /* Best effort. */ } });
-  return directory;
+/** A lost connection, however it ends, is recorded once: the runner stops, combat's defaults come back, the host hears of it. */
+function watchConnection(
+  bot: Bot,
+  runner: ActionRunner,
+  combat: CombatController,
+  incidents: Incidents,
+  options: MinecraftRuntimeOptions,
+  resources: AsyncDisposableStack,
+): (reason: string) => void {
+  let disconnected = false;
+  const connectionLost = (reason: string) => {
+    if (disconnected) return;
+    disconnected = true;
+    incidents.connectionLost(reason);
+    runner.disconnect(reason);
+    void combat.policy
+      .reset("Connection ended; defaults restored.")
+      .catch((cause) => combat.policy.constrain(String(cause)));
+    options.onDisconnect?.(reason);
+  };
+  const ended = (reason: string) => connectionLost(`Minecraft connection ended: ${reason}`);
+  bot.once("end", ended);
+  resources.defer(() => { bot.off("end", ended); });
+  return connectionLost;
 }
 
-/** A diagnostic observer cannot interrupt receipt publication or mutate its evidence. */
-function notifySurvivalReceipt(observer: MinecraftRuntimeOptions["onSurvivalReceipt"], receipt: SurvivalReceipt): void {
-  if (observer) { try { observer(structuredClone(receipt)); } catch { /* Diagnostics cannot interrupt survival. */ } }
+/** A change of dimension retires the old world's work once: a repeated game event in the same dimension changes nothing. */
+function watchDimension(bot: Bot, runner: ActionRunner, resources: AsyncDisposableStack): void {
+  let bodyDimension = bot.game.dimension;
+  const retireWorld = () => {
+    if (bodyDimension === bot.game.dimension) return;
+    const from = bodyDimension;
+    bodyDimension = bot.game.dimension;
+    runner.dimensionChanged(from, bodyDimension);
+  };
+  bot.on("game", retireWorld);
+  resources.defer(() => { bot.off("game", retireWorld); });
 }
 
 /** Own every long-lived facility attached to one connected Minecraft bot. */
@@ -458,38 +469,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
     bot, navigation, perception, footingRecovery, reflexes,
   ), (owned) => owned.releasePolicyObservation?.());
   const survival = resources.use(new SurvivalObserver(bot, runner, reflexes, combat));
-  const incidents = resources.adopt(
-    observeIncidents(bot, navigation, {
-      perception,
-      survival: () => survival.snapshot(),
-      directory: incidentDirectory(options, botData, resources),
-      identity: {
-        ...options.botData.identity,
-        username: bot.username,
-        provenance: options.incidents?.provenance ?? null,
-      },
-      retention: options.incidents?.retention,
-      owner: () => {
-        const { requestId, preceding } = runner.requestContext();
-        return {
-          requestId,
-          session: runner.status(),
-          footing: footingRecovery.snapshot(),
-          combat: {
-            targetId: combat.activeEngagement()?.targetId ?? null,
-            position: combat.activePosition(),
-            execution: combat.execution(),
-          },
-          precedingRequestId:
-            requestId === null && preceding && monotonicNow() - preceding.completedAtMs <= INCIDENT_HISTORY_MS
-              ? preceding.requestId
-              : null,
-        };
-      },
-      published: (reference) => recordIncident(botData, reference),
-    }),
-    (observer) => observer.close(),
-  );
+  const incidents = openIncidents(bot, options, botData, resources, { navigation, perception, survival, runner, footingRecovery, combat });
   bodyIncidents.physicsStalled = incidents.physicsStalled;
   bodyIncidents.reflexLimit = incidents.reflexLimit;
   resources.use(
@@ -497,58 +477,11 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
       (receipt) => { incidents.recorder.record("survival_receipt", { receipt }); notifySurvivalReceipt(options.onSurvivalReceipt, receipt); }),
   );
   resources.defer(observeReflexActivity(reflexes, combat, runner));
-  resources.defer(
-    observeExecution((event) => {
-      if (event.owner.bot !== bot.username) return;
-      const { requestId } = runner.requestContext();
-      incidents.recorder.record("execution", { requestId, event });
-      if (event.kind === "yielded" && event.firstYield)
-        void incidents.recorder.capture("execution_slice_exhausted", requestId);
-    }),
-  );
-  // One originating request remains attached even after that caller returns
-  // while defence continues. The map is scoped to active engagements only.
-  const engagementRequests = new Map<string, number | null>();
-  resources.defer(
-    combat.onDecision((event) => {
-      incidents.recorder.record("combat_decision", {
-        requestId: runner.requestContext().requestId,
-        session: runner.status(),
-        event,
-      });
-      if (event.kind !== "engagement") return;
-      const id = event.execution.progress.engagementId;
-      if (event.state === "started") engagementRequests.set(id, runner.requestContext().requestId);
-      const requestId = engagementRequests.get(id) ?? null;
-      if (event.state === "waiting" || event.state === "stall")
-        void incidents.recorder.capture("combat_waiting", requestId);
-      if (event.state === "ended") engagementRequests.delete(id);
-    }),
-  );
-  let disconnected = false;
-  const connectionLost = (reason: string) => {
-    if (disconnected) return;
-    disconnected = true;
-    incidents.connectionLost(reason);
-    runner.disconnect(reason);
-    void combat.policy
-      .reset("Connection ended; defaults restored.")
-      .catch((cause) => combat.policy.constrain(String(cause)));
-    options.onDisconnect?.(reason);
-  };
-  const ended = (reason: string) => connectionLost(`Minecraft connection ended: ${reason}`);
-  bot.once("end", ended);
-  resources.defer(() => { bot.off("end", ended); });
+  recordExecutions(bot, runner, incidents, resources);
+  recordCombatDecisions(combat, runner, incidents, resources);
+  const connectionLost = watchConnection(bot, runner, combat, incidents, options, resources);
   observeBotEvents(bot, botData, navigation, resources);
-  let bodyDimension = bot.game.dimension;
-  const retireWorld = () => {
-    if (bodyDimension === bot.game.dimension) return;
-    const from = bodyDimension;
-    bodyDimension = bot.game.dimension;
-    runner.dimensionChanged(from, bodyDimension);
-  };
-  bot.on("game", retireWorld);
-  resources.defer(() => { bot.off("game", retireWorld); });
+  watchDimension(bot, runner, resources);
   const actions = createActions(
     {
       budgets: reflexes.budgets,
@@ -568,18 +501,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
     { debugExecuteJavaScript: options.debugExecuteJavaScript, collectionRandom: options.collectionRandom },
   );
   botData.post(installActionQueryCatalogOp, actionCatalogRows(actionSqlQueries(actions)));
-  resources.use(attachBreathReflex(bot, reflexes, () => navigation.diveBackstop?.() ?? null));
-  resources.use(attachIdleWaterControl(bot, navigation, runner));
-  resources.use(attachFireReflex(bot, reflexes, navigation.world, footingRecovery));
-  resources.use(attachFootingReflex(reflexes, combat, footingRecovery, navigation.releaseForTakeover,
-    { maintain: () => guardFooting(bot, combat.policy.combat), release: () => bot.deactivateItem() }, () => footingClaim.owned()));
-  resources.use(attachDragonReflex(bot, reflexes, combat));
-  resources.use(attachEndermanGazeControl(bot, () => combat.activeEngagement()));
-  const hostiles = resources.use(attachHostileReflex(bot, reflexes, navigation, combat, perception, { footingRecovery, footingClaim }));
-  // The one place that holds both the navigation runtime and combat's live view of who is a threat, so the one place that
-  // can join them: prices and vetoes (`hostile-routing.ts`).
-  routeAroundHostiles(bot, navigation, hostiles, combat, options.stepFieldProvider);
-  resources.use(attachHungerReflex(bot, reflexes, combat, combat.policy));
+  attachReflexes(bot, resources, { reflexes, navigation, runner, combat, perception, footingRecovery, footingClaim }, options.stepFieldProvider);
   await frontier.started();
 
   return new AttachedMinecraftRuntime(

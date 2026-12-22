@@ -13,6 +13,7 @@ import { Vec3 } from "vec3";
 import { readRecentEventsResultSchema } from "../actions/read-recent-events/contract.js";
 import * as incidentLog from "../bot-data/incident-log.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
+import { ActionRunner } from "../session/action-runner.js";
 import { CombatExecution, combatExecutionSnapshotSchema } from "../survival/control/combat/execution.js";
 import { engagingCombat } from "../test-support/combat.js";
 import { type FakeHarness, type Listened, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
@@ -1244,3 +1245,58 @@ for (const rate of [20, 10, "stopped"] as const)
     assert.equal(navigateCalls, 1);
     for (const event of ["physicsTick", "end", "chat", "death"]) assert.equal(added(event), 0, event);
   });
+
+test("a changed dimension reaches the runner once, and a repeated game event in the same dimension does not", async (t) => {
+  const original = ActionRunner.prototype.dimensionChanged;
+  const changes: Array<[string, string]> = [];
+  t.mock.method(ActionRunner.prototype, "dimensionChanged", function (this: ActionRunner, from: string, to: string) {
+    changes.push([from, to]);
+    original.call(this, from, to);
+  });
+  const bot = runtimeBot();
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "dimension-runtime-test", scope: { kind: "bot", botId: "RuntimeBot" } } },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  bot.game.dimension = "the_nether";
+  bot.emit("game");
+  assert.deepEqual(changes, [["overworld", "the_nether"]]);
+  bot.emit("game");
+  assert.deepEqual(changes, [["overworld", "the_nether"]]);
+  await runtime.close();
+  bot.game.dimension = "the_end";
+  bot.emit("game");
+  assert.deepEqual(changes, [["overworld", "the_nether"]], "no watch is left after the close");
+});
+
+test("an action run leaves an execution record in a captured incident", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "execution-incident-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const requestContext = ActionRunner.prototype.requestContext;
+  let contextReads = 0;
+  t.mock.method(ActionRunner.prototype, "requestContext", function (this: ActionRunner) {
+    contextReads++;
+    return requestContext.call(this);
+  });
+  const bot = runtimeBot();
+  const runtime = await createMinecraftRuntime(bot, {
+    incidents: { directory },
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "execution-incident-test", scope: { kind: "bot", botId: "RuntimeBot" } } },
+    createCombatController: () => combatController,
+  });
+  try {
+    const rawAction = runtime.actions.find((action) => action.name === "raw_action");
+    assert.ok(rawAction);
+    const output = await settleWithPhysics(bot, runtime.run(rawAction, { operation: "control", state: "jump", ticks: 1 }));
+    assert.equal(output.result.status, "succeeded");
+    const capture = await runtime.captureIncident();
+    assert.ok(capture.kind === "completed" && capture.reference.artifact.kind === "written");
+    const records = (await readFile(capture.reference.artifact.path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    const executions = records.filter((record) => record.kind === "execution");
+    assert.ok(executions.some((record) => record.event.owner.bot === "RuntimeBot" && record.event.owner.operation === "raw_action"), "an execution record names the action");
+  } finally { await runtime.close(); }
+  const readsAtClose = contextReads;
+  new ExecutionScope({ bot: "RuntimeBot", operation: "after-close", targetId: null }).progress("decide", "after the close");
+  assert.equal(contextReads, readsAtClose, "no execution is recorded after the close");
+});
