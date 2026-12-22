@@ -559,10 +559,15 @@ function relationsRating(timers: FakeClock, score: number, rolls: number[], over
 
 mockedTest("the chat block tells the model it does not feel like obeying when the roll says no, and not when it says yes", (timers) => {
   const no = relationsRating(timers,-15, [0.99]);
-  assert.match(no.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, MOOD_LINE);
+  const told = no.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+  assert.match(told.block, MOOD_LINE);
+  assert.match(told.block, /A request from Bruno is not taken on: answer it with "talk" and turn it down/u);
+  assert.equal(told.refuses, true, "the reply is held to it");
   assert.deepEqual(no.relations.obeys("Bruno"), { obeys: false, chance: obeyChance(-15, -4, 4), score: -15 });
   const yes = relationsRating(timers,-15, [0]);
-  assert.doesNotMatch(yes.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, /don't feel like/u);
+  const willing = yes.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+  assert.doesNotMatch(willing.block, /don't feel like|not taken on/u);
+  assert.equal("refuses" in willing, false);
   assert.equal(yes.relations.obeys("Bruno")?.obeys, true);
 });
 

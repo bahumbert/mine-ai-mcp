@@ -15,8 +15,8 @@ import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activi
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
-import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold } from "./chat-reply-checks.ts";
+import { speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
+import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, RequestHold } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
@@ -127,7 +127,7 @@ export class LlmMind implements Mind {
     const canWait = input.canWait ?? true;
     const parts = chatParts(input, canWait, this.localizedChat);
     const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
-    let capSentBack = false;
+    const requestHold = new RequestHold(input);
     const typeHold = new MessageTypeHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
@@ -160,11 +160,7 @@ export class LlmMind implements Mind {
       const notHers = listenerHold.check(reply.route, to, speaksToHer);
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
-      const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
-      if (atCap !== null) {
-        capSentBack = true;
-        throw new SendBack(atCap, "order-cap");
-      }
+      const falseYes = requestHold.check(reply.route, carriesTrade(input, reply));
       // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
       // though the rule says so). The model judges its own line, in the language it wrote it.
       if (reply.route === "act" && reply.starts_now === false) {
@@ -177,7 +173,7 @@ export class LlmMind implements Mind {
         typeHold.check(reply.route, reply.type);
       }
       if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
-      return withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
+      return withPlaceClause(chatDecisionOf(input, falseYes ? { ...reply, say: "" } : reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
     }, { line: { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" } });
   }
 

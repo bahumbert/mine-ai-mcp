@@ -1,4 +1,5 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
+import { orderCapSendBack } from "./chat-limit-notes.ts";
 import type { ChatInput, MessageType, Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
 
@@ -66,6 +67,36 @@ export class ListenerHold {
     throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, ${this.line.callsHer
       ? "but the message calls you by name: it speaks to you, about whoever else it names"
       : `which is not you: "route" must be "ignore"`}`, "spoken-to-not-you");
+  }
+}
+
+/**
+ * Holds a reply to the requests the character does not take from this speaker: each reason goes back once per line. A
+ * trade is no order: the trade path decides it.
+ */
+export class RequestHold {
+  private readonly sent = new Set<"turned down" | "at the cap">();
+
+  constructor(private readonly input: ChatInput) {}
+
+  /**
+   * True when the reply still takes on a request the roll turned down after being told so: its "say" is then a promise
+   * nobody keeps (live t27i, 2026-12-22: "You got it, boss!", then nothing) and must not be spoken; the agent refuses
+   * the order. Throws {@link SendBack} the first time, and once for the cap on open requests (spec
+   * 2026-11-18-chat-flood-bounds D4).
+   */
+  check(route: Route, carriesTrade: boolean): boolean {
+    const { relations, speakerOrders, message } = this.input;
+    // A stop never waits for a second answer, also when it carries a request (live t27j: the stop's own words): the agent refuses that request.
+    if (relations?.refuses === true && !carriesTrade && (route === "act" || route === "later")) {
+      if (this.sent.has("turned down")) return true;
+      this.sent.add("turned down");
+      throw new SendBack(`"${route}" is not open to you: you don't feel like doing what ${message.username} asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words`, "order-turned-down");
+    }
+    const atCap = this.sent.has("at the cap") ? null : orderCapSendBack(route, carriesTrade, speakerOrders, message.username);
+    if (atCap === null) return false;
+    this.sent.add("at the cap");
+    throw new SendBack(atCap, "order-cap");
   }
 }
 
