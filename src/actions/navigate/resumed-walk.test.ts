@@ -1,8 +1,10 @@
 // A navigate that a reflex preempts and resumes keeps one walk window (plan 2026-12-21-walk-hang Task 1).
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { NavigationRuntime, NavigationResult } from "../../navigation/index.js";
+import { Vec3 } from "vec3";
+import { createNavigationRuntime, type NavigationRuntime, type NavigationResult } from "../../navigation/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { createNavigateAction, type NavigateDependencies } from "./navigate.js";
 import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 
@@ -39,6 +41,11 @@ interface WalkOptions {
   readonly ticksPerSecond?: number;
   readonly stopServer?: boolean;
   readonly events?: readonly EventAt[];
+  /**
+   * Emitted at the start of every navigate call. The runtime emits its opening events once per run, and a run is one
+   * navigate call; it emits them only after a failed search while shut in (`navigation-run.ts`), so this is the worst case.
+   */
+  readonly eventsPerCall?: readonly EventAt["kind"][];
   readonly script?: (call: number, scene: Scene) => Promise<NavigationResult>;
 }
 
@@ -139,6 +146,7 @@ async function walkUnderReflex(options: WalkOptions) {
   let calls = 0;
   const run: NavigateDependencies["navigate"] = async ({ signal, stopSignal }) => {
     calls += 1;
+    for (const kind of options.eventsPerCall ?? []) for (const listener of [...listeners]) listener(eventOf(kind));
     const scene: Scene = { bot, clock, signal, stopSignal };
     return options.script ? options.script(calls, scene) : untilAborted(scene);
   };
@@ -264,6 +272,110 @@ test("a restart after a resume still works: an escape event while walking restar
     totalMs: 400_000,
   });
   assertSlowEnd(run, [228_000, 232_000]);
+});
+
+// The runtime emits an opening event on every resumed navigate call: each kind restarts the window once per navigate call only.
+for (const [kind, ticksPerSecond] of [["own_regions_opened", 20], ["own_regions_opened", 10], ["escape_relaxed", 20], ["escape_relaxed", 10]] as const) {
+  test(`a ${kind} on every resumed walk restarts the window once: a reflex every 4 s ends [NAVIGATION_SLOW] by 150 s, at ${ticksPerSecond} tps`, async () => {
+    const run = await walkUnderReflex({
+      reflexes: every(4_000, 500, 400_000),
+      eventsPerCall: [kind],
+      totalMs: 400_000,
+      ticksPerSecond,
+    });
+    assertSlowEnd(run, [120_000, 150_000]);
+  });
+}
+
+// The real navigation runtime, not the fake navigate: a body shut in by walls inside its own region, so the runtime's own
+// `own_regions_opened` reaches the window on every resumed attempt (review 2026-12-22 s13 B1, its proof P1).
+for (const [wall, ticksPerSecond] of [["stone", 20], ["stone", 10], ["obsidian", 20], ["obsidian", 10]] as const) {
+  test(`shut in its own region by ${wall}, a reflex every 4 s ends [NAVIGATION_SLOW] before 260 s, at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
+    using _installed = clock.install();
+    const cells: Record<string, string> = {};
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (let y = 61; y <= 67; y++) {
+      if (!(x === 0 && z === 0 && (y === 63 || y === 64))) cells[`${x},${y},${z}`] = wall;
+    }
+    const { bot } = createFakeBot({
+      clock,
+      server: { ticksPerSecond },
+      simulatePhysics: true,
+      groundY: 62,
+      position: new Vec3(0.5, 63, 0.5),
+      cells,
+    });
+    await using runtime = createNavigationRuntime(bot);
+    setProtectedRegionsProvider(bot, () => [{
+      regionId: 1, dimension: "overworld", min: { x: -3, y: 58, z: -3 }, max: { x: 3, y: 72, z: 3 },
+      owner: bot.username, label: "home", landId: null,
+    }]);
+    let openings = 0;
+    runtime.onEvent((event) => { if (event.kind === "own_regions_opened") openings += 1; });
+    const runner = new ActionRunner();
+    let over = false;
+    const reflexes = (async () => {
+      while (!over) {
+        await clock.sleep(4_000);
+        if (over) return;
+        runner.claim("recover_footing", "fall", async () => {
+          await clock.sleep(500);
+          return { value: null, continuation: { kind: "resume" as const } };
+        });
+      }
+    })();
+    const startMs = clock.now();
+    try {
+      const output = await clock.settle(runner.run(createNavigateAction(bot, runtime),
+        { x: 40, y: 63, z: 0, range: 0, dig: true, scaffold: false } as never), 260_000, 500);
+      const endedAt = clock.now() - startMs;
+      assert.ok(endedAt >= 120_000 && endedAt < 260_000, `ended at ${endedAt} ms`);
+      assert.equal(output.result?.status, "failed");
+      assert.match(JSON.stringify(output.result), /\[NAVIGATION_SLOW\]/u);
+      assert.ok(openings >= 2, `the runtime opened the own region ${openings} times`);
+    } finally {
+      over = true;
+      runner.cancelActive("test ends the walk");
+      await clock.advance(5_000);
+      await reflexes;
+    }
+  });
+}
+
+test("both opening kinds on every resumed walk restart the window at most twice: a reflex every 4 s ends [NAVIGATION_SLOW] by 150 s", async () => {
+  const run = await walkUnderReflex({
+    reflexes: every(4_000, 500, 400_000),
+    eventsPerCall: ["own_regions_opened", "escape_relaxed"],
+    totalMs: 400_000,
+  });
+  assertSlowEnd(run, [120_000, 150_000]);
+});
+
+test("each opening kind restarts the window once, repeats ignored: an opening at 10 s, then escape at 100 s, then both again, ends at 220 s", async () => {
+  const run = await walkUnderReflex({
+    reflexes: [],
+    events: [
+      { atMs: 10_000, kind: "own_regions_opened" },
+      { atMs: 100_000, kind: "escape_relaxed" },
+      { atMs: 150_000, kind: "own_regions_opened" },
+      { atMs: 180_000, kind: "escape_relaxed" },
+    ],
+    totalMs: 400_000,
+  });
+  assertSlowEnd(run, [220_000, 222_000]);
+});
+
+test("an opening that comes while the body is held does not use up its one restart: the one at 100 s, after the hold, restarts the window", async () => {
+  const run = await walkUnderReflex({
+    reflexes: [{ atMs: 50_000, holdMs: 10_000 }],
+    events: [
+      { atMs: 52_000, kind: "own_regions_opened" },
+      { atMs: 100_000, kind: "own_regions_opened" },
+    ],
+    totalMs: 400_000,
+  });
+  // Walked 0-50 s, held 50-60 s, walked from 60 s: the window restarts at 100 s and ends 120 s later.
+  assertSlowEnd(run, [220_000, 222_000]);
 });
 
 test("a cancel during the reflex's hold ends the walk cancelled when the hold releases, with no slow text and nothing left", async () => {

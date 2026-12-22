@@ -135,9 +135,13 @@ export function slowWalkWindowOf(lifetime: AbortSignal, options: {
       } });
     controller.abort(new Error(reason));
   }, 1000);
+  // A resumed walk emits each opening again on every new navigate attempt: a kind restarts the window at its first event only.
+  const restartedBy = new Set<string>();
   const unsubscribe = options.events?.onEvent((event) => {
-    if (pausedAt === null && (event.kind === "escape_relaxed" || event.kind === "own_regions_opened"))
-      resetLeg(options.distance(), range);
+    if (pausedAt !== null || restartedBy.has(event.kind)) return;
+    if (event.kind !== "escape_relaxed" && event.kind !== "own_regions_opened") return;
+    restartedBy.add(event.kind);
+    resetLeg(options.distance(), range);
   });
   const close = () => { stop(); unsubscribe?.(); lifetime.removeEventListener("abort", close); };
   const window: SlowWalkWindow = { signal: controller.signal, reason: () => reason, resetLeg,
