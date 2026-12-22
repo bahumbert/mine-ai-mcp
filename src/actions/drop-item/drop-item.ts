@@ -13,11 +13,10 @@ import { carriedCount } from "../../world/inventory-count.js";
 import { droppedItemName, isItemEntity, snapshotEntityIds } from "../../world/item-pickup.js";
 import { placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
-import { equipmentSlots } from "../equip/index.js";
+import { wornSlot } from "../worn-slot.js";
 import {
   dropItemAnnotations,
   dropItemOutcomes,
-  NEVER_DROPPED_SLOTS,
   parseDropItemRequest,
   DROP_ITEM,
   DROP_ITEM_DESCRIPTION,
@@ -72,19 +71,6 @@ function productionDependencies(navigation: NavigationRuntime): DropItemDependen
     placeInto: placeSolidBlockInto,
     createMovements,
   };
-}
-
-/** The equipment slot wearing this item, when it is one this action refuses to drop. */
-function wornSlot(bot: Bot, itemName: string): string | null {
-  const slots = equipmentSlots(bot);
-  const byName: Record<(typeof NEVER_DROPPED_SLOTS)[number], string | null> = {
-    head: slots.head,
-    torso: slots.torso,
-    legs: slots.legs,
-    feet: slots.feet,
-    "off-hand": slots.offHand,
-  };
-  return NEVER_DROPPED_SLOTS.find((slot) => byName[slot] === itemName) ?? null;
 }
 
 /** What one drop request keeps across the attempts a reflex splits it into. */

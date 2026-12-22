@@ -11,6 +11,7 @@ import { isLocationOwnedContainer } from "../../world/containers.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
+import { wornSlot } from "../worn-slot.js";
 import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-sight.js";
 import {
   OpenedContainer,
@@ -193,6 +194,7 @@ function settleTransfers(
   before: readonly ContainerContent[],
   after: readonly ContainerContent[],
   alreadyMoved: readonly number[],
+  wornSlotOf: (item: string) => string | null,
 ): ContainerTransferResult[] {
   return executions.map((execution, index) => {
     const beforeCount = itemCount(before, execution.itemName);
@@ -203,12 +205,16 @@ function settleTransfers(
     const requested = execution.count;
     if (transferred === requested) return { status: "succeeded", item, requested, transferred };
 
+    // A deposit that found none carried: a worn piece is the reason, not a shortage (the bot keeps what it wears).
+    const worn = operation === "deposit" && execution.available === 0 ? wornSlotOf(item) : null;
     const error =
       execution.attempt.kind === "failed"
         ? useContainerOutcomes.transferFailed(operation, execution.attempt.cause)
-        : execution.available < requested
-          ? useContainerOutcomes.unavailable(operation, item, execution.available, requested)
-          : useContainerOutcomes.transferIncomplete(operation, transferred, requested);
+        : worn
+          ? useContainerOutcomes.itemWorn(item, worn)
+          : execution.available < requested
+            ? useContainerOutcomes.unavailable(operation, item, execution.available, requested)
+            : useContainerOutcomes.transferIncomplete(operation, transferred, requested);
     return transferred > 0
       ? { status: "partial", item, requested, transferred, error }
       : { status: "failed", item, requested, transferred: 0, error };
@@ -290,7 +296,9 @@ async function transferResult(
   const after = observeAgain();
   context.signal?.throwIfAborted();
 
-  const transfers = settleTransfers(request.operation, execution.items, before.contents, after.contents, alreadyMoved);
+  const transfers = settleTransfers(request.operation, execution.items, before.contents, after.contents, alreadyMoved, (item) =>
+    wornSlot(bot, item),
+  );
   const containerEvidence: ContainerUseEvidence = {
     ...transferTarget,
     ...after,
