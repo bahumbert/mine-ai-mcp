@@ -23,6 +23,19 @@ export { PEN_LABEL };
 const NO_HOUSE = "you have no house; a pen is built by a house";
 /** The `pen` clause of {@link homeOutOfReach}: what the skill does at the home. */
 const PEN_WORKS = "a pen is built close to your home, never elsewhere";
+/** What a bare build's answer adds: the way to a pen for one kind (plan 2026-12-21-several-pens Task 4a). */
+const ANIMAL_CLAUSE = `; add "animal":"<id>" to build a new pen for one kind`;
+
+/**
+ * The word a new pen's `animal` names must be a mob of this game, read before anything is reserved (plan 2026-12-21-several-pens
+ * Task 4a). A read that throws or does not list the word gives no check; the refusal names the closest words the game has.
+ */
+async function notAMob(runtime: BotRuntime, animal: string): Promise<string | null> {
+  const read = await runtime.nameFacts([animal]).catch(() => null);
+  const facts = read?.[animal];
+  if (facts === undefined || facts.mob) return null;
+  return `${animal} is no mob of this game${facts.closest.length === 0 ? "" : `: closest ${facts.closest.join(", ")}`}`;
+}
 
 /** The pen's parts the bot carries, read through the runtime's block kinds. */
 function carriedParts(runtime: BotRuntime, inventory: readonly CarriedStack[]): Promise<PenParts> {
@@ -61,14 +74,18 @@ async function readRing(runtime: BotRuntime, plan: PenPlan): Promise<RingRead> {
   return { missing, foreign, unread: state.unread };
 }
 
-/** Frees the pen's plot and fence box and drops its note; the fences stay where they are. The only way to a new pen. */
-async function releasePen(context: SkillContext): Promise<SkillResult> {
+/**
+ * Frees the plot and fence box of the pen the step means and drops its note; the fences stay where they are. The step names
+ * the kind (`animal`), or none for the pen of any kind. The only way to a new pen of that kind.
+ */
+async function releasePen(context: SkillContext, step: PenStep): Promise<SkillResult> {
   const kept = context.pen?.() ?? null;
-  if (kept === null) return fail("you have no pen to release");
+  const kind = step.animal === undefined ? "" : `${step.animal} `;
+  if (kept === null) return fail(step.animal === undefined ? "you have no pen for any kind to release" : `you have no ${step.animal} pen to release`);
   const released = await freePen(context, kept);
   if (released.status !== "done") return released;
   if (!await save(context, null)) return fail('could not save that your pen is released; send pen do:"release" again');
-  return { status: "done", detail: `released your pen at gate ${cellText(kept.gate)}: its fences stay where they are, and you may build another pen` };
+  return { status: "done", detail: `released your ${kind}pen at gate ${cellText(kept.gate)}: its fences stay where they are, and you may build another pen` };
 }
 
 /** A pen not made yet: the bill, the place on the land, its plot and fence box, then its note, its ground and its fences. */
@@ -86,7 +103,7 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   const reserved = await reservePen(context, site);
   if ("refused" in reserved) return fail(`could not protect the site of a size ${size} pen: ${reserved.refused}`);
   const { plan } = site;
-  const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door, regionId: reserved.regionId };
+  const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door, regionId: reserved.regionId, ...(step.animal !== undefined && { animal: step.animal }) };
   const built = await buildOnPlot(context, pen, site, [reserved.plot.regionId, reserved.regionId]);
   if (built.status !== "done") return built;
   context.landSurvey?.clearHold("pen", site.land, site.middle);
@@ -261,7 +278,11 @@ function keptSizeClause(keptSize: number): string {
   return `; your pen is size ${keptSize} and build does not change it: pen do:"release" frees it, then build another size`;
 }
 
-/** The pen the bot has a note of: answered when it is in another dimension or built for another home; a pen with a note is mended (`mendPen`), whatever its state. One pen only: a note is never replaced by a second one. A `done` answer for another size names the size the pen keeps. */
+/**
+ * The pen the step means (`context.pen`: the pen of its kind, or of any kind on a bare step) is answered when it is in another
+ * dimension or built for another home; a pen with a note is mended (`mendPen`), whatever its state. A second pen is built only
+ * for a kind with no pen of its own (`pen()`). A `done` answer for another size names the size the pen keeps.
+ */
 async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord, dimension: string, size: number): Promise<SkillResult> {
   if (!sameDimension(kept.dimension, dimension)) return fail(`your pen at ${cellText(kept.gate)} is in ${kept.dimension}; pen do:"release" frees it`);
   if (!sameCell(kept.homeDoor, home.door)) {
@@ -286,10 +307,11 @@ async function penOutOfReach(context: SkillContext, home: HomeRecord | null, sta
 /**
  * Builds a pen on the home's land like a player: the ring of fences and two gates side by side from what is carried, on its
  * own plot, with its note kept `building` until the ring is read whole. When to build, how big and where are the model's choices
- * (Rule #0). A bot with no house of its own builds none (owner rule 2026-12-14); `release` frees the pen it has.
+ * (Rule #0). A bot with no house of its own builds none (owner rule 2026-12-14); `release` frees the pen of the kind it names.
+ * A bare build's answer ends with the way to a pen for one kind (`ANIMAL_CLAUSE`).
  */
 export async function pen(context: SkillContext, step: PenStep): Promise<SkillResult> {
-  if (step.do === "release") return releasePen(context);
+  if (step.do === "release") return releasePen(context, step);
   if (step.do === "cull") return cullPen(context, step);
   if (step.do === "bring") return bringPen(context, step);
   if (step.size === undefined) return fail(`pen build takes a size, ${PEN_SIZES.min} to ${PEN_SIZES.max}`);
@@ -301,6 +323,15 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
   const status = await context.runtime.status();
   const outOfReach = await penOutOfReach(context, home, status);
   if (home === null || outOfReach !== null) return fail(outOfReach ?? "");
-  if (kept !== null) return knownPen(context, kept, home, status.dimension, step.size);
-  return newPen(context, home, status, { ...step, size: step.size });
+  if (kept !== null) return bareAnswer(step, await knownPen(context, kept, home, status.dimension, step.size));
+  if (step.animal !== undefined) {
+    const refused = await notAMob(context.runtime, step.animal);
+    if (refused !== null) return fail(refused);
+  }
+  return bareAnswer(step, await newPen(context, home, status, { ...step, size: step.size }));
+}
+
+/** A bare build's done answer ends with the clause that names `animal` for a pen of one kind; a build for a kind, and any failure, are answered as they are. */
+function bareAnswer(step: PenStep, answer: SkillResult): SkillResult {
+  return answer.status === "done" && step.animal === undefined ? { ...answer, detail: `${answer.detail}${ANIMAL_CLAUSE}` } : answer;
 }

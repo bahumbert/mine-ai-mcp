@@ -52,10 +52,10 @@ type PenField = "size" | "animal" | "keep" | "beside" | "side";
  * refine accepts or refuses a step by it, and the refusal names the fields to remove or the field to add from it.
  */
 const PEN_FORMS: Record<"build" | "bring" | "cull" | "release", { required: readonly PenField[]; allowed: readonly PenField[]; takes: string; needs: string }> = {
-  build: { required: ["size"], allowed: ["size", "beside", "side"], takes: `size (${PEN_SIZES.min}-${PEN_SIZES.max}), beside, side`, needs: `size (${PEN_SIZES.min}-${PEN_SIZES.max})` },
+  build: { required: ["size"], allowed: ["size", "beside", "side", "animal"], takes: `size (${PEN_SIZES.min}-${PEN_SIZES.max}), beside, side, animal`, needs: `size (${PEN_SIZES.min}-${PEN_SIZES.max})` },
   bring: { required: ["animal"], allowed: ["animal"], takes: "animal", needs: "animal" },
   cull: { required: ["animal"], allowed: ["animal", "keep"], takes: "animal, keep", needs: "animal" },
-  release: { required: [], allowed: [], takes: "no field", needs: "" },
+  release: { required: [], allowed: ["animal"], takes: "animal", needs: "" },
 };
 
 /**
@@ -146,7 +146,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("use_on"), animal: minecraftId, item: minecraftId }),
   // No count, no box, no pen: the runtime picks the pair and the food from the game's tags; `food` names one for a kind with no tag (plan 2026-12-14-animal-breeding Task 10).
   z.strictObject({ skill: z.literal("breed"), animal: minecraftId, food: minecraftId.optional(), in: z.literal("pen").optional() }),
-  // `build` asks a size (the fences it takes), `release` none: it frees the pen's region and note, the only way to a new pen (plan 2026-12-14-animal-farm-pen a6).
+  // `build` asks a size (the fences it takes) and takes an `animal` (its kind's pen, plan 2026-12-21-several-pens Task 4a); `release` frees the pen of that kind, or the one for any kind with none named (plan 2026-12-14-animal-farm-pen a6).
   // `cull` kills the grown animals of one kind beyond `keep`, the model's own number (no default, plan 2026-12-14-animal-farm-herd e5); a cull sent with no `keep` parses and the skill answers what it needs.
   // `bring` leads animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6): the kind only, the pen and the food are the bot's own.
   z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional(), beside: placeName.optional(), side: z.enum(PLOT_SIDES).optional() })
@@ -335,7 +335,7 @@ export function describeStep(step: Step): string {
     case "set_home": return "make this house your home";
     case "light_zone": return `light your home's ${step.zone === "interior" ? "inside" : "area"}${step.block === undefined ? "" : ` with ${step.block}`}`;
     case "use_on": return `use ${step.item} on ${step.animal}`;
-    case "pen": return step.do === "release" ? "release your pen" : step.do === "bring" ? `pen bring ${step.animal}` : step.do === "cull" ? `pen cull ${step.animal}${step.keep === undefined ? "" : ` keep ${step.keep}`}` : `pen build size ${step.size}${describePlace(step)}`;
+    case "pen": return step.do === "release" ? `release your ${step.animal === undefined ? "" : `${step.animal} `}pen` : step.do === "bring" ? `pen bring ${step.animal}` : step.do === "cull" ? `pen cull ${step.animal}${step.keep === undefined ? "" : ` keep ${step.keep}`}` : `pen build size ${step.size}${step.animal === undefined ? "" : ` animal ${step.animal}`}${describePlace(step)}`;
   }
 }
 

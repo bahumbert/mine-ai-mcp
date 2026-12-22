@@ -93,7 +93,7 @@ test("a release that moves the bot releases the step's pen, not the pen nearest 
   runtime.protectedRegions = async () => { memory.notePosition({ x: 30, y: 64, z: 0 }, "minecraft:overworld", monotonicNow()); return []; };
   const work = newWork({ text: "release my cow pen", requester: null, purpose: null });
   const run = await clock.settle(runner.runChosenStep(work, decision({ skill: "pen", do: "release", animal: "cow" } as Step), await runtime.status()), 1_000);
-  assert.deepEqual(run.result, { status: "done", detail: "released your pen at gate x=4 y=64 z=0: its fences stay where they are, and you may build another pen" });
+  assert.deepEqual(run.result, { status: "done", detail: "released your cow pen at gate x=4 y=64 z=0: its fences stay where they are, and you may build another pen" });
   assert.deepEqual(memory.pens, [pig], "the cow's pen is released; the pig's pen stays");
 });
 
