@@ -4,6 +4,7 @@ import type { BlockArea, Position } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
+import { fill } from "../test-support/fill-box.ts";
 import { farmBox, farmPlot } from "./plot.ts";
 import { chooseSite, farmStandsOnSoil, REFUSAL_HOLD_MS, TillFacts } from "./site.ts";
 
@@ -23,11 +24,6 @@ class CountingRuntime extends FakeRuntime {
 
 const asked = farmPlot({ x: 0, y: 63, z: 4 }, 5);
 
-/** Sets every cell of the box (inclusive) to a block. */
-function fill(runtime: FakeRuntime, from: Position, to: Position, block: string): void {
-  for (let x = from.x; x <= to.x; x += 1) for (let y = from.y; y <= to.y; y += 1) for (let z = from.z; z <= to.z; z += 1) runtime.world.set(`${x},${y},${z}`, block);
-}
-
 const reach = { from: { x: -20, z: -14 }, to: { x: 20, z: 22 } };
 /** One layer over the whole reach of a site search. */
 function layer(runtime: FakeRuntime, y: number, block: string): void {
@@ -37,10 +33,10 @@ function layer(runtime: FakeRuntime, y: number, block: string): void {
 const siteOf = (found: Awaited<ReturnType<typeof chooseSite>>) => ("plot" in found ? found.plot : null);
 const refusalOf = (found: Awaited<ReturnType<typeof chooseSite>>) => ("refusal" in found ? found.refusal : "");
 
-test("a fit plot costs one area read and one kind lookup, however wide the site search could be, with or without the home rule (run 13 review R5; the rule does not widen the search)", async () => {
-  for (const homeArea of [undefined, { holds: () => true, refusal: RULE_REFUSAL }]) {
+test("a fit plot costs one area read and one kind lookup, however wide the site search could be, with or without a site rule (run 13 review R5; the rule does not widen the search)", async () => {
+  for (const rule of [undefined, { holds: () => true, refusal: RULE_REFUSAL }]) {
     const runtime = new CountingRuntime();
-    assert.deepEqual(siteOf(await chooseSite(runtime, asked, undefined, [], homeArea)), asked);
+    assert.deepEqual(siteOf(await chooseSite(runtime, asked, undefined, [], rule)), asked);
     assert.equal(runtime.areaReads.length, 1, JSON.stringify(runtime.areaReads));
     assert.equal(runtime.kindLookups.length, 1);
     // Only the plot's own column (soil level and the sky above it), not the search radius.
@@ -282,29 +278,27 @@ test("a leveling margin set aside by a job is not an area to avoid (as for house
   assert.deepEqual(siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [leveling])), asked);
 });
 
-test("no clear plot within the radius refuses, names the area and hands it back for the farm skill, with or without the home rule (the rule's guard: a plot it holds keeps the overlap refusal)", async () => {
+test("no clear plot within the radius refuses and names the area, with or without a site rule (the rule's guard: a plot it holds keeps the overlap refusal)", async () => {
   const huge = area(11, "Tom", "tom's town", { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 });
-  for (const homeArea of [undefined, { holds: () => true, refusal: RULE_REFUSAL }]) {
-    const found = await chooseSite(new CountingRuntime(), asked, undefined, [huge], homeArea);
+  for (const rule of [undefined, { holds: () => true, refusal: RULE_REFUSAL }]) {
+    const found = await chooseSite(new CountingRuntime(), asked, undefined, [huge], rule);
     assert.match(refusalOf(found), /protected area #11 'tom's town'/u);
-    assert.deepEqual("overlaps" in found ? found.overlaps : null, [huge]);
   }
 });
 
-test("a refusal for bad ground only carries no overlaps; without areas the site is chosen as before", async () => {
+test("a refusal for bad ground only names no area; without areas the site is chosen as before", async () => {
   const stone = new CountingRuntime();
   layer(stone, 63, "stone");
   const far = area(12, "Tom", "far hut", { x: 100, y: 60, z: 100 }, { x: 104, y: 70, z: 104 });
   const found = await chooseSite(stone, asked, undefined, [far]);
-  assert.ok("refusal" in found);
-  assert.equal("overlaps" in found ? found.overlaps : undefined, undefined);
+  assert.doesNotMatch(refusalOf(found), /protected area/u);
   assert.deepEqual(siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [])), asked);
 });
 
-/** The home rule's refusal, as the test names it (the farm skill's own text is not needed here). */
+/** A site rule's refusal, as the test names it (the farm skill's own text is not needed here). */
 const RULE_REFUSAL = "RULE: no plot by the home";
 
-test("a plot the home rule does not hold moves to the nearest plot it holds: x 10 or more, here the middle 13 blocks east", async () => {
+test("a plot the site rule does not hold moves to the nearest plot it holds: x 10 or more, here the middle 13 blocks east", async () => {
   const holdsEast = { holds: (candidate: { min: Position }) => candidate.min.x >= 10, refusal: RULE_REFUSAL };
   const moved = siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [], holdsEast));
   assert.ok(moved !== null);
@@ -312,18 +306,18 @@ test("a plot the home rule does not hold moves to the nearest plot it holds: x 1
   assert.equal(moved.water.z, asked.water.z);
 });
 
-test("a plot the home rule does not hold, and no plot within 16 it holds: the rule's refusal, exactly", async () => {
+test("a plot the site rule does not hold, and no plot within 16 it holds: the rule's refusal, exactly", async () => {
   const none = { holds: () => false, refusal: RULE_REFUSAL };
   assert.deepEqual(await chooseSite(new CountingRuntime(), asked, undefined, [], none), { refusal: RULE_REFUSAL });
 });
 
-test("a plot the home rule does not hold, over a region, with no plot within 16 it holds: the rule's refusal, not the overlap one", async () => {
+test("a plot the site rule does not hold, over a region, with no plot within 16 it holds: the rule's refusal, not the overlap one", async () => {
   const huge = area(11, "Tom", "tom's town", { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 });
   const none = { holds: () => false, refusal: RULE_REFUSAL };
   assert.deepEqual(await chooseSite(new CountingRuntime(), asked, undefined, [huge], none), { refusal: RULE_REFUSAL });
 });
 
-test("with the home rule, bad ground keeps today's ground refusal, not the rule's text (guard, owner 2026-12-20 D3)", async () => {
+test("with a site rule, bad ground keeps today's ground refusal, not the rule's text (guard, owner 2026-12-20 D3)", async () => {
   const stone = new CountingRuntime();
   layer(stone, 63, "stone");
   const found = await chooseSite(stone, asked, undefined, [], { holds: () => true, refusal: RULE_REFUSAL });
@@ -331,11 +325,73 @@ test("with the home rule, bad ground keeps today's ground refusal, not the rule'
   assert.doesNotMatch(refusalOf(found), /RULE/u);
 });
 
-test("with the home rule, a clear plot outside the home and an asked plot over a region give the overlap refusal, not that plot (S3)", async () => {
+/** A runtime whose columns west of the water's side cells (x -2) lie one row lower: air at 63, `soil` at 62. */
+function twoRows(soil = "dirt", above = "air"): CountingRuntime {
+  const runtime = new CountingRuntime();
+  fill(runtime, { x: -2, y: 63, z: 2 }, { x: -2, y: 63, z: 6 }, above);
+  fill(runtime, { x: -2, y: 62, z: 2 }, { x: -2, y: 62, z: 6 }, soil);
+  return runtime;
+}
+
+test("a new site reads a column's soil one row under the water when the water's row is open (a2 D3): grass on lower dirt is ground to farm", async () => {
+  assert.deepEqual(siteOf(await chooseSite(twoRows("dirt", "short_grass"), asked)), asked);
+  // Over no soil the column is judged on the water's row, where the grass is no soil.
+  const stone = twoRows("stone", "short_grass");
+  assert.notDeepEqual(siteOf(await chooseSite(stone, asked)), asked);
+});
+
+test("water standing on lower farmland is not open ground: a flooded field is no farm (a2 D3)", async () => {
+  const runtime = new CountingRuntime();
+  fill(runtime, { x: -2, y: 63, z: 2 }, { x: 2, y: 63, z: 6 }, "water");
+  fill(runtime, { x: -2, y: 62, z: 2 }, { x: 2, y: 62, z: 6 }, "farmland");
+  assert.equal(await farmStandsOnSoil(runtime, asked), false);
+});
+
+test("a lower block a hoe failed on lately is no soil: the column is judged on the water's row (a2 D3)", async () => {
+  const facts = new TillFacts();
+  facts.failed("podzol", { x: 0, z: 0 });
+  facts.failed("podzol", { x: 40, z: 0 });
+  const grass = twoRows("podzol", "short_grass");
+  grass.blockTags = { ...grass.blockTags, podzol: ["dirt"] };
+  assert.notDeepEqual(siteOf(await chooseSite(grass, asked, facts)), asked);
+  // Air over it is a hollow over solid ground, which the leveling fills: the plot is fit.
+  const air = twoRows("podzol");
+  air.blockTags = { ...air.blockTags, podzol: ["dirt"] };
+  assert.deepEqual(siteOf(await chooseSite(air, asked, facts)), asked);
+});
+
+test("a remembered two-row farm stands on soil: its lower farmland counts (a2 D3)", async () => {
+  const runtime = new CountingRuntime();
+  fill(runtime, { x: -2, y: 63, z: 2 }, { x: 2, y: 63, z: 6 }, "air");
+  fill(runtime, { x: -2, y: 62, z: 2 }, { x: 2, y: 62, z: 6 }, "farmland");
+  // The water and its four side cells stay at the water's row.
+  for (const [x, z] of [[0, 3], [-1, 4], [1, 4], [0, 5]] as const) runtime.world.set(`${x},63,${z}`, "farmland");
+  runtime.world.set("0,63,4", "water");
+  assert.equal(await farmStandsOnSoil(runtime, asked), true);
+  // Lower cells over stone are not soil: the same field over stone is no farm any more.
+  fill(runtime, { x: -2, y: 62, z: 2 }, { x: 2, y: 62, z: 6 }, "stone");
+  assert.equal(await farmStandsOnSoil(runtime, asked), false);
+});
+
+test("a rule's advice ends the ground refusal in place of walking elsewhere, named after what a hoe failed on (plot places)", async () => {
+  const advice = (learned: boolean) => `name another place, on ${learned ? "ground a hoe tills" : "grass or dirt"} under the open sky`;
+  const rule = { holds: () => true, refusal: RULE_REFUSAL, advice };
+  const stone = new CountingRuntime();
+  layer(stone, 63, "stone");
+  assert.equal(refusalOf(await chooseSite(stone, asked, undefined, [], rule)), "no ground to farm within 16 blocks around y 63: the plot there is 25 stone; name another place, on grass or dirt under the open sky");
+  const facts = new TillFacts();
+  facts.failed("grass_block", { x: 0, z: 0 });
+  facts.failed("grass_block", { x: 40, z: 0 });
+  const grass = new CountingRuntime();
+  grass.blockTags = { ...grass.blockTags, grass_block: ["dirt"] };
+  layer(grass, 63, "grass_block");
+  assert.match(refusalOf(await chooseSite(grass, asked, facts, [], rule)), /; name another place, on ground a hoe tills under the open sky$/u);
+});
+
+test("with a site rule, a clear plot outside it and an asked plot over a region give the overlap refusal, not that plot (S3)", async () => {
   // The west wall covers x up to 3: every plot whose ring reaches x 3 overlaps it, and the clear plots lie east of x 3 (not held).
   const westWall = area(13, "Tom", "west wall", { x: -60, y: 0, z: -60 }, { x: 3, y: 120, z: 60 });
   const holdsWest = { holds: (candidate: { min: Position }) => candidate.min.x <= 0, refusal: RULE_REFUSAL };
   const found = await chooseSite(new CountingRuntime(), asked, undefined, [westWall], holdsWest);
   assert.match(refusalOf(found), /is clear of protected area #13 'west wall'/u);
-  assert.deepEqual("overlaps" in found ? found.overlaps : null, [westWall]);
 });

@@ -3,7 +3,8 @@
 // (`src/world/plots.ts`); this file only asks it.
 import { decidePlot, PLOT_CONTACT, plotBox, plotGap, plotHalf, sharedSide, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { sameOwner } from "../../../src/world/protected-regions.ts";
-import type { AreaOutcome, Position, ProtectedArea } from "../runtime-client.ts";
+import type { AreaOutcome, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import { HOME_LIGHT_RANGE } from "../skills/light-plan.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { noteArea } from "../skills/protected-areas.ts";
@@ -138,6 +139,16 @@ export function landNear(plots: readonly Plot[], at: Position): Plot[] {
   if (nearest === undefined) return [];
   const landId = nearest.landId;
   return plots.filter((plot) => plot.landId === landId);
+}
+
+/**
+ * Why the bot is too far from `land` (plots of its dimension, `ownPlots`) for `works`, or null: within HOME_LIGHT_RANGE
+ * blocks, horizontally, of the box of one of its plots (0 inside it).
+ */
+export function landOutOfReach(land: readonly Plot[], status: Pick<BotSnapshot, "position" | "dimension">, works: string): string | null {
+  const { x, z } = status.position;
+  const away = Math.min(...land.map((plot) => Math.hypot(Math.max(plot.min.x - x, x - plot.max.x, 0), Math.max(plot.min.z - z, z - plot.max.z, 0))));
+  return away > HOME_LIGHT_RANGE ? `your land is ${Math.round(away)} blocks away: ${works}; go there and send it there` : null;
 }
 
 /** Whether `box` lies in the columns of `outer` (x and z, whatever the rows): a built box inside its plot. */
@@ -389,15 +400,12 @@ export async function findPlot(
   const judged = await judgedPlaces(context, kind, land, here, places, status.position);
 
   const offered: Position[] = [];
-  let source = land;
   // With a named place nothing else is offered: the unnoted farm is another place, and the bot takes none by itself.
   if (kind === "farm" && wish.beside === undefined && wish.side === undefined) {
     const noted = context.farms ?? [];
-    const unnoted = own.find((plot) => plot.kind === "farm" && !noted.some((farm) => sameCentre(farm.centre, plot.centre)));
-    if (unnoted !== undefined) {
-      offered.push(unnoted.centre);
-      source = landNear(own, unnoted.centre);
-    }
+    // Of this land only: a farm is made near the bot, and another land's farm is as far as that land.
+    const unnoted = land.find((plot) => plot.kind === "farm" && !noted.some((farm) => sameCentre(farm.centre, plot.centre)));
+    if (unnoted !== undefined) offered.push(unnoted.centre);
   }
   const wished = spotsOf(kind, places, land, wish, judged.order, judged.work());
   // No free spot: the unnoted farm plot is still offered.
@@ -410,7 +418,7 @@ export async function findPlot(
     if (first !== undefined && !context.signal.aborted) context.landSurvey?.hold(kind, land, first);
     return { refused: withRoomLine(chosen.refused, kind, land, judged.work()) };
   }
-  return { centre: chosen.centre, land: source };
+  return { centre: chosen.centre, land };
 }
 
 /** Reserves the plot on a chosen centre; `noteArea` on created or existing. */

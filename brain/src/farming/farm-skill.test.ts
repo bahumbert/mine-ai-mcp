@@ -1,20 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
-import { Body } from "../body.ts";
+import { contextFor as skillContext } from "../skills/skill-fixtures.test.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { runStep, type SkillContext } from "../skills.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { areaBoxes, isInHomeArea } from "../skills/light-plan.ts";
-import { boxesOverlap, overlapsOf } from "../skills/protected-areas.ts";
+import type { AreaOutcome, AreaRequest, PlotRequest, Position } from "../runtime-client.ts";
+import { overlapsOf } from "../skills/protected-areas.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import { TillFacts } from "./site.ts";
 import { FakeRuntime } from "../testing.ts";
 import { firstRipeIn } from "./growth-rule.ts";
 
 function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = {}): SkillContext {
-  return { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, self: "Ayla", ...extra };
+  return skillContext(runtime, { self: "self", ...extra });
 }
 
 // What view_block_drops answers for the crops used here: the planted block and the item it is planted from.
@@ -24,13 +23,25 @@ const FARM_DROP_SOURCES = {
   carrot: [{ block: "carrots", chance: 1, planted: true, seed: "carrot" }],
 };
 
-/** A runtime standing on flat ground (dirt up to y 63, feet at 64) carrying what a farm needs; `position` and `runtime` (a subclass of a test) may be given. */
-function farmRuntime(inventory: { name: string; count: number }[], position: Position = { x: 0.5, y: 64, z: 0.5 }, runtime = new FakeRuntime()): FakeRuntime {
+/**
+ * A runtime standing on flat ground (dirt up to y 63, feet at 64) carrying what a farm needs; `position` and `runtime` (a
+ * subclass of a test) may be given. With `land`, the bot keeps a home plot 13 blocks north of it, so the nearest place
+ * beside its land for a farm has its middle 4 blocks south of it (0 63 4 for the default position).
+ */
+function farmRuntime(inventory: { name: string; count: number }[], position: Position = { x: 0.5, y: 64, z: 0.5 }, runtime = new FakeRuntime(), land = true): FakeRuntime {
   runtime.simulateInventory = true;
   runtime.dropSources = FARM_DROP_SOURCES;
   runtime.snapshot = { ...runtime.snapshot, position, inventory };
+  if (land) runtime.seedLand({ home: { x: Math.floor(position.x), y: Math.floor(position.y), z: Math.floor(position.z) - 13 } });
   return runtime;
 }
+
+/** The stored rows of the bot's farms: the farm plot and the box in it. */
+const farmRows = (runtime: FakeRuntime) => runtime.areas.filter((area) => area.label.startsWith("farm "));
+/** The box a farm protects (not its plot). */
+const farmArea = (runtime: FakeRuntime) => runtime.areas.find((area) => area.label === "farm wheat_seeds" && area.plot === undefined)!;
+/** The farm plots asked for, refused or not. */
+const farmRequests = (runtime: FakeRuntime): PlotRequest[] => runtime.plotRequests.filter((request) => request.kind === "farm");
 
 /** Foreground actions only (protecting an area is not one). */
 const calls = (runtime: FakeRuntime) => runtime.submitted.filter((call) => !["send_message", "protect_region", "unprotect_region"].includes(call.tool)).map((call) => call.tool === "use_bucket" ? `use_bucket ${String(call.input.action)}` : call.tool);
@@ -95,8 +106,10 @@ test("a new farm is protected, leveled, watered from a filled bucket, tilled and
     progress: (fact) => facts.push(fact),
   }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  // Behind her (nobody asked: south), soil at y 63, the middle cell at 0 63 4.
-  assert.deepEqual(runtime.areas.map((area) => [area.label, area.min, area.max]), [["farm wheat_seeds", { x: -3, y: 62, z: 1 }, { x: 3, y: 65, z: 7 }]]);
+  // At the nearest place beside the land, soil at y 63, the middle cell at 0 63 4; the plot and the box in it.
+  assert.deepEqual([farmArea(runtime).min, farmArea(runtime).max], [{ x: -3, y: 62, z: 1 }, { x: 3, y: 65, z: 7 }]);
+  assert.deepEqual(farmRequests(runtime).map((request) => request.centre), [{ x: 0, y: 63, z: 4 }]);
+  assert.deepEqual([farmArea(runtime).landId, runtime.areas.find((area) => area.plot?.kind === "farm")!.landId], [1, 1]);
   // The ground is already flat (leveling sets its zone aside and finds nothing to do), then the water hole.
   assert.ok(runtime.submitted.some((call) => call.tool === "protect_region" && String(call.input.label).startsWith("leveling ")));
   assert.deepEqual(calls(runtime), ["build_structure", "use_bucket fill", "use_bucket pour", "tend_crops"]);
@@ -109,6 +122,8 @@ test("a new farm is protected, leveled, watered from a filled bucket, tilled and
   assert.deepEqual([pour.x, pour.y, pour.z], [0, 63, 4]);
   assert.equal(remembered.length, 1);
   assert.deepEqual([remembered[0]!.crop, remembered[0]!.size, remembered[0]!.centre], ["wheat_seeds", 5, { x: 0, y: 63, z: 4 }]);
+  // The plot's centre is the note's centre: the water cell.
+  assert.deepEqual(farmRequests(runtime)[0]!.centre, remembered[0]!.centre);
   assert.match(result.status === "done" ? result.detail : "", /made a 5x5 wheat_seeds farm around 0 63 4/u);
   assert.ok(facts.some((fact) => /fetching water/u.test(fact)), facts.join(" | "));
 });
@@ -148,7 +163,8 @@ test("a new farm that cannot be finished releases its protection, so trying agai
   runtime.failures.use_bucket = "[BUCKET_FAILED] The water did not land.";
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
   assert.equal(result.status, "failed");
-  assert.ok(!runtime.areas.some((area) => area.label === "farm wheat_seeds"), JSON.stringify(runtime.areas));
+  assert.equal(farmRequests(runtime).length, 1, "the plot was reserved before the failure");
+  assert.deepEqual(runtime.areas.map((area) => area.label), ["home"], "the farm's plot and box are given back, the home's stays");
 });
 
 test("farming near a known farm without a house dispatches a tend, not a new plot", async () => {
@@ -514,47 +530,56 @@ test("a farm she knows, asked for another crop: the crop asked is planted on emp
   assert.equal(runtime.submitted[0]!.input.plant, "carrot");
 });
 
-test("a farm next to her house is placed beside it: the site search moves the plot off the protected area (live 2026-10-10: her own house undone)", async () => {
+test("a farm next to her house is placed beside it, clear of the protected area (live 2026-10-10: her own house undone)", async () => {
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
   const house = { regionId: 4, owner: "self", label: "small medieval house", min: { x: -3, y: 60, z: -3 }, max: { x: 3, y: 75, z: 3 } };
-  runtime.areas = [house];
+  runtime.areas.push(house);
   const remembered: KnownFarm[] = [];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime, { self: "self", rememberFarm: (farm) => remembered.push(farm) }));
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime, { rememberFarm: (farm) => remembered.push(farm) }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  const farmArea = runtime.areas.find((area) => area.label === "farm wheat_seeds")!;
-  assert.deepEqual(overlapsOf([house], farmArea), []);
+  assert.deepEqual(overlapsOf([house], farmArea(runtime)), []);
   assert.equal(remembered.length, 1);
 });
 
-/** Lists no protected area at the first read (the site search), the house at the next (the second read). */
-class AreaAppearsLaterRuntime extends FakeRuntime {
-  reads = 0;
-  override async protectedRegions() {
-    this.reads += 1;
-    return this.reads === 1 ? [] : super.protectedRegions();
+/** Another's box appears on the chosen place as the farm reserves its plot: the store refuses it. */
+class BoxAtReservationRuntime extends FakeRuntime {
+  override async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
+    const { x, z } = request.centre;
+    if (request.kind === "farm") this.areas.push({ regionId: 40, owner: "Tom", label: "tom's hut", min: { x: x - 3, y: 60, z: z - 3 }, max: { x: x + 3, y: 75, z: z + 3 } });
+    return super.protectPlot(request);
   }
 }
 
-test("an area that appears between the site search and the making of the farm is still refused by makeFarm, nothing protected", async () => {
-  const runtime = new AreaAppearsLaterRuntime();
-  runtime.simulateInventory = true;
-  runtime.dropSources = { wheat_seeds: [{ block: "wheat", chance: 0.5, planted: true, seed: "wheat_seeds" }] };
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }] };
-  runtime.areas = [{ regionId: 4, owner: "Tom", label: "tom's hut", min: { x: -3, y: 60, z: 0 }, max: { x: 3, y: 75, z: 8 } }];
+test("a box another made before the reservation refuses the farm with the store's text, and nothing of the farm is kept or done", async () => {
+  const runtime = farmRuntime(haveForFarm, undefined, new BoxAtReservationRuntime());
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
   assert.equal(result.status, "failed");
-  assert.match(result.status === "failed" ? result.detail : "", /overlaps protected area #4 'tom's hut' \(owned by Tom\); the nearest plot clear of them/u);
-  assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
+  assert.match(result.status === "failed" ? result.detail : "", /^could not protect the site of a 5x5 wheat_seeds farm: \[PLOT_OVERLAP\].*tom's hut/u);
+  assert.deepEqual(farmRows(runtime), []);
   assert.deepEqual(calls(runtime), []);
 });
 
-test("no clear plot near gives the nearest clear spot's coordinates and protects nothing (live 2026-10-10: her own house undone)", async () => {
+/** The store refuses the box inside a plot. */
+class BoxRefusedRuntime extends FakeRuntime {
+  override async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
+    if (request.land !== undefined) return { status: "failed", error: "[REGION_TOO_LARGE] no" };
+    return super.protectRegion(request);
+  }
+}
+
+test("a farm whose box is refused gives its plot back", async () => {
+  const runtime = farmRuntime(haveForFarm, undefined, new BoxRefusedRuntime());
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: "could not protect the site of a 5x5 wheat_seeds farm: [REGION_TOO_LARGE] no" });
+  assert.equal(farmRequests(runtime).length, 1);
+  assert.deepEqual(runtime.areas.map((area) => area.label), ["home"]);
+});
+
+test("land with no room around it for a farm is refused and protects nothing (live 2026-10-10: her own house undone)", async () => {
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "bucket", count: 1 }]);
-  // Wider than the site search (16) around the plot: only a spot beyond it, within the 32 of the nearest-spot search, is clear.
-  runtime.areas = [{ regionId: 4, owner: "self", label: "small medieval house", min: { x: -25, y: 60, z: -25 }, max: { x: 25, y: 75, z: 25 } }];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime, { self: "self" }));
-  assert.equal(result.status, "failed");
-  assert.match(result.status === "failed" ? result.detail : "", /overlaps protected area #4 'small medieval house' \(yours.*the nearest plot clear of them lies \d+ blocks [a-z-]+ \(clear of protected areas; its ground is checked when you farm there\): walk elsewhere/u);
+  runtime.areas.push({ regionId: 4, owner: "Xena", label: "Xena's field", min: { x: -60, y: 0, z: -60 }, max: { x: 60, y: 120, z: 60 } });
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: "no room for a farm touching your land" });
   assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
   assert.deepEqual(calls(runtime), []);
 });
@@ -596,9 +621,9 @@ test("tending a known wheat farm asked for wheat plants wheat_seeds", async () =
   assert.match(result.status === "done" ? result.detail : "", /wheat is the harvest: planted wheat_seeds/u);
 });
 
-test("a new farm is not made on stone: the plot behind her is stone, so the nearest grass patch is used instead", async () => {
+test("a new farm is not made on stone: the place on a grass patch is taken", async () => {
   const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);
-  // Soil level 63 is stone everywhere in reach, except a grass patch 6 blocks east of the plot behind her.
+  // Soil level 63 is stone everywhere in reach, except a grass patch east of her.
   for (let x = -20; x <= 20; x += 1) for (let z = -12; z <= 20; z += 1) runtime.world.set(`${x},63,${z}`, x >= 4 && x <= 14 && z >= -1 && z <= 9 ? "grass_block" : "stone");
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
@@ -611,9 +636,9 @@ test("a new farm on stone with no tillable ground near is refused with the reaso
   for (let x = -20; x <= 20; x += 1) for (let z = -12; z <= 20; z += 1) runtime.world.set(`${x},63,${z}`, "stone");
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime));
   assert.equal(result.status, "failed");
-  assert.match(result.status === "failed" ? result.detail : "", /no ground to farm within .*25 stone.*open sky/u);
+  assert.match(result.status === "failed" ? result.detail : "", /no ground to farm within .*25 stone; name another place with "beside" and "side", on grass or dirt under the open sky; room for a farm: /u);
   assert.deepEqual(calls(runtime), []);
-  assert.deepEqual(runtime.areas, []);
+  assert.deepEqual(farmRequests(runtime), []);
 });
 
 test("a new farm under a roof is refused: a cave floor of dirt is not open to the sky", async () => {
@@ -758,29 +783,19 @@ test("farm carrot with none carried names where a first one comes from, not get_
 const HOUSE: NonNullable<KnownPlace["house"]> = { size: "small", style: "medieval", door: { x: 0, y: 64, z: -4 }, facing: "south", materials: { wall: "dirt" } };
 const HOME: HomeRecord = { name: "home", door: HOUSE.door, facing: "south", dimension: "overworld", min: { x: -4, y: 63, z: -12 }, max: { x: 4, y: 70, z: -4 }, house: HOUSE };
 const HUT: KnownPlace = { name: "hut", detail: "a temporary house", own: true, house: HOUSE };
-/** A protected area (the bot's own unless `owner` says otherwise). */
-const own = (regionId: number, min: Position, max: Position, label: string, owner = "self"): ProtectedArea => ({ regionId, owner, label, min, max });
-/** The cube the bot's own build made around the home: it contains the whole house (region id 41, never 1). */
-const CUBE = own(41, { x: -30, y: 50, z: -30 }, { x: 30, y: 90, z: 30 }, "around my home");
-/** The refusal of a site the home's rule does not hold, for the middle `water` ("x y z"). */
-const ruleRefusal = (water: string) => `a farm is made close to your home, never elsewhere: no plot within 16 blocks of ${water} is on ground to farm, within 16 blocks of your house and 24 of its door (door 0 64 -4); walk nearer your house with go_to and farm again (the plot is laid out a few blocks behind where you stand)`;
-const boxKey = (box: { readonly min: Position; readonly max: Position }) => [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z].join(" ");
-
-/** A farm runtime standing at `position`, walking when navigated (the subclass of a test may replace the class). */
-function standing(runtime: FakeRuntime, position: Position, inventory = haveForFarm): FakeRuntime {
-  farmRuntime(inventory, position, runtime).walkOnNavigate = true;
+/** A runtime with no plot yet, standing at `position`, walking when navigated: its home is the record alone. */
+function standingAt(position: Position, inventory = haveForFarm): FakeRuntime {
+  const runtime = farmRuntime(inventory, position, new FakeRuntime(), false);
+  runtime.walkOnNavigate = true;
   return runtime;
 }
-const standingAt = (position: Position, inventory = haveForFarm) => standing(new FakeRuntime(), position, inventory);
-const homeContext = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) => contextFor(runtime, { home: () => HOME, self: "self", ...extra });
-/** The farm's own region: the first one made (the fake's ids count from 1; the seeded ones are 40 and up). */
-const farmArea = (runtime: FakeRuntime) => runtime.areas.find((area) => area.label === "farm wheat_seeds" && area.regionId < 40)!;
+const homeContext = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) => contextFor(runtime, { home: () => HOME, ...extra });
 
-test("a farm the home's rule cannot place is refused and submits nothing: 49 blocks from the home, a home in another dimension, no home (e, f, g)", async () => {
+test("with no plot yet, a new farm the home cannot hold is refused and submits nothing: 49 blocks from the home, a home in another dimension, no home (e, f, g)", async () => {
   const rows: { position: Position; extra: Partial<SkillContext>; detail: string }[] = [
-    { position: { x: 0.5, y: 64, z: 45 }, extra: { home: () => HOME, self: "self" }, detail: "your home is 49 blocks away (door 0 64 -4): a farm is made close to your home, never elsewhere; go there and send it there" },
-    { position: { x: 0.5, y: 64, z: 0.5 }, extra: { home: () => ({ ...HOME, dimension: "the_nether" }), self: "self" }, detail: "your home is in another dimension (door 0 64 -4): a farm is made close to your home, never elsewhere; go there and send it there" },
-    { position: { x: 0.5, y: 64, z: 0.5 }, extra: { home: () => null, self: "self", ownHouses: () => ownHousesOf([HUT], null) }, detail: "you have no home: build one or set_home first" },
+    { position: { x: 0.5, y: 64, z: 45 }, extra: { home: () => HOME }, detail: "your home is 49 blocks away (door 0 64 -4): a farm is made close to your home, never elsewhere; go there and send it there" },
+    { position: { x: 0.5, y: 64, z: 0.5 }, extra: { home: () => ({ ...HOME, dimension: "the_nether" }) }, detail: "your home is in another dimension (door 0 64 -4): a farm is made close to your home, never elsewhere; go there and send it there" },
+    { position: { x: 0.5, y: 64, z: 0.5 }, extra: { home: () => null, ownHouses: () => ownHousesOf([HUT], null) }, detail: "you have no home: build one or set_home first" },
   ];
   for (const { position, extra, detail } of rows) {
     const runtime = standingAt(position);
@@ -790,118 +805,13 @@ test("a farm the home's rule cannot place is refused and submits nothing: 49 blo
   }
 });
 
-test("a site 9 blocks from the home's house is made from where the bot stands, its far edge in reach (h)", async () => {
-  // Task 7 drops the coordinate path: the plot is the one behind the bot (plotBehind, 6 blocks back for size 9).
-  const runtime = standingAt({ x: 0.5, y: 64, z: 4.5 });
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
-  const box = farmArea(runtime);
-  assert.deepEqual([box.min, box.max], [{ x: -5, y: 62, z: 5 }, { x: 5, y: 65, z: 15 }]);
-  assert.equal(calls(runtime).includes("navigate"), false, "the site is within reach: no walk");
-});
-
-test("a farm the home's rule refuses is refused with its text and protects nothing: on ground below the home's rows (i3)", async () => {
-  // The bot stands 6 blocks north of the site (plotBehind, size 9), one block below the home's rows.
-  const runtime = standingAt({ x: 0.5, y: 54, z: 4.5 });
-  runtime.groundTop = 53;
-  assert.deepEqual(await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime)), { status: "failed", detail: ruleRefusal("0 54 10") });
-  assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
-});
-
-test("a farm asked over the house box is made beside the house, its region clear of the house box: with no region there, or inside the home's own cube (i2, p)", async () => {
-  const rows: { areas: ProtectedArea[]; size: 5 | 9 }[] = [{ areas: [], size: 5 }, { areas: [CUBE], size: 9 }];
-  for (const { areas, size } of rows) {
-    // Stood where plotBehind puts the plot's water at 0 64 -8: `size` 5 is 4 blocks back, 9 is 6.
-    const runtime = standingAt({ x: 0.5, y: 64, z: -8 - (2 + (size - 1) / 2) + 0.5 });
-    runtime.areas = areas;
-    const result = await runStep({ skill: "farm", crop: "wheat_seeds", size }, homeContext(runtime));
-    assert.equal(result.status, "done", JSON.stringify(result));
-    const box = farmArea(runtime);
-    assert.equal(boxesOverlap(HOME, box), false);
-    assert.equal(isInHomeArea(HOME, box), true);
-  }
-});
-
-test("a known farm far from the home is tended: the home rule is not reached (j)", async () => {
+test("a known farm far from the home is tended: the reach rule is not reached (j)", async () => {
   const runtime = standingAt({ x: 300.5, y: 64, z: 302.5 }, [{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
   runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
   const farms: KnownFarm[] = [{ crop: "wheat_seeds", size: 3, centre: { x: 300, y: 63, z: 300 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } }];
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, homeContext(runtime, { farms }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.ok(calls(runtime).includes("tend_crops"));
-});
-
-test("a farm made by the home is an area of the home, with no cube around the house or inside the home's own cube: its box is one of the home's area boxes (k, m)", async () => {
-  for (const areas of [[], [CUBE]] as ProtectedArea[][]) {
-    const runtime = standingAt({ x: 0.5, y: 64, z: 0.5 });
-    runtime.areas = areas;
-    const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-    assert.equal(result.status, "done", JSON.stringify(result));
-    const box = farmArea(runtime);
-    assert.deepEqual([box.min, box.max], [{ x: -5, y: 62, z: 1 }, { x: 5, y: 65, z: 11 }]);
-    assert.ok(areaBoxes(HOME, runtime.areas, "self").map(boxKey).includes(boxKey(box)), areaBoxes(HOME, runtime.areas, "self").map(boxKey).join(" | "));
-  }
-});
-
-test("the overlap refusal by the home names the nearest clear plot by the house, inside its clip (l)", async () => {
-  const runtime = standingAt({ x: 0.5, y: 64, z: 0.5 });
-  runtime.areas = [own(40, { x: -40, y: 0, z: -13 }, { x: 13, y: 120, z: 40 }, "Xena's shed", "Xena")];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(result.status === "failed" ? result.detail : "", /lies 20 blocks north \(clear of protected areas; its ground is checked when you farm there\)/u);
-  assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
-  // The next action from the refusal: standing 6 blocks north of the plot it names (plotBehind, size 9), the plot is farmed there.
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -25 + 0.5 } };
-  const named = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(named.status, "done", JSON.stringify(named));
-  const box = farmArea(runtime);
-  assert.deepEqual([box.min, box.max], [{ x: -5, y: 62, z: -24 }, { x: 5, y: 65, z: -14 }]);
-});
-
-test("with no clear plot within 32 of the home, the overlap refusal by the home says so and to ask whoever asked (l2)", async () => {
-  const runtime = standingAt({ x: 0.5, y: 64, z: 0.5 });
-  runtime.areas = [own(40, { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 }, "Xena's field", "Xena")];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(result.status === "failed" ? result.detail : "", /no plot clear of protected areas within 32 blocks close to your home: ask whoever asked you$/u);
-});
-
-test("the second region read names the home's clear plot too, and protects nothing (l3)", async () => {
-  const runtime = standing(new AreaAppearsLaterRuntime(), { x: 0.5, y: 64, z: 4.5 });
-  runtime.areas = [own(40, { x: -40, y: 0, z: -13 }, { x: 13, y: 120, z: 40 }, "Xena's shed", "Xena")];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(result.status === "failed" ? result.detail : "", /lies 24 blocks north \(clear of protected areas/u);
-  assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
-});
-
-test("the same cube owned by Xena blocks the farm, named by its id and owner (n)", async () => {
-  const runtime = standingAt({ x: 0.5, y: 64, z: 0.5 });
-  runtime.areas = [own(41, { x: -30, y: 50, z: -30 }, { x: 30, y: 90, z: 30 }, "around my home", "Xena")];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(result.status === "failed" ? result.detail : "", /overlaps protected area #41 'around my home' \(owned by Xena\)/u);
-  assert.equal(runtime.submitted.filter((call) => call.tool === "protect_region").length, 0);
-  assert.deepEqual(calls(runtime), []);
-});
-
-test("a farm asked over a structure of the bot's own by the home is moved off it, not over it (o)", async () => {
-  // Stood 6 blocks north of the plot asked for (water at 15 64 6, plotBehind, size 9).
-  const runtime = standingAt({ x: 15.5, y: 64, z: 0.5 });
-  runtime.areas = [own(42, { x: 12, y: 60, z: 1 }, { x: 18, y: 70, z: 11 }, "farm wheat_seeds")];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
-  const box = farmArea(runtime);
-  assert.deepEqual([box.min, box.max], [{ x: 1, y: 62, z: 1 }, { x: 11, y: 65, z: 11 }]);
-  assert.deepEqual(overlapsOf(runtime.areas.filter((area) => area.regionId === 42), box), []);
-  assert.ok(calls(runtime).includes("navigate"), "the bot walks to the moved plot before it is made");
-});
-
-test("the second region read does not refuse a farm inside the home's own cube (q)", async () => {
-  const runtime = standing(new AreaAppearsLaterRuntime(), { x: 0.5, y: 64, z: 4.5 });
-  runtime.areas = [CUBE];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
 });
 
 // a2 F4: the note keeps the lower and lost counts a tend reports (`after.lower`, `before.untilled`).

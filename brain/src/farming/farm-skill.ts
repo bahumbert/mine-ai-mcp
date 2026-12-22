@@ -1,29 +1,31 @@
 import { z } from "zod";
+import { blocksPlot } from "../../../src/world/plots.ts";
+import { sameOwner } from "../../../src/world/protected-regions.ts";
 import { FARM_RANGE, type Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
+import { levelBox, LIQUIDS } from "../building/terrain.ts";
+import {
+  buildLevel, farmSoilTest, findPlot, insideColumns, landNear, landOutOfReach, ownPlots, protectBuilt, protectPlot, releasePlot, ruleRow,
+  sameCentre, sameDimension as inDimension, spotKey, type Plot, type PlotWish,
+} from "../land/plots.ts";
 import type { FarmState, KnownFarm } from "../memory.ts";
-import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
-import { describeWay } from "../gathering/fetch-farther.ts";
 import { firstOfOwnSeed } from "../gathering/how-to-get.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { levelZone } from "../skills/level-zone.ts";
-import { blockingRegions, HOME_AREA_REACH, isHomeOwnArea, isInHomeArea, MAX_ZONE_SIDE } from "../skills/light-plan.ts";
+import { levelZone, planLevelFor } from "../skills/level-zone.ts";
 import { homeOutOfReach } from "../skills/light-zone.ts";
-import { findPlayer, navigateInput } from "../skills/positions.ts";
-import { cellText } from "../skills/pen-note.ts";
-import { releaseArea } from "../skills/protect-area.ts";
+import { navigateInput } from "../skills/positions.ts";
 import { answered } from "../skills/step-outcome.ts";
-import { boxesOverlap, describeOverlaps, nearestClearSpot, noteArea, overlapsOf, SITE_SEARCH } from "../skills/protected-areas.ts";
+import { overlapsOf } from "../skills/protected-areas.ts";
 import { cropStage, describeStage } from "./growth.ts";
 import { firstRipeIn, isWatered } from "./growth-rule.ts";
-import { farmBox, farmPlot, plotBehind, type FarmPlot, type FarmSize } from "./plot.ts";
-import { chooseSite, farmStandsOnSoil, SITE_RADIUS, type HomeAreaRule, type TillFacts } from "./site.ts";
+import { farmBox, farmPlot, type FarmPlot, type FarmSize } from "./plot.ts";
+import { chooseSite, farmStandsOnSoil, SITE_RADIUS, type TillFacts } from "./site.ts";
 
 /** Farther than this from a new farm's middle, she walks there before leveling it. */
 const WALK_RANGE = 8;
-/** The one clause the far and refusal texts of a farm by the home say (spec D2-D3): what the farm skill does there. */
+/** The one clause the far texts of a new farm say (spec D2): what the farm skill does there. */
 export const FARM_WORKS = "a farm is made close to your home, never elsewhere";
 /** Seeds suggested when she carries none: enough to start, the farm grows from its own harvests. */
 const STARTING_SEEDS = 16;
@@ -133,72 +135,78 @@ function horizontal(a: Position, b: Position): number {
 
 /**
  * Makes a crop farm the way a player starts one, or tends one she made (ADR-014): near a farm she knows (within
- * {@link FARM_RANGE} of its middle) the plot is tended, so ripe crops are harvested and replanted; elsewhere a new
- * square of soil is protected, leveled, watered in its middle from a bucket, tilled and planted. When to farm, where
- * and what to plant are the model's choices (Rule #0).
+ * {@link FARM_RANGE} of its middle), and with no place named, that farm is tended, so ripe crops are harvested and
+ * replanted; else a new plot beside her land is reserved, leveled, watered in its middle from a bucket, tilled and
+ * planted. When to farm, where and what to plant are the model's choices (Rule #0).
  */
 export async function farm(context: SkillContext, step: Extract<Step, { skill: "farm" }>): Promise<SkillResult> {
   const snapshot = await context.runtime.status();
-  const centre = snapshot.position;
-  const known = await farmOnSoil(context, (context.farms ?? []).filter((candidate) =>
-    (candidate.dimension === undefined || sameDimension(candidate.dimension, snapshot.dimension)) && horizontal(candidate.centre, centre) <= FARM_RANGE));
-  if (known !== undefined) return tendKnown(context, snapshot, known, step.crop);
+  // A step that names a place asks for a new farm there: the farm it stands by is not tended for it.
+  if (step.beside === undefined && step.side === undefined) {
+    const known = await farmOnSoil(context, (context.farms ?? []).filter((candidate) =>
+      (candidate.dimension === undefined || sameDimension(candidate.dimension, snapshot.dimension)) && horizontal(candidate.centre, snapshot.position) <= FARM_RANGE));
+    if (known !== undefined) return tendKnown(context, snapshot, known, step.crop);
+  }
   if (context.ownHouses?.().length === 0) return { status: "failed", detail: "a new farm needs a house of your own first: build one (a temporary one counts), then farm again" };
-  // By the home (spec D2): a farm asked for far from the home's door is refused here, and the site is kept by the home's rule.
+  const far = await newFarmOutOfReach(context, snapshot);
+  if (far !== null) return { status: "failed", detail: far };
+  if (step.crop === undefined) return { status: "failed", detail: "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)" };
+  const wish: PlotWish = { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) };
+  const found = await findPlot(context, "farm", wish, (spots) => chooseSpot(context, spots, step.size, snapshot.dimension));
+  if (context.signal.aborted) return { status: "stopped" };
+  if ("refused" in found) return { status: "failed", detail: found.refused };
+  return makeFarm(context, snapshot, farmPlot(found.centre, step.size), step.crop, found.land);
+}
+
+/**
+ * Why a new farm cannot be made from where the bot stands: its nearest land is out of reach, or, with no plot yet, its
+ * home is (a home not wired, as in a bare test context, is not checked). Asked before anything is reserved.
+ */
+async function newFarmOutOfReach(context: SkillContext, snapshot: BotSnapshot): Promise<string | null> {
+  const areas = await context.runtime.protectedRegions();
+  const land = landNear(ownPlots(areas, context.self ?? "", snapshot.dimension), snapshot.position);
+  if (land.length > 0) return landOutOfReach(land, snapshot, FARM_WORKS);
   const home = context.home?.();
-  if (home !== undefined) {
-    const far = homeOutOfReach(home, snapshot, FARM_WORKS);
-    if (far !== null) return { status: "failed", detail: far };
-  }
-  const rule: HomeRecord | undefined = home ?? undefined;
-  const crop = step.crop;
-  if (crop === undefined) return { status: "failed", detail: "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)" };
-  const toward = context.requester === undefined ? null : findPlayer(snapshot, context.requester)?.position ?? null;
-  const plot = plotBehind(snapshot.position, toward, step.size);
-  // The ground there must be tillable under the open sky; if not, the nearest plot that is, else a refusal that says why.
-  // By the home, the home's own region does not block (owner 2026-12-20): every other one does.
-  const regions = await context.runtime.protectedRegions();
-  const areas = rule === undefined ? regions : blockingRegions(rule, regions, context.self);
-  const homeArea: HomeAreaRule | undefined = rule === undefined ? undefined : { holds: byHome(rule), refusal: homeRefusal(rule, plot.water) };
-  const site = await chooseSite(context.runtime, plot, context.soil, areas, homeArea);
-  if ("refusal" in site) {
-    if (site.overlaps === undefined) return { status: "failed", detail: site.refusal };
-    return { status: "failed", detail: overlapRefusal(context, snapshot, plot, `a ${plot.size}x${plot.size} ${crop} farm`, areas, site.overlaps, rule) };
-  }
-  return makeFarm(context, snapshot, site.plot, crop, rule);
+  return home === undefined ? null : homeOutOfReach(home, snapshot, FARM_WORKS);
 }
 
 /**
- * The home's rule for a farm's site (spec D3-D4): a plot whose box is in the home's area and clear of the house box
- * (the pen's two clauses, `pen-site.ts`). The house box stays clear even when its region was released (review S2).
+ * The row of a spot's soil: a place takes the row of the plot it lies beside, which is that plot's soil (a farm) or the
+ * feet row over it (a home). The spot's own block tells them apart: solid or water is the ground itself.
  */
-function byHome(home: HomeRecord): (box: { readonly min: Position; readonly max: Position }) => boolean {
-  return (box) => isInHomeArea(home, box) && !boxesOverlap(home, box);
-}
-
-/** The refusal when no plot the home holds is within {@link SITE_RADIUS} of the asked middle `water` (both limits named, review S4). */
-function homeRefusal(home: HomeRecord, water: Position): string {
-  return `${FARM_WORKS}: no plot within ${SITE_RADIUS} blocks of ${water.x} ${water.y + 1} ${water.z} is on ground to farm, within ${HOME_AREA_REACH} blocks of your house and ${MAX_ZONE_SIDE / 2} of its door (door ${cellText(home.door)}); walk nearer your house with go_to and farm again (the plot is laid out a few blocks behind where you stand)`;
+async function soilRowAt(runtime: SkillContext["runtime"], spot: Position): Promise<number> {
+  const area = await runtime.blocksIn(spot, spot);
+  const block = area.blocks.get(`${spot.x},${spot.y},${spot.z}`);
+  const ground = block !== undefined && (LIQUIDS.has(block) || area.kinds[block]?.solid === true);
+  return ground ? spot.y : spot.y - 1;
 }
 
 /**
- * Why a farm's site is refused over protected areas, and where the nearest plot clear of them lies (live 2026-10-10:
- * a farm protected over her own house, then leveling failed, and the house was undone).
+ * The ground of a new farm among the spots `findPlot` offers, best first. A farm plot of the bot's own with no note is
+ * made on its own middle, and a spot the survey counted is taken as it is (the count checked the soil after its digs).
+ * Any other spot gets the ground check of `chooseSite`, from its soil row, which moves the farm only to another spot of
+ * the list.
  */
-function overlapRefusal(context: SkillContext, snapshot: BotSnapshot, plot: FarmPlot, what: string, areas: readonly ProtectedArea[], blocked: readonly ProtectedArea[], rule: HomeRecord | undefined): string {
-  const { water } = plot;
-  // By the home the nearest clear plot is one the home holds too (spec D2): the rule's clause, not the whole search.
-  const fits = rule === undefined ? undefined : (spot: Position) => byHome(rule)(farmBox(farmPlot(spot, plot.size)));
-  const clear = nearestClearSpot(areas, water, (spot) => farmBox(farmPlot(spot, plot.size)), fits);
-  const where = clear === null
-    ? rule === undefined
-      ? `no plot clear of protected areas within ${SITE_SEARCH} blocks: ask whoever asked you, or farm somewhere else`
-      : `no plot clear of protected areas within ${SITE_SEARCH} blocks close to your home: ask whoever asked you`
-    : `the nearest plot clear of them lies ${describeWay(snapshot.position, clear)} (clear of protected areas; its ground is checked when you farm there): walk elsewhere with go_to and farm again (the plot is laid out a few blocks behind where you stand), or ask whoever asked you`;
-  return `the site of ${what} (middle at ${water.x} ${water.y + 1} ${water.z}) ${describeOverlaps(context, blocked)}; ${where}`;
+async function chooseSpot(context: SkillContext, spots: readonly Position[], size: FarmSize, dimension: string): Promise<{ readonly centre: Position } | { readonly refused: string }> {
+  // `findPlot` offers at least one spot.
+  const first = spots[0]!;
+  const self = context.self ?? "";
+  const areas = await context.runtime.protectedRegions();
+  const ownPlot = ownPlots(areas, self, dimension).some((plot) => plot.kind === "farm" && sameCentre(plot.centre, first));
+  if (ownPlot || context.landSurvey?.judged("farm", first) === true) return { centre: first };
+  const offered = new Set(spots.map(spotKey));
+  const blocking = areas.filter((area) => inDimension(area, dimension) && blocksPlot(ruleRow(area, dimension), self));
+  const asked = farmPlot({ ...first, y: await soilRowAt(context.runtime, first) }, size);
+  const site = await chooseSite(context.runtime, asked, context.soil, blocking, {
+    // A farm box is as wide on each side of its water: its middle is the farm's.
+    holds: (box) => offered.has(spotKey({ x: (box.min.x + box.max.x) / 2, y: box.min.y, z: (box.min.z + box.max.z) / 2 })),
+    refusal: `no ground to farm on a place touching your land within ${SITE_RADIUS} blocks of ${first.x} ${asked.water.y + 1} ${first.z}: name another place with "beside" and "side"`,
+    advice: (learned) => `name another place with "beside" and "side", on ${learned ? "ground a hoe tills" : "grass or dirt"} under the open sky`,
+  });
+  return "refusal" in site ? { refused: site.refusal } : { centre: site.plot.water };
 }
 
-async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: FarmPlot, asked: string, rule: HomeRecord | undefined): Promise<SkillResult> {
+async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: FarmPlot, asked: string, land: readonly Plot[]): Promise<SkillResult> {
   const planting = await plantingItem(context.runtime, asked);
   if ("failure" in planting) return { status: "failed", detail: planting.failure };
   const crop = planting.item;
@@ -220,6 +228,8 @@ async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: Farm
   }
   // Named as the step that fetches them, as a build does: get_items adds to what she carries.
   if (missing.length > 0) return { status: "failed", detail: `${what} needs ${describeMaterials(missing)} (not carried): fetch exactly those with get_items, then farm again` };
+  // Water already in its middle: a farm stood here before this step (a plot whose note was lost).
+  const standing = middleBefore === "water";
 
   if (horizontal(snapshot.position, water) > WALK_RANGE) {
     context.progress?.(`walking to the site of ${what} at ${water.x} ${water.y} ${water.z}`);
@@ -227,48 +237,69 @@ async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: Farm
     if (context.signal.aborted) return { status: "stopped" };
     if (there.status !== "succeeded") return { status: "failed", detail: `could not reach the site of ${what}: ${there.error ?? there.status}` };
   }
-  // A plot clear of every protected area before anything is protected or dug, and if not, where the nearest clear one
-  // is (live 2026-10-10: a farm protected over her own house, then leveling failed, and the house was undone).
-  // One read after the walk: a region made during it counts (test q). By the home, the home's own region is not blocking.
-  const regions = await context.runtime.protectedRegions();
-  const areas = rule === undefined ? regions : blockingRegions(rule, regions, context.self);
-  const box = farmBox(plot);
-  const blocked = overlapsOf(areas, box);
-  if (blocked.length > 0) return { status: "failed", detail: overlapRefusal(context, snapshot, plot, what, areas, blocked, rule) };
-  // The home's own region is left out of the protection; levelZone is told it may dig there (the house's cube, spec D1).
-  const homeRegionIds = rule === undefined ? [] : regions.filter((region) => isHomeOwnArea(rule, region, context.self)).map((region) => region.regionId);
-  // Protected before the first change, ring included: her own gathering never digs or tramples into it (ADR-012).
-  const protection = await context.runtime.protectRegion({
-    ...box,
-    label: `farm ${crop}`,
-    reason: `Keep my own digging out of the ${crop} farm I am making.`,
-  });
-  if (protection.status === "failed") return { status: "failed", detail: `could not protect the site of ${what}: ${protection.error}` };
-  noteArea(context, protection.area);
-  // A farm that cannot be finished gives its plot back (live 2026-10-03: a worn-out shovel stopped the leveling, the
-  // plot stayed protected, and every new try from a step aside was refused over it).
+  return withNote(await reserveAndMake(context, plot, crop, what, land, standing), planting.note);
+}
+
+/**
+ * The farm's plot and the box in it reserved before the first change (her own gathering never digs or tramples into
+ * them, ADR-012), then the farm made there. A farm that is not done gives both back (live 2026-10-03: a worn-out shovel
+ * stopped the leveling, the plot stayed protected, and every new try from a step aside was refused over it), but never
+ * those of a farm that stood before the step.
+ */
+async function reserveAndMake(context: SkillContext, plot: FarmPlot, crop: string, what: string, land: readonly Plot[], standing: boolean): Promise<SkillResult> {
+  const reason = `Keep my own digging out of the ${crop} farm I am making.`;
+  let giveBack: Plot | undefined;
   let result: SkillResult = { status: "stopped" };
   try {
-    result = await prepareAndPlant(context, plot, crop, what, protection.area.regionId, homeRegionIds);
-    return withNote(result, planting.note);
+    const reserved = await protectPlot(context, "farm", plot.water, `farm ${crop} plot`, reason, context.self);
+    if ("refused" in reserved) return { status: "failed", detail: `could not protect the site of ${what}: ${reserved.refused}` };
+    if (reserved.created || !standing) giveBack = reserved.plot;
+    const box = await protectBuilt(context, reserved.plot, farmBox(plot), `farm ${crop}`, reason, context.self);
+    if (box.status === "failed") return { status: "failed", detail: `could not protect the site of ${what}: ${box.error}` };
+    result = await prepareAndPlant(context, plot, crop, what, reserved.plot, land);
+    return result;
   } finally {
-    if (result.status !== "done") await releaseArea(context, protection.area.regionId);
+    if (giveBack !== undefined && result.status !== "done") await releasePlot(context, giveBack);
   }
 }
 
-/** A protected new plot leveled, watered in its middle, tilled and planted. */
-async function prepareAndPlant(context: SkillContext, plot: FarmPlot, crop: string, what: string, regionId: number, homeRegionIds: readonly number[]): Promise<SkillResult> {
+/** The bot's own rows the farm's leveling may dig in: its plot, the boxes on it, and an own box around the whole plot (the plot rule lets one hold a plot). */
+function ownRegionsOf(areas: readonly ProtectedArea[], self: string, plot: Plot): number[] {
+  return areas
+    .filter((area) => area.regionId === plot.regionId || (area.plot === undefined && sameOwner(area.owner, self) && (insideColumns(area, plot) || insideColumns(plot, area))))
+    .map((area) => area.regionId);
+}
+
+/**
+ * The farm's ground leveled with the survey's own call (`buildLevel`); null once it is level. A ground that refuses it
+ * (a protected area over it, or a platform in the air) holds the place out of the room line for a while.
+ */
+async function levelFarm(context: SkillContext, plot: FarmPlot, what: string, held: Plot, land: readonly Plot[]): Promise<SkillResult | null> {
+  const { zone, level, options } = buildLevel("farm", plot.water, plot.size, farmSoilTest(context.soil));
+  const ownRegions = ownRegionsOf(await context.runtime.protectedRegions(), context.self ?? "", held);
+  const leveled = await levelZone(context, zone, level, `the site of ${what}`, options, [], ownRegions);
+  if (leveled.status === "done") return null;
+  if (leveled.status === "stopped" || context.signal.aborted) return { status: "stopped" };
+  // Read again rather than told from the text: a missing tool or fill is no refusal of the ground.
+  const covered = overlapsOf(await context.runtime.protectedRegions(), levelBox(zone, level), ownRegions).length > 0;
+  const refused = covered || (await planLevelFor(context.runtime, zone, level, options)).floating;
+  if (refused) context.landSurvey?.hold("farm", land, plot.water);
+  // The leveling's own advice names a height or a zone, which a farm step does not take.
+  const next = refused ? `; a farm takes no height or zone: name another place with "beside" and "side"` : "";
+  return { status: "failed", detail: `could not level the site of ${what}: ${leveled.detail}${next}` };
+}
+
+/** A reserved new plot leveled, watered in its middle, tilled and planted. */
+async function prepareAndPlant(context: SkillContext, plot: FarmPlot, crop: string, what: string, held: Plot, land: readonly Plot[]): Promise<SkillResult> {
   const { water } = plot;
   const waterKey = `${water.x},${water.y},${water.z}`;
   context.progress?.(`making ${what}: leveling its ground`);
-  // The middle cell is left as it is: water already there stays, the hole for the water is dug next.
-  const leveled = await levelZone(context, { minX: plot.min.x, maxX: plot.max.x, minZ: plot.min.z, maxZ: plot.max.z }, water.y + 1, `the site of ${what}`, {
-    below: 1,
-    placedLater: new Set([waterKey]),
-    // Soil a hoe can till (live 2026-10-03: hollows filled with spare cobblestone were "not tillable").
-    fillWith: "dirt",
-  }, [], [regionId, ...homeRegionIds]);
-  if (leveled.status !== "done") return leveled.status === "stopped" ? leveled : { status: "failed", detail: `could not level the site of ${what}: ${leveled.detail}` };
+  // The middle cell is left as it is: water already there stays, the hole for the water is dug next. The fill is dirt,
+  // soil a hoe can till (live 2026-10-03: hollows filled with spare cobblestone were "not tillable").
+  const unlevel = await levelFarm(context, plot, what, held, land);
+  if (unlevel !== null) return unlevel;
+  // Standing: its place is held no more.
+  context.landSurvey?.clearHold("farm", land, water);
 
   const middle = (await context.runtime.blocksIn(water, water)).blocks.get(waterKey);
   if (middle !== "water") {

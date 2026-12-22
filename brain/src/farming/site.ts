@@ -1,3 +1,5 @@
+import { soilRowOf, type SoilRowBlock } from "../../../src/world/farm-soil-row.ts";
+import { EMPTY, LIQUIDS } from "../building/terrain.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
@@ -107,8 +109,21 @@ function groundOf(area: BlockArea, x: number, z: number, bottom: number, top: nu
   return null;
 }
 
+/** The read cell as the soil-row rule sees it; null when it is not known. */
+function soilRowBlock(area: BlockArea, x: number, y: number, z: number): SoilRowBlock | null {
+  const name = area.blocks.get(areaKey(x, y, z));
+  if (name === undefined || isUnknown(name)) return null;
+  const kind = area.kinds[name];
+  return { name, open: EMPTY.has(name) || kind?.solid === false, liquid: LIQUIDS.has(name) || kind?.fluid === true };
+}
+
+/** The row of a cell's soil (`soilRowOf`: the water's, or one under it); null when a block it needs is not known. */
+function soilRow(plot: FarmPlot, area: BlockArea, tags: Tags, x: number, z: number, facts: TillFacts | undefined): number | null {
+  return soilRowOf({ x, z }, plot.water, (y) => soilRowBlock(area, x, y, z), (name) => isSoil(name, tags, false, facts));
+}
+
 interface Problems {
-  /** What is wrong with the plot's known cells at soil level, counted by block ("8 stone", "9 roofed"). */
+  /** What is wrong with the plot's known cells, each on its soil row, counted by block ("8 stone", "9 roofed"). */
   readonly wrong: readonly string[];
   /** Cells whose block is not known (unloaded or not read): never taken for air or for soil. */
   readonly unknown: number;
@@ -116,15 +131,15 @@ interface Problems {
   readonly learned: boolean;
 }
 
-/** What is wrong with the plot's cells at soil level: nothing wrong and nothing unknown when the plot is fit. */
+/** What is wrong with the plot's cells on their soil rows: nothing wrong and nothing unknown when the plot is fit. */
 function problems(plot: FarmPlot, area: BlockArea, tags: Tags, newSite: boolean, facts: TillFacts | undefined): Problems {
   const counts = new Map<string, number>();
   let unknown = 0;
   let learned = false;
-  const y = plot.water.y;
   for (let x = plot.min.x; x <= plot.max.x; x += 1) for (let z = plot.min.z; z <= plot.max.z; z += 1) {
-    const block = area.blocks.get(areaKey(x, y, z));
-    if (block === undefined || isUnknown(block)) {
+    const y = soilRow(plot, area, tags, x, z, facts);
+    const block = y === null ? undefined : area.blocks.get(areaKey(x, y, z));
+    if (y === null || block === undefined || isUnknown(block)) {
       unknown += 1;
       continue;
     }
@@ -156,26 +171,27 @@ function plotBox(plot: FarmPlot, reach: number, from: number, to: number) {
   return { min: { x: plot.min.x - reach, y: y + from, z: plot.min.z - reach }, max: { x: plot.max.x + reach, y: y + to, z: plot.max.z + reach } };
 }
 
-/** The blocks at the plot's soil level, the only ones whose tags matter for the plot. */
+/** The blocks at the water's row and one under it, the only ones whose tags matter for the plot. */
 function soilNames(area: BlockArea, plot: FarmPlot): string[] {
-  const names: string[] = [];
+  const names: (string | undefined)[] = [];
   for (let x = plot.min.x; x <= plot.max.x; x += 1) for (let z = plot.min.z; z <= plot.max.z; z += 1) {
-    const block = area.blocks.get(areaKey(x, plot.water.y, z));
-    if (block !== undefined) names.push(block);
+    names.push(area.blocks.get(areaKey(x, plot.water.y, z)), area.blocks.get(areaKey(x, plot.water.y - 1, z)));
   }
-  return names;
+  return names.filter((name) => name !== undefined);
 }
 
-/** A site found, or why none is; `overlaps` lists the protected areas the asked plot overlaps when they are a reason. */
-export type SiteChoice = { readonly plot: FarmPlot } | { readonly refusal: string; readonly overlaps?: readonly ProtectedArea[] };
+/** A site found, or why none is. */
+export type SiteChoice = { readonly plot: FarmPlot } | { readonly refusal: string };
 
 /**
- * The home's rule for a farm's site (spec D3): `holds` is whether a farm box is by the home, `refusal` the text when no
- * plot the rule holds is on ground to farm.
+ * A rule on where a new farm may go: `holds` is whether a farm box is allowed, `refusal` the text when ground to farm is
+ * near but on no allowed plot. `advice`, when given, ends the refusal of ground that cannot be farmed in place of the
+ * walk to other ground (`learned`: a counted block is one a hoe failed on lately).
  */
-export interface HomeAreaRule {
+export interface SiteRule {
   readonly holds: (box: { readonly min: Position; readonly max: Position }) => boolean;
   readonly refusal: string;
+  readonly advice?: (learned: boolean) => string;
 }
 
 /**
@@ -184,13 +200,13 @@ export interface HomeAreaRule {
  * ground"); otherwise why none is. A block name `facts` knows a till failed on is not soil. The asked plot is one small read; the wide box is read once, only when that fails.
  * A cell not loaded is unknown, never air or soil: a plot with one is not chosen.
  * A plot whose {@link farmBox} (ring included) overlaps a protected area in `areas`, anyone's, is not chosen either
- * (live 2026-10-10: a farm protected over her own house); the refusal then carries the areas the asked plot overlaps.
- * With `homeArea` a plot is chosen only where its box is held by the home (`holds`); an asked plot that is not held
- * moves to the nearest held one. When none is chosen, the refusal is `homeArea.refusal` if the asked plot is not held,
+ * (live 2026-10-10: a farm protected over her own house); the refusal then names the areas the asked plot overlaps.
+ * With a `rule` a plot is chosen only where its box is held by it (`holds`); an asked plot that is not held
+ * moves to the nearest held one. When none is chosen, the refusal is `rule.refusal` if the asked plot is not held,
  * or if it is held, overlaps nothing and a clear plot the rule does not hold was seen; otherwise the usual refusal.
  */
-export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: TillFacts, areas: readonly ProtectedArea[] = [], homeArea?: HomeAreaRule): Promise<SiteChoice> {
-  const held = (candidate: FarmPlot) => homeArea?.holds(farmBox(candidate)) ?? true;
+export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: TillFacts, areas: readonly ProtectedArea[] = [], rule?: SiteRule): Promise<SiteChoice> {
+  const held = (candidate: FarmPlot) => rule?.holds(farmBox(candidate)) ?? true;
   const near = plotBox(plot, 0, -1, SKY_HEIGHT);
   const nearArea = await runtime.blocksIn(near.min, near.max);
   const asked = problems(plot, nearArea, await tagsOf(runtime, soilNames(nearArea, plot)), true, facts);
@@ -205,7 +221,7 @@ export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: Ti
   }
   const tags = await tagsOf(runtime, [...grounds.values()].flatMap((ground) => (ground === null || ground === "unknown" ? [] : [ground.block])));
   let best: { plot: FarmPlot; distance: number } | null = null;
-  // A clear, fit plot the home rule does not hold: the refusal then is the rule's, unless the asked plot overlaps an area.
+  // A clear, fit plot the rule does not hold: the refusal then is the rule's, unless the asked plot overlaps an area.
   let clearOutside = false;
   for (let dx = -SITE_RADIUS; dx <= SITE_RADIUS; dx += 1) for (let dz = -SITE_RADIUS; dz <= SITE_RADIUS; dz += 1) {
     const distance = Math.hypot(dx, dz);
@@ -219,13 +235,14 @@ export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: Ti
     else clearOutside = true;
   }
   if (best !== null) return { plot: best.plot };
-  if (homeArea !== undefined && (!held(plot) || (overlaps.length === 0 && clearOutside))) return { refusal: homeArea.refusal };
+  if (rule !== undefined && (!held(plot) || (overlaps.length === 0 && clearOutside))) return { refusal: rule.refusal };
   const why = [...asked.wrong, ...(asked.unknown > 0 ? [`${asked.unknown} not loaded`] : [])];
   if (overlaps.length > 0) {
     const named = overlaps.map((overlapping) => `#${overlapping.regionId} '${overlapping.label}'`).join(", ");
-    return { refusal: `no plot within ${SITE_RADIUS} blocks around y ${plot.water.y} is clear of protected area${overlaps.length === 1 ? "" : "s"} ${named} and on ground to farm`, overlaps };
+    return { refusal: `no plot within ${SITE_RADIUS} blocks around y ${plot.water.y} is clear of protected area${overlaps.length === 1 ? "" : "s"} ${named} and on ground to farm` };
   }
-  return { refusal: `no ground to farm within ${SITE_RADIUS} blocks around y ${plot.water.y}: the plot there is ${why.join(", ")}; walk to ${asked.learned ? "ground a hoe tills" : "grass or dirt"} under the open sky and farm there` };
+  const next = rule?.advice?.(asked.learned) ?? `walk to ${asked.learned ? "ground a hoe tills" : "grass or dirt"} under the open sky and farm there`;
+  return { refusal: `no ground to farm within ${SITE_RADIUS} blocks around y ${plot.water.y}: the plot there is ${why.join(", ")}; ${next}` };
 }
 
 /**
@@ -233,7 +250,7 @@ export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: Ti
  * again). A cell not loaded is not known to be wrong, so a farm out of reach is kept, not replaced.
  */
 export async function farmStandsOnSoil(runtime: BotRuntime, plot: FarmPlot, facts?: TillFacts): Promise<boolean> {
-  const box = plotBox(plot, 0, 0, 0);
+  const box = plotBox(plot, 0, -1, 0);
   const area = await runtime.blocksIn(box.min, box.max);
   const tags = await tagsOf(runtime, soilNames(area, plot));
   const wrong = problems(plot, area, tags, false, facts).wrong.reduce((sum, entry) => sum + Number.parseInt(entry, 10), 0);
