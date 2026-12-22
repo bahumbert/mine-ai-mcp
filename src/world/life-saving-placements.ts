@@ -134,7 +134,7 @@ async function approachPlacement(bot: Bot, cell: Vec3, signal: AbortSignal): Pro
   try {
     const result = await navigate({
       movements: bounded,
-      // A reflex-owned walk (a survival action): it leaves the gates it opened, as the flee and fight runs do (`closeLeftOpen`).
+      // A reflex-owned walk (a survival action): it takes no inherited gate (`closeLeftOpen`), but hands back the gates it opens to the next run.
       closeLeftOpen: false,
       goal: customGoal(`remove emergency placement ${cell}`, (node, { position }) => {
         // The node the body is in is judged where the body is: its centre may be over a drop while the footprint is on the step.

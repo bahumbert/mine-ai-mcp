@@ -97,8 +97,9 @@ export interface NavigationRequest {
   /** Told of each block this run's route placed (scaffold) once the world confirmed it, with its block state. */
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
   /**
-   * `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself. Absent, the run
-   * closes each one it can before its first step, and forgets the ones it cannot.
+   * `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself: the run takes none
+   * of them, and still hands back the doors it opens. Absent, the run closes each one it can before its first step, and forgets
+   * the ones it cannot.
    */
   readonly closeLeftOpen?: false;
 }
@@ -176,10 +177,12 @@ function createRunContext(
 ): { readonly context: RunContext; readonly revoke: () => void; readonly passages: OpenedPassages } {
   const scoped = createRunScopedBot(dependencies.bot);
   // Built here, not by the run, so the navigator keeps the same registry to hand its open gates on when the run is abandoned.
+  // A run that asks not to close inherited gates takes none of them, but still hands back the gates it opens (a flee or a fight never stops for one).
   const passages = new OpenedPassages(
     dependencies.world,
     dependencies.bot.observe().dimension,
-    request.closeLeftOpen === false ? undefined : shared.leftOpen,
+    shared.leftOpen,
+    request.closeLeftOpen !== false,
   );
   const context: RunContext = {
     passages,

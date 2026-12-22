@@ -272,4 +272,102 @@ for (const rate of [20, 10]) {
     assert.equal(doorOpen(world), true, "the cancelled run did not close the gate");
     assert.equal(navigator.active, null);
   });
+
+  test(`a run with closeLeftOpen false takes no gate, and a later ordinary run still closes it, at ${rate} tps`, async () => {
+    const { clock, world, bot, navigator, policy } = startDoorNavigation(rate);
+    using _timers = clock.install();
+    bot.current = observation(-1, 63, 0);
+    const first = navigator.startRun({ goal: exactBlockGoal({ x: 1, y: 63, z: 0 }), policy, closeLeftOpen: false });
+    if (first.kind !== "started") assert.fail("busy");
+    const firstOutcome = await clock.settle(first.handle.outcome, 60_000);
+    if (firstOutcome.kind !== "failed") assert.fail(`the first run should fail in its doorway, got ${firstOutcome.kind}`);
+    assert.equal(firstOutcome.failure.kind, "restoration_incomplete", "the first run ends in its doorway, unable to close its own gate");
+    assert.equal(doorOpen(world), true, "the first run left the gate open");
+    bot.current = observation(-1, 63, 0);
+    const second = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy, closeLeftOpen: false });
+    if (second.kind !== "started") assert.fail("busy after the first run");
+    const outcome = await clock.settle(second.handle.outcome, 60_000);
+    assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.evidence.inheritedClosed, 0, "a run that asks not to close inherited gates takes none");
+    assert.equal(doorOpen(world), true, "the run that opted out left the gate open");
+
+    bot.current = observation(-1, 63, 0);
+    const third = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy });
+    if (third.kind !== "started") assert.fail("busy after the run that opted out");
+    const thirdOutcome = await clock.settle(third.handle.outcome, 60_000);
+    assert.equal(thirdOutcome.kind, "completed");
+    assert.equal(thirdOutcome.evidence.inheritedClosed, 1, "the ordinary run after closes the gate the opted-out runs left open");
+    assert.equal(doorOpen(world), false, "the gate is closed in the world");
+  });
+
+  test(`a closeLeftOpen false run abandoned with its gate open hands the gate to the run that starts at once, at ${rate} tps`, async () => {
+    const { clock, world, bot, navigator, policy } = startDoorNavigation(rate);
+    using _timers = clock.install();
+    const admitted: NavigationAdmission[] = [];
+    let abandoned = false;
+    bot.current = observation(-1, 63, 0);
+    // The same abandon as the case above, by a run that asked not to close inherited gates: the gate it opened is its own, so it is handed on.
+    const first = navigator.startRun({
+      goal: exactBlockGoal({ x: 3, y: 63, z: 0 }),
+      policy,
+      closeLeftOpen: false,
+      routeAdmission: () => ({
+        check: () => {
+          if (abandoned || !doorOpen(world)) return null;
+          abandoned = true;
+          bot.current = observation(1, 63, 0);
+          navigator.abandonActive("the owner stopped the run");
+          bot.current = observation(-1, 63, 0);
+          admitted.push(navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy }));
+          return null;
+        },
+      }),
+    });
+    if (first.kind !== "started") assert.fail("busy");
+    await clock.settle(first.handle.outcome, 60_000);
+    assert.equal(abandoned, true, "the run reached a step boundary with its gate open");
+    const second = admitted[0];
+    if (second?.kind !== "started") assert.fail("the run started at the abandon was not admitted");
+    const outcome = await clock.settle(second.handle.outcome, 60_000);
+    assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.evidence.inheritedClosed, 1, "the run after the abandon closed the gate the opted-out run left open");
+    assert.equal(doorOpen(world), false, "the gate is closed in the world");
+    assert.equal(navigator.active, null);
+  });
+
+  test(`a closeLeftOpen false run cancelled at a step boundary with its gate open hands the gate to the run after it, at ${rate} tps`, async () => {
+    const { clock, world, bot, navigator, policy } = startDoorNavigation(rate);
+    using _timers = clock.install();
+    let cancelled = false;
+    let cancelRun: ((reason: string) => void) | null = null;
+    bot.current = observation(-1, 63, 0);
+    const first = navigator.startRun({
+      goal: exactBlockGoal({ x: 3, y: 63, z: 0 }),
+      policy,
+      closeLeftOpen: false,
+      routeAdmission: () => ({
+        check: () => {
+          if (cancelled || !doorOpen(world)) return null;
+          cancelled = true;
+          bot.current = observation(1, 63, 0);
+          cancelRun?.("the owner stopped the run");
+          return null;
+        },
+      }),
+    });
+    if (first.kind !== "started") assert.fail("busy");
+    cancelRun = (reason) => first.handle.cancel(reason);
+    const firstOutcome = await clock.settle(first.handle.outcome, 60_000);
+    assert.equal(cancelled, true, "the run reached a step boundary with its gate open");
+    assert.equal(firstOutcome.kind, "stopped", "the cancel ends the run");
+    assert.equal(navigator.active, null);
+
+    bot.current = observation(-1, 63, 0);
+    const second = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy });
+    if (second.kind !== "started") assert.fail("busy after the cancel");
+    const outcome = await clock.settle(second.handle.outcome, 60_000);
+    assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.evidence.inheritedClosed, 1, "the run after the cancel closed the gate the cancelled run left open");
+    assert.equal(doorOpen(world), false, "the gate is closed in the world");
+  });
 }

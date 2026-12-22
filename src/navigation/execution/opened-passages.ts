@@ -44,7 +44,9 @@ export function openPassageAt(world: WorldView, position: BlockPosition): Opened
 /**
  * Doors opened by one navigation run, retained across route invalidation and replanning. A run also
  * inherits the gates the previous run of its navigator left open (`leftOpen`): it closes them, but owes
- * none of them, and hands back the ones it did not close at its end.
+ * none of them, and hands back the ones it did not close at its end. A run with `takes` false inherits
+ * none of them (it closes none, so a flee or a fight never stops for another run's gate), and still
+ * hands back the gates it opened itself.
  */
 export class OpenedPassages {
   readonly #opened = new Map<string, { passage: OpenedPassage; state: "opening" | "open"; inherited: boolean }>();
@@ -56,8 +58,10 @@ export class OpenedPassages {
     readonly world: WorldView,
     readonly dimension: string,
     leftOpen?: LeftOpenPassages,
+    takes = true,
   ) {
     this.#leftOpen = leftOpen;
+    if (!takes) return;
     for (const { passage, state } of leftOpen?.take(dimension) ?? []) {
       if (!this.#gone(passage)) this.#opened.set(passage.group, { passage, state, inherited: true });
     }

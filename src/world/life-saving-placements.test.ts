@@ -69,7 +69,7 @@ test("a short real navigation reaches the recorded block without editing the pro
   placements.recordLifeSavingPlacement(bot, cell, "block");
   const result = await clock.settle(remove(bot), 10_000);
   assert.deepEqual(result, { removed: [cell], left: [] });
-  assert.deepEqual(requests.map((request) => request.closeLeftOpen), [false], "the cleanup walk is a reflex-owned run: it leaves the gates it opened");
+  assert.deepEqual(requests.map((request) => request.closeLeftOpen), [false], "the cleanup walk is a reflex-owned run: it takes no inherited gate, and hands back the gates it opens");
   assert.ok(bot.entity.position.distanceTo(new Vec3(0.5, 64, 0.5)) <= 8);
   assert.equal(world.blockAt(new Vec3(3, 63, 0))?.name, "stone");
 });

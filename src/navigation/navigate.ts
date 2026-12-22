@@ -91,7 +91,10 @@ export interface NavigateOptions {
    * Abort it with a string and that string is the stopped result's reason.
    */
   readonly stopSignal?: AbortSignal;
-  /** `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself. Absent, the run closes them. */
+  /**
+   * `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself: the run takes none
+   * of them and still hands back the doors it opens. Absent, the run closes them.
+   */
   readonly closeLeftOpen?: false;
   /**
    * A caller that reports what its cancel left behind: a cancel by `signal` while a door this run opened is still open rejects with

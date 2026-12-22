@@ -127,6 +127,23 @@ test("a gate a run left open is inherited: the next run closes it once clear, an
   assert.deepEqual(passages.nextToClose(observation(3))?.position, position);
 });
 
+test("a run that takes no inherited gate leaves the registry's gate for the next run, and hands back the gate it opened itself", () => {
+  const { world, position, setDoor } = fixture();
+  const gate = new OpenedPassages(world, "overworld").closedAt(position)!;
+  setDoor(true);
+  const inherited = leftOpenWith(gate);
+  const quiet = new OpenedPassages(world, "overworld", inherited, false);
+  assert.equal(quiet.hasOpened, false, "a run with takes false owes and closes nothing it inherits");
+  quiet.handOff(observation(1));
+  assert.deepEqual(inherited.take("overworld").map(({ passage }) => passage.position), [position], "the registry keeps the gate for the next run");
+
+  const own = new LeftOpenPassages();
+  const opener = new OpenedPassages(world, "overworld", own, false);
+  opener.remember(openPassageAt(world, position));
+  opener.handOff(observation(1));
+  assert.deepEqual(own.take("overworld").map(({ passage }) => passage.position), [position], "a gate the run opened is handed back");
+});
+
 test("a registry gate read closed, or held by another block, at construction is dropped, not kept", () => {
   const { world, position, setDoor } = fixture();
   const gate = new OpenedPassages(world, "overworld").closedAt(position)!;
