@@ -9,7 +9,7 @@ import { MONOTONIC_CLOCK, type StallClock } from "../actions/stall-watch.js";
 import { monotonicNow } from "../utils/index.js";
 import type { RouteOutcomes } from "../navigation/index.js";
 import type { PinnedEscape, PinnedWatch } from "./pinned-watch.js";
-import { measured, message, outcomes, refusal } from "./runner-outcomes.js";
+import { finishedOutput, measured, message, outcomes, refusal, reflexReceipt } from "./runner-outcomes.js";
 import { watchBodyOwner, type BodyLimitHit, type BodyWatchOptions } from "./body-watch.js";
 import { HeldRequest, awaitHeldRequest, appendHeldReasons, heldInterruptions, type HoldTransition } from "./held-request.js";
 import type { ActionRunnerOptions } from "./runner-options.js";
@@ -190,6 +190,7 @@ export class ActionRunner {
   readonly #pinned: PinnedWatch | undefined;
   readonly #pinnedEscape: PinnedEscape | undefined;
   readonly #routes: RouteOutcomes | undefined;
+  readonly #inventory: (() => ReadonlyMap<string, number>) | undefined;
   readonly #turn: () => Promise<void>;
   #lastPhysicsTickAt: number;
   readonly #connection = new AbortController();
@@ -216,6 +217,7 @@ export class ActionRunner {
     this.#pinned = options.pinned;
     this.#pinnedEscape = options.pinnedEscape;
     this.#routes = options.routes;
+    this.#inventory = options.inventory;
     this.#turn = createTurnYield("action-runner wait for body", options.turnYield);
     this.#lastPhysicsTickAt = this.#clock.now();
   }
@@ -298,7 +300,7 @@ export class ActionRunner {
       this.#countMovement(definition, invocation, output.result);
       return invocation.state.kind === "admitted"
         ? output
-        : this.#finishedOutput(output, invocation);
+        : finishedOutput(output, invocation, this.#position(), this.#inWater());
     } catch (cause) {
       const output = measured<Name, Result>(definition.name, startedAt, {
         kind: "runtime_failure",
@@ -308,7 +310,7 @@ export class ActionRunner {
       this.#countMovement(definition, invocation, output.result);
       return invocation.state.kind === "admitted"
         ? output
-        : this.#finishedOutput(output, invocation);
+        : finishedOutput(output, invocation, this.#position(), this.#inWater());
     } finally {
       invocation.held?.abort("Admitted request settled.");
       invocation.held = null;
@@ -409,29 +411,30 @@ export class ActionRunner {
         return execute({ ...context, observeProgress });
       });
       const preemption = running.preemption;
-      if (!preemption || this.#connection.signal.aborted) {
-        return measured(definition.name, startedAtMs, result, interruptions);
-      }
+      if (!preemption || this.#connection.signal.aborted) return measured(definition.name, startedAtMs, result, interruptions);
+      const before = this.#inventory ? new Map(this.#inventory()) : null; // A copy: a reading the reflex then changes must stay as read.
+      // Every return from here on names the reflex's inventory change in its receipt; `result` is read when called.
+      const returned = () => measured(definition.name, startedAtMs, this.#receipt(before, result, interruptions), interruptions);
       const decision = await this.#continuationForRequest(await preemption.verdict, invocation, signal);
       const { verdict, reasons, held, suffix } = decision;
       if (signal?.aborted || invocation.lifetime.signal.aborted) {
         interruptions.push(preemption.reason);
-        return measured(definition.name, startedAtMs, result, interruptions);
+        return returned();
       }
-      if (!resumable && verdict.kind !== "hold") return measured(definition.name, startedAtMs, result, interruptions);
+      if (!resumable && verdict.kind !== "hold") return returned();
       if (verdict.kind !== "resume") {
         if (reasons.length) {
           interruptions.push(...heldInterruptions(reasons, suffix));
           result = appendHeldReasons(result, reasons, suffix);
         }
-        return measured(definition.name, startedAtMs, result, interruptions);
+        return returned();
       }
-      if (invocation.lifetime.signal.aborted) return measured(definition.name, startedAtMs, result, interruptions);
+      if (invocation.lifetime.signal.aborted) return returned();
       interruptions.push(...(held ? heldInterruptions(reasons, suffix) : [preemption.reason, ...reasons]));
       invocation.state = { kind: "resuming" };
       invocation.progress.transition("resuming");
       await awaitFreeBody(() => this.#currentAction(), this.#turn);
-      if (invocation.lifetime.signal.aborted) return measured(definition.name, startedAtMs, result, interruptions);
+      if (invocation.lifetime.signal.aborted) return returned();
       this.#connection.signal.throwIfAborted();
       this.#releaseBaseline(); // The turn above leaves the free body open to one (idle water).
       running = activeAction(definition.name);
@@ -441,6 +444,10 @@ export class ActionRunner {
       invocation.progress.transition("running");
       this.#ownershipChanged();
     }
+  }
+
+  #receipt<Result extends ActionResult | RuntimeFailure>(before: ReadonlyMap<string, number> | null, result: Result, interruptions: string[]): Result {
+    return this.#connection.signal.aborted ? result : reflexReceipt(before, this.#inventory?.() ?? null, result, interruptions);
   }
 
   /** Run one physical attempt; its release is independent of the request's continuation. */
@@ -564,27 +571,6 @@ export class ActionRunner {
   }
 
   progress() { return this.#admittedRequest?.progress.snapshot() ?? null; }
-
-  #finishedOutput<Name extends string, Result extends ActionResult>(output: ActionOutput<Name, Result>, request: AdmittedRequest): ActionOutput<Name, Result> {
-    const cancellation = request.lifetime.signal.reason;
-    // A runner cancel text already names the reason and what happened to the body (review V5): kept.
-    const runnerCancel = cancellation instanceof Error && output.result.status === "cancelled" && "error" in output.result
-      && (output.result.error ?? "").startsWith(`${cancellation.message} (`);
-    if (cancellation instanceof BodyAbort && cancellation.detail.kind === "cancelled" && "kind" in output.result && output.result.kind === "runtime_failure" && !runnerCancel) {
-      output = { ...output, result: { kind: "runtime_failure", status: "cancelled", error: cancellation.message } };
-    }
-    request.progress.sample(this.#position(), false, undefined, this.#inWater());
-    const progress = request.progress.finish();
-    const snapshot = requestSnapshot(request, { kind: "returned" });
-    // A successful executor result confirms its event contract. Current-state
-    // conditions still come from the final observation and may have regressed.
-    const evidence = snapshot.evidence;
-    return { ...output, durationMs: progress.elapsedMs, progress, request: {
-      ...snapshot,
-      evidence: output.result.status === "succeeded" && evidence?.completion.kind === "event"
-        ? { ...evidence, completion: { ...evidence.completion, observed: true } } : evidence,
-    } };
-  }
 
   /** Terminal for this bot: pending Mineflayer promises may never settle after end. */
   disconnect(reason: string): void {
