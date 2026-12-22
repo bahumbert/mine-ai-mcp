@@ -5,6 +5,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { siteBox } from "../skills/build-house.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
+import { homePlotClash } from "../land/plots.ts";
 import { planHouse, siteAt } from "./plan.ts";
 import type { Style } from "./styles.ts";
 
@@ -45,9 +46,10 @@ export interface HomeSurveyRead {
 
 /**
  * The best sites within {@link SURVEY_RADIUS} blocks, best first, at most `limit`: a site whose house box (the one `build`
- * plans for a door facing north) overlaps a protected area is dropped. Reads the bot data only, no block and no walk.
+ * plans for a door facing north) overlaps a protected area, or whose home plot (21 x 21 around the door, for `self`) would
+ * overlap a plot, is dropped. Reads the bot data only, no block and no walk.
  */
-export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, limit = 3): Promise<HomeSite[]> {
+export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, self: string, limit = 3): Promise<HomeSite[]> {
   const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS);
   if (sql === null) return [];
   const sites: HomeSite[] = [];
@@ -55,6 +57,7 @@ export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, area
     const site = siteFromRow(row);
     if (site === null) continue;
     if (overlapsOf(areas, siteBox(planHouse(style, "small", siteAt(site.door, null)))).length > 0) continue;
+    if (homePlotClash(areas, self, snapshot.dimension, site.door) !== undefined) continue;
     sites.push(site);
     if (sites.length === limit) break;
   }
@@ -117,14 +120,14 @@ export class HomeSurvey {
   constructor(private readonly log: (line: string) => void) {}
 
   /** The sites and the room around the bot's own chunk, both from one read that the cache keeps (see the class note). */
-  async sites(runtime: BotRuntime, snapshot: BotSnapshot, style: Style): Promise<HomeSurveyRead> {
+  async sites(runtime: BotRuntime, snapshot: BotSnapshot, style: Style, self: string): Promise<HomeSurveyRead> {
     const now = monotonicNow();
     const kept = this.cached;
     if (kept !== null && now - kept.at < SURVEY_CACHE_MS && kept.dimension === snapshot.dimension
       && Math.hypot(snapshot.position.x - kept.from.x, snapshot.position.z - kept.from.z) < SURVEY_MOVE_BLOCKS) return kept.survey;
     let survey: HomeSurveyRead;
     try {
-      const sites = await homeSites(runtime, snapshot, await runtime.protectedRegions(), style);
+      const sites = await homeSites(runtime, snapshot, await runtime.protectedRegions(), style, self);
       survey = { sites, here: await homeHere(runtime, snapshot) };
       this.failing = false;
     } catch (error) {

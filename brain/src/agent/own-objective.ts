@@ -40,7 +40,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   host.situations.observe(observed);
   const snapshot = await host.keepSettings(observed);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
-  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random);
+  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log }, snapshot, persona, host.options.random ?? Math.random);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {

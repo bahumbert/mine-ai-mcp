@@ -102,6 +102,22 @@ export function ownPlots(areas: readonly ProtectedArea[], self: string, dimensio
   return plots.sort(byRegionId);
 }
 
+/**
+ * The stored row a home plot on `door` would overlap (the plot rule's `plot_overlap`), or undefined when it is free: the
+ * home plot is 21 x 21 around the door, and any plot, or another owner's box, in its way refuses it.
+ */
+export function homePlotClash(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position): ProtectedArea | undefined {
+  const decision = homeDecision(areas, owner, dimension, door);
+  if (decision.kind !== "plot_overlap") return undefined;
+  return areas.find((area) => area.regionId === decision.row.regionId);
+}
+
+/** The store's decision on a home plot on `door` for `owner`, run on the rows of `areas` in `dimension`. */
+function homeDecision(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position): ReturnType<typeof decidePlot> {
+  const rows = areas.filter((area) => sameDimension(area, dimension)).map((area) => ruleRow(area, dimension));
+  return decidePlot(rows, { dimension: bareDimension(dimension), owner, kind: "home", centre: door });
+}
+
 /** The plot of `plots` nearest to `at` horizontally (the first one on a tie), or undefined when there is none. */
 function nearestPlot(plots: readonly Plot[], at: Position): Plot | undefined {
   let nearest: Plot | undefined;
@@ -250,10 +266,7 @@ const KEEP_HOME_REASON = "Keep my own digging out of my home.";
  * Null for any other refusal: the store's text already says what gives a plot back.
  */
 function homeWayOut(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): string | null {
-  const decision = decidePlot(
-    areas.filter((area) => sameDimension(area, dimension)).map((area) => ruleRow(area, dimension)),
-    { dimension: bareDimension(dimension), owner: self, kind: "home", centre: door },
-  );
+  const decision = homeDecision(areas, self, dimension, door);
   if (decision.kind !== "plot_overlap") return null;
   // Only another owner's row or a plot can block a home here: the bot has no plot in this dimension (`findPlot` asks for one).
   return `release_area #${decision.row.regionId} if it is no longer theirs`;
@@ -418,15 +431,57 @@ export async function protectPlot(
   return { plot, created: outcome.created === true };
 }
 
-/** Protects a built box in a plot (`protect_region` with corners and `land`); `noteArea`. */
+/**
+ * Protects a built box in a plot (`protect_region` with corners and `land`); `noteArea`. A box stored earlier with no land
+ * link (made before its plot) is given back and protected again in the plot's land, so the store links it.
+ */
 export async function protectBuilt(
   context: SkillContext,
   plot: Plot,
   box: { readonly min: Position; readonly max: Position },
   label: string,
   reason: string,
+  owner?: string,
 ): Promise<AreaOutcome> {
-  const outcome = await context.runtime.protectRegion({ min: box.min, max: box.max, label, reason, land: plot.regionId });
+  const request = { min: box.min, max: box.max, label, reason, land: plot.regionId, ...(owner !== undefined && { owner }) };
+  let outcome = await context.runtime.protectRegion(request);
+  if (outcome.status === "succeeded" && outcome.created === false && outcome.area.landId !== plot.landId) {
+    const released = await context.runtime.unprotectRegion(outcome.area.regionId);
+    if (released.status === "succeeded") {
+      forgetArea(context, outcome.area.regionId);
+      outcome = await context.runtime.protectRegion(request);
+    }
+  }
+  if (outcome.status === "succeeded") noteArea(context, outcome.area);
+  return outcome;
+}
+
+/** Forgets a region in `context.areas`, the protections this session knows of. */
+function forgetArea(context: SkillContext, regionId: number): void {
+  const index = context.areas?.findIndex((area) => area.regionId === regionId) ?? -1;
+  if (index !== -1) context.areas?.splice(index, 1);
+}
+
+/**
+ * Protects a house's box in the home plot `reserved` (`protectBuilt`); with no plot reserved (`refused`, the store's
+ * text kept as `noPlot`) the box is protected alone, and with `undefined` (not a home) alone without a note. `noteArea` on success.
+ */
+export async function protectHouseBox(
+  context: SkillContext,
+  reserved: Awaited<ReturnType<typeof protectPlot>> | undefined,
+  box: { readonly min: Position; readonly max: Position },
+  label: string,
+  reason: string,
+  owner?: string,
+): Promise<{ readonly outcome: AreaOutcome; readonly noPlot?: string }> {
+  if (reserved === undefined) return { outcome: await protectAlone(context, box, label, reason, owner) };
+  if ("refused" in reserved) return { outcome: await protectAlone(context, box, label, reason, owner), noPlot: reserved.refused };
+  return { outcome: await protectBuilt(context, reserved.plot, box, label, reason, owner) };
+}
+
+/** A box protected with no plot (`protect_region` with its corners); `noteArea`. */
+async function protectAlone(context: SkillContext, box: { readonly min: Position; readonly max: Position }, label: string, reason: string, owner?: string): Promise<AreaOutcome> {
+  const outcome = await context.runtime.protectRegion({ min: box.min, max: box.max, label, reason, ...(owner !== undefined && { owner }) });
   if (outcome.status === "succeeded") noteArea(context, outcome.area);
   return outcome;
 }
@@ -445,8 +500,7 @@ export async function releasePlot(context: SkillContext, plot: Plot): Promise<Sk
     const outcome = await context.runtime.unprotectRegion(target.regionId);
     if (outcome.status === "failed") return { status: "failed", detail: outcome.error };
     if (target.regionId === plot.regionId) context.landSurvey?.invalidate(plot.regionId);
-    const index = context.areas?.findIndex((area) => area.regionId === target.regionId) ?? -1;
-    if (index !== -1) context.areas?.splice(index, 1);
+    forgetArea(context, target.regionId);
   }
   return { status: "done", detail: `released the ${plot.kind} plot #${plot.regionId} and its ${built.length} built box${built.length === 1 ? "" : "es"}` };
 }

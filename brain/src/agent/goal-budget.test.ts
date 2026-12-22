@@ -17,7 +17,7 @@ test("the persona's reserve reaches the goal hint", async () => {
   const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: others(), log };
   const memory = new AgentMemory(options, new Body(runtime, log, INSTANT_TYPING));
   const snapshot = { ...snapshotWith([]), foods: [{ name: "meal", count: 3, points: 8, saturation: 1 }] };
-  const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log }, snapshot, persona, () => 0.5);
+  const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username }, snapshot, persona, () => 0.5);
   assert.ok(result.caring.some((need) => need.kind === "food"));
 });
 
@@ -30,7 +30,7 @@ test("minutes of exploring done for caring lower the draw's chance of exploring,
   const exploringChance = async (minutesForCaring: number) => {
     const memory = new AgentMemory(options, new Body(runtime, log, INSTANT_TYPING));
     if (minutesForCaring > 0) memory.times.push({ activity: "exploring", purpose: "caring", ended: new Date().toISOString(), minutes: minutesForCaring });
-    const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log }, snapshot, persona, () => 0.5);
+    const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username }, snapshot, persona, () => 0.5);
     return result.chances.find((entry) => entry.activity === "exploring")!.chance;
   };
   assert.ok(await exploringChance(12) < await exploringChance(0));

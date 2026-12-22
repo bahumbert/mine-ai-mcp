@@ -6,10 +6,10 @@ import { builderStand, styleOrDefault, type HousePlan, type Materials } from "..
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { protectHouseBox, protectPlot, releasePlot } from "../land/plots.ts";
 import { houseBox } from "./build-house.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
 import { navigateInput } from "./positions.ts";
-import { noteArea } from "./protected-areas.ts";
 import { isHomeHouse } from "./set-home.ts";
 
 /**
@@ -58,14 +58,19 @@ interface ImprovePlan {
 
 /** {@link improveHouse} from the protection of the house to the end. */
 async function improveOnSite(context: SkillContext, { place, house, style, roles, after, rest, plainRoles, bill, kind, what }: ImprovePlan): Promise<SkillResult> {
-  // Protected again under the same label (the runtime keeps one region per box), as a build does.
-  const protection = await context.runtime.protectRegion({
-    ...houseBox(after.batches.flat()),
-    label: kind,
-    reason: `Keep my own digging out of the ${kind} I am improving.`,
-  });
-  if (protection.status === "failed") return { status: "failed", detail: `could not protect ${what}: ${protection.error}` };
-  noteArea(context, protection.area);
+  // Protected again under the same label (the runtime keeps one region per box), as a build does. The home gets its home
+  // plot again first; an old home whose plot is refused keeps its house box alone and says so in the result.
+  const home = context.home?.();
+  const atHome = home !== null && home !== undefined && isHomeHouse(home, house.door, house.dimension);
+  const reason = `Keep my own digging out of the ${kind} I am improving.`;
+  const box = houseBox(after.batches.flat());
+  const reserved = atHome ? await protectPlot(context, "home", house.door, kind, `Keep my home plot of the ${kind} I am improving.`, context.self) : undefined;
+  const { outcome: protection, noPlot } = await protectHouseBox(context, reserved, box, kind, reason, context.self);
+  if (protection.status === "failed") {
+    // A plot this step made, with no box in it, is given back (an improve keeps what stands).
+    if (reserved !== undefined && !("refused" in reserved) && reserved.created) await releasePlot(context, reserved.plot);
+    return { status: "failed", detail: `could not protect ${what}: ${protection.error}` };
+  }
   const claim = house.claim;
   const [fx, fz] = FACING_VECTOR[claim?.facing ?? house.facing];
   const keepAlways = claim === undefined ? [] : [claim.position, claim.attach === "wall"
@@ -77,10 +82,9 @@ async function improveOnSite(context: SkillContext, { place, house, style, roles
   const { plainRoles: _improved, ...kept } = house;
   const improved = { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) };
   // The home is kept in its record, never as a place under its "your home: ..." name; any other house is a place.
-  const home = context.home?.();
-  if (home !== null && home !== undefined && isHomeHouse(home, house.door, house.dimension)) context.setHome?.({ ...home, house: improved });
+  if (atHome && home !== null && home !== undefined) context.setHome?.({ ...home, house: improved });
   else context.remember?.({ ...place, house: improved });
   const swapped = roles.map((role) => style.palette[role]);
   const still = [...Object.entries(rest).map(([role, block]) => `${role} ${block}`), ...plainRoles.filter((role) => rest[role] === undefined).map((role) => `${role} as full blocks`)].join(", ");
-  return { status: "done", detail: `improved ${what}: ${roles.join(", ")} now ${swapped.join(", ")}${still === "" ? "" : `; still temporary: ${still}`}` };
+  return { status: "done", detail: `improved ${what}: ${roles.join(", ")} now ${swapped.join(", ")}${still === "" ? "" : `; still temporary: ${still}`}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }

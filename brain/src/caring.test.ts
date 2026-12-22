@@ -378,7 +378,7 @@ test("bedSources takes the first source as from and the first huntable, non-host
 /** The goal tier's source over a runtime: the agent's memory and the game facts read the same runtime. */
 function caringSource(runtime: FakeRuntime) {
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined };
+  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "self" };
 }
 const bedRespawn = { respawn: { kind: "world_spawn" as const, position: { x: 0, y: 64, z: 0 }, distance: 912 } };
 

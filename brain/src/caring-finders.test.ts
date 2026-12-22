@@ -282,7 +282,7 @@ test("the home hint names the room around the bot's own chunk, after the sites",
 async function homeHint(inventory: BotSnapshot["inventory"]): Promise<string | undefined> {
   const runtime = new FakeRuntime();
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined }, snapshotWith(inventory), 1);
+  const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "self" }, snapshotWith(inventory), 1);
   return needs.find((entry) => entry.kind === "home")?.text;
 }
 
@@ -321,16 +321,27 @@ function surveyedHome(): { readonly runtime: FakeRuntime; readonly memory: Agent
 test("caringFor reads the site survey into the home hint only while the hint can fire", async () => {
   const snapshot = { ...snapshotWith([]), position: { x: 56, y: 70, z: 17 } };
   const homeless = surveyedHome();
-  const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined }, snapshot, 1);
+  const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined, self: "self" }, snapshot, 1);
   // The sites clause, then the here clause for the bot's own chunk (room 2, known 5).
   assert.ok(needs.find((entry) => entry.kind === "home")?.text.endsWith("; best known sites: 20 blocks south at 56 70 37 (flat within 1, dry, 4 of 100 columns under trees, room to grow on 5 of 8 sides, 2 unexplored); here: room to grow on 2 of 8 sides, 3 unexplored"), String(needs.find((entry) => entry.kind === "home")?.text));
   assert.equal(homeless.reads(), 1);
 
   const housed = surveyedHome();
   housed.memory.learnPlace({ name: "the small house you built", detail: "door 0 64 2 facing north", own: true });
-  const result = await caringFor({ memory: housed.memory, facts: new GameFacts(housed.runtime, () => undefined), runtime: housed.runtime, style: undefined, log: () => undefined }, snapshot, 1);
+  const result = await caringFor({ memory: housed.memory, facts: new GameFacts(housed.runtime, () => undefined), runtime: housed.runtime, style: undefined, log: () => undefined, self: "self" }, snapshot, 1);
   assert.equal(result.needs.some((entry) => entry.kind === "home"), false);
   assert.equal(housed.reads(), 0, "a bot with a house of its own does not read the survey");
+});
+
+test("caringFor names no best known site when the only known site holds the bot's own stored home plot (self given)", async () => {
+  const snapshot = { ...snapshotWith([]), position: { x: 56, y: 70, z: 17 } };
+  const homeless = surveyedHome();
+  // Ayla's home plot is stored on the one site the survey knows (door 56 70 37): nothing else is known to offer.
+  homeless.runtime.seedLand({ home: { x: 56, y: 70, z: 37 }, owner: "Ayla" });
+  const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined, self: "Ayla" }, snapshot, 1);
+  const home = needs.find((entry) => entry.kind === "home")?.text;
+  assert.ok(home !== undefined, "the home hint still fires");
+  assert.ok(!home.includes("best known sites"), home);
 });
 
 test("gearBetter entries fire armour_unworn with the equip best text, off-hand included, the hand entry left out", () => {

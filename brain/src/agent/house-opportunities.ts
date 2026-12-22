@@ -25,6 +25,8 @@ export interface OpportunitySource {
   readonly facts: GameFacts;
   readonly runtime: BotRuntime;
   readonly style: string | undefined;
+  /** The bot's own name: its home plots are its own (the survey drops a site whose home plot another's plot blocks). */
+  readonly self: string;
   readonly log: (line: string) => void;
 }
 
@@ -59,7 +61,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
       carriedBlockFacts = await carriedBlocks(source, snapshot);
       cheapHouse = await cheapHouseFacts(source, snapshot);
       // Read only while the home hint can fire (a house of her own or an unfinished one has none).
-      homeRead = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style));
+      homeRead = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
     }
     temporaryHouse = await temporaryHouseFacts(source);
   } catch (error) {

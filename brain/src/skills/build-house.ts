@@ -8,6 +8,7 @@ import { builderStand, chooseSite, planHouse, siteAt, styleOrDefault, type House
 import type { Style } from "../building/styles.ts";
 import type { HouseSize } from "../building/house.ts";
 import { levelBox } from "../building/terrain.ts";
+import { homePlotClash, protectHouseBox, protectPlot, releasePlot, type Plot } from "../land/plots.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
 import { areaKey, type BotRuntime, type BotSnapshot, type Position, type ProtectedArea } from "../runtime-client.ts";
@@ -18,7 +19,7 @@ import { ensureClaimSign, signToUse, type ClaimResult } from "./claim-sign.ts";
 import { levelZone } from "./level-zone.ts";
 import { distanceBetween, findPlayer, navigateInput } from "./positions.ts";
 import { releaseArea } from "./protect-area.ts";
-import { boxesOverlap, describeOverlaps, nearestClearSpot, noteArea, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
+import { boxesOverlap, describeOverlaps, nearestClearSpot, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
 import { sameCell } from "./structure-audit.ts";
 
 /** An unfinished house is resumed only by a build step this close to its door; farther away a new one is started. */
@@ -59,10 +60,23 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     // and each refused start left its site protected for good: 16 house boxes, most of them never built).
     const areas = await context.runtime.protectedRegions();
     const blocked = overlapsOf(areas, siteBox(plan));
-    if (blocked.length > 0) {
-      const yours = own ? overHousesOfHers(context, blocked, snapshot.dimension, siteBox(plan)) : null;
+    // The home plot (21 x 21 around the door) of a house must not overlap another home plot of the same bot; a house built
+    // for another player reserves none, so it clashes with none.
+    const homeClash = (door: Position): ProtectedArea | undefined => !own || context.self === undefined ? undefined : homePlotClash(areas, context.self, snapshot.dimension, door);
+    const clashing = homeClash(plan.site.door);
+    if (blocked.length > 0 || clashing !== undefined) {
+      const yours = own && blocked.length > 0 ? overHousesOfHers(context, blocked, snapshot.dimension, siteBox(plan)) : null;
       if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}) ${yours}` };
-      const found = nearestClearSite(areas, style, step.size, plan.site, toward);
+      if (blocked.length === 0 && clashing !== undefined) {
+        const near = nearestClearSite(areas, style, step.size, plan.site, toward, (door) => homeClash(door) === undefined);
+        const clear = near === null ? null : await groundedDoor(context.runtime, near);
+        const where = clear === null
+          ? `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
+          : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${clear.x} ${clear.y} ${clear.z}: build there with those coordinates, or ask whoever asked you`;
+        const named = clashing.plot?.kind === "home" && clashing.owner === context.self ? `your home #${clashing.regionId}` : describeOverlaps(context, [clashing]);
+        return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}): its home plot would overlap ${named}: build at least 21 blocks from that door, or improve that house; ${where}` };
+      }
+      const found = nearestClearSite(areas, style, step.size, plan.site, toward, (door) => homeClash(door) === undefined);
       const clear = found === null ? null : await groundedDoor(context.runtime, found);
       const where = clear === null
         ? `no site clear of protected areas within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
@@ -215,32 +229,78 @@ function claimClause(claim: ClaimResult | null, owner: string | undefined): stri
   return claimWritten(claim) ? `; claim sign placed: ${owner}; ${claim.detail}` : `; no claim sign yet: ${claim.status}; ${claim.detail}`;
 }
 
-/** {@link build} from the protection of the site to the end. */
+/** What a build holds on its site: the home plot it reserved, the house box it protected, and the parts standing (`standing`). */
+interface Held {
+  /** The home plot reserved for this build, with whether this call made it (null: none reserved, or the store refused). */
+  plot: { readonly plot: Plot; readonly created: boolean } | undefined;
+  /** The house box's region, once protected. */
+  box?: number;
+  /** How many parts stand: 0 means nothing does yet (the resume's part, then whatever the build left). */
+  standing: number;
+}
+
+/**
+ * Gives back what a build holds when no part of the house stands: its house box by its own id first (releasePlot finds
+ * boxes by the owner's name, which a context without a name does not match), then the plot this build made. A stop or a
+ * failure after a part stands keeps both, and so does a resume with a part standing.
+ */
+async function giveBack(context: SkillContext, held: Held): Promise<void> {
+  if (held.standing !== 0) return;
+  if (held.box !== undefined) await releaseArea(context, held.box);
+  if (held.plot?.created === true) await releasePlot(context, held.plot.plot);
+}
+
+/**
+ * {@link build} from the protection of the site to the end. The home plot (21 x 21 around the door, ADR-035) is the bot's
+ * own house's only: a house built for another player reserves none, and its box is protected alone. A home plot another
+ * home of hers overlaps is refused for a new house (before gathering); an unfinished house that is resumed is still
+ * finished, with its box alone and the answer saying it has no plot (live 2026-12-21).
+ */
 async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<SkillResult> {
+  const { kind, what, resumed, plan, own } = sitePlan;
+  const reserved = own ? await protectPlot(context, "home", plan.site.door, kind, `Keep my home plot of the ${kind} I am building.`, context.self) : undefined;
+  if (reserved !== undefined && "refused" in reserved && resumed === null) return { status: "failed", detail: `could not reserve the home plot of ${what}: ${reserved.refused}` };
+  const held: Held = { plot: reserved !== undefined && !("refused" in reserved) ? reserved : undefined, standing: resumed?.part ?? 0 };
+  try {
+    return await buildInHome(context, sitePlan, reserved, held);
+  } catch (error) {
+    // A throw after the reservation gives back what nothing stands on, as a failed or stopped build does, then goes on.
+    await giveBack(context, held);
+    throw error;
+  }
+}
+
+/** {@link buildOnSite} from the house box to the end, with what it holds in `held`. */
+async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: Awaited<ReturnType<typeof protectPlot>> | undefined, held: Held): Promise<SkillResult> {
   const { kind, what, resumed, plan, identity } = sitePlan;
-  // Protected before the first block and again on every resume (the runtime keeps one region per box): its own
-  // gathering and goals must not dig into the house (ADR-012). The build itself still works inside it.
-  const protection = await context.runtime.protectRegion({
-    ...houseBox(plan.batches.flat()),
-    label: kind,
-    reason: `Keep my own digging out of the ${kind} I am building.`,
-  });
-  if (protection.status === "failed") return { status: "failed", detail: `could not protect the site of ${what}: ${protection.error}` };
-  noteArea(context, protection.area);
+  // The house box in the plot: protected before the first block and again on every resume (the runtime keeps one region
+  // per box): its own gathering and goals must not dig into the house (ADR-012). The build itself still works inside it.
+  const { outcome: protection, noPlot } = await protectHouseBox(context, reserved, houseBox(plan.batches.flat()), kind, `Keep my own digging out of the ${kind} I am building.`, context.self);
+  if (protection.status === "failed") {
+    await giveBack(context, held);
+    return { status: "failed", detail: `could not protect the site of ${what}: ${protection.error}` };
+  }
+  held.box = protection.area.regionId;
   let claimRecord = resumed?.claim;
+  // The parts standing only grow: a stop that names an earlier part (the first check of a resumed house) keeps the ones that stand.
   const leaveUnfinished = (part: number, prepared = true, refused = resumed?.refused) => {
-    if (context.building !== undefined) context.building.unfinished = { kind, site: plan.site, part, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }), ...(refused !== undefined && refused.length > 0 && { refused }) };
+    held.standing = Math.max(held.standing, part);
+    // The record counts the parts that stand, never all of them: a resume checks the last part again.
+    const recorded = Math.min(held.standing, plan.batches.length - 1);
+    if (context.building !== undefined) context.building.unfinished = { kind, site: plan.site, part: recorded, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }), ...(refused !== undefined && refused.length > 0 && { refused }) };
   };
   // The site first, the first time only: everything above the floor in the house's box dug, holes under it filled, so
   // no part meets terrain, water or loose stone (live 2026-10-01/02).
   if (resumed === null || resumed.prepared === false) {
-    const unprepared = await prepareHouseSite(context, { plan, kind, what }, protection.area.regionId, leaveUnfinished);
+    // The site's own home plot is the house's land, not a neighbour: levelling inside it is the build's own work.
+    const unprepared = await prepareHouseSite(context, { plan, kind, what }, protection.area.regionId, held.plot?.plot.regionId, () => giveBack(context, held), leaveUnfinished);
     if (unprepared !== null) return unprepared;
   }
   let claim = await claimHouse(context, sitePlan, claimRecord);
   claimRecord = claim?.claim ?? claimRecord;
   if (claim?.status === "stopped" || context.signal.aborted) {
-    leaveUnfinished(resumed?.part ?? 0);
+    await giveBack(context, held);
+    leaveUnfinished(held.standing);
     return { status: "stopped" };
   }
   const spare = await spareCells(context, houseBox(plan.batches.flat()), plan.site.door, identity.dimension);
@@ -249,11 +309,22 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
     spare,
     keepAlways: plan.sign === null ? [] : [plan.sign.position, plan.sign.support, ...(claimRecord?.attach === "wall" || claim?.status === "unknown" || claim?.status === "taken" ? [plan.sign.wall] : [])],
     leave: (part, refused) => leaveUnfinished(part, true, refused),
+    // Each part that settled as built stands in the record at once, so a throw after it keeps the house's place.
+    settled: (parts) => leaveUnfinished(parts),
     refusedBefore: resumed?.refused,
     again: context.building === undefined ? "" : "; building it again resumes it there",
-    abandon: () => { if (context.building !== undefined) context.building.unfinished = null; },
+    // A house given up is no house any more: nothing of it is kept protected (its box goes with the stop's give back).
+    abandon: () => {
+      held.standing = 0;
+      if (context.building !== undefined) context.building.unfinished = null;
+    },
   });
-  if (stopped !== null) return stopped.status === "failed" ? { ...stopped, detail: `${stopped.detail}${claimClause(claim, identity.owner)}` } : stopped;
+  if (stopped !== null) {
+    await giveBack(context, held);
+    return stopped.status === "failed" ? { ...stopped, detail: `${stopped.detail}${claimClause(claim, identity.owner)}` } : stopped;
+  }
+  // Every part is built and checked: the house stands whole, so a throw from here on keeps its plot and box.
+  held.standing = plan.batches.length;
   if (!claimWritten(claim)) {
     claim = await claimHouse(context, sitePlan, claimRecord);
     claimRecord = claim?.claim ?? claimRecord;
@@ -265,7 +336,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   if (context.building !== undefined) context.building.unfinished = null;
   const { door, facing } = plan.site;
   await rememberHouse(context, sitePlan, claimRecord);
-  return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${claimClause(claim, identity.owner)}` };
+  return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${claimClause(claim, identity.owner)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }
 
 /**
@@ -283,7 +354,7 @@ async function rememberHouse(context: SkillContext, { step, kind, style, own, pl
 }
 
 /** Levels the site of a house about to be built; null when it is ready, else the result that ends the build. */
-async function prepareHouseSite(context: SkillContext, { plan, kind, what }: Pick<SitePlan, "plan" | "kind" | "what">, regionId: number, leaveUnfinished: (part: number, prepared: boolean) => void): Promise<SkillResult | null> {
+async function prepareHouseSite(context: SkillContext, { plan, kind, what }: Pick<SitePlan, "plan" | "kind" | "what">, regionId: number, plotId: number | undefined, giveBack: () => Promise<void>, leaveUnfinished: (part: number, prepared: boolean) => void): Promise<SkillResult | null> {
   const box = houseBox(plan.batches.flat());
   // Clearing and levelling the site is reshaping ground, not building (spec 2026-10-04-activity-time-travel-terraforming).
   context.phase?.("terraforming");
@@ -292,15 +363,15 @@ async function prepareHouseSite(context: SkillContext, { plan, kind, what }: Pic
     // it (live 2026-10-02: 258 cobblestone mined for a site over a pond). Its own floor goes in even over water.
     below: 1,
     placedLater: new Set(plan.batches.flat().filter((cell) => cell.block !== "air").map((cell) => `${cell.x},${cell.y},${cell.z}`)),
-  }, plan.bill, [regionId, ...earlierProtections(context, kind, plan.site.door, regionId, await context.runtime.protectedRegions())]);
+  }, plan.bill, [regionId, ...(plotId === undefined ? [] : [plotId]), ...earlierProtections(context, kind, plan.site.door, regionId, await context.runtime.protectedRegions())]);
   // Nothing of the house stands yet: its site is not kept protected (a resume protects it again).
   if (prepared.status === "stopped" || context.signal.aborted) {
     leaveUnfinished(0, false);
-    await releaseArea(context, regionId);
+    await giveBack();
     return { status: "stopped" };
   }
   if (prepared.status === "failed") {
-    await releaseArea(context, regionId);
+    await giveBack();
     // A site another protected area overlaps cannot be prepared later either: the unfinished house is forgotten, not
     // offered again and again (live 2026-10-07: Ayla's unfinished house overlapped her other house #12; she went
     // back to it, protected a "temp_house" over it, and tried again).
@@ -343,7 +414,7 @@ export function siteBox(plan: ReturnType<typeof planHouse>): { readonly min: Pos
  * `build` at those coordinates would plan it (facing whoever it is for); null when none lies within
  * {@link SITE_SEARCH} blocks. Geometry only: the ground there is leveled by the build as usual.
  */
-function nearestClearSite(areas: readonly ProtectedArea[], style: ReturnType<typeof styleOrDefault>, size: HouseSize, refused: Site, toward: Position | null): Position | null {
+function nearestClearSite(areas: readonly ProtectedArea[], style: ReturnType<typeof styleOrDefault>, size: HouseSize, refused: Site, toward: Position | null, fits: (door: Position) => boolean): Position | null {
   // One plan per facing, then moved: the box of a door elsewhere is the same box shifted.
   const boxes = new Map<string, { readonly min: Position; readonly max: Position }>();
   const boxFor = (door: Position) => {
@@ -356,7 +427,7 @@ function nearestClearSite(areas: readonly ProtectedArea[], style: ReturnType<typ
     const [dx, dz] = [door.x - refused.door.x, door.z - refused.door.z];
     return { min: { x: box.min.x + dx, y: box.min.y, z: box.min.z + dz }, max: { x: box.max.x + dx, y: box.max.y, z: box.max.z + dz } };
   };
-  return nearestClearSpot(areas, refused.door, boxFor);
+  return nearestClearSpot(areas, refused.door, boxFor, fits);
 }
 
 /** How far above and below a suggested site the ground of its column is looked for. */

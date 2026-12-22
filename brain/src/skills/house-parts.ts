@@ -22,6 +22,8 @@ interface PartsOptions {
   readonly keepAlways?: readonly Position[];
   /** Told the part (batch index) to start again from when the work stops before the end, and the cells the runtime refused (none given: the stop was not a refusal). */
   readonly leave: (part: number, refused?: readonly Cell[]) => void;
+  /** Told how many parts stand each time a part settles as built (the house's record follows it, so a throw later keeps it). */
+  readonly settled?: (parts: number) => void;
   /** The cells refused when the house was last left: refused again, the house is given up. */
   readonly refusedBefore?: readonly Cell[];
   /** Ends the failure sentence: how the house is asked again. */
@@ -116,7 +118,8 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     const input = { blocks, remove_wrong_blocks: true, refill_route_digs: true, ...(keep.length > 0 && { keep }) };
     const outcome = await context.body.act("build_structure", input, `Build ${what}, ${part}.`, { signal: context.signal });
     if (context.signal.aborted) {
-      options.leave(Math.min(index, plan.batches.length - 1));
+      // A part that settled before the stop stands: the house is left after it, not before it (a plot is kept for it).
+      options.leave(Math.min(outcome.status === "succeeded" ? index + 1 : index, plan.batches.length - 1));
       return { status: "stopped" };
     }
     if (outcome.status !== "succeeded") {
@@ -141,6 +144,7 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
       const again = repeated ? "; building here again would be refused at the same cell: build somewhere else, or clear that cell first" : options.again;
       return { status: "failed", detail: `${what} stopped at ${part}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${again}` };
     }
+    options.settled?.(Math.min(index + 1, plan.batches.length));
   }
   return null;
 }

@@ -15,7 +15,7 @@ async function penSource(runtime: FakeRuntime, log: (line: string) => void = () 
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
   await memory.savePen(FENCED);
   const snapshot = { ...snapshotWith([]), position: runtime.snapshot.position, dimension: runtime.snapshot.dimension };
-  return { source: { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log }, snapshot };
+  return { source: { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log, self: "self" }, snapshot };
 }
 
 /** A pen runtime that notes in `order` when its animals and its home chests are read. */

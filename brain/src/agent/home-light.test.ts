@@ -301,7 +301,7 @@ test("one area read of a small house with no other area costs the counted number
 const AREA_READ_VIEW_BLOCKS = 18;
 
 function caringSource(runtime: FakeRuntime, memory: AgentMemory) {
-  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined };
+  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "self" };
 }
 
 test("caringFor gives the light need once the home is read: the inside line, then the area line after a lit room", async () => {
