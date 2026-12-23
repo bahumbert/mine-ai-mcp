@@ -416,9 +416,11 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The merge of main into level 6 (main's work texts: trades, relations, fights, house templates; main's budget was 10264)
 // moved the edge up 1054 tokens, from 9357 to 10411 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the budget is
 // the edge, 10411.
-const DEATH_TRIP_FACTS_EDGE = 10411;
+// The health line of the shelter (plan 2026-12-23-r62-fixes T3): the dig_shelter usage and fact texts moved the edge up 38
+// tokens, from 10411 to 10449 (a scan in steps of 1 from 10000 to 11000: red up to 10448, green from 10449); the budget is the edge, 10449.
+const DEATH_TRIP_FACTS_EDGE = 10449;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10411);
+  assert.equal(PROMPT_BUDGET.work, 10449);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

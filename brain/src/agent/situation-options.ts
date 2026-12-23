@@ -121,7 +121,7 @@ const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it."
 /** The trip to the pile runs (its death, if any, is not shown yet): the menu's go back is that trip, and a pick of it keeps it (`apply`). */
 const RECOVER_RUNNING_FACT = "recover_items is running, on its way to your things; carry on keeps it.";
 /** The facts of a running dig. It names the dig as a choice only where the menu lists it: a hidden one is refused when picked. */
-const digShelterFact = (digListed: boolean): string => `dig_shelter is running; any step you choose${digListed ? ", dig_shelter included," : ""} first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
+const digShelterFact = (digListed: boolean): string => `dig_shelter is running; any step you choose${digListed ? ", dig_shelter included," : ""} first ends this shelter (climbing out of a dug hole); carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
 
 /** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
 export function withoutShelter(view: SituationView, noGround: string): SituationView {

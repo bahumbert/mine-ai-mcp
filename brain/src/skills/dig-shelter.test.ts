@@ -20,7 +20,7 @@ test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both
     assert.equal(describeStep(step), minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${minutes} min if begun by day)`);
   }
   for (const minutes of [0, 16, 1.5]) assert.equal(stepSchema.safeParse({ skill: "dig_shelter", minutes }).success, false);
-  assert.equal(skillUsage("dig_shelter", "europe"), '{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to hide by day');
+  assert.equal(skillUsage("dig_shelter", "europe"), '{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out of a dug hole; where you already stand in a closed cell you stay in it (inside, health comes back only while food is 18 or more); add "minutes":<1-15> only to hide by day');
 });
 
 test("the sleep line names the carried bed and the respawn point", () => {

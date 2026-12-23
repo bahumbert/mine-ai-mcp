@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { shelterHealthWords } from "./health-words.ts";
+
+// `shelterHealthWords(before, after, food, carriedFoodPoints)`: the health line a shelter result ends with (spec D3).
+// One row per case: the inputs and the exact line each gives.
+const rows: readonly { readonly name: string; readonly args: readonly [number, number, number, number]; readonly line: string }[] = [
+  { name: "full health says so and needs no food clause", args: [15, 20, 10, 0], line: "health 20 of 20" },
+  { name: "health that rose says so, from and to, at food 18 with no clause", args: [12, 14, 18, 0], line: "health 12 -> 14 of 20" },
+  { name: "health lost with food left says so, and the food clause names the carried food", args: [14, 12, 10, 6], line: "health 14 -> 12 of 20: you lost health; food is 10/20 and health comes back only at 18 or more; you carry food: eat" },
+  { name: "health lost at food 0 says the bot is starving, and the clause names the missing food", args: [14, 12, 0, 0], line: "health 14 -> 12 of 20: you lost health (food is 0: you are starving); food is 0/20 and health comes back only at 18 or more; you carry no food: get_items food" },
+  { name: "equal health says nothing healed, with the clause at food 17", args: [13, 13, 17, 4], line: "health 13 of 20 before and after: nothing healed; food is 17/20 and health comes back only at 18 or more; you carry food: eat" },
+  { name: "equal health at food 18 has no food clause", args: [15, 15, 18, 4], line: "health 15 of 20 before and after: nothing healed" },
+  { name: "a 0.24 health against 0.21 is equal after rounding to one decimal", args: [0.21, 0.24, 18, 0], line: "health 0.2 of 20 before and after: nothing healed" },
+  { name: "a health of 19.96 rounds to 20 and reads as full", args: [15, 19.96, 18, 0], line: "health 20 of 20" },
+];
+
+for (const row of rows) {
+  test(row.name, () => {
+    assert.equal(shelterHealthWords(...row.args), row.line);
+  });
+}

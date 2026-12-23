@@ -692,6 +692,7 @@ test("a failed climb out is failed with the hole's floor and the roof still on w
   assert.equal(result.status, "failed");
   assert.match(detailOf(result), /still in my hole: feet at 0 61 0; its roof is still on: \[NO_PATH\]/u);
   assert.match(detailOf(result), /go_to a spot on the surface nearby \(0 64 0\)/u);
+  assert.match(detailOf(result), /; resumes: \d+ \(.+\); health 20 of 20$/u);
   assert.equal(walks().filter((walk) => walk.range === 1).length, 2);
   assert.equal(runtime.snapshot.position.y, 61);
   delete runtime.failures.navigate;
@@ -1041,7 +1042,7 @@ test("a closed-cell read that fails during the wait is not an opened cell: she k
   failCellReads(r, () => checks >= 2);
   const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++checks >= 4 }), 100, 20);
   assert.equal(result.status, "done", detailOf(result));
-  assert.match(detailOf(result), /resumes: 0$/u);
+  assert.match(detailOf(result), /resumes: 0; health 20 of 20$/u);
   assert.deepEqual(r.walks(), []);
 });
 
@@ -1190,6 +1191,74 @@ test("a death in the wait: nothing is placed or walked back at the old cell, the
   assert.ok(r.calls("dig").some((dig) => !isNearOldCell(dig)), "the search runs at the respawn");
   assert.equal(result.status, "done", detailOf(result));
   assert.match(detailOf(result), /resumes: 1 \(left the cell at 0 64 0\)/u);
+});
+
+/** Sets the health the fake reports; the shelter's health line reads it before the stay and after it. */
+function setHealth(r: ReturnType<typeof rig>, health: number, food = 20) {
+  r.runtime.snapshot = { ...r.runtime.snapshot, health, food };
+}
+
+test("a dug hole ends with the health line: health rose 12 -> 14 during the wait, at food 20", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); setHealth(r, 12);
+  r.onPlace(() => { setHealth(r, 14); r.dayIn(20); });
+  const result = await clock.settle(digShelterFlow(r.context), 200, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /; resumes: 0; health 12 -> 14 of 20$/u);
+});
+
+test("a stay that did not heal ends with nothing healed and the food clause at food 17, carrying food: eat", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); setHealth(r, 12, 17);
+  r.runtime.snapshot = { ...r.runtime.snapshot, foods: [{ name: "bread", count: 2, points: 5, saturation: 6 }] };
+  r.onPlace(() => r.dayIn(20));
+  const result = await clock.settle(digShelterFlow(r.context), 200, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /; health 12 of 20 before and after: nothing healed; food is 17\/20 and health comes back only at 18 or more; you carry food: eat$/u);
+});
+
+test("a closed cell held to day ends with the health line too, the cell and the hole named as before", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); openColumn(r, 2); setHealth(r, 12);
+  const cellsAt = r.runtime.cellsAt.bind(r.runtime);
+  r.runtime.cellsAt = async (...args) => { const cells = await cellsAt(...args); r.moveTo(2.5, 61, 0.5); return cells; };
+  r.onPlace(() => r.dayIn(20));
+  const result = await clock.settle(digShelterFlow(r.context), 100, 20);
+  assert.match(detailOf(result), /roofed with dirt at 2 61 0.*; health 12 of 20 before and after: nothing healed$/u);
+});
+
+test("a hole reached, then a search at a new spot where nothing is dug: the result still ends with the health line", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); setHealth(r, 12);
+  let moved = false;
+  intercept(r, (tool) => (moved && tool === "raw_action" ? failed("dig refused") : null));
+  r.onPlace(() => setTimeout(() => { moved = true; setHealth(r, 8); r.moveTo(20.5, 64, 0.5); }, 5));
+  const result = await clock.settle(digShelterFlow(r.context), 500, 20);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /; health 12 -> 8 of 20: you lost health$/u);
+});
+
+test("a status read that fails after the climb leaves the result as it is: no health line", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); setHealth(r, 12);
+  let broken = false;
+  const status = r.runtime.status.bind(r.runtime);
+  r.runtime.status = async () => { if (broken) throw new Error("status unreadable"); return status(); };
+  const navigate = r.runtime.succeedEffects.navigate!;
+  r.runtime.succeedEffects.navigate = (input) => { navigate(input); if (input.range === 1) broken = true; };
+  r.onPlace(() => r.dayIn(20));
+  const result = await clock.settle(digShelterFlow(r.context), 200, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /climbed out; resumes: 0$/u);
+});
+
+test("three unreachable spots, no hole and no closed cell: failed with no health line", async () => {
+  const r = rig(); setHealth(r, 12);
+  r.runtime.failures.navigate = "[NO_PATH] no route";
+  const result = await digShelterFlow({ ...r.context, areas: [OWN_COLUMN_PROTECTED] });
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /^could not reach any of 3 spots to dig in/u);
+  assert.doesNotMatch(detailOf(result), /health/u);
 });
 
 test("a death in the slice before the second roof try: no second place, the search runs at the respawn", async () => {

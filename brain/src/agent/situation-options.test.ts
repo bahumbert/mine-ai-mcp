@@ -288,7 +288,7 @@ test("the sheltering fact is true for every choice: any step ends a running shel
   const bedtime: SituationInfo = { kind: "bedtime", cause: "Night has just fallen", raisedAt: 0 };
   const night = snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_600 } });
   const sheltered = view({ info: bedtime, snapshot: night, sheltering: true });
-  const shelterFact = (included: string) => `dig_shelter is running; any step you choose${included} first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
+  const shelterFact = (included: string) => `dig_shelter is running; any step you choose${included} first ends this shelter (climbing out of a dug hole); carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
   // "dig_shelter included" only where the menu lists the dig: a hidden one is refused when picked.
   for (const [menu, input, lists] of [
     ["carried bed", { snapshot: night }, false],

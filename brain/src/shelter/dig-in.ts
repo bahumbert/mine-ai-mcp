@@ -6,6 +6,7 @@ import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtim
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
 import { closedAt, holdIfClosed } from "./closed-cell.ts";
+import { shelterHealthWords } from "./health-words.ts";
 import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 
 export type { ShelterContext, ShelterHole, ShelterTimings } from "./resume.ts";
@@ -265,22 +266,49 @@ export function reportOpenHole(context: ShelterContext, state: ShelterProgress):
   if (state.depth > 0 && state.roof?.placed !== true && state.reported !== state.depth) tellHole(context, state, false);
 }
 
-/** Run the shelter stages, retaining the dug depth and interruption causes across resumes; the open hole is told on every exit. */
-async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, spent: ShelterSpent = { causes: [], waitedMs: 0 }): Promise<SkillResult> {
+/** Her health, food and carried food points as the status shows them now; null when the read fails. */
+async function healthNow(runtime: BotRuntime): Promise<{ readonly health: number; readonly food: number; readonly carriedFoodPoints: number } | null> {
+  const status = await runtime.status().catch(() => null);
+  if (status === null) return null;
+  return { health: status.health, food: status.food, carriedFoodPoints: status.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0) };
+}
+
+/**
+ * The health line a done or failed result ends with, when the shelter reached a hole or a closed cell (spec D3): her health
+ * before the shelter against now. A failed read, or a result with no hole and no closed cell, leaves the result as it is.
+ */
+async function withHealthLine(result: SkillResult, healthBefore: number | null, reached: boolean, runtime: BotRuntime): Promise<SkillResult> {
+  if (!reached || healthBefore === null || (result.status !== "done" && result.status !== "failed")) return result;
+  const now = await healthNow(runtime);
+  if (now === null) return result;
+  return { ...result, detail: `${result.detail ?? ""}; ${shelterHealthWords(healthBefore, now.health, now.food, now.carriedFoodPoints)}` };
+}
+
+/**
+ * Run the shelter stages, retaining the dug depth and interruption causes across resumes; the open hole is told on every
+ * exit. `healthBefore` is her health when the shelter began (null when unread): the result says what the stay did for it.
+ */
+async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, spent: ShelterSpent, healthBefore: number | null): Promise<SkillResult> {
   const progress = { causes: [...spent.causes], waitedMs: spent.waitedMs };
-  const spot = await findShelter(context, act, progress);
-  if ("status" in spot) return withResumes(spot, progress.causes);
+  const stayed = { reached: false };
+  const staying: ShelterContext = { ...context, onStayed: () => { stayed.reached = true; context.onStayed?.(); } };
+  const spot = await findShelter(staying, act, progress);
+  if ("status" in spot) return withHealthLine(withResumes(spot, progress.causes), healthBefore, stayed.reached, context.runtime);
   const state: ShelterProgress = { spot, depth: 0, landed: true, roof: null, causes: progress.causes, waitedMs: progress.waitedMs };
   // The finally tells the open hole also when a step throws (N5 of plan T6 review).
   try {
-    return await digAndShelter(context, act, rawAct, state);
+    const result = await digAndShelter(staying, act, rawAct, state, stayed);
+    return await withHealthLine(result, healthBefore, stayed.reached || state.depth > 0, context.runtime);
   } finally {
     reportOpenHole(context, state);
   }
 }
 
-/** The dig, the roof and the wait, resumed until the shelter ends; `state` carries the hole across resumes. */
-async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, state: ShelterProgress): Promise<SkillResult> {
+/**
+ * The dig, the roof and the wait, resumed until the shelter ends; `state` carries the hole across resumes. `stayed.reached`
+ * is set before a search moves on from a hole, so the result of the new spot still says what the first hole did for her.
+ */
+async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, state: ShelterProgress, stayed: { reached: boolean }): Promise<SkillResult> {
   for (;;) {
     const dug = await digIn(context, act, state.spot, state.depth, (depth) => { state.depth = depth; });
     if ("status" in dug) return withResumes(dug, state.causes);
@@ -311,6 +339,7 @@ async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: S
       const found = await findShelter(context, act, state);
       if ("status" in found) return withResumes(found, state.causes);
       reportOpenHole(context, state);
+      stayed.reached ||= state.depth > 0;
       state.spot = found; state.depth = 0; state.landed = true; state.roof = null; state.reported = undefined;
     }
   }
@@ -322,6 +351,7 @@ export async function digShelterFlow(context: ShelterContext, options: ShelterOp
   const startedByDay = await context.dayCame();
   if (startedByDay && options.minutes === undefined) return withResumes({ status: "done", detail: "no night here: nothing to shelter from; give minutes to stay in a while" }, []);
   onBegun?.(startedByDay && options.minutes !== undefined);
+  const healthBefore = (await healthNow(context.runtime))?.health ?? null;
   const now = context.now ?? (() => performance.now());
   const deadline = !startedByDay || options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
   const originalDayCame = context.dayCame;
@@ -332,7 +362,7 @@ export async function digShelterFlow(context: ShelterContext, options: ShelterOp
   } };
   const { body, signal } = context;
   const act: ShelterAct = (tool, input) => body.act(tool, input, WHY, { signal });
-  const result = await runShelter(context, retryBusy(context, act), act, options.spent);
+  const result = await runShelter(context, retryBusy(context, act), act, options.spent ?? { causes: [], waitedMs: 0 }, healthBefore);
   return result.status !== "stopped" && !finishedOnRequest && !startedByDay && options.minutes !== undefined
     ? { ...result, detail: `${result.detail}; minutes ignored because a shelter begun at night waits for day` } : result;
 }
