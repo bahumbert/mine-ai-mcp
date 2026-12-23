@@ -9,6 +9,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { CHEST_ACCESS, CHEST_GRANTS_CAPABILITY, chestAccessOutcomes } from "../actions/chest-access/contract.js";
 import { DEBUG_EXECUTE_JAVASCRIPT } from "../actions/debug-execute-javascript/contract.js";
 import type { Action, ActionOutput, ActionResult, RuntimeFailure } from "../actions/index.js";
 import { VIEW_STATUS } from "../actions/view-status/contract.js";
@@ -173,6 +174,19 @@ function serverInstructions(runtime: ActionRuntime, username: string): string {
   return instructions.join(" ");
 }
 
+/** The input a tool takes: the action's own fields, plus the rationale and response format every call carries. */
+function toolInputSchema(action: Action) {
+  return action.inputSchema.safeExtend({
+    rationale: rationaleSchema,
+    response_format: responseFormatSchema,
+  });
+}
+
+/** The chest_access tool is served only to a brain that declares its capability (spec D3). */
+function declaresChestGrants(server: McpServer): boolean {
+  return server.server.getClientCapabilities()?.experimental?.[CHEST_GRANTS_CAPABILITY] !== undefined;
+}
+
 /** Create one disposable MCP protocol session over the process-owned bot session. */
 export function createMinecraftMcpServer(runtime: ActionRuntime, username: string): McpServer {
   // No `capabilities` here: registerTool declares the tools capability itself,
@@ -186,10 +200,7 @@ export function createMinecraftMcpServer(runtime: ActionRuntime, username: strin
 
   for (const action of runtime.actions) {
     if (runtime.asyncActions && (isForeground(action) || action.name === "cancel_foreground_action")) continue;
-    const inputSchema = action.inputSchema.safeExtend({
-      rationale: rationaleSchema,
-      response_format: responseFormatSchema,
-    });
+    const inputSchema = toolInputSchema(action);
     const structuredOutputSchema = mcpOutputSchema(action);
     server.registerTool(
       action.name,
@@ -200,6 +211,7 @@ export function createMinecraftMcpServer(runtime: ActionRuntime, username: strin
         annotations: action.annotations,
       },
       async ({ rationale, response_format, ...input }, extra) => {
+        if (action.name === CHEST_ACCESS && !declaresChestGrants(server)) return { isError: true, content: [{ type: "text" as const, text: chestAccessOutcomes.noCapability }] };
         const requestedAt = new Date().toISOString();
         const acceptedRationale = rationaleSchema.parse(rationale);
         const format = parseResponseFormat(response_format);
