@@ -13,7 +13,7 @@ import { obeyChance } from "./obey.ts";
 const OBEY_CURVE = { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100 };
 import { TradeBoard } from "./board.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
-import { newRelation, withTrade } from "./record.ts";
+import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
 import type { RelationEvent } from "./types.ts";
 
 /** A test on its own mocked clock: installed for the body (`using`) and gone when it returns; its waits and yields move that clock. */
@@ -835,4 +835,220 @@ test("giveOutsideTrade lets a give run once the trade is done", async (t) => {
   await h.relations.book.update("Theo", (r) => withTrade(r, { ...h.trade()!, state: "done", endedAt: Date.now() }));
   assert.equal(h.relations.giveOutsideTrade("Theo", "bread", 5, false), null);
   assert.equal(h.relations.giveOutsideTrade("Theo", "bread", 5, true), CAME_TO_NOTHING, "the mark alone keeps a give refused once nothing counts it");
+});
+
+/** A character that never forgives, so the scores are the fights' own numbers. */
+function unforgiving() {
+  const base = testPersona();
+  const { relations } = base.settings;
+  return testPersona({ settings: { ...base.settings, relations: { ...relations, temperament: { ...relations.temperament, forgiveness: 0 } } } });
+}
+
+const hurtEvent = (attacker: string, lost: number, at: number) => ({ kind: "hurt" as const, hurt: hit(attacker, lost, at) });
+const deathAt = (at: number) => ({ kind: "death" as const, at });
+const fightEnd = (target: string, at: number, outcome = "target_died", hitsLanded = 4) => ({ kind: "fight" as const, target, outcome, hitsLanded, at });
+const fightRows = (rows: readonly RelationEvent[]) => rows.filter((r) => r.scoreKind !== "hurt").map((r) => [r.partner, r.scoreKind, r.delta, r.score, r.hits, r.grudge]);
+const scoreOf = (relations: AgentRelations, partner: string) => {
+  const r = relations.book.get(partner);
+  return r === null ? [0, 0] : [r.score, r.grudge];
+};
+
+/** The reads with no event after a fight's end: the window for a death passes, then the settling is applied. */
+async function windowPasses(c: ReturnType<typeof relationsWithClock>) {
+  c.time.at += 10_000;
+  await c.relations.combat([]);
+  await c.relations.combat([]);
+}
+
+mockedTest("a death within 5 s of their hit costs the killer 30 more, journaled with the count and the grudge; one with no hit writes nothing", async (timers) => {
+  const { relations, time, rows } = relationsWithClock(timers);
+  await relations.combat([deathAt(time.at - MIN)]);
+  assert.deepEqual([rows.length, relations.book.records()], [0, []]);
+  await relations.combat([hurtEvent("Theo", 20, time.at), deathAt(time.at + 5_000)]);
+  assert.deepEqual(fightRows(rows), [["Theo", "killed", -30, -70, 1, 70]]);
+  assert.deepEqual(rows.at(-1)?.why, "killed you");
+});
+
+mockedTest("a hit from before my last death did not kill me again", async (timers) => {
+  const { relations, time, rows } = relationsWithClock(timers);
+  await relations.combat([hurtEvent("Theo", 1, time.at), deathAt(time.at + 100)]);
+  await relations.combat([deathAt(time.at + 2_000)]);
+  assert.deepEqual(fightRows(rows).map((r) => r[1]), ["killed"]);
+});
+
+/** One side of a fight: a character's relations on its own book, under the name the other knows it by. */
+const side = (timers: FakeClock, name: string) => ({ name, ...relationsWithClock(timers, { persona: unforgiving() }) });
+
+/** `killer` starts on `victim` (or answers them) and kills them from 20 health; `killerTo` is read after the victim's own reading. */
+async function kills(killer: ReturnType<typeof side>, victim: ReturnType<typeof side>, at: number, afterVictim: () => void) {
+  killer.time.at = victim.time.at = at;
+  await killer.relations.struckFirst(victim.name);
+  await victim.relations.combat([hurtEvent(killer.name, 20, at), deathAt(at + 50)]);
+  afterVictim();
+  await killer.relations.combat([fightEnd(victim.name, at + 60)]);
+  await windowPasses(killer);
+}
+
+mockedTest("kills and revenges in turn: the settling gives half back, and the one who did not start ends an enemy", async (timers) => {
+  const a = side(timers, "A");
+  const b = side(timers, "B");
+  const start = a.time.at;
+  const rounds: unknown[] = [];
+  for (let round = 0; round < 7; round++) {
+    const seen: unknown[] = [];
+    const note = (of: ReturnType<typeof side>, about: ReturnType<typeof side>) => () => seen.push(scoreOf(of.relations, about.name));
+    await kills(a, b, start + round * 20 * MIN, note(b, a));
+    note(a, b)();
+    await kills(b, a, start + round * 20 * MIN + 2 * MIN, note(a, b));
+    note(b, a)();
+    rounds.push(seen);
+    const [aOfB, bOfA] = [scoreOf(a.relations, "B")[0]!, scoreOf(b.relations, "A")[0]!];
+    if (round >= 3) assert.ok(aOfB <= -20 && bOfA <= -60, `round ${round + 1}: ${aOfB}, ${bOfA}`);
+  }
+  // Each round as [score, grudge]: B after A's kill, A after A's settle, A after B's kill, B after B's settle.
+  assert.deepEqual(rounds.slice(0, 3), [
+    [[-70, 70], [0, 0], [-35, 35], [-35, 0]],
+    [[-100, 65], [-20, 0], [-55, 35], [-67, 0]],
+    [[-100, 33], [-37, 0], [-72, 35], [-83, 0]],
+  ]);
+});
+
+mockedTest("a settle from above dislike changes nothing and empties the grudge, journaled with 0", async (timers) => {
+  const c = relationsWithClock(timers, { persona: unforgiving() });
+  const { relations, time, rows } = c;
+  relations.book.load([{ ...newRelation("Theo", time.at, 0), score: -2, grudge: 10 }]);
+  await relations.combat([fightEnd("Theo", time.at)]);
+  await windowPasses(c);
+  assert.deepEqual(fightRows(rows), [["Theo", "settled", 0, -2, undefined, 0]]);
+  assert.deepEqual([scoreOf(relations, "Theo"), relations.book.get("Theo")?.ledger], [[-2, 0], []]);
+});
+
+mockedTest("a fight with someone who owes me nothing writes no record and no row", async (timers) => {
+  const c = relationsWithClock(timers);
+  await c.relations.combat([fightEnd("Theo", c.time.at)]);
+  await windowPasses(c);
+  assert.deepEqual([c.rows.length, c.relations.book.records()], [0, []]);
+});
+
+mockedTest("a grudge saved in the note and loaded by another brain settles the same", async (timers) => {
+  const before = relationsWithClock(timers);
+  await before.relations.combat([hurtEvent("Theo", 20, before.time.at)]);
+  const stored = parseRelationNote(relationNote(before.relations.book.get("Theo")!).note)!;
+  const after = relationsWithClock(timers);
+  after.relations.book.load([stored]);
+  for (const side of [before, after]) {
+    await side.relations.combat([fightEnd("Theo", side.time.at)]);
+    await windowPasses(side);
+  }
+  assert.deepEqual(scoreOf(after.relations, "Theo"), scoreOf(before.relations, "Theo"));
+  assert.deepEqual(scoreOf(after.relations, "Theo"), [-20, 0]);
+});
+
+mockedTest("a fight ended by my death settles nothing: the grudge stays for a later revenge", async (timers) => {
+  // Each read is taken 100 ms after its last event, as the brain's poll takes it.
+  const settles = async (reads: (end: number) => Parameters<AgentRelations["combat"]>[0][]) => {
+    const c = relationsWithClock(timers);
+    c.relations.book.load([{ ...newRelation("Theo", c.time.at, 0), score: -60, grudge: 40 }]);
+    for (const read of reads(c.time.at + MIN)) {
+      c.time.at = Math.max(c.time.at, ...read.map((e) => (e.kind === "hurt" ? e.hurt.at : e.at) + 100));
+      await c.relations.combat(read);
+    }
+    await windowPasses(c);
+    return c.rows.some((r) => r.scoreKind === "settled");
+  };
+  assert.equal(await settles((end) => [[fightEnd("Theo", end, "bot_died", 2)]]), false, "bot_died");
+  assert.equal(await settles((end) => [[deathAt(end - 5_000), fightEnd("Theo", end, "interrupted", 2)]]), false, "died 5 s before the end");
+  assert.equal(await settles((end) => [[deathAt(end - 5_000)], [fightEnd("Theo", end, "interrupted", 2)]]), false, "died in the read before");
+  assert.equal(await settles((end) => [[fightEnd("Theo", end), deathAt(end + 5_000)]]), false, "died 5 s after the end, same read");
+  assert.equal(await settles((end) => [[fightEnd("Theo", end)], [deathAt(end + 5_000)]]), false, "died 5 s after the end, a later read");
+  assert.equal(await settles((end) => [[deathAt(end - 5_001), fightEnd("Theo", end, "called_off", 2)]]), true, "a death long before");
+  assert.equal(await settles((end) => [[fightEnd("Theo", end)], [deathAt(end + 5_001)]]), true, "a death long after");
+});
+
+mockedTest("a settling waits until a read has covered the whole window for a death", async (timers) => {
+  const c = relationsWithClock(timers);
+  const end = c.time.at;
+  c.relations.book.load([{ ...newRelation("Theo", end, 0), score: -60, grudge: 40 }]);
+  await c.relations.combat([fightEnd("Theo", end)]);
+  c.time.at = end + 5_001;
+  await c.relations.combat([]);
+  assert.deepEqual(fightRows(c.rows), [], "the read before this one was inside the window");
+  await c.relations.combat([]);
+  assert.deepEqual(fightRows(c.rows), [["Theo", "settled", 20, -40, undefined, 0]]);
+});
+
+mockedTest("what they did after my fight ended is not settled with it", async (timers) => {
+  const c = relationsWithClock(timers, { persona: unforgiving() });
+  c.relations.book.load([{ ...newRelation("Theo", c.time.at, 0), score: -60, grudge: 40 }]);
+  await c.relations.combat([fightEnd("Theo", c.time.at), hurtEvent("Theo", 5, c.time.at + 10)]);
+  await windowPasses(c);
+  assert.deepEqual(scoreOf(c.relations, "Theo"), [-50, 10]);
+});
+
+mockedTest("a fight settles with a hit landed or the target dead, and only then", async (timers) => {
+  const settles = async (outcome: string, hitsLanded: number) => {
+    const c = relationsWithClock(timers);
+    c.relations.book.load([{ ...newRelation("Theo", c.time.at, 0), score: -60, grudge: 40 }]);
+    await c.relations.combat([fightEnd("Theo", c.time.at, outcome, hitsLanded)]);
+    await windowPasses(c);
+    return c.rows.length === 1;
+  };
+  assert.deepEqual([await settles("called_off", 2), await settles("target_died", 0), await settles("no_hit", 0), await settles("interrupted", 0)], [true, true, false, false]);
+});
+
+mockedTest("the hits and the fight of one read apply in their order", async (timers) => {
+  const first = relationsWithClock(timers);
+  await first.relations.combat([hurtEvent("Theo", 20, first.time.at), fightEnd("Theo", first.time.at)]);
+  await windowPasses(first);
+  assert.deepEqual(scoreOf(first.relations, "Theo"), [-20, 0]);
+  const later = relationsWithClock(timers);
+  await later.relations.combat([fightEnd("Theo", later.time.at), hurtEvent("Theo", 20, later.time.at)]);
+  await windowPasses(later);
+  assert.deepEqual(scoreOf(later.relations, "Theo"), [-40, 40]);
+});
+
+/** What their hit of 7 health costs now: 7 when I struck first, else 14. */
+async function costOfTheirHit(c: ReturnType<typeof relationsWithClock>, name = "Theo") {
+  c.time.at += 100;
+  await c.relations.hurt(hit(name, 7, c.time.at));
+  return -(c.rows.at(-1)?.delta ?? 0);
+}
+
+mockedTest("a strike that missed is taken back, by the step or by the fight's own end", async (timers) => {
+  const byStep = relationsWithClock(timers);
+  await byStep.relations.struckFirst("Theo");
+  await byStep.relations.strikeMissed("theo");
+  assert.equal(await costOfTheirHit(byStep), 14);
+  const byEvent = relationsWithClock(timers);
+  await byEvent.relations.struckFirst("Theo");
+  await byEvent.relations.combat([fightEnd("Theo", byEvent.time.at + 10, "interrupted", 0)]);
+  assert.equal(await costOfTheirHit(byEvent), 14);
+  const dead = relationsWithClock(timers);
+  await dead.relations.struckFirst("Theo");
+  await dead.relations.combat([fightEnd("Theo", dead.time.at + 10, "target_died", 0)]);
+  assert.equal(await costOfTheirHit(dead), 7, "the target died: the strike stands");
+});
+
+mockedTest("the end of an earlier fight does not take back the strike of a later one", async (timers) => {
+  const c = relationsWithClock(timers);
+  const earlier = c.time.at;
+  c.time.at += 1_000;
+  await c.relations.struckFirst("Theo");
+  await c.relations.combat([fightEnd("Theo", earlier, "interrupted", 0)]);
+  assert.equal(await costOfTheirHit(c), 7);
+});
+
+mockedTest("a later fight that missed does not take back the strike of one that landed", async (timers) => {
+  const c = relationsWithClock(timers);
+  await c.relations.struckFirst("Theo");
+  c.time.at += MIN;
+  await c.relations.struckFirst("Theo");
+  await c.relations.strikeMissed("Theo");
+  assert.equal(await costOfTheirHit(c), 7);
+});
+
+mockedTest("a missed strike with none claimed writes nothing", async (timers) => {
+  const { relations } = relationsWithClock(timers);
+  await relations.strikeMissed("Theo");
+  assert.equal(relations.book.get("Theo"), null);
 });

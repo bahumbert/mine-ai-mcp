@@ -3,7 +3,7 @@ import test from "node:test";
 import type { HurtBy } from "../runtime-events.ts";
 import { testPersona } from "../testing.ts";
 import { newRelation } from "./record.ts";
-import { band, drifted, hitCount, scoredRow, withHit, withScoreEvent } from "./score.ts";
+import { band, drifted, hitCount, killerOf, scoredRow, withHit, withKill, withScoreEvent, withSettle, withStrike } from "./score.ts";
 import type { Relation, Scoring } from "./types.ts";
 
 const H = 3_600_000;
@@ -300,6 +300,58 @@ test("hits are counted over the last 10 minutes of their own times", () => {
 test("the note keeps the last 50 hit times", () => {
   const r = hitBy(at(0), Array.from({ length: 51 }, (_, i) => blow(0, t0 + i)));
   assert.deepEqual([r.hitTimes.length, r.hitTimes[0], r.hitTimes.at(-1)], [50, t0 + 1, t0 + 50]);
+});
+
+const hurtAt = (partner: string, lastHurt: number | null): Relation => ({ ...at(0), partner, lastHurt });
+
+test("the killer is the partner whose hit is the latest within 5 s before the death", () => {
+  const s = scoringOf();
+  const death = t0 + MIN;
+  assert.equal(killerOf([hurtAt("Theo", death - 5_000)], death, s), "Theo");
+  assert.equal(killerOf([hurtAt("Theo", death - 5_001)], death, s), null);
+  assert.equal(killerOf([hurtAt("Theo", death)], death, s), "Theo");
+  assert.equal(killerOf([hurtAt("Theo", death + 1)], death, s), null, "a hit after the death did not kill");
+  assert.equal(killerOf([hurtAt("Theo", death - 100), hurtAt("Ayla", death - 40), hurtAt("Vex", death - 70)], death, s), "Ayla");
+  assert.equal(killerOf([hurtAt("Theo", null)], death, s), null, "never hit");
+  assert.equal(killerOf([], death, s), null);
+});
+
+test("a kill costs 30 times sensitivity, half when I struck first, and joins the grudge and the ledger", () => {
+  const { relation, delta } = withKill(at(0), t0, scoringOf());
+  assert.deepEqual([delta, relation.score, relation.grudge, relation.ledger], [-30, -30, 30, [{ kind: "killed", delta: -30, why: "killed you", at: t0 }]]);
+  assert.equal(withKill(at(0), t0, scoringOf({ sensitivity: 1.5 })).delta, -45);
+  const struck = { ...at(0), struckAt: t0 };
+  assert.deepEqual([withKill(struck, t0 + 5 * MIN, scoringOf()).delta, withKill(struck, t0 + 5 * MIN + 1, scoringOf()).delta], [-15, -30]);
+});
+
+test("a kill at the floor applies nothing, owes nothing more and is still remembered", () => {
+  const { relation, delta } = withKill({ ...at(-100), grudge: 33 }, t0, scoringOf());
+  assert.ok(Object.is(delta, 0), "no negative zero");
+  assert.deepEqual([relation.score, relation.grudge, relation.ledger.map((e) => [e.kind, e.delta])], [-100, 33, [["killed", 0]]]);
+});
+
+test("a settle gives half of what was owed back, rounded, never past dislike, and empties that much of the grudge", () => {
+  // score, grudge, owed (the grudge when the fight ended) -> delta, score, grudge
+  for (const [score, grudge, owed, expected] of [[-70, 35, 35, [18, -52, 0]], [-25, 70, 70, [5, -20, 0]], [-70, 50, 35, [18, -52, 15]], [-70, 20, 35, [10, -60, 0]]] as const) {
+    const { relation, delta } = withSettle({ ...at(score), grudge }, t0, scoringOf(), owed);
+    assert.deepEqual([delta, relation.score, relation.grudge], expected, `${score}, ${grudge} owing ${owed}`);
+    assert.deepEqual(relation.ledger, [{ kind: "settled", delta, why: "got back at them", at: t0 }]);
+  }
+});
+
+test("a settle drifts the score first", () => {
+  const { relation, delta } = withSettle({ ...at(-60), grudge: 40 }, t0 + 4 * H, scoringOf());
+  assert.deepEqual([delta, relation.score], [20, -20]);
+});
+
+test("I struck first when their last hit is older than 5 min, or there was none", () => {
+  const s = scoringOf();
+  const struckAt = (r: Relation) => withStrike(r, t0 + 10 * MIN, s).struckAt;
+  assert.equal(struckAt(at(0)), t0 + 10 * MIN);
+  assert.equal(struckAt({ ...at(0), lastHurt: t0 + 5 * MIN }), null, "their hit is exactly 5 min old: I answer it");
+  assert.equal(struckAt({ ...at(0), lastHurt: t0 + 5 * MIN - 1 }), t0 + 10 * MIN);
+  const answering = { ...at(0), lastHurt: t0 + 9 * MIN, struckAt: t0 };
+  assert.equal(withStrike(answering, t0 + 10 * MIN, s), answering, "an earlier claim of mine stands");
 });
 
 test("a hit, a kill and a settle cannot be scored as a plain event", () => {

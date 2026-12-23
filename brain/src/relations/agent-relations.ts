@@ -9,6 +9,7 @@ import { memoryNote, relationContextPrefix, relationNotesQuery, type Memory, typ
 import type { ChatDecision, ChatInput, Mind } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
+import type { CombatEvent, FightEnd } from "../runtime-events.ts";
 import type { SkillContext } from "../skills.ts";
 import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
@@ -21,7 +22,7 @@ import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
 import { newRelation } from "./record.ts";
-import { drifted, hitCount, hitRow, isHit, newScoredRows, scoringOf, withHit } from "./score.ts";
+import { drifted, hitCount, hitRow, isHit, killerOf, killRow, newScoredRows, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
 import { reachOf } from "./trading.ts";
 import type { ItemCount, Relation, RelationEvent, TradeEvent } from "./types.ts";
 
@@ -74,6 +75,14 @@ export class AgentRelations {
   private lastLookAt = -Infinity;
   private lastRequestCheckAt = -Infinity;
   private readonly moods: ObeyMoods;
+  /** My latest death read (wall ms): an older hit did not kill me again, and a fight that ended around it settles nothing. */
+  private diedAt = -Infinity;
+  /** The fights that ended with something owed, per partner (lower case), until no death can still have cut them; lost on a restart (the grudge is not). */
+  private readonly pendingSettles = new Map<string, { readonly partner: string; readonly endedAt: number; readonly owed: number }>();
+  /** When the combat events of the previous read were applied (wall ms). */
+  private readAt = -Infinity;
+  /** Per partner (lower case), `struckAt` as it stood before the latest fight with them began. */
+  private readonly struckBefore = new Map<string, number | null>();
 
   constructor(private readonly deps: AgentRelationsDeps) {
     const { persona, log } = deps;
@@ -234,14 +243,92 @@ export class AgentRelations {
   hurt(h: HurtBy): Promise<void> {
     if (!isHit(h)) return Promise.resolve();
     const now = this.now();
+    return this.scoreFight(h.attacker, `the hit by ${h.attacker}`, (r) => withHit(r, h, now, this.book.scoring), (next, delta) => hitRow(next, h, delta));
+  }
+
+  /**
+   * The hits, deaths and fight ends of one read, applied in their order, then the settlings that are due; called at
+   * every read, with no event too. It never rejects.
+   */
+  async combat(events: readonly CombatEvent[]): Promise<void> {
+    const previousReadAt = this.readAt;
+    this.readAt = this.now();
+    for (const event of events) {
+      if (event.kind === "hurt") await this.hurt(event.hurt);
+      else if (event.kind === "death") await this.died(event.at);
+      else await this.fought(event);
+    }
+    await this.settleDue(previousReadAt);
+  }
+
+  /** Whether a death at `diedAt` cut the fight that ended at `endedAt`: the kill window, either side of the end. */
+  private cutByDeath(endedAt: number, diedAt: number): boolean {
+    return Math.abs(diedAt - endedAt) <= this.book.scoring.score.hit.killerSeconds * 1000;
+  }
+
+  /** My death: a fight it cut settles nothing, and whoever hit me last within the kill window, and since my death before it, pays for it. */
+  private async died(at: number): Promise<void> {
+    const since = this.diedAt;
+    this.diedAt = at;
+    for (const [key, settling] of this.pendingSettles) {
+      if (this.cutByDeath(settling.endedAt, at)) this.pendingSettles.delete(key);
+    }
+    const thisLife = this.book.records().filter((r) => r.lastHurt !== null && r.lastHurt > since);
+    const killer = killerOf(thisLife, at, this.book.scoring);
+    if (killer === null) return;
+    await this.scoreFight(killer, `that ${killer} killed me`, (r) => withKill(r, at, this.book.scoring), killRow);
+  }
+
+  /**
+   * The end of a fight of mine: with no hit landed and a living target, the first strike it claimed is taken back. With
+   * one, or the target dead, what they owe now is to be settled, unless my death ended it (one read later says so too).
+   */
+  private async fought(end: FightEnd): Promise<void> {
+    if (end.hitsLanded === 0 && end.outcome !== "target_died") return this.strikeMissed(end.target, end.at);
+    if (end.outcome === "bot_died" || this.cutByDeath(end.at, this.diedAt)) return;
+    const owed = this.book.get(end.target)?.grudge ?? 0;
+    if (owed > 0) this.pendingSettles.set(end.target.toLowerCase(), { partner: end.target, endedAt: end.at, owed });
+  }
+
+  /** Settles the fights whose window for a death had closed by the previous read: this one holds every death inside it. */
+  private async settleDue(previousReadAt: number): Promise<void> {
+    for (const [key, { partner, endedAt, owed }] of this.pendingSettles) {
+      if (previousReadAt - endedAt <= this.book.scoring.score.hit.killerSeconds * 1000) continue;
+      this.pendingSettles.delete(key);
+      const now = this.now();
+      await this.scoreFight(partner, `that I got back at ${partner}`, (r) => withSettle(r, now, this.book.scoring, owed), settleRow);
+    }
+  }
+
+  /** One change a fight makes to the score, saved and journaled with the row `row` makes of it; a failure is logged. */
+  private scoreFight(partner: string, what: string, change: (r: Relation) => { readonly relation: Relation; readonly delta: number }, row: (next: Relation, delta: number) => RelationEvent): Promise<void> {
     let delta = 0;
-    return this.book.update(h.attacker, (r) => {
-      const scored = withHit(r, h, now, this.book.scoring);
+    return this.book.update(partner, (r) => {
+      const scored = change(r);
       delta = scored.delta;
       return scored.relation;
     })
-      .then((next) => this.deps.journal(hitRow(next, h, delta)))
-      .catch((error: unknown) => this.deps.log(`could not note the hit by ${h.attacker}: ${String(error)}`));
+      .then((next) => this.deps.journal(row(next, delta)))
+      .catch((error: unknown) => this.deps.log(`could not note ${what}: ${String(error)}`));
+  }
+
+  /** My fight with this partner begins: I struck first unless they hit me lately. What stood before is kept for `strikeMissed`. */
+  async struckFirst(partner: string): Promise<void> {
+    const now = this.now();
+    await this.book.update(partner, (r) => {
+      this.struckBefore.set(partner.toLowerCase(), r.struckAt);
+      return withStrike(r, now, this.book.scoring);
+    }).catch((error: unknown) => this.deps.log(`could not note that I struck ${partner}: ${String(error)}`));
+  }
+
+  /** A fight with them ended with no hit landed: the strike it claimed is taken back, a claim made after `endedAt` stays. */
+  async strikeMissed(partner: string, endedAt: number = this.now()): Promise<void> {
+    const key = partner.toLowerCase();
+    if (!this.struckBefore.has(key)) return;
+    await this.book.update(partner, (r) => {
+      const before = this.struckBefore.get(key) ?? null;
+      return r.struckAt === before || (r.struckAt !== null && r.struckAt > endedAt) ? r : { ...r, struckAt: before };
+    }).catch((error: unknown) => this.deps.log(`could not take back my strike on ${partner}: ${String(error)}`));
   }
 
   /** How many times this partner hit me inside the count window, now. */

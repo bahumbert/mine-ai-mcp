@@ -36,6 +36,9 @@ function fightLeft(fight: FightEvidence): string {
 /** How close the walk up to a target ends, as `go_to_player` stops (`follow.ts` `COME_RANGE`). */
 const WALK_UP_RANGE = 2;
 
+/** A step stopped before any fight began: it says so, as no `fight_ended` will. */
+const STOPPED_UNFOUGHT = { status: "stopped", hitsLanded: 0 } as const;
+
 /** The walk up to a fight's target: taken (how far they were, what it opened to get out), or the step's end. */
 type WalkUp = { readonly distance: number; readonly opened: string } | { readonly end: SkillResult };
 
@@ -44,7 +47,7 @@ type WalkUp = { readonly distance: number; readonly opened: string } | { readonl
  * `target_farther_than`: past it no fight could go on. `refusal` stays the reason whenever the walk does not happen.
  */
 async function walkUpToTarget(context: SkillContext, player: string, refusal: string, why: string): Promise<WalkUp> {
-  const stopped: WalkUp = { end: { status: "stopped" } };
+  const stopped: WalkUp = { end: STOPPED_UNFOUGHT };
   const failed = (detail: string): WalkUp => ({ end: { status: "failed", detail } });
   let snapshot: BotSnapshot;
   try {
@@ -87,14 +90,16 @@ export async function fightPlayer(context: SkillContext, step: Extract<Step, { s
     opened = walk.opened;
     outcome = await fight();
   }
-  if (context.signal.aborted) return { status: "stopped" };
+  // A send refused as too far began no fight; any other stopped send may have, and its `fight_ended` then says what it landed.
+  if (context.signal.aborted) return outcome.code === "FIGHT_TARGET_FAR" ? STOPPED_UNFOUGHT : { status: "stopped" };
   const fought = evidenceOf(outcome.result);
+  const landed = fought === null ? {} : { hitsLanded: fought.hitsLanded };
   if (outcome.status === "succeeded") {
     const ended = fought === null ? `fought ${step.player}` : `${fightLeft(fought)}. How it ended: ${fought.reason}`;
-    return { status: "done", detail: `${walked}${ended}${opened}` };
+    return { status: "done", detail: `${walked}${ended}${opened}`, ...landed };
   }
   const left = fought === null ? "" : `; ${walked}${fightLeft(fought)}`;
-  return { status: "failed", detail: `${outcome.error ?? `fight_player ${outcome.status}`}${left}${opened}` };
+  return { status: "failed", detail: `${outcome.error ?? `fight_player ${outcome.status}`}${left}${opened}`, ...landed };
 }
 
 /** Drops the mark on a player and ends the fight with them, if one runs. */

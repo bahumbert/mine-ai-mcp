@@ -192,7 +192,7 @@ export class StepRunner {
       if (work.situation !== null) delete work.situation.canStart;
       // A kind a trade owes all of is no scaffold block while the step runs (a route may place it); get_items does the same for what it fetches.
       const held = [...heldKinds(this.host.relations?.trades.owed() ?? [], snapshot.inventory)];
-      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await withMaterialsKept(options.runtime, held, () => runStep(decision.step, context));
+      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await withMaterialsKept(options.runtime, held, () => this.runClaimingStrike(decision.step, context));
       after = await options.runtime.status().then((current) => this.recordReading(current), () => null);
       // A step that sent no action (a wait) has no cancelled action to betray a death: only its last read can.
       if (after !== null && actions.length === 0) death.sample(after);
@@ -234,40 +234,22 @@ export class StepRunner {
   }
 
   /**
-   * A step's end with no situation on the stack: an open gate of a pen the bot stands next to, or in, is shut (the watch's `shut`). A walk
-   * to it moved the bot, so its place is read again and the step ends where the bot stands. Then the gate a step left open inside its pen
-   * is named (the watch's `leftOpen`). Returns that place and the line.
+   * Runs the step. A `fight_player` step claims the first strike on its target, taken back when it ends with no hit
+   * landed (a refused start writes no `fight_ended`). A stopped step that may have fought says no count: its
+   * `fight_ended` does.
    */
-  private async endGates(context: SkillContext, work: Work, after: BotSnapshot | null): Promise<{ after: BotSnapshot | null; left: string | null }> {
-    const { options } = this.host;
-    if (work.situation !== null || after === null) return { after, left: null };
-    let at: BotSnapshot | null = after;
-    if (await this.gates.shut(context, this.host.memory.pens, after, options.log) === "walked") {
-      at = await options.runtime.status().then((current) => this.recordReading(current), () => at);
+  private async runClaimingStrike(step: Step, context: SkillContext): Promise<SkillResult> {
+    const { relations } = this.host;
+    if (step.skill !== "fight_player" || relations === null) return runStep(step, context);
+    await relations.struckFirst(step.player);
+    let missed = true;
+    try {
+      const result = await runStep(step, context);
+      missed = result.status === "stopped" ? result.hitsLanded === 0 : (result.hitsLanded ?? 0) === 0;
+      return result;
+    } finally {
+      if (missed) await relations.strikeMissed(step.player);
     }
-    return { after: at, left: at === null ? null : await this.gates.leftOpen(context, this.host.memory.pens, at, options.log) };
-  }
-
-  /** The step's pen, picked from the status at its start (spec D3), logged once: `step pen: <key> (<kind>)` or `step pen: none`. */
-  private pickPen(step: Step, place: BotSnapshot): PenPick {
-    const pen = penForStep(this.host.memory.pens, step, { position: place.position, dimension: place.dimension });
-    this.host.options.log(pen === null ? "step pen: none" : `step pen: ${penKey(pen)} (${pen.animal ?? "any kind"})`);
-    return { key: pen === null ? null : penKey(pen) };
-  }
-
-  /** The step's pen as the agent keeps it now: the note of the pen its key names, null with none. */
-  private penOf(pick: PenPick): KnownPen | null {
-    return pick.key === null ? null : this.host.memory.pens.find((kept) => penKey(kept) === pick.key) ?? null;
-  }
-
-  /** Saves the step's pen (a pen given becomes the step's from now on), or drops the step's pen by its key when none is given. */
-  private async rememberPen(pick: PenPick, kept: KnownPen | null): Promise<boolean> {
-    if (kept !== null) {
-      pick.key = penKey(kept);
-      return this.host.memory.savePen(kept);
-    }
-    const picked = this.penOf(pick);
-    return picked === null ? true : this.host.memory.dropPen(picked);
   }
 
   /**

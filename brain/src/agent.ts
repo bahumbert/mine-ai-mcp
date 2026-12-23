@@ -309,9 +309,9 @@ export class Agent {
    */
   private async readChat(unreadable: boolean): Promise<boolean> {
     try {
-      const { messages, hurts } = await this.options.runtime.readEvents();
+      const { messages, hurts, combat } = await this.options.runtime.readEvents();
       // The hits are scored first, so a raised hit's relation line already shows them. A failed status read loses that read's hits (logged, not retried).
-      const scored = Promise.all(hurts.map((hurt) => this.relations?.hurt(hurt)));
+      const scored = Promise.resolve(this.relations?.combat(combat));
       void this.situations.raiseHits(hurts, scored).catch((error: unknown) => this.options.log(`could not raise the hits of this read (not retried): ${String(error)}`));
       for (const message of messages) if (takeMessage(this.chatHost, message)) this.wakeChat?.();
       return false;

@@ -274,13 +274,13 @@ export type SkillResult =
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
     readonly site?: string;
     readonly light?: LightOutcome;
+    /** For a `fight_player` whose fight began (a failed result too): the hits it landed; absent when none began. */
+    readonly hitsLanded?: number;
   }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
-  /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
-  /** `bill`: a refused build or improve gives its whole bill (and sign), which the step's record keeps; its work keeps the items' names until a build is done (`Work.billed`). `stageBill`: the bill of the stage a staged build was refused for (and its sign): the build starts once this is carried. */
-  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[] }
-  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
-  | { readonly status: "stopped"; readonly light?: LightOutcome };
+  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly hitsLanded?: number }
+  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). `hitsLanded` 0: a `fight_player` stopped before any fight began. */
+  | { readonly status: "stopped"; readonly light?: LightOutcome; readonly hitsLanded?: 0 };
 
 type BuildStep = Extract<Step, { skill: "build" }>;
 

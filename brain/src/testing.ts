@@ -1,12 +1,8 @@
 import { sleepMs } from "./wall-timers.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
-import { type KnowledgeRead } from "./runtime-client.ts";
-import type { SurfaceArea } from "./runtime-types.ts";
-import { fakeSurface } from "./test-support/fake-surface.ts";
-import { BodyStopped } from "./runtime-stopped.ts";
-import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, PlotRequest, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
-import { bareDimension } from "./land/plots.ts";
-import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
+import type { KnowledgeRead } from "./runtime-client.ts";
+import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
+import { hurtsOf, type CombatEvent } from "./runtime-events.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
 import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./testing-places.ts";
@@ -148,6 +144,8 @@ export class FakeRuntime implements BotRuntime {
   inbox: PlayerMessage[] = [];
   /** `hurt_by` events the next `readEvents` hands over. */
   hurtEvents: HurtBy[] = [];
+  /** Deaths and fight ends the next `readEvents` hands over after those hits; a hit that comes later than one goes here too. */
+  combatEvents: CombatEvent[] = [];
   /** Wait slices each tool stays pending before it succeeds. */
   durations: Partial<Record<ForegroundTool, number>> = {};
   /** Tools that settle as failed with this error. */
@@ -723,10 +721,11 @@ export class FakeRuntime implements BotRuntime {
 
   async readEvents(): Promise<RuntimeEvents> {
     const messages = this.inbox;
-    const hurts = this.hurtEvents;
+    const combat: CombatEvent[] = [...this.hurtEvents.map((hurt) => ({ kind: "hurt" as const, hurt })), ...this.combatEvents];
     this.inbox = [];
     this.hurtEvents = [];
-    return { messages, hurts };
+    this.combatEvents = [];
+    return { messages, hurts: hurtsOf(combat), combat };
   }
 
   /** Notes saved with `note_save`, oldest first; a test may seed them to stand for an earlier run. */

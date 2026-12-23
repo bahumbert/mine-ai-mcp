@@ -1,4 +1,4 @@
-// The score of a partner: drift back to the first impression, events scaled by temperament, hits costed by the health they took, and the words of a band.
+// The score of a partner: drift back to the first impression, events scaled by temperament, what a fight costs and gives back, and the words of a band.
 import type { Persona } from "../persona.ts";
 import type { HurtBy } from "../runtime-events.ts";
 import { type Band, MINUTE_MS, type Relation, type Repeats, type ScoreEvent, type ScoreInput, type RelationEvent, type ScoreKind, type ScoreSettings, type Scoring, type Temperament } from "./types.ts";
@@ -59,6 +59,9 @@ function withRepeatTimes(repeats: Repeats, kind: RepeatedKind, times: readonly n
   return kind === "trade_done" ? { ...repeats, trade_done: times } : { ...repeats, gift_received: times };
 }
 
+/** The ledger with one more line, the newest `ledgerSize` kept. */
+const appended = (ledger: readonly ScoreEvent[], line: ScoreEvent, s: Scoring): readonly ScoreEvent[] => [...ledger, line].slice(-s.score.ledgerSize);
+
 /** The delta an input asks for before clamping to the score range; null when it cannot be scored. */
 function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): number | null {
   const { sensitivity, forgiveness } = s.temperament;
@@ -91,7 +94,7 @@ export function withScoreEvent(r: Relation, e: ScoreInput, now: number, s: Scori
   const next = repeated === null ? drift : { ...drift, repeats: withRepeatTimes(drift.repeats, repeated, [...priorRepeats, now]) };
   if (priorRepeats.length > 0 && delta === 0) return { ...next, score };
   const event: ScoreEvent = { kind: e.kind, delta, why: e.why, at: now, ...(e.tradeId !== undefined && { tradeId: e.tradeId }) };
-  return { ...next, score, ledger: [...next.ledger, event].slice(-s.score.ledgerSize) };
+  return { ...next, score, ledger: appended(next.ledger, event, s) };
 }
 
 /** A thorns hit is my own swing coming back, so it is no hit of theirs. */
@@ -104,10 +107,10 @@ function answersMyStrike(r: Relation, at: number, s: Scoring): boolean {
   return r.struckAt !== null && at >= r.struckAt && at - r.struckAt <= s.score.hit.firstStrikeMinutes * MINUTE_MS;
 }
 
-/** The points a hit asks for: the health it took times `pointsPerHealth` and sensitivity, less when it answers my own strike. */
-function hitCost(r: Relation, hit: HurtBy, s: Scoring): number {
-  const share = answersMyStrike(r, hit.at, s) ? s.score.hit.startedShare : 1;
-  return Math.round(s.score.hit.pointsPerHealth * (hit.lost ?? 0) * s.temperament.sensitivity * share);
+/** `points` as this character feels them: times sensitivity, less when they answer my own strike. */
+function fightCost(r: Relation, points: number, at: number, s: Scoring): number {
+  const share = answersMyStrike(r, at, s) ? s.score.hit.startedShare : 1;
+  return Math.round(points * s.temperament.sensitivity * share);
 }
 
 /** Drifts the score to `now`, then takes `cost` points off it; what the score range lets through joins the grudge. */
@@ -125,7 +128,7 @@ function withLoss(r: Relation, cost: number, now: number, s: Scoring): { relatio
 function withHitLine(ledger: readonly ScoreEvent[], line: ScoreEvent, s: Scoring): readonly ScoreEvent[] {
   if (line.delta === 0) return ledger;
   const last = ledger.at(-1);
-  if (last?.kind !== "hurt" || line.at - last.at >= s.score.hit.mergeSeconds * 1000) return [...ledger, line].slice(-s.score.ledgerSize);
+  if (last?.kind !== "hurt" || line.at - last.at >= s.score.hit.mergeSeconds * 1000) return appended(ledger, line, s);
   const why = last.why === line.why ? line.why : "hit you";
   return [...ledger.slice(0, -1), { ...last, why, delta: last.delta + line.delta, at: Math.max(last.at, line.at) }];
 }
@@ -140,15 +143,67 @@ export function hitCount(r: Relation, now: number, s: Scoring): number {
 /** A hit from this partner: it costs by the health it took, and its time is kept (a hit that took none still counts). */
 export function withHit(r: Relation, hit: HurtBy, now: number, s: Scoring): { relation: Relation; delta: number } {
   if (!isHit(hit)) return { relation: r, delta: 0 };
-  const { relation, delta } = withLoss(r, hitCost(r, hit, s), now, s);
+  const { relation, delta } = withLoss(r, fightCost(r, s.score.hit.pointsPerHealth * (hit.lost ?? 0), hit.at, s), now, s);
   const ledger = withHitLine(relation.ledger, { kind: "hurt", delta, why: hitWhy(hit), at: hit.at }, s);
   const hitTimes = [...hitTimesWithin(r, hit.at, s), hit.at].slice(-s.score.hit.countKept);
   return { relation: { ...relation, ledger, hitTimes, lastHurt: hit.at }, delta };
 }
 
+/** Who killed me at `deathAt`: the partner whose last hit is the latest within `killerSeconds` before it, else nobody (never read from the death message). */
+export function killerOf(records: readonly Relation[], deathAt: number, s: Scoring): string | null {
+  const from = deathAt - s.score.hit.killerSeconds * 1000;
+  const lastHit = (r: Relation) => r.lastHurt ?? -Infinity;
+  const hitters = records.filter((r) => lastHit(r) >= from && lastHit(r) <= deathAt);
+  return hitters.sort((a, b) => lastHit(b) - lastHit(a))[0]?.partner ?? null;
+}
+
+const KILL_WHY = "killed you";
+const SETTLE_WHY = "got back at them";
+
+/** They killed me: `killPoints` more, weighed as a hit is; kept in the ledger even when the floor lets nothing through. */
+export function withKill(r: Relation, at: number, s: Scoring): { relation: Relation; delta: number } {
+  const { relation, delta } = withLoss(r, fightCost(r, s.score.hit.killPoints, at, s), at, s);
+  return { relation: { ...relation, ledger: appended(relation.ledger, { kind: "killed", delta, why: KILL_WHY, at }, s) }, delta };
+}
+
+/**
+ * I got back at them: of `owed` (the grudge when my fight ended), `settledShare` returns, never past `dislike` and never
+ * lowering the score, and that much of the grudge is done with; what they did since stays owed.
+ */
+export function withSettle(r: Relation, now: number, s: Scoring, owed: number = r.grudge): { relation: Relation; delta: number } {
+  const drift = drifted(r, now, s.temperament);
+  const settled = Math.min(owed, drift.grudge);
+  const refund = Math.round(settled * s.score.hit.settledShare);
+  const score = Math.min(drift.score + refund, Math.max(drift.score, s.score.bands.dislike));
+  const delta = plain(Math.round(score - drift.score));
+  const ledger = delta === 0 ? drift.ledger : appended(drift.ledger, { kind: "settled", delta, why: SETTLE_WHY, at: now }, s);
+  return { relation: { ...drift, score, grudge: drift.grudge - settled, ledger }, delta };
+}
+
+/** A fight with them begins: I struck first at `now` unless a hit of theirs lies inside the first-strike window. */
+export function withStrike(r: Relation, now: number, s: Scoring): Relation {
+  const answering = r.lastHurt !== null && now - r.lastHurt <= s.score.hit.firstStrikeMinutes * MINUTE_MS;
+  return answering ? r : { ...r, struckAt: now };
+}
+
+/** A journal row of what a fight did to the score, with the unsettled points after it. */
+function fightRow(r: Relation, scoreKind: "hurt" | "killed" | "settled", delta: number, why: string): RelationEvent {
+  return { kind: "relation", event: "scored", partner: r.partner, scoreKind, delta, score: Math.round(r.score), why, grudge: r.grudge };
+}
+
 /** The journal row of one hit, with its own amount (a merged ledger line holds the sum), the count and the grudge. */
 export function hitRow(r: Relation, hit: HurtBy, delta: number): RelationEvent {
-  return { kind: "relation", event: "scored", partner: r.partner, scoreKind: "hurt", delta, score: Math.round(r.score), why: hitWhy(hit), hits: r.hitTimes.length, grudge: r.grudge };
+  return { ...fightRow(r, "hurt", delta, hitWhy(hit)), hits: r.hitTimes.length };
+}
+
+/** The journal row of my death at their hands, with their hit count and the grudge. */
+export function killRow(r: Relation, delta: number): RelationEvent {
+  return { ...fightRow(r, "killed", delta, KILL_WHY), hits: r.hitTimes.length };
+}
+
+/** The journal row of a settled grudge (written with a delta of 0 too). */
+export function settleRow(r: Relation, delta: number): RelationEvent {
+  return fightRow(r, "settled", delta, SETTLE_WHY);
 }
 
 /** The word of a score for prompts only; thresholds from the settings. */
