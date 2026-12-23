@@ -13,6 +13,9 @@ import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
 import { hitSituation } from "./prompt-fixtures.ts";
+import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
+import { ModelQueue } from "./model-queue.ts";
+import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 const signal = new AbortController().signal;
 

@@ -253,6 +253,43 @@ export class StepRunner {
   }
 
   /**
+   * A step's end with no situation on the stack: an open gate of a pen the bot stands next to, or in, is shut (the watch's `shut`). A walk
+   * to it moved the bot, so its place is read again and the step ends where the bot stands. Then the gate a step left open inside its pen
+   * is named (the watch's `leftOpen`). Returns that place and the line.
+   */
+  private async endGates(context: SkillContext, work: Work, after: BotSnapshot | null): Promise<{ after: BotSnapshot | null; left: string | null }> {
+    const { options } = this.host;
+    if (work.situation !== null || after === null) return { after, left: null };
+    let at: BotSnapshot | null = after;
+    if (await this.gates.shut(context, this.host.memory.pens, after, options.log) === "walked") {
+      at = await options.runtime.status().then((current) => this.recordReading(current), () => at);
+    }
+    return { after: at, left: at === null ? null : await this.gates.leftOpen(context, this.host.memory.pens, at, options.log) };
+  }
+
+  /** The step's pen, picked from the status at its start (spec D3), logged once: `step pen: <key> (<kind>)` or `step pen: none`. */
+  private pickPen(step: Step, place: BotSnapshot): PenPick {
+    const pen = penForStep(this.host.memory.pens, step, { position: place.position, dimension: place.dimension });
+    this.host.options.log(pen === null ? "step pen: none" : `step pen: ${penKey(pen)} (${pen.animal ?? "any kind"})`);
+    return { key: pen === null ? null : penKey(pen) };
+  }
+
+  /** The step's pen as the agent keeps it now: the note of the pen its key names, null with none. */
+  private penOf(pick: PenPick): KnownPen | null {
+    return pick.key === null ? null : this.host.memory.pens.find((kept) => penKey(kept) === pick.key) ?? null;
+  }
+
+  /** Saves the step's pen (a pen given becomes the step's from now on), or drops the step's pen by its key when none is given. */
+  private async rememberPen(pick: PenPick, kept: KnownPen | null): Promise<boolean> {
+    if (kept !== null) {
+      pick.key = penKey(kept);
+      return this.host.memory.savePen(kept);
+    }
+    const picked = this.penOf(pick);
+    return picked === null ? true : this.host.memory.dropPen(picked);
+  }
+
+  /**
    * Why the step must not run at all, else null: a give a trade's hand-off must make, or what its requester may not have
    * it let go (`consentRefusal`). The objective's first step also notes what it carried then: above it is its own gain.
    */

@@ -306,8 +306,9 @@ test("no store call is awaited after the first listener, except the frontier's s
   });
   t.after(() => runtime.close());
   // Before the store's reads only what records an event the server says once is attached (before the store opens).
-  // `chat:localChat` is main's recorder of a Localized Chat line (`player-events.ts`).
-  const recorders = new Set(["chat", "chat:localChat", "whisper", "death", "spawn", "health", "respawn", "forcedMove", "entityGone", "heldItemChanged"]
+  // `chat:localChat` is main's recorder of a Localized Chat line; `time` is the hit recorder's wait for a hit's health
+  // drop (both in `player-events.ts`).
+  const recorders = new Set(["chat", "chat:localChat", "whisper", "death", "spawn", "health", "respawn", "forcedMove", "entityGone", "heldItemChanged", "time"]
     .map((event) => `listener ${event}`));
   // The first listener of anything that acts, or watches for an action.
   const firstListener = order.findIndex((entry) => entry.startsWith("listener ") && !recorders.has(entry));

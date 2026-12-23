@@ -1,8 +1,13 @@
 import { sleepMs } from "./wall-timers.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
-import type { KnowledgeRead } from "./runtime-client.ts";
-import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
+import { type KnowledgeRead } from "./runtime-client.ts";
+import type { SurfaceArea } from "./runtime-types.ts";
+import { fakeSurface } from "./test-support/fake-surface.ts";
+import { BodyStopped } from "./runtime-stopped.ts";
+import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, PlotRequest, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import { hurtsOf, type CombatEvent } from "./runtime-events.ts";
+import { bareDimension } from "./land/plots.ts";
+import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
 import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./testing-places.ts";

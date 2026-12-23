@@ -10,8 +10,8 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, hitSituation, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { chatP50, chatWorst, goalP50, goalWorst, hints, hitSituation, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
@@ -200,7 +200,7 @@ test("the pen line follows the home alone: a home with no situation event offers
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
   // Measured at the join into phase5-poc (claude/join-pvp): the hit worst floor is 9450 estimated tokens against
-  // PROMPT_BUDGET.work 10264 then (the room since that join; 10300 since 2026-12-23, the floor not re-measured). At the floor the hit's facts are cut to the kept ones.
+  // PROMPT_BUDGET.work 10264 then (the room since that join; 10446 since 2026-12-23, the floor not re-measured). At the floor the hit's facts are cut to the kept ones.
   const input = workHitWorst();
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
   const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);

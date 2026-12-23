@@ -227,7 +227,7 @@ function holdHurtsForHealth(bot: Bot): { hold(write: PendingHurt["write"]): void
  * Records each hit a player (by hand or by arrow) lands on the bot as `hurt_by`, with the health it took, once that is
  * known; mobs, the environment and self-damage record nothing; returns the stop, which writes the hits still waiting.
  */
-function observeHurts(bot: Bot, data: SqlBotData, guarded: GuardedWrite): () => void {
+function observeHurts(bot: Bot, data: BotDataPoster, guarded: GuardedWrite): () => void {
   const hits = holdHurtsForHealth(bot);
   const onDamage = (packet: DamagePacket) => {
     if (packet.entityId !== bot.entity?.id) return;
