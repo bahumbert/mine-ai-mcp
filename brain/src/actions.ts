@@ -104,6 +104,14 @@ export const stepSchema = z.discriminatedUnion("skill", [
   }),
   z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), caves: z.enum(["avoid", "accept"]).optional(), ignore_claims: ignoreClaims }),
   z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
+  // Asks a bot of this brain for items out of its chest (spec 2026-12-23-collab-s2a-chests D3): the whisper `say` asks, the answer comes later.
+  z.strictObject({
+    skill: z.literal("ask_chest"),
+    owner: playerName,
+    op: z.literal("take"),
+    items: z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(64) })).min(1).max(2),
+    say: z.string().min(1).max(100),
+  }),
   // Several at once (live 2026-10-04: a full inventory took 20 steps of dropping one item each); one item still reads.
   z.strictObject({
     skill: z.literal("drop_item"),
@@ -285,7 +293,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "ask_chest", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight",
 ] as const satisfies readonly SkillName[];
 
 /** The two fight skills of the default menu, named apart for the pvp-choices bench's arms. */
@@ -293,7 +301,7 @@ export const FIGHT_SKILL_NAMES = ["fight_player", "call_off_fight"] as const sat
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
 export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
-  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
+  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, ask_chest: { finishesInPlace: true }, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {}, wait: {},
@@ -340,6 +348,7 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<id>"}  ("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore) walk that way past the edge of the land you know (4 chunks of 16 blocks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; get_items itself goes to a block you know of; sheep need only be in sight and get_items hunts their drops (zombie: a hunt step); for a biome such as plains, it stops once one is in reach); it does not set off toward water you have seen unless you carry a boat (it then crosses by boat); you stay where it ends, so fetch or build there, or go back`;
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
+    case "ask_chest": return `{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<whisper>"}  ask them for items from their chest`;
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry: into your own chest within ${CHEST_REACH} blocks when one has room and does not hold a full stack of that item yet, else buried in a small hole beside you (lost, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all ${INVENTORY_SLOTS} inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once`;
     case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory: at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it); intermediate items (planks, sticks) are crafted automatically; it never gathers the item's other materials`;
@@ -387,7 +396,8 @@ function stanceUsage({ name, combat }: CombatStance): string {
  * are the same step, and a list's order does not matter.
  */
 export function stepKey(step: Step): string {
-  const amounts = new Set(["count", "chunks", "distance"]);
+  // `say` is free model text (ask_chest's whisper): a reworded ask is the same step, as a recount is.
+  const amounts = new Set(["count", "chunks", "distance", "say"]);
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map((entry) => JSON.stringify(canonical(entry))).sort();
     if (value === null || typeof value !== "object") return value;
@@ -419,6 +429,7 @@ export function describeStep(step: Step): string {
     case "explore": return `explore ${step.chunks} chunks ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`;
     case "collect_block": return `collect ${step.count} ${step.block}`;
     case "give_item": return `give ${step.count} ${step.item} to ${step.player}`;
+    case "ask_chest": return `ask ${step.owner} for ${step.items.map((entry) => `${entry.count} ${entry.item}`).join(" and ")} out of their chest`;
     case "drop_item": return `drop ${dropEntries(step).map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")}`;
     case "store_items": return `store ${step.items.map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")} at home`;
     case "craft_item": return `craft ${step.count} ${step.item}`;

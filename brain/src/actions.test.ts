@@ -11,6 +11,28 @@ import { CHEST_FETCH_RANGE } from "./gathering/limits.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
 
+test("ask_chest's schema takes one or two kinds of item, a count of 1 to 64 each, a whisper of 1 to 100 characters, and take only", () => {
+  const accepts = (items: unknown, say: string = "hi", op: string = "take"): boolean => stepSchema.safeParse({ skill: "ask_chest", owner: "Ayla", op, items, say }).success;
+  assert.equal(accepts([{ item: "bread", count: 3 }, { item: "oak_log", count: 2 }]), true, "two kinds");
+  assert.equal(accepts([{ item: "bread", count: 3 }, { item: "oak_log", count: 2 }, { item: "dirt", count: 1 }]), false, "three kinds are refused");
+  assert.equal(accepts([]), false, "one kind at least");
+  assert.equal(accepts([{ item: "bread", count: 0 }]), false, "a count of 0 is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }]), true, "a count of 1");
+  assert.equal(accepts([{ item: "bread", count: 64 }]), true, "a count of 64");
+  assert.equal(accepts([{ item: "bread", count: 65 }]), false, "a count of 65 is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }], ""), false, "an empty whisper is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "x".repeat(100)), true, "a whisper of 100 characters");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "x".repeat(101)), false, "a whisper of 101 characters is refused");
+  assert.equal(accepts([{ item: "bread", count: 1 }], "hi", "put"), false, "put is a later task's");
+});
+
+test("two asks of the same items that differ only in their whisper, or in count, are the same step for the failed-twice guard", () => {
+  const ask = (say: string, count: number) => stepSchema.parse({ skill: "ask_chest", owner: "Ayla", op: "take", items: [{ item: "bread", count }], say });
+  assert.equal(stepKey(ask("Could I take 3 bread?", 3)), stepKey(ask("Any bread to spare, Ayla?", 3)), "the wording is free");
+  assert.equal(stepKey(ask("Could I take 3 bread?", 3)), stepKey(ask("Could I take 6 bread?", 6)), "the amount is free");
+  assert.notEqual(stepKey(ask("hi", 3)), stepKey(stepSchema.parse({ skill: "ask_chest", owner: "Finn", op: "take", items: [{ item: "bread", count: 3 }], say: "hi" })), "the owner tells the asks apart");
+});
+
 test("the get_items line names the word food and is no longer than it was before it did (plan 2026-12-16-l6-food-first Task 2)", () => {
   const usage = skillUsage("get_items", "europe");
   assert.ok(usage.includes('item "food" gets the nearest food there is'), usage);

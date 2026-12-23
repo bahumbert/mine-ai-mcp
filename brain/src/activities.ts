@@ -160,6 +160,7 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "sleep":
     case "dig_shelter": return "sheltering";
     case "give_item":
+    case "ask_chest":
     case "combat_stance":
     case "recover_items":
     case "drop_item":
@@ -196,6 +197,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   craft_item: ["crafting", "cooking"],
   get_items: ["woodcutting", "mining", "digging", "foraging", "crafting", "cooking"],
   give_item: ["trading"],
+  ask_chest: [],
   recover_items: [],
   drop_item: [],
   store_items: [],

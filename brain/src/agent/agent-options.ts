@@ -7,6 +7,7 @@ import type { TillFacts } from "../farming/site.ts";
 import type { LocalizedChat } from "../llm-mind.ts";
 import type { Mind } from "../mind.ts";
 import type { Persona } from "../persona.ts";
+import type { ChestBoard } from "../relations/chest-board.ts";
 import type { TradeBoard } from "../relations/board.ts";
 import type { BotRuntime } from "../runtime-client.ts";
 import type { SpeakerBudget } from "../speaker-budget.ts";
@@ -35,6 +36,8 @@ export interface AgentOptions {
   readonly stopWords?: readonly string[];
   /** The trade board shared by the agents of one process: a trade between two of them is made on the proposer's terms. Absent: every partner is outside the brain. */
   readonly tradeBoard?: TradeBoard;
+  /** The chest board of this process: the asks between its bots for items out of their chests. Absent: no bot is asked through it. */
+  readonly chestBoard?: ChestBoard;
   /** The server's Localized Chat, when the brain is told it runs: talk carries its range, and a call may be shouted. */
   readonly localizedChat?: LocalizedChat;
   readonly log: (line: string) => void;

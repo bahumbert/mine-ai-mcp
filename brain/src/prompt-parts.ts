@@ -470,7 +470,7 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
 export interface OfferedLines {
   readonly useOn?: boolean;
   readonly pen?: boolean;
-  readonly breed?: boolean;
+  readonly breed?: boolean; readonly askChest?: boolean; // ask_chest: offered once its chat tier answers (plan 2026-12-23-collab-s2a-chests Task 12)
 }
 
 /** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */

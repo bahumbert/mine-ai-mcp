@@ -10,7 +10,9 @@ import { abandonHouse } from "./building/abandon-house.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
+import type { ChestBoard } from "./relations/chest-board.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
+import { askChest } from "./skills/ask-chest.ts";
 import type { AnimalUse, KnownFarm, KnownHerd, KnownPen } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
@@ -108,6 +110,8 @@ export interface SkillContext {
   readonly claims?: readonly SignClaimFact[];
   /** The character's own username: areas it owns are its own builds. */
   readonly self?: string;
+  /** The asks of the bots of this brain for items out of their chests (spec 2026-12-23-collab-s2a-chests D4); absent: no bot of the brain is asked. */
+  readonly chestBoard?: ChestBoard;
   /**
    * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
    * `true` (a body stopped a build) and `{ now: true }` (a fact that asks something of a player) are narrated at once
@@ -303,6 +307,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "explore": return await explore(context, step, why);
       case "collect_block": return await collectBlock(context, step, why);
       case "give_item": return await giveItem(context, step.player, step.item, step.count);
+      case "ask_chest": return await askChest(context, step);
       case "drop_item": return await dropItems(context, step, why);
       case "store_items": return await storeItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);

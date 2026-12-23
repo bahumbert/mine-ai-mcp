@@ -7,6 +7,7 @@ import { readLocalizedChat } from "./chat-range.ts";
 import { ConversationBudget, maxConversations } from "./conversation/controller.ts";
 import { LlmMind, type LocalizedChat } from "./llm-mind.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
+import { ChestBoard } from "./relations/chest-board.ts";
 import { TradeBoard } from "./relations/board.ts";
 import { VillageBoard, type VillagePeer } from "./village/board.ts";
 import { ModelQueue, MODEL_QUEUE_FILE, startStaggered } from "./model-queue.ts";
@@ -195,6 +196,7 @@ async function main(): Promise<void> {
   // yet: the live asking of a move's partner is Task 5b's (the board then answers `not_best_friend` for every move where the partner would be the mover).
   const villageBoard = new VillageBoard({ startMinutes: personas[0]!.settings.relations.startMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
   const villagePeer: VillagePeer = { bestFriend: () => null };
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: personas[0]!.settings.relations.score.requestAnswerMinutes });
   const budget = new ConversationBudget(maxConversations(values["max-conversations"]));
   const stopWords = parseStopWords(values["stop-words"] ?? env("MINE_AI_STOP_WORDS"));
   if (stopWords.length > 0) console.log(`stop words: ${stopWords.map((word) => JSON.stringify(word)).join(", ")}`);
@@ -224,7 +226,7 @@ async function main(): Promise<void> {
       const log = (line: string) => console.log(`${new Date().toISOString()} [${persona.id}] ${line}`);
       const fixedOthers = otherAgentsFor(persona.username, usernames, values["other-agent"] ?? []);
       const otherAgents = new OtherAgents(persona.username, fixedOthers, otherAgentsFile ?? null, { log });
-      villageBoard.join(persona.username, villagePeer);
+      villageBoard.join(persona.username, villagePeer); chestBoard.join(persona.username);
       const agent = new Agent({
         persona,
         runtime: runtimes[index]!,
@@ -235,7 +237,7 @@ async function main(): Promise<void> {
         everyone,
         speakerBudget,
         stopWords,
-        tradeBoard,
+        tradeBoard, chestBoard,
         conversations: { budget, modelFree: () => queue.freeFor(persona.id), waitForModel: (ms, signal) => queue.freeWithin(persona.id, ms, AbortSignal.any([signal, shutdown.signal])) },
         ...(localizedChat !== undefined && { localizedChat }),
         log,
