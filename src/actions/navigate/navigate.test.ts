@@ -928,7 +928,8 @@ test("a route with no path is planned once more with the common block the bot ca
     hurtingRetries.push(options.hurtingDropRetry);
     attempts++;
     if (attempts === 1) {
-      readAtFirstEnd = (options.hurtingDropRetry as () => boolean)();
+      const retry = options.hurtingDropRetry;
+      readAtFirstEnd = typeof retry === "function" ? retry({ held: false }) : retry;
       return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
     }
     bot.entity.position.set(5.5, 64, 0.5);
@@ -953,7 +954,7 @@ async function retryOptOutAfterPreferredSpent(carried: Record<string, number>) {
   const action = createNavigateAction(bot, fakeNavigation, dependencies(async (options) => {
     useUntil(preferred, 0);
     const option = options.hurtingDropRetry;
-    reads.push(typeof option === "function" ? option() : option);
+    reads.push(typeof option === "function" ? option({ held: false }) : option);
     return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
   }));
   await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });

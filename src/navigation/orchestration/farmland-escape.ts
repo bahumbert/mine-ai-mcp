@@ -4,7 +4,7 @@ import type { MovementKind, PlannedStep, RoutePlan } from "../movements/movement
 import type { MovementPolicy } from "../movements/policy.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { blockKey, type BlockPosition, type NavigationObservation, samePosition, type WorldView } from "../world/world.js";
-import type { NavigationCalculationFailure } from "./process-events.js";
+import { isHeld, type HurtingDropRetry, type NavigationCalculationFailure } from "./process-events.js";
 
 /** The moves that come down on their cell from above or by a jump. A walk or a step up onto farmland tramples nothing. */
 const LANDS_FROM_ABOVE: ReadonlySet<MovementKind> = new Set(["jump", "sprint_jump", "parkour", "drop", "bucket_drop", "downward"]);
@@ -29,11 +29,17 @@ export class FarmlandLastResort {
 
   /**
    * Whether a failed search is owed one more that may land on farmland; the permission then opens. `allowed` is the
-   * caller's word on its costly last resorts (`hurtingDropRetry`): it says no while it still has a harmless way to try.
+   * caller's word on its costly last resorts (`hurtingDropRetry`), given the failure's `held`: it says no while it still has a
+   * harmless way to try.
    */
-  openFor(failure: NavigationCalculationFailure, feet: BlockPosition, goal: string, allowed?: boolean | (() => boolean)): boolean {
+  openFor(
+    failure: NavigationCalculationFailure,
+    feet: BlockPosition,
+    goal: string,
+    allowed?: boolean | HurtingDropRetry,
+  ): boolean {
     if (this.#state !== "unused" || failure.kind !== "no_path" || !failure.search.refusedFarmland) return false;
-    if (typeof allowed === "function" ? !allowed() : allowed === false) return false;
+    if (typeof allowed === "function" ? !allowed({ held: isHeld(failure) }) : allowed === false) return false;
     this.#state = "open";
     this.#first = { failure, feet, goal };
     return true;

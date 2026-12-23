@@ -18,6 +18,8 @@ import type { MovementFailure, NavigationFailure, NavigationOutcome } from "./or
 import type { BlockPosition } from "./world/world.js";
 import {
   describeCalculationFailure,
+  type HurtingDropRetry,
+  isHeld,
   type NavigationArrival,
   type NavigationArrivalResult,
   type NavigationCalculationFailureEvent,
@@ -65,6 +67,8 @@ export type NavigationResult =
       readonly oneBreath?: true;
       /** Set when the route ended because no path (or no usable partial route) was found, whatever was carried. */
       readonly calculationFailed?: true;
+      /** Set when the search ran out without going more than five blocks from the start: the bot is held where it stands (`isHeld`). */
+      readonly held?: true;
       /** Set when the route or the movement itself failed (no path, no progress, a movement that failed), not a stop, a lost tool or a bad goal. */
       readonly routeFailed?: true;
       /** Set when the caller's route admission refused the route (`route-admission.ts`): the reason is the caller's text, and no recovery (climb, swim, boat) may replace it. */
@@ -120,7 +124,7 @@ export interface NavigateOptions {
    * harmless alternative to try. A function is read when one would arm (its answer then, not at the start of the run);
    * `false` or a function returning `false` refuses them.
    */
-  readonly hurtingDropRetry?: boolean | (() => boolean);
+  readonly hurtingDropRetry?: boolean | HurtingDropRetry;
   /**
    * Opts this route out of the runtime's registered step field.
    *
@@ -264,6 +268,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(outcome.kind === "failed" && (outcome.failure.kind === "no_path" || outcome.failure.kind === "search_limit") && {
       calculationFailed: true as const,
       closest: outcome.failure.kind === "no_path" ? outcome.failure.closest.position : outcome.failure.limit.closest.position,
+      ...(isHeld(outcome.failure) && { held: true as const }),
     }),
   };
 }

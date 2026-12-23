@@ -19,6 +19,7 @@ import { describeAbort } from "./orchestration/describe-abort.js";
 import { createNavigator, type NavigationRequest, type Navigator } from "./orchestration/navigator.js";
 import type { NavigationEvidence, NavigationFailure, NavigationOutcome } from "./orchestration/outcome.js";
 import type { NavigationEvent } from "./telemetry/index.js";
+import type { MemoryWorld } from "./world/memory-world.js";
 
 const evidence = (unrestoredPassages: NavigationEvidence["unrestoredPassages"] = []) =>
   ({ unrestoredPassages }) as unknown as NavigationEvidence;
@@ -342,11 +343,21 @@ test("the public route forwards hurting opt-out and preserves only observed land
   assert.equal(plain.hurtingDrops, undefined, "no receipt before takeoff");
 });
 
+/** What a supported scene differs in: the server's tick rate, the planner's world, the bot's fake cells and floor, and the bot's start (the floor at y 63 by default). */
+interface SupportedScene {
+  readonly ticksPerSecond?: number;
+  readonly world?: MemoryWorld;
+  readonly start?: Vec3;
+  readonly groundY?: number | null;
+  readonly cells?: Record<string, string>;
+}
+
 /** Exercise the public wrapper and actual navigator on a supported floor. */
-function supportedNavigation(observe?: (event: NavigationEvent, bot: ReturnType<typeof createFakeBot>["bot"]) => void) {
+function supportedNavigation(observe?: (event: NavigationEvent, bot: ReturnType<typeof createFakeBot>["bot"]) => void, scene: SupportedScene = {}) {
   const clock = createFakeClock({ mode: "mocked" });
-  const { bot } = createFakeBot({ clock, position: new Vec3(0.5, 63, 0.5), simulatePhysics: true });
-  const world = flatWorld();
+  const { bot } = createFakeBot({ clock, position: scene.start ?? new Vec3(0.5, 63, 0.5), simulatePhysics: true,
+    groundY: scene.groundY, cells: scene.cells, server: { ticksPerSecond: scene.ticksPerSecond ?? 20 } });
+  const world = scene.world ?? flatWorld();
   const port = mineflayerBotSurface(bot);
   const events: NavigationEvent[] = [];
   const policies = new Set<ReturnType<typeof createMovementPolicy>>();
@@ -560,5 +571,97 @@ async function elapsedAcrossWallStep(legMs: number, wallStepMs: number): Promise
 test("elapsedMs ignores backwards and forwards wall-clock steps on short and long routes", async () => {
   for (const [legMs, wallStepMs] of [[3_000, -800], [200, -800], [3_000, 1_200]] as const) {
     assert.equal(await elapsedAcrossWallStep(legMs, wallStepMs), legMs);
+  }
+});
+
+/** A search that ran out with nothing placed, whose farthest visited cell is `farthestVisited` blocks from its start. */
+const noPathReaching = (farthestVisited: number): NavigationOutcome => ({
+  kind: "failed",
+  failure: {
+    kind: "no_path",
+    search: { visited: 1, generated: 1, computeMs: 0, queued: 0, slices: 1, farthestVisited },
+    closest: { position: { x: 0, y: 63, z: 0 }, heuristic: 1, routeCost: 0, basis: "best_heuristic_search_node" },
+  },
+  evidence: evidence(),
+});
+
+/** A search that timed out before it went anywhere: the limit, not the search's exhaustion, ended it. */
+const timedOutAtStart: NavigationOutcome = {
+  kind: "failed",
+  failure: {
+    kind: "search_limit",
+    search: { visited: 1, generated: 1, computeMs: 500, queued: 0, slices: 1, farthestVisited: 0 },
+    limit: { kind: "search_time", limit: 500, observed: 500, closest: { position: { x: 0, y: 63, z: 0 }, heuristic: 1, routeCost: 0, basis: "best_heuristic_search_node" } },
+  },
+  evidence: evidence(),
+};
+
+test("a stopped route is held when its search never went more than five blocks from the start, and a timed-out search is not", async () => {
+  for (const [farthest, held] of [[0, true], [5, true], [6, false]] as const) {
+    const result = await runNavigation(fakeNavigator(() => noPathReaching(farthest)).navigator, request);
+    assert.equal(result.status === "stopped" && result.held, held || undefined, `farthest visited ${farthest}`);
+  }
+  const timedOut = await runNavigation(fakeNavigator(() => timedOutAtStart).navigator, request);
+  assert.equal(timedOut.status === "stopped" && timedOut.held, undefined, "a timed-out search is not held");
+});
+
+/** The flat floor with air up to y 72 and one stone block at y 70: a bot on it stands 8 blocks over the ground, with no way down. */
+function pillarWorld(): MemoryWorld {
+  const world = flatWorld();
+  for (let x = -5; x <= 5; x += 1)
+    for (let z = -5; z <= 5; z += 1)
+      for (let y = 66; y <= 72; y += 1) world.load({ x, y, z }, { stateId: 0 });
+  world.load({ x: 0, y: 70, z: 0 }, { stateId: 1 });
+  return world;
+}
+
+/** The pillar's cells for the fake bot's own physics: stone at y 62 over x and z -5..5 and the block at (0, 70, 0), no ground plane. */
+function pillarCells(): Record<string, string> {
+  const cells: Record<string, string> = { "0,70,0": "stone" };
+  for (let x = -5; x <= 5; x += 1)
+    for (let z = -5; z <= 5; z += 1) cells[`${x},62,${z}`] = "stone";
+  return cells;
+}
+
+/** The pillar scene: the planner's world and the fake's cells describe the same block, the bot stands on it at y 71. */
+function pillarScene(ticksPerSecond?: number): SupportedScene {
+  return { ticksPerSecond, world: pillarWorld(), groundY: null, cells: pillarCells(), start: new Vec3(0.5, 71, 0.5) };
+}
+
+for (const rate of [20, 10] as const) {
+  test(`a bot on one block 8 over the ground, with nothing to build with, is held at ${rate} ticks a second`, async () => {
+    const run = supportedNavigation(undefined, pillarScene(rate));
+    using _clock = run.clock.install();
+    assert.equal(run.bot.blockAt(new Vec3(1, 70, 0))?.name, "air", "the fake has no stone beside the block");
+    const result = await run.clock.settle(run.start(), 3_000);
+    assert.equal(result.status === "stopped" && result.held, true);
+    const { x, y, z } = run.bot.entity.position;
+    assert.deepEqual([x, y, z], [0.5, 71, 0.5], "the body never moved");
+    assert.equal(run.left("physicsTick"), 0);
+    assert.equal(run.world.listenerCount, 0);
+  });
+}
+
+test("the escape's hurting retry is asked with held as the failed search has it: held on the pillar, not held after a search that went 10 blocks", async () => {
+  const live = { health: 20, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 } };
+  const rows = [
+    { scene: pillarScene(), goal: exactBlockGoal({ x: 2, y: 63, z: 0 }), held: true },
+    { scene: { start: new Vec3(-4.5, 63, 0.5) }, goal: exactBlockGoal({ x: -5, y: 70, z: 0 }), held: false },
+  ];
+  for (const { scene, goal, held } of rows) {
+    const asked: boolean[] = [];
+    const run = supportedNavigation(undefined, scene);
+    using _clock = run.clock.install();
+    const result = await run.clock.settle(runNavigation(run.navigator, {
+      movements: createMovementPolicy({ hurtingDropNow: () => live }),
+      goal,
+      escape: true,
+      hurtingDropRetry: (failed) => {
+        asked.push(failed.held);
+        return false;
+      },
+    }), 3_000);
+    assert.deepEqual(asked, [held], `the retry asked with held ${held}`);
+    assert.equal(result.status === "stopped" && result.held, held || undefined);
   }
 });
