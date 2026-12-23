@@ -26,7 +26,7 @@ export interface ControllerDeps {
   readonly persona: Persona;
   readonly mind: Mind;
   readonly budget: ConversationBudget;
-  /** Whether the model queue has a free slot: openings and gists are skipped, never queued. */
+  /** Whether bot chat may start a model call now (`ModelQueue.freeFor`): an opening that finds it false is skipped, never queued. */
   readonly modelFree: () => boolean;
   /** Resolves true once a model slot is free within `ms`, false on time-out or abort; absent: a gist does not wait. */
   readonly waitForModel?: (ms: number, signal: AbortSignal) => Promise<boolean>;

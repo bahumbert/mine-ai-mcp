@@ -41,7 +41,7 @@ export interface ModelCall {
   readonly model: string;
   /** The whole call, the time held by the brain's model queue included. */
   readonly ms: number;
-  /** Of `ms`, the time the attempts waited for a model slot (`ModelQueue`, spec 2026-10-19), the rounds' waits summed; absent when the queue holds nothing or the slots are unknown. */
+  /** Of `ms`, the time the attempts waited for a model slot (`ModelQueue`, spec 2026-10-19; a slot taken back adds the model time thrown away), the rounds' waits summed; absent when the queue holds nothing or the slots are unknown. */
   readonly waitMs?: number;
   /** The turns sent, repair round included. */
   readonly turns: readonly ChatTurn[];

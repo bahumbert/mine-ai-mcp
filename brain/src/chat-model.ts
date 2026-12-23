@@ -14,13 +14,17 @@ export interface ChatReply {
   readonly replyTokens?: number | null;
   /** The context window the model ran with: configured, or read from Ollama; null when unknown. */
   readonly contextTokens: number | null;
-  /** Milliseconds the call was held by the brain's model queue (`ModelQueue`) before it ran; set by the queue only, absent when its slots are unknown. */
+  /**
+   * Milliseconds from the ask to the start of the attempt that answered, by the brain's model queue (`ModelQueue`): the
+   * time held, and for a call taken back the model time thrown away. Set by the queue only; absent when its slots are unknown.
+   */
   readonly waitMs?: number;
 }
 
 /**
- * Which share of the model server's slots a call may use (the brain's model queue, spec 2026-11-18 D1): `chat` is the
- * chat tier's reply to a person's line and may use the slots kept for it; `shared` is every other call.
+ * Which share of the model server's slots a call may use (the brain's model queue, spec 2026-12-23-chat-lane D1, D3):
+ * `chat` is the chat tier's reply (a person's line, another bot's line, narration, conversation), bot chat among them held
+ * to a cap; `shared` is every other call (goals, work, signs, the order check) and takes any idle slot.
  */
 export type ModelLane = "chat" | "shared";
 
@@ -30,6 +34,13 @@ export interface CompleteOptions {
   readonly priority?: number;
   /** The lane the call runs in; absent is `shared`. */
   readonly lane?: ModelLane;
+  /**
+   * A person's line to the bot or to everyone: it takes any idle slot, outside the bot chat cap (spec 2026-12-23-chat-lane
+   * D2). Present only when true.
+   */
+  readonly urgent?: boolean;
+  /** Never taken back for a person's line (the work call that decides a situation). Present only when true. */
+  readonly keep?: boolean;
 }
 
 /**

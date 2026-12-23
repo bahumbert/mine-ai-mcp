@@ -34,9 +34,10 @@ const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--
   --model-slots      How many model calls the server runs at once (Ollama's OLLAMA_NUM_PARALLEL; default: env MODEL_SLOTS,
                      else unknown). Once known, a call takes a slot before it is sent and waits in the brain beyond them, so
                      the model timeout covers inference only; the monitor's "Model queue" panel shows how many wait.
-  --chat-slots       How many of the model slots are kept for replies to a person's line (default: env MODEL_CHAT_SLOTS, else 1
-                     with 2 or more slots, else 0). Every other call runs on the rest; a reply may also use an idle slot.
-                     Needs --model-slots, and fewer than the slots (else the brain refuses to start, [BAD_CHAT_SLOTS]).
+  --chat-slots       The most model slots bot chat (narration, another bot's line, conversation) may hold at once (default: env
+                     MODEL_CHAT_SLOTS, else 1 with 2 or more slots, else 0). Work and goals use any idle slot; a person's line
+                     too, and with none idle takes one back. Needs --model-slots, and fewer than the slots (else the brain
+                     refuses to start, [BAD_CHAT_SLOTS]).
                      Lanes order the calls of this one brain process.
   --stop-words       Comma list of words (default: env MINE_AI_STOP_WORDS, else none): a line that is only one of them (the
                      names it holds and its punctuation left out; "stop it" may be a word) stops the work of its speaker
@@ -203,7 +204,7 @@ async function main(): Promise<void> {
   const queueLog = (line: string): void => console.log(`${new Date().toISOString()} [queue] ${line}`);
   const chatSlots = chatSlotsFor(slots, values["chat-slots"], env("MODEL_CHAT_SLOTS"), queueLog);
   const queue = new ModelQueue({ slots, chatSlots, file: firstLog === undefined ? null : join(dirname(dirname(dirname(firstLog.path))), MODEL_QUEUE_FILE), log: queueLog });
-  if (slots !== null) queueLog(`model slots: ${slots}, ${chatSlots} kept for chat`);
+  if (slots !== null) queueLog(`model slots: ${slots}, bot chat at most ${chatSlots}`);
   const localizedChat = readLocalizedChat(env);
   if (localizedChat !== undefined) console.log(`localized chat: talk carries ${localizedChat.range} blocks`);
   const minds = createMinds(bots.map((bot) => bot.persona), brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);

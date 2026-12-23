@@ -95,15 +95,15 @@ export class LlmMind implements Mind {
    * token), sent as one text that every repair round repeats; the first reply teaches the calibration. The lane and the
    * order of the call come from its tier, and for the chat tier from the line (`tierCall`, `model-lanes.ts`).
    */
-  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string } = {}): Promise<T> {
-    const { line, badReplyFallback, event } = extras;
+  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; readonly decidesSituation?: boolean } = {}): Promise<T> {
+    const { line, badReplyFallback, event, decidesSituation } = extras;
     const tokens = budgetFor(tier, this.calibration.window(model.name));
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], tokens, this.calibration.charsPerToken(model.name));
     const budget: PromptBudgetUse = { tokens, estimated: fitted.estimated, shrunk: fitted.shrunk, overBudget: fitted.overBudget };
     const condition = parts.find((part) => part.key === "condition")?.render(0);
     const learn = (promptTokens: number | null, contextTokens: number | null) => this.calibration.learn(model.name, system.length + fitted.text.length, promptTokens, contextTokens);
-    // The lane and the order of this call go with every round of it (`model-ask.ts` knows none).
-    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, tierCall(tier, line)) };
+    // The lane and the order of this call go with every round of it (`model-ask.ts` knows none), as does "never taken back" for the call that decides a situation.
+    const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, { ...tierCall(tier, line), ...(decidesSituation === true ? { keep: true } : {}) }) };
     return ask(laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...call, budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn, badReplyFallback });
   }
 
@@ -272,7 +272,7 @@ export class LlmMind implements Mind {
       if (reply.done !== undefined) return this.finishDone(input, reply.done);
       if (reply.give_up !== undefined) return { kind: "give_up", reason: reply.give_up };
       throw new Error(`answer with "step", "done" or "give_up"`);
-    }, { event: input.situation?.info.kind });
+    }, { event: input.situation?.info.kind, decidesSituation: input.situation?.deciding });
   }
 
   async chooseObjective(input: GoalInput, signal: AbortSignal): Promise<ChosenObjective> {

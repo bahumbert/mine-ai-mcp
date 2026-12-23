@@ -18,7 +18,7 @@ import { peerRegionsInput } from "./runtime-regions.ts";
 
 export { vanillaItemFamilies };
 export type { PlotRefusal, SeededPlot };
-export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, testScoring, type ReplyCounts } from "./testing-model.ts";
+export { testPersona, untrustingPersona, ScriptedModel, scriptedMind, until, steppedClocks, movedClocks, tick, controlledModel, listenerCounted, testScoring, type ReplyCounts } from "./testing-model.ts";
 
 /** A one-level recipe for the fake crafting planner: `makes` items per application. */
 export interface FakeRecipe {

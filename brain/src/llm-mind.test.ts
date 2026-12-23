@@ -10,7 +10,7 @@ import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
-import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
+import { controlledModel, FakeRuntime, ScriptedModel, scriptedMind, testPersona, tick, untrustingPersona } from "./testing.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
@@ -162,7 +162,7 @@ test("the chat tier reads a fenced JSON reply as an answer plus a route", async 
   assert.match(chat.requests[0]?.[1]?.content ?? "", /Steve says in chat, naming you: "yo Ayla stick with me"/u);
 });
 
-test("the chat tier asks in the chat lane at 0 for a person's addressed line, 1 for a person's line to everyone, and in the shared lane at 2 for an agent's line", async () => {
+test("the chat tier asks in the chat lane at 0 for a person's addressed line (urgent), 1 for a person's line to everyone (urgent), and in the chat lane at 2 for an agent's line", async () => {
   const { chat, mind } = scriptedMind();
   const reply = { say: "", route: "ignore", request: "", spoken_to: ["everyone"], asks: "anything" };
   chat.reply(reply, reply, reply, reply);
@@ -170,7 +170,13 @@ test("the chat tier asks in the chat lane at 0 for a person's addressed line, 1 
   await mind.chat(chatInput("anyone got bread?", false), signal);
   await mind.chat({ ...chatInput("Ayla, hello", true), message: { username: "Steve", channel: "whisper", message: "psst", addressed: false } }, signal);
   await mind.chat({ ...chatInput("Ayla, hello", true), fromAgent: true }, signal);
-  assert.deepEqual(chat.options, [{ lane: "chat", priority: 0 }, { lane: "chat", priority: 1 }, { lane: "chat", priority: 0 }, { lane: "shared", priority: 2 }]);});
+  assert.deepEqual(chat.options, [
+    { lane: "chat", priority: 0, urgent: true },
+    { lane: "chat", priority: 1, urgent: true },
+    { lane: "chat", priority: 0, urgent: true },
+    { lane: "chat", priority: 2 },
+  ]);
+});
 
 test("the chat tier sees her pen's census as a line, and no line without a pen note", async () => {
   const { chat, mind } = scriptedMind();
@@ -1873,16 +1879,16 @@ test("a model that reports no wait leaves waitMs out of the row", async () => {
   assert.equal(calls[0]?.waitMs, undefined);
 });
 
-test("each tier asks the model queue with its lane and priority: chat on a person's line 0 or 1, conversation and narrate 3, goal and work 4 (all shared)", async () => {
+test("each tier asks the model queue with its lane and priority: a person's line urgent at 0 or 1, conversation 3 and narrate 1 in the chat lane, goal and work 4 (shared)", async () => {
   const models = scriptedMind();
   models.chat.reply({ say: "Hi!", route: "talk", request: "" });
   await models.mind.chat(chatInput("hello"), signal);
-  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0 }]);
+  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0, urgent: true }]);
 
   models.chat.reply({ gist: "They talked." }, { say: "" });
   await models.mind.sumUpConversation({ persona: testPersona(), others: ["Theo"], topic: "the mine", lines: [] }, signal);
   await models.mind.narrate({ persona: testPersona(), objective: "make a farm", outcome: "progress", detail: "tilling", history: [] }, signal);
-  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0 }, { lane: "shared", priority: 3 }, { lane: "shared", priority: 3 }]);
+  assert.deepEqual(models.chat.options, [{ lane: "chat", priority: 0, urgent: true }, { lane: "chat", priority: 3 }, { lane: "chat", priority: 1 }]);
 
   models.action.reply({ done: "ok" });
   await models.mind.next(workInput("give Steve 5 oak_log"), signal);
@@ -2134,16 +2140,45 @@ function timedModel(name: string, replies: { readonly text: string; readonly wai
   };
 }
 
+/** A work call of a bedtime situation: the one that decides it, or a later step of the work it pushed. */
+function bedtimeInput(deciding: boolean): WorkInput {
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  return workInput("sleep", { situation: { info, view, objective: null, running: null, deciding } });
+}
+
+test("a person's line takes back a later step of a situation's work, never the call that decides the situation", async () => {
+  for (const [deciding, takeBacks] of [[true, 0], [false, 1]] as const) {
+    const logs: string[] = [];
+    const queue = new ModelQueue({ slots: 2, chatSlots: 1, file: null, log: (line) => logs.push(line) });
+    const server = controlledModel();
+    const models = scriptedMind();
+    const mind = new LlmMind({ chat: models.chat, action: queue.track(server.model, "bo"), planner: models.planner });
+    const ada = queue.track(server.model, "ada");
+    const busy = ada.complete([], signal, { keep: true });
+    const stop = new AbortController();
+    const step = assert.rejects(mind.next(bedtimeInput(deciding), stop.signal), /done with it/u);
+    const line = ada.complete([], signal, { lane: "chat", priority: 0, urgent: true });
+    await tick();
+    assert.equal(logs.length, takeBacks, `deciding ${deciding}`);
+    stop.abort(new Error("done with it"));
+    await step;
+    await server.drain();
+    await Promise.all([busy, line]);
+    assert.equal(queue.inFlight(), 0, `deciding ${deciding}`);
+  }
+});
+
 test("a work call raised by a situation records its event and rounds", async () => {
   const models = scriptedMind();
   const calls: ModelCall[] = [];
   const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
   models.action.reply("not json", { done: "slept" });
-  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
-  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
-  await mind.next(workInput("sleep", { situation: { info, view, objective: null, running: null, deciding: true } }), signal);
+  await mind.next(bedtimeInput(true), signal);
   assert.equal(calls[0]?.event, "bedtime");
   assert.deepEqual(calls[0]?.rounds, { repairs: 1, sendBacks: 0, reasons: [] });
+  const keptShared = { lane: "shared", priority: 4, keep: true } as const;
+  assert.deepEqual(models.action.options, [keptShared, keptShared], "a situation question is never taken back, in any of its rounds");
 });
 
 test("an own-goal call answered at once has no event, rounds or waitMs", async () => {
