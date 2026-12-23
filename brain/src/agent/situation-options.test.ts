@@ -807,7 +807,7 @@ test("the home fact names the home record, not a nearer own house; the night clo
 test("a hit keeps who hit and how, the hostiles beside and the relation line for the shrink floor, each only when there is one", () => {
   const relation = "You and Bob: 40, you like Bob.";
   const kept = (near: readonly string[], line: string | null) => view({
-    info: { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: "arrow", kind: "arrow", near: [...near], relation: line } },
+    info: { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: "arrow", kind: "arrow", near: [...near], relation: line, hits: 0, minutes: 10 } },
     snapshot: snapshot({ health: 17, foes: ["Bob"] }), night: false,
   }).kept;
   assert.deepEqual(kept(["zombie"], relation), ["Bob hit you (arrow, by arrow)", "a zombie was beside you", relation]);
@@ -815,6 +815,19 @@ test("a hit keeps who hit and how, the hostiles beside and the relation line for
   assert.deepEqual(kept(["zombie"], null), ["Bob hit you (arrow, by arrow)", "a zombie was beside you"]);
   assert.deepEqual(kept([], null), ["Bob hit you (arrow, by arrow)"]);
   assert.deepEqual(view({ info: { kind: "hit", cause: "Bob hit you", raisedAt: 0 }, night: false }).kept, [], "no hit fact, nothing to keep");
+});
+
+test("a hit states how many times the attacker hit in the window, in the facts and the shrink floor; no line at 0 hits", () => {
+  const hit = (hits: number) => view({
+    info: { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: "arrow", kind: "arrow", near: [], relation: null, hits, minutes: 10 } },
+    snapshot: snapshot({ health: 17, foes: ["Bob"] }), night: false,
+  });
+  const line = (count: number) => `Bob has hit you ${count} ${count === 1 ? "time" : "times"} in the last 10 minutes`;
+  assert.deepEqual(hit(3).facts.slice(0, 2), ["Bob hit you (arrow, by arrow)", line(3)]);
+  assert.ok(hit(3).kept.includes(line(3)), "the floor keeps the count");
+  assert.ok(hit(1).facts.includes(line(1)), "one hit reads as one time");
+  assert.equal(hit(0).facts.some((fact) => fact.includes("has hit you")), false, "no hit in the window: no line");
+  assert.equal(hit(0).kept.some((fact) => fact.includes("has hit you")), false, "no hit in the window: no line at the floor either");
 });
 
 test("night, respawn and low health keep no fact at the shrink floor and read as before", () => {

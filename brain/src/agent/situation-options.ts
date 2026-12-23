@@ -364,12 +364,14 @@ function besideList(near: readonly string[]): string {
 }
 
 /**
- * The facts of a hit (spec D7): who hit, how, the hostiles beside, the health, the attacker's relation and the fight the
- * bot is in. `kept` are those a prompt cut to its floor still shows: who hit and how, the hostiles beside and the relation.
+ * The facts of a hit (spec D7): who hit, how, how often inside the count window, the hostiles beside, the health, the
+ * attacker's relation and the fight the bot is in. `kept` are those a prompt cut to its floor still shows: who hit and how,
+ * the count, the hostiles beside and the relation.
  */
 function hitFacts(hit: HitFact | undefined, snapshot: BotSnapshot): Pick<SituationView, "facts" | "kept"> {
   if (hit === undefined) return { facts: [], kept: [] };
   const attack = [`${hit.attacker} hit you (${hit.kind ?? "unknown"}${hit.direct === null ? "" : `, by ${hit.direct}`})`];
+  if (hit.hits > 0) attack.push(`${hit.attacker} has hit you ${hit.hits} ${hit.hits === 1 ? "time" : "times"} in the last ${hit.minutes} minutes`);
   if (hit.near.length > 0) attack.push(`${besideList(hit.near)} ${hit.near.length === 1 ? "was" : "were"} beside you`);
   const health = `your health ${Number(snapshot.health.toFixed(1))}/20`;
   const relation = hit.relation === null ? [] : [hit.relation];

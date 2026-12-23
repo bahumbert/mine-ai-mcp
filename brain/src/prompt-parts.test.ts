@@ -725,7 +725,7 @@ test("level 1 drops the facts and keeps the weigh line and every form", () => {
 
 /** A hit by Bob beside a zombie while `get_items` runs for the gathering goal, Bob already among the foes. */
 function bobHit(): NonNullable<WorkInput["situation"]> {
-  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], relation: "You and Bob: 40, you like Bob." } };
+  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], relation: "You and Bob: 40, you like Bob.", hits: 0, minutes: 10 } };
   const snapshot: BotSnapshot = { ...snapshotWith([]), health: 17, foes: ["Bob"], armourPoints: 0, combat: { melee: null, bow: null, arrows: 0, shield: null } };
   const view = situationView({
     info, snapshot, places: [], objective: gather, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: gather,

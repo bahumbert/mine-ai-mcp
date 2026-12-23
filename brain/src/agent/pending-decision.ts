@@ -20,6 +20,8 @@ export interface DecisionsHost {
   areas(): readonly ProtectedArea[];
   /** The attacker's relation line as the relations write it (spec D7); null without relations. */
   relationLine(partner: string): string | null;
+  /** How many times this partner hit the bot inside the count window, now (0 without relations). */
+  recentHits(partner: string): number;
   runSignal(): AbortSignal;
   wake(): void;
   /** Aborts the work-tier model call in flight, if any: a night or bedtime question just raised makes its answer stale. */

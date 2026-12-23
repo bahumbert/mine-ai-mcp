@@ -582,10 +582,11 @@ function hitWorstSituation(): NonNullable<WorkInput["situation"]> {
 
 /**
  * A hit event (spec D7) by `attacker` with the relation line `relationLine` (null: no relations), `near` hostiles beside
- * the bot, the bot fighting the attacker at 2.7 health, and the running order of the worst case as its objective.
+ * the bot, the bot fighting the attacker at 2.7 health, and the running order of the worst case as its objective. The
+ * attacker has hit 50 times in the window: the longest count line the budget tests measure.
  */
 export function hitSituation(attacker: string, relationLine: string | null, near: readonly string[], boldness: Boldness = "bold"): NonNullable<WorkInput["situation"]> {
-  const hit: HitFact = { attacker, direct: "long_projectile_name".padEnd(30, "x"), kind: "arrow", near: [...near], relation: relationLine };
+  const hit: HitFact = { attacker, direct: "long_projectile_name".padEnd(30, "x"), kind: "arrow", near: [...near], relation: relationLine, hits: 50, minutes: 10 };
   const info: SituationInfo = { kind: "hit", cause: `${attacker} hit you`, raisedAt: 0, hit };
   const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, health: 2.7, foes: [attacker] };
   // The running order is long, so the carry-on option names its 120-character cut (the longest label it can have).

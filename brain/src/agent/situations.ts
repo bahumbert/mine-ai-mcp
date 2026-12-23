@@ -40,6 +40,10 @@ export interface HitFact {
   readonly near: readonly string[];
   /** The attacker's relation line as the relations write it; null without relations. */
   readonly relation: string | null;
+  /** The hits this attacker landed inside the count window, this one included; 0 without relations or with none in it. */
+  readonly hits: number;
+  /** The count window in minutes (the relation score's `hit.countMinutes`). */
+  readonly minutes: number;
 }
 export interface SituationInfo {
   readonly kind: SituationKind;

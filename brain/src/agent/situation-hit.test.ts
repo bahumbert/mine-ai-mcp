@@ -8,7 +8,7 @@ import { workSystemPrompt } from "../llm-mind.ts";
 import { snapshotWith, workP50 } from "../prompt-fixtures.ts";
 import { situationEventPart } from "../prompt-parts.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import type { FakeRuntime } from "../testing.ts";
+import { testPersona, type FakeRuntime } from "../testing.ts";
 import { situationView, type SituationViewInput } from "./situation-options.ts";
 import { reaches, setup, FETCH, CARRY, HOME, ordinary, fightBackEvidence } from "./situation-fixtures.test.ts";
 import type { HitFact, SituationInfo } from "./situations.ts";
@@ -27,7 +27,7 @@ const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
   ...facts,
 });
 const hitInfo = (hit: Partial<HitFact> = {}): SituationInfo => ({
-  kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null, ...hit },
+  kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null, hits: 0, minutes: 10, ...hit },
 });
 const viewOf = (info: SituationInfo, facts: Partial<BotSnapshot> = {}, input: Partial<SituationViewInput> = {}) => situationView({
   info, snapshot: snapshot(facts), places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null,
@@ -109,7 +109,7 @@ test("the model is sent the hit's facts: who, how, the hostiles beside, health, 
     h.runtime.snapshot = { ...h.runtime.snapshot, health: 17, foes: ["Bob"] };
     h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], lost: 3, at: 1 });
     await reaches(clock, () => sent(h).includes("you are fighting: Bob"));
-    assert.ok(sent(h).includes("Bob hit you (player_attack); a zombie was beside you; your health 17/20"));
+    assert.ok(sent(h).includes("Bob hit you (player_attack); Bob has hit you 1 time in the last 10 minutes; a zombie was beside you; your health 17/20"));
     assert.match(sent(h), /You and Bob: -6, /u, "the line the hit just scored, not the one before it");
   } finally { await h.stop(); }
 });
@@ -204,6 +204,40 @@ test("a fight back answer pushes the fight step and stops the running step at a 
   } finally { await h.stop(); }
 });
 
+test("a later call of the hit's work states the count as it is then: the hits taken during the fight are in it", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  fightBackEvidence(h);
+  h.action.reply(FETCH, FIGHT_BOB, HOME);
+  const tools = () => h.runtime.submitted.map((call) => call.tool);
+  const hit = (at: number) => ({ attacker: "Bob", direct: null, kind: "player_attack", near: [], lost: 2, at });
+  try {
+    await h.start();
+    await reaches(clock, () => tools().includes("collect_block"));
+    h.runtime.hurtEvents.push(hit(1));
+    await reaches(clock, () => tools().includes("fight_player"));
+    h.runtime.hurtEvents.push(hit(2), hit(3));
+    await reaches(clock, () => sent(h).includes("Bob has hit you 3 times in the last 10 minutes"));
+  } finally { await h.stop(); }
+});
+
+test("without relations no count line is sent: the hit reads as before", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { settings } = testPersona();
+  const h = setup(clock, { persona: testPersona({ settings: { ...settings, relations: { ...settings.relations, enabled: false } } }) });
+  ordinary(h);
+  h.action.reply(FETCH, CARRY);
+  try {
+    await h.start();
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], lost: 3, at: 1 });
+    await reaches(clock, () => sent(h).includes("Bob hit you (player_attack)"));
+    assert.equal(sent(h).includes("has hit you"), false);
+  } finally { await h.stop(); }
+});
+
 test("a hit on the death blow raises nothing: no decision is asked for a dead bot", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -238,7 +272,7 @@ test("a death ends every hit situation on the stack at once, each one journaled"
   const h = setup(clock);
   // Two pushed hits with no running step: their ending is then complete at once, with no stop to wait for.
   for (const attacker of ["Bob", "Carl"]) {
-    const info: SituationInfo = { kind: "hit", cause: `${attacker} hit you`, raisedAt: 0, hit: { attacker, direct: null, kind: "player_attack", near: [], relation: null } };
+    const info: SituationInfo = { kind: "hit", cause: `${attacker} hit you`, raisedAt: 0, hit: { attacker, direct: null, kind: "player_attack", near: [], relation: null, hits: 0, minutes: 10 } };
     h.stack.push(newWork({ text: `answer ${attacker}`, requester: null, purpose: null }, null, { info, order: null, told: false }, null));
   }
   // One observation of a dead bot, as the status reads make it: the death is seen once and both hits end then.
@@ -322,7 +356,7 @@ test("a planned fight back waits for a model call after a night answer above it:
   using _timers = clock.install();
   const h = setup(clock);
   const goal = ordinary(h);
-  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null } };
+  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: [], relation: null, hits: 0, minutes: 10 } };
   h.stack.push(newWork({ text: "answer Bob", requester: null, purpose: null }, null, { info, order: null, told: false }, { kind: "step", thought: "", step: FIGHT_BOB.step }));
   // Decisions in order: the night's answer, the hit's later view, then the goal's work below.
   h.action.reply(HOME, CARRY, FETCH);
