@@ -27,6 +27,9 @@ export interface StoredClaim extends SignClaim {
   readonly checkedAt: string;
 }
 
+/** A stored claim with `own` set for the reading bot (`SignMemory.all`). */
+export type OwnedClaim = StoredClaim & { readonly own: boolean };
+
 /** Own for `botId`: the owner line names it (usernames are case-insensitive), or it placed the sign. */
 export function isOwnClaim(claim: Pick<StoredClaim, "owner" | "placedBy">, botId: string): boolean {
   return sameOwner(claim.owner, botId) || claim.placedBy === botId;
@@ -207,6 +210,16 @@ export class SignMemory {
   /** Every stored claim, own ones included (the monitor shows them). */
   claims(): readonly StoredClaim[] {
     return this.#claims;
+  }
+
+  /**
+   * Every claim of `dimension`, the bot's own included, each with `own`: the owner line names this bot (`sameOwner`);
+   * who placed the sign does not count (a builder does not own its customer's chests, spec D1).
+   */
+  all(dimension: string): readonly OwnedClaim[] {
+    return this.#claims
+      .filter((claim) => claim.dimension === dimension)
+      .map((claim) => ({ ...claim, own: sameOwner(claim.owner, this.#botId) }));
   }
 
   /** Others' claims in `dimension`: the ones keep-off and the facts use. */

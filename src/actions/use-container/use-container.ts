@@ -1,13 +1,21 @@
 import { containerCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import type { SqlBotData } from "../../bot-data/index.js";
-import { forgetContainerObservation, recordContainerObservation, type ContainerContent } from "../../bot-data/index.js";
+import {
+  containerKey,
+  forgetContainerObservation,
+  recordContainerObservation,
+  type ContainerContent,
+} from "../../bot-data/index.js";
+import { placedContainerByOp } from "../../bot-data/operations/places.js";
 import { createMovements, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
 import type { Position3 } from "../../navigation/world/world.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
 import { chestOpeningObstruction } from "../../world/chest-clearance.js";
+import { chestOwnerOf, containerCells, type Position3 as CellPosition } from "../../world/chest-owner.js";
 import { isLocationOwnedContainer } from "../../world/containers.js";
+import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
@@ -47,6 +55,7 @@ interface TransferBatchExecution {
   readonly compaction: ContainerLayoutAttempt | { readonly kind: "not_attempted" };
 }
 
+type ContainerBlockAt = NonNullable<ReturnType<Bot["blockAt"]>>;
 type InspectRequest = Extract<UseContainerRequest, { readonly operation: "inspect" }>;
 type TransferRequest = Extract<UseContainerRequest, { readonly operation: "deposit" | "withdraw" }>;
 type OrganizeRequest = Extract<UseContainerRequest, { readonly operation: "organize" }>;
@@ -373,6 +382,29 @@ async function organizeResult(
     : { status: "failed", error, target: organizeTarget, container: containerEvidence };
 }
 
+/**
+ * The other owner's name for a container this bot would take things from or put things into (spec D2), or null. The
+ * signs around it are scanned first, so a sign that arrived since the last scan is read; with no claim held the store
+ * is not read at all.
+ */
+async function otherOwnerOf(bot: Bot, data: SqlBotData, block: ContainerBlockAt): Promise<string | null> {
+  await scanSigns(bot);
+  const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
+  if (claims.length === 0) return null;
+  const mine = (cell: CellPosition) =>
+    data.run(placedContainerByOp, { key: containerKey({ dimension: bot.game.dimension, ...cell }), botId: bot.username });
+  const cells = containerCells(block);
+  const placedBySelf = (await Promise.all(cells.map(mine))).every(Boolean);
+  // A container above a cell counts only when another owns it (D1): this bot's own chest stacked on its own does not.
+  const above: CellPosition[] = [];
+  for (const cell of cells) {
+    const upper = bot.blockAt(block.position.offset(cell.x - block.position.x, 1, cell.z - block.position.z));
+    if (!upper || !isLocationOwnedContainer(familyIndexOf(bot), upper.name)) continue;
+    if (chestOwnerOf(claims, [upper.position], [], await mine(upper.position)) !== null) above.push(upper.position);
+  }
+  return chestOwnerOf(claims, cells, above, placedBySelf);
+}
+
 /** One attempt: reach and open the exact container, then do the operation's share of the request still owed. */
 async function attemptContainerUse(
   bot: Bot,
@@ -410,6 +442,13 @@ async function attemptContainerUse(
         error: useContainerOutcomes.unsupportedBlock(block.name),
         target: targetValue,
       };
+    }
+
+    if (request.operation !== "inspect") {
+      const owner = await otherOwnerOf(bot, data, block);
+      if (owner !== null) {
+        return { status: "failed", error: useContainerOutcomes.notYours(block.name, position, owner), target: targetValue };
+      }
     }
 
     const obstruction = chestOpeningObstruction(bot, block.name, position);

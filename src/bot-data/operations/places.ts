@@ -265,6 +265,14 @@ export const recordPlacedContainerOp = defineBotDataOperation<PlacedContainerArg
   },
 );
 
+/** Whether this bot's own placement put the container at `key` down (a row of `placed_containers` with its id). */
+export const placedContainerByOp = defineBotDataOperation<{ readonly key: string; readonly botId: string }, boolean>(
+  "placedContainerBy",
+  (database, args) =>
+    database.prepare("SELECT 1 FROM placed_containers WHERE container_key = ? AND placed_by_bot_id = ?").get(args.key, args.botId) !== undefined,
+  { kind: "read" },
+);
+
 export const forgetContainerOp = defineBotDataOperation<{ readonly key: string }, void>(
   "forgetContainer",
   (database, args) => {

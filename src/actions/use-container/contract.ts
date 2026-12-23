@@ -244,6 +244,11 @@ function batchItemText(result: ContainerTransferResult): string {
 }
 
 export const useContainerOutcomes = {
+  /** Another owner's container (spec D2): the owner's name is JSON-quoted; a line that is not a player name ends at "not yours". */
+  notYours: (block: string, position: { readonly x: number; readonly y: number; readonly z: number }, owner: string) =>
+    `the ${block} at ${position.x} ${position.y} ${position.z} is ${JSON.stringify(owner)}'s, not yours${
+      /^\w{3,16}$/.test(owner) ? ": ask them (ask_chest) and wait for their yes" : ""
+    }`,
   unknownItems: (items: readonly string[]) =>
     `[UNKNOWN_CONTAINER_ITEMS] Minecraft has no item registry entries named: ${itemList(items)}.`,
   unavailable: (operation: "deposit" | "withdraw", item: string, available: number, requested: number) =>

@@ -25,7 +25,7 @@ import { monotonicNow } from "../utils/index.js";
 import { createCombatController } from "../survival/index.js";
 import { serverPacedWallMs } from "../world/world-age.js";
 import { readProtectedRegions } from "../world/protected-regions.js";
-import { readSignClaims } from "../world/claim-provider.js";
+import { readSignClaims, scanSigns } from "../world/claim-provider.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
 import { commitGate, tmpfsDirectory } from "../test-support/bot-data.js";
 import { DEFAULT_SIGN_SETTINGS } from "./sign-watch.js";
@@ -823,6 +823,32 @@ test("the runtime's sign watch reads a claim sign it passes, with the settings i
     await clock.advance(50);
     assert.deepEqual(readSignClaims(bot)?.others("overworld").map(({ owner, kind, min, max }) => ({ owner, kind, min, max })),
       [{ owner: "Tom", kind: "area", min: { x: -1, y: -1, z: -3 }, max: { x: 3, y: 3, z: 1 } }]);
+  } finally {
+    await runtime[Symbol.asyncDispose]();
+  }
+});
+
+test("a sign whose text is written after the watch's last body tick is read by scanSigns at once, with no clock advance", async () => {
+  const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
+  const harness = createFakeBot({ username: "RuntimeBot", position: new Vec3(5, 1, -5), groundY: 0, cells: { "0,1,0": half("lower"), "0,2,0": half("upper"), "1,1,-1": "oak_sign", "1,1,0": "oak_sign" } });
+  const { bot, world, clock } = harness;
+  bot.setMaxListeners(40);
+  const writeSign = (at: Vec3, text: string) => {
+    const sign = bot.blockAt(at)!;
+    sign.setSignText(`${text}\n\n\n`, "\n\n\n");
+    world.setCell(at, { name: "oak_sign", properties: {}, entity: sign.entity! });
+  };
+  writeSign(new Vec3(1, 1, -1), "Tom");
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "runtime-test", scope: { kind: "bot", botId: "runtime-bot" } } },
+    signs: { ...DEFAULT_SIGN_SETTINGS, claim: { ...DEFAULT_SIGN_SETTINGS.claim, radius: 2 } },
+  });
+  try {
+    await clock.advance(50);
+    // Sam's sign goes up beside the same door after the last body tick: only the scan the judge asks for reads it.
+    writeSign(new Vec3(1, 1, 0), "Sam");
+    await scanSigns(bot);
+    assert.ok(readSignClaims(bot)?.others("overworld").some(({ owner }) => owner === "Sam"), "Sam's claim is read by the judge's scan");
   } finally {
     await runtime[Symbol.asyncDispose]();
   }

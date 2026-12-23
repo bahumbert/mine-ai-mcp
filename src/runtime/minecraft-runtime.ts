@@ -2,7 +2,7 @@ import { ProtectedRegionStore } from "../bot-data/protected-regions.js";
 import { regionProviderFor } from "../bot-data/shared-regions.js";
 import { setProtectedRegionsProvider } from "../world/protected-regions.js";
 import { SignMemory } from "../bot-data/sign-claims.js";
-import { setSignClaimsProvider } from "../world/claim-provider.js";
+import { setSignClaimsProvider, setSignScanner } from "../world/claim-provider.js";
 import { attachSignWatch, DEFAULT_SIGN_SETTINGS, type SignSettings } from "./sign-watch.js";
 import type { BlockHighlighter } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
@@ -416,7 +416,10 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
  */
 function attachSignClaims(bot: Bot, memory: SignMemory, settings: SignSettings, resources: AsyncDisposableStack): void {
   setSignClaimsProvider(bot, () => memory);
-  resources.use(attachSignWatch(bot, memory, settings));
+  const watch = resources.use(attachSignWatch(bot, memory, settings));
+  // The chest judge scans the signs around it before it reads the claims (spec D2): the watch's scan, run now.
+  setSignScanner(bot, () => { watch.scanNow(); });
+  resources.defer(() => setSignScanner(bot, null));
 }
 
 /**
