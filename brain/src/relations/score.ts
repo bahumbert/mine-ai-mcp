@@ -65,7 +65,7 @@ export function withHurt(r: Relation, direct: string | null, now: number, s: Sco
   return { ...withScoreEvent(r, { kind: "hurt", why: direct === "arrow" ? "shot you" : "hit you" }, now, s), lastHurt: now };
 }
 
-/** The word of a score for prompts only; thresholds from the settings. */
+/** The word of a score: the prompts' words, and the village offer's friend test (`village/offer.ts`) only; no other code decides by a band. Thresholds from the settings. */
 export function band(score: number, bands: ScoreSettings["bands"]): Band {
   if (score <= bands.enemy) return "enemy";
   if (score <= bands.dislike) return "dislike";

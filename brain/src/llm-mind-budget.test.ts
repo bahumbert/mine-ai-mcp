@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
+import type { ChatInput } from "./mind.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
+import { acceptHint, openOfferLine, villageFactsText, villageInstructions } from "./village/prompts.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
@@ -325,6 +328,80 @@ test("the worst chat prompt with a pen line fits the chat room and keeps the lin
   const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.ok(fitted.text.includes(`Your pen: ${pen}`), "the pen line is not cut");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+});
+
+test("the longest chat prompt with village facts, an open offer and the enemy hint fits the chat room", () => {
+  const proposer = "Ayla_the_builder";
+  const hint = acceptHint("enemy", proposer) ?? "";
+  const facts = villageFactsText(proposer, { home: "temporary", farms: 9, pens: 9 }, { home: "temporary", farms: 9, pens: 9 }, 99_999, "them");
+  const input = { ...chatWorst(), village: { facts, offered: true, proposer, mover: "them" as const, hint } };
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, false, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(fitted.text.includes(`${openOfferLine(proposer, "them")}\n${hint}`), "the offer and its hint are not cut");
+  assert.ok(fitted.text.includes(facts), "the facts line is not cut");
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+});
+
+test("a chat with village state offers the village field, and the reply's decision comes back on the chat decision", async () => {
+  const { chat, mind } = mindOver();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "ok", village: { action: "accept" } });
+  const input = { ...chatP50(), village: { facts: "Living together with Ayla.", offered: true, proposer: "Dirk", mover: "me" as const } };
+  const decision = await mind.chat(input, signal);
+  assert.deepEqual(decision.village, { action: "accept" });
+  assert.ok(chat.requests[0]?.[0]?.content.includes(villageInstructions()), "the system prompt carries the village instructions");
+});
+
+const VILLAGE_OFFER = { facts: "Living together with Dirk.", offered: true, proposer: "Dirk", mover: "me" as const };
+
+/** The raw estimate of the chat prompt (no shrinking): what the village text adds is read from two of these. */
+function rawChat(input: ChatInput, tradeOn: boolean, villageOn: boolean): number {
+  return fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, tradeOn, villageOn), chatParts(input, true), [], Number.POSITIVE_INFINITY, 3.4).estimated;
+}
+
+test("the village text adds at most 210 tokens to the longest chat prompt, with trade on or off (spec D5: about +210 at the longest)", () => {
+  const proposer = "Ayla_the_builder";
+  const facts = villageFactsText(proposer, { home: "temporary", farms: 9, pens: 9 }, { home: "temporary", farms: 9, pens: 9 }, 99_999, "them");
+  const village = { facts, offered: true, proposer, mover: "them" as const, hint: acceptHint("enemy", proposer) ?? "" };
+  const relations = { block: relationsBlock([fullRelationLine("Speaker".padEnd(16, "x"))], []), tradeOn: true };
+  for (const tradeOn of [false, true]) {
+    const base: ChatInput = { ...chatWorst(), ...(tradeOn && { relations }) };
+    const added = rawChat({ ...base, village }, tradeOn, true) - rawChat(base, tradeOn, false);
+    assert.ok(added <= 210, `trade ${tradeOn ? "on" : "off"}: the village text adds ${added} tokens`);
+  }
+});
+
+test("a village answer on a reply held as for someone else comes back on the held reading (the notHers return)", async () => {
+  const { chat, mind } = mindOver();
+  // The first reply names Player3 and the line calls Ayla by name: sent back; the second names Player3 again, held as for them.
+  chat.reply({ spoken_to: ["Player3"], say: "On it.", route: "act", request: "help with the fence", starts_now: true, village: { action: "accept" } });
+  chat.reply({ spoken_to: ["Player3"], say: "On it.", route: "act", request: "help with the fence", starts_now: true, village: { action: "accept" } });
+  const decision = await mind.chat({ ...chatP50(), village: VILLAGE_OFFER }, signal);
+  assert.deepEqual([decision.route, decision.to, decision.village], ["ignore", ["Player3"], { action: "accept" }]);
+  assert.equal(chat.requests.length, 2);
+});
+
+test("a village answer on a reply held to its type comes back on the held type (the typeHold.type return)", async () => {
+  const { chat, mind } = mindOver();
+  const complaint = { spoken_to: ["Ayla"], type: "complaint", say: "On it.", route: "act", request: "level 5 blocks around Steve", starts_now: true };
+  chat.reply(complaint, { ...complaint, type: "request", village: { action: "refuse" } });
+  const message = { username: "Steve", channel: "chat" as const, message: "Ayla, you're destroying someone else's house here", addressed: true };
+  const decision = await mind.chat({ ...chatP50(), message, village: VILLAGE_OFFER }, signal);
+  assert.deepEqual([decision.route, decision.type, decision.village], ["talk", "complaint", { action: "refuse" }]);
+  assert.equal(chat.requests.length, 2);
+});
+
+test("an accept on an act the type check lets through is applied with its route (the last return)", async () => {
+  const { chat, mind } = mindOver();
+  chat.reply({ spoken_to: ["Ayla"], type: "request", say: "On it.", route: "act", request: "collect 3 dirt", starts_now: true, village: { action: "accept" } });
+  const decision = await mind.chat({ ...chatP50(), village: VILLAGE_OFFER }, signal);
+  assert.deepEqual([decision.route, decision.request, decision.village], ["act", "collect 3 dirt", { action: "accept" }]);
+  assert.equal(chat.requests.length, 1);
+});
+
+test("a village answer on a line to everyone that is not hers comes back (the left-alone return)", async () => {
+  const { chat, mind } = mindOver();
+  chat.reply({ spoken_to: ["everyone"], route: "talk", say: "yes", village: { action: "accept" } });
+  const decision = await mind.chat({ ...chatP50(), history: [], message: { username: "Dirk", channel: "chat", message: "so what do you say?", addressed: false }, village: VILLAGE_OFFER }, signal);
+  assert.deepEqual([decision.route, decision.village], ["ignore", { action: "accept" }]);
 });
 
 test("the worst goal prompt with a stance fits the goal room at floor", () => {

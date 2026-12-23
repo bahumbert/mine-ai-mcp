@@ -147,6 +147,14 @@ export interface ChatInput {
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
   readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  /** Living together (spec 2026-12-23-collab-s1-move-in D4-D5), present when the village field is offered: the agreement's facts line, whether an offer to me is open (its proposer's name and the hint of my feeling about it, `acceptHint`). */
+  readonly village?: { readonly facts: string; readonly offered: boolean; /** The proposer of the open offer, whose name its line shows. */ readonly proposer?: string; /** Who moves in the open offer, as the one asked sees it: "me" (it moves) or "them" (the proposer moves); its line needs it. */ readonly mover?: "me" | "them"; /** The id of the offer shown, so an answer closes only that one. */ readonly seenOfferId?: string; /** The feeling line under the open-offer line (`acceptHint`); absent when neutral. */ readonly hint?: string };
+}
+
+/** The chat tier's village decision on a line: propose a move beside the other, accept or refuse an open offer, or cancel one; `mover` names who moves. */
+export interface VillageDecision {
+  readonly action: "propose" | "accept" | "refuse" | "cancel";
+  readonly mover?: "me" | "them";
 }
 
 /** The chat tier's trade decision on a line: propose, accept, decline or cancel a swap; sides are item ids with counts. */
@@ -186,6 +194,8 @@ export interface ChatDecision {
   readonly close?: boolean;
   /** A swap of items the line proposes, accepts, declines or cancels; only read when `ChatInput.relations.tradeOn`. */
   readonly trade?: TradeDecision;
+  /** A village decision (propose, accept, refuse, cancel); only read when `ChatInput.village` is offered. */
+  readonly village?: VillageDecision;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */

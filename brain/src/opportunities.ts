@@ -89,7 +89,7 @@ const TRADE_OFFER_SHOWN = 5;
 
 /** The pressing hint of a village offer (spec D5): the bot talks to its best friend about living together. */
 export function villageOfferHint(partner: string): string {
-  return `live together with "${partner}", your best friend: talk to them about it; one of you builds beside the other's land and you share farms and pens`;
+  return `live together with "${partner}", your best friend: talk to them about it; one of you builds beside the other's land and you share farms; each keeps its own house`;
 }
 
 /** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */

@@ -62,7 +62,7 @@ test("shown caring needs precede drawn hints and suppress gear for missing tools
 test("a village offer is a pressing socialising hint with the best friend's name", () => {
   assert.deepEqual(findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" } } }), [{
     activities: ["socialising"],
-    text: `live together with "Ayla", your best friend: talk to them about it; one of you builds beside the other's land and you share farms and pens`,
+    text: `live together with "Ayla", your best friend: talk to them about it; one of you builds beside the other's land and you share farms; each keeps its own house`,
     pressing: true,
   }]);
 });

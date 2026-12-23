@@ -4,6 +4,7 @@ import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type 
 import { othersNamed } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
+import { villageReplyFields } from "./village/prompts.ts";
 
 export const chatReplySchema = z.object({
   // Asked first in every reply; one without it is read as saying nothing about who (the check below then passes).
@@ -28,6 +29,8 @@ export const chatReplySchema = z.object({
   close: z.boolean().optional(),
   // Only offered when relations are on: read by `relationReplyFields`, a malformed one is dropped.
   trade: z.unknown().optional(),
+  // Only offered when the village field is (a move beside a friend, spec 2026-12-23-collab-s1-move-in D5): read by `villageReplyFields`, a malformed one is dropped.
+  village: z.unknown().optional(),
   // Only offered when relations are on: read by `relationReplyFields` (`parseAsks` / `parseMyRequest`), a malformed one is dropped.
   asks_of: z.unknown().optional(),
   asks_what: z.unknown().optional(),
@@ -84,7 +87,7 @@ export function chatDecisionOf(input: ChatInput, reply: ChatReply, to: readonly 
     ...(mayShout && reply.shout === true && { shout: true }),
     ...(inTalk && reply.close === true && { close: true }),
     ...(acts && reply.place !== undefined && { place: reply.place }),
-    ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }), ...relationReplyFields(input, reply),
+    ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }), ...relationReplyFields(input, reply), ...villageReplyFields(input, reply),
   };
 }
 

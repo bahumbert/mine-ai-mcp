@@ -11,6 +11,7 @@ import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { askFieldsInstructions, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
+import { villageFactsLine, villageInstructions, villageOfferBlock, villageReplyFields } from "./village/prompts.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
@@ -135,7 +136,7 @@ export class LlmMind implements Mind {
     // (review 2026-10-19: the greeting the nearest bot claimed went unanswered by all after one send-back).
     let claimed: boolean | undefined;
     const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
-    return this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true), parts, signal, (json) => {
+    return this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true, input.village !== undefined), parts, signal, (json) => {
       const reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
       // Not addressed and no conversation going on: hers only when read as spoken to everyone around, and not when the
@@ -145,8 +146,8 @@ export class LlmMind implements Mind {
       // lets answer a greeting.
       if (!open) {
         const toEveryone = to.some((name) => name.toLowerCase() === "everyone");
-        if (answering !== null || !toEveryone) return leftAlone();
-        if (reply.asks.trim() === "" && !claimEveryoneLine()) return leftAlone();
+        if (answering !== null || !toEveryone) return { ...leftAlone(), ...villageReplyFields(input, reply) };
+        if (reply.asks.trim() === "" && !claimEveryoneLine()) return { ...leftAlone(), ...villageReplyFields(input, reply) };
       }
       // Only checks read from the reply's own fields (spec 2026-10-09-chat-handling, B, ADR-017): a reply that
       // contradicts itself goes back. What the history shows is given in the prompt beforehand, and nothing here reads
@@ -158,7 +159,7 @@ export class LlmMind implements Mind {
       const speaksToHer = speaksTo(to, input.persona.username);
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
       const notHers = listenerHold.check(reply.route, to, speaksToHer);
-      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
+      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...villageReplyFields(input, reply) };
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
       const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
       if (atCap !== null) {
@@ -173,7 +174,7 @@ export class LlmMind implements Mind {
       const acts = reply.route === "act" || reply.route === "later";
       // Only a request is taken on; a reply carrying a trade is decided by the trade path (C6).
       if (acts && !carriesTrade(input, reply)) {
-        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }) };
+        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }), ...villageReplyFields(input, reply) };
         typeHold.check(reply.route, reply.type);
       }
       if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
@@ -395,7 +396,7 @@ function heardFrom(distance: number | undefined, farAway: boolean, localizedChat
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
  * 2026-10-01); offered while she was on her own goal, qwen3 kept routing plain orders "later" and replying "just a sec to finish this one first" (live 2026-10-02), even with a prompt rule against it.
  */
-export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, tradeOn = false): string {
+export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, tradeOn = false, villageOn = false): string {
   // Shouting is only for calling someone over, never offered inside a conversation (spec 2026-10-18).
   const shouts = localizedChat !== undefined && !inConversation;
   const shoutField = (shouts ? ` "shout": false,` : "") + (inConversation ? ` "close": false,` : "");
@@ -472,6 +473,7 @@ ${persona.preferences === undefined ? "" : `- "work": first, the kind of work th
   grudgingly, bargaining, or declining) is yours, in character, as you feel about who asks; never bargain or decline an order you must obey.
 `}${tradeOn ? `${tradeInstructions()}
 ${askFieldsInstructions()}
+` : ""}${villageOn ? `${villageInstructions()}
 ` : ""}Understand casual phrasing, typos, slang and other languages.`;
 }
 
@@ -569,10 +571,13 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("this-conversation", input.conversation === undefined ? "" : conversationBlock(input.conversation)),
     fixed("relations", input.relations === undefined ? "" : input.relations.block),
     fixed("requests", input.relations?.requests === undefined ? "" : requestsBlock(message.username, input.relations.requests)),
+    // Living together (spec D5): the agreement's facts, then the open offer with its feeling line right under it, by the message.
+    fixed("village-facts", villageFactsLine(input.village)),
     // The feelings sit with the line too: in the system prompt alone they were lost under a long situation (ticket 10).
     fixed("feelings", input.persona.preferences === undefined ? "" : `How you feel about work: ${feelings(input.persona)}. Your line may show it about the work asked, even when you take it on.`),
     fixed("unread-lines", input.unreadLines === undefined || input.unreadLines <= 0 ? "" : unreadLinesNote(input.unreadLines, message.username)),
     fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
+    fixed("village-offer", villageOfferBlock(input.village)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
     // 2026-10-07).
     { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },

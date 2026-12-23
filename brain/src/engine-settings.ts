@@ -140,7 +140,7 @@ export const engineSettingsSchema = z.strictObject({
       nudgeMax: z.number().int().min(0).max(50).default(10),
       /** Events kept in a relation's ledger. */
       ledgerSize: z.number().int().min(3).max(30).default(10),
-      /** Only words the score in prompts ("you dislike him"); no code decides by them. */
+      /** Words the score in prompts ("you dislike him"), and the village offer's friend test (`village/offer.ts`); no other code decides by them. */
       bands: z.strictObject({
         enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
         like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),

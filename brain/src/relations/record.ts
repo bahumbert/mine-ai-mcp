@@ -137,8 +137,8 @@ function describeSaid(partner: string, has: readonly SaidItem[], needs: readonly
 
 const LATELY_SHOWN = 3;
 
-/** What a band means for the prompt: the model reads it, no code decides by it. */
-function bandWords(b: Band, partner: string): string {
+/** What a band means for the prompt: the model reads it. Code decides by the friend band only, for the village offer (`village/offer.ts`). */
+export function bandWords(b: Band, partner: string): string {
   switch (b) {
     case "enemy": return `you count ${partner} an enemy`;
     case "dislike": return `you dislike ${partner}`;

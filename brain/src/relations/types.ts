@@ -99,7 +99,11 @@ export interface ScoreInput {
   readonly tradeId?: string;
 }
 
-/** Words for a score in prompts only; no code decides by a band (Rule #0). */
+/**
+ * Words for a score in prompts. Two pieces of code read the friend band: the offer filter (`village/offer.ts`) and the
+ * board's check before a move (`village/board.ts`, which answers "not best friend" in the partner's place: a Rule #0
+ * exception the owner reviews, spec 2026-12-23-collab-s1-move-in "For the owner's review").
+ */
 export type Band = "enemy" | "dislike" | "neutral" | "like" | "friend";
 
 export interface Relation {
