@@ -4,6 +4,7 @@ import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
 import type { ConversationController } from "../conversation/controller.ts";
 import type { Persona } from "../persona.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { agentFor, clockUntil, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
 import { heldTrade, PREFS,savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
@@ -124,6 +125,34 @@ test("Theo leaving the talk without a yes ends the order failed, a minute later"
   const event = ended();
   assert.equal(event?.kind === "objective" && event.outcome, "failed");
   assert.match(String(event?.kind === "objective" && event.detail), /Theo did not trade iron_ingot/u);
+}));
+
+/** Theo's own offer, on the board before the order: 1 iron_ingot for 2 bread. */
+const OLDER = { id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 1 }], get: [{ item: "bread", count: 2 }], first: "me" as const, postedAt: 0 };
+
+test("the ordered terms answer an older offer of Theo's as a counter-offer (live t27z: they were dropped)", onClock(async (clock, t) => {
+  const { agent, chat, board } = sentToTheo(t);
+  board.post(OLDER);
+  chat.reply(ORDER, ASKED, OPENING);
+  await agent.handle(say("Steve", LINE));
+  await clockUntil(clock, () => board.offerFrom("Ayla", "Theo") !== undefined);
+  assert.deepEqual([board.offerFrom("Ayla", "Theo")?.give, board.offerFrom("Ayla", "Theo")?.get], [bread, iron]);
+  assert.equal(board.offerFrom("Theo", "Ayla"), undefined, "his offer is answered");
+}));
+
+test("another trade agreed with Theo before the terms were proposed does not end the order: it goes on and proposes them", onClock(async (clock, t) => {
+  const { agent, chat, board, ended, runtime } = sentToTheo(t);
+  board.post({ ...OLDER, first: "them" });
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 2 }], recipient: { collected: true, collectedCount: 2, settled: true } });
+  chat.reply(ORDER, ASKED, OPENING, OPENING);
+  const { relations } = agent as unknown as { relations: AgentRelations };
+  await agent.handle(say("Steve", LINE));
+  await relations.decided({ say: "", route: "talk", request: "", trade: { action: "accept", give: OLDER.get, get: OLDER.give, first: "me" } }, "Theo", runtime.snapshot);
+  await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "drop_item"));
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 8 }, { name: "iron_ingot", count: 1 }] };
+  await clockUntil(clock, () => ended() !== undefined || board.offerFrom("Ayla", "Theo") !== undefined);
+  assert.equal(ended(), undefined, "the older swap is not the one ordered");
+  assert.deepEqual(board.offerFrom("Ayla", "Theo")?.give, bread);
 }));
 
 test("a stop during the errand ends it: the next order runs", onClock(async (clock, t) => {
