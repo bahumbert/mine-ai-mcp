@@ -59,26 +59,50 @@ export const riskLine = ({ message, fromAgent }: ChatInput): LineFacts => ({ fro
 
 /** What the reply that took on too much is sent back with: the character's own judgement; what it does with it is its choice. */
 function tooRiskyNote(speaker: string, { danger, ready }: RiskJudgement): string {
-  return `Your last reply took on what ${speaker} asks. Thinking it over, you judged it too risky: ${danger}; are you ready: ${ready}. Nothing has started yet. Answer again: "talk" to refuse, to say what you need first, or what smaller part you would do; take it on as it is only if you mean to run that risk for them.`;
+  return `Your last reply took on what ${speaker} asks. Thinking it over, you judged it too risky: ${JSON.stringify(danger)}; are you ready: ${JSON.stringify(ready)}. Nothing has started yet. Answer again: "talk" to refuse, to say what you need first, or what smaller part you would do; take it on as it is only if you mean to run that risk for them.`;
 }
 
 /**
  * The reply as it stands once the risk of the order it takes on is weighed: one judged too risky is answered once more,
  * and that second answer stands, a yes included. Not weighed: a swap (judged as one), an order the speaker's roll
- * already turned down, and a failed weighing, which leaves the reply as it was.
+ * already turned down, and a failed weighing, which leaves the reply as it was. When the second answer cannot be had, the
+ * error is the caller's: the first yes never runs an order found too risky.
  */
-export async function withRiskWeighed(first: ChatDecision, input: ChatInput, o: { readonly mind: Pick<Mind, "chat" | "judgeRisk">; readonly log: (line: string) => void; readonly signal: AbortSignal }): Promise<ChatDecision> {
-  const takes = (first.route === "act" || first.route === "later") && first.trade === undefined && first.errand === undefined;
-  if (!takes || input.relations?.refuses === true) return first;
+export async function withRiskWeighed(first: ChatDecision, input: ChatInput, o: Weigher): Promise<ChatDecision> {
+  if (!takesOrder(first) || first.trade !== undefined || first.errand !== undefined || input.relations?.refuses === true) return first;
+  const judged = await weighed(first, input, o);
+  if (judged?.verdict !== "too risky") return first;
+  const block = `${input.relations?.block ?? ""}\n\n${tooRiskyNote(input.message.username, judged)}`;
+  const again = o.mind.chat({ ...input, relations: { tradeOn: false, ...input.relations, block } }, o.signal);
+  if (first.route !== "stop") return again;
+  // The stop itself was never in doubt: only its request is, and no second answer (or none at all) takes the stop back.
+  const second = await again.catch((error: unknown) => {
+    if (o.signal.aborted) throw error;
+    o.log(`  no second answer: the stop is kept, its request is not taken (${String(error)})`);
+    return { ...first, request: "" };
+  });
+  return { ...second, route: "stop", request: takesOrder(second) ? second.request : "" };
+}
+
+/** Whether the reply takes an order on: now, later, or with a stop that carries a request. */
+const takesOrder = ({ route, request }: ChatDecision): boolean => route === "act" || route === "later" || (route === "stop" && request.trim() !== "");
+
+/** What weighing the risk needs: the model's two calls, the log and the run's signal. */
+interface Weigher {
+  readonly mind: Pick<Mind, "chat" | "judgeRisk">;
+  readonly log: (line: string) => void;
+  readonly signal: AbortSignal;
+}
+
+/** The character's judgement of the risk; null when the weighing fails. */
+async function weighed(first: ChatDecision, input: ChatInput, o: Weigher): Promise<RiskJudgement | null> {
   try {
     const judged = await o.mind.judgeRisk({ chat: input, request: first.request }, o.signal);
     o.log(`  risk judged ${judged.verdict}: ${judged.danger} (${judged.ready})`);
-    if (judged.verdict !== "too risky") return first;
-    const block = `${input.relations?.block ?? ""}\n\n${tooRiskyNote(input.message.username, judged)}`;
-    return await o.mind.chat({ ...input, relations: { tradeOn: false, ...input.relations, block } }, o.signal);
+    return judged;
   } catch (error) {
     if (o.signal.aborted) throw error;
     o.log(`  could not weigh the risk: ${String(error)}`);
-    return first;
+    return null;
   }
 }

@@ -56,6 +56,20 @@ test("an order whose speaker goes on is read again with the newer line, and take
   assert.equal(second.split("get 4 wood").length - 1, 1, "the line read again is not in the history as well");
 });
 
+test("a stop that carries a request, its speaker going on, stops at once and has its request read again", async (t) => {
+  const { runtime, chat, events } = await spokenOver(t, say("Steve", "Ayla stop that, get 4 wood"), [say("Steve", "please be quick", false)], [{ ...WOOD, route: "stop", type: "request" }, { ...WOOD, say: "Right away." }]);
+  await until(() => taken(events).length === 1);
+  assert.equal(runtime.said[0], "Right away.");
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /"Ayla stop that, get 4 wood please be quick"/u);
+});
+
+test("a line read again counts once in the talk, and its speaker is no member for having said it", async (t) => {
+  const { agent, events } = await spokenOver(t, say("Steve", "Ayla, get 4 wood"), [say("Steve", "please be quick", false)], [WOOD, { ...WOOD, say: "Right away." }], talkOptions({ otherAgents: others("Theo") }));
+  await until(() => taken(events).length === 1);
+  const { state } = agent as unknown as { state: { memberBeforeLine: Map<string, boolean> } };
+  assert.equal(state.memberBeforeLine.get("steve"), false);
+});
+
 test("a line read again is not put off a second time: its order is taken while the speaker keeps talking", async (t) => {
   const { runtime, chat, events } = await spokenOver(t, say("Steve", "Ayla, get 4 wood"), [say("Steve", "please be quick", false)], [WOOD]);
   const release = chat.hold();

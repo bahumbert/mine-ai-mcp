@@ -68,12 +68,12 @@ async function fetchItems(context: SkillContext, items: Asked, options: FetchOpt
   return stops.length === 0 ? fetch() : withMaterialsKept(context.runtime, items.map(({ item }) => item), fetch);
 }
 
-/** Tells `context.tookOwn` what came out of the character's own chests: a chest found beside a known own one is the other half of it. Nothing to tell: undefined. */
+/** Tells `context.tookOwn` what came out of the character's own chests: a chest found beside a known own one is the other half of it, and with the list unread each may be its own. Nothing to tell: undefined. */
 async function tellOwnTaken({ tookOwn, runtime, self }: SkillContext, { position, dimension }: BotSnapshot, stops: readonly ChestStop[]): Promise<Parameters<typeof takeFromChests>[2]> {
   if (tookOwn === undefined || self === undefined || stops.length === 0) return undefined;
-  const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => []);
+  const own = await runtime.knownContainers(self, position, CHEST_FETCH_RANGE, dimension).catch(() => null);
   return (stop, items) => {
-    if (own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1)) tookOwn(items);
+    if (own === null || own.some(({ x, y, z }) => y === stop.y && Math.abs(x - stop.x) + Math.abs(z - stop.z) <= 1)) tookOwn(items);
   };
 }
 

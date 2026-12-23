@@ -68,6 +68,40 @@ test("an order naming another player and two kinds of item goes back once for it
   await clockUntil(clock, () => heldTrade(agent)?.partner === "Theo");
 }));
 
+test("a swap with a name nobody here has goes back once, and is never the speaker's trade", onClock(async (_clock, t) => {
+  const { agent, chat, events, runtime } = sentToTheo(t);
+  const misspelt = { ...ORDER, trade: swap("Thoe") };
+  chat.reply(misspelt, misspelt);
+  await agent.handle(say("Steve", LINE));
+  assert.match(JSON.stringify(chat.requests[1]), /no player of that name is here/u);
+  assert.deepEqual(takenObjectives(events), ["Steve: offer Theo 8 bread for 2 iron_ingot"], "a plain order, not a trade");
+  assert.deepEqual(savedRelations(runtime).filter((r) => r.trades.length > 0), []);
+}));
+
+test("an ordered swap the character judges bad for itself goes back once, and its no leaves no order", onClock(async (_clock, t) => {
+  const { agent, chat, events, runtime } = sentToTheo(t);
+  chat.reply(ORDER, { hand_over: "all my food", receive: "two bars", verdict: "bad" }, { ...WORDS, say: "Eight breads for that? No.", route: "talk", request: "" });
+  await agent.handle(say("Steve", LINE));
+  assert.match(JSON.stringify(chat.requests[2]), /Steve's order to propose this swap to Theo/u);
+  assert.deepEqual([takenObjectives(events), runtime.said], [[], ["Eight breads for that? No."]]);
+}));
+
+test("Theo's yes to the ordered terms, already on offer before the order, ends the order done", onClock(async (clock, t) => {
+  const { agent, chat, board, ended, runtime } = sentToTheo(t);
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 8 }], recipient: { collected: true, collectedCount: 8, settled: true } });
+  const { relations } = agent as unknown as { relations: AgentRelations };
+  await relations.decided({ say: "", route: "talk", request: "", trade: { action: "propose", give: bread, get: iron, first: "me" } }, "Theo", runtime.snapshot);
+  await clock.advance(5_000);
+  chat.reply(ORDER, ASKED, OPENING, { gist: "Agreed." });
+  await agent.handle(say("Steve", LINE));
+  await clockUntil(clock, () => runtime.said.includes(OPENING.say));
+  board.accept(heldTrade(agent)!.id, "Theo");
+  await clockUntil(clock, () => ended() !== undefined);
+  const event = ended();
+  assert.equal(event?.kind === "objective" && event.outcome, "done");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "drop_item").length, 1);
+}));
+
 test("two gifts for Theo, said again unchanged after the send-back, stay a plain order", onClock(async (_clock, t) => {
   const { agent, chat, action, events } = sentToTheo(t, 3, { preferences: PREFS });
   const { trade: _none, ...bare } = ORDER;

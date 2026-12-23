@@ -34,7 +34,26 @@ test("an order judged too risky is answered again, told why: the refusal is said
   assert.match(asked, /bring Steve 5 diamonds from the cave/u);
   assert.match(asked, /Condition: health/u);
   assert.match(asked, /You (and|have not dealt with) Steve/u);
-  assert.match(JSON.stringify(chat.requests[2]), /judged it too risky: death by monsters; are you ready: no armour/u);
+  assert.match(JSON.stringify(chat.requests[2]), /judged it too risky: .*death by monsters.*; are you ready: .*no armour/u);
+});
+
+test("an order judged too risky is not taken when no second answer comes", async (t) => {
+  const { agent, chat, events } = ordered(t);
+  chat.reply(YES, TOO_RISKY, ...Array.from({ length: 8 }, () => ({ route: 1 })));
+  await agent.handle(say("Steve", LINE));
+  assert.deepEqual(takenObjectives(events), []);
+});
+
+const STOP_AND_GO = { ...YES, route: "stop", type: "request" };
+
+test("a request that comes with a stop is weighed too; its refusal keeps the stop", async (t) => {
+  const { agent, chat, events, runtime, logs } = ordered(t);
+  chat.reply(STOP_AND_GO, TOO_RISKY, NO);
+  await agent.handle(say("Steve", "Ayla, stop that and bring me 5 diamonds from the cave"));
+  assert.equal(weighings(chat), 1);
+  assert.deepEqual(takenObjectives(events), []);
+  assert.deepEqual(runtime.said, [NO.say]);
+  assert.ok(logs.some((line) => /-> stop, /u.test(line)), logs.join("\n"));
 });
 
 test("an order judged too risky that the character still takes on stands: the choice is its own", async (t) => {

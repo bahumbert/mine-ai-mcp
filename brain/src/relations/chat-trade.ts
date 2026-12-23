@@ -14,6 +14,11 @@ export function describeLacks(wanted: Iterable<string>, inventory: BotSnapshot["
   return [...wanted].filter((item) => carriedOf(inventory, item) === 0);
 }
 
+type SwapTerms = Pick<TradeDecision, "give" | "get">;
+
+/** How the character judges a swap for itself. */
+export type SwapJudge = (terms: SwapTerms, snapshot: BotSnapshot) => Promise<SwapJudgement>;
+
 export interface RefusedTrade {
   readonly mind: Pick<Mind, "chat">;
   /** The chat input the first reply answered, with the relations block it was given. */
@@ -31,7 +36,7 @@ export interface RefusedTrade {
   /** What my own near chests hold, which I may promise too; absent: none. */
   readonly stored?: (snapshot: BotSnapshot) => Promise<readonly HeldStock[]>;
   /** How the character judges a swap it is about to agree to; absent: no swap is judged. */
-  readonly judge?: (terms: TradeDecision, snapshot: BotSnapshot) => Promise<SwapJudgement>;
+  readonly judge?: SwapJudge;
   readonly signal: AbortSignal;
   readonly log: (line: string) => void;
 }
@@ -104,10 +109,16 @@ async function badSwap(o: RefusedTrade, trade: TradeDecision, world: BotSnapshot
   const mine = o.trades.openWith(o.speaker);
   if (mine !== undefined && sameDealTerms(mine, terms)) return null;
   if (o.trades.restatement(trade, o.speaker, { afterRefusal: false, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) }) !== undefined) return null;
+  const judged = await judgedSwap({ ...trade, give: terms.give, get: terms.get }, world, { judge: o.judge, log: o.log, signal: o.signal });
+  return judged?.verdict === "bad" ? badSwapNote(terms, judged) : null;
+}
+
+/** The character's judgement of a swap, logged; null when the judging fails. */
+export async function judgedSwap(terms: SwapTerms, world: BotSnapshot, o: { readonly judge: SwapJudge; readonly log: (line: string) => void; readonly signal: AbortSignal }): Promise<SwapJudgement | null> {
   try {
     const judged = await o.judge(terms, world);
     o.log(`  swap judged ${judged.verdict}: ${sideText(terms.give)} (${judged.handOver}) for ${sideText(terms.get)} (${judged.receive})`);
-    return judged.verdict === "bad" ? badSwapNote(terms, judged) : null;
+    return judged;
   } catch (error) {
     if (o.signal.aborted) throw error;
     o.log(`  could not judge the swap: ${String(error)}`);

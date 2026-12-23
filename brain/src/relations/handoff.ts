@@ -205,17 +205,19 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     }
     // Nothing came back and no packet showed all taken: a partner of this brain says in its own record, a player is believed.
     const shown = await partnerShows(context, witness, back, { item, seen, unseen: count - seen, before });
-    if (shown === null) {
+    if (shown === null && (others ?? []).length === 0) {
       witness?.log?.(`trade: ${partner}'s record of the trade cannot be read; the toss of ${item} counts as for a player`);
       credit?.({ item, count });
       unconfirmed.push({ item, count });
       sure &&= settled;
       continue;
     }
-    if (seen + shown > 0) credit?.({ item, count: seen + shown });
+    // No record to read, but someone else was seen to pick the toss up: what the partner was not seen to take is not theirs.
+    const got = seen + (shown ?? 0);
+    if (got > 0) credit?.({ item, count: got });
     if (context.signal.aborted) return { status: "stopped" };
-    if (back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: ${partner}'s record shows ${shown} of the ${count - seen} ${item} not seen taken` };
-    if (seen + shown < count) return notSeenTaken(partner, { item, count: count - seen - shown }, others);
+    if (shown !== null && back !== undefined && !back.stillDue()) return { status: "failed", detail: `the trade is over: ${partner}'s record shows ${shown} of the ${count - seen} ${item} not seen taken` };
+    if (got < count) return notSeenTaken(partner, { item, count: count - got }, others);
   }
   const doubt = sure ? "none of it came back" : "the server had not said whether they took it";
   return { status: "done", detail: `gave ${sideText(items)} to ${partner}${unconfirmed.length > 0 ? ` (${sideText(unconfirmed)} not confirmed taken: ${doubt})` : ""}` };

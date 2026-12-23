@@ -23,8 +23,8 @@ export async function errandStep(host: TradeWorkHost, work: Work, errand: TradeE
   const { talks, relations } = host;
   if (talks === null || relations === null) return host.finish(work, "failed", "trading is off");
   const { partner } = errand;
-  // Another swap with the partner, an older offer of theirs taken meanwhile, is not the one ordered (live t27z).
-  const trades: TradeRoutineDeps["trades"] = { latestWith: (name, since) => work.proposedAt === null ? null : relations.trades.latestWith(name, Math.max(since, work.proposedAt)) };
+  // Another swap with the partner, an older offer of theirs taken meanwhile, is not the one ordered (live t27z). My own offer of these terms, still open from before the order, is: it stands since it was made.
+  const trades: TradeRoutineDeps["trades"] = { latestWith: (name) => work.proposedAt === null ? null : relations.trades.latestWith(name, work.proposedAt) };
   // The hand-off of the agreed trade set this step aside: the errand is done.
   const trade = trades.latestWith(partner, work.startedAt);
   if (trade !== null && AGREED_STATES.has(trade.state)) return host.finish(work, "done", agreedDetail(partner, trade));

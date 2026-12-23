@@ -104,6 +104,11 @@ export function badSwapNote(terms: Pick<TradeDecision, "give" | "get">, judged: 
   return `Your last reply agreed to this swap: you give ${sideText(terms.give)} (${judged.handOver}), you get ${sideText(terms.get)} (${judged.receive}). Thinking it over, you judged it a bad deal for you. Nothing is agreed yet. Answer again: "decline" it, or "propose" terms where what you get is worth what you give, and say so in your line; take it as it is only if you mean to give them a present.`;
 }
 
+/** The same for an order to go and make a swap with someone else than who gives it. */
+export function badErrandNote(speaker: string, terms: Pick<TradeDecision, "give" | "get"> & { readonly partner: string }, judged: SwapJudgement): string {
+  return `Your last reply took on ${speaker}'s order to propose this swap to ${terms.partner}: you give ${sideText(terms.give)} (${JSON.stringify(judged.handOver)}), you get ${sideText(terms.get)} (${JSON.stringify(judged.receive)}). Thinking it over, you judged it a bad deal for you. Nothing is taken on yet. Answer again: turn it down with "route" "talk" and say why, or take it on with "trade" terms where what you get is worth what you give; take it as it is only if you mean to do them that favour.`;
+}
+
 /** A line the character is about to say to someone whose offer waits for its answer, and that offer in the character's own terms. */
 export interface SpokenAnswerInput {
   readonly partner: string;
@@ -168,11 +173,16 @@ export function parseTrade(raw: unknown): TradeDecision | null {
 
 type SwapReader = Partial<Pick<ChatInput, "message" | "persona" | "snapshot">>;
 
-/** Who else than the speaker the reply's trade is "with": a player it knows of, as the game spells the name; null when it is the speaker (nobody named, itself or an unknown name included). */
-function otherPartner(raw: unknown, { message, persona, snapshot }: SwapReader): string | null {
-  const named = typeof raw === "object" && raw !== null ? text((raw as Record<string, unknown>).with, 64).toLowerCase() : "";
-  if (named === "" || named === message?.username.toLowerCase() || named === persona?.username.toLowerCase()) return null;
-  return snapshot?.players.find(({ username }) => username.toLowerCase() === named)?.username ?? null;
+/**
+ * Who else than the speaker the reply's trade is "with": a player it knows of, as the game spells the name; null when it is
+ * the speaker (nobody named or itself included). `here` false: nobody of that name is online, so it is a trade with nobody.
+ */
+export function otherPartner(raw: unknown, { message, persona, snapshot }: SwapReader): { readonly name: string; readonly here: boolean } | null {
+  const named = typeof raw === "object" && raw !== null ? text((raw as Record<string, unknown>).with, 64) : "";
+  const same = (name: string | undefined): boolean => name?.toLowerCase() === named.toLowerCase();
+  if (named === "" || same(message?.username) || same(persona?.username)) return null;
+  const known = snapshot?.players.find(({ username }) => same(username));
+  return known === undefined ? { name: named, here: false } : { name: known.username, here: true };
 }
 
 /**
@@ -185,8 +195,8 @@ function readSwapOf(raw: unknown, reader: SwapReader, route: unknown): Pick<Chat
   const partner = otherPartner(raw, reader);
   if (partner === null) return { trade };
   const { action, give, get, first } = trade;
-  const sent = action === "propose" && give.length > 0 && get.length > 0 && (route === "act" || route === "later");
-  return sent ? { errand: { partner, give, get, first } } : {};
+  const sent = partner.here && action === "propose" && give.length > 0 && get.length > 0 && (route === "act" || route === "later");
+  return sent ? { errand: { partner: partner.name, give, get, first } } : {};
 }
 
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");

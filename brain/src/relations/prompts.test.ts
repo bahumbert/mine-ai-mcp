@@ -140,7 +140,8 @@ test("a trade \"with\" another player of the game is an errand of an order, neve
   assert.deepEqual(read("Theo", "talk"), {}, "only talked about: nobody's trade");
   assert.deepEqual(read("Theo", "act", { get: [] }), {}, "a gift is a plain order");
   assert.deepEqual(read("Theo", "act", { action: "accept" }), {});
-  for (const own of ["Steve", "STEVE", "Ayla", "", "nobody known"]) assert.deepEqual(read(own, "act"), { trade: { action: "propose", ...sides } }, own);
+  assert.deepEqual(read("Thoe", "act"), {}, "nobody of that name is here: not the speaker's trade either");
+  for (const own of ["Steve", "STEVE", "Ayla", ""]) assert.deepEqual(read(own, "act"), { trade: { action: "propose", ...sides } }, own);
 });
 
 test("relationReplyFields reads no request answer when no request was shown, and drops malformed fields", () => {

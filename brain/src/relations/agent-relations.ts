@@ -12,14 +12,14 @@ import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
-import { resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade, type RefusedTrade } from "./chat-trade.ts";
+import { judgedSwap, resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade, type SwapJudge } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { NO_STOCK, ownChestsLines, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { ownChestFor } from "./partner-chest.ts";
-import { notObeyingLine, openingRelationLines, openOfferLine, tooFarLine } from "./prompts.ts";
+import { badErrandNote, notObeyingLine, openingRelationLines, openOfferLine, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
 import { newRelation } from "./record.ts";
@@ -225,12 +225,30 @@ export class AgentRelations {
     }
   }
 
-  /** A reply that carries a trade: the trade is checked on the world as it is now, and sent back once when the checks refuse it or the character judges the swap bad for itself; the snapshot of the last check comes with it. */
-  checkedTrade(first: ChatDecision, input: ChatInput, o: { readonly speaker: string; readonly heardAt: number; readonly snapshot: BotSnapshot; readonly signal: AbortSignal }): Promise<CheckedTrade> {
+  /**
+   * The reply with the swap its order goes to make with someone else judged, as a swap with the speaker is: one the
+   * character finds bad for itself goes back once, and the second answer stands.
+   */
+  async withErrandJudged(decision: ChatDecision, input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
+    const { errand } = decision;
+    if (errand === undefined) return decision;
+    const { log, mind } = this.deps;
+    const judged = await judgedSwap(errand, input.snapshot, { judge: this.swapJudge(input, signal), log, signal });
+    if (judged?.verdict !== "bad") return decision;
+    const block = `${input.relations?.block ?? ""}\n\n${badErrandNote(input.message.username, errand, judged)}`;
+    return mind.chat({ ...input, relations: { tradeOn: true, ...input.relations, block } }, signal);
+  }
+
+  /** How the character judges a swap in the reply to this line. */
+  private swapJudge(input: ChatInput, signal: AbortSignal): SwapJudge {
     const { persona, mind, lacks } = this.deps;
     const line = { fromAgent: input.fromAgent === true, addressed: input.message.addressed === true };
-    const judge: RefusedTrade["judge"] = ({ give, get }, snapshot) => mind.judgeSwap({ persona, give, get, snapshot, lacks: lacks(snapshot.inventory), line }, o.signal);
-    return resendRefusedTrade({ mind, judge, input, first, trades: this.trades, log: this.deps.log, fresh: () => this.deps.runtime.status(), stored: async (snapshot) => (await this.ownStock(snapshot)).near, ...o });
+    return ({ give, get }, snapshot) => mind.judgeSwap({ persona, give, get, snapshot, lacks: lacks(snapshot.inventory), line }, signal);
+  }
+
+  /** A reply that carries a trade: the trade is checked on the world as it is now, and sent back once when the checks refuse it or the character judges the swap bad for itself; the snapshot of the last check comes with it. */
+  checkedTrade(first: ChatDecision, input: ChatInput, o: { readonly speaker: string; readonly heardAt: number; readonly snapshot: BotSnapshot; readonly signal: AbortSignal }): Promise<CheckedTrade> {
+    return resendRefusedTrade({ mind: this.deps.mind, judge: this.swapJudge(input, o.signal), input, first, trades: this.trades, log: this.deps.log, fresh: () => this.deps.runtime.status(), stored: async (snapshot) => (await this.ownStock(snapshot)).near, ...o });
   }
 
   /** Why this swap cannot be proposed to `partner` now, else null. */

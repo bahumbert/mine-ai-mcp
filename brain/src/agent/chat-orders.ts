@@ -64,8 +64,8 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const superseded = fate !== "say";
   const talkId = conversation === undefined ? undefined : host.talks?.current?.id;
   host.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, ...(heard !== undefined && heard.dropped > 0 && { dropped: heard.dropped }), ...(heard !== undefined && heard.heldMs >= 1_000 && { heldMs: heard.heldMs }), route, say: decision.say, superseded, ...(talkId !== undefined && { conversation: talkId }), ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }), ...(decision.type !== undefined && { type: decision.type }) });
-  if (superseded) {
-    const kept = await dropSuperseded(host, decision, message.username, snapshot, seen);
+  if (fate !== "say") {
+    const kept = await dropSuperseded(host, decision, fate, message.username, snapshot, seen);
     if (fate === "again" && !kept && heard !== undefined) readAgain(host, heard);
     return;
   }
@@ -151,12 +151,12 @@ function takeAfterOwnGoal(host: HandleHost, objective: Objective, whisperTo: str
 }
 
 /** The line answers a state that is gone and is dropped, but a stop is not: it was meant, and the newer line (read next) does not take it back; so is a bot's accept or decline of the offer it read, while that offer stands (a player's, a propose and a cancel are dropped: owner 2026-10-31). Returns whether such a trade action was kept. */
-async function dropSuperseded(host: HandleHost, decision: ChatDecision, speaker: string, snapshot: BotSnapshot, seen: { readonly heardAt: number; readonly seenOfferId?: string }): Promise<boolean> {
+async function dropSuperseded(host: HandleHost, decision: ChatDecision, fate: "drop" | "again", speaker: string, snapshot: BotSnapshot, seen: { readonly heardAt: number; readonly seenOfferId?: string }): Promise<boolean> {
   if (decision.route === "stop") {
     host.options.log("  superseded: its speaker said something since; the line is dropped but the stop is kept");
     host.stopAndRest(speaker);
   } else {
-    host.options.log("  superseded: its speaker said something since, the reply is dropped");
+    host.options.log(`  superseded: something was said since, the reply is ${fate === "again" ? "not said: the line is read again with it" : "dropped"}`);
   }
   const action = decision.trade?.action;
   if ((action !== "accept" && action !== "decline") || !isOtherAgent(host, speaker) || host.relations?.offerStillStands(speaker, seen.seenOfferId) !== true) return false;

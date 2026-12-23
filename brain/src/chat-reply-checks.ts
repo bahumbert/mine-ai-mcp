@@ -5,6 +5,7 @@ import { namesWord } from "./chat-addressing.ts";
 import type { ChatInput, MessageType, Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
 import { itemsNamed } from "./relations/item-ids.ts";
+import { otherPartner } from "./relations/prompts.ts";
 
 // The refusal `ask` counts: each check throws it under its own reason id, the one the call's record and the run analyses read.
 export { SendBack };
@@ -87,12 +88,19 @@ function missingTerms(reply: { readonly work: string; readonly request: string }
   return other === undefined || items.length < 2 ? null : `your "request" names ${other.username} with ${items.join(" and ")} but there is no "trade": if one is asked for the other, it is a swap, so ${add}; if not, send the same reply again`;
 }
 
+/** What is wrong with the swap of an order taken on, else null: its terms are missing, or it is with a name nobody online has. */
+function faultySwap(reply: { readonly work: string; readonly request: string; readonly trade?: unknown }, input: ChatInput): string | null {
+  if (reply.trade === undefined) return missingTerms(reply, input);
+  const partner = otherPartner(reply.trade, input);
+  return partner === null || partner.here ? null : `your "trade" is "with" ${JSON.stringify(partner.name)}, but no player of that name is here: write the name of the player you swap with as the game spells it, or answer "talk" and ask who they mean`;
+}
+
 /**
  * Holds a reply to the requests the character does not take from this speaker: each reason goes back once per line. A
  * trade is no order: the trade path decides it.
  */
 export class RequestHold {
-  private readonly sent = new Set<"turned down" | "at the cap" | "swap without terms">();
+  private readonly sent = new Set<"turned down" | "at the cap" | "faulty swap">();
 
   constructor(private readonly input: ChatInput) {}
 
@@ -111,11 +119,11 @@ export class RequestHold {
       this.sent.add("turned down");
       throw new SendBack(`"${route}" is not open to you: you don't feel like doing what ${message.username} asks right now, so none of it will be done, now or later; answer with "talk", and "say" turns it down in your own words`, "order-turned-down");
     }
-    if (relations?.tradeOn === true && (route === "act" || route === "later") && reply.trade === undefined && !this.sent.has("swap without terms")) {
-      const missing = missingTerms(reply, this.input);
-      if (missing !== null) {
-        this.sent.add("swap without terms");
-        throw new SendBack(missing, "swap-without-terms");
+    if (relations?.tradeOn === true && (route === "act" || route === "later") && !this.sent.has("faulty swap")) {
+      const fault = faultySwap(reply, this.input);
+      if (fault !== null) {
+        this.sent.add("faulty swap");
+        throw new SendBack(fault, "faulty-swap");
       }
     }
     const atCap = this.sent.has("at the cap") ? null : orderCapSendBack(route, carriesTrade, speakerOrders, message.username);

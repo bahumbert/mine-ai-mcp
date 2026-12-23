@@ -66,6 +66,18 @@ test("a toss another player picked up ends not_taken and says who has the items"
   assert.deepEqual(taken, []);
 });
 
+test("a toss for a player that someone else was seen to pick up is not the player's either", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  nothingBack(runtime);
+  runtime.dropOutcomes.push({ ...tossed("oak_log", 4), recipient: { collected: false, collectedCount: 1, settled: true, takenByOthers: ["Lena"] } });
+  const taken: ItemCount[] = [];
+  const ended = handoffOutcome(await give(runtime, [{ item: "oak_log", count: 4 }], taken));
+  assert.equal(ended.outcome, "not_taken");
+  assert.equal(ended.detail, "Theo has not got 3 oak_log: Lena picked up the toss");
+  assert.deepEqual(taken, [{ item: "oak_log", count: 1 }]);
+});
+
 test("an unconfirmed toss the partner's record never shows ends not_taken after the wait, credits nothing and tells what was not seen taken", async () => {
   const runtime = new FakeRuntime();
   near(runtime);

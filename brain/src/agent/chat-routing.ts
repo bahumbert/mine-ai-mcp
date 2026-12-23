@@ -195,19 +195,21 @@ function farFrom(host: ChatRoutingHost, message: PlayerMessage): (name: string) 
  * agent is heard only inside a conversation: a member of it, or a line naming this character or a member (an opening
  * or a join, see {@link AgentOptions.otherAgents}).
  */
-function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly string[]): boolean {
+function hears(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, named: readonly string[]): boolean {
   const speaker = message.username.toLowerCase();
   const agent = isOtherAgent(host, message.username);
-  // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by.
-  host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
-  host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
+  // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by. A line read again was looked at then, and the talk holds its first part already.
+  const again = heard?.readAgain === true;
+  if (!again) host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
+  host.talks?.heard(message.username, again ? heard.lastLine : message.message, named, message.channel, !agent && withinTalkRange(host, message), farFrom(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }
 
 /**
  * What becomes of a reply that is ready: `say` it; `drop` it (a stop word came since, or another member answered a line
  * that did not name her); or read the line `again` with what its speaker added since. A plain answer to a person is said
- * all the same: it was asked for, and what they said next is answered after it. So is a line read again once already.
+ * all the same: it was asked for, and what they said next is answered after it. So is a line read again once already. A
+ * stop is acted on at once whatever its line becomes; a request it carries is read again with the rest.
  */
 export function replyFate(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, decision: ChatDecision, named: readonly string[]): "say" | "drop" | "again" {
   if (heard === undefined) return "say";
@@ -218,7 +220,8 @@ export function replyFate(host: ChatRoutingHost, message: PlayerMessage, heard: 
   const others = host.talks?.current?.members.filter((name) => ![self, speaker].includes(name.toLowerCase())) ?? [];
   if (!toHer && inbox.spokeSince(others, heard.seq)) return "drop";
   if (!inbox.wentOn(speaker, heard.seq) || heard.readAgain === true) return "say";
-  if (decision.route === "stop" || decision.route === "ignore") return "drop";
+  if (decision.route === "stop") return decision.request.trim() === "" ? "drop" : "again";
+  if (decision.route === "ignore") return "drop";
   return decision.route === "talk" && decision.trade === undefined && !isOtherAgent(host, message.username) ? "say" : "again";
 }
 
@@ -268,7 +271,7 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
   const release = host.inbox.hold(message.username);
   const call = { made: false };
   try {
-    if (!hears(host, message, named)) return null;
+    if (!hears(host, message, heard, named)) return null;
     if (!(await conversationGate(host, message, heard, named))) return null;
     const chat = await decideChat(host, message, heard, heardAt, talkedTo, call);
     // Marked before the release below: the waiting hold must not end before the mark, or the request expires unheard.
@@ -315,9 +318,11 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
       if (host.relations !== null) decision = await host.relations.withSpokenAnswer(decision, input, host.runSignal());
-      decision = await withRiskWeighed(decision, input, { mind, log, signal: host.runSignal() });
+      if (host.relations !== null) decision = await host.relations.withErrandJudged(decision, input, host.runSignal());
       let checked: BotSnapshot | undefined;
       if (host.relations !== null && decision.trade !== undefined) ({ decision, snapshot: checked } = await host.relations.checkedTrade(decision, input, { speaker: message.username, heardAt: wallTimeOf(heardAt), snapshot, signal: host.runSignal() }));
+      // After the trade checks, which may turn a trade into a plain order; a reply that will not be said is not weighed.
+      if (replyFate(host, message, heard, decision, namedIn(host, message)) === "say") decision = await withRiskWeighed(decision, input, { mind, log, signal: host.runSignal() });
       host.resetModelFailures();
       return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }) };
     } catch (error) {
