@@ -170,7 +170,10 @@ export class ConversationController {
     const deadline = performance.now() + waitMs;
     for (;;) {
       if (signal.aborted) return false;
-      if (this.record !== null && isMember(this.record, partner)) return true;
+      if (this.record !== null && isMember(this.record, partner)) {
+        if (o.takesOver !== true) return true;
+        this.end("taken_over", signal);
+      }
       const blocked = this.openBlocker();
       if (blocked === null) break;
       const left = deadline - performance.now();
@@ -220,7 +223,8 @@ export class ConversationController {
     // Only the names the line holds hear it as spoken to them (a favour of ADR-017's name rule).
     const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, this.limits.talkRange)).filter((name) => namesWord(decision.say, name));
     this.deps.log(`conversation: opening answer open=${decision.open} to=${to.join(",")} length=${decision.length} say=${JSON.stringify(decision.say)}`);
-    // A line heard while the model thought may have opened one already: it is the conversation now.
+    // A line heard while the model thought may have opened one already: it is the conversation now, unless this one takes over.
+    if (o.takesOver === true && decision.open && decision.say !== "" && to.length > 0 && this.record !== null && isMember(this.record, to[0]!)) this.end("taken_over", signal);
     if (!decision.open || decision.say === "" || to.length === 0 || this.record !== null) {
       if (decision.open && decision.say !== "" && to.length === 0) this.deps.log("conversation: opening names nobody it is for");
       this.deps.budget.give();

@@ -9,7 +9,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import type { TradeController } from "./controller.ts";
 import { minutesByPurpose, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
-import { stackSizeOf } from "./item-ids.ts";
+import { itemsNamed, stackSizeOf } from "./item-ids.ts";
 import { carriedOf, sideText } from "./items.ts";
 import { NO_STOCK, ownChestWith, readOwnStock, withStored, type OwnStock } from "./own-chests.ts";
 import { AGREED_STATES } from "./trade.ts";
@@ -27,33 +27,14 @@ const FAST_FAILURES_TO_PAUSE = 2;
 const PAUSE_MS = 5 * MINUTE_MS;
 const MAX_NEEDS = 3;
 const MAX_OFFER_STACKS = 5;
-/** Longest run of words that makes one item id ("iron ingot" = 2, "white stained glass" = 3). */
-const MAX_ID_WORDS = 3;
 /** A deliberate trading opening waits this long (real time) for the model, a conversation slot or its own talk to end. */
 export const OPENING_WAIT_MS = 45_000;
 
 type Inventory = BotSnapshot["inventory"];
 
-/** The item id the `n` words from `at` name ("iron ingots" -> iron_ingot, the plural cut), else undefined. */
-function itemNamedAt(words: readonly string[], at: number, n: number): string | undefined {
-  const id = words.slice(at, at + n).join("_");
-  return [id, id.replace(/s$/u, "")].find((candidate) => stackSizeOf(candidate) !== null);
-}
-
-/** Item ids named in the text ("3 iron ingots" -> iron_ingot, longest id first), else `needs`. */
+/** Item ids named in the text, else `needs`. */
 export function wantedItems(objective: string, needs: readonly string[]): string[] {
-  const words = objective.toLowerCase().match(/[a-z]+(?:_[a-z]+)*/gu) ?? [];
-  const found: string[] = [];
-  for (let at = 0; at < words.length;) {
-    let matched = 0;
-    for (let n = Math.min(MAX_ID_WORDS, words.length - at); n >= 1 && matched === 0; n--) {
-      const item = itemNamedAt(words, at, n);
-      if (item === undefined) continue;
-      if (!found.includes(item)) found.push(item);
-      matched = n;
-    }
-    at += Math.max(1, matched);
-  }
+  const found = itemsNamed(objective);
   return found.length > 0 ? found : [...needs];
 }
 

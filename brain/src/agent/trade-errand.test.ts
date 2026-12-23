@@ -58,6 +58,27 @@ test("an order read as trading but with no terms goes back once for them, then i
   await clockUntil(clock, () => heldTrade(agent)?.partner === "Theo");
 }));
 
+test("an order naming another player and two kinds of item goes back once for its terms, whatever its work is read as (live t28a)", onClock(async (clock, t) => {
+  const { agent, chat, events } = sentToTheo(t, 3, { preferences: PREFS });
+  const { trade: _none, ...bare } = ORDER;
+  chat.reply({ ...bare, work: "none" }, { ...ORDER, work: "trading" }, ASKED, OPENING);
+  await agent.handle(say("Steve", LINE));
+  assert.match(JSON.stringify(chat.requests[1]), /names Theo with bread and iron_ingot/u);
+  assert.deepEqual(takenObjectives(events), ["Steve: offer Theo 8 bread for 2 iron_ingot"]);
+  await clockUntil(clock, () => heldTrade(agent)?.partner === "Theo");
+}));
+
+test("two gifts for Theo, said again unchanged after the send-back, stay a plain order", onClock(async (_clock, t) => {
+  const { agent, chat, action, events } = sentToTheo(t, 3, { preferences: PREFS });
+  const { trade: _none, ...bare } = ORDER;
+  const gifts = { ...bare, work: "none", request: "give Theo 2 bread and 1 apple" };
+  chat.reply(gifts, gifts);
+  action.reply({ done: "gave them" });
+  await agent.handle(say("Steve", "Ayla, give Theo 2 bread and 1 apple"));
+  assert.match(JSON.stringify(chat.requests[1]), /send the same reply again/u);
+  assert.deepEqual(takenObjectives(events), ["Steve: give Theo 2 bread and 1 apple"]);
+}));
+
 test("Theo's yes ends the order done, with the terms", onClock(async (clock, t) => {
   const { agent, chat, board, ended, talks, runtime } = sentToTheo(t);
   runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 8 }], recipient: { collected: true, collectedCount: 8, settled: true } });

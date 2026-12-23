@@ -59,6 +59,8 @@ export interface OpenFacts {
   readonly lately: readonly string[];
   readonly lastFailed: OpeningInput["lastFailed"];
   readonly intent?: OpeningInput["intent"];
+  /** The opening line must be said: a talk going on with the partner ends for it. */
+  readonly takesOver?: true;
 }
 
 export interface Talk {

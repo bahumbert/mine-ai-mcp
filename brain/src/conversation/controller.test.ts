@@ -499,6 +499,21 @@ test("two controllers: an opening line that names the other reaches it (Theo ope
   assert.equal(p.ayla.controller.current?.opener, "Theo");
 });
 
+test("an opening that takes over is said in place of a talk going on with them, or one their line opened meanwhile (live t28a: the terms were never said)", async () => {
+  const t = setup();
+  t.controller.heard("Theo", "Ayla, you are kind", ["Ayla"], "chat");
+  t.chat.reply({ gist: "Thanks." }, OPEN);
+  assert.equal(await t.controller.openSocial("Theo", THEO_NEAR.position, { ...t.facts(t.theoAt(3)), takesOver: true }, signal), true);
+  assert.deepEqual([t.spoken.length, t.controller.current?.opener, t.budget.active], [1, "Ayla", 1]);
+
+  const p = pair(true);
+  const opening = p.ayla.controller.openSocial("Theo", { x: 3, y: 64, z: 0 }, { ...p.facts("Theo"), takesOver: true }, signal);
+  p.ayla.controller.heard("Theo", "Ayla, you are kind", ["Ayla"], "chat");
+  p.ayla.release();
+  assert.equal(await opening, true, "heard while her call was pending: hers is said all the same");
+  assert.deepEqual([p.ayla.controller.current?.opener, p.ayla.budget.active], ["Ayla", 1]);
+});
+
 test("two controllers: both openings resolve before either line is heard, one opener is left", async () => {
   const p = pair(false);
   const aylaOpening = p.ayla.controller.openSocial("Theo", { x: 3, y: 64, z: 0 }, p.facts("Theo"), signal);
