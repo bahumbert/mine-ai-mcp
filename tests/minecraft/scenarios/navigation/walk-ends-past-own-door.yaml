@@ -48,15 +48,21 @@ params:
     - { action: navigate, expect: succeeded, input: { x: 11, y: -60, z: 2, range: 1, dig: false, scaffold: false } }
     # Walk 2 (the next action): back out to 9,-60,2. The first cell within range 1 of 9 is the doorway cell 10, which the walk opens: the
     # walk ends in that doorway, and spec D2's step takes the bot through to 9 and shuts the door, so the goal's door check reads shut
-    # (expected; measured in part B, not yet run; D2 is plan doorway-end T2, not on this branch yet).
+    # (measured on the fixed code 2026-12-23: the walk ends in the doorway, the step out shuts the door; 21 of 21 passed).
     - { action: navigate, expect: succeeded, waitServerTicks: 40, input: { x: 9, y: -60, z: 2, range: 1, dig: false, scaffold: false } }
 
-# Not run yet: the timeout and stillTicks are placeholders until plan 2026-12-23-doorway-end T3 part B sets them from 3 runs at 20 tps
-# and 3 at 10 tps (S1), and the scene is seen red on the base before it is merged.
+# Bounds measured 2026-12-23 (plan doorway-end T3 part B, S1). stillTicks: the longest still span of the 15 passing runs at the
+# placeholder bounds was 59 ticks (10 tps; 56 at 20 tps), so stillTicks is 2 x 59 = 118, rounded up to 120; the 6 runs at these
+# bounds span at most 57. timeout is game seconds (the budget is timeout x 20 server ticks). The budget's start tick is not logged,
+# so the trial phase of each run (the `phases:` line, wall ms) bounds the ticks it can use: at most one tick per 50 ms at 20 tps and
+# per 100 ms at 10 tps. The 21 passing runs reach at most 162 ticks at 20 tps (8.1 s of trial wall time) and 102 at 10 tps.
+# timeout 17 = 2 x 162 = 324 ticks, rounded up to a second (340 ticks). The old placeholders were 520 ticks and 60 s. On the base (ef1ec98a8)
+# the walk reds on its first arrival, "Arrived with an unrestored doorway": 3 of 3 at 20 tps and 3 of 3 at 10 tps, at a
+# 1-minute load of 20 to 24 (the counted sets; the sets run above 24 are not counted).
 goal:
   kind: all
-  stillTicks: 520
-  timeout: 60
+  stillTicks: 120
+  timeout: 17
   goals:
     - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
     - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }

@@ -99,13 +99,14 @@ params:
 
 # Measured with the cow set in the gateway (shared daemon, world age ticks, `goal progress at tick` of each client.log): 32 runs, 16 at 20 tps
 # and 16 at 10 tps, 4 lanes. The longest gap without goal progress 86 to 107 ticks (both rates); from its first progress line to its last a run
-# lasts 340 to 359 ticks at 20 tps and 284 to 305 at 10 tps. stillTicks 220 is 2 x the longest gap (107 = 214) rounded up to 20. timeout 46 game
+# lasts 340 to 359 ticks at 20 tps and 284 to 305 at 10 tps. The 6 runs of part B (2026-12-23, the fixed code, same steps) had longest gaps
+# of 109, 120, 95 at 20 tps and 92, 100, 90 at 10 tps, so the longest passing gap is 120 and stillTicks is 2 x 120 = 240. timeout 46 game
 # seconds (920 ticks) is 2 x 459 rounded up to a second: 459 is the last progress tick, counted from the trial's start, of the longest of 3 runs
 # at 20 tps of the same steps with the cow left to chance (436, 436, 459); the runs above start their counts later in the world's age.
 goal:
   kind: all
   timeout: 46
-  stillTicks: 220
+  stillTicks: 240
   goals:
     - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
     - { kind: blockAt, who: Actor, pos: [8, -50, 11], block: iron_block }
