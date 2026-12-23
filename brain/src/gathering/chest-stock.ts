@@ -2,7 +2,7 @@
 import { chestStockSql, type ChestScope } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { placeText } from "#src/world/place-text.js";
-import type { BotRuntime, Position } from "../runtime-client.ts";
+import type { BotRuntime, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { CHEST_STOCK_ROWS } from "./limits.ts";
 import { carried } from "./stacks.ts";
@@ -90,9 +90,9 @@ export interface ChestTaking {
  * Walks to each stop in order (`use_container` walks to its chest itself) and withdraws what it takes there. The no-gain
  * watch is told where the leg heads (a long walk gains no item). A failed leg is skipped: gathering covers the count. What
  * a chest gave is read from the inventory after against before, so a `partial` that moved items counts. An abort stops
- * before the next stop.
+ * before the next stop. `onGave` is told what each chest gave, an aborted leg's included.
  */
-export async function takeFromChests(context: SkillContext, stops: readonly ChestStop[]): Promise<ChestTaking> {
+export async function takeFromChests(context: SkillContext, stops: readonly ChestStop[], onGave?: (stop: ChestStop, items: readonly ItemCount[]) => void): Promise<ChestTaking> {
   const clauses: string[] = [];
   for (const stop of stops) {
     const before = (await context.runtime.status()).inventory;
@@ -105,6 +105,7 @@ export async function takeFromChests(context: SkillContext, stops: readonly Ches
     }
     const after = (await context.runtime.status()).inventory;
     const gave = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
+    if (gave.length > 0) onGave?.(stop, gave);
     if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}`);
     // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
     if (context.signal.aborted) return { clauses, stopped: true };

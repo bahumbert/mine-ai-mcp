@@ -122,8 +122,10 @@ export class AgentRelations {
     const lacks = this.deps.lacks(withStored(snapshot.inventory, [...stock.near, ...stock.far]));
     // The conversation lists the speaker too: each name once (any case), so the speaker's summary is not printed twice.
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
+    const chests = ownChestsLines(stock);
     return {
-      block: [this.trades.block(partners, lacks), ownChestsLines(stock), theirOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
+      block: [this.trades.block(partners, lacks), chests, theirOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
+      standing: [this.trades.block([speaker], []), chests].filter((part) => part !== "").join("\n"),
       tradeOn: true, ...(refused !== null && { refuses: true as const }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(offer !== undefined && { seenOfferId: offer.id }),
     };
   }

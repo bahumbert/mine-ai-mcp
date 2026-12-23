@@ -23,7 +23,9 @@ export { calledNames, describeConversation, namesWord, talkingWithHer } from "./
 import { describePreferences, feelings } from "./persona-feelings.ts";
 export { describePreferences } from "./persona-feelings.ts";
 import { describeTrust } from "./order-consent.ts";
-import { chatSafetyRequestClause, chatSafetyRule, CONSOLE_NAME, personaSkills, type Persona, type Stance } from "./persona.ts";
+import { readRisk, riskLine, riskParts, riskSystemPrompt, type RiskInput, type RiskJudgement } from "./order-risk.ts";
+import { chatSafetyRequestClause, chatSafetyRule, CONSOLE_NAME, personaSkills, type Persona } from "./persona.ts";
+import { STANCE_GUIDE } from "./stance-guide.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { signFlipped } from "./model-reply-checks.ts";
@@ -34,13 +36,6 @@ import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchem
 import { doneAfterPartSendBack, doneWithPartLeftSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
-
-/** A disposition, not a rule: what the character does with a request stays its own call (Rule #0). */
-const STANCE_GUIDE: Readonly<Record<Stance, string>> = {
-  companion: "You are the players' companion: loyal and helpful.",
-  neutral: "You are neutral: polite but independent; you owe players nothing.",
-  rival: "You are a rival: proud and competitive, never cruel; players rarely get you to do anything for them. You go your own way: you never tag along after a player who has not asked you to.",
-};
 
 /** The model behind each tier; they may all be the same model. `action` picks work steps, `planner` own objectives. */
 export interface TierModels {
@@ -79,6 +74,8 @@ export class LlmMind implements Mind {
   }
 
   judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement> { return this.ask("chat", this.models.chat, swapSystemPrompt(personaPrompt(input.persona)), swapParts(input), signal, readSwap, { line: input.line }); }
+
+  judgeRisk(input: RiskInput, signal: AbortSignal): Promise<RiskJudgement> { return this.ask("chat", this.models.chat, riskSystemPrompt(personaPrompt(input.chat.persona), input.chat.message.username), riskParts(input), signal, readRisk, { line: riskLine(input.chat) }); }
 
   spokenAnswer(input: SpokenAnswerInput, signal: AbortSignal): Promise<SpokenAnswer> { return this.ask("chat", this.models.chat, spokenAnswerSystemPrompt(input), spokenAnswerParts(input), signal, readSpokenAnswer, { line: input.line }); }
 

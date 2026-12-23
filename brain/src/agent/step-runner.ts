@@ -35,7 +35,7 @@ import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 import { noteDone, observe } from "./made-so-far.ts";
-import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, ownedBefore, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
 const BODY_RESTARTED = "[BODY_RESTARTED]";
@@ -386,7 +386,7 @@ export class StepRunner {
       },
       heading: gain.heading,
       alive: gain.alive,
-      ...(requester !== null && { heardFrom: () => this.host.lastHeard.get(requester.toLowerCase()) ?? started }),
+      ...(requester !== null && { heardFrom: () => this.host.lastHeard.get(requester.toLowerCase()) ?? started, tookOwn: (items) => ownedBefore(work, items) }),
       // Only an order is narrated (owner, 2026-10-02); its own goals show in the monitor.
       // `true`: a stop told at once; `{ now: true }`: a fact that asks something of a player (the narration words each).
       ...(requester !== null && { progress: (fact: string, how?: true | { readonly now?: boolean }) => {

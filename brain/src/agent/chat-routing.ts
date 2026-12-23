@@ -9,6 +9,7 @@ import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, KnownPlace } from "../mind.ts";
+import { withRiskWeighed } from "../order-risk.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
 import { bodyAway } from "../runtime-errors.ts";
@@ -314,6 +315,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
       if (host.relations !== null) decision = await host.relations.withSpokenAnswer(decision, input, host.runSignal());
+      decision = await withRiskWeighed(decision, input, { mind, log, signal: host.runSignal() });
       let checked: BotSnapshot | undefined;
       if (host.relations !== null && decision.trade !== undefined) ({ decision, snapshot: checked } = await host.relations.checkedTrade(decision, input, { speaker: message.username, heardAt: wallTimeOf(heardAt), snapshot, signal: host.runSignal() }));
       host.resetModelFailures();

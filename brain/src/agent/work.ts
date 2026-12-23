@@ -4,7 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, ItemCount } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
 import type { SituationInfo } from "./situations.ts";
@@ -140,6 +140,13 @@ export function carriedOf(snapshot: BotSnapshot): string {
 export function gainedIn(work: Work, inventory: BotSnapshot["inventory"]): (item: string) => number {
   const now = inventoryTotals(inventory);
   return (item) => work.startInventory === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (work.startInventory.get(item) ?? 0));
+}
+
+/** `items` came out of the character's own chests: they count as carried from the start, never as the work's gain. */
+export function ownedBefore(work: Work, items: readonly ItemCount[]): void {
+  const start = new Map(work.startInventory ?? []);
+  for (const { item, count } of items) start.set(item, (start.get(item) ?? 0) + count);
+  work.startInventory = start;
 }
 
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */

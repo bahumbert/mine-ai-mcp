@@ -14,6 +14,7 @@ import type { PenBill } from "./building/pen-parts.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
+import type { RiskInput, RiskJudgement } from "./order-risk.ts";
 import type { Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
 import type { SpokenAnswer, SpokenAnswerInput, SwapInput, SwapJudgement } from "./relations/prompts.ts";
@@ -147,7 +148,7 @@ export interface ChatInput {
   /** For a line to everyone that asks nothing: true for the one bot that answers it (the nearest the speaker); absent: none does. */
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
-  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The roll turned the speaker's requests down: a reply that takes one on goes back. */ readonly refuses?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** How I stand with the speaker and what my own chests hold: what the risk of an order is weighed with. */ readonly standing?: string;/** The roll turned the speaker's requests down: a reply that takes one on goes back. */ readonly refuses?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
 }
 
 /** The chat tier's trade decision on a line: propose, accept, decline or cancel a swap; sides are item ids with counts. */
@@ -512,6 +513,8 @@ export interface Mind {
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;
   /** Chat tier: whether a swap the reply is about to agree to is worth it to the character. */
   judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement>;
+  /** Chat tier: whether an order the reply takes on is too risky for the character now, for this speaker. */
+  judgeRisk(input: RiskInput, signal: AbortSignal): Promise<RiskJudgement>;
   /** Chat tier: which answer the character's own line gives to a waiting offer, when its reply named none. */
   spokenAnswer(input: SpokenAnswerInput, signal: AbortSignal): Promise<SpokenAnswer>;
   /** Work tier (action model): the next step towards an objective, seeing what the last steps did. */
