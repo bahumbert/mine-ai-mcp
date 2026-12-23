@@ -594,15 +594,20 @@ test("localized talk during a database lock does not throw out of the listener",
   assert.deepEqual((await readRecentEvents(data, bot.username, 50)).events.map((event) => event.summary), ["Alex: second, after the lock"]);
 });
 
-/** A bot with a player "Alex", a zombie six blocks off, an arrow near her, and the store the runtime writes to; `hurts()` reads the `hurt_by` events. */
-function hurtScene(t: TestContext, clock?: FakeClock) {
-  const harness = createFakeBot({ username: "MineAI", position: { x: 0.5, y: 64, z: 0.5 }, clock });
+/**
+ * A bot with a player "Alex", a zombie six blocks off, an arrow near her, and the store the runtime writes to; `hurts()` reads
+ * the `hurt_by` events, `lost()` the health each took. `swing()` is Alex's hit with its `damage_event` alone: the health update
+ * is the test's to send (`combat.setHealth`). `added(event)` counts the observer's listeners.
+ */
+function hurtScene(t: TestContext, clock?: FakeClock, server?: FakeBotOptions["server"]) {
+  const harness = createFakeBot({ username: "MineAI", position: { x: 0.5, y: 64, z: 0.5 }, clock, server });
   const { bot, entities, combat } = harness;
   hearDamageTypes(bot);
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
     identity: { worldId: "player-events-hurt-test", scope: { kind: "bot", botId: bot.username } },
   });
+  const added = listenersAddedSince(bot);
   const stopObserving = observePlayerEvents(bot, data, () => undefined);
   t.after(() => {
     stopObserving();
@@ -611,8 +616,18 @@ function hurtScene(t: TestContext, clock?: FakeClock) {
   const player = entities.spawn({ name: "player", type: "player", username: "Alex", position: { x: 2.5, y: 64, z: 0.5 } });
   const zombie = entities.spawn({ name: "zombie", type: "hostile", position: { x: -5.5, y: 64, z: 0.5 } });
   const arrow = entities.spawn({ name: "arrow", type: "projectile", position: { x: 2.5, y: 65, z: 0.5 } });
-  const hurts = async () => (await readRecentEvents(data, bot.username, 50)).events.filter((event) => event.type === "hurt_by").map(({ summary, payload }) => ({ summary, payload }));
-  return { bot, combat, player, zombie, arrow, entities, hurts, stopObserving };
+  const events = () => readRecentEvents(data, bot.username, 50).events;
+  // Each read pages past what it returned, so the rows are kept here.
+  const seen: ReturnType<typeof events> = [];
+  const rows = () => {
+    seen.push(...events());
+    return seen;
+  };
+  const hurts = () => rows().flatMap((event) => (event.type === "hurt_by" ? [{ summary: event.summary, payload: event.payload }] : []));
+  const lost = () => hurts().map(({ payload }) => payload.lost);
+  const swing = () =>
+    void bot._client.emit("damage_event", { entityId: bot.entity.id, sourceTypeId: 0, sourceCauseId: player.id + 1, sourceDirectId: player.id + 1 });
+  return { bot, combat, player, zombie, arrow, entities, server: harness.server, added, rows, hurts, lost, swing, stopObserving };
 }
 
 test("a player's hit records hurt_by naming the player, its damage kind, nothing hostile beside the bot and the wall-clock time", async (t) => {
@@ -627,7 +642,7 @@ test("a player's hit records hurt_by naming the player, its damage kind, nothing
   const [hurt, ...rest] = await hurts();
   assert.equal(rest.length, 0);
   assert.equal(hurt?.summary, "Alex hurt MineAI (player_attack).");
-  assert.deepEqual({ ...hurt?.payload, at: undefined }, { attacker: "Alex", direct: null, kind: "player_attack", near: [], at: undefined });
+  assert.deepEqual({ ...hurt?.payload, at: undefined }, { attacker: "Alex", direct: null, kind: "player_attack", near: [], lost: 2, at: undefined });
   assert.equal((hurt?.payload as { at: number }).at, at);
 });
 
@@ -635,7 +650,7 @@ test("an arrow from a player records the shooter with direct arrow and kind arro
   const { combat, player, arrow, hurts } = hurtScene(t);
   combat.hurtBot(2, player.id, arrow.id);
 
-  assert.deepEqual((await hurts()).map(({ payload }) => ({ ...payload, at: undefined })), [{ attacker: "Alex", direct: "arrow", kind: "arrow", near: [], at: undefined }]);
+  assert.deepEqual(hurts().map(({ payload }) => ({ ...payload, at: undefined })), [{ attacker: "Alex", direct: "arrow", kind: "arrow", near: [], lost: 2, at: undefined }]);
 });
 
 test("the kind is the registry's name for the packet's type, minecraft: dropped; an id the registry lacks, or none, is unknown", async (t) => {
@@ -643,11 +658,105 @@ test("the kind is the registry's name for the packet's type, minecraft: dropped;
   combat.hurtBot(2, player.id, undefined, "thorns");
   bot._client.emit("damage_event", { entityId: bot.entity.id, sourceTypeId: 9_999, sourceCauseId: player.id + 1, sourceDirectId: player.id + 1 });
   bot._client.emit("damage_event", { entityId: bot.entity.id, sourceCauseId: player.id + 1, sourceDirectId: player.id + 1 });
+  combat.setHealth(10);
 
   assert.deepEqual((await hurts()).map(({ payload }) => payload.kind), ["thorns", "unknown", "unknown"]);
 });
 
-test("near names each hostile within 4 blocks of the bot once, sorted: a 4-block zombie and a 2-block zombie give one zombie; a 4.5-block creeper is left out", async (t) => {
+for (const ticksPerSecond of [20, 10]) {
+  const tickMs = 1_000 / ticksPerSecond;
+
+  test(`a health drop 39 world ticks after the hit still counts, the hit kept at its own time, at ${ticksPerSecond} tps`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const { combat, hurts, lost, swing } = hurtScene(t, clock, { ticksPerSecond });
+    const at = Date.now();
+    swing();
+    await clock.advance(39 * tickMs);
+    assert.deepEqual(lost(), [], "the hit still waits for its health update");
+    combat.setHealth(13);
+
+    assert.deepEqual(lost(), [7]);
+    assert.equal(hurts()[0]?.payload.at, at);
+  });
+
+  test(`a hit that drops no health is written with lost 0 once the world age moved 40 ticks, at ${ticksPerSecond} tps`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const { lost, swing } = hurtScene(t, clock, { ticksPerSecond });
+    swing();
+    await clock.advance(39 * tickMs);
+    assert.deepEqual(lost(), []);
+    await clock.advance(tickMs);
+
+    assert.deepEqual(lost(), [0]);
+    assert.equal(clock.pendingGlobalTimers(), 0, "the written hit leaves no timer");
+  });
+}
+
+test("with the world age standing still, a hit is written with lost 0 at the real-time backstop", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { server, lost, swing } = hurtScene(t, clock);
+  server.stop();
+  swing();
+  await clock.advance(9_999);
+  assert.deepEqual(lost(), []);
+  await clock.advance(1);
+
+  assert.deepEqual(lost(), [0]);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("two hits before one health drop: the first took nothing, the last took the drop", (t) => {
+  const { combat, lost, swing } = hurtScene(t);
+  swing();
+  swing();
+  assert.deepEqual(lost(), []);
+  combat.setHealth(13);
+
+  assert.deepEqual(lost(), [0, 7]);
+});
+
+test("a health update that lowers no health, as food eaten, leaves the hit waiting", (t) => {
+  const { combat, lost, swing } = hurtScene(t);
+  swing();
+  combat.setHealth(20, 15);
+  assert.deepEqual(lost(), []);
+  combat.setHealth(16);
+
+  assert.deepEqual(lost(), [4]);
+});
+
+test("a killing hit took the health that was left, and its row comes before the death's", (t) => {
+  const { combat, player, rows } = hurtScene(t);
+  combat.setHealth(6);
+  combat.hurtBot(100, player.id, undefined, "player_attack");
+
+  assert.deepEqual(
+    rows().map((event) => [event.type, event.type === "hurt_by" ? event.payload.lost : null]),
+    [["hurt_by", 6], ["player_death", null]],
+  );
+});
+
+test("stopping the observer writes a waiting hit, and leaves no listener and no timer", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { combat, added, lost, swing, stopObserving } = hurtScene(t, clock);
+  swing();
+  stopObserving();
+  stopObserving();
+
+  assert.deepEqual(lost(), [0]);
+  assert.equal(added("health"), 0);
+  assert.equal(added("time"), 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  combat.setHealth(13);
+  await clock.advance(10_000);
+  assert.deepEqual(lost(), [0], "nothing is written twice");
+});
+
+test("near names each hostile within 4 blocks of the bot once, sorted: a 4-block zombie and a 2-block zombie give one zombie; a 4.5-block creeper is left out", (t) => {
   const { combat, player, entities, hurts } = hurtScene(t);
   entities.spawn({ name: "zombie", type: "hostile", position: { x: -1.5, y: 64, z: 0.5 } });
   entities.spawn({ name: "zombie", type: "hostile", position: { x: -3.5, y: 64, z: 0.5 } });

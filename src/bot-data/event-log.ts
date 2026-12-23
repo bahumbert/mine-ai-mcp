@@ -195,6 +195,11 @@ const playerHurtEventInputSchema = z.strictObject({
     near: z.array(z.string().min(1)).optional(),
     /** Wall-clock ms (`Date.now()`) when the client heard the hit. */
     at: z.number().int().nonnegative(),
+    /**
+     * The health points the hit took: the drop at the next health update, 0 when none came (absorption). Damage landing
+     * between the hit and that update is counted with it. Optional: rows from before it.
+     */
+    lost: z.number().nonnegative().optional(),
   }),
 });
 
