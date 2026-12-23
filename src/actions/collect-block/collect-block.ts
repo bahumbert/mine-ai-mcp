@@ -29,6 +29,7 @@ import { useItemAt } from "../../world/item-use.js";
 import { observeToolTierLoss, type ToolTierLoss } from "../../world/tool-loss.js";
 import { bucketItems } from "../../world/buckets.js";
 import { readSignClaims } from "../../world/claim-provider.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
@@ -174,18 +175,17 @@ function exactTargetStop(
 }
 
 /**
- * Keep-off of others' sign claims for one run (spec 2026-11-25-sign-claims D6): a searched block inside one is passed
- * over with its owner named, and a run that ends unreachable after passing any over says how to take them. An exact
- * target is the model's choice and `ignore_claims` its override: neither is ever refused for a claim.
+ * Keep-off of others' sign claims for one run (spec 2026-11-25-sign-claims D6): a searched block inside one is passed over with its owner named, and a run that ends unreachable after passing any over says how to take them.
+ * An exact target or `ignore_claims` is never refused for a claim, but another owner's guarded chest, door or sign (`guardedBreak`) is always refused with the guard's reason and never offered `ignore_claims`.
  */
 function claimKeepOff(bot: Bot, request: CollectBlockRequest) {
   const claims = request.exactTarget !== null || request.ignoreClaims ? null : readSignClaims(bot);
   let passedOver = false;
   return {
-    refusal(block: MinecraftBlock): MineTargetDecision | null {
-      const { position } = block;
-      if (claims === null || position == null) return null;
-      const claim = claims.at(bot.game.dimension, position.x, position.y, position.z);
+    refusal({ position }: MinecraftBlock): MineTargetDecision | null {
+      const guarded = position == null ? null : guardedBreak(bot, position);
+      if (guarded !== null) return { kind: "prohibited", reason: guarded };
+      const claim = claims === null || position == null ? null : claims.at(bot.game.dimension, position.x, position.y, position.z);
       if (claim === null) return null;
       passedOver = true;
       return { kind: "prohibited", reason: outcomes.insideClaim(claim.owner) };

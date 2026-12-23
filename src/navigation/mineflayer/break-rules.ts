@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import type { BreakEvaluation, PolicyDecision } from "../movements/policy.js";
 import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, unharvestableRefusal } from "../movements/policy.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { packKey, type BlockObservation, type BlockPosition, type LoadedBlock, type WorldView } from "../world/world.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 import { type BreakPlan, breakPlanner, StateTable, stateCount } from "./break-plans.js";
@@ -177,6 +178,8 @@ export function createBreakRules(
     confirmBreak: (observation: BlockObservation, position: BlockPosition, world: WorldView): PolicyDecision => {
       if (observation.kind === "unloaded") return unloaded.decision;
       if (refusedAtCell(observation, position)) return prohibited.decision;
+      const owned = guardedBreak(bot, position);
+      if (owned !== null) return { kind: "prohibited", reason: owned };
       const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
       if (refused !== null) return refused;
       if (liquidAt(world, position.x, position.y + 1, position.z) !== null) return UNDER_WATER;
@@ -190,6 +193,8 @@ export function createBreakRules(
       // given: a requested break is judged by cell, and a protected cell
       // refuses before the tool is questioned.
       if (refusedAtCell(observation, position)) return prohibited;
+      const owned = guardedBreak(bot, position);
+      if (owned !== null) return { decision: { kind: "prohibited", reason: owned }, tool: verdict.tool };
       const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
       if (refused !== null) return { decision: refused, tool: verdict.tool };
       if (verdict.decision.kind === "prohibited" && verdict.decision.cause === "unharvestable") return verdict;

@@ -10,7 +10,11 @@ import type { Item } from "prismarine-item";
 import { blockClass, observeMineflayerBlock } from "./world.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeBot, type FakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, type FakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
+import { SignMemory } from "../../bot-data/sign-claims.js";
+import { ROOM_FRAME_CELLS, holdRoomClaim } from "../../test-support/sign-claim-room.js";
+import { setSignClaimsProvider } from "../../world/claim-provider.js";
 import { WELL_FED, flatWorld, planningStart } from "../../test-support/navigation.js";
 import { createMovementCatalogue } from "../movements/catalogue.js";
 import { siteBreakRequest } from "../../actions/build-structure/build-structure.js";
@@ -651,4 +655,98 @@ test("a name both kept and reserved is never placed: the name wins", () => {
   const bot = botCarrying({ dirt: 64 });
   const policy = createMovements(bot, { protectedScaffoldNames: ["dirt"], reservedScaffoldCounts: new Map([["dirt", 1]]) });
   assert.equal(policy.scaffold, null);
+});
+
+// ── Another owner's chest, sign, door and sign support are not broken by any route (spec 2026-12-23-collab-s2a-chests D2) ──
+
+/** Theo's room (the frame of sign-claim-room.ts) with stone at (1,64,0) and his chest at (1,64,1) inside it. */
+const GUARDED_CELLS: Record<string, FakeCell> = { ...ROOM_FRAME_CELLS, "1,64,0": "stone", "1,64,1": "chest" };
+
+/** The cells of the guarded room, each with the block name a break would be asked for. */
+const ROOM_BLOCKS: readonly [string, Vec3][] = [
+  ["stone", new Vec3(1, 64, 0)],
+  ["chest", new Vec3(1, 64, 1)],
+  ["oak_door", new Vec3(0, 64, -1)],
+  ["oak_door", new Vec3(0, 65, -1)],
+  ["oak_wall_sign", new Vec3(0, 65, -2)],
+  ["stone", new Vec3(0, 65, -3)],
+];
+
+test("another owner's chest, sign, door and the block their sign hangs on are refused every requested break", async (t) => {
+  const { bot } = createFakeBot({ cells: GUARDED_CELLS });
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), bot, "Theo");
+  const policy = createMovements(bot, { isRequestedBreak: () => true });
+  for (const [name, at] of ROOM_BLOCKS.slice(1, 6)) {
+    const position = { x: at.x, y: at.y, z: at.z };
+    assert.equal(policy.evaluateBreak(observed(bot, name), position, world).decision.kind, "prohibited", `${name} at ${at.toString()}`);
+    assert.equal(policy.confirmBreak(observed(bot, name), position, world).kind, "prohibited", `${name} at ${at.toString()}, confirmed`);
+  }
+  assert.deepEqual(policy.evaluateBreak(observed(bot, "chest"), { x: 1, y: 64, z: 1 }, world).decision, {
+    kind: "prohibited",
+    reason: `it is "Theo"'s chest: leave it`,
+  });
+});
+
+test("a block is not refused for another's claim when the claim is the bot's own, absent, or a stone inside the room", async (t) => {
+  const absent = createFakeBot({ cells: GUARDED_CELLS }).bot;
+  const own = createFakeBot({ cells: GUARDED_CELLS }).bot;
+  const theirs = createFakeBot({ cells: GUARDED_CELLS }).bot;
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), own, own.username);
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), theirs, "Theo");
+  for (const bot of [absent, own]) {
+    const policy = createMovements(bot, { isRequestedBreak: () => true });
+    for (const [name, at] of ROOM_BLOCKS) {
+      assert.equal(policy.evaluateBreak(observed(bot, name), { x: at.x, y: at.y, z: at.z }, world).decision.kind, "penalized", `${name} at ${at.toString()}`);
+    }
+  }
+  const policy = createMovements(theirs, { isRequestedBreak: () => true });
+  assert.equal(policy.evaluateBreak(observed(theirs, "stone"), { x: 1, y: 64, z: 0 }, world).decision.kind, "penalized", "a stone in Theo's room is no container, door, sign or support");
+});
+
+test("the block a standing sign of another's claim stands on is refused, the block above it is not", async (t) => {
+  const { bot } = createFakeBot({ cells: { "1,65,-2": { name: "oak_sign", properties: { rotation: "4", waterlogged: "false" } }, "1,64,-2": "stone", "1,66,-2": "stone" } });
+  const memory = new SignMemory(temporaryBotData({ closeAfter: t }), bot.username);
+  memory.record({ dimension: "overworld", position: { x: 1, y: 65, z: -2 }, block: "oak_sign", front: ["Theo", "", "", ""], back: ["", "", "", ""] },
+    { owner: "Theo", kind: "structure", pending: false, min: { x: 0, y: 63, z: 0 }, max: { x: 2, y: 66, z: 2 }, door: null }, new Date("2026-12-23T10:00:00.000Z"));
+  await memory.settled();
+  setSignClaimsProvider(bot, () => memory);
+  const policy = createMovements(bot, { isRequestedBreak: () => true });
+  assert.deepEqual(policy.evaluateBreak(observed(bot, "stone"), { x: 1, y: 64, z: -2 }, world).decision, {
+    kind: "prohibited",
+    reason: `it is "Theo"'s stone: leave it`,
+  });
+  assert.equal(policy.evaluateBreak(observed(bot, "stone"), { x: 1, y: 66, z: -2 }, world).decision.kind, "penalized", "the block above a standing sign is no support");
+});
+
+test("the block under another owner's door is refused, the block under the bot's own door and under no door is not", async (t) => {
+  const cells = { ...GUARDED_CELLS, "0,63,-1": "stone", "2,63,-1": "stone" };
+  const theirs = createFakeBot({ cells }).bot;
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), theirs, "Theo");
+  assert.deepEqual(createMovements(theirs, { isRequestedBreak: () => true }).evaluateBreak(observed(theirs, "stone"), { x: 0, y: 63, z: -1 }, world).decision, {
+    kind: "prohibited",
+    reason: `it is "Theo"'s stone: leave it`,
+  });
+  const own = createFakeBot({ cells }).bot;
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), own, own.username);
+  const absent = createFakeBot({ cells }).bot;
+  for (const [bot, at] of [[own, { x: 0, y: 63, z: -1 }], [theirs, { x: 2, y: 63, z: -1 }]] as const) {
+    const policy = createMovements(bot, { isRequestedBreak: () => true });
+    assert.equal(policy.evaluateBreak(observed(bot, "stone"), at, world).decision.kind, "penalized", `${JSON.stringify(at)} for ${bot.username}`);
+  }
+  assert.equal(createMovements(absent, { isRequestedBreak: () => true }).evaluateBreak(observed(absent, "stone"), { x: 0, y: 63, z: -1 }, world).decision.kind, "penalized", "no claim");
+});
+
+test("the far half of a double chest is refused when its other half lies in another's room", async (t) => {
+  const { bot } = createFakeBot({
+    cells: {
+      "3,64,0": { name: "chest", properties: { type: "left", facing: "south", waterlogged: "false" } },
+      "2,64,0": { name: "chest", properties: { type: "right", facing: "south", waterlogged: "false" } },
+    },
+  });
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), bot, "Theo");
+  const policy = createMovements(bot, { isRequestedBreak: () => true });
+  assert.deepEqual(policy.evaluateBreak(observed(bot, "chest"), { x: 3, y: 64, z: 0 }, world).decision, {
+    kind: "prohibited",
+    reason: `it is "Theo"'s chest: leave it`,
+  });
 });

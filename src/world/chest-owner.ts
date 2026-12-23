@@ -1,7 +1,13 @@
 // Whose container a cell is (spec 2026-12-23-collab-s2a-chests D1): the one rule the runtime refuses by and the brain
-// filters by. Pure: the claims, the cells and this bot's placement are read by the caller.
+// filters by. `chestOwnerOf` is pure: the claims, the cells and this bot's placement are read by the caller.
+// `guardedBreak` reads the bot (its claims and blocks) and is the break refusal built on it.
 import type { Bot } from "mineflayer";
-import { facingVector, type HorizontalFacing } from "./facing.js";
+import { Vec3 } from "vec3";
+import type { OwnedClaim } from "../bot-data/sign-claims.js";
+import { readSignClaims } from "./claim-provider.js";
+import { isLocationOwnedContainer } from "./containers.js";
+import { facingVector, HORIZONTAL_FACINGS, type HorizontalFacing } from "./facing.js";
+import { familyIndexOf } from "./item-families.js";
 import { plotBox } from "./plots.js";
 
 export interface Position3 {
@@ -87,4 +93,72 @@ export function containerCells(block: NonNullable<ReturnType<Bot["blockAt"]>>): 
   const side = type === "left" ? CLOCKWISE[facing as HorizontalFacing] : COUNTER_CLOCKWISE[facing as HorizontalFacing];
   const way = facingVector(side);
   return [here, { x: here.x + way.x, y: here.y, z: here.z + way.z }];
+}
+
+const shifted = (cell: Position3, dy: number): Position3 => ({ x: cell.x, y: cell.y + dy, z: cell.z });
+const sameCell = (a: Position3, b: Position3): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
+
+/** Whether two cells touch face to face: the support of a sign is always one block from it. */
+const adjacent = (a: Position3, b: Position3): boolean => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.z - b.z) === 1;
+
+/**
+ * The block a sign stands on or hangs on, from its states: a wall sign (a `facing`, no `rotation`) hangs on the block
+ * behind it; a standing sign (`rotation`) stands on the block below. Hanging signs are not in the `sign` family, so they
+ * claim nothing and get no rule here. (unverified: vanilla sign states, not measured on the server yet.)
+ */
+function supportOf(bot: Bot, sign: Position3): Position3 | null {
+  const block = bot.blockAt(new Vec3(sign.x, sign.y, sign.z));
+  if (!block || !familyIndexOf(bot).blockFamilies(block.name).includes("sign")) return null;
+  const { facing, rotation } = block.getProperties();
+  if (typeof facing === "string" && rotation === undefined && HORIZONTAL_FACINGS.includes(facing as HorizontalFacing)) {
+    const way = facingVector(facing as HorizontalFacing);
+    return { x: sign.x - way.x, y: sign.y, z: sign.z - way.z };
+  }
+  return rotation === undefined ? null : shifted(sign, -1);
+}
+
+/** The location-owned containers standing directly above the given cells: the containers an owner of these cells reaches too. */
+export function containersAbove(bot: Bot, cells: readonly Position3[]): Position3[] {
+  const families = familyIndexOf(bot);
+  return cells.flatMap((cell) => {
+    const upper = bot.blockAt(new Vec3(cell.x, cell.y + 1, cell.z));
+    return upper && isLocationOwnedContainer(families, upper.name) ? [upper.position] : [];
+  });
+}
+
+/** The owner of a container of another's: judged as `chestOwnerOf` judges it, with the containers above it counted too. */
+function containerOwner(bot: Bot, claims: readonly OwnedClaim[], block: NonNullable<ReturnType<Bot["blockAt"]>>): string | null {
+  if (!isLocationOwnedContainer(familyIndexOf(bot), block.name)) return null;
+  const cells = containerCells(block);
+  return chestOwnerOf(claims, cells, containersAbove(bot, cells), false);
+}
+
+/** The owner of a claim's sign, of its door (both halves), of the block under its door or of the block its sign stands on or hangs on, at a cell. */
+function partOwner(bot: Bot, claims: readonly OwnedClaim[], cell: Position3, families: readonly string[]): string | null {
+  for (const claim of claims) {
+    if (claim.own) continue;
+    if (families.includes("sign") && sameCell(claim.sign, cell)) return claim.owner;
+    if (families.includes("door") && claim.door !== null && (sameCell(claim.door, cell) || sameCell(shifted(claim.door, 1), cell))) return claim.owner;
+    if (claim.door !== null && sameCell(shifted(claim.door, -1), cell)) return claim.owner;
+    if (!adjacent(claim.sign, cell)) continue;
+    const support = supportOf(bot, claim.sign);
+    if (support !== null && sameCell(support, cell)) return claim.owner;
+  }
+  return null;
+}
+
+/**
+ * The refusal of a break of one cell that another owner guards (spec 2026-12-23-collab-s2a-chests D2): a location-owned
+ * container of theirs (either half of a double chest, or one set on theirs), a claim's sign, its door (both halves), or
+ * the block its sign stands on or hangs on. Null when no other owner guards the cell, which is the common case: judged
+ * first from the claims alone. Synchronous: this bot's own placements are not read here, so `placedBySelf` is false and
+ * a chest it placed on a neighbour's plot reads as theirs for breaks (conservative).
+ */
+export function guardedBreak(bot: Bot, cell: Position3): string | null {
+  const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
+  if (!claims.some((claim) => !claim.own)) return null;
+  const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
+  if (!block) return null;
+  const owner = containerOwner(bot, claims, block) ?? partOwner(bot, claims, cell, familyIndexOf(bot).blockFamilies(block.name));
+  return owner === null ? null : `it is ${JSON.stringify(owner)}'s ${block.name}: leave it`;
 }

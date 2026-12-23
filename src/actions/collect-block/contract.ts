@@ -223,7 +223,7 @@ export const collectBlockInputSchema = z
     max_breaks: z.number().int().min(1).max(MAX_COLLECT_BREAKS).optional()
       .describe("Break at most this many blocks, however rare the drop: the run then stops with what it gained. Omit to let the drop chance set the budget."),
     ignore_claims: z.boolean().default(false)
-      .describe("Without x/y/z, blocks inside a place claimed by another's sign are passed over; set ignore_claims: true to take them anyway."),
+      .describe("Without x/y/z, blocks inside a place claimed by another's sign are passed over; set ignore_claims: true to take them anyway. Another owner's chest, door or sign, and the block their door or sign rests on or hangs on, are never taken, whatever ignore_claims says."),
     cave_caution: z.number().min(0).max(1).optional()
       .describe("Numeric cave caution (0 to 1) that ranks known cave targets against distance and weighs cave-only breaks. Not with cave_boldness."),
     cave_boldness: z.enum(BOLDNESS).optional()

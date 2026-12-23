@@ -3,7 +3,8 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { z } from "zod";
 import { temporaryBotData } from "../../test-support/bot-data.js";
-import { createFakeBot, createFakeClock, type FakeBot, type FakeHarness } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, type FakeBot, type FakeCell, type FakeHarness } from "../../test-support/fake-bot/index.js";
+import { ROOM_FRAME_CELLS, holdRoomClaim } from "../../test-support/sign-claim-room.js";
 import { useNativeDigging } from "../../test-support/fake-bot/native-digging.js";
 import { installNativeDigClock } from "../../navigation/index.js";
 import { watch } from "../../test-support/pending.js";
@@ -238,6 +239,49 @@ test("raw_action dig of a cell in another owner's region is refused naming the r
   assert.equal(result.attempted, false);
   assert.equal(digPackets(harness), 0);
   assert.equal(result.afterBlock, "stone");
+});
+
+/** Theo's room (the frame of sign-claim-room.ts) with his chest at (1,64,0) and dirt at (1,64,1) inside it. */
+const ROOM_CELLS: Record<string, FakeCell> = { ...ROOM_FRAME_CELLS, "1,64,0": "chest", "1,64,1": "dirt" };
+
+test("raw_action dig of another owner's chest, door, sign or the block their sign hangs on is refused naming the owner, with no dig packet", async (t) => {
+  for (const [target, name] of [
+    [{ x: 1, y: 64, z: 0 }, "chest"],
+    [{ x: 0, y: 64, z: -1 }, "oak_door"],
+    [{ x: 0, y: 65, z: -2 }, "oak_wall_sign"],
+    [{ x: 0, y: 65, z: -3 }, "stone"],
+  ] as const) {
+    const harness = createFakeBot({ position: new Vec3(0.5, 64, 0.5), cells: ROOM_CELLS });
+    await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+    const running = executeRawAction(harness.bot, { operation: "dig", target }, {});
+    const result = await harness.clock.settle(running, 10_000);
+    assert.equal(result.status, "failed", name);
+    if (result.status !== "failed") assert.fail(name);
+    assert.match(result.error, /RAW_CHEST_OWNED/, name);
+    assert.ok(result.error.includes(`it is "Theo"'s ${name}: leave it`), result.error);
+    assert.equal(result.attempted, false, name);
+    assert.equal(digPackets(harness), 0, name);
+  }
+});
+
+test("raw_action dig of a block in another owner's room that no claim guards proceeds", async (t) => {
+  const harness = createFakeBot({ position: new Vec3(0.5, 64, 0.5), cells: ROOM_CELLS });
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+  const running = executeRawAction(harness.bot, { operation: "dig", target: { x: 1, y: 64, z: 1 } }, {});
+  const result = await harness.clock.settle(running, 10_000);
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.afterBlock, "air");
+});
+
+test("raw_action dig of the block under another owner's door is refused naming the owner, with no dig packet", async (t) => {
+  const harness = createFakeBot({ position: new Vec3(0.5, 64, 0.5), cells: { ...ROOM_CELLS, "0,63,-1": "stone" } });
+  await holdRoomClaim(temporaryBotData({ closeAfter: t }), harness.bot, "Theo");
+  const running = executeRawAction(harness.bot, { operation: "dig", target: { x: 0, y: 63, z: -1 } }, {});
+  const result = await harness.clock.settle(running, 10_000);
+  assert.equal(result.status, "failed");
+  if (result.status !== "failed") assert.fail("the dig of the block under Theo's door proceeded");
+  assert.ok(result.error.includes(`it is "Theo"'s stone: leave it`), result.error);
+  assert.equal(digPackets(harness), 0);
 });
 
 test("raw_action dig of a cell in the bot's own region proceeds", async () => {
