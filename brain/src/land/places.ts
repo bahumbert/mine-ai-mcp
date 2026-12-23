@@ -43,6 +43,33 @@ export function namesPlot(plot: Plot, land: readonly Plot[], beside: string): bo
   return own === name || own.split(" ")[0] === name || (own === plot.kind && name === `${plot.kind} 1`);
 }
 
+/** The words of a place as the room line names it: "south-west of your home". */
+export function placeWords(side: PlotSide, plot: string): string {
+  return `${side} of your ${plot}`;
+}
+
+/**
+ * The wish as the words of `beside` read it: a `beside` that names no plot of the land but is a side ("west") or a place
+ * in the room line's words ("north of your pen 2") is that side, or that side of that plot, and the words win over a
+ * `side` given with them. Any other wish, and the same object back.
+ */
+export function readWish(land: readonly Plot[], wish: PlotWish): PlotWish {
+  const beside = wish.beside;
+  if (beside === undefined || land.some((plot) => namesPlot(plot, land, beside))) return wish;
+  const text = beside.trim().toLowerCase();
+  if (isPlotSide(text)) return { side: text };
+  const at = text.indexOf(" of your ");
+  if (at <= 0) return wish;
+  const side = text.slice(0, at);
+  const plot = text.slice(at + " of your ".length).trim();
+  if (!isPlotSide(side) || !land.some((candidate) => namesPlot(candidate, land, plot))) return wish;
+  return { beside: plot, side };
+}
+
+function isPlotSide(text: string): text is PlotSide {
+  return (PLOT_SIDES as readonly string[]).includes(text);
+}
+
 function nearestFirst(list: readonly Position[], standing: Position): Position[] {
   return [...list].sort((left, right) => horizontal(left, standing) - horizontal(right, standing) || left.x - right.x || left.z - right.z);
 }
@@ -160,7 +187,7 @@ export function roomLine(kind: PlotKind, land: readonly Plot[], work: readonly P
       if (named.has(spotKey(place.spot))) continue;
       named.add(spotKey(place.spot));
     }
-    const where = `${place.side} of your ${plotName(place.beside, land)}`;
+    const where = placeWords(place.side, plotName(place.beside, land));
     if ("unread" in place) parts.push(`${where} (unread)`);
     else parts.push(place.work === 0 ? `${where} (flat)` : `${where} (${place.work} blocks to level)`);
   }
@@ -304,16 +331,17 @@ export async function findPlot(
   const here = areas.filter((area) => sameDimension(area, status.dimension));
   const places = plotPlaces(kind, land, here, status.position, self);
   const judged = await judgedPlaces(context, kind, land, here, places, status.position);
+  const read = readWish(land, wish);
 
   const offered: Position[] = [];
   // With a named place nothing else is offered: the unnoted farm is another place, and the bot takes none by itself.
-  if (kind === "farm" && wish.beside === undefined && wish.side === undefined) {
+  if (kind === "farm" && read.beside === undefined && read.side === undefined) {
     const noted = context.farms ?? [];
     // Of this land only: a farm is made near the bot, and another land's farm is as far as that land.
     const unnoted = land.find((plot) => plot.kind === "farm" && !noted.some((farm) => sameCentre(farm.centre, plot.centre)));
     if (unnoted !== undefined) offered.push(unnoted.centre);
   }
-  const wished = spotsOf(kind, places, land, wish, judged.order, judged.work(), short);
+  const wished = spotsOf(kind, places, land, read, judged.order, judged.work(), short);
   // No free spot: the unnoted farm plot is still offered.
   if ("refused" in wished && offered.length === 0) return places.length > 0 || short || noRoom === undefined ? wished : { refused: `${wished.refused}${noRoom(roomBlockers(kind, land, here, status.position, self))}` };
   const spots = "refused" in wished ? [] : wished.spots;

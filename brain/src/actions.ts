@@ -37,8 +37,8 @@ export const FARM_RANGE = 8;
 export const SET_HOME_RANGE = 16;
 /** A follow_player on her own goal lasts this many minutes unless the step says otherwise (skills/follow.ts). */
 export const FOLLOW_OWN_MINUTES = 5;
-/** A place a farm or a pen names by its plot ("home", "pen 1"): the model's own words, 1 to 24 characters. */
-const placeName = z.string().trim().min(1).max(24).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters");
+/** A place a farm or a pen names by its plot ("home", "pen 1", or the room line's "south-east of your farm 64", 26 characters): the model's own words, 1 to 32 characters. */
+const placeName = z.string().trim().min(1).max(32).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters");
 /** `"none"` in a farm's or a pen's `beside` or `side` reads as not given (plan 2026-12-22-one-farm-per-order Task 1 step 1); any other word is parsed as before. */
 const noneIsNotGiven = (value: unknown): unknown => (value === "none" ? undefined : value);
 const besideField = z.preprocess(noneIsNotGiven, placeName.optional()).optional();

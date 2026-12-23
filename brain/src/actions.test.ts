@@ -8,6 +8,8 @@ import { STRUCTURE_IDS } from "./building/structures.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { CHEST_FETCH_RANGE } from "./gathering/limits.ts";
+import { placeWords, plotName } from "./land/places.ts";
+import { PLOT_SIDES, type Plot } from "./land/plots.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
 
@@ -43,10 +45,23 @@ test("a direction that is no plot side is refused naming the 8 (plan 2026-12-21-
   assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, side: "behind" }).success, false);
 });
 
-test("a beside name is 1 to 24 characters (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+test("every place the room line writes passes the step schema as beside: the longest side, each kind, numbered to two digits (64 plots)", () => {
+  // The longest side names are "north-east", "south-east", "south-west" and "north-west" (10 characters); the room line writes "<side> of your <name>".
+  const side = PLOT_SIDES.reduce((longest, candidate) => (candidate.length > longest.length ? candidate : longest));
+  for (const kind of ["home", "farm", "pen"] as const) {
+    const land: Plot[] = Array.from({ length: 64 }, (_, regionId) => ({ regionId, kind, centre: { x: 0, y: 64, z: 0 }, landId: 0, min: { x: 0, y: 64, z: 0 }, max: { x: 1, y: 64, z: 1 } }));
+    for (const plot of land) {
+      const words = placeWords(side, plotName(plot, land));
+      assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", beside: words }).success, true, words);
+      assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, beside: words }).success, true, words);
+    }
+  }
+});
+
+test("a beside name is 1 to 32 characters (plan 2026-12-21-land-plots-w2 Task 7)", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "" }).success, false);
-  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(25) }).success, false);
-  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(24) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(33) }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(32) }).success, true);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x" }).success, true);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "home\nfront" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, beside: "pen\t1" }).success, false);

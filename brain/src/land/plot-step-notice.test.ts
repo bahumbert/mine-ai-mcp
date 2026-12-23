@@ -84,6 +84,12 @@ test("a side, a farm's name with a side, and a plot of another kind as \"beside\
   }
 });
 
+test("a \"beside\" in the room line's words is read as the side or place it names: a bare side or a place of the land asks for a new farm, never an unknown name", () => {
+  for (const place of [{ beside: "west" }, { beside: "north of your home" }, { beside: "north of your farm" }]) {
+    assert.equal(reasonOf(farm(place)), "farm-new", JSON.stringify(place));
+  }
+});
+
 test("a step that tends a farm, or takes a plot up, is left alone", () => {
   // A farm within 8 blocks (FARM_RANGE) of the bot: a bare step tends it. One block farther is a new farm.
   assert.equal(reasonOf(farm(), { at: [A.x - 8, 0] }), null);

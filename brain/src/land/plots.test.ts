@@ -298,6 +298,11 @@ test("an unknown name is refused with the plots the land has and the room line; 
   const barn = await findPlot(contextFor(runtime), "farm", { beside: "barn" }, firstSpot);
   assert.ok("refused" in barn);
   assert.ok(barn.refused.startsWith('you have no "barn" on this land, only home, pen 1, pen 2; room for a farm: '), barn.refused);
+  // A word that names no plot and no place is refused with the words sent, as before the room line's words were read.
+  for (const beside of ["north of your barn", "up of your home", "farm 1", "my_land"]) {
+    const answer = await findPlot(contextFor(runtime), "farm", { beside }, firstSpot);
+    assert.ok("refused" in answer && answer.refused.startsWith(`you have no "${beside}" on this land, only home, pen 1, pen 2; `), JSON.stringify(answer));
+  }
   const third = await findPlot(contextFor(runtime), "farm", { beside: "pen 3" }, firstSpot);
   assert.ok("refused" in third && third.refused.startsWith('you have no "pen 3" on this land, only home, pen 1, pen 2; '), JSON.stringify(third));
 });
@@ -329,6 +334,58 @@ test("a seventh place left out of the room line is still accepted when named", a
   const home = ownPlots(runtime.areas as ProtectedArea[], "self", DIM)[0]!;
   assert.equal(sideOf(home, result.centre), "north-west");
   assert.equal(offered.length, 12);
+});
+
+test("a \"beside\" in the room line's words is a place: \"south-west of your home\" is that side of the home, and the words win over a side given with them", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  const home = ownPlots(runtime.areas as ProtectedArea[], "self", DIM)[0]!;
+  const offeredFor = async (wish: PlotWish) => {
+    let spots: readonly Position[] = [];
+    found(await findPlot(contextFor(runtime), "farm", wish, async (list) => {
+      spots = list;
+      return { centre: list[0]! };
+    }));
+    return spots;
+  };
+  const southWest = await offeredFor({ beside: "south-west of your home" });
+  assert.ok(southWest.length > 0 && southWest.every((spot) => sideOf(home, spot) === "south-west"), "every spot is south-west of the home");
+  const beside = await offeredFor({ beside: "north of your home", side: "west" });
+  assert.ok(beside.length > 0 && beside.every((spot) => sideOf(home, spot) === "north"), "the place's side wins over the side given");
+  // A bare side word in "beside" is the same wish as that side.
+  assert.deepEqual(await offeredFor({ beside: "west" }), await offeredFor({ side: "west" }));
+  // The words win over the side given with them, a diagonal side too.
+  assert.deepEqual(await offeredFor({ beside: "north-west", side: "north" }), await offeredFor({ side: "north-west" }));
+});
+
+test("\"north of your pen 2\" is the north of the second pen, and \"north of your farm\" is the north of the farm plot", async () => {
+  const pens = new FakeRuntime();
+  pens.seedLand({ home: ORIGIN, pens: [{ x: 18, y: 64, z: 0 }, { x: -18, y: 64, z: 0 }] });
+  const [, , secondPen] = ownPlots(pens.areas as ProtectedArea[], "self", DIM) as [Plot, Plot, Plot];
+  let offered: readonly Position[] = [];
+  found(await findPlot(contextFor(pens), "pen", { beside: "north of your pen 2" }, async (list) => {
+    offered = list;
+    return { centre: list[0]! };
+  }));
+  assert.ok(offered.length > 0 && offered.every((spot) => sideOf(secondPen, spot) === "north"), "north of pen 2, and only pen 2's north");
+  const farms = new FakeRuntime();
+  farms.seedLand({ home: ORIGIN, farms: [{ x: 17, y: 64, z: 0 }] });
+  const farm = ownPlots(farms.areas as ProtectedArea[], "self", DIM).find((plot) => plot.kind === "farm")!;
+  let beside: readonly Position[] = [];
+  found(await findPlot(contextFor(farms), "farm", { beside: "north of your farm" }, async (list) => {
+    beside = list;
+    return { centre: list[0]! };
+  }));
+  assert.ok(beside.length > 0 && beside.every((spot) => sideOf(farm, spot) === "north"), "north of the farm plot, not the farm's name as a place of the home");
+});
+
+test("a place of the room line with no room is refused with its words, as a side and a plot's name are", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: ORIGIN });
+  runtime.areas.push({ regionId: 9, label: "tom", owner: "Tom", min: { x: 11, y: 50, z: -30 }, max: { x: 40, y: 90, z: 30 } });
+  const result = await findPlot(contextFor(runtime), "farm", { beside: "east of your home" }, firstSpot);
+  assert.ok("refused" in result);
+  assert.ok(result.refused.startsWith("no room for a farm east of your home; room for a farm: "), result.refused);
 });
 
 test("no room touching the land when every spot is taken", async () => {
