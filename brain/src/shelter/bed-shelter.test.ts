@@ -7,6 +7,7 @@ import {
   answerNoMorning,
   BEDTIME,
   BUSY,
+  closeCellAround,
   detailOf,
   failure,
   FLOOR,
@@ -51,6 +52,32 @@ for (const [name, walkFails, words] of [
     assert.deepEqual(r.calls("sleep"), []);
   });
 }
+
+test("no pocket, and the bot stands in a closed cell with its top closed: the plain shelter says it used that cell, not tried", async () => {
+  const r = rig();
+  slabFloors(r);
+  closeCellAround(r, { x: 0, y: 64, z: 0 });
+  let checks = 0;
+  const result = await run({ ...r.context, dayCame: async () => { checks += 1; return checks > 3; } }, () => false);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: used the closed cell I stood in; waited in the closed cell I already stood in"), detailOf(result));
+  assert.deepEqual(r.digs(), []);
+  assert.deepEqual(r.calls("sleep"), []);
+});
+
+test("no pocket, a closed cell held and then left for a dug hole: the fallback says it dug, not that it used the cell", async () => {
+  const r = rig();
+  slabFloors(r);
+  closeCellAround(r, { x: 0, y: 64, z: 0 });
+  let checks = 0;
+  const dayCame = async () => {
+    checks += 1;
+    if (checks === 3) r.moveTo(0.5, 64, 3.5);
+    return checks > 30;
+  };
+  const result = await run({ ...r.context, dayCame }, () => false);
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: dug a plain shelter; "), detailOf(result));
+});
 
 test("the plain fallback reached at dawn stays done: no room for a bed, no night here, not refused", async () => {
   const r = rig();

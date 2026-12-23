@@ -308,6 +308,36 @@ scene("laterInput with the run signal aborted settles at once", async (clock) =>
   });
 });
 
+/** A closed cell at (0, 64, 0) in the fake's world: dirt on its four sides at feet and head, dirt on its top. */
+function closedCellAtOrigin(r: Rig) {
+  for (const y of [64, 65]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) r.runtime.world.set(`${dx},${y},${dz}`, "dirt");
+  r.runtime.world.set("0,66,0", "dirt");
+  r.runtime.snapshot = { ...r.runtime.snapshot, position: { x: 0, y: 64, z: 0 } };
+}
+
+scene("a closed cell the bot stands in, with no spot in the box, keeps the dig offer", async (clock) => {
+  await withRig(clock, { home: 400 }, async (r) => {
+    closedCellAtOrigin(r);
+    r.tiers.action.reply({ done: "carry on" });
+    await r.raise("night"); await r.settle();
+    const requested = r.rows("requested")[0]!;
+    assert.equal(requested.offeredForms!.includes(DIG), true, "the closed cell is the shelter: the dig stays");
+    assert.equal(requested.noGround, undefined, "no ground is not said for a closed cell");
+  });
+});
+
+scene("a closed cell the bot stands in, whose second read fails, keeps the dig offer (unknown is not no ground)", async (clock) => {
+  await withRig(clock, { home: 400 }, async (r) => {
+    closedCellAtOrigin(r);
+    const shelterRead = r.runtime.blocksIn.bind(r.runtime);
+    // The cell read is the 3 by 3 by 3 box; the shelter box (15 by 9) and the rest of the world are read as before.
+    r.runtime.blocksIn = async (min, max) => { if (max.x - min.x === 2) throw new Error("read failed"); return shelterRead(min, max); };
+    r.tiers.action.reply({ done: "carry on" });
+    await r.raise("night"); await r.settle();
+    assert.equal(r.rows("requested")[0]!.offeredForms!.includes(DIG), true, "a failed second read leaves the menu as it was");
+  });
+});
+
 scene("searchShelter equals the flow: a water world fails dig_shelter with the same text the menu carries", async (clock) => {
   await withRig(clock, {}, async (r) => {
     const search = await searchShelter(r.runtime, r.runtime.snapshot, []);

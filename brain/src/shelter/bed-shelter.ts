@@ -49,11 +49,16 @@ interface Interruption {
 /** No column holds a bed pocket: the plain shelter instead, the bed still carried, on what this night already spent. */
 async function plainShelter(context: ShelterContext, spent: ShelterSpent, shouldFinish: (() => boolean) | undefined): Promise<SkillResult> {
   let dug = false;
+  let stayed = false;
   // Dug only when the hole is roofed or reaches the full depth: a hole left open part way is "tried".
   const onHole: ShelterContext["onHole"] = (hole) => { if (hole.roofed || hole.depth === DEPTH) dug = true; context.onHole?.(hole); };
-  const result = await digShelterFlow({ ...context, onHole }, { spent }, shouldFinish);
+  // A closed cell she already stood in and held is used, not tried (D2); a hole dug after it is told as dug.
+  const onStayed = () => { stayed = true; context.onStayed?.(); };
+  const result = await digShelterFlow({ ...context, onHole, onStayed }, { spent }, shouldFinish);
   if (result.status === "stopped") return result;
-  return { ...result, detail: `no room for a bed beside a hole here: ${dug ? "dug" : "tried"} a plain shelter; ${result.detail}` };
+  const unDug = stayed ? "used the closed cell I stood in" : "tried a plain shelter";
+  const how = dug ? "dug a plain shelter" : unDug;
+  return { ...result, detail: `no room for a bed beside a hole here: ${how}; ${result.detail}` };
 }
 
 /** A spot with a bed pocket, walked to; else the whole result: the plain shelter's, or why there is no ground at all. */
@@ -146,6 +151,7 @@ async function lookForBed(context: ShelterContext, state: BedProgress): Promise<
 }
 
 const bedClause = ({ at, seen }: LeftBed) => (seen ? `the bed stays at ${cellOf(at)}` : `a bed may stand at ${cellOf(at)}`);
+const bedNextStep = ({ seen }: LeftBed) => (seen ? "go back and call sleep by day to take it back" : "the pocket could not be read: go back and look");
 
 /** Tells the hole as its roof step left it; a roof that is on closes the pocket. */
 function noteHole(context: ShelterContext, state: BedProgress): void {
@@ -195,6 +201,9 @@ async function sleepFromFloor(context: ShelterContext, act: ShelterAct, state: B
   return { cause: night.words, what: "could not sleep in my bed" };
 }
 
+/** What became of the night's sleep: the answer, else the cut call, else why none was sent (`unsent`). */
+const sleepWords = (state: BedProgress, unsent: string) => state.night?.words ?? (state.cut === null ? unsent : `sleep interrupted (${state.cut})`);
+
 /** What the model reads about the bed, before the words of the climb. */
 function bedWords(state: BedProgress): string {
   const floor = `${state.spot.x} ${state.spot.y - state.depth} ${state.spot.z}`;
@@ -202,8 +211,7 @@ function bedWords(state: BedProgress): string {
   const unsent = state.openPocket
     ? "not used: no sleep call, a carried bed is placed only in a closed pocket and this hole is open"
     : "not used, the shelter ended before I slept";
-  const unanswered = state.cut === null ? unsent : `sleep interrupted (${state.cut})`;
-  return `sheltered at ${floor}; the bed: ${state.night?.words ?? unanswered}`;
+  return `sheltered at ${floor}; the bed: ${sleepWords(state, unsent)}`;
 }
 
 /** By day, from the hole, one `sleep` beside the bed still standing (the runtime takes it back); its words, else null. */
@@ -297,8 +305,16 @@ async function bedLeftBehind(context: ShelterContext, state: BedProgress, { what
   if (bed === null) return null;
   const here = cellOf((await context.runtime.status()).position);
   if (context.signal.aborted) return stopped;
-  const next = bed.seen ? "go back and call sleep by day to take it back" : "the pocket could not be read: go back and look";
-  return withResumes({ status: "failed", detail: `${what}: ${cause}; ${bedClause(bed)} (${next}); now at ${here}` }, state.causes);
+  return withResumes({ status: "failed", detail: `${what}: ${cause}; ${bedClause(bed)} (${bedNextStep(bed)}); now at ${here}` }, state.causes);
+}
+
+/** A return that ended in a held closed cell, away from the bed's hole: what became of the sleep, and of a bed left. */
+async function endInCell(context: ShelterContext, state: BedProgress, result: SkillResult): Promise<SkillResult> {
+  const ended = withResumes(result, state.causes);
+  if (ended.status === "stopped") return ended;
+  const bed = await lookForBed(context, state);
+  const left = bed === null ? "" : `; ${bedClause(bed)} (${bedNextStep(bed)})`;
+  return { ...ended, detail: `${ended.detail}; the bed: ${sleepWords(state, "not used: I held a closed cell instead of sleeping")}${left}` };
 }
 
 /**
@@ -324,8 +340,10 @@ async function bedRounds(context: ShelterContext, acts: BedActs, state: BedProgr
   for (;;) {
     const round = await shelterRound(context, acts, state);
     if ("status" in round) return endOfNight(context, state, round);
-    const resumed = await resumeShelter(context, acts.act, state, round.cause, round.what);
-    if (typeof resumed !== "string") return endOfNight(context, state, resumed);
+    let heldCell = false;
+    const onStayed = () => { heldCell = true; context.onStayed?.(); };
+    const resumed = await resumeShelter({ ...context, onStayed }, acts.act, state, round.cause, round.what);
+    if (typeof resumed !== "string") return (heldCell ? endInCell : endOfNight)(context, state, resumed);
     if (resumed === "end") {
       const inHole = isInHole((await context.runtime.status()).position, state.spot);
       const result = inHole ? await finishBed(context, acts.rawAct, state) : { status: "done" as const, detail: "the shelter time ended" };

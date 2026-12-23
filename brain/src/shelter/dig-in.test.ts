@@ -136,16 +136,30 @@ test("open columns are entered on supported ground, roofed when possible and exi
   }
 });
 
-test("already on the entry cell after the search: no entry walk", async () => {
+test("already on the entry cell after the search, in the open: no entry walk, the hole is dug there", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig();
+  const cellsAt = r.runtime.cellsAt.bind(r.runtime);
+  r.runtime.cellsAt = async (...args) => { const cells = await cellsAt(...args); r.moveTo(-0.5, 64, 0.5); return cells; };
+  r.onPlace(() => r.dayIn(20));
+  const result = await clock.settle(digShelterFlow({ ...r.context, areas: [OWN_COLUMN_PROTECTED] }), 200, 20);
+  assert.equal(r.walks().some((walk) => walk.range === 0), false);
+  assert.deepEqual([r.calls("dig")[0]?.x, r.calls("dig")[0]?.z], [-1, 0]);
+  assert.equal(r.calls("place").length, 1);
+  assert.equal(result.status, "done", detailOf(result));
+});
+
+test("already in a closed entry cell after the search: no entry walk, its open top roofed and held to day", async () => {
   const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
   const r = rig(); openColumn(r, 2);
   const cellsAt = r.runtime.cellsAt.bind(r.runtime);
   r.runtime.cellsAt = async (...args) => { const cells = await cellsAt(...args); r.moveTo(2.5, 61, 0.5); return cells; };
-  const result = await clock.settle(digShelterFlow({ ...r.context, onHole: () => r.dayIn(0) }), 100, 20);
-  assert.equal(r.walks().some((walk) => walk.range === 0), false);
-  assert.ok(r.walks().some((walk) => walk.range === 1));
+  r.onPlace(() => r.dayIn(20));
+  const result = await clock.settle(digShelterFlow(r.context), 100, 20);
+  assert.deepEqual(r.walks(), []);
   assert.equal(r.calls("place").length, 1);
   assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /roofed with dirt at 2 61 0/u);
 });
 
 test("dawn right after entry into an open column: she climbs out", async () => {
@@ -829,4 +843,368 @@ test("no peer area, or a failed peer read: the first hole is dug at the bot's ow
     assert.ok(first, `the first dig is made (failing read: ${failing})`);
     assert.deepEqual([Number(first.x), Number(first.z)], [0, 0], `failing read: ${failing}`);
   }
+});
+
+/**
+ * A cell at x 0 z 0 walled at feet and head height (solid dirt on its four sides). Its top is closed (dirt) or open (air);
+ * `support` adds a solid block beside the top, the face a roof is placed against.
+ */
+function closeCell(r: ReturnType<typeof rig>, x: number, capped: boolean, support = false) {
+  for (const y of [64, 65]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) r.runtime.world.set(`${x + dx},${y},${dz}`, "dirt");
+  r.runtime.world.set(`${x},66,0`, capped ? "dirt" : "air");
+  if (support) r.runtime.world.set(`${x + 1},66,0`, "dirt");
+}
+
+test("a closed cell with its top open takes one carried block placed against its support, then waits for the day", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); closeCell(r, 0, false, true);
+  let checks = 0;
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++checks >= 4 }), 100, 20);
+  assert.deepEqual(r.walks(), []);
+  assert.deepEqual(r.calls("dig"), []);
+  assert.deepEqual(r.calls("place"), [{ operation: "place", block_name: "dirt", x: 1, y: 66, z: 0, face: "west" }]);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /waited in the closed cell I already stood in, roofed with dirt at 0 64 0/u);
+});
+
+test("a refused roof place is tried once more a wait slice later, and the second one roofs the cell", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); closeCell(r, 0, false, true);
+  let places = 0;
+  intercept(r, (tool, input) => (tool === "raw_action" && input.operation === "place" && ++places === 1 ? failed("[ACTION_REFUSED] the place is refused") : null));
+  let checks = 0;
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++checks >= 6 }), 100, 20);
+  assert.equal(places, 2);
+  assert.equal(r.calls("place").length, 1);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /roofed with dirt/u);
+});
+
+test("the bot moved out of its closed cell during the wait: the cause is listed and the flow goes on", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); closeCell(r, 0, true);
+  let checks = 0;
+  const dayCame = async () => { checks += 1; if (checks === 2) r.moveTo(3.5, 64, 0.5); return checks >= 8; };
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame }), 200, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /resumes: 1 \(left the cell at 0 64 0\)/u);
+  assert.ok(r.walks().length > 0 || r.calls("dig").length > 0, "after the cause the flow searches again");
+});
+
+for (const [what, cell] of [["its top", "0,66,0"], ["a side wall", "1,65,0"]] as const) {
+  test(`${what} removed during the wait in a closed cell: the cause is listed and the flow goes on`, async () => {
+    const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+    const r = rig(); closeCell(r, 0, true);
+    let checks = 0;
+    const dayCame = async () => { checks += 1; if (checks === 2) r.runtime.world.set(cell, "air"); return checks >= 8; };
+    const result = await clock.settle(digShelterFlow({ ...r.context, dayCame }), 200, 20);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.match(detailOf(result), /resumes: 1 \(the cell was opened\)/u);
+  });
+}
+
+test("no spot at all and a closed cell with its top open, nothing carried to roof it: she waits in the walled cell, and so does the next flow", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ inventory: [{ name: "wooden_pickaxe", count: 1 }] });
+  r.runtime.groundTop = 0;
+  closeCell(r, 0, false, true);
+  let checks = 0;
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++checks >= 4 }), 100, 20);
+  assert.deepEqual(r.walks(), []);
+  assert.deepEqual(r.calls("dig"), []);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /waited in the walled cell at 0 64 0, its top open \(no carried block that stays put\)/u);
+  let later = 0;
+  const second = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++later >= 3 }), 100, 20);
+  assert.equal(second.status, "done", detailOf(second));
+  assert.match(detailOf(second), /waited in the walled cell at 0 64 0/u);
+  assert.deepEqual(r.walks(), []);
+  assert.deepEqual(r.calls("dig"), []);
+});
+
+test("a night in a closed cell with its top closed stays there, and the next flow waits there again: no walk, no dig", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); closeCell(r, 0, true);
+  let checks = 0;
+  const first = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++checks >= 4 }), 100, 20);
+  assert.equal(first.status, "done", detailOf(first));
+  assert.match(detailOf(first), /waited in the closed cell I already stood in.*I did not dig out: any walk digs out/u);
+  let later = 0;
+  const second = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++later >= 3 }), 100, 20);
+  assert.equal(second.status, "done", detailOf(second));
+  assert.match(detailOf(second), /waited in the closed cell I already stood in/u);
+  assert.deepEqual(r.walks(), []);
+  assert.deepEqual(r.calls("dig"), []);
+});
+
+test("a closed cell opened again at every second check: the fifth cause fails the flow after four resumes", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  // The support lets each re-open be roofed again from the carried dirt, so the wait goes on until the causes run out.
+  const r = rig(); closeCell(r, 0, true, true);
+  let checks = 0;
+  const dayCame = async () => { checks += 1; if (checks % 2 === 0) r.runtime.world.set("0,66,0", "air"); return checks >= 60; };
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame }), 500, 20);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /could not stay in the closed cell at 0 64 0: the cell was opened; gave up after 4 resumes; now at 0 64 0; call dig_shelter again where you are/u);
+  assert.equal(r.calls("place").length, 4, "one roof per re-open the flow saw, no more after the fifth cause");
+  assert.deepEqual(r.walks(), []);
+});
+
+test("the fifth interruption ends in a closed cell: the failure says to stay, never to go elsewhere", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig();
+  let hits = 0;
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "dig") return null;
+    if (++hits === 5) { r.moveTo(2.5, 64, 0.5); closeCell(r, 2, true); }
+    return failed("[HOSTILE_CONTACT] a zombie hit me");
+  });
+  const result = await clock.settle(digShelterFlow(r.context), 100, 20);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.match(detailOf(result), /gave up after 4 resumes; now at 2 64 0; you are in a walled cell here: call dig_shelter again, do not walk out/u);
+  assert.doesNotMatch(detailOf(result), /go_to/u);
+});
+
+test("moved far while the body is held during a walk back: the old walk is not sent, a new search digs there", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig();
+  let pushed = false, hidden = false, looks = 0;
+  const walkedOut: Readonly<Record<string, unknown>>[] = [];
+  intercept(r, (tool, input) => {
+    if (!pushed && tool === "raw_action" && input.operation === "dig") { pushed = true; r.moveTo(2.5, 64, 0.5); return failed("[HOSTILE_CONTACT] a zombie hit me"); }
+    if (tool !== "navigate") return null;
+    if (hidden) { walkedOut.push(input); return null; }
+    hidden = true; closeCell(r, 2, true);
+    return failed("ACTION_BUSY: reflex", "refused");
+  });
+  const dayCame = async () => {
+    if (hidden && ++looks === 4) r.moveTo(40.5, 64, 0.5);
+    return looks >= 20;
+  };
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame }), 500, 20);
+  assert.deepEqual(walkedOut.filter((walk) => Number(walk.x) < 20), []);
+  assert.ok(r.calls("dig").some((dig) => Number(dig.x) >= 34), "the search runs where the bot is now");
+  assert.equal(result.status, "done", detailOf(result));
+});
+
+test("stopped in the slice before the second roof try: stopped, one place, no timer left", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ timings: { waitSliceMs: 60_000 } }); closeCell(r, 0, false, true);
+  let places = 0;
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "place") return null;
+    places += 1; setTimeout(() => r.controller.abort(), 10);
+    return failed("[ACTION_REFUSED] the place is refused");
+  });
+  const result = await clock.settle(digShelterFlow(r.context), 1_000, 20);
+  assert.equal(result.status, "stopped");
+  assert.equal(places, 1);
+  assert.deepEqual(r.walks(), []);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("stopped during a hold entered from a busy walk: stopped, no walk sent again, no timer left", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ timings: { waitSliceMs: 1_000 } });
+  const walkedOut = hideDuring(r, "busy", 0, (tool) => tool === "navigate");
+  setTimeout(() => r.controller.abort(), 2_500);
+  const result = await clock.settle(digShelterFlow({ ...r.context, areas: [OWN_COLUMN_PROTECTED] }), 10_000, 100);
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(walkedOut, []);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+/** Fails every closed-cell read (3 by 3 by 3) while `failing` answers true; the search's wide box read is untouched. */
+function failCellReads(r: ReturnType<typeof rig>, failing: () => boolean) {
+  const read = r.runtime.blocksIn.bind(r.runtime);
+  r.runtime.blocksIn = async (min, max) => {
+    if (max.x - min.x === 2 && failing()) throw new Error("[MCP_CALL_FAILED] view_blocks: no answer");
+    return read(min, max);
+  };
+}
+
+test("a closed-cell read that fails: today's flow, she walks to a spot or digs", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); closeCell(r, 0, true);
+  failCellReads(r, () => true);
+  r.onPlace(() => r.dayIn(20));
+  const result = await clock.settle(digShelterFlow(r.context), 200, 20);
+  assert.ok(r.walks().length > 0 || r.calls("dig").length > 0, "not held: the flow walks and digs");
+  assert.doesNotMatch(detailOf(result), /closed cell/u);
+});
+
+test("a closed-cell read that fails during the wait is not an opened cell: she keeps waiting", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); closeCell(r, 0, true);
+  let checks = 0;
+  // The first look at the sky is the flow's start, the second the hold's first: only the reads of the wait fail.
+  failCellReads(r, () => checks >= 2);
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: async () => ++checks >= 4 }), 100, 20);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /resumes: 0$/u);
+  assert.deepEqual(r.walks(), []);
+});
+
+test("stopped during the wait in a closed cell: stopped, nothing sent and no timer left", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ timings: { waitSliceMs: 60_000 } }); closeCell(r, 0, true);
+  setTimeout(() => r.controller.abort(), 20);
+  const result = await clock.settle(digShelterFlow(r.context), 100, 20);
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(r.runtime.submitted, []);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("by day with minutes, a closed cell is held until the minutes end: no walk, no dig", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ dayCame: async () => true, timings: { minuteMs: 10, waitSliceMs: 1 } }); closeCell(r, 0, true);
+  let now = 0;
+  const result = await clock.settle(digShelterFlow({ ...r.context, now: () => now, alive: () => { now += 5; } }, { minutes: 2 }), 100, 5);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /waited in the closed cell I already stood in at 0 64 0/u);
+  assert.equal(now, 20);
+  assert.deepEqual(r.runtime.submitted, []);
+});
+
+test("open top and nothing to roof it: the bot's own column is dug before a cheaper spot", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ inventory: [{ name: "wooden_pickaxe", count: 1 }] });
+  openColumn(r, 2); closeCell(r, 0, false);
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(12) }), 200, 20);
+  assert.deepEqual([r.calls("dig")[0]?.x, r.calls("dig")[0]?.z], [0, 0]);
+  assert.deepEqual(r.walks().filter((walk) => walk.range === 0), []);
+  assert.doesNotMatch(detailOf(result), /walled cell|closed cell/u);
+});
+
+test("open top, nothing to roof it, and no hole fits its own column: another spot is walked to, the cell is not kept", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ inventory: [{ name: "wooden_pickaxe", count: 1 }] });
+  openColumn(r, 2); closeCell(r, 0, false);
+  r.runtime.world.set("0,60,0", "air");
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(12) }), 200, 20);
+  assert.equal(r.walks()[0]?.range, 0);
+  assert.notDeepEqual([r.walks()[0]?.x, r.walks()[0]?.z], [0, 0]);
+  assert.doesNotMatch(detailOf(result), /walled cell|closed cell/u);
+});
+
+/** A night that ends at the `checks`-th look at the sky. */
+function dayAtCheck(checks: number) {
+  let seen = 0;
+  return async () => ++seen >= checks;
+}
+
+/**
+ * The hostile reflex's hide: a shell closes around the bot at cell `x` while the flow's action is out. The action it
+ * cut fails (`hit`), or is refused as busy while the reflex still holds the body (`busy`). `when` picks the action, once.
+ * The returned list holds the navigates the flow sends after the hide.
+ */
+function hideDuring(r: ReturnType<typeof rig>, outcome: "hit" | "busy", x: number, when: (tool: string, input: Readonly<Record<string, unknown>>) => boolean) {
+  const walkedOut: Readonly<Record<string, unknown>>[] = [];
+  let hidden = false;
+  intercept(r, (tool, input) => {
+    if (!hidden && when(tool, input)) {
+      hidden = true; r.moveTo(x + 0.5, 64, 0.5); closeCell(r, x, true);
+      return outcome === "busy" ? failed("ACTION_BUSY: reflex", "refused") : failed("[HOSTILE_CONTACT] a zombie hit me");
+    }
+    if (hidden && tool === "navigate") walkedOut.push(input);
+    return null;
+  });
+  return walkedOut;
+}
+
+for (const outcome of ["hit", "busy"] as const) {
+  test(`a hide during the walk to a spot (${outcome}): no walk out of the closed cell`, async () => {
+    const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+    const r = rig();
+    const walkedOut = hideDuring(r, outcome, 0, (tool) => tool === "navigate");
+    const result = await clock.settle(digShelterFlow({ ...r.context, areas: [OWN_COLUMN_PROTECTED], dayCame: dayAtCheck(12) }), 500, 20);
+    assert.deepEqual(walkedOut, []);
+    assert.deepEqual(r.calls("dig"), []);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.match(detailOf(result), /waited in the closed cell I already stood in/u);
+  });
+}
+
+test("a hide during the last walk to a spot: the closed cell is held, not a failure that sends her elsewhere", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig();
+  let walks = 0;
+  const walkedOut = hideDuring(r, "hit", 0, (tool) => tool === "navigate" && ++walks === 3);
+  r.runtime.failures.navigate = "[NO_PATH] no route";
+  const result = await clock.settle(digShelterFlow({ ...r.context, areas: [OWN_COLUMN_PROTECTED], dayCame: dayAtCheck(12) }), 500, 20);
+  assert.deepEqual(walkedOut, []);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /waited in the closed cell I already stood in/u);
+});
+
+test("a hide during a dig: no walk out of the closed cell, and the interruption is listed", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig();
+  const walkedOut = hideDuring(r, "hit", 2, (tool, input) => tool === "raw_action" && input.operation === "dig");
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(12) }), 500, 20);
+  assert.deepEqual(walkedOut, []);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /waited in the closed cell I already stood in.*resumes: 1 \(\[HOSTILE_CONTACT\]/u);
+});
+
+test("a hide during the dug wait: no walk out of the closed cell", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig();
+  r.onPlace(() => setTimeout(() => { r.moveTo(3.5, 64, 0.5); closeCell(r, 3, true); }, 1));
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(20) }), 500, 20);
+  assert.deepEqual(r.walks(), []);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /waited in the closed cell I already stood in at 3 64 0.*resumes: 1 \(left the hole at 3 64 0\)/u);
+});
+
+test("a hide that holds the body during a walk back to the hole: the walk back is not sent again", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig();
+  let pushed = false, hidden = false;
+  const walkedOut: unknown[] = [];
+  intercept(r, (tool, input) => {
+    if (!pushed && tool === "raw_action" && input.operation === "dig") { pushed = true; r.moveTo(2.5, 64, 0.5); return failed("[HOSTILE_CONTACT] a zombie hit me"); }
+    if (tool !== "navigate") return null;
+    if (hidden) { walkedOut.push(input); return null; }
+    hidden = true; closeCell(r, 2, true);
+    return failed("ACTION_BUSY: reflex", "refused");
+  });
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(12) }), 500, 20);
+  assert.deepEqual(walkedOut, []);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /waited in the closed cell I already stood in at 2 64 0/u);
+});
+
+/** A death in the cell: she is at the respawn, 300 blocks off. */
+const respawnFar = (r: ReturnType<typeof rig>) => r.moveTo(300.5, 64, 0.5);
+const isNearOldCell = (input: Readonly<Record<string, unknown>>) => Number(input.x) < 290;
+
+test("a death in the wait: nothing is placed or walked back at the old cell, the search runs at the respawn", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig(); closeCell(r, 0, false, true);
+  let checks = 0;
+  const dayCame = async () => { checks += 1; if (checks === 2) respawnFar(r); return checks >= 20; };
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame }), 500, 20);
+  assert.equal(r.calls("place").filter(isNearOldCell).length, 1, "only the roof placed before the death");
+  assert.deepEqual([...r.walks(), ...r.calls("dig")].filter(isNearOldCell), []);
+  assert.ok(r.calls("dig").some((dig) => !isNearOldCell(dig)), "the search runs at the respawn");
+  assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /resumes: 1 \(left the cell at 0 64 0\)/u);
+});
+
+test("a death in the slice before the second roof try: no second place, the search runs at the respawn", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ timings: { waitSliceMs: 1_000 } }); closeCell(r, 0, false, true);
+  let oldPlaces = 0;
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "place" || !isNearOldCell(input)) return null;
+    oldPlaces += 1;
+    setTimeout(() => respawnFar(r), 10);
+    return failed("[ACTION_REFUSED] the place is refused");
+  });
+  const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(20) }), 60_000, 100);
+  assert.equal(oldPlaces, 1);
+  assert.deepEqual([...r.walks(), ...r.calls("dig")].filter(isNearOldCell), []);
+  assert.ok(r.calls("dig").some((dig) => !isNearOldCell(dig)), "the search runs at the respawn");
+  assert.equal(result.status, "done", detailOf(result));
 });

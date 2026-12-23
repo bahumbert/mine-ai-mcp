@@ -5,6 +5,7 @@ import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
+import { closedAt, holdIfClosed } from "./closed-cell.ts";
 import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 
 export type { ShelterContext, ShelterHole, ShelterTimings } from "./resume.ts";
@@ -154,32 +155,39 @@ async function cellFlaw(runtime: BotRuntime, spot: ShelterSpot): Promise<"open_w
 }
 
 /** Walks to the hole's spot; the error when she could not, null when she stands on it. */
-async function walkToSpot(context: ShelterContext, act: ShelterAct, spot: ShelterSpot): Promise<string | null> {
+async function walkToSpot(context: ShelterContext, act: ShelterAct, spot: ShelterSpot, heldInstead: () => Promise<boolean>): Promise<string | null> {
   const here = (await context.runtime.status()).position;
   const entry = entryOf(spot);
   if (Math.floor(here.x) === entry.x && Math.floor(here.z) === entry.z && Math.floor(here.y) === entry.y) return null;
-  const moved = await act("navigate", { ...entry, range: 0 });
+  const moved = await act("navigate", { ...entry, range: 0 }, heldInstead);
   return moved.status === "succeeded" ? null : `${moved.error ?? moved.status}`;
 }
 
 /**
  * The first candidate she can stand on: one whose cells read clean, then walked to; a failed walk tries the next.
  * A result when none could be (counting the ones dropped by the cell read in the no-spot text) or an order stopped her.
+ * `beforeWalk` is asked before each walk out, and once when no spot was reached: a non-null answer ends the search.
  */
-export async function reachASpot(context: ShelterContext, act: ShelterAct, search: SpotSearch): Promise<ShelterSpot | SkillResult> {
+export async function reachASpot(context: ShelterContext, act: ShelterAct, search: SpotSearch, beforeWalk?: () => Promise<ShelterSpot | SkillResult | null>): Promise<ShelterSpot | SkillResult> {
   const dropped = { open_walls: 0, unknown_cells: 0 };
   let walked = 0;
   let lastError = "";
+  const instead: { found: ShelterSpot | SkillResult | null } = { found: null };
+  const isHeld = async () => (instead.found = beforeWalk === undefined ? null : await beforeWalk()) !== null;
   for (const spot of search.spots) {
     const flaw = await cellFlaw(context.runtime, spot);
     if (flaw !== null) { dropped[flaw] += 1; continue; }
     walked += 1;
-    const error = await walkToSpot(context, act, spot);
+    if (await isHeld()) return instead.found!;
+    const error = await walkToSpot(context, act, spot, isHeld);
     if (context.signal.aborted) return stopped;
+    if (instead.found !== null) return instead.found;
     if (error === null) return spot;
     if (await context.dayCame()) return { status: "done", detail: "the shelter time ended before reaching a spot" };
     lastError = error;
   }
+  // A closed cell she ended in (a reflex's hide during the last walk) is the shelter, not a failure that sends her out.
+  if (await isHeld()) return instead.found!;
   if (walked > 0) return { status: "failed", detail: `could not reach any of ${walked} spots to dig in: ${lastError}; go_to another place and dig in there` };
   // The best spots are neighbours that share cells, so one flawed cell drops them all: say the other columns were not read.
   return { status: "failed", detail: `the ${search.spots.length} best spots each had water or an unloaded cell around their hole (${dropped.open_walls} with water, ${dropped.unknown_cells} unloaded); the other columns were not read: go_to another place and dig in there` };
@@ -196,11 +204,22 @@ export async function searchShelter(runtime: Pick<BotRuntime, "blocksIn" | "peer
   return shelterSpots(await runtime.blocksIn(box.min, box.max), status.position, everyone, occupantsOf(status), options);
 }
 
-/** Find and reach a fresh shelter from the current position. */
-async function findShelter(context: ShelterContext, act: ShelterAct): Promise<ShelterSpot | SkillResult> {
+/**
+ * Find and reach a fresh shelter from the current position. A closed cell she stands in is held before any walk out of it,
+ * and when the search finds no spot at all she stays in it (open-topped) rather than fail. A change during a hold (moved
+ * out, cell opened) outdates the search: she looks again from where she is; the resume bound ends the repeats.
+ */
+async function findShelter(context: ShelterContext, act: ShelterAct, progress: Pick<ShelterProgress, "causes" | "waitedMs">): Promise<ShelterSpot | SkillResult> {
   const status = await context.runtime.status();
-  const search = await searchShelter(context.runtime, status, context.areas);
-  return search.spots.length === 0 ? { status: "failed", detail: describeNoSpot(search) } : reachASpot(context, act, search);
+  // In a walled cell with its top open, its own column is tried first: the one hole that takes no walk out.
+  const walled = await closedAt(context.runtime, status.position) !== null;
+  const search = await searchShelter(context.runtime, status, context.areas, { ownColumnFirst: walled });
+  const hold = async (noSpot: boolean) => {
+    const held = await holdIfClosed(context, act, progress, noSpot);
+    return held === "changed" ? findShelter(context, act, progress) : held;
+  };
+  if (search.spots.length === 0) return (await hold(true)) ?? { status: "failed", detail: describeNoSpot(search) };
+  return reachASpot(context, act, search, () => hold(false));
 }
 
 /**
@@ -248,36 +267,36 @@ export function reportOpenHole(context: ShelterContext, state: ShelterProgress):
 
 /** Run the shelter stages, retaining the dug depth and interruption causes across resumes; the open hole is told on every exit. */
 async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, spent: ShelterSpent = { causes: [], waitedMs: 0 }): Promise<SkillResult> {
-  const spot = await findShelter(context, act);
-  if ("status" in spot) return withResumes(spot, spent.causes);
-  const state: ShelterProgress = { spot, depth: 0, landed: true, roof: null, causes: [...spent.causes] };
+  const progress = { causes: [...spent.causes], waitedMs: spent.waitedMs };
+  const spot = await findShelter(context, act, progress);
+  if ("status" in spot) return withResumes(spot, progress.causes);
+  const state: ShelterProgress = { spot, depth: 0, landed: true, roof: null, causes: progress.causes, waitedMs: progress.waitedMs };
   // The finally tells the open hole also when a step throws (N5 of plan T6 review).
   try {
-    return await digAndShelter(context, act, rawAct, state, spent.waitedMs);
+    return await digAndShelter(context, act, rawAct, state);
   } finally {
     reportOpenHole(context, state);
   }
 }
 
 /** The dig, the roof and the wait, resumed until the shelter ends; `state` carries the hole across resumes. */
-async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, state: ShelterProgress, startWaitedMs: number): Promise<SkillResult> {
-  let waitedMs = startWaitedMs;
+async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, state: ShelterProgress): Promise<SkillResult> {
   for (;;) {
     const dug = await digIn(context, act, state.spot, state.depth, (depth) => { state.depth = depth; });
     if ("status" in dug) return withResumes(dug, state.causes);
     state.depth = dug.depth; state.landed = dug.landed;
     let cause = dug.failure?.error ?? (dug.failure === undefined ? undefined : dug.failure.status);
     let what = `could not dig the hole at ${state.spot.x} ${state.spot.y - state.depth - 1} ${state.spot.z}`;
-    const ended = await endAfterDig(context, rawAct, state, dug.failure, waitedMs);
+    const ended = await endAfterDig(context, rawAct, state, dug.failure, state.waitedMs ?? 0);
     if (ended !== null) return withResumes(ended, state.causes);
     if (cause === undefined) {
       state.roof = await roofAfterReturn(context, rawAct, state);
       if (context.signal.aborted) return stopped;
       tellHole(context, state, state.roof.placed);
       const wait = state.roof.placed ? await waitForDay(context, state.spot) : await waitThenRoof(context, rawAct, state);
-      waitedMs += wait.waitedMs;
+      state.waitedMs = (state.waitedMs ?? 0) + wait.waitedMs;
       if (wait.outcome === "stopped") return stopped;
-      if (wait.outcome === "day") return withResumes(await finishShelter(context, rawAct, state, waitedMs), state.causes);
+      if (wait.outcome === "day") return withResumes(await finishShelter(context, rawAct, state, state.waitedMs), state.causes);
       cause = `left the hole at ${cellOf(wait.now)}`;
       what = "could not stay in the hole";
     }
@@ -285,11 +304,11 @@ async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: S
     if (typeof resumed !== "string") return withResumes(resumed, state.causes);
     if (resumed === "end") {
       const position = (await context.runtime.status()).position;
-      const result = isInHole(position, state.spot) ? await finishShelter(context, rawAct, state, waitedMs) : { status: "done" as const, detail: "the shelter time ended" };
+      const result = isInHole(position, state.spot) ? await finishShelter(context, rawAct, state, state.waitedMs ?? 0) : { status: "done" as const, detail: "the shelter time ended" };
       return withResumes(result, state.causes);
     }
     if (resumed === "search") {
-      const found = await findShelter(context, act);
+      const found = await findShelter(context, act, state);
       if ("status" in found) return withResumes(found, state.causes);
       reportOpenHole(context, state);
       state.spot = found; state.depth = 0; state.landed = true; state.roof = null; state.reported = undefined;
