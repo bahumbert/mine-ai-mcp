@@ -47,6 +47,8 @@ export interface ChestFacts { readonly item: string; readonly homeChests: number
 export interface HomeLightFacts {
   readonly interiorUncovered: number;
   readonly areaUncovered: number | null;
+  /** The home's land holds a village row: the area is the bot's part of the village's ground. */
+  readonly village?: boolean;
   readonly block: { readonly name: string; readonly count: number } | null;
   readonly lightBlock: string;
   readonly craft: string;
@@ -271,7 +273,8 @@ const homeLight: CaringFinder = ({ homeLight: light }) => {
   }
   const area = light.areaUncovered ?? 0;
   if (area <= 0) return [];
-  return [{ kind: "home_light", urgency: URGENCY.homeLightArea, basic: false, text: `${area} spots of your home's area have no light near them: monsters can spawn there in the dark; ${lightOffer("area", light)}` }];
+  const where = light.village === true ? "your part of the village's ground" : "your home's area";
+  return [{ kind: "home_light", urgency: URGENCY.homeLightArea, basic: false, text: `${area} spots of ${where} have no light near them: monsters can spawn there in the dark; ${lightOffer("area", light)}` }];
 };
 
 /** Suggest the runtime's next tool tier: after a home, or before it when the carried items make it with no table. */

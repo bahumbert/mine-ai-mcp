@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import type { Plot } from "../land/plots.ts";
-import { ownPlots } from "../land/plots.ts";
+import { homeLand, ownPlots } from "../land/plots.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { memberHouses, villageLand, villageMembers, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
+import { litPlots, memberHouses, onVillageLand, villageLand, villageMembers, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
 import { writeCard, type LandCard } from "./card.ts";
 
 const DIM = "minecraft:overworld";
@@ -302,6 +302,49 @@ test("villageMembers: the distinct owners of the village homes and houses, never
   const box: ProtectedArea = { ...plotRow(5, "home", { x: 27, y: 64, z: 0 }, "Nyx", { village: true }), plot: undefined };
   const rows = [...villageRows(), plotRow(6, "home", { x: 21, y: 64, z: 8 }, "Dirk", { village: true }), plotRow(7, "farm", { x: 0, y: 64, z: 60 }, "Tom", { village: true }), box];
   assert.deepEqual(villageMembers(rows, "self"), ["Dirk", "Nyx"]);
+});
+
+/**
+ * The host's home and a member's house on its land (both village rows, as the mover's store holds them), the member's farm
+ * touching only the host's home (its own land id, so only the contact joins it), the host's farm, and a third member's farm.
+ */
+function moverRows(): ProtectedArea[] {
+  return [
+    plotRow(1, "home", HOST_DOOR, "host", { village: true }),
+    plotRow(2, "home", MOVER_DOOR, "mover", { village: true }),
+    plotRow(3, "farm", { x: -17, y: 64, z: 0 }, "mover", { village: true, landId: 3 }),
+    plotRow(4, "farm", { x: 0, y: 64, z: 17 }, "host"),
+    plotRow(5, "farm", { x: 0, y: 64, z: -17 }, "third", { village: true }),
+  ];
+}
+const MOVER_DOOR: Position = { x: 21, y: 64, z: 8 };
+
+test("litPlots: a mover lights its own plots of the village land, the farm joined to the host's home by contact included", () => {
+  assert.deepEqual(litPlots(moverRows(), "mover", DIM, MOVER_DOOR).map((plot) => plot.regionId), [2, 3]);
+});
+
+test("litPlots: a member whose own home plot does not cover the door lights nothing there, its farm included", () => {
+  assert.deepEqual(litPlots(moverRows(), "mover", DIM, HOST_DOOR), []);
+});
+
+test("litPlots: the host lights its own plots of the land, never a member's house or farm, nor a third member's farm", () => {
+  assert.deepEqual(litPlots(moverRows(), "host", DIM, HOST_DOOR).map((plot) => plot.regionId), [1, 4]);
+});
+
+test("litPlots: with no village row on the land it is the bot's home land as before", () => {
+  const areas = villageRows().filter((area) => area.village !== true);
+  assert.deepEqual(litPlots(areas, "self", DIM, HOST_DOOR), homeLand(ownPlots(areas, "self", DIM), HOST_DOOR));
+});
+
+test("litPlots: a moved home whose door holds no plot reads no land, the old one's included", () => {
+  const far: Position = { x: 500, y: 64, z: 500 };
+  assert.deepEqual(litPlots(moverRows(), "mover", DIM, far), []);
+  assert.deepEqual(litPlots(villageRows(), "self", DIM, far), []);
+});
+
+test("onVillageLand: true when a village row is on the door's land, false when none is", () => {
+  assert.equal(onVillageLand(moverRows(), "mover", DIM, MOVER_DOOR), true);
+  assert.equal(onVillageLand(villageRows().filter((area) => area.village !== true), "self", DIM, HOST_DOOR), false);
 });
 
 test("workedPlots: moved, it is the village land of the home door only", () => {

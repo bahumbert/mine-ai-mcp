@@ -5,7 +5,7 @@
 import { insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide, type PlotBox } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
-import { byRegionId, plotOf, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
+import { byRegionId, homeLand, ownPlots, plotOf, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
 import { protectPlot } from "../land/reserve.ts";
 import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
@@ -112,6 +112,35 @@ export function villageLand(areas: readonly ProtectedArea[], self: string, dimen
  */
 export function workedPlots(areas: readonly ProtectedArea[], self: string, dimension: string, home: { readonly door: Position; readonly moved?: true }): Plot[] {
   return home.moved === true ? villageLand(areas, self, dimension, home.door) : landRows(areas, self, dimension);
+}
+
+/**
+ * The plots a bot lights on its home's land: with a village row on that land, the land's plots the bot owns (a member's
+ * farm joined to the host's home by contact is lit by its owner only); with none, the bot's home land as before
+ * (`homeLand(ownPlots(...))`), so a village-free bot reads what it read before. The village's plots are read only when
+ * one of the bot's own home plots covers the door; else nothing is lit (a member's farm with no home of its own on the
+ * door is not the bot's ground to light).
+ */
+export function litPlots(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): Plot[] {
+  const land = villageLand(areas, self, dimension, door);
+  if (!land.some((plot) => isVillagePlot(areas, plot))) return homeLand(ownPlots(areas, self, dimension), door);
+  const mine =land.filter((plot) => sameOwner(rowOf(areas, plot.regionId)?.owner ?? "", self));
+  return mine.some((plot) => plot.kind === "home" && insideColumns({ min: door, max: door }, plot)) ? mine : [];
+}
+
+/** Whether a village row is on the land of `door` (the plots `villageLand` joins to the home on it). */
+export function onVillageLand(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): boolean {
+  return villageLand(areas, self, dimension, door).some((plot) => isVillagePlot(areas, plot));
+}
+
+/** Whether a plot is a village row (its stored row carries the village flag). */
+function isVillagePlot(areas: readonly ProtectedArea[], plot: Plot): boolean {
+  return rowOf(areas, plot.regionId)?.village === true;
+}
+
+/** The stored row of a region id, or undefined when none has it. */
+function rowOf(areas: readonly ProtectedArea[], regionId: number): ProtectedArea | undefined {
+  return areas.find((area) => area.regionId === regionId);
 }
 
 /**

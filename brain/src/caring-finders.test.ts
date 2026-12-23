@@ -511,6 +511,11 @@ test("a light block not carried: the line offers the craft clause the reader wor
   assert.equal(lit(lightFacts({ areaUncovered: 5, block: null, craft: "you carry no torch" }))[0]?.text, "5 spots of your home's area have no light near them: monsters can spawn there in the dark; you carry no torch");
 });
 
+test("the area line on a village's land names the bot's part of the village's ground (plan 2026-12-23-collab-s5-walls Task 1)", () => {
+  assert.equal(lit(lightFacts({ areaUncovered: 4, village: true }))[0]?.text, `4 spots of your part of the village's ground have no light near them: monsters can spawn there in the dark; {"skill":"light_zone","zone":"area"} places your torch (you carry 12)`);
+  assert.equal(lit(lightFacts({ areaUncovered: 4, village: false }))[0]?.text, AREA(4), "no village: the home's area as before");
+});
+
 test("the home light need comes last in the finders' order, after the chest", () => {
   const both = { ...homed(), homeLight: lightFacts({ interiorUncovered: 1 }) };
   assert.deepEqual(findCaringNeeds(both).map((entry) => entry.kind).filter((kind) => kind === "chest" || kind === "home_light"), ["chest", "home_light"]);

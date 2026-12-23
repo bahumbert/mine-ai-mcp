@@ -65,6 +65,22 @@ const farmPlot = (regionId: number, centre: Position) => plotRow(regionId, "farm
 const readsOf = (box: { min: Position; max: Position }) => Math.ceil((box.max.x - box.min.x + 1) / 9) * Math.ceil((box.max.z - box.min.z + 1) / 9) * Math.ceil((box.max.y - box.min.y + 2) / 7);
 const ring = { min: at(-12, 62, -10), max: at(12, 69, 14) };
 
+/** A row of the village's land: a plot of a member, flagged `village` as the store reports it. */
+const village = (row: ProtectedArea): ProtectedArea => ({ ...row, village: true });
+
+test("area on the village land: a mover reads its home, its farm joined to the host's home by contact and its own box; the host reads its home only", () => {
+  const rows = [
+    village(plotRow(1, "home", DOOR, 1, "Xena")),
+    village(plotRow(2, "home", at(21, 64, 8), 1, "Dirk")),
+    village(plotRow(3, "farm", at(-17, 64, 0), 3, "Dirk")),
+    village(plotRow(4, "farm", at(0, 64, -17), 1, "Ayla")),
+    own(5, at(34, 62, 8), at(37, 64, 11), "warehouse", "Dirk"),
+  ];
+  const columns = (boxes: { min: Position; max: Position }[]) => boxes.map(({ min, max }) => [min.x, min.z, max.x, max.z]);
+  assert.deepEqual(columns(areaBoxes({ ...HOME, door: at(21, 64, 8) }, rows, "Dirk", at(21, 64, 8))), [[11, -2, 31, 18], [-23, -6, -11, 6], [34, 8, 37, 11]]);
+  assert.deepEqual(columns(areaBoxes(HOME, rows, "Xena", DOOR)), [[-10, -10, 10, 10]]);
+});
+
 test("a plain home with no plot: its area is its box grown by 8 on x and z, with the rows of the home box (an old home keeps its ring)", () => {
   assert.deepEqual(areaBoxes(HOME, [], "Xena", DOOR), [ring]);
 });

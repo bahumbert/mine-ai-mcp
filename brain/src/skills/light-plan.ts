@@ -4,7 +4,8 @@ import { planTemplate } from "../building/plan.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { homeLand, ownPlots, sameDimension, type Plot } from "../land/plots.ts";
+import { sameDimension, type Plot } from "../land/plots.ts";
+import { litPlots } from "../village/land.ts";
 import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import { isLevelingMargin } from "./protected-areas.ts";
 import { FARM_SIZES } from "../farming/plot.ts";
@@ -122,15 +123,16 @@ function fieldOf(plot: Plot, cut: LightBox): LightBox | undefined {
 
 /**
  * The boxes of the home's area with their grid heights (see {@link LightBox}), read in this order until the reads (see
- * {@link readsOf}) would pass {@link AREA_READ_BUDGET}: the home plot, then the other plots of its land nearest `standing`
- * first (a plot is cut to {@link HOME_AREA_HEIGHT} rows above and below its centre, its points stand at the centre row),
+ * {@link readsOf}) would pass {@link AREA_READ_BUDGET}: the home plot, then the other lit plots of its land nearest `standing`
+ * first (`litPlots`: on a village's land only the bot's own plots, and none when no own home plot covers the door; a plot is
+ * cut to {@link HOME_AREA_HEIGHT} rows above and below its centre, its points stand at the centre row),
  * then the bot's own boxes with no plot that lie within {@link OLD_BOX_LIGHT_REACH} blocks of a land plot (cut to the rows
  * about the door, its points at the door's row). A leveling margin and another owner's rows are never read. A home with no
  * plot has only its ring, {@link NO_PLOT_HOME_RING} blocks around its box on x and z, at the door's row.
  */
 export function areaGrid(home: HomeRecord, areas: readonly ProtectedArea[], self: string, standing: Position): LightBox[] {
   const own = areas.filter((area) => sameOwner(area.owner, self) && sameDimension(area, home.dimension));
-  const land = homeLand(ownPlots(areas, self, home.dimension), home.door);
+  const land = litPlots(areas, self, home.dimension, home.door);
   const homePlot = land.find((plot) => plot.kind === "home" && insideColumns({ min: home.door, max: home.door }, plot));
   if (homePlot === undefined) {
     return [{

@@ -12,8 +12,8 @@ import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring
 import { carried as carriedCount } from "../gathering/stacks.ts";
 import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
-import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
-import { isHomePlace, writeMemberHouses } from "../village/land.ts";
+import { landOutOfReach } from "../land/plots.ts";
+import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
@@ -214,7 +214,7 @@ export class AgentMemory {
     const away = Math.round(Math.hypot(snapshot.position.x - home.door.x, snapshot.position.z - home.door.z));
     const doorNear = inDimension && away <= HOME_LIGHT_RANGE;
     // The area is read from the land's reach once the room is lit: the area step (`light_zone area`) works from there too.
-    const land = inDimension && light.interior === 0 ? homeLand(ownPlots(this.areas, this.options.persona.username, home.dimension), home.door) : [];
+    const land = inDimension && light.interior === 0 ? litPlots(this.areas, this.options.persona.username, home.dimension, home.door) : [];
     const landNear = land.length > 0 && landOutOfReach(land, snapshot, "") === null;
     light.inRange = doorNear || landNear;
     if (!light.inRange) return;
@@ -291,11 +291,12 @@ export class AgentMemory {
   homeLight(): HomeLightFacts | null {
     const read = this.homeRead;
     if (this.home === null || read?.home !== this.home || read.light.interior === null) return null;
-    const { light } = read;
+    const { home, light } = read;
     const lightBlock = this.options.persona.settings.light.block;
     return {
       interiorUncovered: light.interior ?? 0,
       areaUncovered: light.area,
+      village: onVillageLand(this.areas, this.options.persona.username, home.dimension, home.door),
       block: light.carried > 0 ? { name: lightBlock, count: light.carried } : null,
       lightBlock,
       craft: light.carried > 0 ? "" : light.craft?.text ?? `you carry no ${lightBlock}`,

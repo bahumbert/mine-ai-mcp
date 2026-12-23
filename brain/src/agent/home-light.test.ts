@@ -73,7 +73,7 @@ test("cadence: the room is read once a minute, the area only once the room is li
   assert.equal(lights.memory.homeLight(), null, "nothing read yet");
   await lights.refresh();
   assert.deepEqual(lights.reads(), { interior: 1, area: 0 }, "the first call reads the room; the area waits for a lit room");
-  assert.deepEqual(lights.memory.homeLight(), { interiorUncovered: 1, areaUncovered: null, block: { name: "torch", count: 12 }, lightBlock: "torch", craft: "" });
+  assert.deepEqual(lights.memory.homeLight(), { interiorUncovered: 1, areaUncovered: null, village: false, block: { name: "torch", count: 12 }, lightBlock: "torch", craft: "" });
   await clockTo(clock, HOME_LIGHT_READ_MS - 1);
   await lights.refresh();
   assert.equal(lights.reads().interior, 1, "59 999 ms: no new read");
@@ -240,6 +240,24 @@ test("a box read that answers fewer cells than the box (a chunk not loaded) is n
   await lights.refresh();
   assert.equal(lights.memory.homeLight(), null, "no first result from a read with a cell missing");
   assert.equal(lights.logs.filter((line) => /light of your home/u.test(line)).length, 1);
+});
+
+test("area on a village's land: the bot's farm joined to the village's home by contact is read from its land's reach, 70 blocks from the door (plan 2026-12-23-collab-s5-walls T1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const lights = rig();
+  const plot = (regionId: number, kind: PlotKind, centre: Position, owner: string): ProtectedArea => {
+    const box = plotBox(kind, centre);
+    return { regionId, label: kind, owner, min: box.min, max: box.max, plot: { kind, centre }, landId: regionId, dimension: "overworld" };
+  };
+  lights.memory.areas.push(plot(1, "home", DOOR, "Ayla"), { ...plot(2, "home", at(0, 64, -21), "Dirk"), village: true }, plot(3, "farm", at(0, 64, -38), "Ayla"));
+  lights.lightRoom();
+  await lights.refresh();
+  assert.equal(lights.memory.homeLight()?.village, true, "the home's land holds a village row");
+  assert.deepEqual(lights.reads(), { interior: 1, area: 1 }, "at the door: the lit room and its area");
+  await clockTo(clock, HOME_AREA_READ_MS);
+  await lights.refresh({ position: at(0, 64, -80) });
+  assert.deepEqual(lights.reads(), { interior: 1, area: 2 }, "80 blocks from the door, 36 from the bot's farm: read (the old reach from the door's plot alone, 70 blocks, would not be)");
 });
 
 const craftOf = (answer: Partial<CraftingNeeds> | "throws") => async (): Promise<CraftingNeeds> => {
