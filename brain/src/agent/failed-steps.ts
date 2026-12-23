@@ -9,14 +9,29 @@ import type { SkillResult } from "../skills.ts";
 import { itemsLostAtDeath, PILE_SCAN_RADIUS } from "../../../src/bot-data/death-loss.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { respawnPile } from "./situation-options.ts";
-import { bedtimeActive, coordinates } from "./situations.ts";
+import { bedtimeActive, coordinates, shelterNightOf } from "./situations.ts";
 import { carriedOf } from "./work.ts";
 
 /** How many failed steps are kept (live 2026-10-10). */
 const FAILED_STEP_MEMORY = 8;
 
-/** One failure: when it happened, and in which bed window (null: the clock was unknown). */
-interface Failure { readonly at: number; readonly bedtime: boolean | null }
+/** One failure: when it happened, and in which window (null: the clock was unknown). */
+interface Failure { readonly at: number; readonly inWindow: boolean | null }
+
+/**
+ * The window a failure is recorded in: `inWindow` (null: unknown), and `nightRule` for a step whose skill answers the night,
+ * which counts the shelter night instead of the bed window.
+ */
+export interface FailureWindow { readonly inWindow: boolean | null; readonly nightRule?: boolean }
+
+/**
+ * Whether `snapshot` is in the window a step's failures count in: the shelter night for a `nightRule` step, else the bed
+ * window (`bedtimeActive`). Null when there is no snapshot (the window is unknown).
+ */
+export function failureWindowOf(snapshot: BotSnapshot | null, nightRule: boolean): boolean | null {
+  if (snapshot === null) return null;
+  return nightRule ? shelterNightOf(snapshot) : bedtimeActive(snapshot);
+}
 
 /** The error code of a pile trip whose walk found no route (`src/actions/pick-up-items/pick-up-items.ts`, `approach`). */
 const SITE_UNREACHABLE = "RECOVERY_SITE_UNREACHABLE";
@@ -52,7 +67,7 @@ function pileOf(snapshot: BotSnapshot): LastDeath | null {
 
 export class FailedSteps {
   /** Steps that failed lately, whatever the objective, newest last: shown to the work tier, which refuses a second repeat. */
-  private readonly failedSteps: { readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number; readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null }[] = [];
+  private readonly failedSteps: { readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number; readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null; readonly nightRule: boolean }[] = [];
 
   /** The pile trips of the last {@link FAILED_STEP_MINUTES} minutes that ended without the things back, one per trip, newest last, at most 8. */
   private pileTrips: PileTrip[] = [];
@@ -151,37 +166,46 @@ export class FailedSteps {
 
   /**
    * A failed step, kept {@link FAILED_STEP_MINUTES} minutes (the latest of each step, with when it failed; at most {@link FAILED_STEP_MEMORY}).
-   * `bedtime`: the bed window it failed in (null: unknown). A failure in the other window starts a fresh count.
+   * `window`: the window it failed in (`inWindow` null: unknown; the bed window, or the shelter night when `nightRule`, a step
+   * whose skill answers the night). A failure in the other window starts a fresh count.
    */
-  remember(objective: Objective, step: string, key: string, detail: string, carried: string | null, position: Position | null, bedtime: boolean | null): void {
+  remember(objective: Objective, step: string, key: string, detail: string, carried: string | null, position: Position | null, window: FailureWindow): void {
     const now = monotonicNow();
+    const { inWindow } = window;
+    const nightRule = window.nightRule === true;
     const before = this.failedSteps.find((failure) => failure.key === key)?.failures ?? [];
     const kept = this.failedSteps.filter((failure) => failure.key !== key);
-    const sameWindow = before.filter((failure) => failure.bedtime === null || bedtime === null || failure.bedtime === bedtime);
-    kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, bedtime }], carried, position });
+    const sameWindow = before.filter((failure) => failure.inWindow === null || inWindow === null || failure.inWindow === inWindow);
+    kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, inWindow }], carried, position, nightRule });
     this.failedSteps.splice(0, this.failedSteps.length, ...kept.slice(-FAILED_STEP_MEMORY));
+  }
+
+  /** A step with `key` succeeded: its remembered failure is taken back (the pile trips are not touched). */
+  succeeded(key: string): void {
+    const kept = this.failedSteps.filter((failure) => failure.key !== key);
+    this.failedSteps.splice(0, this.failedSteps.length, ...kept);
   }
 
   /**
    * The steps that failed lately for any objective, this one included, most recent first. `count` counts the failures in
-   * the bed window `snapshot` is in (a failure of the other window is not counted). `changed`: the inventory or the place
-   * in `snapshot` differs from the state after the step's last failure, or the bed window differs from the window of that
-   * failure (unknown state: not changed).
+   * the window `snapshot` is in (the bed window; the shelter night for a night-answering step): a failure of the other
+   * window is not counted. `changed`: the inventory or the place in `snapshot` differs from the state after the step's
+   * last failure, or the window differs from the window of that failure (unknown state: not changed).
    */
   earlier(snapshot: BotSnapshot): EarlierFailure[] {
     const carried = carriedOf(snapshot);
     const now = monotonicNow();
-    const bedtime = bedtimeActive(snapshot);
     return this.failedSteps
       .filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000)
       .reverse()
-      .map(({ step, key, detail, objective, at, failures, carried: after, position }) => {
-        const lastWindow = failures.at(-1)?.bedtime ?? null;
+      .map(({ step, key, detail, objective, at, failures, carried: after, position, nightRule }) => {
+        const window = failureWindowOf(snapshot, nightRule);
+        const lastWindow = failures.at(-1)?.inWindow ?? null;
         return {
           step, key, detail, objective: objective.text, minutesAgo: Math.max(1, Math.round((now - at) / 60_000)),
-          count: failures.filter((failed) => now - failed.at <= FAILED_STEP_MINUTES * 60_000 && (failed.bedtime === null || failed.bedtime === bedtime)).length,
+          count: failures.filter((failed) => now - failed.at <= FAILED_STEP_MINUTES * 60_000 && (failed.inWindow === null || failed.inWindow === window)).length,
           changed: (after !== null && after !== carried) || (position !== null && snapshot.position !== null && Math.hypot(position.x - snapshot.position.x, position.y - snapshot.position.y, position.z - snapshot.position.z) >= MOVED_BLOCKS)
-            || (lastWindow !== null && lastWindow !== bedtime),
+            || (lastWindow !== null && lastWindow !== window),
         };
       });
   }

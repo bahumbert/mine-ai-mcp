@@ -5,17 +5,23 @@ import type { MindTier } from "./brain-log.ts";
 import { nowCarried } from "./carried-now-note.ts";
 import { describeWay } from "./gathering/fetch-farther.ts";
 import { boatMaterials } from "./boats.ts";
+import { shortfall } from "./building/blueprint.ts";
+import { shownOrder } from "./chat-place.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
-import { animalsNearby } from "./animals-nearby.ts";
+import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
+import type { BreedFood } from "./agent/game-facts.ts";
+import { penBillText } from "./building/pen-parts.ts";
+import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import { isOwnPlot } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 
@@ -43,11 +49,12 @@ const LATELY_SHOWN = [Infinity, 3, 1];
 const LATELY_LINE_CHARS = 300;
 const HINT_LINES_SHOWN = [HINTS.lines, 4, 2];
 const HISTORY_SHOWN = [Infinity, 6, 3];
-const ANIMALS_SHOWN = [Infinity, 3, 1];
+// Level 1 drops the young and breedable clauses (`animalsWithFacts`) and keeps every animal; levels 2 and 3 cut the list.
+const ANIMALS_SHOWN = [Infinity, Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "made", "failures", "players", "areas", "claims", "paused", "situation-event", "animals", "stay"],
+  work: ["room", "steps", "made", "failures", "players", "areas", "claims", "paused", "pen", "animals", "situation-event", "stay"],
   goal: ["lately", "players", "areas", "claims", "hints", "stay"],
   chat: ["players", "areas", "claims", "history"],
   narrate: ["history"],
@@ -167,18 +174,34 @@ function describeAreaForModel(area: ProtectedArea): string {
   return `#${area.regionId} ${area.label} (owner ${area.owner}, ${box})`;
 }
 
-function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[]): PromptPart {
+/**
+ * The areas part (spec s9 SF3): the bot's own plots are its land, the boxes built on them and others' areas are the
+ * protected ones. One count over both, nearest first; the land line appears only with a plot shown.
+ */
+function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[], self: string): PromptPart {
   const ordered = nearestAreasFirst(snapshot.position, areas);
   const render = (level: number): string => {
     const shown = ordered.slice(0, shownAt(AREAS_SHOWN, level));
-    const described = shown.map(describeAreaForModel);
     const more = andMore(ordered.length - shown.length, ", farther away");
-    const list = ordered.length === 0 ? "none" : [...described, ...(more === "" ? [] : [more])].join("; ");
-    return `- Protected areas (you never dig or place blocks there): ${list}.`;
+    const land = shown.filter((area) => isOwnPlot(area, self));
+    const others = shown.filter((area) => !isOwnPlot(area, self));
+    const lines: string[] = [];
+    // The "more" goes on the protected line, so hidden areas never read as the bot's own land; with none shown it says so.
+    if (land.length > 0) lines.push(`- Your land (you may level, build and shelter there, not gather): ${joined(land.map(describeLand), "")}.`);
+    const protectedText = others.length > 0 ? joined(others.map(describeAreaForModel), more) : more === "" ? "none" : `none shown, ${more}`;
+    lines.push(`- Protected areas (you never dig or place blocks there): ${protectedText}.`);
+    return lines.join("\n");
   };
   const label = (level: number) => `areas: nearest ${Math.min(ordered.length, shownAt(AREAS_SHOWN, level))} of ${ordered.length}`;
   return { key: "areas", render, maxLevel: AREAS_SHOWN.length - 1, label, before: "\n" };
 }
+
+/** `items` joined with `; `, then `more` (empty: none). */
+function joined(items: readonly string[], more: string): string {
+  return [...items, ...(more === "" ? [] : [more])].join("; ");
+}
+
+const describeLand = (area: ProtectedArea) => `#${area.regionId} ${area.label} (${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z})`;
 
 /** The middle of a claim's box, across the ground. */
 function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: number } {
@@ -229,11 +252,18 @@ function fixedPart(key: string, text: string, before = "\n"): PromptPart {
   return { key, render: () => text, maxLevel: 0, before };
 }
 
+/** Who holds what around the bot: the protected areas it knows, its own name (which of them are its land) and others' sign claims. */
+export interface KnownGround {
+  readonly areas: readonly ProtectedArea[];
+  readonly self: string;
+  readonly claims: readonly SignClaimFact[];
+}
+
 /**
- * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players and areas are, and the
- * players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
+ * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players, areas and claims are,
+ * and the players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], claims: readonly SignClaimFact[], keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], { areas, self, claims }: KnownGround, keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
@@ -241,7 +271,7 @@ export function situationParts(snapshot: BotSnapshot, activity: string, places: 
     fixedPart("inventory", `- Inventory: ${describeInventory(snapshot)}.`),
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
-    areasPart(snapshot, areas),
+    areasPart(snapshot, areas, self),
     claimsPart(snapshot, claims),
     fixedPart("doing", `- Currently doing: ${activity}.`),
   ];
@@ -345,6 +375,16 @@ function pausedPart(paused: WorkInput["paused"]): PromptPart {
   return { key: "paused", render, maxLevel: PAUSED_SHOWN.length - 1, label };
 }
 
+/**
+ * {@link nowCarried}, and nothing while part of the refused build's bill is still missing (the missing items alone are not enough, part of the rest may be used up since):
+ * the bill of the stage it was refused for (it starts once that stage is carried), else its whole bill. A record with no bill has only the missing items.
+ */
+function carriedNote(input: WorkInput): string {
+  const refused = input.steps.findLast((record) => record.outcome === "failed" && /^missing .+ for .+ \(the rest is carried\)/u.test(record.detail));
+  if (shortfall(refused?.stageBill ?? refused?.bill ?? [], input.snapshot.inventory).length > 0) return "";
+  return nowCarried(input);
+}
+
 /** The objective as a situation event shows it: JSON text of at most 120 characters (spec D5). */
 function eventObjectiveText(objective: Objective): string {
   return JSON.stringify(cut(objective.text, 120));
@@ -389,36 +429,156 @@ export function situationEventPart(situation: NonNullable<WorkInput["situation"]
 }
 
 /**
- * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
- * them at level 0, then the first 3, then the first one. Empty when no animal is loaded.
+ * The work rule that goes with the animals line (the choice bench's arm `rule`, `reports/2026-12-16-game-knowledge.md`): the
+ * last rule of the work prompt, given only to a call that shows an animal with a use (`hasAnimalUses`), so a bot that lacks
+ * nothing, an order and a situation read today's rules.
  */
-function animalsPart(snapshot: BotSnapshot): PromptPart {
-  const animals = animalsNearby(snapshot.mobs);
+export const ANIMAL_RULE = "- An animal nearby that gives what you lack may be hunted first, even when the objective is another one: animals move away, trees and stone stay. Then go on with the objective.\n";
+
+/** Whether the work prompt of this input tells an animal's use, so that it carries {@link ANIMAL_RULE} too. */
+export function hasAnimalUses(input: Pick<WorkInput, "animalUses">): boolean {
+  return Object.keys(input.animalUses ?? {}).length > 0;
+}
+
+/**
+ * Whether the work prompt of this input offers the `use_on` step and shows what a use gave before: an animal is listed near and
+ * no situation event decides (the animal-line rule, plan 2026-12-14-animal-farm-shearing f4). The one place that says it.
+ */
+export function offersUseOn(input: Pick<WorkInput, "snapshot" | "situation">): boolean {
+  return input.situation === undefined && animalMobs(input.snapshot.mobs).length > 0;
+}
+
+/**
+ * Whether the work prompt of this input shows the pen skill line: a home (`hasHome`, at any distance: the pen step answers a far
+ * home itself, plan 2026-12-19-animal-farm-pen-a4 f4) and no situation event decides (plan 2026-12-14-animal-farm-pen a8).
+ * The one place that says it.
+ */
+export function offersPen(input: Pick<WorkInput, "hasHome"> & { readonly situation?: unknown }): boolean {
+  return input.hasHome === true && input.situation === undefined;
+}
+
+/**
+ * Whether the work prompt of this input shows the breed skill line: a kind near is breedable (`canBreed`, set by the agent)
+ * and no situation event decides, so the respawn worst sheds it with its animal line (spec 2026-12-14-animal-farm "6").
+ * The one place that says it.
+ */
+export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): boolean {
+  return input.canBreed === true && input.situation === undefined;
+}
+
+/** The skill lines of the animal skills the work system prompt shows: `use_on`, `pen` and `breed`, each only when its flag is true. */
+export interface OfferedLines {
+  readonly useOn?: boolean;
+  readonly pen?: boolean;
+  readonly breed?: boolean;
+}
+
+/** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input) };
+}
+
+/**
+ * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
+ * them with their young and breedable clauses at level 0, all of them without those clauses at level 1, then the first 3,
+ * then the first one; the water count (`12 in water`) stays at every level. Empty when no animal is loaded. An animal that gives what the bot lacks (`uses`, plan
+ * 2026-12-16-l6-explore-enough Task 8) says so and comes first, so every level keeps it before the others. The clauses
+ * come from the runtime's facts (`animalsWithFacts`); the shrink order sheds them before the situation event's facts line.
+ */
+function animalsPart(snapshot: BotSnapshot, uses: Readonly<Record<string, string>> | undefined, learned: Readonly<Record<string, string>> | undefined): PromptPart {
+  const withFacts = animalsWithFacts(snapshot.mobs, uses, learned);
+  const plain = animalsNearby(snapshot.mobs, uses, learned);
+  const listOf = (level: number): readonly string[] => (level === 0 ? withFacts : plain);
   const render = (level: number): string => {
+    const animals = listOf(level);
     if (animals.length === 0) return "";
     const shown = animals.slice(0, shownAt(ANIMALS_SHOWN, level));
     const left = animals.length - shown.length;
     return `- Animals nearby: ${shown.join(", ")}${left > 0 ? `, ${andMore(left)}` : ""}.`;
   };
-  const label = (level: number) => `animals: ${Math.min(animals.length, shownAt(ANIMALS_SHOWN, level))} of ${animals.length} shown`;
+  const label = (level: number) => `animals: ${Math.min(listOf(level).length, shownAt(ANIMALS_SHOWN, level))} of ${withFacts.length} shown`;
   return { key: "animals", render, maxLevel: ANIMALS_SHOWN.length - 1, label, before: "\n" };
+}
+
+/**
+ * The uses and the pen clauses of the animals line, one text per animal (the use first). A situation event shows no pen
+ * clause; with no pen clause at all, the uses are today's record.
+ */
+function usesWithPen(input: WorkInput): Readonly<Record<string, string>> | undefined {
+  if (input.situation !== undefined || input.animalPen === undefined) return input.animalUses;
+  const names = new Set([...Object.keys(input.animalUses ?? {}), ...Object.keys(input.animalPen)]);
+  return Object.fromEntries([...names].map((name) => [name, [input.animalUses?.[name], input.animalPen?.[name]].filter(Boolean).join("; ")] as const).filter(([, text]) => text !== ""));
+}
+
+/**
+ * One breed line: the grown of a kind the food feeds, and the pen (`in`) or near it; the food it is fetched as, and the others it eats.
+ * A farmed food the bot does not carry enough of is named as farmed, never fetched: the farm step (its seed), or a crafted food
+ * made from the farmed crop (spec D2 of plan 2026-12-21-ranching-food-and-gates).
+ */
+function breedLineText(entry: BreedFood): string {
+  const others = entry.others > 0 ? ` or ${entry.others} other foods` : "";
+  const where = entry.where === "pen" ? `in your ${entry.pen === null ? "" : `${entry.pen} `}pen` : "near your pen";
+  const fed = entry.carried >= BREED_FOOD_MIN;
+  const breedAt = entry.where === "pen" ? `breed "in":"pen".` : `breed.`;
+  return `- Breeding: ${entry.adults} grown ${entry.animal} ${where} breed on ${entry.food}${others} (you carry ${entry.carried}; ${BREED_FOOD_MIN} feed a pair): ${fed ? breedAt : breedText(entry, breedAt)}`;
+}
+
+/** The part of a breed line that gets the food when the bot carries too little of it: fetched, or farmed (`grows`), then the breed. */
+function breedText(entry: BreedFood, breedAt: string): string {
+  const grows = entry.grows;
+  if (grows === undefined) return `get_items ${entry.food}, then ${breedAt}`;
+  const farm = `the farm step ("crop":"${grows.seed}") or a farm of yours`;
+  if (grows.crop === entry.food) return `${entry.food} is farmed, never fetched: ${farm}, then ${breedAt}`;
+  return `${entry.food} is crafted from farmed ${grows.crop}, never fetched: ${farm}, craft ${entry.food}, then ${breedAt}`;
+}
+
+/** The breed lines kept at a level: all at level 0, the first at level 1. */
+const BREED_LINES_SHOWN = [Infinity, 1];
+
+/**
+ * The pen part of the work prompt (plan 2026-12-20-ranching-sooner Task 4): the pen's bill for what the bot carries, then one
+ * breed line per kind a pen of the home feeds. Only with a home and no situation event (`offersPen`); level 1 keeps the short
+ * bill and the first breed line.
+ */
+function penPart(input: WorkInput): PromptPart {
+  const breeds = input.breedFood ?? [];
+  const bill = input.penBill ?? null;
+  const render = (level: number): string => {
+    if (!offersPen(input)) return "";
+    const shown = breeds.slice(0, shownAt(BREED_LINES_SHOWN, level));
+    return [...(bill === null ? [] : [penBillText(bill, level === 0 ? 0 : 1)]), ...shown.map(breedLineText)].join("\n");
+  };
+  const label = (level: number) => `pen: ${Math.min(breeds.length, shownAt(BREED_LINES_SHOWN, level))} of ${breeds.length} breed lines shown`;
+  return { key: "pen", render, maxLevel: BREED_LINES_SHOWN.length - 1, label, before: "\n" };
+}
+
+/** The room line (`roomText`): the places a farm or a pen can take beside its land; shed first (`SHRINK_ORDER`), none without one. */
+function roomPart(room: string | undefined): PromptPart[] {
+  if (room === undefined) return [];
+  return [{ key: "room", render: (level: number) => (level === 0 ? `- Room: ${room}.` : ""), maxLevel: 1, before: "\n" }];
 }
 
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
+  const ground = { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] };
+  const situation = situationParts(input.snapshot, "working on this objective", input.places, ground, objective.requester === null ? [] : [objective.requester], input.combatStance);
+  const afterPlaces = situation.findIndex((part) => part.key === "places") + 1;
   return [
-    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, input.claims ?? [], objective.requester === null ? [] : [objective.requester], input.combatStance),
-    animalsPart(input.snapshot),
+    ...situation.slice(0, afterPlaces),
+    ...roomPart(input.room),
+    ...situation.slice(afterPlaces),
+    animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
+    penPart(input),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
-    fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
+    fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),
     pausedPart(input.paused),
     stepsPart(input.steps),
     madePart(input.made),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
-    fixedPart("carried", nowCarried(input), "\n\n"),
+    fixedPart("carried", carriedNote(input), "\n\n"),
   ];
 }
 
@@ -458,7 +618,7 @@ function latelyPart(lately: readonly string[]): PromptPart {
 /** The goal tier's user message as parts, in the order it has always had them. */
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
-    ...situationParts(input.snapshot, "nothing", input.places, input.areas, input.claims ?? [], [], input.combatStance),
+    ...situationParts(input.snapshot, "nothing", input.places, { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] }, [], input.combatStance),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
     fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),

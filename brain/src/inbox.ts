@@ -59,23 +59,29 @@ function joinedLength(lines: readonly PlayerMessage[]): number {
  * 2026-11-18-chat-flood-bounds D1, D2). A speaker has at most one waiting message: their lines join it whatever the
  * pause, it is ready when the speaker paused `burstMs`, or it is full, or its first line is `maxMs` old, and it keeps
  * at most `maxLines` lines and `maxChars` characters, the newest. Pure: the clock is injected. It never reads what a
- * line says.
+ * line says: `supersedes` (the caller's test, default: every line) says whether a line counts as the speaker saying
+ * something newer, so a reply to an earlier line is dropped only then.
  */
 export class Inbox {
   private readonly bursts: Burst[] = [];
-  /** The sequence number of each speaker's (lower case) latest line, and the count so far. */
+  /** The sequence number of each speaker's (lower case) latest superseding line, and the count so far. */
   private readonly latest = new Map<string, number>();
   private seq = 0;
   /** Speakers (lower case) whose line was taken and is being decided: a count each. */
   private readonly held = new Map<string, number>();
 
-  constructor(private readonly burstMs: number, private readonly limits: BurstLimits, private readonly now: () => number = monotonicNow) {}
+  constructor(
+    private readonly burstMs: number,
+    private readonly limits: BurstLimits,
+    private readonly now: () => number = monotonicNow,
+    private readonly supersedes: (message: PlayerMessage) => boolean = () => true,
+  ) {}
 
   push(message: PlayerMessage): void {
     const at = this.now();
     const speaker = message.username.toLowerCase();
     this.seq += 1;
-    this.latest.set(speaker, this.seq);
+    if (this.supersedes(message)) this.latest.set(speaker, this.seq);
     const waiting = this.bursts.find((burst) => burst.speaker === speaker);
     if (waiting === undefined) {
       const burst: Burst = { speaker, lines: [message], first: at, last: at, lastLine: message.message, dropped: 0, filledAt: null, heldSince: null };

@@ -99,6 +99,18 @@ const DAMAGING = new Set([
   "powder_snow",
 ]);
 
+/**
+ * Whether a hand opens this block, as navigation's routes do: the game's wooden-door and fence-gate tags.
+ * Iron doors and iron trapdoors have no hand interaction: only redstone
+ * opens them. Matching them as openable offers an activate operation that
+ * can never succeed, so execution burns the confirmation deadline and the
+ * route fails where it should simply have planned around the door. The
+ * door tag leaves the iron door out, so it is not openable.
+ */
+export function opensByHand(name: string): boolean {
+  return inAnyVersionTag(name, MOB_INTERACTABLE_DOORS_TAG) || inAnyVersionTag(name, FENCE_GATES_TAG);
+}
+
 function traits(block: MineflayerBlock): BlockTraits {
   const empty = block.boundingBox === "empty";
   const liquid = block.name === "water" ? "water" : block.name === "lava" ? "lava" : null;
@@ -114,13 +126,7 @@ function traits(block: MineflayerBlock): BlockTraits {
       : block.name === "soul_sand"
         ? "short"
         : "normal";
-  // Iron doors and iron trapdoors have no hand interaction: only redstone
-  // opens them. Matching them as openable offers an activate operation that
-  // can never succeed, so execution burns the confirmation deadline and the
-  // route fails where it should simply have planned around the door. The
-  // door tag leaves the iron door out, so it is not openable.
-  const openable =
-    inAnyVersionTag(block.name, MOB_INTERACTABLE_DOORS_TAG) || inAnyVersionTag(block.name, FENCE_GATES_TAG);
+  const openable = opensByHand(block.name);
   return {
     empty,
     liquid: swimWater ? "water" : liquid,

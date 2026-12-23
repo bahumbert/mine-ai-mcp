@@ -18,13 +18,13 @@ process.once("exit", () => reporting[Symbol.dispose]());
 
 try {
   // Our parent serializes this typed bootstrap; it is not a public input boundary.
-  const { source, configuration, freezeDirectory, embedded }: RuntimeBootstrap = JSON.parse(process.argv[2]!);
+  const { source, configuration, freezeDirectory, freezePipeFd, embedded }: RuntimeBootstrap = JSON.parse(process.argv[2]!);
   const { startRuntimeHost } = await import("./runtime-host.js");
   // After the import: loading the modules blocks the loop for seconds (2.5 s measured, live 2026-10-11: four freeze files
   // with no markers at host start), and that is not a freeze of the running runtime.
-  const freeze = startFreezeWatch({ dir: freezeDirectory, botName: configuration.instanceId });
+  const freeze = startFreezeWatch({ dir: freezeDirectory, botName: configuration.instanceId, pipeFd: freezePipeFd });
   process.once("exit", () => freeze[Symbol.dispose]());
-  const host = await startRuntimeHost(source, { ...configuration, listenHost: "127.0.0.1", listenPort: 0 });
+  const host = await startRuntimeHost(source, { ...configuration, listenHost: "127.0.0.1", listenPort: 0 }, endOnStoppedStore);
   // Before `ready`: the parent opens its sessions only after it, and every one is answered by this server.
   const links = serveLinkSessions(
     parentChannel,
@@ -45,6 +45,15 @@ try {
   process.send?.({ kind: "ready", port: address.port });
 } catch (cause) {
   process.stderr.write(`[mine-ai-mcp] ${cause instanceof Error ? cause.stack : String(cause)}\n`);
+  process.exit(1);
+}
+
+/**
+ * A store that stopped for good stays stopped for the life of the process: end it now, so the supervisor starts the
+ * runtime again within its restart limit. No `host.close()`: it would wait on the store that does not answer.
+ */
+function endOnStoppedStore(cause: string): void {
+  process.stderr.write(`[mine-ai-mcp] the bot-data store stopped (${cause}): ending the runtime so its supervisor starts it again.\n`);
   process.exit(1);
 }
 

@@ -7,8 +7,9 @@ export function observeBotStatus(bot: Bot, data: SqlBotData): () => void {
   let pending: ReturnType<typeof setTimeout> | undefined;
   // currentWindow's generic typings omit the updateSlot event emitted by every window.
   let window: EventEmitter | null = null;
-  // A contended database must not throw out of a Mineflayer event handler.
-  // The next heartbeat retries; the persisted timestamp remains stale.
+  // The write is posted: a contended or closed store logs its failure once, never throws here. The guard is for what
+  // the snapshot reads from the bot (a window closing, a bot torn down): it must not throw out of a timer either.
+  // The next heartbeat retries; the persisted timestamp remains stale meanwhile.
   const guarded = guardObservedWrite("bot-status");
   const refresh = () => {
     pending = undefined;

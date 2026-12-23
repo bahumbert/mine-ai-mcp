@@ -21,7 +21,7 @@ import {
 import { watch } from "../../test-support/pending.js";
 import type { MovementPreparation } from "../bot.js";
 import type { PlannedStep } from "../movements/movement.js";
-import type { NavigationObservation, Position3 } from "../world/world.js";
+import { activationGroupAt, type NavigationObservation, type Position3 } from "../world/world.js";
 import {
   createMovementController,
   type MovementControlIntent,
@@ -31,7 +31,8 @@ import {
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { ExpectedMutationLedger } from "./mutations.js";
 import { OpenedPassages } from "./opened-passages.js";
-import { RouteExecutor, type RouteExecutionRequest } from "./route-executor.js";
+import { LeftOpenPassages } from "./left-open-passages.js";
+import { RouteExecutor, carriesSprintToNext, type RouteExecutionRequest } from "./route-executor.js";
 import { createFakeBot, createFakeClock, flush } from "../../test-support/fake-bot/index.js";
 import { NO_TICK_CANCEL_MS } from "./no-tick-cancel.js";
 import { Vec3 } from "vec3";
@@ -556,6 +557,93 @@ test("one physics-tick subscription advances a complete movement-only route", as
   assert.deepEqual(bot.executions, [{ end: "continuous" }, { end: "settled" }]);
 });
 
+test("a step-up carries its sprint only into a walk, sprint or step-up the same way on", () => {
+  const at = (x: number, y: number, z: number) => ({ x, y, z });
+  const stepUp = stepUpStep("chained-up", 0, 1);
+  const cases: { name: string; next: PlannedStep | undefined; carries: boolean }[] = [
+    { name: "walk", next: movementStep("walk", at(1, 64, 0), at(2, 64, 0)), carries: true },
+    { name: "sprint", next: movementStep("sprint", at(1, 64, 0), at(2, 64, 0)), carries: true },
+    { name: "step_up", next: movementStep("step_up", at(1, 64, 0), at(2, 65, 0)), carries: true },
+    { name: "drop", next: movementStep("drop", at(1, 64, 0), at(2, 62, 0)), carries: false },
+    { name: "turn", next: movementStep("walk", at(1, 64, 0), at(1, 64, 1)), carries: false },
+    { name: "reverse", next: movementStep("walk", at(1, 64, 0), at(0, 64, 0)), carries: false },
+    { name: "swim", next: movementStep("swim", at(1, 64, 0), at(2, 64, 0)), carries: false },
+    {
+      name: "walk that first breaks a block",
+      next: {
+        ...movementStep("walk", at(1, 64, 0), at(2, 64, 0)),
+        operations: [
+          { kind: "break", position: at(2, 65, 0), expectedStateId: 1, toolType: null, brings: [] },
+          { kind: "move", movement: "walk", target: { x: 2.5, y: 64, z: 0.5 } },
+        ],
+      },
+      carries: false,
+    },
+    { name: "last step", next: undefined, carries: false },
+  ];
+  for (const { name, next, carries } of cases) assert.equal(carriesSprintToNext(stepUp, next), carries, `carry before ${name}`);
+  assert.equal(carriesSprintToNext(movementStep("walk", at(0, 63, 0), at(1, 63, 0)), cases[0]!.next), false, "a walk carries nothing");
+});
+
+/** A step-up then a walk on the real actuator and the shared fake's physics, with the sprint the route's policy allows. */
+async function carriedStepUp(rate: number, allowSprinting: boolean) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(0.5, 63, 0.5), groundY: 56,
+    cells: { "0,62,0": "stone", "1,63,0": "stone", "2,63,0": "stone", "3,63,0": "stone" }, server: { ticksPerSecond: rate, startAge: 0 } });
+  using _timers = clock.install();
+  const world = new MineflayerWorldView(harness.bot);
+  const actuator = new MineflayerBot(mineflayerBotSurface(harness.bot), world);
+  const airborne: boolean[] = [];
+  harness.bot.on("physicsTick", () => {
+    if (!harness.bot.entity.onGround && harness.bot.entity.position.y > 63.1 && harness.bot.entity.position.x < 1.4) airborne.push(harness.bot.controlState.sprint);
+  });
+  const control = new AbortController();
+  const executor = new RouteExecutor({
+    context: { world, bot: actuator, signal: control.signal, ledger: new ExpectedMutationLedger(), runId: "carry" },
+    passages: new OpenedPassages(world, "overworld"), allowDoors: true, allowSprinting,
+    plan: routePlan([stepUpStep("up", 0, 1), movementStep("walk", { x: 1, y: 64, z: 0 }, { x: 2, y: 64, z: 0 }), movementStep("walk", { x: 2, y: 64, z: 0 }, { x: 3, y: 64, z: 0 })]),
+    stepStarted() {}, phase() {}, effectConfirmed() {}, stepCompleted: () => "continue" });
+  const result = await clock.settle(executor.execute(), 30_000);
+  assert.equal(actuator.ownedControlCount, 0);
+  world.close();
+  return { result, airborne };
+}
+
+test("a step-up sprints in the air into a walk only when the route allows sprinting, at 20 and 10 tps", async () => {
+  for (const rate of [20, 10]) {
+    for (const allowSprinting of [true, false]) {
+      const { result, airborne } = await carriedStepUp(rate, allowSprinting);
+      assert.equal(result.kind, "exhausted", `${rate} tps, sprinting ${allowSprinting}`);
+      const inFlight = airborne.slice(1); // The takeoff tick never sprints.
+      assert.ok(inFlight.length > 0, "the body rose onto the tread");
+      assert.ok(inFlight.every((sprint) => sprint === allowSprinting), `${rate} tps, sprinting ${allowSprinting}: ${inFlight}`);
+    }
+  }
+});
+
+test("a stopped server leaves a carried step-up cancelled with its controls released", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(0.5, 63, 0.5), groundY: 56,
+    cells: { "0,62,0": "stone", "1,63,0": "stone", "2,63,0": "stone" }, server: { ticksPerSecond: 20, startAge: 0 } });
+  using _timers = clock.install();
+  const world = new MineflayerWorldView(harness.bot);
+  const actuator = new MineflayerBot(mineflayerBotSurface(harness.bot), world);
+  const control = new AbortController();
+  const executor = new RouteExecutor({
+    context: { world, bot: actuator, signal: control.signal, ledger: new ExpectedMutationLedger(), runId: "carry-stopped" },
+    passages: new OpenedPassages(world, "overworld"), allowDoors: true, allowSprinting: true,
+    plan: routePlan([stepUpStep("up", 0, 1), movementStep("walk", { x: 1, y: 64, z: 0 }, { x: 2, y: 64, z: 0 })]),
+    stepStarted() {}, phase() {}, effectConfirmed() {}, stepCompleted: () => "continue" });
+  const pending = executor.execute();
+  await clock.advance(100);
+  harness.server.stop();
+  control.abort();
+  assert.equal((await clock.settle(pending, NO_TICK_CANCEL_MS * 2)).kind, "cancelled");
+  assert.equal(actuator.ownedControlCount, 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  world.close();
+});
+
 test("a mixed-kind continuous handoff reuses the route tick's velocity snapshot", async () => {
   const bot = new TickDrivenBot();
   const controller = new AbortController();
@@ -870,4 +958,42 @@ test("a cancelled landing brakes knockback before it carries the bot off its new
   assert.deepEqual(bot.steeringTargets, [], "a landing correction never turns the head");
   assert.equal(landingIntent?.jump, false, "do not restart the cancelled ascent");
   assert.equal(edgeIntent?.sneak, true, "air under the centre does not mean the whole body lost support");
+});
+
+test("a gate a previous run left open that this run cannot close is forgotten, and the route still walks past it", async () => {
+  const world = flatWorld();
+  const ledger = new ExpectedMutationLedger();
+  const gate = { x: 3, y: 63, z: 0 };
+  const top = { x: 3, y: 64, z: 0 };
+  for (const position of [gate, top])
+    world.load(position, {
+      stateId: 3,
+      traits: { activationGroup: "oak_door", openable: true, open: true, upperHalf: position === top },
+    });
+  const registry = new LeftOpenPassages();
+  const group = activationGroupAt(world.blockAt(gate.x, gate.y, gate.z), gate)!;
+  registry.keep([{ passage: { group, position: gate, cells: [gate, top] }, dimension: "overworld", owed: true }]);
+  const passages = new OpenedPassages(world, "overworld", registry);
+  assert.equal(passages.hasOpened, true, "the inherited gate is owed to this run until it is closed or forgotten");
+  const bot = new FakeNavigationBot();
+  bot.startEffect = () => ({
+    issued: true,
+    completion: Promise.resolve().then(() => {
+      throw new Error("The gate would not close.");
+    }),
+    cancel: () => undefined,
+  });
+  const result = await new RouteExecutor({
+    context: { runId: "inherited-close", world, bot, ledger, signal: new AbortController().signal },
+    passages,
+    allowDoors: true,
+    plan: routePlan([walkStep("past-inherited-gate", 1, 2)]),
+    stepStarted: () => undefined,
+    phase: () => undefined,
+    effectConfirmed: () => undefined,
+    stepCompleted: () => "continue",
+  }).execute();
+  assert.equal(result.kind, "exhausted", "a close this run did not own does not fail the route");
+  assert.equal(passages.hasOpened, false, "the failed inherited gate is forgotten, so nothing owes it");
+  assert.equal(passages.inheritedClosed, 0, "a failed close is not counted as a close");
 });

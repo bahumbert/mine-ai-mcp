@@ -7,9 +7,11 @@ import type { Goal } from "../navigation/goals/goal.js";
 import { MemoryWorld } from "../navigation/world/memory-world.js";
 import { observation } from "../test-support/navigation.js";
 import { footprintStandsOnCell } from "./player-physics.js";
-import { temporaryBotData } from "../test-support/bot-data.js";
+import { holdBotDataRuns, temporaryBotData } from "../test-support/bot-data.js";
+import { saveNoteOp } from "../bot-data/operations/notes.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { confirmFakeDigs } from "../test-support/life-saving-placements.js";
+import { captureStderr, settleWrites } from "../test-support/stderr.js";
 import { protectedRegion } from "../test-support/protected-region.js";
 import * as placements from "./life-saving-placements.js";
 import { regionChangeRefusal, setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
@@ -36,6 +38,7 @@ function remove(bot: ReturnType<typeof scene>["bot"], signal = new AbortControll
   return placements.removeLifeSavingPlacements(bot, signal);
 }
 
+
 test("a recorded block is removed in reach, and only that cell is admitted by the dig guard", async () => {
   const { bot, world, clock } = scene();
   using _timers = clock.install();
@@ -57,13 +60,18 @@ test("a short real navigation reaches the recorded block without editing the pro
   using data = temporaryBotData();
   using _timers = clock.install();
   await using navigation = createNavigationRuntime(bot);
-  placements.setLifeSavingRemovalContext(bot, { data, navigate: navigation.navigate });
+  const requests: { readonly closeLeftOpen?: false }[] = [];
+  placements.setLifeSavingRemovalContext(bot, { data, navigate: (request) => {
+    requests.push(request);
+    return navigation.navigate(request);
+  } });
   world.setCell(CELL, "air");
   const cell = new Vec3(7, 64, 0);
   world.setCell(cell, "cobblestone");
   placements.recordLifeSavingPlacement(bot, cell, "block");
   const result = await clock.settle(remove(bot), 10_000);
   assert.deepEqual(result, { removed: [cell], left: [] });
+  assert.deepEqual(requests.map((request) => request.closeLeftOpen), [false], "the cleanup walk is a reflex-owned run: it takes no inherited gate, and hands back the gates it opens");
   assert.ok(bot.entity.position.distanceTo(new Vec3(0.5, 64, 0.5)) <= 8);
   assert.equal(world.blockAt(new Vec3(3, 63, 0))?.name, "stone");
 });
@@ -104,6 +112,52 @@ for (const failure of ["distance", "no route", "deadline", "dig rejected", "unlo
     assert.equal(world.blockAt(CELL)?.name, "air");
   });
 }
+
+test("a left placement's note does not hold the removal", async () => {
+  const { bot, clock } = scene();
+  using data = temporaryBotData();
+  using _timers = clock.install();
+  const hold = holdBotDataRuns(data, saveNoteOp);
+  placements.setLifeSavingRemovalContext(bot, {
+    data,
+    navigate: async () => ({ status: "stopped", reason: "No route", elapsedMs: 0 }),
+  });
+  bot.entity.position.x = -4;
+  placements.recordLifeSavingPlacement(bot, CELL, "block");
+  const result = await clock.settle(remove(bot), 32_000, 1_000);
+  assert.equal(result.left.length, 1, "the removal is left with its note");
+  assert.equal(hold.calls, 1, "the note is posted to the store's note-save operation");
+  assert.equal(data.read("SELECT * FROM notes").length, 0, "the note is not written yet: its commit is held");
+  hold.release();
+  await hold.committed;
+  assert.equal(data.read("SELECT note FROM notes")[0]?.note, result.left[0]!.why);
+  assert.equal(data.read("SELECT * FROM notes").length, 1, "the note is written once");
+});
+
+test("a note that fails to write does not throw out of the removal: the attempt stays left and stderr names the failure", async (t) => {
+  const { bot, clock } = scene();
+  using data = temporaryBotData();
+  using _timers = clock.install();
+  const hold = holdBotDataRuns(data, saveNoteOp, { fail: new Error("disk full") });
+  placements.setLifeSavingRemovalContext(bot, {
+    data,
+    navigate: async () => ({ status: "stopped", reason: "No route", elapsedMs: 0 }),
+  });
+  bot.entity.position.x = -4;
+  placements.recordLifeSavingPlacement(bot, CELL, "block");
+  const written = captureStderr(t);
+  const result = await clock.settle(remove(bot), 32_000, 1_000);
+  assert.equal(result.removed.length, 0);
+  assert.equal(result.left.length, 1, "the failed note leaves the attempt left; the removal does not throw");
+  hold.release();
+  await hold.committed;
+  await settleWrites();
+  assert.deepEqual(
+    written.filter((line) => line.includes("[minecraft-bot-data]")),
+    ["[minecraft-bot-data] note-save failed: disk full\n"],
+  );
+  assert.equal(data.read("SELECT * FROM notes").length, 0);
+});
 
 test("a changed block or dimension is never dug, and one bot cannot consume another bot's ledger", async () => {
   const { bot, world, clock, server } = scene();
@@ -272,13 +326,15 @@ function stepScene(
   setProtectedRegionsProvider(fixture.bot, () => [REGION]);
   confirmFakeDigs(fixture);
   const goals: Goal[] = [];
-  placements.setLifeSavingRemovalContext(fixture.bot, { data, navigate: async ({ goal }) => {
+  const farmlandRefused: boolean[] = [];
+  placements.setLifeSavingRemovalContext(fixture.bot, { data, navigate: async ({ goal, movements }) => {
     goals.push(goal);
+    farmlandRefused.push(movements.noLandingOn.has(fixture.bot.registry.blocksByName.farmland!.minStateId!));
     if (arrival) fixture.bot.entity.position.set(arrival.x, STEP.y + 1, arrival.z);
     return { status: "completed", elapsedMs: 0 };
   } });
   placements.recordLifeSavingPlacement(fixture.bot, STEP, "block");
-  return { ...fixture, goals };
+  return { ...fixture, goals, farmlandRefused };
 }
 
 const nodeAt = (x: number, y: number, z: number) => ({ feet: { x, y, z }, remainingScaffolds: 0, overlayId: "" });
@@ -332,6 +388,14 @@ for (const [name, feet, arrival, approaches] of [
     if (approaches) assert.deepEqual([bot.entity.position.x, bot.entity.position.z], [arrival.x, arrival.z], "the dig came after the walk");
   });
 }
+
+test("the cleanup walk runs once the bot is safe, so it lands on no farmland", async () => {
+  using data = temporaryBotData();
+  const { bot, clock, farmlandRefused } = stepScene(data, { x: STEP.x - 0.15, z: 0.5 }, BANKS, { x: 2.19, z: 0.5 });
+  using _timers = clock.install();
+  await clock.settle(remove(bot), 10_000);
+  assert.deepEqual(farmlandRefused, [true]);
+});
 
 test("the goal of the walk refuses the step's own node and accepts a node on the bank within reach", async () => {
   using data = temporaryBotData();

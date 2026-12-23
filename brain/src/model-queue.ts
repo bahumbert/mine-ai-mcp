@@ -66,7 +66,10 @@ export class ModelQueue {
   private chatCount = 0;
   private sharedCount = 0;
   private readonly file: string | null;
+  /** Epoch milliseconds, for the snapshot's times. */
   private readonly now: () => number;
+  /** For the time a call was held: a duration, so never the wall clock. */
+  private readonly elapsed: () => number;
   private readonly byAgent = new Map<string, number>();
   private readonly history: { at: number; inFlight: number }[] = [];
   private readonly starts: { id: string; at: number }[] = [];
@@ -87,6 +90,7 @@ export class ModelQueue {
     if (refusal !== null) throw new Error(`[BAD_CHAT_SLOTS] ${refusal}`);
     this.file = options.file;
     this.now = options.now ?? Date.now;
+    this.elapsed = options.now ?? monotonicNow;
   }
 
   /** The same model, every call counted for the agent while it runs. */
@@ -94,14 +98,24 @@ export class ModelQueue {
     return {
       name: model.name,
       complete: async (turns: readonly ChatTurn[], signal: AbortSignal, options?: CompleteOptions): Promise<ChatReply> => {
-        const asked = this.now();
+        const asked = this.elapsed();
         const lane = options?.lane ?? "shared";
         // A free slot is taken without yielding, so the model starts in the same tick as before the gate existed.
         const held = this.takeSlot(agentId, signal, options?.priority ?? 0, lane);
-        if (held !== null) await held;
-        const waitMs = this.now() - asked;
+        let waitMs = 0;
+        if (held !== null) {
+          try {
+            await held;
+          } catch (error) {
+            throw withHeldTime(error, this.elapsed() - asked);
+          }
+          waitMs = this.elapsed() - asked;
+        }
         try {
-          return { ...(await model.complete(turns, signal, options)), waitMs };
+          const reply = await model.complete(turns, signal, options);
+          return this.slots === null ? reply : { ...reply, waitMs };
+        } catch (error) {
+          throw this.slots === null ? error : withHeldTime(error, waitMs);
         } finally {
           this.change(agentId, -1, lane);
         }
@@ -297,6 +311,23 @@ export class ModelQueue {
     }
     this.writeFailed = false;
   }
+}
+
+/**
+ * The rejection of a call that waited for a slot (held and then aborted, or failed after its grant): its reason with the
+ * time it was held (`waitMs`). An `Error` other than a `DOMException` keeps its class and message through a derived
+ * object: a new one per call, since the reason is shared by every call on the signal and a second held call would
+ * overwrite the first's time. A `DOMException` (what `controller.abort()` and `AbortSignal.timeout` give) and any other
+ * value become an Error whose `message` and `name` are read from the real reason: a DOMException's getters refuse a
+ * derived object.
+ */
+function withHeldTime(reason: unknown, heldMs: number): unknown {
+  if (reason instanceof Error && !(reason instanceof DOMException)) return Object.create(reason, { waitMs: { value: heldMs, enumerable: true } });
+  const fields: { message?: unknown; name?: unknown } = typeof reason === "object" && reason !== null ? reason : {};
+  const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+  const message = text(fields.message) ?? String(reason);
+  const name = text(fields.name) ?? "Error";
+  return Object.assign(new Error(message, { cause: reason }), { name, waitMs: heldMs });
 }
 
 export interface StaggerOptions {

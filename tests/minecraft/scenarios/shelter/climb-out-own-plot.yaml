@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+name: shelter-climb-out-own-plot
+tags: [regression]
+description: >-
+  A night shelter dug on the actor's own home plot, on ground one row under the plot's centre, so the hole's floor is
+  the plot's lowest row. The night shelter's calls (three digs, the roof), the roof dug, the climb, then a walk to the door.
+  Guards the climb that tunnelled under the whole plot (25-27 blocks) because its own plot was shut to the route: no
+  block beside the shaft may be broken, the house beside it must stand, and the next order must reach the door.
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+
+geometry:
+  - fill: { block: bedrock, from: [-14, -64, -14], to: [14, -64, 14] }
+  - fill: { block: dirt, from: [-14, -63, -14], to: [14, -53, 14] }
+  - fill: { block: oak_planks, from: [4, -52, -2], to: [7, -50, 2] }
+
+players:
+  - name: Actor
+    pos: [0.5, -52, 0.5]
+    inventory:
+      - { item: dirt, count: 16 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/climb-out-own-plot.ts]
+
+params:
+  spot: { x: 0, y: -52, z: 0 }
+  plotCentre: { x: 0, y: -51, z: 0 }
+  boxMin: { x: 4, y: -55, z: -2 }
+  boxMax: { x: 7, y: -49, z: 2 }
+  wallsMin: { x: 4, y: -52, z: -2 }
+  wallsMax: { x: 7, y: -50, z: 2 }
+  door: { x: 3, y: -52, z: 0 }
+  groundMin: { x: -14, y: -63, z: -14 }
+  groundMax: { x: 14, y: -53, z: 14 }
+  openOwnPlots: true
+
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: reach, who: Actor, pos: [3.5, -52, 0.5], radius: 2 }
+    - { kind: completion, who: Actor }

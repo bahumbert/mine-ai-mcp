@@ -3,13 +3,15 @@ import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { insideHome } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { chestSpots } from "../building/blueprint.ts";
+import { besideHouseSpots, chestSpots } from "../building/blueprint.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
+import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { keepLastOfKind } from "./drop-items.ts";
+import { placeText } from "#src/world/place-text.js";
 import type { ActOutcome } from "../body.ts";
 import { GO_TO_RANGE, navigateInput } from "./positions.ts";
 
@@ -18,6 +20,8 @@ export const CHEST_PLACE_TRIES = 3;
 
 const NO_HOME = "you have no home: build your own house or set_home first (drop_item buries instead)";
 const NO_FREE_CELL = "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house";
+/** The refusal when the cells beside the house were looked at too (the bot's own plot, `besideHouseSpots`). */
+const NO_FREE_CELL_BESIDE = "no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it (the cell and the one above it empty; beside it, solid ground under the cell) or build a bigger house";
 
 /** What the deposits moved so far, counted from the inventory read after each action, never from a request. */
 interface Ledger {
@@ -42,7 +46,6 @@ interface Placement {
 }
 
 const carriedOf = (inventory: readonly CarriedStack[], item: string): number => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
-const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
 const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 const listItems = (counts: ReadonlyMap<string, number>): string => [...counts].filter(([, count]) => count > 0).map(([item, count]) => `${count} ${item}`).join(", ");
 
@@ -98,17 +101,27 @@ function noteFailure(ledger: Ledger, outcome: ActOutcome, tool: string): void {
   ledger.lastError = ledger.interrupted ? `${cause} (the body was taken: a reflex or an event cut it short; send store_items again when it is over)` : cause;
 }
 
+/** The bot's own home plot of this home: its door is the plot's centre. Undefined when the land keeps no such row. */
+async function ownHomePlot(context: SkillContext, home: HomeRecord): Promise<Plot | undefined> {
+  const areas = await context.runtime.protectedRegions();
+  return ownPlots(areas, context.self ?? "", home.dimension).find((plot) => plot.kind === "home" && sameCentre(plot.centre, home.door));
+}
+
 /**
- * Places the container on the first spot `chestSpots` gives (a world read of the home's door layer and the one above,
- * no spot beside a known chest or a tried one), the next on a refusal, at most {@link CHEST_PLACE_TRIES} times.
+ * Places the container on the first spot `chestSpots` gives (a world read of the home's box with a 2-cell ring round it,
+ * from one block below the door to one above it: no spot beside a known chest or a tried one); when the house is full,
+ * on the first spot `besideHouseSpots` gives in the bot's own home plot. The next spot on a refusal, at most
+ * {@link CHEST_PLACE_TRIES} times.
  */
 async function placeContainer(context: SkillContext, home: HomeRecord, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
-  const area = await context.runtime.blocksIn({ x: home.min.x, y: home.door.y, z: home.min.z }, { x: home.max.x, y: home.door.y + 1, z: home.max.z });
+  const area = await context.runtime.blocksIn({ x: home.min.x - 2, y: home.door.y - 1, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.door.y + 1, z: home.max.z + 2 });
   // A home whose template is no longer known has no spot to give: the refusal below is the same as for a full room.
   const blueprint = templateOfHouse(home.house, context.templates)?.blueprint;
+  const plot = await ownHomePlot(context, home);
   let refusal: string | null = null;
   for (let attempt = 0; attempt < CHEST_PLACE_TRIES; attempt++) {
-    const [spot] = blueprint === undefined ? [] : chestSpots(blueprint, home.door, home.facing, taken, area);
+    const spot = blueprint === undefined ? undefined : chestSpots(blueprint, home.door, home.facing, taken, area)[0]
+      ?? (plot === undefined ? undefined : besideHouseSpots(blueprint, home.door, home.facing, plot, taken, area)[0]);
     if (spot === undefined) break;
     const outcome = await context.body.act("place_block", { block_name: container.name, x: spot.x, y: spot.y, z: spot.z }, why, { signal: context.signal });
     if (context.signal.aborted) return "stopped";
@@ -123,16 +136,17 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
     refusal = outcome.error ?? `place_block ${outcome.status}`;
     taken.push(spot);
   }
-  return refusal === null ? { at: null, error: NO_FREE_CELL, noFreeCell: true } : { at: null, error: `could not place a chest in your home: ${refusal}` };
+  // The beside-house cells were looked at only when the bot has its own plot (no plot row: the inside text stays).
+  return refusal === null ? { at: null, error: plot === undefined ? NO_FREE_CELL : NO_FREE_CELL_BESIDE, noFreeCell: true } : { at: null, error: `could not place a chest in your home: ${refusal}` };
 }
 
 /** The result, counted from the inventory: what went in and where, the room it made, what is still carried; a failure leads with its cause. */
 function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly string[]): SkillResult {
   const stored = listItems(ledger.moved);
   const left = listItems(remainingOf(ledger));
-  const chests = ledger.into.length === 1 ? `in your home chest at ${cellText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(cellText).join(", ")}`;
+  const chests = ledger.into.length === 1 ? `in your home chest at ${placeText(ledger.into[0]!)}` : `in your home chests at ${ledger.into.map(placeText).join(", ")}`;
   const placed = placement.at !== null && ledger.into.some((cell) => sameCell(cell, placement.at!));
-  const empty = placement.at !== null && !placed ? [`the chest you placed stands empty at ${cellText(placement.at)}`] : [];
+  const empty = placement.at !== null && !placed ? [`the chest you placed stands empty at ${placeText(placement.at)}`] : [];
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
   if (stored === "" || placement.error !== null || ledger.interrupted) {
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
@@ -144,8 +158,8 @@ function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly s
 }
 
 /**
- * Walks home and puts the items into its chests, nearest the door first; a carried container is placed inside the home
- * when no chest has room. What can be known before the walk is checked before it: no home in this dimension, nothing to
+ * Walks home and puts the items into its chests, nearest the door first; a carried container is placed inside the home,
+ * or beside it on the plot, when no chest has room. What can be known before the walk is checked before it: no home in this dimension, nothing to
  * store, no chest with room and no container carried.
  */
 export async function storeItems(context: SkillContext, step: Extract<Step, { skill: "store_items" }>, why: string): Promise<SkillResult> {
@@ -161,7 +175,7 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
   }
   const walk = await context.body.act("navigate", navigateInput(home.door, GO_TO_RANGE), why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  if (walk.status !== "succeeded") return { status: "failed", detail: `could not walk to your home (door ${cellText(home.door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
+  if (walk.status !== "succeeded") return { status: "failed", detail: `could not walk to your home (door ${placeText(home.door)}): ${walk.error ?? walk.status}; go_to it, then store again` };
   const ledger: Ledger = { target, moved: new Map(), into: [], inventory: (await context.runtime.status()).inventory, lastError: null, interrupted: false };
   for (const chest of chests.usable) {
     if (await depositAt(context, ledger, chest, why) === "stopped") return { status: "stopped" };

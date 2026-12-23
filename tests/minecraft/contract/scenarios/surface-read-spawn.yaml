@@ -1,0 +1,32 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-surface-read-spawn
+tags:
+  - contract
+description: view_blocks surface at spawn reads a 64 by 64 area of the flat floor in one call. Each answered arena column's feet
+  level is -60 (stone at -61), and the read is timed against the 50 ms bar of plan 2026-12-21-land-plots-w2 Task 3c. Contract
+  check tests/minecraft/contract/checks/surface-read-spawn.ts; the fake cannot answer it (no heightmap there, so waitsForFake).
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+params:
+  check: surface-read-spawn
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos:
+      - 0.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

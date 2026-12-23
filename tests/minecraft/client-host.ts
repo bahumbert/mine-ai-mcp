@@ -220,7 +220,7 @@ async function callScenarioAction(
   if (!action) throw new Error(`The Minecraft runtime registers no '${actionName}' action.`);
   const rationale = `Scenario '${session.scenario.name ?? "unnamed"}' requested it.`;
   session.log(`${actionName} ${JSON.stringify(input)}`);
-  const requestId = runtime.recordActionRequest({
+  const requestId = await runtime.recordActionRequest({
     actionName,
     rationale,
     requestedAt: new Date().toISOString(),
@@ -230,7 +230,7 @@ async function callScenarioAction(
     action, input, options.signal ? AbortSignal.any([session.signal, options.signal]) : session.signal, requestId,
   );
   const summary = summarise(action, output);
-  runtime.recordActionResponse({
+  await runtime.recordActionResponse({
     requestId,
     respondedAt: new Date().toISOString(),
     durationMs: output.durationMs,

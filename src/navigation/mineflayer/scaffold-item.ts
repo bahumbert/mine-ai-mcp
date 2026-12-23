@@ -22,7 +22,7 @@ function atReserve(items: readonly { readonly name: string; readonly count: numb
 }
 
 /** Whether the item places a block a route can stand on: a full solid cube, not falling, interactive or a liquid. */
-function placesStandingCube(bot: Bot, name: string): boolean {
+export function placesStandingCube(bot: Bot, name: string): boolean {
   const block = bot.registry.blocksByName[name];
   if (!block) return false;
   const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));

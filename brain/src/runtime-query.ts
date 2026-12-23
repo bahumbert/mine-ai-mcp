@@ -61,7 +61,7 @@ export async function readSeenPlaces(query: ReadQuery, block: string, from: Posi
   };
 }
 
-/** Map the protected boxes `self` created (the file is shared by a world's bots) while preserving whether every box was returned. */
+/** Map the protected boxes `self` created (never another bot's rows) while preserving whether every box was returned. */
 export async function readProtectedRegions(query: ReadQuery, self: string): Promise<KnowledgeRead<ProtectedArea>> {
   const read = await query(ownRegionsSql(self));
   return { complete: read.complete, values: read.values.map(protectedAreaOfRow) };

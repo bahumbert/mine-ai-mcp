@@ -4,16 +4,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import mineflayer, { type Bot } from "mineflayer";
 import type { NodeClientSession } from "mine-labs/client";
 import { BOT_PHYSICS_OPTIONS, assertBotPluginsLoaded, loadBotPlugins } from "@aibengineering/mine-ai-mcp";
-import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../src/world/world-age.ts";
+import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../src/world/world-age.ts";
 import { observeScenarioPlayerPreparation } from "./player-preparation.ts";
 import { watchServerTags } from "../../src/world/server-tags.ts";
 import { watchAirHistory } from "../../src/world/air-supply.ts";
 import { watchPlacedLights } from "../../src/world/placed-lights.ts";
+import { watchHeightHints } from "../../src/world/height-hints.ts";
 
 type PreparationSession = Pick<NodeClientSession, "scenario" | "signal" | "ready" | "arranged">;
-
-/** The wall-clock bound of the wait for the server to read the slot change: two time packets a second apart, with room for a server running slow. */
-const SLOT_CHANGE_WALL_MS = 5_000;
 
 /**
  * The wall-clock bound of the preparation once Mine Labs has sent `arranged` (T8, 2026-11-01). Mine Labs gives up on a client
@@ -23,8 +21,8 @@ const SLOT_CHANGE_WALL_MS = 5_000;
 const ARRANGED_WALL_MS = 45_000;
 
 export interface PreparationOptions {
-  /** How long on the wall clock the slot change may wait for its server ticks. */
-  readonly slotChangeWallMs?: number;
+  /** How long the world age may stand still while the slot change waits for its server ticks (`SERVER_CLOCK_STOPPED_MS` by default). */
+  readonly slotChangeStallMs?: number;
   /** How long on the wall clock the preparation may take after `arranged` before it fails naming the step it stands in. */
   readonly arrangedWallMs?: number;
 }
@@ -47,7 +45,7 @@ export async function prepareScenarioBot(bot: Bot, session: PreparationSession, 
     loadBotPlugins(bot);
     await waitForSpawnAndVitals(bot, session.signal);
     assertBotPluginsLoaded(bot);
-    await startOnSlotZero(bot, session.signal, options.slotChangeWallMs ?? SLOT_CHANGE_WALL_MS);
+    await startOnSlotZero(bot, session.signal, options.slotChangeStallMs ?? SERVER_CLOCK_STOPPED_MS);
     await waitForArrangement(bot, session, signal, step, () => {
       timer = setTimeout(() => bound.abort(new Error("preparation bound")), wallMs);
     });
@@ -84,6 +82,8 @@ export function createScenarioBot(session: NodeClientSession): Bot {
   watchServerTags(bot);
   watchAirHistory(bot);
   watchPlacedLights(bot);
+  // The product installs it at the bot's creation (`runtime-host.ts` `attachBotWatchers`), before any `map_chunk`: without it no height is kept and a surface read answers null.
+  watchHeightHints(bot);
   // Match the MCP host's allowance for runtime observers.
   bot.setMaxListeners(40);
   bot.on("error", (error) => session.log(`bot error: ${error.message}`));
@@ -120,12 +120,15 @@ async function waitForSpawnAndVitals(bot: Bot, signal: AbortSignal): Promise<voi
  * until the server has had `SERVER_ANSWER_TICKS` ticks to read it: it answers a `held_item_slot` with nothing
  * (`unequip-hand.ts:3`), so the world age moving on is the only proof.
  */
-async function startOnSlotZero(bot: Bot, signal: AbortSignal, wallMs: number): Promise<void> {
+async function startOnSlotZero(bot: Bot, signal: AbortSignal, stallMs: number): Promise<void> {
   if (bot.quickBarSlot === 0) return;
   signal.throwIfAborted();
   bot.setQuickBarSlot(0);
-  if ((await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { wallMs, signal })) === "timeout") {
-    throw new Error(`slot 0 not confirmed by ${SERVER_ANSWER_TICKS} server ticks within ${wallMs / 1000} s`);
+  // No wall cap: the wait is paced by the server, so a slow server (10 tps) gets the same game time as a fast one. Only a
+  // world age that stands still for `stallMs` fails it. The login age may sit off the packet cadence, so the answer can
+  // come on the third packet (5.9 s at 10 tps for the worst case); a wall cap would cut that wait short.
+  if ((await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { wallMs: Number.POSITIVE_INFINITY, stallMs, signal })) === "stalled") {
+    throw new Error(`slot 0 not confirmed by ${SERVER_ANSWER_TICKS} server ticks: the world age stood still for ${stallMs / 1000} s`);
   }
 }
 

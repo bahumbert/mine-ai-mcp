@@ -32,8 +32,8 @@ async function digOutOfPartialCell(options: {
    * as the search's own-region escape does); true when it did, so the cell is priced again.
    */
   readonly openOwnRegions: (cell: BlockPosition) => boolean;
-  /** Called after each confirmed break, for the run's counters. */
-  readonly onBreak: () => void;
+  /** Called after each confirmed break with its cell and the state it held (null: not read), for the run's counters and its caller's `onBreakConfirmed`. */
+  readonly onBreak: (cell: BlockPosition, stateId: number | null) => void;
 }): Promise<PartialCellDigOut> {
   const { context, policy, openOwnRegions, onBreak } = options;
   const { bot, world, signal } = context;
@@ -50,10 +50,11 @@ async function digOutOfPartialCell(options: {
   for (const [index, cell] of cells.entries()) {
     // The feet break may have taken the stalk above with it: a box no longer beside the body is left alone.
     if (index > 0 && !holding().some((held) => samePosition(held, cell))) continue;
+    const before = world.blockAt(cell.x, cell.y, cell.z); // read before the dig: the state the break is confirmed at
     const broken = await breakCell(cell);
     if (broken === "stopped") return "stopped";
     if (broken !== "confirmed") return { refused: describeRefusal(cell, broken) };
-    onBreak();
+    onBreak(cell, before.kind === "loaded" ? before.stateId : null);
     const rest = cells.slice(index + 1);
     if (rest.length === 0) continue;
     await awaitBodyClear(context, () => !holding().some((held) => rest.some((later) => samePosition(held, later))));
@@ -80,7 +81,7 @@ export interface PartialCellRun {
   readonly state: PartialCellState;
   readonly status: (status: NavigationStatus | null) => void;
   readonly openOwnRegions: (inside: BlockPosition) => boolean;
-  readonly countBreak: () => void;
+  readonly countBreak: (cell: BlockPosition, stateId: number | null) => void;
   readonly stopped: () => NavigationOutcome;
   readonly failed: (failure: NavigationFailure) => NavigationOutcome;
 }
@@ -116,9 +117,9 @@ export async function leavePartialCell(
       openOwnRegions: run.openOwnRegions,
       // The budget is spent by the first break: a dig-out that found nothing left to break (the failed step out moved
       // the body clear) leaves it for a later partial cell, and cannot loop, since no break means no partial cell.
-      onBreak: () => {
+      onBreak: (broken, stateId) => {
         state.partialCellDug = true;
-        run.countBreak();
+        run.countBreak(broken, stateId);
       },
     });
     if (dug === "stopped") return run.stopped();

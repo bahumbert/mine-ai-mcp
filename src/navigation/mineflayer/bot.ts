@@ -33,6 +33,7 @@ import {
 } from "../execution/movement-controller.js";
 import type { AttemptToken } from "../execution/mutations.js";
 import { OPEN_WATER_RISE } from "../execution/water-movement-controller.js";
+import { isTilledSoil } from "../../world/farmland.js";
 import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
 import {
   centerOnCell,
@@ -56,6 +57,8 @@ import { longestBreakDurationMs } from "./break-duration.js";
 import { reportNavigationDig } from "./dig-observer.js";
 import { breakFallHazard, breakSupportFailure, equipDigTool, putAwayHeldTool, visibleDigAim, type BreakAim } from "./dig-preparation.js";
 import { requestCellResync } from "./cell-resync.js";
+import { activateEffect } from "./activate-effect.js";
+import { stepUpCeilings, type CeilingBlock } from "./step-up-ceiling.js";
 import { watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
 import { CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
@@ -137,7 +140,7 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
     longestBreakDurationMs: (position, toolType) => longestBreakDurationMs(bot, position, toolType),
     placementObstacle: (position) => occupiedCell(bot, position),
     placeBlock: (support, face) => placeWithoutLooking(bot, support as WorldBlock, new Vec3(face.x, face.y, face.z)),
-    activateBlock: (target) => bot.activateBlock(block(target)),
+    sendBlockUse: (target) => (bot as unknown as { _sendBlockUse(block: unknown): void })._sendBlockUse(target),
     requestCellResync: (cell, signal) => requestCellResync(bot, new Vec3(cell.x, cell.y, cell.z), signal),
     watchServerChange: (cell) => watchServerChange(bot, cell),
     combatResourceReceipt: () => recordCombatResourceReceipt(bot, { kind: "scaffold_placed" }),
@@ -266,26 +269,11 @@ export class MineflayerBot implements NavigationBot {
     return observeMineflayerBlock(ceiling).collisionShapes.reduce((rise, box) => Math.min(rise, box.minY), OPEN_WATER_RISE);
   }
 
-  #stepUpHeadBonkClear(step: PlannedStep): boolean {
-    const y = step.from.y + 2;
-    // A continuous diagonal approach can still overlap a corner of the
-    // previous cell. Checking only the four cardinal neighbours allowed an
-    // early jump into that corner's ceiling, then a slide off the takeoff ledge
-    // while Minecraft's jump cooldown ran. Any nearby ceiling requires the
-    // controller's existing aligned takeoff, including diagonal neighbours.
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dz = -1; dz <= 1; dz += 1) {
-        const block = this.bot.blockAt(new Vec3(step.from.x + dx, y, step.from.z + dz)) as {
-          readonly boundingBox?: string;
-          readonly name?: string;
-        } | null;
-        if (!block) return false;
-        if (block.boundingBox === "empty" || block.name === "water" || block.name === "ladder" || block.name === "vine")
-          continue;
-        return false;
-      }
-    }
-    return true;
+  #stepUpSurroundings(step: PlannedStep): Pick<MovementExecution, "stepUpHeadBonkClear" | "stepUpSideCeiling" | "farmlandLanding"> {
+    const blockAt = (cell: Position3) => this.bot.blockAt(new Vec3(cell.x, cell.y, cell.z)) as MineflayerBlock | null;
+    const { headBonkClear, sideCeiling } = stepUpCeilings(step, (cell) => blockAt(cell) as CeilingBlock);
+    const farmlandLanding = isTilledSoil(blockAt({ ...step.to, y: step.to.y - 1 })) && !isSwimWater(blockAt(step.to));
+    return { stepUpHeadBonkClear: headBonkClear, stepUpSideCeiling: sideCeiling, farmlandLanding };
   }
 
   #gapTakeoff(step: PlannedStep): Pick<MovementExecution, "gapTakeoffPosition"> {
@@ -329,7 +317,7 @@ export class MineflayerBot implements NavigationBot {
       velocity: previous
         ? { x: position.x - previous.x, y: position.y - previous.y, z: position.z - previous.z }
         : { x: 0, y: 0, z: 0 },
-      onGround: this.bot.entity.onGround,
+      onGround: this.bot.entity.onGround, verticalMomentum: this.bot.entity.velocity?.y,
       isInWater: this.bot.entity.isInWater,
       climbing: feetBlock !== null && CLIMBABLES.has(feetBlock),
       yaw: this.bot.entity.yaw ?? 0,
@@ -475,7 +463,7 @@ export class MineflayerBot implements NavigationBot {
       {
         ...execution,
         ...this.#gapTakeoff(step),
-        ...(step.kind === "step_up" ? { stepUpHeadBonkClear: this.#stepUpHeadBonkClear(step) } : {}),
+        ...(step.kind === "step_up" ? this.#stepUpSurroundings(step) : {}),
       },
       this.#waterRise(step),
     );
@@ -776,14 +764,6 @@ export class MineflayerBot implements NavigationBot {
     }
     return null;
   }
-  /** The activation half of `startEffect`. Null on success. */
-  async #activateEffect(operation: Extract<PlannedOperation, { kind: "activate" }>, markIssued: () => void): Promise<EffectFailure | null> {
-    const block = this.bot.blockAt(new Vec3(operation.position.x, operation.position.y, operation.position.z));
-    if (!block) return { kind: "failed", observation: "Activation target was not loaded." } as const;
-    markIssued();
-    await this.bot.activateBlock(block);
-    return null;
-  }
   startEffect(
     operation: Exclude<PlannedOperation, { kind: "move" }>,
     _token: AttemptToken,
@@ -804,7 +784,7 @@ export class MineflayerBot implements NavigationBot {
             ? await this.#breakEffect(operation, effectSignal, markIssued)
             : operation.kind === "place"
               ? await this.#placeEffect(operation, effectSignal, markIssued)
-              : await this.#activateEffect(operation, markIssued);
+              : await activateEffect(this.bot, operation, effectSignal, markIssued);
         if (failed) return failed;
         if (!cancelled && operation.kind === "place") this.bot.combatResourceReceipt?.();
         return cancelled

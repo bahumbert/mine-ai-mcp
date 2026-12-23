@@ -90,6 +90,8 @@ export interface FakeServer {
   resume(): void;
   /** Run `answer` after `lagMs` of clock, on a later tick than the call (never inside it): at the start of the next tick, or at the end of the slice when none falls in it. */
   answer(answer: () => void): void;
+  /** Change `lagMs` for the answers asked from now on: a server that falls behind, or catches up, in the middle of a test. */
+  setLag(lagMs: number): void;
   onTimePacket(listener: () => void): () => void;
   /** `/weather`: the levels ramp toward it a hundredth a tick and the client hears each step. */
   setWeather(weather: Weather): void;
@@ -378,7 +380,7 @@ function sleepingShareOf(options: FakeServerOptions): number {
 }
 
 export function createFakeServer(clock: FakeClock, options: FakeServerOptions = {}): FakeServer {
-  const lagMs = options.lagMs ?? 0;
+  let lagMs = options.lagMs ?? 0;
   const ticks = createServerTicks(options);
   const time = createWorldTime(options, ticks);
   const weather = createServerWeather(options.weather);
@@ -447,6 +449,7 @@ export function createFakeServer(clock: FakeClock, options: FakeServerOptions = 
     stop,
     resume,
     answer,
+    setLag: (ms: number) => void (lagMs = ms),
     ...createRiders(),
   };
   // Getters are copied as getters (a spread would read them once).

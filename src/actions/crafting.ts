@@ -63,4 +63,5 @@ export const craftPlanEvidenceSchema: z.ZodType<CraftPlanEvidence> = z.strictObj
   missingMaterials: z.array(craftMaterialSchema),
   requiresCraftingTable: z.boolean(),
   tree: z.string(),
+  ingredients: z.array(z.string()).optional(),
 });

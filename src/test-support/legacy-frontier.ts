@@ -11,6 +11,10 @@ export interface LegacyChunk {
   readonly waterFraction?: number;
   readonly materials?: readonly string[];
   readonly biomes?: ReadonlyArray<readonly [biome: string, sampleCount: number]>;
+  /** Level 6's bot file only (`LEVEL6_FRONTIER_SCHEMA`): the sky of every material of the chunk. */
+  readonly sky?: "open" | "under_water" | "roofed";
+  /** Level 6's bot file only: the chunk's ground row. */
+  readonly ground?: { readonly groundY: number; readonly groundSpread: number; readonly wetColumns: number; readonly lavaColumns: number; readonly treeColumns: number };
 }
 
 const LEGACY_FRONTIER_SCHEMA = `
@@ -53,6 +57,22 @@ const LEGACY_FRONTIER_SCHEMA = `
   FROM frontier_map_chunks AS c JOIN bot_status AS s ON s.dimension = c.dimension;`;
 
 /**
+ * What the level 6 line added to the old tables before the world file reached it (`claude/phase4-level6` at 4a779fc8e,
+ * `src/bot-data/bot-data.sql`): a material's sky, and the ground of each chunk, both in the bot's own file.
+ */
+const LEVEL6_FRONTIER_SCHEMA = `
+  ALTER TABLE frontier_chunk_materials ADD COLUMN sky TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed'));
+  DROP TABLE IF EXISTS frontier_chunk_ground;
+  CREATE TABLE frontier_chunk_ground (
+    chunk_key TEXT PRIMARY KEY REFERENCES frontier_chunks (chunk_key) ON DELETE CASCADE,
+    ground_y INTEGER NOT NULL,
+    ground_spread INTEGER NOT NULL,
+    wet_columns INTEGER NOT NULL,
+    lava_columns INTEGER NOT NULL,
+    tree_columns INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;`;
+
+/**
  * Turns a closed bot file (made by the current code) into one of version 2 with its frontier in the old tables, holding
  * `chunks`. The file must not be open elsewhere.
  */
@@ -61,6 +81,8 @@ export function makeLegacyFrontierFile(file: string, chunks: readonly LegacyChun
   try {
     database.exec("DROP VIEW IF EXISTS frontier_map_chunks; DROP VIEW IF EXISTS frontier_navigation;");
     database.exec(LEGACY_FRONTIER_SCHEMA);
+    const level6 = chunks.some((chunk) => chunk.sky !== undefined || chunk.ground !== undefined);
+    if (level6) database.exec(LEVEL6_FRONTIER_SCHEMA);
     database.exec("BEGIN");
     const insertChunk = database.prepare(
       "INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction, is_frontier) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
@@ -80,6 +102,11 @@ export function makeLegacyFrontierFile(file: string, chunks: readonly LegacyChun
         chunk.waterFraction ?? 0,
       );
       for (const material of chunk.materials ?? []) insertMaterial.run(key, material);
+      if (chunk.sky !== undefined) database.prepare("UPDATE frontier_chunk_materials SET sky = ? WHERE chunk_key = ?").run(chunk.sky, key);
+      if (chunk.ground !== undefined) {
+        const { groundY, groundSpread, wetColumns, lavaColumns, treeColumns } = chunk.ground;
+        database.prepare("INSERT INTO frontier_chunk_ground VALUES (?, ?, ?, ?, ?, ?)").run(key, groundY, groundSpread, wetColumns, lavaColumns, treeColumns);
+      }
       for (const [biome, samples] of chunk.biomes ?? []) insertBiome.run(key, biome, samples);
     }
     database.exec("COMMIT");

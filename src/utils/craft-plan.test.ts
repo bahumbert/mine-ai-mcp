@@ -3,6 +3,7 @@ import test from "node:test";
 import { craftingBot, craftingRecipe, craftingRegistry as registry } from "../test-support/crafting.js";
 import { Vec3 } from "vec3";
 import { SEEN_CAP, seenInWorld } from "../runtime/frontier.js";
+import { sourcesOf } from "../world/block-drops.js";
 import { missingScore, planCraftingFromInventory } from "./craft-plan.js";
 
 test("turns Mineflayer recipes into stable recursive steps and readable trees", () => {
@@ -117,6 +118,35 @@ test("a requested item that only crafts back out of itself still cannot be plann
   // Coal only crafts out of a coal block, made of coal: a player mines it (the gatherer relies on this, live 2 October).
   const { bot } = craftingBot({}, true, LOOPING_RECIPES);
   assert.equal(planCraftingFromInventory(bot, [{ ...registry.itemsByName.coal, count: 1 }]).kind, "planner_failed");
+});
+
+test("a planner failure names the ingredients of the recipes it could not plan", () => {
+  // Hay bale needs 9 wheat and wheat is made only from the bale: with no wheat carried the plan loops, so wheat is what to get.
+  const { bot } = craftingBot({}, true, HAY_RECIPES);
+  const preparation = planCraftingFromInventory(bot, [{ ...registry.itemsByName.hay_block, count: 1 }]);
+  assert.equal(preparation.kind, "planner_failed");
+  assert.deepEqual(preparation.plan.ingredients, ["wheat"]);
+});
+
+test("a plan with what it needs carried, or with an item that has no recipe, names no ingredients", () => {
+  const carried = planCraftingFromInventory(craftingBot({ wheat: 9 }, true, HAY_RECIPES).bot, [{ ...registry.itemsByName.hay_block, count: 1 }]);
+  assert.equal(carried.kind, "ready");
+  assert.equal("ingredients" in carried.plan, false);
+  const uncraftable = planCraftingFromInventory(craftingBot({}).bot, [{ ...registry.itemsByName.apple, count: 1 }]);
+  assert.equal(uncraftable.kind, "uncraftable");
+  assert.equal("ingredients" in uncraftable.plan, false);
+});
+
+test("a request with an item that has no recipe and a looping target names the looping target's ingredients", () => {
+  // The answer is uncraftable (the item with no recipe comes first); the ingredients still name what the bale's loop needs.
+  const { bot } = craftingBot({}, true, HAY_RECIPES);
+  const preparation = planCraftingFromInventory(bot, [
+    { ...registry.itemsByName.apple, count: 1 },
+    { ...registry.itemsByName.hay_block, count: 1 },
+  ]);
+  assert.equal(preparation.kind, "uncraftable");
+  assert.deepEqual(preparation.items, ["apple"]);
+  assert.deepEqual(preparation.plan.ingredients, ["wheat"]);
 });
 
 test("distinguishes an item with no crafting recipe", () => {
@@ -424,4 +454,77 @@ test("equal evidence falls to fewer missing kinds", () => {
   const two = missingScore({ ...state, missing: new Map([[1, 1], [2, 1]]) });
   assert.deepEqual(one.slice(0, 8), two.slice(0, 8));
   assert.ok(one[8]! < two[8]!);
+});
+
+/** What the action passes the planner, from the game's loot tables (`src/world/block-drops.ts`). */
+const gameData = {
+  cropOnly: (item: string) => {
+    const sources = sourcesOf(item, "1.21.4");
+    return sources.some((source) => source.planted) && !sources.some((source) => !source.planted);
+  },
+  gatheredAsItself: (item: string) => sourcesOf(item, "1.21.4").some((source) => !source.planted && source.block === item),
+};
+/** Hay and wheat as the game crafts them, and bread. */
+const HAY_RECIPES = [
+  craftingRecipe("hay_block", 1, { wheat: 9 }, true),
+  craftingRecipe("wheat", 9, { hay_block: 1 }),
+  craftingRecipe("bread", 1, { wheat: 3 }, true),
+];
+/** A plan with the game's crop data (`withGameData`) or without it (today's planner). */
+function planWith(recipes: readonly ReturnType<typeof craftingRecipe>[], carried: Record<string, number>, targets: Record<string, number>, seen: Record<string, number>, withGameData: boolean) {
+  return planCraftingFromInventory(
+    craftingBot(carried, true, recipes).bot,
+    Object.entries(targets).map(([name, count]) => ({ ...registry.itemsByName[name]!, count })),
+    { seen: seenIn(seen), ...(withGameData && gameData) },
+  );
+}
+const hayPlan = (carried: Record<string, number>, targets: Record<string, number>, seen: Record<string, number>, withGameData = true) =>
+  planWith(HAY_RECIPES, carried, targets, seen, withGameData);
+
+test("wheat plans from a seen hay bale", () => {
+  const plan = hayPlan({}, { wheat: 9 }, { hay_block: 3 });
+  assert.equal(plan.kind, "missing_materials");
+  assert.deepEqual(plan.plan.missingMaterials, [{ item: "hay_block", count: 1 }]);
+  assert.deepEqual(plan.plan.steps.map(({ item, applications, count }) => ({ item, applications, count })), [{ item: "wheat", applications: 1, count: 9 }]);
+});
+
+test("bread plans through a seen hay bale", () => {
+  const plan = hayPlan({}, { bread: 1 }, { hay_block: 3 });
+  assert.equal(plan.kind, "missing_materials");
+  assert.deepEqual(plan.plan.missingMaterials, [{ item: "hay_block", count: 1 }]);
+  assert.deepEqual(plan.plan.steps.map((step) => step.item), ["wheat", "bread"]);
+});
+
+test("wheat and bread in one bill", () => {
+  const plan = hayPlan({}, { wheat: 9, bread: 1 }, { hay_block: 3 });
+  assert.equal(plan.kind, "missing_materials");
+  assert.deepEqual(plan.plan.missingMaterials, [{ item: "hay_block", count: 2 }]);
+});
+
+test("wheat with no hay seen is refused as today", () => {
+  assert.equal(hayPlan({}, { wheat: 9 }, {}, false).kind, "planner_failed");
+  assert.deepEqual(hayPlan({}, { wheat: 9 }, {}), hayPlan({}, { wheat: 9 }, {}, false));
+  assert.deepEqual(hayPlan({}, { bread: 1 }, {}), hayPlan({}, { bread: 1 }, {}, false));
+});
+
+test("wheat with a hay bale carried crafts as today", () => {
+  const plan = hayPlan({ hay_block: 1 }, { wheat: 9 }, { hay_block: 3 });
+  assert.equal(plan.kind, "ready");
+  assert.deepEqual(plan, hayPlan({ hay_block: 1 }, { wheat: 9 }, { hay_block: 3 }, false));
+});
+
+for (const [item, block] of [["coal", "coal_block"], ["iron_ingot", "iron_block"]] as const) {
+  test(`${item} is not planned from a seen ${block}`, () => {
+    const plan = (withGameData: boolean) => planWith(LOOPING_RECIPES, {}, { [item]: 1 }, { [block]: 2 }, withGameData);
+    assert.equal(plan(false).kind, "planner_failed");
+    assert.deepEqual(plan(true), plan(false));
+  });
+}
+
+test("an unrelated loop stays a loop", () => {
+  // Redstone and its block craft into each other like wheat and hay, but redstone also drops from ore: not crop-only.
+  const recipes = [craftingRecipe("redstone_block", 1, { redstone: 9 }, true), craftingRecipe("redstone", 9, { redstone_block: 1 })];
+  const plan = (withGameData: boolean) => planWith(recipes, {}, { redstone: 9 }, { redstone_block: 2 }, withGameData);
+  assert.equal(plan(false).kind, "planner_failed");
+  assert.deepEqual(plan(true), plan(false));
 });

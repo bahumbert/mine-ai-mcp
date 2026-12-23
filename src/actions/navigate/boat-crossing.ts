@@ -15,29 +15,24 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
-import { heldByBlockAt, liveBlockReader, type MineflayerBlock } from "../../navigation/index.js";
-import { holdsWater, isDeepOpenWater, type WaterAt } from "../../navigation/world/deep-water.js";
+import { heldByBlockAt, liveBlockReader } from "../../navigation/index.js";
+import { isDeepOpenWater, type WaterAt } from "../../navigation/world/deep-water.js";
+import { blockHoldsWater, cutStep, lowBankAlong, SHORE_LOOKAHEAD, waterSurface } from "./boat-bank.js";
 import { BOAT_REACH, boatsCarried, isBoatEntity, isBoatItemName, nearestBoat } from "./boat-entities.js";
-import { getOff } from "./boat-get-off.js";
+import { getOff, type GetOffEnd } from "./boat-get-off.js";
+import { movedOffDetail, watchMovedOff, type MovedOffWatch } from "./boat-moved-off.js";
 import { type BoatLeft, boatLeftAfter, takeBoatBack, takeBoatBackReport } from "./boat-take-back.js";
 import { MOUNT_WALL_MS, mountBoat } from "./boat-mount.js";
 import { PLAYER_HALF_WIDTH } from "../../world/player-physics.js";
-import { foreignRegionAt, regionChangeRefusal } from "../../world/protected-regions.js";
+import { foreignRegionAt } from "../../world/protected-regions.js";
 import { currentVehicle, ridersOf } from "./vehicle-sync.js";
 import { SERVER_CLOCK_STOPPED_MS, waitForServerAnswer } from "../../world/world-age.js";
-import { BoatLegProgress, waitForBoatStep, type BoatStepCredit } from "./boat-server-progress.js";
+import { BOAT_STEP, BoatLegProgress, waitForBoatStep, type BoatStepCredit } from "./boat-server-progress.js";
 
-/** Blocks a boat moves per tick: about 7 blocks a second, under the 8 a player's boat reaches on water. */
-const BOAT_STEP = 0.35;
 /** The farthest one crossing goes: the edge of what is loaded is reached long before. */
 const MAX_CROSSING = 512;
-/** How far ahead the ride looks for the far shore, so it stops a block of water short of it. */
-const SHORE_LOOKAHEAD = 2;
 /** How close to the bank the boat comes before she gets off: its bow against it. */
 const LANDING_GAP = 0.6;
-/** How far along the far shore, each way, a bank low enough to climb out on is looked for (live 2026-10-04: a
- * stone cliff ran 16 blocks each way; a step cut in it was no way up). */
-const LANDING_SEARCH = 48;
 /** How far along the straight way the water is looked for. */
 const LINE_REACH = 160;
 /** A boat is under her feet when its centre is this close to them... */
@@ -46,6 +41,9 @@ const BOAT_UNDER_FEET_WITHIN = 1.5;
 const BOAT_UNDER_FEET_DEPTH = 1.2;
 /** Half the width of a boat's box: 1.375 wide (fake-bot-vehicle.test.ts, from contract boat-follows-vehicle-move). */
 const BOAT_HALF_WIDTH = 0.6875;
+
+// The bank reads moved to boat-bank.ts; the importers of this module keep their names (boat-crossing.test.ts must not change).
+export { cutStep, lowBankAlong } from "./boat-bank.js";
 
 export interface DeepWaterLine {
   /** The last dry surface column before the deep water, where the boat goes in; null when the bot is already on it. */
@@ -58,29 +56,11 @@ export interface DeepWaterLine {
   readonly farShore: Vec3 | null;
 }
 
-const blockHoldsWater = (block: { readonly name: string; getProperties?(): Record<string, unknown> }): boolean => holdsWater(block.name, block.getProperties?.() ?? {});
 const isWater = (bot: Bot, x: number, y: number, z: number): boolean => {
   const block = bot.blockAt(new Vec3(x, y, z));
   return block !== null && blockHoldsWater(block);
 };
 const isAir = (name: string | undefined): boolean => name === "air" || name === "cave_air";
-
-/** How far below the bot a column's top is looked for: a sea seen from a hill (live 2026-10-04: 19 blocks down). */
-const SURFACE_DEPTH = 48;
-
-/**
- * The water surface in this column, the first thing under `around` (water with air above), or null when the column's
- * top is dry ground or it is unloaded.
- */
-export function waterSurface(bot: Bot, x: number, z: number, around: number): number | null {
-  for (let y = around + 4; y >= around - SURFACE_DEPTH; y -= 1) {
-    const block = bot.blockAt(new Vec3(x, y, z));
-    if (block === null) return null;
-    if (blockHoldsWater(block)) return bot.blockAt(new Vec3(x, y + 1, z))?.name === "air" ? y : null;
-    if (block.boundingBox === "block") return null;
-  }
-  return null;
-}
 
 /**
  * Deep open water on the straight way from `from` toward `to` (horizontal), within {@link LINE_REACH} blocks of
@@ -201,7 +181,7 @@ async function rideAndLand(bot: Bot, ride: BoatRide, signal: AbortSignal | undef
   let stoppedBy = across.stoppedBy;
   // Stopped over water that is not deep (live 2026-10-04: shallows one or two deep, with stone islets): no bank is
   // needed, she gets off and the route wades on.
-  if (stoppedBy === "" && !interrupted() && ride.deepUnder()) stoppedBy = await ride.toBank();
+  if (stoppedBy === "" && !interrupted() && !ride.movedOff && ride.deepUnder()) stoppedBy = await ride.toBank();
   // No land by the distance asked for, on deep water: she stays there, in her boat (owner, run 13: bots rode back to their
   // start; the target is where the model's next order starts from). Any other stop that is not ashore and is out on deep
   // water (the water ahead not loaded, a bank step that could not be cut) goes back the way it came, to where the boat
@@ -211,18 +191,26 @@ async function rideAndLand(bot: Bot, ride: BoatRide, signal: AbortSignal | undef
     await ride.back();
     stoppedBy += "; rode back to where the boat went in";
   }
+  // The server moved her out of the ride (checked before a cancel or a death: a cancel in the same tick is no "still seated").
+  if (ride.movedOff) return movedOffRide(bot, ride, signal, timing);
   // A cancel or a death ends the ride where it is, in the boat: a get-off in deep water would leave her swimming without
   // it (the next movement gets off and takes the boat back), and a boat she left in a death is nobody's to stop.
-  if (interrupted()) return interruptedRide(ride, signal);
+  if (interrupted()) return interruptedRide(bot, ride, signal, timing);
   const { x, y, z } = await ride.end();
-  if (interrupted()) return interruptedRide(ride, signal);
+  if (ride.movedOff) return movedOffRide(bot, ride, signal, timing);
+  if (interrupted()) return interruptedRide(bot, ride, signal, timing);
   const ridden = Math.round(ride.ridden);
   if (staysAtSea) {
     return { status: "failed", blocks: ridden, atSea: true, detail: `rode ${ridden} blocks by boat and stays at sea in its boat at ${Math.floor(x)} ${Math.floor(z)} (${stoppedBy})` };
   }
-  const { answered } = await getOff(bot, timing.getOffWallMs === undefined ? {} : { wallMs: timing.getOffWallMs });
+  const { answered, ended } = await getOff(bot, timing.getOffWallMs === undefined ? {} : { wallMs: timing.getOffWallMs });
+  // A death in the get-off that ends the ride is a death: no boat is taken back for a dead rider (its listener is gone by now).
+  if (ride.died || ended === "died") return diedDuringRide(Math.round(ride.ridden));
+  // The server moved her during the get-off: no boat is fetched for a ride that is over.
+  if (ride.movedFar) return movedOffResult(bot, ride, signal, ended);
 
-  const boat = nearestBoat(bot, new Vec3(x, y, z), BOAT_REACH);
+  // Only a boat within reach of where she stands now is hers to take back (else nothing goes to fetch it).
+  const boat = nearestBoat(bot, new Vec3(x, y, z), BOAT_REACH, (entity) => entity.position.distanceTo(bot.entity.position) <= BOAT_REACH);
   const taken = await takeBoatBackReport(bot, boat, signal);
   const boatLeft = taken.carried ? undefined : boatLeftAfter(bot, taken, { boat, underFeet: boatUnderFeet(bot) !== null, cancelled: signal?.aborted === true });
   const kept = boatLeft === undefined ? "" : `; the boat was not picked back up: ${boatLeft.reason}`;
@@ -231,12 +219,41 @@ async function rideAndLand(bot: Bot, ride: BoatRide, signal: AbortSignal | undef
   return { status: stoppedBy === "" ? "crossed" : "failed", blocks: ridden, detail, ...(boatLeft !== undefined && { boatLeft }) };
 }
 
-/** The result of a ride an abort or a death cut short: still seated in the stopped boat, or dead. */
-async function interruptedRide(ride: BoatRide, signal: AbortSignal | undefined): Promise<CrossingResult> {
+/**
+ * The result of a ride the server ended by moving the rider: she gets off where she is (the get-off ends the seat and turns
+ * physics on in every case, a boat that kept her included), then {@link movedOffResult}.
+ */
+async function movedOffRide(bot: Bot, ride: BoatRide, signal: AbortSignal | undefined, timing: CrossingTiming): Promise<CrossingResult> {
+  const { ended } = await getOff(bot, timing.getOffWallMs === undefined ? {} : { wallMs: timing.getOffWallMs });
+  return movedOffResult(bot, ride, signal, ended);
+}
+
+/**
+ * The moved-off result once she is off: the boat is taken back only when it is in view and within reach of where she stands
+ * now. A death, in the ride or in the get-off that ended it, keeps its own result (the get-off's end is read too: the ride's
+ * death listener is gone once it has stopped).
+ */
+async function movedOffResult(bot: Bot, ride: BoatRide, signal: AbortSignal | undefined, ended: GetOffEnd): Promise<CrossingResult> {
   const blocks = Math.round(ride.ridden);
-  if (ride.died) return { status: "failed", blocks, detail: `rode ${blocks} blocks by boat and died during the ride` };
+  if (ride.died || ended === "died") return diedDuringRide(blocks);
+  // The boat she just left within reach of where she stands now, else the one under her feet: as any get-off's take-back finds it.
+  const boat = boatToTakeBack(bot, ride.boat);
+  const taken = boat === null ? null : await takeBoatBackReport(bot, boat, signal);
+  return { status: "failed", blocks, detail: movedOffDetail(bot, blocks, ride.boat, taken) };
+}
+
+/** The result of a ride she died in: the boat is nobody's to take back, so nothing is written for it after the death. */
+function diedDuringRide(blocks: number): CrossingResult {
+  return { status: "failed", blocks, detail: `rode ${blocks} blocks by boat and died during the ride` };
+}
+
+/** The result of a ride an abort or a death cut short: still seated in the stopped boat, or dead. */
+async function interruptedRide(bot: Bot, ride: BoatRide, signal: AbortSignal | undefined, timing: CrossingTiming): Promise<CrossingResult> {
+  const blocks = Math.round(ride.ridden);
+  if (ride.died) return diedDuringRide(blocks);
   const { x, z } = await ride.end();
-  if (ride.died) return { status: "failed", blocks, detail: `rode ${blocks} blocks by boat and died during the ride` };
+  if (ride.died) return diedDuringRide(blocks);
+  if (ride.movedOff) return movedOffRide(bot, ride, signal, timing);
   const reason = signal?.reason instanceof Error ? signal.reason.message : String(signal?.reason);
   const detail = `rode ${blocks} blocks by boat and was stopped (${reason}); still seated in its boat at ${Math.floor(x)} ${Math.floor(z)}, the next movement gets off and takes the boat back`;
   return { status: "failed", blocks, atSea: ride.deepUnder(), interrupted: true, detail };
@@ -322,12 +339,17 @@ export class BoatRide {
   #corrected = false;
   #stalled = false;
   readonly #origin: Vec3;
+  readonly #boat: Entity;
+  /** Sees the server move the bot out of the ride: from the constructor to {@link close}, so a move during the get-off is seen too. */
+  readonly #moved: MovedOffWatch;
   readonly #credit: BoatStepCredit = { age: undefined, steps: 0 };
   #ending: Promise<{ readonly x: number; readonly y: number; readonly z: number }> | undefined;
   readonly #onDeath = () => {
     this.died = true;
   };
   readonly #onCorrection = (packet: { readonly x: number; readonly y: number; readonly z: number }) => {
+    // The server moved the bot: a late correction of the boat is not hers to write over the server's place.
+    if (this.movedOff) return;
     this.#position.x = packet.x;
     this.#position.y = packet.y;
     this.#position.z = packet.z;
@@ -344,9 +366,20 @@ export class BoatRide {
     // The water the boat floats on (a boat sits lower than its surface block: floor(y) was a block under it, live).
     this.#surfaceLevel = waterSurface(bot, Math.floor(start.x), Math.floor(start.z), Math.floor(boat.position.y) + 1) ?? Math.floor(boat.position.y);
     this.#origin = origin.clone();
+    this.#boat = boat;
+    this.#moved = watchMovedOff(bot, () => this.#position);
     bot._client.on("vehicle_move", this.#onCorrection);
     bot.on("death", this.#onDeath);
   }
+
+  /** The boat she rides. */
+  get boat(): Entity { return this.#boat; }
+
+  /** The server moved her out of the ride (a far position, or the seat gone): nothing more is written for the boat. A death keeps its own result. */
+  get movedOff(): boolean { return !this.died && this.#moved.moved; }
+
+  /** The server put her far from the ride (a far position): known after the get-off has forgotten the seat too. */
+  get movedFar(): boolean { return !this.died && this.#moved.far; }
 
   /** Net displacement along the requested direction, after server corrections, never attempted steps. */
   get ridden(): number {
@@ -356,8 +389,14 @@ export class BoatRide {
   /** No new ground was gained within the monotonic progress window. */
   get stalled(): boolean { return this.#stalled; }
 
-  /** The ride's listeners removed; every exit of a crossing ends here ({@link end} does it too). */
+  /** The ride's listeners removed, the move-off watch included; every exit of a crossing ends here (`crossByBoat`'s and `rowBoat`'s `finally`). */
   close(): void {
+    this.#unlisten();
+    this.#moved.close();
+  }
+
+  /** The correction and death listeners: ended with the stop's server answer; the move-off watch lives on, through the get-off. */
+  #unlisten(): void {
     this.#bot._client.removeListener("vehicle_move", this.#onCorrection);
     this.#bot.off("death", this.#onDeath);
   }
@@ -369,7 +408,7 @@ export class BoatRide {
       // No land by the distance asked for: never out on open sea with no end (live 2026-10-04: Vex, exploring 64 blocks,
       // rode 518 blocks of ocean and was stranded at its far side).
       if (this.ridden >= maxBlocks) return { stoppedBy: `no land within ${Math.round(this.ridden)} blocks that way`, noLand: true };
-      if (this.#signal?.aborted || this.died) return { stoppedBy: "stopped", noLand: false };
+      if (this.#signal?.aborted || this.died || this.movedOff) return { stoppedBy: "stopped", noLand: false };
       if (this.#stalled || progress.stalled(this.ridden)) {
         this.#stalled = true;
         return { stoppedBy: "the boat made no progress; try another direction when the server responds", noLand: false };
@@ -394,8 +433,13 @@ export class BoatRide {
     const side = { x: -heading.z * Math.sign(offset), z: heading.x * Math.sign(offset) };
     await this.#steer(side, (along) => along < Math.abs(offset));
     await this.#steer(heading, (closer) => closer < SHORE_LOOKAHEAD + 4 && this.#waterAhead(LANDING_GAP) === true);
-    const cut = await cutStep(this.#bot, this.#position, heading, this.#surfaceLevel);
-    return cut !== "" && this.deepUnder() ? cut : "";
+    if (this.movedOff) return "";
+    // The dig races the move-off: the server moved her, so the bank is not hers to cut (the dig in progress is stopped).
+    const cut = await Promise.race([
+      cutStep(this.#bot, this.#position, heading, this.#surfaceLevel),
+      this.#moved.whenMoved.then(() => { this.#bot.stopDigging(); return ""; }),
+    ]);
+    return cut !== "" && this.deepUnder() && !this.movedOff ? cut : "";
   }
 
   /** Open water {@link SHORE_LOOKAHEAD} blocks ahead on the way (false at a shore, or where it is not loaded). */
@@ -407,6 +451,7 @@ export class BoatRide {
   async row(blocks: number): Promise<string> {
     await this.#steer(this.#heading, (gone) => gone < blocks && this.waterAheadOpen() && currentVehicle(this.#bot) !== null);
     if (this.died) return "she died";
+    if (this.movedOff) return "the server moved her out of the boat";
     return this.#signal?.aborted ? "stopped" : this.#stalled ? "the boat made no progress; try another direction when the server responds" : this.waterAheadOpen() ? "" : "a shore ahead";
   }
 
@@ -428,17 +473,20 @@ export class BoatRide {
   async #stop(): Promise<{ readonly x: number; readonly y: number; readonly z: number }> {
     try {
       this.#corrected = false;
-      for (let tick = 0; tick < 4 && !this.died; tick += 1) {
+      // The server moved her: no stop is sent for a boat that is not hers to steer, and none is waited for.
+      for (let tick = 0; tick < 4 && !this.died && !this.movedOff; tick += 1) {
         this.#bot._client.write("vehicle_move", { ...this.#position, yaw: yawOf(this.#heading), pitch: 0, onGround: false });
         await sleep(50);
       }
       const answer = await waitForServerAnswer(this.#bot, this.#bot.time?.age, {
-        wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => this.#corrected || this.died,
+        wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => this.#corrected || this.died || this.movedOff,
       });
       if (answer === "stalled") throw new Error("[BOAT_STOP_UNCONFIRMED] The server did not answer the boat stop. The rider remains seated; retry movement when the server responds.");
+      // Still seated: her place is the boat's even when a near position of the ride holds hers (the list will not follow it).
+      if (!this.died && !this.movedOff) this.#placeAtBoat(this.#position);
       return { ...this.#position };
     } finally {
-      this.close();
+      this.#unlisten();
     }
   }
 
@@ -460,7 +508,7 @@ export class BoatRide {
     const start = { ...this.#position };
     const progress = new BoatLegProgress();
     const gone = () => (this.#position.x - start.x) * way.x + (this.#position.z - start.z) * way.z;
-    while (more(gone()) && !this.#signal?.aborted && !this.died) {
+    while (more(gone()) && !this.#signal?.aborted && !this.died && !this.movedOff) {
       if (this.#stalled || progress.stalled(gone())) { this.#stalled = true; break; }
       if (this.#corrected && !this.waterAheadOpen()) break;
       await this.#step(way);
@@ -468,17 +516,24 @@ export class BoatRide {
   }
 
   async #step(way: { readonly x: number; readonly z: number }): Promise<void> {
-    if (!(await waitForBoatStep(this.#bot, this.#credit, () => this.#signal?.aborted === true || this.died))) {
-      this.#stalled = true;
+    // The credit wait ends at the move-off too, and that is no stall of the boat.
+    if (!(await waitForBoatStep(this.#bot, this.#credit, () => this.#signal?.aborted === true || this.died || this.movedOff))) {
+      if (!this.movedOff) this.#stalled = true;
       return;
     }
     const position = this.#position;
     position.x += way.x * BOAT_STEP;
     position.z += way.z * BOAT_STEP;
     this.#bot._client.write("vehicle_move", { x: position.x, y: position.y, z: position.z, yaw: yawOf(way), pitch: 0, onGround: false });
-    // Mineflayer does not move a passenger with its vehicle: kept where the boat is.
-    this.#bot.entity.position = new Vec3(position.x, position.y + 0.5, position.z);
+    // Mineflayer does not move a passenger with its vehicle: kept where the boat is, unless the server has put her somewhere
+    // (a position came in the ride, until its lapse): that place is hers, and the list that follows gets her off there.
+    if (!this.#moved.placed) this.#placeAtBoat(position);
     await sleep(50);
+  }
+
+  /** Her client's place at the boat: the boat's place with her seat's height above it. */
+  #placeAtBoat(boat: { readonly x: number; readonly y: number; readonly z: number }): void {
+    this.#bot.entity.position = new Vec3(boat.x, boat.y + 0.5, boat.z);
   }
 }
 
@@ -519,77 +574,3 @@ export function boatToTakeBack(bot: Bot, justLeft: Entity | null): Entity | null
   return stillThere ? justLeft : boatUnderFeet(bot);
 }
 
-/**
- * Where along the shore ahead a swimmer can climb out: the sideways offset from `from` (+ to the heading's left, - to
- * its right, the nearest first) whose first dry column ahead has its walkable top at most one block above the water,
- * with water all the way along to it; null when there is none within {@link LANDING_SEARCH} blocks.
- */
-export function lowBankAlong(bot: Bot, from: { readonly x: number; readonly z: number }, heading: { readonly x: number; readonly z: number }, surface: number): number | null {
-  const side = { x: -heading.z, z: heading.x };
-  const open = { left: true, right: true };
-  for (let distance = 0; distance <= LANDING_SEARCH; distance += 1) {
-    for (const offset of distance === 0 ? [0] : [distance, -distance]) {
-      const way = offset >= 0 ? "left" : "right";
-      if (!open[way]) continue;
-      const column = { x: from.x + side.x * offset, z: from.z + side.z * offset };
-      if (waterSurface(bot, Math.floor(column.x), Math.floor(column.z), surface) === null) {
-        open[way] = false;
-        if (offset === 0) open.right = false;
-        continue;
-      }
-      for (let ahead = 1; ahead <= SHORE_LOOKAHEAD + 4; ahead += 1) {
-        const x = Math.floor(column.x + heading.x * ahead);
-        const z = Math.floor(column.z + heading.z * ahead);
-        if (waterSurface(bot, x, z, surface) !== null) continue;
-        if (climbable(bot, x, z, surface)) return offset;
-        break;
-      }
-    }
-  }
-  return null;
-}
-
-/** A dry column a swimmer at this water surface steps onto: its top at the water's level or one above, room over it. */
-function climbable(bot: Bot, x: number, z: number, surface: number): boolean {
-  const passable = (block: MineflayerBlock | null) => block !== null && block.boundingBox === "empty" && !holdsWater(block.name, block.getProperties?.() ?? {});
-  for (const top of [surface, surface + 1]) {
-    const ground = bot.blockAt(new Vec3(x, top, z));
-    if (ground?.boundingBox === "block" && passable(bot.blockAt(new Vec3(x, top + 1, z))) && passable(bot.blockAt(new Vec3(x, top + 2, z)))) return true;
-  }
-  return false;
-}
-
-/**
- * Makes the bank ahead climbable from the water: the blocks of its first dry column above one over the water dug out,
- * so its top is a step up. A ledge over the water (nothing under it at the water's level, live 2026-10-04: grass over a
- * gap) is dug open and the column behind it is the bank. "" when done or nothing was needed, else why not.
- */
-export async function cutStep(bot: Bot, from: { readonly x: number; readonly z: number }, heading: { readonly x: number; readonly z: number }, surface: number): Promise<string> {
-  const dig = async (x: number, z: number): Promise<string> => {
-    for (const y of [surface + 2, surface + 3]) {
-      const block = bot.blockAt(new Vec3(x, y, z));
-      if (block === null || block.boundingBox === "empty") continue;
-      if (!bot.canDigBlock(block)) return `the bank ahead (${block.name}) cannot be dug from the boat`;
-      const refusal = regionChangeRefusal(bot, block.position, "dig");
-      if (refusal !== null) return `the bank ahead (${block.name}) cannot be cut: ${refusal}`;
-      try {
-        await bot.dig(block, true);
-      } catch (error) {
-        return `the bank ahead could not be dug: ${error instanceof Error ? error.message : String(error)}`;
-      }
-    }
-    return "";
-  };
-  for (let ahead = 1; ahead <= SHORE_LOOKAHEAD + 4; ahead += 1) {
-    const x = Math.floor(from.x + heading.x * ahead);
-    const z = Math.floor(from.z + heading.z * ahead);
-    if (waterSurface(bot, x, z, surface) !== null) continue;
-    if (climbable(bot, x, z, surface)) return "";
-    const ledge = bot.blockAt(new Vec3(x, surface + 1, z))?.boundingBox !== "block";
-    const failed = await dig(x, z);
-    if (failed !== "") return failed;
-    if (ledge) continue;
-    return climbable(bot, x, z, surface) ? "" : "the bank ahead is still too high after a step was cut";
-  }
-  return "no bank to climb out on within reach ahead";
-}

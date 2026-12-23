@@ -1,6 +1,8 @@
 // The runtime status fields the brain accepts, including optional fields from newer runtimes.
 import { z } from "zod";
 import { MOB_KINDS } from "#src/actions/view-status/contract.js";
+import { MOB_AGES } from "#src/world/mob-age.js";
+import { sightingPlaceSchema } from "#src/world/sighting-words.js";
 
 export const positionSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const gearSlot = z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]);
@@ -35,14 +37,27 @@ export const viewStatusSchema = z.object({
       bedItem: z.string().nullable().optional(),
       chestItem: z.string().nullable().optional(),
       inventory: z.object({
-        stacks: z.array(z.object({ name: z.string(), count: z.number(), durability: z.object({ remaining: z.number(), maximum: z.number() }).nullable().default(null), families: z.array(z.string()).default([]) })),
+        stacks: z.array(z.object({ name: z.string(), count: z.number(), durability: z.object({ remaining: z.number(), maximum: z.number() }).nullable().default(null), families: z.array(z.string()).default([]), location: z.string().optional(), held: z.boolean().default(false) })),
         foods: z.array(z.object({ name: z.string(), count: z.number(), points: z.number(), saturation: z.number(), cooksInto: z.object({ name: z.string(), points: z.number() }).nullable().optional() })).default([]),
         rawFood: z.object({ allow: z.enum(["emergency_only", "always", "never"]), hungerAtMost: z.number(), healthBelow: z.number(), regenerationHunger: z.number() }).optional(),
       }),
       foes: z.array(z.string()).optional(),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
-        mobs: z.array(z.object({ name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(), nearest: z.object({ distance: z.number(), position: positionSchema.optional() }) })).default([]),
+        mobs: z.array(z.object({
+          name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(),
+          /** The group's observed age; unset from an older runtime. */
+          age: z.enum(MOB_AGES).optional(),
+          /** Set on a grown animal group the bot can breed now (`view_status`'s `breedable`); unset from an older runtime. */
+          breedable: z.object({ food: z.string(), carried: z.number(), adults: z.number() }).optional(),
+          /** How many of the group's loaded animals have their feet in water (`view_status`'s `inWater`); unset when none, or from an older runtime. */
+          inWater: z.number().optional(),
+          /** How many of the group's loaded animals lie in a protected area of the bot's own (`view_status`'s `protected`); unset when none, or from an older runtime. */
+          protected: z.number().optional(),
+          /** The nearest of the group's animals outside protected areas (`view_status`'s `free`, the shape of `nearest`); unset when all are protected. */
+          free: z.object({ distance: z.number(), position: positionSchema.optional() }).optional(),
+          nearest: z.object({ distance: z.number(), position: positionSchema.optional() }),
+        })).default([]),
       }),
       clock: z.object({
         phase: z.enum(["day", "night"]).nullable(), minutesUntilChange: z.number().nullable(),
@@ -50,6 +65,7 @@ export const viewStatusSchema = z.object({
       }).optional(),
       vehicle: z.object({ name: z.string(), id: z.number() }).nullable().optional(),
       navigation: z.object({ coverExit: z.object({ at: positionSchema, plannedAt: z.string(), reached: z.boolean() }).nullable().optional() }).optional(),
+      sightings: z.array(z.object({ species: z.string(), places: z.array(z.object(sightingPlaceSchema.shape)) })).optional(),
       tools: z.object({
         tools: z.array(z.object({ class: z.string(), item: z.string().nullable() })),
         armour: z.array(z.object({ class: z.string(), item: z.string().nullable() })),

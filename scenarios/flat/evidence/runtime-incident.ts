@@ -31,7 +31,7 @@ export const run: MineAiScenario = async (context) => {
     if (!action) throw new Error("Missing standard actions");
     const request =
       disturbance === "after_collection" ? { block_name: "stone", count: 32, scaffold: false } : { x: 9, y: -54, z: 0 };
-    const requestId = runtime.recordActionRequest({
+    const requestId = await runtime.recordActionRequest({
       actionName: action.name,
       rationale: "Exercise the incident fixture",
       requestedAt: new Date().toISOString(),
@@ -51,8 +51,7 @@ export const run: MineAiScenario = async (context) => {
       await context.bot.waitForTicks(1);
     }
     await runtime.flushIncidents();
-    const reference = runtime
-      .readRequestIncidents(requestId)
+    const reference = (await runtime.readRequestIncidents(requestId))
       .findLast((reference) => reference.trigger === "non_entity_damage");
     if (reference?.artifact.kind !== "written")
       return { status: "failed", detail: "Damage produced no readable incident artifact." };

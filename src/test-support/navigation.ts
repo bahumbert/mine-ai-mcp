@@ -102,6 +102,11 @@ export function facing(dx: number, dz: number): number {
   return Math.atan2(-dx, -dz);
 }
 
+/** A physics snapshot. Anything unnamed is a still, dry, grounded body facing +x. */
+export function snap(fields: Partial<MovementSnapshot> & { position: Position3 }): MovementSnapshot {
+  return { velocity: STILL, onGround: true, isInWater: false, climbing: false, yaw: facing(1, 0), ...fields };
+}
+
 /** A player with no reason to be slower: full food, no effects. */
 
 export const WELL_FED = { food: 20, effects: {}, aquaAffinity: false };

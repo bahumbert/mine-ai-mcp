@@ -18,6 +18,7 @@ import type { AttemptToken, MutationResult } from "./mutations.js";
 import { markPhase } from "../../diagnostics/freeze-watch.js";
 import { executeWorldEffect } from "./world-effect.js";
 import { confirmationTicks } from "./confirmation-deadline.js";
+import { holdUse } from "./held-use.js";
 
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { armNoTickCancel } from "./no-tick-cancel.js";
@@ -75,6 +76,16 @@ function canHandoffToInteraction(step: PlannedStep, next: PlannedStep | undefine
     samePosition(step.to, next.from) &&
     next.operations.some((operation) => operation.kind !== "move"),
   );
+}
+
+/** A step-up keeps its sprint into a walk, sprint or step-up the same way on that needs no break or placement first. */
+export function carriesSprintToNext(step: PlannedStep, next: PlannedStep | undefined): boolean {
+  if (step.kind !== "step_up" || !next || next.hurtingDrop) return false;
+  if (next.kind !== "walk" && next.kind !== "sprint" && next.kind !== "step_up") return false;
+  if (next.operations.some((operation) => operation.kind !== "move")) return false;
+  const [dx, dz] = [step.to.x - step.from.x, step.to.z - step.from.z];
+  const [nextDx, nextDz] = [next.to.x - next.from.x, next.to.z - next.from.z];
+  return dx * nextDz === dz * nextDx && dx * nextDx + dz * nextDz > 0;
 }
 
 export class RouteExecutor {
@@ -274,6 +285,11 @@ export class RouteExecutor {
       const operation = closing.operations[0];
       const token = { runId: this.request.context.runId, planId: this.request.plan.id, stepId: closing.id, attempt: 1 };
       const result = await this.#executeMutation(closing, token, operation);
+      // A gate an earlier run left open, which this run cannot close, is not this run's failure: forget it and walk on.
+      if (result?.kind === "failed" && this.request.passages.isInherited(passage)) {
+        this.request.passages.forget(passage);
+        continue;
+      }
       if (result?.kind === "failed") return { kind: "failed", step: closing, failure: result.failure };
       if (result?.kind === "cancelled" || result?.kind === "invalidated") return result;
     }
@@ -318,18 +334,21 @@ export class RouteExecutor {
     const world = this.request.context.world;
     const targets = mutationTargets(world, step, operation, position, before, after);
     const { bot } = this.request.context;
-    const opened = operation.kind === "activate" ? this.request.passages.closedAt(position) : null;
+    const deadlineTicks = confirmationTicks({ expectedTicks: step.cost.expectedTicks, digMs: longestDigTime(bot, operation),
+      broughtBlocks: operation.kind === "break" ? operation.brings.length : 0 });
+    const stop = AbortSignal.any([this.request.context.signal, this.#invalidation.signal]);
+    const held = operation.kind === "activate"
+      ? await holdUse(this.request.passages, world, position, operation.after, bot, deadlineTicks, stop)
+      : "go";
+    if (held === "cancelled" || this.#invalidated) return { kind: this.request.context.signal.aborted ? "cancelled" : "invalidated" };
+    if (held === "wanted") return null;
+    const noteUse = operation.kind === "activate" ? this.request.passages.useAt(position) : null;
     this.request.phase(step, "confirming");
-    const { result, issued } = await executeWorldEffect({
-      ...this.request.context,
-      token,
-      operation,
-      targets,
-      deadlineTicks: confirmationTicks({ expectedTicks: step.cost.expectedTicks, digMs: longestDigTime(bot, operation),
-        broughtBlocks: operation.kind === "break" ? operation.brings.length : 0 }),
-      invalidated: this.#invalidatedResult,
+    // An expired hold sent nothing and ends as an expired use does.
+    const { result, issued } = held === "expired" ? { result: { kind: "expired" as const }, issued: false } : await executeWorldEffect({
+      ...this.request.context, token, operation, targets, deadlineTicks, invalidated: this.#invalidatedResult,
     });
-    if (issued) this.request.passages.remember(opened);
+    if (issued) noteUse?.();
     // A click that went out may have placed its block before the cut: the run's owner is told, confirmed or not (it digs what it finds).
     if (result.kind === "cancelled" && issued && operation.kind === "place") this.request.placementCutAfterClick?.(operation);
     if (result.kind === "cancelled" || result.kind === "invalidated") return result;
@@ -387,6 +406,7 @@ export class RouteExecutor {
        step.to.z - step.from.z !== next.to.z - next.from.z);
     const execution: MovementExecution = {
       end: next && !next.hurtingDrop && !turnsAfterDrop && !turnsInWater ? "continuous" : "settled",
+      ...(this.request.allowSprinting && carriesSprintToNext(step, next) && { carry: true }),
       ...(this.#walkRefusal && { supportedWalkGuard: (yaw) => this.#checkWalk(this.#movementSnapshot(), yaw)?.observation ?? null }),
     };
     const { bot } = this.request.context;

@@ -39,3 +39,18 @@ test("bucket sends after the blast stamp one pour and one scoop, batched water c
   for (const name of ["death", "physicsTick"]) assert.equal(added(name), 0, name);
   for (const name of ["explosion", "entity_velocity", "damage_event", "block_change", "multi_block_change"]) assert.equal(clientAdded(name), 0, name);
 });
+
+test("a drop arms the bucket witness as a blast does: a send before the drop is not the rescue's, one after it is", () => {
+  const harness = createFakeBot({ clock: createFakeClock({ mode: "manual" }), username: "Actor", slots: { 36: { name: "water_bucket" } } });
+  const { bot } = harness, write = bot._client.write;
+  const context = { bot, onSurvivalReceipt: () => () => {} } as Pick<ScenarioContext, "bot" | "onSurvivalReceipt"> as ScenarioContext;
+  const use = () => bot._client.write("use_item", { hand: 0, sequence: 1, rotation: { x: 90, y: 0 } });
+  {
+    using observation = observeFall(context);
+    const sent = () => observation.witness.pour;
+    use(); assert.equal(sent(), undefined, "no blast or drop yet: not the rescue's send");
+    observation.drop();
+    use(); assert.equal(sent()?.held, "water_bucket", "after the drop the send is the rescue's pour");
+  }
+  assert.equal(bot._client.write, write);
+});

@@ -15,6 +15,8 @@ export interface ActionRunnerOptions {
   /** Whether the bot is in water now: bobbing there is not travel. */
   readonly inWater?: () => boolean;
   readonly tools?: () => ToolSnapshot;
+  /** Carried items by name now: a preempted request's receipt names what a reflex changed between two reads. Unset: none named. */
+  readonly inventory?: () => ReadonlyMap<string, number>;
   /**
    * How long an action that owns the body may go without a physics tick before it fails `RUNTIME_PHYSICS_STALLED` and
    * releases the body (ticks come 20 times a second whether the bot moves or waits). Unset: no watch.

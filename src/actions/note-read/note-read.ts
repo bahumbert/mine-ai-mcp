@@ -1,6 +1,6 @@
 import { parseBotNote } from "../../bot-data/notes.js";
 import type { SqlBotData } from "../../bot-data/sql-bot-data.js";
-import { defineSqlQuery, readSqlQuery, type SqlQueryCatalogEntry } from "../../bot-data/sql-query.js";
+import { defineSqlQuery, querySqlQuery, type SqlQueryCatalogEntry } from "../../bot-data/sql-query.js";
 import type { OneShotAction } from "../action.js";
 import { markdownCodeBlock } from "../markdown.js";
 import { defineSqlAction, sqlActionSource } from "../sql-action.js";
@@ -45,7 +45,7 @@ export function createNoteReadAction(
       context.signal?.throwIfAborted();
       return {
         status: "succeeded",
-        notes: readSqlQuery(data, latestNotesQuery.bind({ botId, n: request.n })),
+        notes: await querySqlQuery(data, latestNotesQuery.bind({ botId, n: request.n })),
         source: sqlActionSource([latestNotesQuery]),
       };
     },

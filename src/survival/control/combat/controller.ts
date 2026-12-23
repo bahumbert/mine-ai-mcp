@@ -15,14 +15,11 @@ import { FootingRecovery } from "../../responses/footing.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { type SurvivalResources } from "../../state/resources.js";
 import type { CombatController, CombatDecision, CombatEngagement, CombatOutcome, EngageOptions } from "./contract.js";
+import { reportEngagement } from "./engagement.js";
 import { CombatExecution, type CombatExecutionSnapshot } from "./execution.js";
 import { secureCombatHandoff, type CombatHandoff } from "./handoff.js";
 import { emptyCombatEvidence, runMobEngagement } from "./mob.js";
 import { combatResourceRefusal } from "./preparation.js";
-
-function message(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
 
 /**
  * The call-off joins the request's signal and the controller's own stop in `engage`, so all three end the fight through
@@ -131,38 +128,13 @@ export function createCombatController(
       outcome,
     };
     active = engagement;
-    reportDecision({
-      kind: "engagement",
-      state: "started",
-      targetId,
-      targetDistance: null,
-      execution: execution.snapshot(attacks()),
-      outcome: null,
-      observation: `End ${request.kind} request.`,
-    });
     try {
-      const result = await outcome;
-      reportDecision({
-        kind: "engagement",
-        state: "ended",
-        targetId,
-        targetDistance: null,
-        execution: execution.snapshot(attacks()),
-        outcome: result.outcome,
-        observation: result.reason,
-      });
-      return result;
-    } catch (cause) {
-      reportDecision({
-        kind: "engagement",
-        state: "ended",
-        targetId,
-        targetDistance: null,
-        execution: execution.snapshot(attacks()),
-        outcome: joined.aborted ? "cancelled" : "failed",
-        observation: message(cause),
-      });
-      throw cause;
+      return await reportEngagement(
+        { report: reportDecision, targetId, execution: () => execution.snapshot(attacks()), signal: joined,
+          opening: `End ${request.kind} request.` },
+        outcome,
+        (result) => ({ outcome: result.outcome, observation: result.reason }),
+      );
     } finally {
       bot.off("physicsTick", tick);
       policyUse = "fight";
@@ -245,6 +217,7 @@ export function createCombatController(
     const tick = () => execution.tick();
     bot.on("physicsTick", tick);
     policyUse = "handoff";
+    const joined = AbortSignal.any([signal, controller.signal]);
     const outcome = execution.run("withdraw", () =>
       secureCombatHandoff(
         bot,
@@ -258,14 +231,19 @@ export function createCombatController(
           food: policy.food,
           survival,
         },
-        AbortSignal.any([signal, controller.signal]),
+        joined,
         (evidence) => reportDecision({ kind: "response", evidence }),
       ),
     );
     const engagement = { kind: "mob" as const, targetId: bot.entity.id, controller, outcome };
     active = engagement;
     try {
-      return await outcome;
+      return await reportEngagement(
+        { report: reportDecision, targetId: bot.entity.id, execution: () => execution.snapshot(0), signal: joined,
+          opening: "Combat handoff." },
+        outcome,
+        (result) => ({ outcome: null, observation: result.kind === "unsafe" ? result.reason : null }),
+      );
     } finally {
       bot.off("physicsTick", tick);
       policyUse = "fight";

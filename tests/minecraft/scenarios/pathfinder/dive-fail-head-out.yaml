@@ -1,0 +1,64 @@
+template: ../../templates/flat-single-action.yaml
+
+name: dive-fail-head-out
+tags: [regression]
+description: >-
+  A dive that fails under water swam back to the last cell noted while the eyes were out, which a sinking body notes
+  deeper than a standing body breathes, so it ended with the head under water. Diver dives from the ledge to the pool
+  floor; the server then fills the target cell, so the first navigation must fail, and it must end with Diver's eyes in
+  air (witnessed by a private tellraw). The next navigation brings Diver back onto the ledge without damage.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+reset:
+  - "fill -10 -63 -10 10 -40 10 air"
+
+geometry:
+  - fill: { block: stone, from: [-7, -64, -3], to: [3, -54, 3] }
+  - fill: { block: air, from: [-6, -57, -2], to: [2, -54, 2] }
+  # Three deep: a dive from the ledge to a deeper floor is past one breath and is never planned.
+  - fill: { block: water, from: [-6, -60, -2], to: [-1, -58, 2] }
+  # A lid over the target column: the route must sink in the column beside it, then swim in under the lid.
+  - setblock: { block: stone, at: [-2, -58, 0] }
+
+players:
+  - name: Diver
+    pos: [0.5, -57, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+tick:
+  # Fill the target cell and the one above once Diver's feet are below y -59 in the column beside it (the selector keeps
+  # its body out of the filled column): the dive then fails under water.
+  - "execute if entity @a[name=Diver,x=-0.4,y=-60,z=0,dx=0,dy=0,dz=0] if block -2 -60 0 water run fill -2 -60 0 -2 -59 0 stone"
+  # Only after that fill: the block at Diver's standing eye height is air. The server's own state is the witness.
+  - "execute if block -2 -60 0 stone as @a[name=Diver] at @s positioned ~ ~1.62 ~ if block ~ ~ ~ air run tellraw @s \"diver_head_out\""
+  - "gamemode spectator @a[name=!Diver,gamemode=!spectator]"
+
+params:
+  actions:
+    # The driver's margin gives the dry start 40 server ticks for the air history to establish full air.
+    - { action: navigate, waitServerTicks: 20, input: { x: -2, y: -60, z: 0, range: 0, dig: false, scaffold: false }, expect: failed, errorAbsent: ["[BREATH]"], awaitChat: diver_head_out }
+    - { action: navigate, input: { x: 0, y: -57, z: 0, range: 0, dig: false, scaffold: false } }
+
+goal:
+  kind: all
+  timeout: 150
+  goals:
+    - kind: reach
+      who: Diver
+      pos: [0.5, -57, 0.5]
+      radius: 1.5
+    - { kind: health, who: Diver, health: 20 }
+    - { kind: completion, who: Diver }

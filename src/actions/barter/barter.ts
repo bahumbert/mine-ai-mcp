@@ -96,7 +96,7 @@ async function waitForExchangeEnd(bot: Bot, piglinId: number, context: ActionCon
  * by the acknowledgement budget, so a stopped body neither holds a cancel nor gets an offer reserved. False when the
  * bound ended it first; the look itself keeps running and is not awaited again.
  */
-async function aimAtPiglin(bot: Bot, point: Vec3, signal: AbortSignal | undefined): Promise<boolean> {
+export async function aimAtEntity(bot: Bot, point: Vec3, signal: AbortSignal | undefined): Promise<boolean> {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), ACKNOWLEDGEMENT_MS);
   try {
@@ -220,7 +220,7 @@ export function beginBarter(
     return gained >= request.count
       ? { status: "succeeded", barter }
       : {
-          status: gained > 0 || goldOffers > 0 ? "partial" : "failed",
+          status: gained > 0 ? "partial" : "failed", // partial is a counted gain: gold offered alone is no part of the goal
           error: error ?? "Requested item quantity was not observed.",
           barter,
         };
@@ -284,7 +284,7 @@ export function beginBarter(
           }
           await bot.equip(gold, "hand");
           context.signal?.throwIfAborted();
-          if (!(await aimAtPiglin(bot, target.position.offset(0, 1, 0), context.signal))) return result("The aim at the selected piglin did not finish; no offer was made.");
+          if (!(await aimAtEntity(bot, target.position.offset(0, 1, 0), context.signal))) return result("The aim at the selected piglin did not finish; no offer was made.");
           // A pickup can leave part of its stack behind, and another desired
           // drop can become readable while approaching, equipping or aiming.
           if (satisfied() || desiredDrop()) continue;

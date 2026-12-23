@@ -16,12 +16,211 @@ import { createNavigationRuntime } from "../../navigation/runtime.js";
 import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import { COLLECT_MOB_DROP_DESCRIPTION, huntMobOutcomes, huntTerminationSchema, parseHuntMobRequest } from "./contract.js";
 import { createCollectMobDropAction, engageTarget, formatHuntMobResult, fruitlessKillLimit, huntMob, HUNT_FRUITLESS_KILLS, type HuntMobDependencies } from "./hunt-mob.js";
-import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
+import { SpawnerCamp } from "./spawner-camp.js";
+import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, huntOf, protectedStore, young, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
 
 /** A harness whose bot sees `targets` and nothing else of the hunt (engagement tests). */
 function engagementHarness(targets: readonly EntitySpec[]) {
   return createFakeBot({ groundY: null, entities: Object.fromEntries(targets.map((target) => [target.id, target])) });
 }
+
+const PEN = { min: { x: 1, y: 64, z: -1 }, max: { x: 3, y: 65, z: 1 } } as const;
+
+// The quarry rule: an animal whose feet stand in a protected region is no quarry; a hostile mob there still is,
+// whatever the registry's `type` says (a hoglin is `animal` there and hostile to the bot).
+for (const row of [
+  { name: "a cow inside the region is skipped while one outside is hunted", mobName: "cow", dropName: "beef", kind: "Passive mobs", inside: 2, outside: 6, expected: "outside" },
+  { name: "a zombie inside the region is still quarry", mobName: "zombie", dropName: "rotten_flesh", kind: "Hostile mobs", inside: 2, outside: null, expected: "inside" },
+  { name: "a hoglin inside the region is still quarry", mobName: "hoglin", dropName: "porkchop", kind: "Hostile mobs", inside: 2, outside: null, expected: "inside" },
+] as const) test(row.name, async (t) => {
+  const inventory = { count: 0 };
+  const type = minecraftData("1.21.4").entitiesByName[row.mobName]!.id;
+  const inside = mob(7, type, row.mobName, row.inside, row.kind);
+  const bot = huntBot(row.outside === null ? [inside] : [inside, mob(8, type, row.mobName, row.outside, row.kind)], inventory, 20, { dropName: row.dropName });
+  await (await protectedStore(bot, t)).box(PEN.min, PEN.max);
+  const engaged: number[] = [];
+  const result = await huntMob(bot, huntOf(row.mobName, row.dropName, { unarmed: row.kind === "Hostile mobs" }), {},
+    { ...dependencies(bot, inventory, []), engageTarget: async (target) => { engaged.push(target.id); return died(1, target.position.x); } });
+
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(engaged, [row.expected === "inside" ? 7 : 8]);
+  assert.deepEqual(result.hunt.targets.map(({ id }) => id), row.expected === "inside" ? [7] : [8]);
+});
+
+// The cell is the one the feet stand in: `anyRegionAt` takes the floored position, so a fraction past the last cell is outside.
+for (const row of [
+  { at: new Vec3(3.99, 64, 0), protectedNow: true },
+  { at: new Vec3(4, 64, 0), protectedNow: false },
+  { at: new Vec3(1, 64, 0), protectedNow: true },
+  { at: new Vec3(0.99, 64, 0), protectedNow: false },
+  { at: new Vec3(2, 65.99, 0), protectedNow: true },
+  { at: new Vec3(2, 66, 0), protectedNow: false },
+]) test(`a cow with its feet at ${row.at.x},${row.at.y} is ${row.protectedNow ? "inside" : "outside"} the region`, async (t) => {
+  const inventory = { count: 0 };
+  const cow = { ...mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 0), position: row.at };
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  await (await protectedStore(bot, t)).box(PEN.min, PEN.max);
+  const engaged: number[] = [];
+  const result = await huntMob(bot, huntOf("cow", "beef"), {},
+    { ...dependencies(bot, inventory, []), engageTarget: async (target) => { engaged.push(target.id); return died(1, 2); } });
+
+  assert.deepEqual(engaged, row.protectedNow ? [] : [7]);
+  assert.equal(result.termination, row.protectedNow ? "no_loaded_targets" : "quantity_collected");
+});
+
+// The answer's count is taken from the same loaded entities the return census lists, after the handoff.
+for (const row of [
+  { cowsInside: 0, answer: null },
+  { cowsInside: 1, answer: /\(1 more inside protected areas\)/ },
+  { cowsInside: 2, answer: /\(2 more inside protected areas\)/ },
+]) test(`the not-loaded answer counts ${row.cowsInside} protected cows and says where to look`, async (t) => {
+  const inventory = { count: 0 };
+  const cowType = minecraftData("1.21.4").entitiesByName.cow!.id;
+  const bot = huntBot(Array.from({ length: row.cowsInside }, (_, index) => mob(7 + index, cowType, "cow", 2 + index)), inventory, 20, { dropName: "beef" });
+  await (await protectedStore(bot, t)).box(PEN.min, { ...PEN.max, x: 4 });
+  const result = await huntMob(bot, huntOf("cow", "beef"), {}, dependencies(bot, inventory, []));
+
+  assert.equal(result.termination, "no_loaded_targets");
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow remained after observing beef 0\/1/);
+  if (row.answer === null) assert.doesNotMatch(result.error, /protected/);
+  else {
+    assert.match(result.error, row.answer);
+    assert.match(result.error, /never hunted; look for cow elsewhere\.$/);
+  }
+  assert.deepEqual(result.hunt.targets, []);
+});
+
+test("a spawner camp that ends its wait with only protected cows loaded counts them in its exhaustion answer", async (t) => {
+  const inventory = { count: 0 };
+  const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 2);
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  await (await protectedStore(bot, t)).around(cow);
+  const camp = new SpawnerCamp(bot, null, 0, async () => { throw new Error("no return trip"); });
+  camp.unavailable = () => null;
+  camp.waitForQuarry = async () => ({ termination: "observation_exhausted", reason: "[HUNT_OBSERVATION_EXHAUSTED] The camp's wait ended without quarry." });
+  const result = await huntMob(bot, { ...huntOf("cow", "beef"), campSpawner: true }, {}, { ...dependencies(bot, inventory, []), createCamp: () => camp });
+  assert.equal(result.termination, "observation_exhausted");
+  assert.match(result.status === "succeeded" ? "" : result.error, /The camp's wait ended without quarry \(1 more inside protected areas\)\. They are never hunted; look for cow elsewhere\.$/u);
+});
+
+test("a region written during a hunt is read at the next target choice", async (t) => {
+  const inventory = { count: 0 };
+  const registry = minecraftData("1.21.4");
+  const cow = mob(7, registry.entitiesByName.cow.id, "cow", 2);
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  const pens = await protectedStore(bot, t);
+  const result = await huntMob(bot, huntOf("cow", "beef"), {},
+    {
+      ...dependencies(bot, inventory, []),
+      pursue: async (request) => {
+        assert.equal(request.matches(bot.entities[cow.id]!), true, "the first choice sees the old region list");
+        await pens.around(cow);
+        assert.equal(request.matches(bot.entities[cow.id]!), false, "the next choice reads the new region list");
+        return { status: "no_targets", reason: null };
+      },
+    });
+
+  assert.equal(result.termination, "no_loaded_targets");
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /\(1 more inside protected areas\)/);
+});
+
+test("a cow is hunted again once its region is removed", async (t) => {
+  const inventory = { count: 0 };
+  const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 2);
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  const pens = await protectedStore(bot, t);
+  await pens.around(cow);
+  const first = await huntMob(bot, huntOf("cow", "beef"), {}, dependencies(bot, inventory, []));
+  assert.equal(first.termination, "no_loaded_targets");
+  await pens.store.unprotect(pens.store.list()[0]!.regionId);
+  const second = await huntMob(bot, huntOf("cow", "beef"), {}, dependencies(bot, inventory, [died(1, 2)]));
+  assert.equal(second.status, "succeeded");
+});
+
+test("a cow protected during the final pickup read is not engaged", async (t) => {
+  const inventory = { count: 0 };
+  const registry = minecraftData("1.21.4");
+  const cow = mob(7, registry.entitiesByName.cow.id, "cow", 2);
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  const pens = await protectedStore(bot, t);
+  const effects = dependencies(bot, inventory, []);
+  const engaged: number[] = [];
+  let gathers = 0;
+  const result = await huntMob(bot, huntOf("cow", "beef"), {},
+    {
+      ...effects,
+      pursue: async (request) => {
+        assert.equal(request.matches(bot.entities[cow.id]!), true);
+        const outcome = await request.engage(cow.id);
+        return outcome.kind === "defeated" && request.isSatisfied()
+          ? { status: "satisfied", reason: null }
+          : { status: "no_targets", reason: null };
+      },
+      gatherLoadedDrops: async () => {
+        gathers += 1;
+        if (gathers === 2) await pens.around(cow);
+        return 0;
+      },
+      engageTarget: async (target) => { engaged.push(target.id); return died(1, 2); },
+    },
+  );
+
+  assert.deepEqual(engaged, []);
+  assert.equal(result.termination, "no_loaded_targets");
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /\(1 more inside protected areas\)/);
+});
+
+test("a cow that walks into a protected region during the fight ends the engagement at combat's next boundary", async (t) => {
+  const inventory = { count: 0 };
+  const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 6);
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  const pens = await protectedStore(bot, t);
+  await pens.box(PEN.min, PEN.max);
+  const asked: boolean[] = [];
+  const result = await huntMob(bot, huntOf("cow", "beef"), {},
+    {
+      ...dependencies(bot, inventory, []),
+      engageTarget: async (target, _context, stop) => {
+        asked.push(stop!());
+        target.position.x = 2;
+        asked.push(stop!());
+        return { outcome: outcome("target_lost", 1), deathPosition: null };
+      },
+    });
+
+  assert.deepEqual(asked, [false, true], "combat is told to stop only once the cow stands inside the region");
+  assert.equal(result.termination, "no_loaded_targets");
+  assert.equal(result.status, "failed", "one attack and nothing carried is no part of the goal (spec D2b)");
+  assert.equal(result.hunt.attacks, 1);
+  assert.match(result.error, /\(1 more inside protected areas\)/);
+});
+
+// Review 2026-12-14 W3: combat reads the end predicate at the top of its loop, after a tactic in which the quarry died and was
+// removed. A removed quarry is no protected animal, so the predicate must stay false and combat report the kill, not `target_lost`.
+// The predicate is the proof: the real loop (`run.ts:93`) is not run here (**unverified** live, `facts/hunting.md`).
+test("the fight's end predicate stays false for a quarry that died and was removed within one tactic", async () => {
+  const inventory = { count: 0 };
+  const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 2);
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  const stops: boolean[] = [];
+  await huntMob(bot, huntOf("cow", "beef"), {},
+    {
+      ...dependencies(bot, inventory, []),
+      engageTarget: async (target, _context, stop) => {
+        stops.push(stop!());
+        bot.emit("entityDead", target);
+        delete bot.entities[target.id];
+        target.isValid = false;
+        stops.push(stop!());
+        inventory.count = 1;
+        return died(1, 2);
+      },
+    });
+  assert.deepEqual(stops, [false, false], "the end predicate never reads a removed quarry as the end of the fight");
+});
 
 test("a hunt delegates health recovery to combat and preserves its terminal evidence", async () => {
   const { bot, combat: scene } = engagementHarness([mob(7, 1, "blaze", 2, "Hostile mobs")]);
@@ -50,7 +249,7 @@ test("the hostile fight boundary does not cancel a passive quarry engagement", a
   assert.equal(result.outcome.kind, "died");
 });
 
-test("quota attainment waits for handoff and cannot report success when withdrawal is unsafe", async () => {
+test("a met quota answers succeeded after an unsafe handoff, and says so", async () => {
   const inventory = { count: 0 };
   const bot = huntBot([], inventory);
   const effects = dependencies(bot, inventory, []);
@@ -87,11 +286,12 @@ test("quota attainment waits for handoff and cannot report success when withdraw
   assert.equal(returned, false);
   release!();
   const result = await pending;
-  assert.equal(result.status, "partial");
+  assert.equal(result.status, "succeeded");
   assert.equal(result.termination, "quantity_collected");
   assert.equal(result.hunt.gained, 1);
   assert.equal(result.handoff.kind, "unsafe");
-  assert.match(result.error ?? "", /HUNT_UNSAFE_HANDOFF/);
+  assert.match(result.status === "succeeded" ? (result.afterGoal ?? "") : "", /^\[HUNT_UNSAFE_HANDOFF\] No withdrawal route/u);
+  assert.equal("error" in result, false);
 });
 
 test("a completed quantity is checked again after handoff consumes it", async () => {
@@ -363,6 +563,8 @@ test("hunts loaded targets until the requested inventory gain is observed", asyn
     hunt: {
       mob: "sheep",
       drop: "white_wool",
+      kills: 2,
+      skippedInRegions: 0,
       requested: 2,
       gained: 2,
       inventoryBefore: 4,
@@ -562,12 +764,14 @@ const WINDOW_RATES = [
 
 const SLICE_MS = 50;
 const SHEEP_ID = 7;
+const YOUNG_SHEEP_ID = 9;
 
 /** A bot at the given server rate with one sheep out of sight (`appear` brings it in), and the hunt that waits for it. */
-function observing(clock: FakeClock, ticksPerSecond: number, server: FakeServerOptions = {}) {
+function observing(clock: FakeClock, ticksPerSecond: number, server: FakeServerOptions = {}, { youngLoaded = false } = {}) {
   const inventory = { count: 0 };
   const sheepType = minecraftData("1.21.4").entitiesByName.sheep!.id;
-  const bot = huntBot([mob(SHEEP_ID, sheepType, "sheep", 3)], inventory, 20, { clock, server: { ticksPerSecond, ...server } });
+  const bot = huntBot([mob(SHEEP_ID, sheepType, "sheep", 3), ...(youngLoaded ? [young(mob(YOUNG_SHEEP_ID, sheepType, "sheep", 5))] : [])],
+    inventory, 20, { clock, server: { ticksPerSecond, ...server } });
   const quarry = unseen(bot, SHEEP_ID);
   const run = (observeForMs: number, signal?: AbortSignal) =>
     huntMob(
@@ -580,7 +784,14 @@ function observing(clock: FakeClock, ticksPerSecond: number, server: FakeServerO
     bot.entities[SHEEP_ID] = quarry;
     bot.emit("entitySpawn", quarry);
   };
-  return { bot, inventory, run, appear, server: harnesses.get(bot)!.server, startAge: bot.time.age };
+  /** The sheep is loaded from the start, but stands in a protected region: no quarry, so the window waits as for none. */
+  const pen = async (t: { after(fn: () => void): void }) => {
+    bot.entities[SHEEP_ID] = quarry;
+    const pens = await protectedStore(bot, t);
+    await pens.around(quarry);
+    return pens;
+  };
+  return { bot, inventory, run, appear, pen, server: harnesses.get(bot)!.server, startAge: bot.time.age };
 }
 
 /** The clock reading when `pending` settled, moving the clock on in `SLICE_MS` slices for at most `maxMs`. */
@@ -608,6 +819,57 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
     assert.match(result.status === "succeeded" ? "" : result.error, /HUNT_OBSERVATION_EXHAUSTED/);
     assert.equal(added("time"), 0);
     assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+
+  // A sheep no hunt takes (inside a protected region, or a young one beside the unseen grown one) is no quarry: the window waits as for none.
+  for (const row of [
+    { name: "stands in a protected region and is counted", penned: true, youngLoaded: false, answer: /HUNT_OBSERVATION_EXHAUSTED.*observation window ended \(1 more inside protected areas\)\. They are never hunted; look for sheep elsewhere\.$/u },
+    { name: "is a young one beside no grown one", penned: false, youngLoaded: true, answer: /^\[HUNT_OBSERVATION_EXHAUSTED\] No loaded quarry or requested inventory gain was observed before the requested observation window ended\. Hunt somewhere else, or wait and hunt again\.$/u },
+  ]) test(`a window whose only sheep ${row.name} waits as for none, ends at +60 ticks: ${60 * msPerTick} ms (${ticksPerSecond} tps)`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const f = observing(clock, ticksPerSecond, {}, { youngLoaded: row.youngLoaded });
+    if (row.penned) await f.pen(t);
+    const added = listenersAddedSince(f.bot);
+    const pending = f.run(2_000);
+    const over = { yet: false };
+    void pending.then(() => { over.yet = true; });
+    await clock.advance(40 * msPerTick + SLICE_MS);
+    assert.ok(!over.yet, "+40 ticks: the window is not over");
+    const endedAt = await settledAtMs(clock, pending, 10_000);
+    assert.ok(endedAt >= 60 * msPerTick && endedAt <= 60 * msPerTick + SLICE_MS, `ended at ${endedAt} ms`);
+    const result = await pending;
+    assert.equal(result.termination, "observation_exhausted");
+    assert.match(result.status === "succeeded" ? "" : result.error, row.answer);
+    assert.equal(result.hunt.targetsEngaged, 0, "no sheep was engaged");
+    assert.equal(added("time"), 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+
+  test(`a grown sheep arriving 20 ticks into a window that holds a young one wakes it and is hunted (${ticksPerSecond} tps)`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const f = observing(clock, ticksPerSecond, {}, { youngLoaded: true });
+    const pending = f.run(2_000);
+    await clock.advance(20 * msPerTick + SLICE_MS);
+    f.appear();
+    const result = await clock.settle(pending, 10_000, SLICE_MS);
+    assert.equal(result.termination, "quantity_collected");
+    assert.equal(result.status, "succeeded");
+    assert.deepEqual(result.hunt.targets.map(({ id }) => id), [SHEEP_ID], "the census lists the grown sheep only");
+  });
+
+  test(`a sheep whose region is removed 20 ticks into the window is hunted at once (${ticksPerSecond} tps)`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const f = observing(clock, ticksPerSecond);
+    const pens = await f.pen(t);
+    const pending = f.run(2_000);
+    await clock.advance(20 * msPerTick + SLICE_MS);
+    await pens.store.unprotect(pens.store.list()[0]!.regionId);
+    const result = await clock.settle(pending, 10_000, SLICE_MS);
+    assert.equal(result.termination, "quantity_collected");
+    assert.equal(result.status, "succeeded");
   });
 
   test(`a window started 10 ticks after a packet ends at the same packet 60 ticks after the cached age (${ticksPerSecond} tps)`, async () => {
@@ -708,12 +970,15 @@ test("a window of 0 returns at once, as before", async () => {
 // One table over a normal window and an accepted long one (`Number.MAX_SAFE_INTEGER`, its sleep chunked by `wakeMs`):
 // a cancel ends either at once with the reason as the interruption and leaves no listener or timer.
 for (const row of [
-  { name: "a window cancelled mid-way", observeForMs: 2_000, ticksPerSecond: 10, advanceMs: 1_000, reason: "reflex takeover" },
-  { name: "an accepted long window", observeForMs: Number.MAX_SAFE_INTEGER, ticksPerSecond: 20, advanceMs: 5_000, reason: "owner cancelled" },
-]) test(`${row.name} returns the reason as the interruption and leaves no listener or timer`, async () => {
+  { name: "a window cancelled mid-way", observeForMs: 2_000, ticksPerSecond: 10, advanceMs: 1_000, reason: "reflex takeover", penned: false },
+  { name: "an accepted long window", observeForMs: Number.MAX_SAFE_INTEGER, ticksPerSecond: 20, advanceMs: 5_000, reason: "owner cancelled", penned: false },
+  { name: "a window waiting on a protected-only sheep, cancelled mid-way", observeForMs: 2_000, ticksPerSecond: 10, advanceMs: 1_000, reason: "reflex takeover", penned: true },
+  { name: "an accepted long window waiting on a protected-only sheep", observeForMs: Number.MAX_SAFE_INTEGER, ticksPerSecond: 20, advanceMs: 5_000, reason: "owner cancelled", penned: true },
+]) test(`${row.name} returns the reason as the interruption and leaves no listener or timer`, async (t) => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
   const f = observing(clock, row.ticksPerSecond);
+  if (row.penned) await f.pen(t);
   const added = listenersAddedSince(f.bot);
   const cancel = new AbortController();
   const pending = f.run(row.observeForMs, cancel.signal);
@@ -729,11 +994,12 @@ for (const row of [
 // The chunk limit itself (2^31 - 1 ms per sleep) is asserted on `wakeMs` in `spawner-camp.test.ts`: advancing the fake
 // clock past 2^31 ms takes over 30 s (measured 2026-11-21), so no end-to-end case sleeps through it.
 
-for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
-  test(`a reflex that holds the body from +20 to +100 ticks finds the 2 s window over on resume: no new window, the result kept (${ticksPerSecond} tps)`, async () => {
+for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) for (const penned of [false, true]) {
+  test(`a reflex that holds the body from +20 to +100 ticks finds the 2 s window over on resume: no new window, the result kept${penned ? ", the protected-only count too" : ""} (${ticksPerSecond} tps)`, async (t) => {
     const clock = createFakeClock({ mode: "mocked" });
     using _installed = clock.install();
     const f = observing(clock, ticksPerSecond);
+    if (penned) await f.pen(t);
     const budgets = new Budgets();
     const action = createCollectMobDropAction(f.bot, fakeNavigation, fakeCombat, createDiscardedItems(), dependencies(f.bot, f.inventory, []), budgets);
     const runner = new ActionRunner();
@@ -749,6 +1015,7 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
     const endedAt = await settledAtMs(clock, pending, 20_000);
     const output = await pending;
     assert.ok("hunt" in output.result && output.result.termination === "observation_exhausted");
+    if (penned) assert.equal((("error" in output.result ? output.result.error : "").match(/more inside protected areas/gu) ?? []).length, 1, "counted once, not again on resume");
     assert.ok(endedAt >= 100 * msPerTick && endedAt <= 100 * msPerTick + 2 * SLICE_MS, `the reflex ended at ${100 * msPerTick} ms; resumed at ${endedAt} ms`);
     assert.deepEqual(budgets.snapshot(), []);
   });

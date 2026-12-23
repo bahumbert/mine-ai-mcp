@@ -6,9 +6,11 @@ import type { IncidentReference } from "../bot-data/incident-log.js";
 import type { IncidentRecorder } from "../diagnostics/incident-recorder.js";
 import { decideRestart, type RestartDecision } from "./restart-policy.js";
 import { RUNTIME_RESTART, type RestartSettings } from "./runtime-liveness.js";
+import { decideRestart as decideWindowRestart, restartSentence, type RestartDecision as WindowRestartDecision } from "./runtime-restart.js";
 import {
   printSupervisorLine,
   requestContextOf,
+  restartRuleOf,
   TICK_HISTORY_MS,
   type McpSupervisorOptions,
   type ObservedFailureCode,
@@ -23,12 +25,15 @@ import {
  */
 export async function failRuntime(parts: SupervisorParts, code: ObservedFailureCode, message: string): Promise<void> {
   const { sup, pending, links } = parts;
-  if (sup.stopping || sup.runtime.kind === "failed" || sup.runtime.kind === "failing") return;
+  // While a restart waits for its delay (`restartTimer`), an exit of the killed child (its event can come late) is not a new failure.
+  if (sup.stopping || sup.runtime.kind === "failed" || sup.runtime.kind === "failing" || sup.restartTimer !== null) return;
+  // A child that never reached `ready` counts as a failed start-up (rule `window`); the decision is taken before anything is recorded.
+  const wasStarting = sup.runtime.kind === "starting";
   sup.runtime = { kind: "failing" };
   const observedAt = new Date().toISOString();
   const { requestId, precedingRequestId } = requestContextOf(sup.activity);
   const machine = tickDelaysAtFailure(sup); // Read before the capture: it is the supervisor's lateness at the failure.
-  const planned = planRestart(sup);
+  const planned = planRestart(sup, wasStarting);
   sup.recorder.record("runtime_failure", {
     code,
     message,
@@ -41,6 +46,8 @@ export async function failRuntime(parts: SupervisorParts, code: ObservedFailureC
       ...[...pending].map(({ id, method, tool, path, httpMethod }) => ({ id, method, tool, path, httpMethod })),
       ...links.pendingRequests(),
     ],
+    restart: planned?.decision ?? null,
+    freeze: sup.freeze,
   });
   // Stop only the child we spawned. SIGKILL also covers an event loop that
   // cannot process SIGTERM; it never asks that loop to perform its own rescue.
@@ -121,23 +128,49 @@ function tickDelaysAtFailure(sup: SupervisorState): { supervisorTickDelayMs: num
   return { supervisorTickDelayMs: sup.watchdogDelayMs, maxTickDelayMs: Math.max(0, ...recent) };
 }
 
+/** What the supervisor's rule decided for one failure: the decision of the rule that ran. */
+type PlannedRestart =
+  | { readonly rule: "delays"; readonly decision: RestartDecision }
+  | { readonly rule: "window"; readonly decision: WindowRestartDecision };
+
 /**
- * What the policy decides for a failure seen now (the streak moves with it), else `null` when the supervisor is
- * stopping or runs without restart settings. The delay is whole milliseconds: the line, the timer and `at` agree.
+ * What the rule decides for a failure seen now (its counts move with it), else `null` when the supervisor is
+ * stopping or, under the rule `delays`, runs without restart settings. The delay is whole milliseconds: the line, the
+ * timer and `at` agree.
  */
-function planRestart(sup: SupervisorState): RestartDecision | null {
+function planRestart(sup: SupervisorState, wasStarting: boolean): PlannedRestart | null {
+  if (sup.stopping) return null;
+  if (restartRuleOf(sup.options) === "window") {
+    if (wasStarting) sup.startFailures += 1;
+    return { rule: "window", decision: decideWindowRestart(sup, wasStarting) };
+  }
   const settings = restartSettingsOf(sup.options);
-  if (sup.stopping || settings === null) return null;
+  if (settings === null) return null;
   const decision = decideRestart(sup.streak, sup.clock.now(), settings, Math.random);
   sup.streak = decision.streak;
-  return decision.kind === "restart" ? { ...decision, delayMs: Math.round(decision.delayMs) } : decision;
+  return { rule: "delays", decision: decision.kind === "restart" ? { ...decision, delayMs: Math.round(decision.delayMs) } : decision };
+}
+
+/** The wait before the planned restart, or null when the runtime is not started again. */
+function restartDelayOf(planned: PlannedRestart | null): number | null {
+  if (planned === null) return null;
+  if (planned.rule === "window") return planned.decision.next === "starting" ? planned.decision.delayMs : null;
+  return planned.decision.kind === "restart" ? planned.decision.delayMs : null;
 }
 
 /**
  * The failure's `restart` field and the tail of its message: when the runtime starts again, that it stays down for
- * good, or (no decision: no restart option, or stopping) that it requires a restart. `at` is display only.
+ * good, or (no decision: no restart option, or stopping) that it requires a restart. `at` is display only. A runtime
+ * that stays down for good says `[RUNTIME_STOPPED]` under either rule: the brain reads the mark (`brain/src/runtime-stopped.ts`).
  */
-function restartOutlook(options: McpSupervisorOptions, decision: RestartDecision | null): { restart: RuntimeFailure["restart"]; tail: string } {
+function restartOutlook(options: McpSupervisorOptions, planned: PlannedRestart | null): { restart: RuntimeFailure["restart"]; tail: string } {
+  if (planned?.rule === "window") {
+    const { decision } = planned;
+    const tail = restartSentence(decision);
+    if (decision.next === "none") return { restart: null, tail };
+    return { restart: { attempt: decision.used, of: decision.budget, at: new Date(Date.now() + decision.delayMs).toISOString() }, tail };
+  }
+  const decision = planned?.decision;
   if (decision?.kind === "restart") {
     const at = new Date(Date.now() + decision.delayMs).toISOString();
     return {
@@ -149,7 +182,7 @@ function restartOutlook(options: McpSupervisorOptions, decision: RestartDecision
     const healthyMinutes = Number((restartSettingsOf(options)!.healthyMs / 60_000).toFixed(1));
     return {
       restart: null,
-      tail: `this runtime has been stopped and stays down after ${decision.of} restarts in a row without ${healthyMinutes} min of play: restart the host.`,
+      tail: `[RUNTIME_STOPPED] this runtime has been stopped and stays down after ${decision.of} restarts in a row without ${healthyMinutes} min of play: restart the host.`,
     };
   }
   return { restart: null, tail: "this runtime has been stopped and requires a restart." };
@@ -162,19 +195,25 @@ function restartOutlook(options: McpSupervisorOptions, decision: RestartDecision
 function scheduleRestart(
   sup: SupervisorState,
   code: ObservedFailureCode,
-  decision: RestartDecision | null,
+  planned: PlannedRestart | null,
   failure: RuntimeFailure,
   machine: { supervisorTickDelayMs: number; maxTickDelayMs: number },
   startChild: () => void,
 ): void {
   sup.runtime = { kind: "failed", failure };
-  if (sup.stopping || decision?.kind !== "restart") return;
+  const delayMs = restartDelayOf(planned);
+  if (sup.stopping || planned === null || delayMs === null || failure.restart === null) return;
+  // The rule `window` restarts a stall at once: no wait, so nothing to schedule.
+  if (planned.rule === "window" && delayMs === 0) {
+    startAfterFailure(sup, code, failure, planned, startChild);
+    return;
+  }
   const scheduled = {
     event: "restart_scheduled",
     observedAt: new Date().toISOString(),
-    attempt: decision.attempt,
-    of: decision.of,
-    delayMs: decision.delayMs,
+    attempt: failure.restart.attempt,
+    of: failure.restart.of,
+    delayMs,
     ...machine,
     loadavg: os.loadavg(),
     hostFreeMemMB: Math.round(os.freemem() / 1_048_576), // The OS the host runs in: WSL's under WSL.
@@ -182,23 +221,35 @@ function scheduleRestart(
   const { event: _event, ...recorded } = scheduled;
   sup.recorder.record("runtime_restart_scheduled", recorded);
   printSupervisorLine(sup, scheduled);
+  // Rule `window`: a start-up retry that waits is `starting`, not `failed` (a call meanwhile is answered 503); the dead
+  // child stays as `sup.child` until the retry spawns, and the watchdog and a late exit wait while `restartTimer` is set.
+  if (planned.rule === "window") sup.runtime = { kind: "starting" };
   // Not kept alive by the wait: a process that is otherwise done does not wait to restart a runtime.
-  sup.restartTimer = sup.clock.after(decision.delayMs, () => {
+  sup.restartTimer = sup.clock.after(delayMs, () => {
     sup.restartTimer = null;
     if (sup.stopping) return;
-    startAfterFailure(sup, code, failure, startChild);
+    startAfterFailure(sup, code, failure, planned, startChild);
   }, { unref: true });
 }
 
-/** The restart timer's turn: the runtime is `starting` with fresh liveness clocks, or the supervisor stays failed if the spawn throws. */
-function startAfterFailure(sup: SupervisorState, code: ObservedFailureCode, failure: RuntimeFailure, startChild: () => void): void {
+/** The restart's turn (the timer's, or at once): the runtime is `starting` with fresh liveness clocks, or the supervisor stays failed if the spawn throws. */
+function startAfterFailure(
+  sup: SupervisorState,
+  code: ObservedFailureCode,
+  failure: RuntimeFailure,
+  planned: PlannedRestart,
+  startChild: () => void,
+): void {
   const now = sup.clock.now();
-  sup.recorder.record("runtime_restarted", { after: code, previousPid: sup.child?.pid });
+  // Rule `window`: the window counts the stall restarts from their spawn.
+  if (planned.rule === "window" && planned.decision.after === "stall") sup.restartTimes.push(now);
+  sup.recorder.record("runtime_restarted", { after: code, previousPid: sup.child?.pid, restart: planned.decision });
   sup.runtime = { kind: "starting" };
   sup.lastHeartbeat = now;
   sup.observationResumedAt = now;
   sup.heartbeat = null;
   sup.activity = null;
+  sup.freeze = null;
   try {
     startChild();
   } catch (cause) {
@@ -215,7 +266,7 @@ function stayFailedAfterRestartFailed(sup: SupervisorState, failure: RuntimeFail
     ...failure,
     code: "RUNTIME_RESTART_FAILED",
     observedAt,
-    message: `Starting the runtime again after ${failure.code} failed: ${reason}. Failure observed at ${observedAt}; this runtime has been stopped and requires a restart of the host.`,
+    message: `Starting the runtime again after ${failure.code} failed: ${reason}. Failure observed at ${observedAt}; [RUNTIME_STOPPED] the runtime will not be started again: this runtime has been stopped and requires a restart of the host.`,
     restart: null,
   };
   sup.recorder.record("runtime_restart_failed", { after: failure.code, reason });

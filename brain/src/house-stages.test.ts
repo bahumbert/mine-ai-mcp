@@ -69,7 +69,7 @@ test("a build by template builds that template and remembers it by id and family
   const runtime = new FakeRuntime();
   standingWith(runtime, SMALL_MEDIEVAL);
   const result = await runStep(rondavel(), contextFor(runtime, { remember: (place) => places.push(place) }));
-  assert.match(detailOf(result), /^built a rondavel, door at -?\d+ 64 -?\d+ facing north; the build is complete: nothing of it is left to build$/u);
+  assert.match(detailOf(result), /^built a rondavel, door at x=-?\d+ y=64 z=-?\d+ facing north; the build is complete: nothing of it is left to build$/u);
   assert.deepEqual(places[0]!.house, { template: "rondavel", family: "africa", door: { x: 0, y: 64, z: 2 }, facing: "north", materials: {}, dimension: "minecraft:overworld" });
 });
 
@@ -138,8 +138,8 @@ async function floorBuilt(runtime: FakeRuntime) {
 test("a resumed stage bills the cells not yet right; a failed read bills the whole stage; a body that is down is thrown, not a failed read", async () => {
   const bodyDown = () => new BodyDown({ at: new Date(Date.now() + 30_000).toISOString(), attempt: 1, of: 6 }, new Error("[RUNTIME_UNRESPONSIVE] gone"));
   const cases: { name: string; read: "world" | Error; says: RegExp | null }[] = [
-    { name: "half of the walls stand", read: "world", says: /^stages 2-2 of 4 of the rondavel are built .*: the roof \(stage 3\) needs.*; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u },
-    { name: "the read fails", read: new Error("the box could not be read"), says: /^missing .* for stage 2 of 4 \(walls\) of a rondavel .*; or choose another house \(\{"skill":"abandon_house"\} gives this one up\)$/u },
+    { name: "half of the walls stand", read: "world", says: /^stages 2-2 of 4 of the rondavel are built .*: the roof \(stage 3\) needs.*; or choose another house \(\{"skill":"abandon_house"\} gives this one up\); resumed your unfinished rondavel[^;]*$/u },
+    { name: "the read fails", read: new Error("the box could not be read"), says: /^missing .* for stage 2 of 4 \(walls\) of a rondavel .*; or choose another house \(\{"skill":"abandon_house"\} gives this one up\); resumed your unfinished rondavel[^;]*$/u },
     { name: "the body is down", read: bodyDown(), says: null },
   ];
   for (const { name, read, says } of cases) {
@@ -164,7 +164,7 @@ test("an old note resumes its classic house: no template in it, its kind names m
   const site = { door: { x: 5, y: 64, z: 0 }, facing: "north" as const };
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: { kind: "small medieval house", site, part: 3, prepared: true, materials: {} } };
   const result = await runStep(stepSchema.parse({ skill: "build", size: "small" }), contextFor(runtime, { building }));
-  assert.match(detailOf(result), /^built a small medieval house, door at 5 64 0 facing north; the build is complete: nothing of it is left to build$/u, "at its own door, not a new site behind the bot");
+  assert.match(detailOf(result), /^built a small medieval house, door at x=5 y=64 z=0 facing north; the build is complete: nothing of it is left to build; resumed your unfinished small medieval house$/u, "at its own door, not a new site behind the bot");
   assert.equal(building.unfinished, null);
 });
 
@@ -179,18 +179,29 @@ test("a bot standing inside a big house far from its door resumes it", async () 
   runtime.snapshot = { ...runtime.snapshot, position: { x: far.x + 0.5, y: 64, z: far.z + 0.5 } };
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: { kind: "medium medieval house", site, part: 1, prepared: true, materials: {} } };
   const result = await runStep(stepSchema.parse({ skill: "build", size: "medium" }), contextFor(runtime, { building }));
-  assert.match(detailOf(result), /door at 0 64 0 facing north/u, `resumed where it stands: ${detailOf(result)}`);
+  assert.match(detailOf(result), /door at x=0 y=64 z=0 facing north/u, `resumed where it stands: ${detailOf(result)}`);
 });
 
-test("a new house over an unfinished record says the old one is no longer tracked and where its area stays, whichever way the step ends; a gone template is no house to go on with", async () => {
+// The record keeps one unfinished house behind the one being built (`previous`): a new house elsewhere holds the old
+// note and gives it back when it is finished, and only a note pushed out of that one level is said "no longer tracked".
+test("a new house over an unfinished record keeps the old one behind it, whichever way the step ends; the note that leaves the record is said no longer tracked, with where its area stays", async () => {
   const door = { x: 40, y: 64, z: 40 };
   const around = { regionId: 5, owner: "self", label: "rondavel", min: { x: door.x - 3, y: 63, z: door.z - 3 }, max: { x: door.x + 3, y: 72, z: door.z + 3 } };
-  const cases = [
-    { name: "built", unfinished: { kind: "rondavel", template: "rondavel", site: { door, facing: "north" as const }, part: 1, prepared: true, materials: {} }, area: true, failBuild: false, status: "done", says: /^built a small medieval house.*your unfinished rondavel at 40 64 40 is no longer tracked; its area #5 stays protected until released/u },
-    { name: "a part fails", unfinished: { kind: "rondavel", template: "rondavel", site: { door, facing: "north" as const }, part: 1, prepared: true, materials: {} }, area: true, failBuild: true, status: "failed", says: /stopped at part 1\/\d+.*your unfinished rondavel at 40 64 40 is no longer tracked; its area #5 stays protected/u },
-    { name: "its template is gone", unfinished: { kind: "gone house", template: "gone", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" as const }, part: 3, prepared: true, materials: {} }, area: false, failBuild: false, status: "done", says: /your unfinished gone house at 0 64 2 is no longer tracked; the build is complete: nothing of it is left to build$/u },
-  ] as const;
-  for (const { name, unfinished, area, failBuild, status, says } of cases) {
+  const rondavelNote = { kind: "rondavel", template: "rondavel", site: { door, facing: "north" as const }, part: 1, prepared: true, materials: {} };
+  const goneNote = { kind: "gone house", template: "gone", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" as const }, part: 3, prepared: true, materials: {} };
+  const hanokNote = { kind: "hanok", template: "hanok", site: { door: { x: -40, y: 64, z: -40 }, facing: "north" as const }, part: 1, prepared: true, materials: {}, previous: rondavelNote };
+  const tracked = /is no longer tracked/u;
+  const cases: { name: string; unfinished: UnfinishedHouse; area: boolean; failBuild: boolean; status: string; says: RegExp; never?: RegExp; kept: (note: UnfinishedHouse | null) => string | undefined }[] = [
+    { name: "built", unfinished: rondavelNote, area: true, failBuild: false, status: "done", says: /^built a small medieval house/u, never: tracked, kept: (note) => note?.kind },
+    { name: "a part fails", unfinished: rondavelNote, area: true, failBuild: true, status: "failed", says: /stopped at part 1\/\d+/u, never: tracked, kept: (note) => note?.previous?.kind },
+    // A note whose template is gone cannot be planned, so no new house takes its place: it is kept like any other.
+    { name: "its template is gone", unfinished: goneNote, area: false, failBuild: false, status: "done", says: /; the build is complete: nothing of it is left to build$/u, never: tracked, kept: (note) => note?.kind },
+    // Two notes deep, the new house stopped: the one behind the replaced note leaves the record, and the result says so.
+    { name: "the note behind leaves", unfinished: hanokNote, area: true, failBuild: true, status: "failed", says: /stopped at part 1\/\d+.*your unfinished rondavel at 40 64 40 is no longer tracked; its area #5 stays protected until released/u, kept: (note) => note?.previous?.kind },
+    // Built to its end in the same step, the replaced note comes back whole, the note behind it too: nothing left the record.
+    { name: "two notes deep, built", unfinished: hanokNote, area: true, failBuild: false, status: "done", says: /^built a small medieval house/u, never: tracked, kept: (note) => (note?.previous?.kind === "rondavel" ? note.kind : undefined) },
+  ];
+  for (const { name, unfinished, area, failBuild, status, says, never, kept } of cases) {
     const runtime = new FakeRuntime();
     standingWith(runtime, SMALL_MEDIEVAL);
     if (area) runtime.areas.push(around);
@@ -199,6 +210,8 @@ test("a new house over an unfinished record says the old one is no longer tracke
     const result = await runStep(stepSchema.parse({ skill: "build", template: "medieval-small" }), contextFor(runtime, { building, self: "self" }));
     assert.equal(result.status, status, `${name}: ${detailOf(result)}`);
     assert.match(detailOf(result), says, name);
+    if (never !== undefined) assert.doesNotMatch(detailOf(result), never, name);
+    assert.equal(kept(building.unfinished), unfinished.kind, `${name}: the replaced note is still in the record`);
   }
 });
 
@@ -222,8 +235,8 @@ async function unfinishedFar(runtime: FakeRuntime, extra: Partial<SkillContext> 
   const record = building.unfinished!;
   runtime.snapshot = { ...runtime.snapshot, inventory, position: FAR_AWAY };
   runtime.walkOnNavigate = true;
-  /** The x of the min corner of every protection box asked so far. */
-  const protections = () => runtime.submitted.filter((call) => call.tool === "protect_region").map((call) => (call.input as { min: { x: number } }).min.x);
+  /** The x of the min corner of every protection box asked so far (of the centre, for a home plot: level 6 reserves one first). */
+  const protections = () => runtime.submitted.filter((call) => call.tool === "protect_region").map((call) => { const { min, centre } = call.input as { min?: { x: number }; centre?: { x: number } }; return (min ?? centre!).x; });
   return { context, building, stopped, plan, record, protections };
 }
 /** The kinds the bill holds from stage `stage` on: what a walk to the site keeps (`keep_items`). */
@@ -273,8 +286,10 @@ test("a far build with the first stage's blocks carried starts the new house: th
   runtime.snapshot = { ...runtime.snapshot, inventory: asInventory(newPlan.stageBill(newPlan.stages[0]!)) };
   const result = await runStep(stepSchema.parse({ skill: "build", template: "japanese-medium" }), context);
   assert.equal(result.status, "done", detailOf(result));
-  assert.match(detailOf(result), new RegExp(`your unfinished ${JAPANESE.kind} at -18 76 -7 is no longer tracked$|is no longer tracked; its area #\\d+ stays protected`, "u"));
+  // The far house is kept behind the new one (one level): it left no record, so nothing is said "no longer tracked".
+  assert.doesNotMatch(detailOf(result), /is no longer tracked/u);
   assert.equal(building.unfinished?.site.door.x, 251, "the record is the new house's");
+  assert.equal(building.unfinished?.previous?.site.door.x, FAR_DOOR.x, "the far house is kept behind it");
 });
 
 test("a different template's unfinished house is named too, and a build with no unfinished house adds no note", async () => {
@@ -315,7 +330,7 @@ test("a site that cannot be reached or prepared ends with the step that tries ag
   unreached.failNext.navigate = { error: "no route" };
   const reach = await runStep(stepSchema.parse({ skill: "build", template: "rondavel", x: 5, y: 64, z: 5 }), contextFor(unreached, { building: { unfinished: null } }));
   assert.equal(reach.status, "failed");
-  assert.match(detailOf(reach), /^could not reach the site of a rondavel at 5 64 5: no route; \{"skill":"build","template":"rondavel","x":5,"y":64,"z":5,"own":true\} tries again$/u);
+  assert.match(detailOf(reach), /^could not reach the site of a rondavel at x=5 y=64 z=5: no route; \{"skill":"build","template":"rondavel","x":5,"y":64,"z":5,"own":true\} tries again$/u);
   const unprepared = new FakeRuntime();
   standingWith(unprepared, FLOOR_BILL);
   unprepared.world.set("-4,64,0", "grass_block");
@@ -531,7 +546,7 @@ test("a walk that fails in deep water is not walked again", async () => {
   const result = await runStep(step, context);
   assert.equal(keeps.length, 1);
   assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /^could not reach the site of a small medieval house at 0 64 2: \[NAVIGATION_DEEP_WATER\]/u);
+  assert.match(detailOf(result), /^could not reach the site of a small medieval house at x=0 y=64 z=2: \[NAVIGATION_DEEP_WATER\]/u);
 });
 
 /**

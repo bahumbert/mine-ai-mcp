@@ -1,5 +1,5 @@
 import type { Bot } from "mineflayer";
-import { guardObservedWrite, recordEvent, type SqlBotData } from "../bot-data/index.js";
+import { guardObservedWrite, recordEvent, type BotDataPoster } from "../bot-data/index.js";
 import { EQUIPMENT_SLOTS, OFF_HAND_SLOT } from "../world/equipment-slots.js";
 
 type Stack = { slot: number; name: string; used: number; maximum: number; warned: boolean };
@@ -8,7 +8,7 @@ const worn = { [EQUIPMENT_SLOTS.head]: "head", [EQUIPMENT_SLOTS.torso]: "chest",
 const breakSlots: Record<number, number> = { 48: OFF_HAND_SLOT, 49: EQUIPMENT_SLOTS.head, 50: EQUIPMENT_SLOTS.torso, 51: EQUIPMENT_SLOTS.legs, 52: EQUIPMENT_SLOTS.feet };
 
 /** Low-volume inventory notices, independent of which action owns the bot. */
-export function observeEquipmentEvents(bot: Bot, data: SqlBotData): () => void {
+export function observeEquipmentEvents(bot: Bot, data: BotDataPoster): () => void {
   const guarded = guardObservedWrite("equipment-events");
   let stacks: Stack[] = [];
   let pending = false;

@@ -197,7 +197,7 @@ test("level_area with a cell it may not dig in a part goes on to ever new parts,
     const record: StepRecord = { step: "level the zone", outcome: "done", detail: result.detail ?? "", ...(result.goesOn !== undefined && { goesOn: result.goesOn }) };
     steps.push(record);
     carried.push("shovel:1");
-    assert.equal(loopVerdict(state, record, "level_area", { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 }), null, `step ${step + 1} is no loop`);
+    assert.equal(loopVerdict(state, record, "level_area", { maxSameStepInARow: 3, maxSkillFailuresInARow: 6, maxFruitlessExplores: 4 }), null, `step ${step + 1} is no loop`);
     applyBuilds(runtime, refused);
     if (result.goesOn === undefined) break;
   }

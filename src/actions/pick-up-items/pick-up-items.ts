@@ -14,6 +14,7 @@ import {
   type SqlBotData,
   snapshotInventory,
 } from '../../bot-data/index.js';
+import {waitForStore} from '../../bot-data/store-wait.js';
 import {createMovements, type NavigationRuntime, nearGoal} from '../../navigation/index.js';
 import {prepareBotForMovement} from '../../session/prepare-body.js';
 import type {ObserveRequest} from '../../session/request.js';
@@ -42,7 +43,7 @@ interface Target {
   collectedEvent: boolean
 }
 /** The death whose pile a recovery goes to, with its status fields (cause, age, visit mark). */
-type Pile = NonNullable<ReturnType<typeof readDeathStatus>['lastDeath']>;
+type Pile = NonNullable<Awaited<ReturnType<typeof readDeathStatus>>['lastDeath']>;
 interface State {
   center: Point|null;
   radius: number;
@@ -113,9 +114,9 @@ function nothingLostRefusal(last: DeathRecord, reason: NothingLostReason, beyond
 }
 
 /** Picks the pile a recovery goes to (the last death, else the newest earlier one in reach) and refuses when none. */
-function initialise(bot: Bot, data: SqlBotData, request: PickUpItemsRequest, state: State): string|null {
+async function initialise(bot: Bot, data: SqlBotData, request: PickUpItemsRequest, state: State): Promise<string|null> {
   if (state.center) return null;
-  const status = request.recoverDeathItems ? readDeathStatus(data, bot.username, bot.time?.age) : null;
+  const status = request.recoverDeathItems ? await readDeathStatus(data, bot.username, bot.time?.age) : null;
   const last = status?.lastDeath ?? null;
   const inventory = snapshotInventory(bot);
   const trip = last && status ? pileToRecover(last, status.recentDeaths, inventory, bot.entity.position, bot.game.dimension) : null;
@@ -342,26 +343,32 @@ function begin(
     currentTargetDistance: null,
     frozen: false
   };
-  const refusal = initialise(bot, data, request, state);
   const observeLoaded = () => addObservedTargets(state, scan(bot, discarded.ignored(), request, state.center!, state.radius));
   const collected: BotEvents['playerCollect'] = (collector, item) => {
     if (collector.id !== bot.entity.id) return;
     const target = state.targets.find(candidate => candidate.id === item.id);
     if (target) target.collectedEvent = true;
   };
-  if (!refusal) {
-    observeLoaded();
-    bot.on('entitySpawn', observeLoaded);
-    bot.on('entityUpdate', observeLoaded);
-    bot.on('itemDrop', observeLoaded);
-    bot.on('playerCollect', collected);
-    lifetime.addEventListener('abort', () => {
-      bot.off('entitySpawn', observeLoaded);
-      bot.off('entityUpdate', observeLoaded);
-      bot.off('itemDrop', observeLoaded);
-      bot.off('playerCollect', collected);
-    }, {once: true});
-  }
+  // The pile read is one bot-data operation, so it is awaited: the scan and the listeners start once, with the first
+  // run (`begin` stays synchronous, the RequestExecution contract), and a later attempt reuses the same answer.
+  let prepared: Promise<string|null> | null = null;
+  const prepare = (): Promise<string|null> => prepared ??= initialise(bot, data, request, state).then((refusal) => {
+    // An abort during the read means no listener may be attached: an already-aborted signal never fires its 'abort'.
+    if (!refusal && !lifetime.aborted) {
+      observeLoaded();
+      bot.on('entitySpawn', observeLoaded);
+      bot.on('entityUpdate', observeLoaded);
+      bot.on('itemDrop', observeLoaded);
+      bot.on('playerCollect', collected);
+      lifetime.addEventListener('abort', () => {
+        bot.off('entitySpawn', observeLoaded);
+        bot.off('entityUpdate', observeLoaded);
+        bot.off('itemDrop', observeLoaded);
+        bot.off('playerCollect', collected);
+      }, {once: true});
+    }
+    return refusal;
+  });
   observe(() => ({
             baseline: {...before},
             checkpoint: {
@@ -377,6 +384,8 @@ function begin(
             }
           }));
   return async (context: ActionContext): Promise<PickUpItemsResult> => {
+    // The pile read is shared by the next attempt (`prepared`): only this wait is cut by the cancel.
+    const refusal = await waitForStore(prepare(), context.signal, 'read');
     if (refusal) return {status: 'failed', error: refusal, pickup: evidence(bot, request, before, state)};
     const routeFailure = await approach(bot, navigation, state, context.signal);
     if (routeFailure) return {status: 'failed', error: routeFailure, pickup: evidence(bot, request, before, state)};

@@ -145,7 +145,7 @@ test("three waits in which the player never moved end the order by the loop rule
     assert.equal(result.status, "done");
     records.push({ step: describeStep(WAIT), outcome: "done", detail: result.status === "done" ? result.detail : "" });
   }
-  const verdictAfter = (sends: number) => loopVerdict({ steps: records.slice(0, sends), carried: records.slice(0, sends).map(() => "cobblestone:41"), failing: { skill: "", count: 0 } }, records[sends - 1]!, "wait", { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 });
+  const verdictAfter = (sends: number) => loopVerdict({ steps: records.slice(0, sends), carried: records.slice(0, sends).map(() => "cobblestone:41"), failing: { skill: "", count: 0 } }, records[sends - 1]!, "wait", { maxSameStepInARow: 3, maxSkillFailuresInARow: 6, maxFruitlessExplores: 4 })?.text ?? null;
   assert.equal(verdictAfter(2), null);
   assert.equal(verdictAfter(3), "wait up to 30 s for Tester to move changed nothing 3 times in a row: waited 30 s: Tester did not move (at 6 69 -14)");
 });

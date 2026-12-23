@@ -56,6 +56,7 @@ test("an empty camp returns observation_exhausted after one return and a finite 
   // The away wait (15 ms = 1 tick: the packet at +40 ticks, 2 000 ms), the return, then the wait at the spawner (the same).
   const result = await f.clock.settle(waiting, 10_000, SLICE_MS);
   assert.equal(result?.termination, "observation_exhausted");
+  assert.match(result?.reason ?? "", /within the requested wait at the spawner\. Hunt somewhere else, or wait and hunt again\.$/u);
   assert.equal(f.routes(), 1);
   assert.ok(f.camp.snapshot.observationUntil);
 });

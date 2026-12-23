@@ -1,0 +1,33 @@
+template: ../../../templates/flat-single-action.yaml
+name: measure-step-speed-flat
+tags: [reliability]
+description: >-
+  Measurement, not a gate (plan 2026-12-14-armour-and-flight B3, spec D6): one bot walks a flat roofed stone tunnel 3 blocks wide
+  and 3 high, 75 long, with no mob. The driver records each tick's speed and world age beside the step kind and reports the
+  speed per kind. Passes when the target is reached.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/step-speed-trace.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -60 -64 80 -40 64 air"
+setup:
+  - "difficulty normal"
+  - "fill -13 -60 -4 63 -56 4 stone"
+  - "fill -12 -60 -1 62 -58 1 air"
+players:
+  - { name: Actor, pos: [0.5, -60, 0.5], op: true, inventory: [] }
+params:
+  target: [55, -60, 0]
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

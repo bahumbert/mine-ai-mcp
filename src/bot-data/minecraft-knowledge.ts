@@ -1,5 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import type { Bot } from "mineflayer";
+import { defineBotDataOperation } from "./bot-data-operations.js";
 import type { SqlBotData } from "./sql-bot-data.js";
 
 type KnowledgeCell = string | number | null;
@@ -10,22 +11,36 @@ interface KnowledgeColumn {
   readonly type: KnowledgeColumnType;
 }
 
-/** Install this Minecraft version's disposable knowledge beside stored bot data. */
-export function installMinecraftKnowledge(data: SqlBotData, source: Bot["registry"]): void {
-  data.withWritableDatabase((database) => {
-    attachMinecraftKnowledge(database, source);
-    installDataDictionary(database);
-  }, { name: "installMinecraftKnowledge" });
+/** One derived table, built on the caller's thread: plain data, so a store worker takes it as an operation's args. */
+export interface KnowledgeTable {
+  readonly name: string;
+  readonly columns: readonly KnowledgeColumn[];
+  readonly rows: readonly (readonly KnowledgeCell[])[];
 }
 
-/** Attach and atomically populate the disposable `knowledge` database directly from the connected registry. */
-export function attachMinecraftKnowledge(database: DatabaseSync, source: Bot["registry"]): void {
+/** Writes the tables into the disposable `knowledge` database and publishes the dictionary; a replacement worker replays it. */
+export const installMinecraftKnowledgeOp = defineBotDataOperation<readonly KnowledgeTable[], void>(
+  "install-minecraft-knowledge",
+  (database, tables) => {
+    attachKnowledgeTables(database, tables);
+    installDataDictionary(database);
+  },
+  { kind: "setup", replayOnReopen: true },
+);
+
+/** Install this Minecraft version's disposable knowledge beside stored bot data; the tables are built on this thread. */
+export async function installMinecraftKnowledge(data: SqlBotData, source: Bot["registry"]): Promise<void> {
+  await data.run(installMinecraftKnowledgeOp, buildMinecraftKnowledge(source));
+}
+
+/** Attach and atomically write built tables: one transaction, and the attachment is detached again when it fails. */
+export function attachKnowledgeTables(database: DatabaseSync, tables: readonly KnowledgeTable[]): void {
   if (database.isTransaction) throw new Error("Minecraft knowledge cannot be attached inside a transaction.");
 
   database.exec("ATTACH DATABASE ':memory:' AS knowledge");
   try {
     database.exec("BEGIN IMMEDIATE");
-    populateMinecraftKnowledge(database, source);
+    writeKnowledgeTables(database, tables);
     database.exec("COMMIT");
   } catch (error) {
     if (database.isTransaction) database.exec("ROLLBACK");
@@ -64,12 +79,14 @@ export function installDataDictionary(database: DatabaseSync): void {
   `);
 }
 
-function populateMinecraftKnowledge(database: DatabaseSync, source: Bot["registry"]): void {
+/** Derive every knowledge table from the connected registry, on the caller's thread: a bad registry throws here, before any write. */
+export function buildMinecraftKnowledge(source: Bot["registry"]): KnowledgeTable[] {
   const registry = (source || {}) as unknown as Record<string, unknown>;
   const seenTableNames = new Set<string>();
+  const tables: KnowledgeTable[] = [];
 
   if (isRecord(registry.version)) {
-    createAndPopulateTable(database, "source", [registry.version], seenTableNames);
+    tables.push(buildKnowledgeTable("source", [registry.version], seenTableNames));
   }
 
   for (const [property, value] of Object.entries(registry)) {
@@ -79,21 +96,21 @@ function populateMinecraftKnowledge(database: DatabaseSync, source: Bot["registr
     if (!property.endsWith("Array") && Array.isArray(registry[`${property}Array`])) continue;
 
     const records = value.every(isRecord) ? value : value.map((entry) => ({ value: entry }));
-    createAndPopulateTable(database, tableName(property), records, seenTableNames);
+    tables.push(buildKnowledgeTable(tableName(property), records, seenTableNames));
   }
 
   const recipes = recipeRows(registry.recipes);
   if (recipes.length > 0) {
-    createAndPopulateTable(database, "recipes", recipes, seenTableNames);
+    tables.push(buildKnowledgeTable("recipes", recipes, seenTableNames));
   }
+  return tables;
 }
 
-function createAndPopulateTable(
-  database: DatabaseSync,
+function buildKnowledgeTable(
   name: string,
   records: readonly Record<string, unknown>[],
   seenTableNames: Set<string>,
-): void {
+): KnowledgeTable {
   if (seenTableNames.has(name)) {
     throw new TypeError(`Duplicate knowledge table ${name}.`);
   }
@@ -114,16 +131,23 @@ function createAndPopulateTable(
     type: columnType(records.map((row) => row[key])),
   }));
 
-  const tableIdentifier = quote(name);
-  const definitions = columns.map((column) => `${quote(column.name)} ${column.type}`).join(", ");
-  database.exec(`CREATE TABLE knowledge.${tableIdentifier} (${definitions}) STRICT`);
+  const rows = records.map((record) => sourceKeys.map((key, index) => cell(record[key], columns[index].type)));
+  return { name, columns, rows };
+}
 
-  if (records.length === 0) return;
-  const placeholders = columns.map(() => "?").join(", ");
-  const insert = database.prepare(`INSERT INTO knowledge.${tableIdentifier} VALUES (${placeholders})`);
-  for (const record of records) {
-    const rowValues = sourceKeys.map((key, index) => cell(record[key], columns[index].type));
-    insert.run(...rowValues);
+/** Create and fill each built table inside the caller's transaction; the SQL is the one the tables were always written with. */
+function writeKnowledgeTables(database: DatabaseSync, tables: readonly KnowledgeTable[]): void {
+  for (const table of tables) {
+    const tableIdentifier = quote(table.name);
+    const definitions = table.columns.map((column) => `${quote(column.name)} ${column.type}`).join(", ");
+    database.exec(`CREATE TABLE knowledge.${tableIdentifier} (${definitions}) STRICT`);
+
+    if (table.rows.length === 0) continue;
+    const placeholders = table.columns.map(() => "?").join(", ");
+    const insert = database.prepare(`INSERT INTO knowledge.${tableIdentifier} VALUES (${placeholders})`);
+    for (const row of table.rows) {
+      insert.run(...row);
+    }
   }
 }
 

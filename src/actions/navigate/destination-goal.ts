@@ -9,7 +9,7 @@ import { nearGoal, nearXzGoal, type Goal } from "../../navigation/index.js";
 import { navigateOutcomes } from "./contract.js";
 import type { NavigateLeg } from "./navigate.js";
 import { ambiguousDestination, arrivalOffDoors, arrivalOutsideCaves, besideFilledCell, NO_STANDABLE_SURFACE } from "./open-floor.js";
-import { walkLegDistance, walkWindowOf } from "./slow-walk.js";
+import { takeWalkBaseline } from "./slow-walk.js";
 import { SHORE_SEARCH_RADIUS, shoreNear, standable, surfaceAt } from "./target-ground.js";
 
 /**
@@ -61,7 +61,7 @@ function resolveSurfaceDestination(leg: NavigateLeg, surface: NonNullable<Return
     if ("refusal" in chosen) return { kind: "invalid", observation: chosen.refusal };
     leg.destination = chosen.cell;
     narrowToHouseFloor(leg);
-    walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
+    takeWalkBaseline(leg);
     return null;
   }
   const shore = shoreNear(bot, request);
@@ -72,6 +72,6 @@ function resolveSurfaceDestination(leg: NavigateLeg, surface: NonNullable<Return
   }
   leg.destination = { x: shore.x, y: ground.y + 1, z: shore.z };
   narrowToHouseFloor(leg);
-  walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
+  takeWalkBaseline(leg);
   return null;
 }

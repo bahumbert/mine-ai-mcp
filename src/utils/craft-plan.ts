@@ -30,6 +30,11 @@ export interface CraftPlanEvidence {
   readonly missingMaterials: CraftMaterial[];
   readonly requiresCraftingTable: boolean;
   readonly tree: string;
+  /**
+   * With a `planner_failed` or `uncraftable` status: the ingredients of the recipes the planner could not plan, in recipe
+   * order, each once (what to get to unblock the plan). Absent when there are none.
+   */
+  readonly ingredients?: readonly string[];
 }
 
 type MineflayerRecipe = ReturnType<Bot["recipesAll"]>[number];
@@ -61,6 +66,14 @@ export interface CraftPlanOptions {
    * last (run 10: a stone pickaxe planned cobbled_deepslate, which nobody had seen, over cobblestone).
    */
   readonly seen?: (item: string) => SeenSource;
+  /**
+   * Whether an item grows only from a planted crop (wheat: no block drops it but the ripe crop). With `gatheredAsItself`
+   * this lets a seen storage block of such an item stand as the missing leaf of a recipe loop (a hay bale for wheat, bread):
+   * the player breaks the bale and crafts the wheat back. Both absent: a loop stays a loop.
+   */
+  readonly cropOnly?: (item: string) => boolean;
+  /** Whether breaking the item's own block drops that item (a hay bale drops itself; the loot tables say). */
+  readonly gatheredAsItself?: (item: string) => boolean;
 }
 
 interface PlanningState {
@@ -76,6 +89,8 @@ interface PlanningState {
   readonly avoid: ReadonlySet<number>;
   /** Item id -> how much of it the explored world has, when the caller knows; shared, never copied. */
   readonly seen: ((itemId: number) => SeenSource) | null;
+  /** The caller's crop data by item name (see `CraftPlanOptions`); shared, never copied. */
+  readonly cropData: { readonly cropOnly: (item: string) => boolean; readonly gatheredAsItself: (item: string) => boolean } | null;
 }
 
 type ItemSource =
@@ -116,6 +131,7 @@ function copyState(state: PlanningState): PlanningState {
     prefer: state.prefer,
     avoid: state.avoid,
     seen: state.seen,
+    cropData: state.cropData,
   };
 }
 
@@ -178,6 +194,8 @@ function isBetterCandidate(candidate: PlannedCandidate, current: PlannedCandidat
  * item already being planned above it is a loop and is skipped; when every recipe of an ingredient loops back to that
  * ingredient itself (iron ingots only craft out of nuggets and blocks made of ingots), it is a missing material, as an
  * item without any recipe is. A requested item itself never is (coal only crafts out of coal: it is not craftable).
+ * One more exception: a seen block of an item that every loop returns to crop-only items (a hay bale for wheat) is a
+ * missing leaf too, so it is gathered and crafted back (`isSeenStorageOfCrops`).
  */
 function planNeededItem(
   bot: Bot,
@@ -272,8 +290,20 @@ function planNeededItem(
 
   if (best !== null) return best;
   loopsTo.delete(itemId);
-  if (loopsTo.size === 0 && ancestors.size > 0) return missingLeaf();
+  if (ancestors.size > 0 && (loopsTo.size === 0 || isSeenStorageOfCrops(bot, state, itemId, loopsTo))) return missingLeaf();
   return { cycle: loopsTo.size > 0 ? loopsTo : new Set([itemId]) };
+}
+
+/**
+ * An item whose every recipe loops back to crop-only items (a hay bale is made of wheat; wheat only grows from a
+ * crop) and whose block is seen and drops itself: gathering it is the way out of the loop, so it is a missing leaf.
+ * Coal and iron do not qualify: the items their loops return to are not crop-only (an ore drops coal; no planted crop
+ * drops an iron ingot).
+ */
+function isSeenStorageOfCrops(bot: Bot, state: PlanningState, itemId: number, loopsTo: ReadonlySet<number>): boolean {
+  const { cropData, seen } = state;
+  if (cropData === null || loopsTo.size === 0 || (seen?.(itemId).count ?? 0) <= 0) return false;
+  return cropData.gatheredAsItself(itemName(bot, itemId)) && [...loopsTo].every((id) => cropData.cropOnly(itemName(bot, id)));
 }
 
 function materials(bot: Bot, counts: ReadonlyMap<number, number>): CraftMaterial[] {
@@ -338,6 +368,16 @@ function evidence(
   };
 }
 
+/** Adds the names of the items the recipes take, in recipe order; a name already in the set keeps its place. */
+function addIngredientNames(bot: Bot, recipes: readonly MineflayerRecipe[], into: Set<string>): void {
+  for (const recipe of recipes) for (const ingredient of recipeInputs(recipe)) into.add(itemName(bot, ingredient.id));
+}
+
+/** Adds the ingredients a blocked plan names to its evidence, when there are any. */
+function withIngredients(plan: CraftPlanEvidence, ingredients: ReadonlySet<string>): CraftPlanEvidence {
+  return ingredients.size === 0 ? plan : { ...plan, ingredients: [...ingredients] };
+}
+
 /**
  * Plan an all-or-nothing crafting batch without mutating the bot.
  * Earlier targets reserve their requested output while intermediate surplus
@@ -367,6 +407,7 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
     prefer,
     avoid,
     seen,
+    cropData: options.cropOnly && options.gatheredAsItself ? { cropOnly: options.cropOnly, gatheredAsItself: options.gatheredAsItself } : null,
     available,
     craftedSurplus: new Map(),
     required: new Map(),
@@ -377,9 +418,11 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
   const plannedTargets: PlannedTarget[] = [];
   const uncraftable: string[] = [];
   const plannerFailures: string[] = [];
+  const blockedIngredients = new Set<string>();
 
   for (const target of targets) {
-    if (state.recipes(target.id).length === 0) {
+    const recipes = state.recipes(target.id);
+    if (recipes.length === 0) {
       uncraftable.push(target.name);
       plannedTargets.push({ target });
       continue;
@@ -388,6 +431,7 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
     const planned = planNeededItem(bot, state, target.id, target.count, new Set(), false);
     if ("cycle" in planned) {
       plannerFailures.push(target.name);
+      addIngredientNames(bot, recipes, blockedIngredients);
       plannedTargets.push({ target });
       continue;
     }
@@ -399,14 +443,14 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
     return {
       kind: "uncraftable",
       items: uncraftable,
-      plan: evidence(bot, "uncraftable", state, plannedTargets),
+      plan: withIngredients(evidence(bot, "uncraftable", state, plannedTargets), blockedIngredients),
     };
   }
   if (plannerFailures.length > 0) {
     return {
       kind: "planner_failed",
       items: plannerFailures,
-      plan: evidence(bot, "planner_failed", state, plannedTargets),
+      plan: withIngredients(evidence(bot, "planner_failed", state, plannedTargets), blockedIngredients),
     };
   }
   if (state.missing.size > 0) {

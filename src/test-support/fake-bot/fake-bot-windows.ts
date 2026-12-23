@@ -25,7 +25,7 @@ type WindowApi = Pick<
   "clickWindow" | "consume" | "closeWindow" | "putAway" | "putSelectedItemRange" | "transfer" | "moveSlotItem" | "openBlock" | "openContainer" | "openChest" | "openDispenser" | "openFurnace" | "updateHeldItem"
 > & {
   /** `inventory.js`'s own steps `craft.js` calls (patched, outside the public types): the block use without its look, and the full window sync. */
-  _sendBlockUse: (block: unknown) => void;
+  _sendBlockUse: (block: unknown, direction?: unknown) => void;
   _syncWindow: (window: unknown, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -183,7 +183,7 @@ export function attachFakeWindows(
     openDispenser: async (...args) => predicted(await api().openDispenser(...args)),
     openFurnace: async (...args) => predicted(await api().openFurnace(...args)),
     updateHeldItem: () => api().updateHeldItem(),
-    _sendBlockUse: (block) => api()._sendBlockUse(block),
+    _sendBlockUse: (block, direction) => api()._sendBlockUse(block, direction),
     _syncWindow: (window, signal) => api()._syncWindow(window, signal),
   };
   Object.assign(bot, forwarded);

@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+
+name: hunt-met-unsafe-handoff
+tags: [regression]
+description: >-
+  A NoAI sheep stands in a 3-deep water pool, the bot on the ground at its edge with an iron sword and 8 cooked beef and no
+  blocks. collect_mob_drop for one white wool meets its count, and the handoff after the count is unsafe (the combat response
+  is constrained). A met hunt is succeeded: the code [HUNT_UNSAFE_HANDOFF] is in afterGoal, and the step's answer is the
+  only place it is read. On the code before the met-goal rule (plan 2026-12-20-goal-met-reads-done Task 2) the same hunt
+  answered partial with the same text in its error (8 of 8 runs, Task 7a probe).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated.
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+
+setup:
+  - "fill 3 -63 -3 9 -61 3 water"
+
+entities:
+  - { type: sheep, pos: [6.5, -61.5, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Color:0b}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [1.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: cooked_beef, count: 8 }
+
+params:
+  action: collect_mob_drop
+  input:
+    mob_name: sheep
+    drop_name: white_wool
+    count: 1
+  expect:
+    status: succeeded
+    afterGoalContains: "[HUNT_UNSAFE_HANDOFF]"
+
+# Measured on the shared daemon (2026-12-20, implementer, --repeat 3): 3/3 at 20 tps (7.4 to 11.7 s of wall time) and 3/3
+# at --tick-rate 10 (7.3 to 14.7 s). The old code answered partial in 8 of 8 runs (Task 7a probe, `<work dir>/goal-met-probe/`).
+# Timeout 90 game seconds is well past the longest run; no stillTicks (the hunt moves the whole time).
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: hasItem, who: Actor, item: white_wool, count: 1 }
+    - { kind: completion, who: Actor }

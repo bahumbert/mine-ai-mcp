@@ -273,7 +273,7 @@ test("a furnace broken between attempts ends the request partial with what was p
   const run = beginSmeltItem(fixture.bot, navigation, SMELT_8, reflexAt(fixture, [{ at: 35_000, signal: first }]), () => {});
 
   await assert.rejects(clock.settle(run({ signal: first.signal }), answeredAttemptMs(2)), /reflex/);
-  fixture.bot.blockAt = (position) => ({ name: "air", position }) as WorldBlock;
+  fixture.harness.world.setCell(new Vec3(SMELT_8.x, SMELT_8.y, SMELT_8.z), "air");
   const result = await clock.settle(run(freshAttempt()), answeredAttemptMs(0));
 
   assert.equal(result.status, "partial");

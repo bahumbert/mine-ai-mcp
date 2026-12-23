@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Step } from "./actions.ts";
-import { activityOf, activityTimes, describeActivity, gatheringActivity, parseActivity, OWN_PURPOSE, SKILL_ACTIVITIES, type ActionTime, type ActivityFacts } from "./activities.ts";
+import { activityOf, activityTimes, awaitingSkill, describeActivity, gatheringActivity, offeredActivity, parseActivity, OWN_PURPOSE, SKILL_ACTIVITIES, type ActionTime, type ActivityFacts } from "./activities.ts";
 
 // Fixture tags, so the rule is tested rather than the names: a log is whatever the game files under `logs`.
 const facts: ActivityFacts = {
@@ -44,7 +44,7 @@ test("each skill has its activity, hunting by the mob's category, errands none",
   for (const step of [
     { skill: "give_item", player: "Tom", item: "bread", count: 1 },
     { skill: "drop_item", item: "dirt" },
-    { skill: "protect_area", radius: 8, label: "farm" },
+    { skill: "protect_area", player: "Tom", label: "farm" },
     { skill: "release_area", area: 1 },
     { skill: "combat_stance", stance: "balanced" },
     { skill: "recover_items" },
@@ -90,6 +90,29 @@ test("activities read as words in the prompts", () => {
   assert.equal(describeActivity("mob_combat"), "fighting monsters");
   assert.equal(describeActivity("pvp"), "fighting players");
   assert.equal(describeActivity("farming"), "farming");
+  assert.equal(describeActivity("ranching"), "raising animals");
+});
+
+test("use_on is ranching: its step's activity, and the skill that makes ranching offered (plan 2026-12-14-animal-farm-shearing f4)", () => {
+  const step: Step = { skill: "use_on", animal: "sheep", item: "shears" };
+  assert.equal(activityOf(step, [], facts), "ranching");
+  assert.deepEqual(SKILL_ACTIVITIES.use_on, ["ranching"]);
+  assert.equal(awaitingSkill("ranching"), false, "a skill does it now");
+  assert.equal(offeredActivity("raising animals"), "ranching", "in the chat's purpose too");
+});
+
+test("breed is ranching: its step's activity and a skill that makes ranching offered (plan 2026-12-14-animal-breeding Task 10)", () => {
+  assert.deepEqual(SKILL_ACTIVITIES.breed, ["ranching"]);
+  assert.equal(activityOf({ skill: "breed", animal: "cow" }, [], facts), "ranching");
+  assert.equal(activityOf({ skill: "breed", animal: "cow", food: "wheat" }, [], facts), "ranching");
+});
+
+test("an activity no skill maps yet is awaiting a skill, in the chat's purpose too; ranching is one again with use_on, pen and breed taken away", () => {
+  const withoutUseOn = { ...SKILL_ACTIVITIES, use_on: [], pen: [], breed: [] };
+  assert.equal(awaitingSkill("ranching", withoutUseOn), true);
+  assert.equal(awaitingSkill("ranching", { ...withoutUseOn, hunt: [...SKILL_ACTIVITIES.hunt, "ranching"] }), false);
+  assert.equal(awaitingSkill("building"), false);
+  assert.equal(offeredActivity("building"), "building");
 });
 
 test("a step's walking counts travelling, its phases change the activity, and steps that are all walking keep it whole", () => {
@@ -113,11 +136,19 @@ test("a model's name for a kind of work is read as the activity, by id or as the
   assert.equal(parseActivity("mob_combat"), "mob_combat");
   assert.equal(parseActivity("fighting monsters"), "mob_combat");
   assert.equal(parseActivity("cutting wood"), "woodcutting");
+  assert.equal(parseActivity("raising animals"), "ranching");
+  assert.equal(parseActivity("ranching"), "ranching");
   assert.equal(parseActivity("Digging Out A Cellar, A Pond Or A Tunnel"), "digging");
   assert.equal(parseActivity("none"), null);
   assert.equal(parseActivity(""), null);
   assert.equal(parseActivity("knitting"), null);
   assert.equal(parseActivity(undefined), null);
+});
+
+test("pen is ranching: its steps' activity and the skill that makes ranching offered (plan 2026-12-14-animal-farm-pen a6)", () => {
+  assert.deepEqual(SKILL_ACTIVITIES.pen, ["ranching"]);
+  assert.equal(activityOf({ skill: "pen", do: "build", size: 3 }, [], facts), "ranching");
+  assert.equal(activityOf({ skill: "pen", do: "release" }, [], facts), "ranching");
 });
 
 test("a kind followed by more words is that kind, the longest kind wins; a kind elsewhere or glued to a word is none", () => {

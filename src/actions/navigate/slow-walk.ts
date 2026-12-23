@@ -23,7 +23,9 @@ export interface SlowWalkWindow {
   readonly signal: AbortSignal;
   readonly reason: () => string | null;
   readonly resetLeg: (distance: number | null, range: number) => void;
+  /** Stop counting: the time from here until `resume` is not walked. */
   readonly pause: () => void;
+  /** A pause's own time never counts; the walking before it and the best distance stay. */
   readonly resume: () => void;
   readonly close: () => void;
 }
@@ -41,9 +43,13 @@ export interface WalkLeg {
 }
 
 const currentLegs = new WeakMap<AbortSignal, WalkLeg>();
+/** Legs that have been entered at least once: a re-entry after a reflex is not a first entry. */
+const enteredLegs = new WeakSet<WalkLeg>();
+/** The leg whose distance the window's baseline was last taken from, per navigation lifetime. */
+const baselineOwner = new WeakMap<AbortSignal, WalkLeg>();
 
 /** Distance to the resolved goal, or horizontally to its unresolved column. */
-export function walkLegDistance(leg: WalkLeg): number | null {
+function walkLegDistance(leg: WalkLeg): number | null {
   if (leg.bot.game.dimension !== leg.startDimension) return null;
   const { x, y, z } = leg.bot.entity.position;
   const target = leg.destination;
@@ -57,13 +63,25 @@ export function walkWindowOf(leg: WalkLeg): SlowWalkWindow {
     distance: () => { const current = currentLegs.get(leg.lifetime); return current ? walkLegDistance(current) : null; } });
 }
 
-/** Run one leg with its own baseline, pausing during any later reflex suspension. */
+/** Set the window's baseline from this leg's distance now: the leg's first progress counts from here. */
+export function takeWalkBaseline(leg: WalkLeg): void {
+  walkWindowOf(leg).resetLeg(walkLegDistance(leg), leg.request.range);
+  baselineOwner.set(leg.lifetime, leg);
+}
+
+/**
+ * Run one leg with its own baseline, pausing during any later reflex suspension. A first entry takes its baseline; a
+ * re-entry after a reflex continues the window of the leg that still owns it, and re-bases only when a nested leg took
+ * the baseline meanwhile (its distance is another goal's).
+ */
 export async function withWalkLeg<T>(leg: WalkLeg, run: () => Promise<T>): Promise<T> {
   const window = walkWindowOf(leg);
   const previous = currentLegs.get(leg.lifetime);
   currentLegs.set(leg.lifetime, leg);
+  const reentered = enteredLegs.has(leg);
+  enteredLegs.add(leg);
   window.resume();
-  window.resetLeg(walkLegDistance(leg), leg.request.range);
+  if (!reentered || baselineOwner.get(leg.lifetime) !== leg) takeWalkBaseline(leg);
   try { return await run(); } finally {
     window.pause();
     if (previous) currentLegs.set(leg.lifetime, previous);
@@ -71,7 +89,7 @@ export async function withWalkLeg<T>(leg: WalkLeg, run: () => Promise<T>): Promi
   }
 }
 
-/** Exclude non-walking work from the walking progress budget. */
+/** Non-walking work: its time never counts, the walking before it stays. */
 export async function withoutWalkWindow<T>(leg: WalkLeg, run: () => Promise<T>): Promise<T> {
   const window = walkWindowOf(leg);
   window.pause();
@@ -117,14 +135,18 @@ export function slowWalkWindowOf(lifetime: AbortSignal, options: {
       } });
     controller.abort(new Error(reason));
   }, 1000);
+  // A resumed walk emits each opening again on every new navigate attempt: a kind restarts the window at its first event only.
+  const restartedBy = new Set<string>();
   const unsubscribe = options.events?.onEvent((event) => {
-    if (pausedAt === null && (event.kind === "escape_relaxed" || event.kind === "own_regions_opened"))
-      resetLeg(options.distance(), range);
+    if (pausedAt !== null || restartedBy.has(event.kind)) return;
+    if (event.kind !== "escape_relaxed" && event.kind !== "own_regions_opened") return;
+    restartedBy.add(event.kind);
+    resetLeg(options.distance(), range);
   });
   const close = () => { stop(); unsubscribe?.(); lifetime.removeEventListener("abort", close); };
   const window: SlowWalkWindow = { signal: controller.signal, reason: () => reason, resetLeg,
     pause: () => { if (pausedAt === null) pausedAt = clock.now(); },
-    resume: () => { if (pausedAt !== null) { started = clock.now(); pausedAt = null; } }, close };
+    resume: () => { if (pausedAt !== null) { started += clock.now() - pausedAt; pausedAt = null; } }, close };
   slowWalkWindows.set(lifetime, window);
   lifetime.addEventListener("abort", close, { once: true });
   return window;

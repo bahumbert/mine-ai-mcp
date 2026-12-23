@@ -1,6 +1,7 @@
 // Tests of the far gathering: the keep-off (places inside others' sign claims are not offered unless the step asks for them) and source exhaustion.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { botDataQueryResultSchema } from "#src/actions/query-bot-data/contract.ts";
 import { outcomes } from "../../../src/actions/collect-block/contract.ts";
 import { viewProtectedRegionsInputSchema } from "../../../src/actions/view-protected-regions/contract.ts";
@@ -267,6 +268,31 @@ async function fetch(runtime: FakeRuntime, block = "oak_log", signal?: AbortSign
   return collectAll(gathering(runtime, signal), [[block, 1]], "a recipe", newKnowledge());
 }
 
+/** A succeeded collect whose stop came with it: the receipt lists its breaks, the effect puts the gain in the inventory. */
+function succeededUnderStop(item: string, gained: number, breaks: number) {
+  const controller = new AbortController();
+  const runtime = new FakeRuntime();
+  const receipt = collectBlockResultSchema.parse({ status: "succeeded", collected: { requested: breaks, gained, gainedByItem: { [item]: gained }, blocksBroken: breaks,
+    brokenAt: Array.from({ length: breaks }, (_, x) => ({ x, y: 64, z: 1, distanceFromStart: 1 })) } });
+  runtime.succeedNext.collect_block = { result: receipt, effect: () => { runtime.addItem(item, gained); controller.abort(); } };
+  return { runtime, signal: controller.signal };
+}
+
+test("a succeeded rare-drop collect under a stop counts its breaks and says the drop it gained", async () => {
+  const { runtime, signal } = succeededUnderStop("apple", 1, 10);
+  const knowledge = newKnowledge();
+  knowledge.rare.set("oak_leaves", { block: "oak_leaves", item: "apple", chance: 0.005, blocks: ["oak_leaves"], broken: 0, had: 0 });
+  const result = await collectAll(gathering(runtime, signal), [["oak_leaves", { block: "oak_leaves", drop: "apple", count: 1 }]], "a recipe", knowledge);
+  assert.deepEqual(result, { status: "done", detail: "collected 1 apple" });
+  assert.equal(knowledge.rare.get("oak_leaves")?.broken, 10, "the breaks of the answered collect are counted for the rare bound");
+});
+
+test("a succeeded block collect under a stop names the item it gained, not the block", async () => {
+  const { runtime, signal } = succeededUnderStop("cobblestone", 5, 5);
+  const result = await collectAll(gathering(runtime, signal), [["stone", 5]], "a recipe", newKnowledge());
+  assert.deepEqual(result, { status: "done", detail: "collected 5 cobblestone" });
+});
+
 /** Explicit finite query fixtures; transport metadata is tested through McpBotRuntime below. */
 function missingRuntime(count = 0): FakeRuntime {
   const runtime = new FakeRuntime();
@@ -344,6 +370,18 @@ test("notNear passes on unchanged every failure that is not a near miss, and wit
 
 test("notNear words a failure as a near miss when its tool is out of reach", async () => {
   const refusal = collectRefusal("routing refusal", "oak_log").error;
+  assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", refusal, true),
+    `no oak_log within 64 blocks, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${refusal})`);
+});
+
+test("notNear refuses a crop-crafted item with its crop's words when none is seen, and keeps the old words for an item with no crop ingredient", async () => {
+  // Spec D3 second refusal (`notNear`, seen === null): plan 2026-12-21-ranching-food-and-gates Task 4; the refusal comes from collect_block, which has no earlier planner read.
+  const runtime = new FakeRuntime();
+  runtime.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  runtime.unplannable = ["hay_block"];
+  runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  const refusal = collectRefusal("routing refusal", "hay_block").error;
+  assert.match(await notNear(gathering(runtime), "hay_block", refusal, true), /^hay_block is crafted from wheat: wheat grows as a crop planted from wheat_seeds: get_items never gathers it;/u);
   assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", refusal, true),
     `no oak_log within 64 blocks, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${refusal})`);
 });
@@ -500,11 +538,11 @@ test("every known place refused circularly: the walk stops at FAR_TRIES and the 
 
 test("a circular walk that ends on a failed navigation is worded with the places", async () => {
   const runtime = circularRuntime(1);
-  runtime.failNext.navigate = { error: "[NO_PATH] no path" };
+  runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: noPath." };
   const result = await fetch(runtime);
   assert.equal(result.status, "failed", JSON.stringify(result));
   if (result.status !== "failed") return;
-  assert.match(result.detail, /^no oak_log within 64 blocks.*\(\[NO_PATH\] no path\)$/u);
+  assert.match(result.detail, /^no oak_log within 64 blocks.*\(\[NAVIGATION_STOPPED\] Pathfinder stopped: noPath\.\)$/u);
 });
 
 test("a far collect that fails for another reason after a circular refusal is passed on as it is", async () => {
@@ -532,9 +570,9 @@ test("a flagged walk's words forget no place she never searched", async () => {
   // Every walk fails on the way, ending beside the sixth place, which is never tried.
   const stopShort = (): void => {
     runtime.snapshot = { ...runtime.snapshot, position: { x: 1090, y: 64, z: 8 } };
-    runtime.failNext.navigate = { error: "[NO_PATH] no path", effect: stopShort };
+    runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: noPath.", effect: stopShort };
   };
-  runtime.failNext.navigate = { error: "[NO_PATH] no path", effect: stopShort };
+  runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: noPath.", effect: stopShort };
   await fetch(runtime);
   assert.deepEqual((await knownPlaces(runtime, "oak_log", home)).map(({ x }) => x), [1100]);
 });
@@ -585,7 +623,7 @@ test("wet, across-water and failed far actions remain unresolved even before lat
       const next = kind === "underwater" ? { error: "[TARGETS_UNDER_WATER] never mines under water" } : kind === "tool" ? collectRefusal("all sealed, tool") : { error: "[OTHER] failed" };
       runtime.failNext.collect_block = { error: MISS, effect: () => { runtime.failNext.collect_block = next; } };
     }
-    if (["navigate", "slow", "deep"].includes(kind)) runtime.failNext.navigate = { error: kind === "slow" ? "[NAVIGATION_SLOW] slow" : kind === "deep" ? "[NAVIGATION_DEEP_WATER] deep" : "[NO_PATH] blocked" };
+    if (["navigate", "slow", "deep"].includes(kind)) runtime.failNext.navigate = { error: kind === "slow" ? "[NAVIGATION_SLOW] slow" : kind === "deep" ? "[NAVIGATION_DEEP_WATER] deep" : "[NAVIGATION_STOPPED] Pathfinder stopped: noPath." };
     if (["death", "dimension", "abort"].includes(kind)) runtime.failNext.collect_block = { error: MISS, effect: () => {
       runtime.failNext.collect_block = { error: MISS, effect: () => {
         if (kind === "abort") controller.abort();
@@ -659,7 +697,7 @@ test("opaque tried history never becomes current source-miss evidence", async ()
       runtime.snapshot = { ...runtime.snapshot, dimension: "the_nether" };
       runtime.alsoSeen = { oak_log: [{ ...place(300), dimension: "the_nether" }] };
     }
-    if (history === "navigation") runtime.failures.navigate = "[NO_PATH] blocked";
+    if (history === "navigation") runtime.failures.navigate = "[NAVIGATION_STOPPED] Pathfinder stopped: noPath.";
     if (history === "underwater") runtime.failures.collect_block = "[TARGETS_UNDER_WATER] never mines under water";
     await fetch(runtime, block);
     delete runtime.failures.navigate;

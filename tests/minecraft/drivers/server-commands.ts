@@ -4,11 +4,17 @@ import assert from "node:assert/strict";
 import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
 
-export type ClockContext = { readonly bot: Bot; readonly signal?: AbortSignal };
+/** `now` and `wait` are the subject's clock and wait: absent, the real monotonic clock and a real sleep. */
+export type ClockContext = {
+  readonly bot: Bot;
+  readonly signal?: AbortSignal;
+  readonly now?: () => number;
+  readonly wait?: (ms: number) => Promise<void>;
+};
 
 /** Await the actual server clock. */
 export async function waitServerTicksOrStall(context: ClockContext, ticks: number, until?: () => boolean): Promise<string> {
-  const result = await waitForWorldAge(context.bot, ticks, { wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS, signal: context.signal, until });
+  const result = await waitForWorldAge(context.bot, ticks, { wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS, signal: context.signal, until, now: context.now, sleep: context.wait });
   assert.notEqual(result, "stalled", "server clock stalled");
   return result;
 }

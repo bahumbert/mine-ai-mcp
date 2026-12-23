@@ -1,4 +1,4 @@
-/** A bed `sleep` placed outside every protected region is broken and carried again, after a night slept to the morning or by day (specs 2026-12-07-l4b-bed-take-back D1-D3 and -shelter-bed D3, owner exceptions to Rule #0). */
+/** A bed `sleep` placed outside every safe zone (`safe-zone.ts`) is broken and carried again, after a night slept to the morning or by day (specs 2026-12-07-l4b-bed-take-back D1-D3 and -shelter-bed D3, owner exceptions to Rule #0). */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
@@ -13,11 +13,12 @@ import type { ActionContext } from "../action.js";
 import { collectBlock } from "../collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "../collect-block/contract.js";
 import { forgetPersonalRespawn, personalRespawnObservation } from "../portal-entry/respawn-knowledge.js";
+import { message } from "../../session/runner-outcomes.js";
 import { isBedBlock } from "./bed-placement.js";
 import { type BedTakeBack, type SleepEvidence, type SleepResult, sleepOutcomes } from "./contract.js";
 import { type OwnBed, bedCells, forgetOwnBed, ownBedAt, whileTakingBackBed } from "./own-beds.js";
 import { sleepingPositionOf } from "./sleeper-metadata.js";
-import { BED_ROUTE_TICKS_PER_BLOCK, approachBed } from "./sleep.js";
+import { BED_ROUTE_TICKS_PER_BLOCK, walkToBed } from "./bed-walk.js";
 
 // Real 1.21.4 at 20 and 10 tps, 2026-12-07 (facts "Bed break", "Bed occupied at wake").
 /** The half dug. Either half's break takes both and drops one bed item at the head cell (contract check `bed-break`). */
@@ -176,6 +177,8 @@ export interface OwedTakeBack {
   readonly bedEvidence?: () => Pick<SleepEvidence, "placedBed" | "bedPosition" | "warning">;
   /** The next step the answer names when the bed was left standing for want of a slot or a dig. */
   readonly retry?: string;
+  /** Set when a night was slept and owes this take-back: a stop that cuts it answers `succeeded` (`answerNightTakeBack`). A day take-back leaves it unset. */
+  readonly slept?: true;
 }
 
 /** The take-back state of an own bed that stands in no safe zone, or null: a sheltered or foreign bed is not taken back. */
@@ -218,6 +221,53 @@ export async function answerOwedTakeBack(
   const respawnSet = before.respawnSet && done.respawnKept;
   return { status: "succeeded", sleep: { ...before, ...owed.bedEvidence?.(), observation, respawnSet, bedTakeBack: done.takeBack } };
 }
+
+/**
+ * The owed answer when a stop cuts a night's take-back: the stop is `afterGoal`, the night's sleep is the goal and reads
+ * `succeeded` (spec D1). A take-back owed by no night (`slept` unset) rethrows the stop, as a day take-back's goal is itself.
+ */
+export async function answerNightTakeBack(
+  bot: Bot,
+  owed: OwedTakeBack,
+  operations: BedTakeBackOperations,
+  context: ActionContext,
+): Promise<SleepResult> {
+  try {
+    const answer = await answerOwedTakeBack(bot, owed, operations, context);
+    // A stop that landed after the take-back's last check is the goal's stop too: the answer carries it as `afterGoal`.
+    if (answer.status !== "succeeded" || !owed.slept || !context.signal?.aborted) return answer;
+    return { ...answer, afterGoal: message(context.signal.reason) };
+  } catch (cause) {
+    if (!owed.slept || !context.signal?.aborted) throw cause;
+    return stoppedNightTakeBack(bot, owed, message(context.signal.reason));
+  }
+}
+
+/** The answer of a night's take-back that a stop cut short: what the state shows at the stop decides the words. */
+function stoppedNightTakeBack(bot: Bot, owed: OwedTakeBack, stop: string): SleepResult {
+  const { state } = owed;
+  const { warning: _beforeTakeBack, ...before } = owed.before;
+  const sleep = { ...before, ...owed.bedEvidence?.() };
+  const { takeBack } = sleepOutcomes;
+  const { name } = state.bed;
+  // Carried: the pickup had ended as the stop landed; the bed is taken, and nothing is owed.
+  if (state.brokenAtAge !== null && state.carriedBefore !== null && carriedCount(bot, name) > state.carriedBefore) {
+    const bedTakeBack: BedTakeBack = { outcome: "taken", position: plainCell(state.bed.head) };
+    const observation = [before.observation, takeBackSentence(bot, state, bedTakeBack)].join(" ");
+    return { status: "succeeded", afterGoal: stop, sleep: { ...sleep, observation, respawnSet: false, bedTakeBack } };
+  }
+  // Broken, not carried: the record was cleared at the break (`noteBreak`), so it is no respawn.
+  if (state.brokenAtAge !== null) {
+    return { status: "succeeded", afterGoal: takeBack.brokenNotCarried(name, stop), sleep: { ...sleep, observation: before.observation, respawnSet: false } };
+  }
+  // A dig was sent and its break not seen: the bed may lie broken; the next call reads the break and carries it.
+  if (state.digStarted) {
+    return { status: "succeeded", afterGoal: takeBack.digCut(name, stop), sleep: { ...sleep, observation: before.observation } };
+  }
+  // Nothing dug: the bed stands, and the record with it.
+  return { status: "succeeded", afterGoal: takeBack.notTakenBack(stop), sleep: { ...sleep, observation: before.observation } };
+}
+
 
 /** Whether the cell holds a bed; one that is not loaded cannot be read as cleared. */
 function mayHoldBed(bot: Bot, cell: Vec3): boolean {
@@ -263,7 +313,9 @@ async function digBed(bot: Bot, navigation: NavigationRuntime, state: TakeBackSt
   const { bed } = state;
   const { x, y, z } = bed[BED_DROP_HALF];
   state.digStarted = true;
-  const request = { ...parseCollectBlockRequest({ block_name: bed.name, x, y, z, scaffold: false }), maxBreaks: 1 };
+  // The bed may stand on the bot's own farm or pen plot (no safe zone there, so it is taken back): the dig and its route
+  // open those plots only, never the built boxes on them (no hole in its own house or pen fence).
+  const request = { ...parseCollectBlockRequest({ block_name: bed.name, x, y, z, scaffold: false }), maxBreaks: 1, openOwnPlots: true };
   try {
     // With one break allowed the collect ends before the drop can be picked up: its `partial` is no verdict here.
     const collected = await collectBlock(bot, navigation, request, context);
@@ -279,7 +331,8 @@ async function digBed(bot: Bot, navigation: NavigationRuntime, state: TakeBackSt
 async function walkBackToBed(bot: Bot, navigation: NavigationRuntime, bed: OwnBed, signal?: AbortSignal): Promise<string | null> {
   const block = bot.blockAt(bed.head);
   if (!block || bot.entity.position.distanceTo(bed.head) <= WALK_BACK_DISTANCE) return null;
-  const routeFailure = await approachBed(bot, navigation, block, signal);
+  // A take-back digs and uses nothing: near is enough, seen or not.
+  const routeFailure = await walkToBed(bot, navigation, block, signal);
   return routeFailure === null ? null : `could not walk back to the bed: ${routeFailure}`;
 }
 

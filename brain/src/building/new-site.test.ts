@@ -17,7 +17,8 @@ async function defaultHouseBox(): Promise<Box> {
   const first = new FakeRuntime();
   first.snapshot = { ...first.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
   await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(first, { style: "medieval" }));
-  const { min, max } = first.areas[0]!;
+  // Her own house reserves its home plot first: the house's box is the area that is no plot.
+  const { min, max } = first.areas.find((area) => area.plot === undefined)!;
   return { min, max };
 }
 
@@ -41,10 +42,10 @@ test("a house site overlapping a claim is refused with the claim named and the n
   const claim = claimOver(await defaultHouseBox());
   const runtime = botAtOrigin();
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla", claims: [claim] })));
-  assert.match(detail, /^the site of a small medieval house \(door at -?\d+ 64 -?\d+\) overlaps a place claimed by a sign \("Tom", sign at -?\d+ 65 -?\d+\)/u);
+  assert.match(detail, /^the site of a small medieval house \(door at x=-?\d+ y=64 z=-?\d+\) overlaps a place claimed by a sign \("Tom", sign at -?\d+ 65 -?\d+\)/u);
   assert.match(detail, /"ignore_claims":true/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
-  const [, x, z] = /at (-?\d+) 64 (-?\d+): build there/u.exec(detail)!;
+  const [, x, z] = /at x=(-?\d+) y=64 z=(-?\d+): build there/u.exec(detail)!;
   const named = siteBox(planTemplate(classicTemplate("medieval", "small")!, siteAt({ x: Number(x), y: 64, z: Number(z) }, null)));
   assert.equal(overlapsBox(named, claim), false, "the named site keeps clear of the claim");
 
@@ -65,8 +66,8 @@ test("a house site overlapping a claim is refused with the claim named and the n
 test("the nearest clear site keeps the step's facing", async () => {
   const claim = claimOver(await defaultHouseBox());
   const detail = failure(await runStep({ skill: "build", structure: "house", size: "small", facing: "south" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claim] })));
-  assert.match(detail, /^the site of a small medieval house \(door at 0 64 -2\) overlaps a place claimed by a sign/u, "the south-facing house stands north of the builder: its door at -2");
-  const [, x, z] = /at (-?\d+) 64 (-?\d+): build there/u.exec(detail)!;
+  assert.match(detail, /^the site of a small medieval house \(door at x=0 y=64 z=-2\) overlaps a place claimed by a sign/u, "the south-facing house stands north of the builder: its door at -2");
+  const [, x, z] = /at x=(-?\d+) y=64 z=(-?\d+): build there/u.exec(detail)!;
   assert.deepEqual([Number(x), Number(z)], [PASTED_SOUTH_SPOT.x, PASTED_SOUTH_SPOT.z]);
   const template = classicTemplate("medieval", "small")!;
   const south = siteBox(planTemplate(template, siteAt({ x: Number(x), y: 64, z: Number(z) }, null, "south")));
@@ -80,7 +81,7 @@ test("a wall's site in a protected area is refused naming its start, and the nea
   const runtime = botAtOrigin([]);
   runtime.areas = [{ ...box, regionId: 7, label: "Mira's garden", owner: "Mira" }];
   const detail = failure(await runStep({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" }, contextFor(runtime, { self: "Ayla" })));
-  assert.match(detail, /^the site of a stone wall \(start at 10 64 3\) overlaps protected area #7 'Mira's garden'/u);
+  assert.match(detail, /^the site of a stone wall \(start at x=10 y=64 z=3\) overlaps protected area #7 'Mira's garden'/u);
   assert.match(detail, /the nearest site clear of them has its start /u);
   assert.doesNotMatch(detail, /door/u, "a wall has no door in its refusal");
 });
@@ -101,7 +102,7 @@ test("a refusal's nearest clear site is measured from the asked site, not from t
         runtime.areas = [{ ...siteBox(plan), regionId: 7, label: "Mira's garden", owner: "Mira" }];
         return failure(await runStep({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" }, contextFor(runtime, { self: "Ayla" })));
       },
-      phrase: "has its start 3 blocks west of this one's start, at 7 64 3",
+      phrase: "has its start 3 blocks west of this one's start, at x=7 y=64 z=3",
     },
     {
       // the bot stands at 0.5 64 -20.5: from there the clear door 11 64 0 would read "23 blocks south-east"
@@ -113,7 +114,9 @@ test("a refusal's nearest clear site is measured from the asked site, not from t
         runtime.areas = [{ ...siteBox(planTemplate(classicTemplate("medieval", "small")!, asked)), regionId: 7, label: "Mira's garden", owner: "Mira" }];
         return failure(await runStep({ skill: "build", structure: "house", size: "small", x: 20, y: 64, z: 0 }, contextFor(runtime, { style: "medieval", self: "Ayla" })));
       },
-      phrase: "has its door 9 blocks west of this one's door, at 11 64 0",
+      // Her own house needs its home plot (21 x 21 around the door) clear of Mira's box too (z -2..6): 9 blocks west
+      // (x 11) clears the house box only; the nearest door whose plot is clear is 13 blocks north (its plot ends at z -3).
+      phrase: "has its door 13 blocks north of this one's door, at x=20 y=64 z=-13",
     },
     {
       // the bot stands at 0.5 64 0.5, the chosen door 0 64 2: from the bot the clear door -9 64 2 would read "10 blocks west"
@@ -122,7 +125,7 @@ test("a refusal's nearest clear site is measured from the asked site, not from t
         const claim = claimOver(await defaultHouseBox());
         return failure(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(botAtOrigin(), { style: "medieval", self: "Ayla", claims: [claim] })));
       },
-      phrase: "has its door 9 blocks west of this one's door, at -9 64 2",
+      phrase: "has its door 9 blocks west of this one's door, at x=-9 y=64 z=2",
     },
   ];
   for (const { name, detail, phrase } of cases) {
@@ -213,7 +216,7 @@ test("a house site inside another bot's area and a claim is refused naming both,
   assert.match(detail, /a place claimed by a sign \("Ayla"/u);
   assert.doesNotMatch(detail, /ignore_claims/u, "ignore_claims cannot clear another bot's area");
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
-  const [, x, z] = /at (-?\d+) 64 (-?\d+): build there/u.exec(detail)!;
+  const [, x, z] = /at x=(-?\d+) y=64 z=(-?\d+): build there/u.exec(detail)!;
   const named = siteBox(planTemplate(classicTemplate("medieval", "small")!, siteAt({ x: Number(x), y: 64, z: Number(z) }, null)));
   assert.equal(overlapsBox(named, box), false, "the named site keeps clear of the other bot's area (and of the claim over the same box)");
 });

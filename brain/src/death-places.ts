@@ -1,6 +1,7 @@
 // Recent deaths grouped around the newest death at each place.
 import { sameDimension } from "./bot-data-sql.ts";
 import { promptFact } from "./condition.ts";
+import type { LastDeath } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import { distanceBetween } from "./skills/positions.ts";
 
@@ -16,12 +17,17 @@ export interface DeathPlace {
   readonly distance: number;
 }
 
+/** Deaths in this dimension and the game-time window, preserving the newest-first order. */
+export function recentDeathsInWindow(snapshot: BotSnapshot, windowTicks = RECENT_DEATH_TICKS): LastDeath[] {
+  return (snapshot.recentDeaths ?? []).filter((death, index) =>
+    sameDimension(snapshot.dimension, death.dimension)
+    && (death.worldTicksAgo === null ? index === 0 && death.minutesAgo < 20 : death.worldTicksAgo <= windowTicks));
+}
+
 /** Group eligible deaths, newest first, around each place's newest death. */
 export function deathPlaces(snapshot: BotSnapshot, windowTicks = RECENT_DEATH_TICKS): DeathPlace[] {
   const places: DeathPlace[] = [];
-  for (const [index, death] of (snapshot.recentDeaths ?? []).entries()) {
-    if (!sameDimension(snapshot.dimension, death.dimension)) continue;
-    if (death.worldTicksAgo === null ? index !== 0 || death.minutesAgo >= 20 : death.worldTicksAgo > windowTicks) continue;
+  for (const death of recentDeathsInWindow(snapshot, windowTicks)) {
     // Quoted as data: a player's item name in the cause cannot close the parenthesis a reader puts it in (spec N3).
     const text = death.cause === null ? "" : promptFact(death.cause, 60);
     const cause = text === "" ? "" : JSON.stringify(text);

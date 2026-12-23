@@ -14,6 +14,23 @@ export interface CollectionMovementOptions {
   readonly isAdditionalRequestedBreak?: (stateId: number, position: BlockPosition) => boolean;
   /** The owner whose protected regions this collection may dig in (a workstation it just set down there). */
   readonly ignoreRegionsOwnedBy?: string;
+  /** The route opens the bot's own plots only, and never reopens its own regions after a no-path search (`ownRegionsShut`). */
+  readonly openOwnPlots?: boolean;
+  readonly ownRegionsShut?: boolean;
+}
+
+/**
+ * The bot's own regions the route may enter: all of them for `ignoreOwnRegions`, else its own plots only for `openOwnPlots`
+ * (never the built boxes on them), with no reopening after a no-path search (`ownRegionsShut`).
+ */
+export function ownRegionOptions(
+  request: { readonly ignoreOwnRegions?: boolean; readonly openOwnPlots?: boolean },
+  owner: string,
+): Pick<CollectionMovementOptions, "ignoreRegionsOwnedBy" | "openOwnPlots" | "ownRegionsShut"> {
+  return {
+    ...(request.ignoreOwnRegions === true && { ignoreRegionsOwnedBy: owner }),
+    ...(request.openOwnPlots === true && { openOwnPlots: true, ownRegionsShut: true }),
+  };
 }
 
 /** Apply Collect's action-specific constraints to the production movement policy. */

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as growth from "./growth.ts";
 import type { KnownFarm } from "../memory.ts";
-const { cropStage, describeStage, nextPace, ripeInNearMinutes, describeGrowthSince } = growth;
+const { cropStage, describeStage, describeTend } = growth;
 
 // Keys are `tend_crops` evidence: `<block> age <n>`, ` ripe` appended when ripe (src/actions/tend-crops/contract.ts).
 
@@ -32,38 +32,9 @@ test("describeStage wording", () => {
   assert.equal(describeStage({ planted: 24, ripe: 0, empty: 0 }), "");
 });
 
-const growing: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 }, pace: 0.12 };
+const growing: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 } };
 
-test("pace per near-minute uses only a fresh nondecreasing reading with a known near-minute", () => {
-  const previous = { ...growing, state: { ...growing.state, stage: 0 } };
-  for (const [name, farm, stage, near, want] of [
-    ["pace per near-minute", previous, 2, { near: 20, unknown: 0, since: 20 }, 0.1],
-    ["any unknown time measures no pace", previous, 2, { near: 20, unknown: 3, since: 23 }, 0.12],
-    ["under a near-minute measures no pace", previous, 2, { near: 0.5, unknown: 0, since: 1 }, 0.12],
-    ["a stage drop measures no pace", growing, 1, { near: 20, unknown: 0, since: 20 }, 0.12],
-    ["a stale reading measures no pace", { ...previous, paceFresh: false }, 2, { near: 20, unknown: 0, since: 20 }, 0.12],
-    ["an empty before measures no pace", previous, null, { near: 20, unknown: 0, since: 20 }, 0.12],
-    ["a restart measures no pace", previous, 2, null, 0.12],
-    ["no previous tend measures no pace", undefined, 2, { near: 20, unknown: 0, since: 20 }, undefined],
-  ] as const) assert.equal(nextPace(farm, stage, near), want, name);
-});
-
-test("ripe in near-minutes needs a positive measured pace and a known stage and near time", () => {
-  const farm = { ...growing, state: { ...growing.state, stage: 3 }, pace: 0.1 };
-  const near = { near: 10, unknown: 0, since: 30 };
-  assert.equal(ripeInNearMinutes(farm, near), 30);
-  assert.ok(ripeInNearMinutes({ ...farm, state: { ...farm.state, stage: 7 } }, near)! <= 0);
-  for (const pace of [undefined, 0]) assert.equal(ripeInNearMinutes({ ...farm, pace }, near), null);
-  assert.equal(ripeInNearMinutes(farm, null), null);
-  assert.equal(ripeInNearMinutes({ ...farm, state: { planted: 8, ripe: 0, empty: 0 } }, near), null);
-});
-
-test("describeGrowthSince wording", () => {
-  const near = { near: 6, unknown: 0, since: 30 };
-  const start = "stage 2.0/7; tend 30 min ago; near 6 min";
-  assert.equal(describeGrowthSince(growing, 30, near), `${start}; seen pace 1.2 stages/10 near-min; ripe in ~36 more near-min`);
-  assert.equal(describeGrowthSince({ ...growing, pace: 1 }, 30, near), `${start}; seen pace: ripe now`);
-  assert.equal(describeGrowthSince({ ...growing, pace: undefined }, 30, near), `${start}; pace unknown`);
-  assert.equal(describeGrowthSince({ ...growing, pace: 0 }, 30, near), `${start}; seen pace 0; ripe time unknown`);
-  assert.equal(describeGrowthSince(growing, 30, null), "stage 2.0/7; tend 30 min ago; near time unknown");
+test("the tend description shows the observed stage or just the tend time", () => {
+  assert.equal(describeTend(growing, 30), "stage 2.0/7; tend 30 min ago");
+  assert.equal(describeTend({ ...growing, state: { planted: 8, ripe: 0, empty: 0 } }, 30), "tend 30 min ago");
 });

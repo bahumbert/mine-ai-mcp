@@ -10,7 +10,7 @@ import { TEMPLATES, templateFor, type Template } from "../building/templates.ts"
 import { type BotSnapshot } from "../runtime-client.ts";
 import type { KnownPlace } from "../mind.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
-import { bodyDownError, builds, contextFor, MEDIEVAL_SMALL_RECORD, ownAreaAround, STEVE_IN_OVERWORLD } from "./skill-fixtures.test.ts";
+import { bodyDownError, builds, contextFor, MEDIEVAL_SMALL_RECORD, ownAreaAround } from "./skill-fixtures.test.ts";
 
 const owedSlabs = (count: number) => [{ item: "spruce_slab", count, partner: "Ayla", tradeId: "t1" }];
 
@@ -172,7 +172,7 @@ test("a body that dies mid-part keeps the unfinished house, saved after it is se
   }
 });
 
-test("a body down after leveling never levels again", async () => {
+test("a body down at the first part after leveling: the site was saved as prepared, the throw gives it back, and the next build finishes the house", async () => {
   const runtime = new FakeRuntime();
   sitePlantedWithGrass(runtime);
   dieOnBuildCall(runtime, 2, bodyDownError());
@@ -182,21 +182,26 @@ test("a body down after leveling never levels again", async () => {
   const prepared = events.indexOf("save prepared=true");
   assert.ok(prepared >= 0, "saved as prepared once the leveling was done");
   assert.ok(events.indexOf("build_structure@false") < prepared && prepared < events.lastIndexOf("build_structure@true"), "after the leveling call, before the first part");
-  assert.equal(saved.at(-1)?.prepared, true);
+  // Level 6's rule for a throw with no part standing: the site is given back and no note is kept. Main kept the note,
+  // prepared, and its second build made no leveling call (merge of main into level 6: the two sides contradict here).
+  assert.equal(saved.at(-1), null, "the throw at the first part, nothing standing, leaves no note");
+  assert.deepEqual(runtime.areas, [], "and gives the site back");
   assert.equal(levelingCalls(runtime), 1);
   const again = await runStep(SMALL_HOUSE_STEP, context);
   assert.equal(again.status, "done", again.status === "failed" ? again.detail : "");
-  assert.equal(levelingCalls(runtime), 1, "the second build makes no leveling call");
 });
 
-test("a body that dies while leveling keeps the house, unprepared, and its protected area", async () => {
+test("a body that dies while leveling gives the site back, and the next build finishes the house", async () => {
   const runtime = new FakeRuntime();
   sitePlantedWithGrass(runtime);
   dieOnBuildCall(runtime, 1, bodyDownError());
   const { building, context } = recordingContext(runtime, { requester: "steve" });
   await assert.rejects(runStep(SMALL_HOUSE_STEP, context));
-  assert.deepEqual(building.unfinished, { ...MEDIEVAL_SMALL_RECORD, site: { door: { x: -2, y: 64, z: 0 }, facing: "east" }, part: 0, prepared: false, materials: {}, ...STEVE_IN_OVERWORLD });
-  assert.ok(runtime.areas.some((area) => area.label === "small medieval house"), "the house's area is not released");
+  // Level 6's rule (build-house-plot "a throw during the leveling gives the site back"); main kept the note, unprepared, and the area.
+  assert.equal(building.unfinished, null, "no note is kept of a house with nothing standing");
+  assert.deepEqual(runtime.areas, [], "the house's area is released");
+  const again = await runStep(SMALL_HOUSE_STEP, context);
+  assert.equal(again.status, "done", again.status === "failed" ? again.detail : "");
 });
 
 test("an own area in the way of a new house is named as the unfinished or the finished house it holds", async () => {

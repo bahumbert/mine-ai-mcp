@@ -43,11 +43,13 @@ export const DEFAULT_CONTINUATION_SEARCH_LIMITS = Object.freeze({
 
 export type NavigationResult =
   | { readonly status: "completed"; readonly elapsedMs: number; readonly escapeRelaxed?: readonly string[];
-      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"] }
+      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"]; readonly farmlandLanding?: BlockPosition }
   | {
       readonly status: "stopped";
       readonly reason: string;
       readonly elapsedMs: number;
+      /** The farmland block the route came down on as its last resort; absent when none. */
+      readonly farmlandLanding?: BlockPosition;
       /** The relaxed rules (`dig_straight_down`, `dig_next_to_flowing_water`) this route's digs used in an escape; absent when none. */
       readonly escapeRelaxed?: readonly string[];
       /** Confirmed hurting landings, including those before a later failure. */
@@ -56,6 +58,8 @@ export type NavigationResult =
       readonly refusedDrop?: Extract<NavigationFailure, { kind: "no_path" }>["refusedDrop"];
       readonly health?: number;
       readonly criticalHealth?: number;
+      /** Set when a dive gave up: its breathing stops kept to one place, so the goal lies farther under water than one breath reaches. */
+      readonly oneBreath?: true;
       /** Set when the route ended because no path (or no usable partial route) was found, whatever was carried. */
       readonly calculationFailed?: true;
       /** Set when the route or the movement itself failed (no path, no progress, a movement that failed), not a stop, a lost tool or a bad goal. */
@@ -91,6 +95,17 @@ export interface NavigateOptions {
    * Abort it with a string and that string is the stopped result's reason.
    */
   readonly stopSignal?: AbortSignal;
+  /**
+   * `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself: the run takes none
+   * of them and still hands back the doors it opens. Absent, the run closes them.
+   */
+  readonly closeLeftOpen?: false;
+  /**
+   * A caller that reports what its cancel left behind: a cancel by `signal` while a door this run opened is still open rejects with
+   * `NavigationCancelledError` (its message names the door), where without it the rejection is the abort reason. Set by the `navigate`
+   * action only: callers that tell a cancel from a failure by the reason (survival) keep the reason.
+   */
+  readonly reportOpenDoorway?: true;
   /** Observe the selected tool only when an owned route break is about to execute. */
   readonly onToolSelected?: (itemType: number | null) => void;
   /** Optional search qualification owned by a caller with a more volatile goal. */
@@ -98,8 +113,9 @@ export interface NavigateOptions {
   /** Starts the route as an escape (see `NavigationRequest.escape`): the caller knows the bot is pinned. */
   readonly escape?: boolean;
   /**
-   * Defer the escape's hurting retry when a caller still has a zero-damage alternative to try. A function is read when the
-   * retry would arm (its answer then, not at the start of the run); `false` or a function returning `false` refuses it.
+   * Defer the run's costly last resorts (the escape's hurting drop, a landing on farmland) when a caller still has a
+   * harmless alternative to try. A function is read when one would arm (its answer then, not at the start of the run);
+   * `false` or a function returning `false` refuses them.
    */
   readonly hurtingDropRetry?: boolean | (() => boolean);
   /**
@@ -108,7 +124,11 @@ export interface NavigateOptions {
    * `null` is the only value: a caller cannot supply a field of its own. Combat
    * walks toward the very thing the field prices, so its approach and cover
    * routes say this and are exempt by construction. Evade routes retain
-   * threat avoidance while their goal chooses the required separation.
+   * threat avoidance while their goal chooses the required separation, except
+   * a navigate call that starts with the body in water: the field's 3D falloff
+   * made a guardian at the surface push a swimmer to the sea floor. The choice is
+   * read once at the start of the call and holds for all of it, also on the
+   * dry stretch after the shore.
    */
   readonly stepField?: null;
   /**
@@ -120,8 +140,8 @@ export interface NavigateOptions {
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
   /** Told once per terminal calculation of the run's searches (complete, partial or failed). Observation only; omitted, nothing changes. */
   readonly onSearchSettled?: (search: NavigationSearchSettled) => void;
-  /** Told the cell of each break the server confirmed, once. Observation only; omitted, nothing changes. */
-  readonly onBreakConfirmed?: (cell: BlockPosition) => void;
+  /** Told the cell and the state id it had of each break the server confirmed, once. Observation only; omitted, nothing changes. */
+  readonly onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void;
 }
 
 /** The operation navigation exists to offer: one goal in, one settled route out. */
@@ -154,6 +174,11 @@ function isRouteFailure(failure: NavigationFailure): boolean {
   return failure.kind === "no_path" || failure.kind === "search_limit" || failure.kind === "no_progress" || failure.kind === "movement_failed";
 }
 
+/** A route its caller cancelled while a door it opened is still open: the message names the door (`reportOpenDoorway`). */
+export class NavigationCancelledError extends Error {
+  override readonly name = "NavigationCancelledError";
+}
+
 /** Plan, execute, and settle one route through the package-local navigator. */
 export async function runNavigation(navigator: Navigator, options: NavigateOptions): Promise<NavigationResult> {
   options.signal?.throwIfAborted();
@@ -178,6 +203,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     stepField: options.stepField,
     ...(options.darkCost === false && { darkCost: false as const }),
     ...(options.escape && { escape: true }),
+    ...(options.closeLeftOpen === false && { closeLeftOpen: false as const }),
     ...(options.hurtingDropRetry !== undefined && { hurtingDropRetry: options.hurtingDropRetry }),
     signal,
     // Commit a useful partial route instead of retaining an ever-growing A*
@@ -201,13 +227,14 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
   // The action's own cancellation is not a route result; it is rethrown so
   // the action runner sees it. A stop signal or a timeout is.
   if (options.signal?.aborted && pending) {
-    throw new Error(`${outcome.kind === "completed" ? "Navigation cancelled." : outcomeReason(outcome)} ${pending}`);
+    throw new NavigationCancelledError(`${outcome.kind === "completed" ? "Navigation cancelled." : outcomeReason(outcome)} ${pending}`);
   }
   options.signal?.throwIfAborted();
   const elapsedMs = elapsedSince(startedAt);
   const escapeEvidence = {
     ...(outcome.evidence.escapeRelaxed?.length && { escapeRelaxed: outcome.evidence.escapeRelaxed }),
     ...(outcome.evidence.hurtingDrops?.length && { hurtingDrops: outcome.evidence.hurtingDrops }),
+    ...(outcome.evidence.farmlandLanding && { farmlandLanding: outcome.evidence.farmlandLanding }),
   };
   if (outcome.kind === "completed") return { status: "completed", elapsedMs, ...escapeEvidence };
   const failedBreak = failedBreakOf(outcome);

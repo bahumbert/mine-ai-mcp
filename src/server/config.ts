@@ -6,12 +6,14 @@ import type { BotDataScopeKind, BotDataStorage } from "../bot-data/index.js";
 import { DEFAULT_INCIDENT_RETENTION, type IncidentRetention } from "../bot-data/incident-log.js";
 import { DEFAULT_SIGN_SETTINGS, type SignSettings } from "../runtime/sign-watch.js";
 import { RUNTIME_RESTART, type RestartDelay, type RestartSettings } from "./runtime-liveness.js";
+import type { RestartRule } from "./runtime-supervisor-state.js";
 
 type Auth = NonNullable<Parameters<typeof mineflayer.createBot>[0]["auth"]>;
 
 const AUTH_MODES = ["offline", "microsoft"] as const satisfies readonly Auth[];
 const BOT_DATA_PERSISTENCE_MODES = ["persistent", "temporary"] as const satisfies readonly BotDataStorage["kind"][];
 const BOT_DATA_SCOPE_KINDS = ["bot", "shared"] as const satisfies readonly BotDataScopeKind[];
+const RESTART_RULES = ["window", "delays"] as const satisfies readonly RestartRule[];
 
 export const DEFAULT_DATA_ROOT = path.join(os.homedir(), ".mine-ai", "bot-data");
 /** The Minecraft version the runtime speaks unless `--version` says otherwise; test fakes default to it too. */
@@ -36,12 +38,25 @@ export interface HostOptions {
    * out of the event log and served at `/chat-commands`; null (the default) leaves every line recorded as today.
    */
   readonly chatCommandPrefix: string | null;
-  /** How the supervisor starts a killed runtime again (`--restart-delays-ms`, `--restart-attempts`, `--restart-reset-after-ms`). */
+  /**
+   * `--restart-rule <window|delays>`: which rule decides whether a failed runtime is started again. `window` (the
+   * default, and what an absent value means): a stall is restarted at once, up to 3 in 10 minutes, and a failed
+   * start-up is retried after 30 s, up to 3 in a row. `delays`: every failure is restarted after a growing, random
+   * delay (the `--restart-*` flags below).
+   */
+  readonly restartRule?: RestartRule;
+  /** Rule `delays`: how the supervisor starts a killed runtime again (`--restart-delays-ms`, `--restart-attempts`, `--restart-reset-after-ms`). */
   readonly restart: RestartSettings;
   readonly botData: {
     readonly storage: BotDataStorage;
     readonly scope: BotDataScopeKind;
   };
+  /**
+   * `--share-regions`: a bot also reads the protected regions the other bots of its world wrote in their own files
+   * (`src/bot-data/peer-regions.ts`). Off (the default, and what an absent value means): no file of another bot is
+   * opened and a bot knows its own regions only.
+   */
+  readonly shareRegions?: boolean;
   /** The sign watch's settings (`--sign-scan-*`, `--sign-refresh-minutes`, `--claim-*`); absent: the runtime's defaults. */
   readonly signs?: SignSettings;
 }
@@ -64,12 +79,14 @@ export function parseHostOptions(args: readonly string[] = process.argv.slice(2)
       "debug-execute-javascript": { type: "boolean", default: false },
       "neoforge-components": { type: "string" },
       "chat-command-prefix": { type: "string" },
+      "restart-rule": { type: "string", default: "window" },
       "restart-delays-ms": { type: "string", default: RUNTIME_RESTART.delays.map(({ minMs, maxMs }) => `${minMs}-${maxMs}`).join(",") },
       "restart-attempts": { type: "string", default: String(RUNTIME_RESTART.attempts) },
       "restart-reset-after-ms": { type: "string", default: String(RUNTIME_RESTART.healthyMs) },
       "data-root": { type: "string", default: DEFAULT_DATA_ROOT },
       "bot-data-persistence": { type: "string", default: "persistent" },
       "bot-data-scope": { type: "string", default: "bot" },
+      "share-regions": { type: "boolean", default: false },
       ...SIGN_FLAG_OPTIONS,
     },
   });
@@ -98,6 +115,7 @@ export function parseHostOptions(args: readonly string[] = process.argv.slice(2)
     neoforgeComponents:
       values["neoforge-components"] === undefined ? null : path.resolve(values["neoforge-components"]),
     chatCommandPrefix: chatCommandPrefix(values["chat-command-prefix"]),
+    restartRule: choiceArgument("--restart-rule", values["restart-rule"], RESTART_RULES),
     restart: {
       delays: restartDelays("--restart-delays-ms", values["restart-delays-ms"]),
       attempts: positiveInteger("--restart-attempts", values["restart-attempts"]),
@@ -110,6 +128,7 @@ export function parseHostOptions(args: readonly string[] = process.argv.slice(2)
           : { kind: "persistent", root: path.resolve(values["data-root"]) },
       scope: choiceArgument("--bot-data-scope", values["bot-data-scope"], BOT_DATA_SCOPE_KINDS),
     },
+    shareRegions: values["share-regions"],
     ...signSettings(values),
   };
 }

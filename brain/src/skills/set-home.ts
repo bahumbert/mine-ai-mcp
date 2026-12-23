@@ -6,6 +6,7 @@ import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { boxOfHouse } from "./build-house.ts";
 import { distanceBetween } from "./positions.ts";
+import { placeText } from "#src/world/place-text.js";
 
 export { SET_HOME_RANGE };
 
@@ -57,8 +58,7 @@ export async function setHome(context: SkillContext): Promise<SkillResult> {
   const chosen = byDistance.find(({ place }) => holdsFeet(place, snapshot.position)) ?? byDistance.find(({ distance }) => distance <= SET_HOME_RANGE);
   if (chosen === undefined) {
     const { place, distance } = byDistance[0]!;
-    const { x, y, z } = place.house.door;
-    return { status: "failed", detail: `no house of yours within ${SET_HOME_RANGE} blocks; the nearest is ${place.name} ${Math.ceil(distance)} blocks away (door ${x} ${y} ${z})` };
+    return { status: "failed", detail: `no house of yours within ${SET_HOME_RANGE} blocks; the nearest is ${place.name} ${Math.ceil(distance)} blocks away (door ${placeText(place.house.door)})` };
   }
   const { place } = chosen;
   const { door, facing } = place.house;
@@ -70,5 +70,5 @@ export async function setHome(context: SkillContext): Promise<SkillResult> {
     const { min, max } = boxOfHouse(place.house);
     context.setHome?.({ name: place.name, door, facing, dimension, min, max, house: { ...place.house, dimension } });
   }
-  return { status: "done", detail: `this is your home now: ${place.name}, door ${door.x} ${door.y} ${door.z}` };
+  return { status: "done", detail: `this is your home now: ${place.name}, door ${placeText(door)}` };
 }

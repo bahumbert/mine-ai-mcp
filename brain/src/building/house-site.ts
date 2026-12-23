@@ -39,9 +39,10 @@ export function siteBox(plan: HousePlan): { readonly min: Position; readonly max
  * The door of the nearest house site, at the same height, whose house and leveling overlap none of `blockers` (the
  * protected areas' boxes, and others' sign claims' unless the step ignores them), as `build` at those coordinates would
  * plan it (facing whoever it is for); null when none lies within {@link SITE_SEARCH} blocks. Geometry only: the ground
- * there is leveled by the build as usual.
+ * there is leveled by the build as usual. `fits` (when given) must accept the door too: a bot's own house needs its home
+ * plot free there.
  */
-export function nearestClearSite(blockers: readonly Box[], template: Template, refused: Site, toward: Position | null, given?: Facing): Position | null {
+export function nearestClearSite(blockers: readonly Box[], template: Template, refused: Site, toward: Position | null, given?: Facing, fits?: (door: Position) => boolean): Position | null {
   // One plan per facing, then moved: the box of a door elsewhere is the same box shifted.
   const boxes = new Map<string, { readonly min: Position; readonly max: Position }>();
   const boxFor = (door: Position) => {
@@ -54,7 +55,7 @@ export function nearestClearSite(blockers: readonly Box[], template: Template, r
     const [dx, dz] = [door.x - refused.door.x, door.z - refused.door.z];
     return { min: { x: box.min.x + dx, y: box.min.y, z: box.min.z + dz }, max: { x: box.max.x + dx, y: box.max.y, z: box.max.z + dz } };
   };
-  return nearestClearSpot(blockers, refused.door, boxFor);
+  return nearestClearSpot(blockers, refused.door, boxFor, fits);
 }
 
 /** How far above and below a suggested site the ground of its column is looked for. */
@@ -79,12 +80,13 @@ export async function groundedDoor(runtime: BotRuntime, door: Position): Promise
 }
 
 /**
- * The spot nearest `origin`, at its height, whose box (`boxAt`) overlaps none of `blockers`, within
- * {@link SITE_SEARCH} blocks; null when none. Shared by houses (their door) and farm plots (their middle).
+ * The spot nearest `origin`, at its height, whose box (`boxAt`) overlaps none of `blockers` and that `fits` (when given)
+ * accepts, within {@link SITE_SEARCH} blocks; null when none. Shared by houses (their door) and farm plots (their middle).
  */
-export function nearestClearSpot(blockers: readonly Box[], origin: Position, boxAt: (spot: Position) => Box): Position | null {
+export function nearestClearSpot(blockers: readonly Box[], origin: Position, boxAt: (spot: Position) => Box, fits?: (spot: Position) => boolean): Position | null {
   for (let ring = 1; ring <= SITE_SEARCH; ring += 1) {
     const clear = spotsOnRing(origin, ring).find((spot) => {
+      if (fits?.(spot) === false) return false;
       const box = boxAt(spot);
       return !blockers.some((blocker) => overlapsBox(blocker, box));
     });

@@ -1,6 +1,6 @@
 /** The cells of a build a body refused, looked at once more before the build ends short. */
 import type { Bot } from "mineflayer";
-import { lookAgainAtBodyCells } from "../../../world/index.js";
+import { isBodyCause, lookAgainAtBodyCells } from "../../../world/index.js";
 import { packKey } from "../../index.js";
 import type { BuildRequest, BuildResult, BuildTargeting } from "./build-process.js";
 
@@ -9,7 +9,7 @@ async function reopenBodyHeldCells(bot: Bot, request: BuildRequest, targeting: B
   targeting.refresh();
   const held = request.cells.flatMap((cell) => {
     const state = targeting.stateOf(cell);
-    if (state.kind !== "refused" || state.cause !== "entity") return [];
+    if (state.kind !== "refused" || !isBodyCause(state.cause)) return [];
     return [{ key: packKey(cell.position.x, cell.position.y, cell.position.z), cell: cell.position }];
   });
   const { progress } = targeting;

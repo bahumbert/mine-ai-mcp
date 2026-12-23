@@ -13,6 +13,7 @@ import {
   DESCENT_TICKS_PER_BLOCK,
   HORIZONTAL_TICKS_PER_BLOCK,
   customGoal,
+  opensByHand,
   packKey,
   type BlockPosition,
   type Goal,
@@ -62,6 +63,10 @@ export function feetOf(bot: Bot): Vec3 {
  * flood fill through passable cells from the feet that never reaches beyond
  * the structure's surroundings. The world's own blocks bound the fill too, so
  * a floor under a roofed box counts, and a doorway lets the fill out.
+ * The feet cell is where the fill starts, never a wall: the bot stands there
+ * (a correct gate, slab or carpet cell of `filled` under the feet included).
+ * A block a hand opens (a wooden door or fence gate, open or shut) is a way
+ * out, as the route opens it; an iron door is a wall.
  */
 export function enclosesBot(
   bot: Bot,
@@ -72,7 +77,10 @@ export function enclosesBot(
 ): boolean {
   const min = bounds.min.offset(-ENCLOSURE_MARGIN, -ENCLOSURE_MARGIN, -ENCLOSURE_MARGIN);
   const max = bounds.max.offset(ENCLOSURE_MARGIN, ENCLOSURE_MARGIN, ENCLOSURE_MARGIN);
-  const room = floodRoom(bot, feet, { min, max }, Infinity, (position) => filled.has(keyOf(position)), digged);
+  // A cell of `filled` the world does not hold yet (air) stays a wall, whatever it is asked to be.
+  const walls = (position: Vec3) => filled.has(keyOf(position));
+  const handOpened = (block: WorldBlock) => opensByHand(block.name);
+  const room = floodRoom(bot, feet, { min, max }, Infinity, walls, new Set([...digged, keyOf(feet)]), handOpened);
   // An unloaded cell lets the bot's way out run on into the unknown: not sealed, as the fill counted it before floodRoom.
   return room.kind === "enclosed" || room.kind === "blocked";
 }
@@ -81,7 +89,7 @@ export function enclosesBot(
  * What a flood fill from `start` finds: the closed room it fills, a solid start, a way out of `bounds`, an unloaded
  * cell, or more than `maxCells` cells. Passable cells are the ones `obstructs` lets a bot through; `walls` adds cells
  * the caller counts as walls (blocks a build will place). `digged` holds cells the route would dig away first: they are
- * passable whatever stands in them.
+ * passable whatever stands in them. A block `passes` names lets the fill through, even in a cell `walls` counts.
  */
 export type RoomFill =
   | { kind: "enclosed"; cells: number; min: Vec3; max: Vec3 }
@@ -98,6 +106,7 @@ export function floodRoom(
   maxCells: number,
   walls: (position: Vec3) => boolean = () => false,
   digged: ReadonlySet<number> = new Set(),
+  passes: (block: WorldBlock) => boolean = () => false,
 ): RoomFill {
   const startBlock = bot.blockAt(start);
   if (!digged.has(keyOf(start)) && (walls(start) || obstructs(bot, startBlock))) return { kind: "blocked" };
@@ -112,11 +121,12 @@ export function floodRoom(
       const next = current.plus(step);
       if (!withinBox(next, bounds)) return { kind: "open" };
       const key = keyOf(next);
-      const dug = digged.has(key);
-      if (seen.has(key) || (walls(next) && !dug)) continue;
+      if (seen.has(key)) continue;
       const block = bot.blockAt(next);
+      const open = digged.has(key) || (block !== null && passes(block));
+      if (walls(next) && !open) continue;
       if (!block) return { kind: "unloaded" };
-      if (obstructs(bot, block) && !dug) continue;
+      if (obstructs(bot, block) && !open) continue;
       seen.add(key);
       if (seen.size > maxCells) return { kind: "too_big" };
       min.set(Math.min(min.x, next.x), Math.min(min.y, next.y), Math.min(min.z, next.z));
@@ -155,7 +165,12 @@ export function stepOutGoal(bot: Bot, bounds: { readonly min: Vec3; readonly max
       const isSealed = (feet: BlockPosition) => {
         const known = sealed.get(keyOf(feet));
         if (known !== undefined) return known;
-        const answer = enclosesBot(bot, new Vec3(feet.x, feet.y, feet.z), filled, bounds, dugToStand(bot, feet, here, owedKeys));
+        const at = new Vec3(feet.x, feet.y, feet.z);
+        const dug = dugToStand(bot, feet, here, owedKeys);
+        // The feet rule of `enclosesBot` is for the cell the bot stands in. A cell it would walk to is no way out when
+        // a block stands or will stand there and the route does not dig it (an owed cell is never dug away).
+        const walled = keyOf(feet) !== here && !dug.has(keyOf(feet)) && (filled.has(keyOf(feet)) || obstructs(bot, bot.blockAt(at)));
+        const answer = walled || enclosesBot(bot, at, filled, bounds, dug);
         sealed.set(keyOf(feet), answer);
         return answer;
       };

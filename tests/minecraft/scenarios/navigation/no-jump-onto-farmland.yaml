@@ -1,0 +1,39 @@
+template: ../../templates/flat-single-action.yaml
+name: no-jump-onto-farmland
+tags: [regression]
+description: >-
+  Plan 2026-12-21-land-plots-w2-a2 Task F3. A one-block pit (x 1, z -2..2, its floor air at y -61) splits the ground
+  (feet y -60). A farmland field (x 2..4, z -2..2, on the floor y -61) lies past it. The Actor stands at x 0, z 0 and
+  navigates to x 5, z 0 (stone, feet y -60). A same-level jump from x 0 across the pit and onto the field lands on
+  farmland, and the landing can turn it to dirt (it falls about 1.25 blocks: the chance is about 0.75). No planned move may
+  jump there: the route gets on the field by a walk or a step up (through the pit, or around it) and reaches the target
+  with the field still farmland. The driver judges the planned moves, since the trample is the server's chance. Red before
+  the fix: the planned route holds that jump.
+reset:
+  - "fill -8 -61 -8 10 -55 8 air"
+setup:
+  - "difficulty peaceful"
+  - "fill 2 -61 -2 4 -61 2 farmland[moisture=7]"
+geometry:
+  - fill: { block: stone, from: [-6, -61, -6], to: [0, -61, 6] }
+  - fill: { block: stone, from: [1, -61, -6], to: [1, -61, -3] }
+  - fill: { block: stone, from: [1, -61, 3], to: [1, -61, 6] }
+  - fill: { block: stone, from: [2, -61, -6], to: [8, -61, -3] }
+  - fill: { block: stone, from: [2, -61, 3], to: [8, -61, 6] }
+  - fill: { block: stone, from: [5, -61, -2], to: [8, -61, 2] }
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/farmland-landing.ts]
+params:
+  target: [5, -60, 0]
+  range: 1
+  field: [[2, -61, -2], [2, -61, -1], [2, -61, 0], [2, -61, 1], [2, -61, 2], [3, -61, -2], [3, -61, -1], [3, -61, 0], [3, -61, 1], [3, -61, 2], [4, -61, -2], [4, -61, -1], [4, -61, 0], [4, -61, 1], [4, -61, 2]]
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

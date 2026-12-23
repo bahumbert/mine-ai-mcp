@@ -2,6 +2,7 @@
 import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { LastDeath } from "./last-death.ts";
+import type { SightingPlace } from "#src/world/sighting-words.js";
 import type { NearbyPlayer, Position } from "./runtime-client.ts";
 import { viewStatusSchema } from "./status-schema.ts";
 import { snapshotOf, type BotPolicy, type CarriedFood, type NearbyMob, type RawFoodRule, type ToolUpgradeSnapshot } from "./status-snapshot.ts";
@@ -34,6 +35,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   /** The server difficulty (`peaceful`...); `unknown` or unset when the runtime did not say. */
   readonly difficulty?: string;
   readonly inventory: readonly CarriedStack[];
+  /** The item names in the bot's hands (the held stack and the off-hand); unset in a snapshot no `view_status` reply made. */
+  readonly held?: readonly string[];
   /** Carried foods, most filling first; empty when it carries none. */
   readonly foods: readonly CarriedFood[];
   /** The raw-food rule in force; unset from an older runtime. */
@@ -46,6 +49,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   /** The chosen combat stance, brain-enriched (never an MCP field): the brain sets it, MCP never invents its name. */
   readonly combatStance?: CombatStanceView;
   readonly coverExit?: { readonly at: Position; readonly plannedAt: string; readonly reached: boolean } | null;
+  /** The kept places of each animal species seen while no quarry is loaded (`view_status` `situation.sightings`); unset from an older runtime. */
+  readonly sightings?: readonly { readonly species: string; readonly places: readonly SightingPlace[] }[];
   /** The overworld's day or night (null elsewhere) and minutes until it changes; unset when the runtime did not say. */
   readonly clock?: {
     readonly phase: "day" | "night" | null;

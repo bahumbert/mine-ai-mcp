@@ -7,6 +7,7 @@
  */
 import type { Vec3 } from "vec3";
 import type { FakeBot } from "./fake-bot.js";
+import type { GateAnswers } from "./fake-bot-gates.js";
 import { facingOfYaw, sendBlockChange, sendMultiBlockChange } from "./fake-bot-placement.js";
 import { FACE_VECTORS } from "./fake-bot-look.js";
 import type { FakeInventory } from "./fake-inventory.js";
@@ -34,6 +35,11 @@ export interface BlockUseParts {
    * (contract check `door-hinge-and-use` V3 measured an iron trapdoor only).
    */
   opensByHand: (name: string) => boolean;
+  /**
+   * When a use on a fence gate is answered (`fake-bot-gates.ts`, contract check `gate-open-shut`: a use from out of reach
+   * changes nothing and sends no update; a test may have the server never answer).
+   */
+  gates: GateAnswers;
 }
 
 /** What decides the use at a cell: the blocks' states, the windows that open there, and the blocks opened by hand. */
@@ -102,6 +108,8 @@ function answerUse(bot: FakeBot, parts: BlockUseParts, click: UseClick, face: Ve
     sendMultiBlockChange(bot, world, cells);
     return acknowledge();
   }
+  // A gate out of reach when the answer runs: nothing changes and nothing is sent (contract check `gate-open-shut`).
+  if (kind === "gate" && !parts.gates.answersAt(location)) return;
   const open = world.blockAt(location)!.getProperties().open !== true;
   if (kind === "gate") {
     // A gate turns to face the side the player stands on when it faces the far side (contract check V6).
@@ -125,6 +133,7 @@ export function attachFakeBlockUse(bot: FakeBot, parts: BlockUseParts): void {
     if (face === undefined) return;
     const kind = usedKindAt(parts, click.location);
     if (kind === null) return;
+    if (kind === "gate" && parts.gates.suppressed) return;
     parts.server.answer(() => answerUse(bot, parts, click, face, kind));
   });
 }

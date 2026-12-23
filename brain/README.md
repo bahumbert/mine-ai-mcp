@@ -43,6 +43,9 @@ code gives basic functions, settings and safety checks, the models decide.
    may ignore them all.
 6. **Settings the runtime keeps**: `settings.digStraightDown` (default false: routes descend by staircase), set on the
    runtime's survival policy at start and again whenever a snapshot shows it reset (death, dimension change).
+   `settings.chatSafety` (default true: the chat, narrate, sign and goal prompts carry the shared family-safe rule of
+   `src/persona-texts/family-safe.txt`, and the chat prompt's `request` bullet the clause of
+   `src/persona-texts/family-safe-request.txt`; `false` in the persona file removes both).
 7. **Time per activity** (`src/activities.ts`, `src/time-spent.ts`): every finished step has a kind of work
    (building, farming, mining, woodcutting, digging, foraging, hunting, mob combat, exploring, crafting, cooking…),
    from its skill and game data: what `collect_block` breaks by the game's block tags (`logs`, `mineable/pickaxe`,
@@ -96,7 +99,8 @@ marker blocks, around a player, or between corners, at most 64 by 64, a 32 by 32
 left unfinished (a refused cell, the step set aside) is resumed at the same site and part by the next build step.
 Before its first block the house protects its own box (cells + a one-block ring + the layer below, ADR-012), so the
 character's own gathering and goals never dig into it; the build itself still works inside. Protected areas are read
-at start (`protected_regions`) and every tier sees them ("Protected areas ...").
+at start (`protected_regions`) and every tier sees them: its own plots as "Your land ..." (it may level, build and
+shelter there), built boxes and others' areas as "Protected areas ...".
 A finished house becomes a **known place** (door and facing, a standing spot on the roof ridge): the agent keeps the
 last 8 and every tier sees them in its situation ("Places you know: ..."), so "go to the roof" is a `go_to` with real
 coordinates. When no skill fits a request (a pillar, a tower...), the prompts let the character say it does not know

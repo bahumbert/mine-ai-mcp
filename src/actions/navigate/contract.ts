@@ -54,6 +54,12 @@ export const navigateInputSchema = z
       .describe(
         "Accept a target with nothing to stand on and scaffold up to it deliberately, for example to build a lookout or reach a floating structure. Off by default because a mid-air y usually means the surface height was guessed; the bot can dig its way back down a pillar it built.",
       ),
+    open_own_plots: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Let the route dig and place inside this bot's own plots from the start, as the climb out of its own shelter needs. Boxes built on them stay shut as on any route (opened only when no way out is found); other owners' regions stay shut.",
+      ),
     keep_items: z
       .array(itemIdSchema)
       .max(MAX_KEEP_ITEMS)
@@ -78,6 +84,8 @@ export interface NavigateRequest {
   readonly dig: boolean;
   /** The caller means to end on scaffolding it places: a mid-air target is accepted. */
   readonly build: boolean;
+  /** The route may dig and place in the bot's own plots from its first search; set only when asked. */
+  readonly openOwnPlots?: true;
   /** Items the route never places as scaffold, the fallback scaffold included (blocks the caller keeps for later work). */
   readonly keepItems: readonly string[];
   /** Counts the route keeps back of an item: it places the item only while it carries more than the count (empty: none). */
@@ -96,6 +104,7 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     scaffold: value.scaffold,
     dig: value.dig,
     build: value.build,
+    ...(value.open_own_plots && { openOwnPlots: true }),
     keepItems: value.keep_items,
     reserveItems: reserveCountsOf(value.reserve_items),
   };
@@ -178,6 +187,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .array(z.strictObject({ blocks: z.number().nonnegative(), damage: z.number().nonnegative() }))
     .optional()
     .describe("Confirmed escape landings beyond the ordinary dry drop limit, in order, with estimated health cost at takeoff; absent when none landed."),
+  farmlandLandings: z
+    .array(positionSchema)
+    .optional()
+    .describe("The farmland blocks the bot came down on, each taken only when no other route was found; a crop there may be lost; absent when none."),
   toolsLost: z
     .array(z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }))
     .optional()

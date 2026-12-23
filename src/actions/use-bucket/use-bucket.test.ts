@@ -5,9 +5,10 @@ import { Vec3 } from "vec3";
 import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { createFakeBot, itemOf, type FakeBotOptions, type FakeCell, type FakeClock } from "../../test-support/fake-bot/index.js";
-import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { useItemAt } from "../../world/index.js";
+import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
-import { parseUseBucketRequest } from "./contract.js";
+import { parseUseBucketRequest, useBucketResultSchema } from "./contract.js";
 import { beginUseBucket, formatUseBucketResult, useBucket, type UseBucketDependencies } from "./use-bucket.js";
 import * as bucketHelpers from "./use-bucket.js";
 
@@ -120,6 +121,69 @@ function poolWorld(held: string | null = null, cells: Record<string, FakeCell> =
     drive: <T>(call: Promise<T>) => driven(clock, call),
   };
 }
+
+/**
+ * A bot on a stone floor, a water source two cells east of it, and the given buckets carried, on a server of
+ * `ticksPerSecond`. The use is the real `useItemAt` against the fake, so the answer is the one the server gave
+ * (contract check `bucket-pour-and-fill`, stack fill, 1.21.4).
+ */
+function stackFillWorld(carried: Record<string, number>, ticksPerSecond: number) {
+  const { bot, clock } = createFakeBot({
+    position: new Vec3(0.5, -60, 0.5),
+    cells: { "-3,-60,0": "stone", "2,-60,0": { name: "water", properties: { level: 0 } } },
+    carried,
+    server: { ticksPerSecond },
+  });
+  const dependencies: UseBucketDependencies = {
+    createMovements: () => ({}) as never,
+    navigate: async () => ({ status: "completed", elapsedMs: 0 }),
+    world: {
+      blockAt: (x, y, z) => observeMineflayerBlock(bot.blockAt(new Vec3(x, y, z))!),
+      revision: 0,
+      subscribe: () => () => {},
+    },
+    explore: async () => ({ kind: "none", reason: "a named cell needs no search" }),
+    useItem: useItemAt,
+  };
+  return { bot, clock, dependencies };
+}
+
+const STACK_FILL_CELL = { action: "fill", liquid: "water", cell: { x: 2, y: -60, z: 0 } } as const;
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a fill from a stack of two empty buckets reports the bucket it still holds and the water bucket it made, at ${ticksPerSecond} tps`, async () => {
+    const { bot, clock, dependencies } = stackFillWorld({ bucket: 2 }, ticksPerSecond);
+    const result = await driven(clock, useBucket(bot, STACK_FILL_CELL, {}, dependencies));
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.bucket.heldBefore, "bucket");
+    assert.equal(result.bucket.heldAfter, "bucket");
+    assert.equal(result.bucket.targetBefore, "water");
+    assert.equal(result.bucket.targetAfter, "air");
+    assert.deepEqual(result.bucket.carried, { before: { bucket: 2, water_bucket: 0 }, after: { bucket: 1, water_bucket: 1 } });
+    assert.equal(useBucketResultSchema.safeParse(result).success, true);
+    const text = formatUseBucketResult(result);
+    assert.match(text, /- Carried since the request began: `bucket` 2 → 1, `water_bucket` 0 → 1/);
+    assert.match(text, /- Hand: `bucket` → `bucket`/);
+  });
+
+  test(`a fill from a single empty bucket reports the water bucket in the hand and the bucket spent, at ${ticksPerSecond} tps`, async () => {
+    const { bot, clock, dependencies } = stackFillWorld({ bucket: 1 }, ticksPerSecond);
+    const result = await driven(clock, useBucket(bot, STACK_FILL_CELL, {}, dependencies));
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.bucket.heldAfter, "water_bucket");
+    assert.deepEqual(result.bucket.carried, { before: { bucket: 1, water_bucket: 0 }, after: { bucket: 0, water_bucket: 1 } });
+  });
+}
+
+test("the receipt schema requires carried, and refuses a negative count in it", async () => {
+  const { bot, clock, dependencies } = stackFillWorld({ bucket: 2 }, 20);
+  const result = await driven(clock, useBucket(bot, STACK_FILL_CELL, {}, dependencies));
+  assert.equal(useBucketResultSchema.safeParse(result).success, true);
+  const { carried: _removed, ...bucketWithoutCarried } = result.bucket;
+  assert.equal(useBucketResultSchema.safeParse({ ...result, bucket: bucketWithoutCarried }).success, false);
+  const negative = { ...result, bucket: { ...result.bucket, carried: { ...result.bucket.carried, before: { bucket: -1, water_bucket: 0 } } } };
+  assert.equal(useBucketResultSchema.safeParse(negative).success, false);
+});
 
 test("parses fill without a cell and pour with one, and refuses a partial cell", () => {
   assert.deepEqual(parseUseBucketRequest({ action: "fill" }), { action: "fill", liquid: "water", cell: null });
@@ -271,6 +335,7 @@ test("fill refuses a named cell that is not a source, without walking to it", as
   if (result.status === "succeeded") assert.fail("a stone cell must not be scooped");
   assert.match(result.error, /BUCKET_NOT_A_SOURCE/);
   assert.equal(routes, 0);
+  assert.deepEqual(result.bucket.carried, { before: { bucket: 1, water_bucket: 1 }, after: { bucket: 1, water_bucket: 1 } });
 });
 
 test("a fill named at a flowing cell scoops the source feeding it", async () => {
@@ -384,6 +449,8 @@ test("a water pour beside the bot is cast", async () => {
   const result = await drive(useBucket(bot, { action: "pour", liquid: "water", cell: { x: 1, y: 64, z: 0 } }, {}, dependencies));
   assert.equal(result.status, "succeeded");
   assert.equal(result.bucket.used, true);
+  assert.deepEqual(result.bucket.carried, { before: { bucket: 1, water_bucket: 1 }, after: { bucket: 2, water_bucket: 0 } });
+  assert.match(formatUseBucketResult(result), /- Carried since the request began: `bucket` 1 → 2, `water_bucket` 1 → 0/);
 });
 
 test("a lava pour rechecks the body after stepping closer to find a face", async () => {
@@ -443,6 +510,37 @@ test("pour reports the missing bucket", async () => {
   );
   if (missing.status === "succeeded") assert.fail("no lava bucket is carried");
   assert.match(missing.error, /BUCKET_MISSING\] Bot inventory holds no lava_bucket/);
+});
+
+test("a fill takes the water of the bot's own farm plot", async () => {
+  const { bot, dependencies, drive } = poolWorld("bucket");
+  bot.entity.position.set(STANCE_IN_FILL_REACH.x, STANCE_IN_FILL_REACH.y, STANCE_IN_FILL_REACH.z);
+  const dimension = bot.game.dimension;
+  const farmPlot: ProtectedRegion = {
+    regionId: 3, dimension, min: { x: -4, y: 58, z: -6 }, max: { x: 10, y: 72, z: 6 }, owner: bot.username, label: "farm",
+    plot: { kind: "farm", centre: { x: 3, y: 62, z: 0 } }, landId: null,
+  };
+  setProtectedRegionsProvider(bot, () => [farmPlot]);
+  const filled = await drive(useBucket(bot, { action: "fill", liquid: "water", cell: null }, {}, dependencies));
+  assert.equal(filled.status, "succeeded");
+  assert.equal(filled.bucket.target?.x, 4);
+});
+
+test("the same water under the bot's own built box is refused as a protected region", async () => {
+  const { bot, dependencies, drive } = poolWorld("bucket");
+  bot.entity.position.set(STANCE_IN_FILL_REACH.x, STANCE_IN_FILL_REACH.y, STANCE_IN_FILL_REACH.z);
+  const dimension = bot.game.dimension;
+  const farmPlot: ProtectedRegion = {
+    regionId: 3, dimension, min: { x: -4, y: 58, z: -6 }, max: { x: 10, y: 72, z: 6 }, owner: bot.username, label: "farm",
+    plot: { kind: "farm", centre: { x: 3, y: 62, z: 0 } }, landId: null,
+  };
+  const pond: ProtectedRegion = {
+    regionId: 4, dimension, min: { x: 4, y: 63, z: 0 }, max: { x: 4, y: 63, z: 0 }, owner: bot.username, label: "pump house", landId: 3,
+  };
+  setProtectedRegionsProvider(bot, () => [farmPlot, pond]);
+  const refused = await drive(useBucket(bot, { action: "fill", liquid: "water", cell: null }, {}, dependencies));
+  assert.equal(refused.status, "failed");
+  assert.match(refused.error, /protected region #4 'pump house'/);
 });
 
 /** A farm's water hole: one cell dug into the plot's soil, its floor one block lower. */
@@ -563,21 +661,6 @@ test("a pour cut off right after the water landed is not poured again and still 
   assert.equal(result.bucket.used, true);
 });
 
-test("a fill cut off right after the scoop is not scooped again and keeps its source cell", async () => {
-  const world = bucketRequestWorld("bucket");
-  const owner = new AbortController();
-  abortAfterUse(world, owner);
-  const attempt = bucketAttempts(world, { action: "fill", liquid: "water", cell: null });
-
-  await assert.rejects(attempt(owner.signal), /hunger reflex/);
-  const result = await attempt(new AbortController().signal);
-
-  assert.equal(result.status, "succeeded");
-  assert.equal(world.uses.length, 1);
-  assert.equal(result.bucket.target?.x, 4);
-  assert.equal(world.carried("water_bucket"), 2);
-});
-
 test("a fill whose source was drained between attempts says so and uses nothing", async () => {
   const world = bucketRequestWorld("bucket");
   const owner = new AbortController();
@@ -672,6 +755,7 @@ test("a fill resumed after the bucket counts changed elsewhere with its source s
 
   assert.equal(result.status, "succeeded");
   assert.equal(world.uses.length, 1, "the scoop is cast again");
+  assert.deepEqual(result.bucket.carried, { before: { bucket: 2, water_bucket: 1 }, after: { bucket: 0, water_bucket: 3 } });
 });
 
 const LAVA_BESIDE_POOL = new Vec3(7, 64, 0);

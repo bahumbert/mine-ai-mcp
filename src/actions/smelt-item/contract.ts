@@ -6,7 +6,7 @@ import { registryNameSchema } from "../registry-name.js";
 
 export const SMELT_ITEM = "smelt_item" as const;
 export const SMELT_ITEM_DESCRIPTION =
-  "Smelt an exact carried input count using an explicit carried fuel. Supply an empty furnace's coordinates, or temporary_workstation=true to place and recover a carried furnace. Navigates into reach, follows observed furnace cook and fuel progress, and gives up only on fuel starvation, a true progress stall, or an outer safety limit. Residual slots are recovered with bounded waits and the result reports cooked output plus raw input and fuel actually recovered.";
+  "Smelt an exact carried input count using an explicit carried fuel. Supply an empty furnace's coordinates, or temporary_workstation=true to use, while the bot stands in its home plot, a furnace standing there where it stands (nothing placed), else to place and recover a carried furnace (one set down inside your home plot stays there for later use). Navigates into reach, follows observed furnace cook and fuel progress, and gives up only on fuel starvation, a true progress stall, or an outer safety limit. Residual slots are recovered with bounded waits and the result reports cooked output plus raw input and fuel actually recovered.";
 
 export const smeltItemInputSchema = z
   .strictObject({
@@ -90,6 +90,9 @@ export const smeltItemAnnotations = {
   openWorldHint: true,
 } satisfies ToolAnnotations;
 
+/** The step a stop ends with when the count is still short: none at the full count, since the same text ends a succeeded smelt (`stoppedAttempt`). */
+const shortOfCount = (produced: number, requested: number, step: string): string => (produced < requested ? ` ${step}` : "");
+
 export const smeltItemOutcomes = {
   notSmeltable: (item: string, inputs: readonly string[]) =>
     `[SMELT_NOT_SMELTABLE] ${item} has no smelting recipe${inputs.length ? `; it is smelted from ${inputs.join(", ")}` : ""}. Use view_smelting_recipes to find a valid input.`,
@@ -100,6 +103,10 @@ export const smeltItemOutcomes = {
   fuelMissing: (fuel: string, available: number, required: number) =>
     `[SMELT_FUEL_MISSING] Bot inventory contains ${fuel} x${available}; this cook requires x${required}.`,
   routeStopped: (reason: string) => `[FURNACE_UNREACHABLE] Pathfinder could not reach the furnace: ${reason}.`,
+  notInSight: (furnace: string, from: string) =>
+    `[FURNACE_NOT_IN_SIGHT] No clear line from a standing place near the furnace at ${furnace} reaches it; the bot stood at ${from}. Walk to it through a door, dig a block beside it, or use another furnace or a carried one (temporary_workstation).`,
+  sightWalkFailed: (furnace: string, from: string, route: string) =>
+    `[FURNACE_NOT_IN_SIGHT] The walk to a place that sees the furnace at ${furnace} failed (${route}); the bot stood at ${from}. Try again, open the way, or use another furnace or a carried one (temporary_workstation).`,
   blockUnloaded: "[FURNACE_BLOCK_UNLOADED] The exact furnace cell was not loaded after navigation.",
   furnaceMissing: (block: string) => `[FURNACE_NOT_PRESENT] The exact station cell contains ${block}, not a furnace.`,
   openFailed: (cause: unknown) =>
@@ -109,9 +116,9 @@ export const smeltItemOutcomes = {
   executionFailed: (cause: unknown) =>
     `[SMELT_EXECUTION_FAILED] The furnace transaction stopped: ${cause instanceof Error ? cause.message : String(cause)}`,
   stalled: (produced: number, requested: number, raw: number, fuel: number, progress: number | null) =>
-    `[SMELT_STALLED] Furnace cook progress stopped at ${progress === null ? "unknown" : `${Math.round(progress * 100)}%`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.`,
+    `[SMELT_STALLED] Furnace cook progress stopped at ${progress === null ? "unknown" : `${Math.round(progress * 100)}%`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.${shortOfCount(produced, requested, "Smelt the raw items again for what is left, with another furnace if this one stops again.")}`,
   fuelStarved: (produced: number, requested: number, raw: number, fuel: number) =>
-    `[SMELT_FUEL_STARVED] Furnace fuel was exhausted with input remaining; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.`,
+    `[SMELT_FUEL_STARVED] Furnace fuel was exhausted with input remaining; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.${shortOfCount(produced, requested, "Smelt the raw items again with more fuel.")}`,
   safetyTimeout: (produced: number, requested: number, raw: number, fuel: number, progress: number | null) =>
-    `[SMELT_SAFETY_TIMEOUT] Furnace transaction reached its outer safety limit at ${progress === null ? "unknown progress" : `${Math.round(progress * 100)}% progress`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.`,
+    `[SMELT_SAFETY_TIMEOUT] Furnace transaction reached its outer safety limit at ${progress === null ? "unknown progress" : `${Math.round(progress * 100)}% progress`}; retrieved ${produced}/${requested} cooked, ${raw} raw, and ${fuel} fuel.${shortOfCount(produced, requested, "Smelt the raw items again.")}`,
 } as const;

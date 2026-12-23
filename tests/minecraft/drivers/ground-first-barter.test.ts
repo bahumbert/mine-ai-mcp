@@ -54,7 +54,7 @@ async function runFixture(ticksPerSecond: number, arrivals: readonly Arrival[], 
   call: async (action) => {
     calls.push({ action, gameTime: server.gameTime, ms: clock.now() - startMs });
     const result = action === "view_status"
-      ? { status: "succeeded", situation: observeLiveSituation(bot, data, () => ({ owner: "idle", activeAction: null })) } as ActionResult
+      ? { status: "succeeded", situation: await observeLiveSituation(bot, data, () => ({ owner: "idle", activeAction: null })) } as ActionResult
       : BARTER_SUCCESS;
     return { action, durationMs: 0, result, summary: action } as ScenarioCall;
   } });

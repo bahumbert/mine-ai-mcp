@@ -36,6 +36,14 @@ const RAY_STEP = 0.05;
 
 export const HORIZONTAL = [new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)] as const;
 
+/** The liquids that wet farmland: a source of the other one beside farmland waters nothing. */
+const FARMLAND_LIQUIDS: readonly LiquidName[] = ["water"];
+
+/** Whether a source of this liquid, beside farmland, feeds the farm. */
+export function feedsFarmland(liquid: LiquidName): boolean {
+  return FARMLAND_LIQUIDS.includes(liquid);
+}
+
 /** Prismarine's block faces, in its own index order, as unit normals. */
 const FACE_NORMALS = [
   new Vec3(0, -1, 0),

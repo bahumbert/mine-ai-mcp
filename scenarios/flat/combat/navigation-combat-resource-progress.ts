@@ -38,7 +38,7 @@ export const run: MineAiScenario = async (context) => {
   bot.on("playerCollect", collect);
   try {
     const action = runtime.actions.find((candidate) => candidate.name === NAVIGATE)!;
-    const accepted = runtime.asyncActions.submit(action, { x: 30, y: -60, z: 0, range: 1 },
+    const accepted = await runtime.asyncActions.submit(action, { x: 30, y: -60, z: 0, range: 1 },
       { submission_id: "physical-combat-resource-progress" }, 1);
     if (accepted.state !== "accepted") return { status: "failed", detail: JSON.stringify(accepted) };
     const reportedWaits: Resources[] = [];

@@ -1,0 +1,67 @@
+template: ../../templates/flat-single-action.yaml
+name: quarry-into-cave
+tags: [acceptance]
+description: >-
+  An open chicken about 12 blocks off on the slab is the only quarry. Once the
+  bot starts walking toward it, the chicken is teleported to the far end of a
+  roofed pocket, 26 blocks from the bot's start. A play-safe hunt must stop
+  before the cave and refuse with CAVE_TARGETS_TOO_FAR, not follow the quarry
+  down. Task 0 runs it on the old code with no cave setting.
+world:
+  type: flat
+  time: noon
+  difficulty: normal
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    randomTickSpeed: 0
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -18 -60 -8 30 -38 8 air"
+geometry:
+  # Slab top solid at y -49; walking feet at -48.
+  - fill: { block: andesite, from: [-18, -60, -8], to: [30, -49, 8] }
+  # Roofed descending steps and pocket, as cave-quarry-refused.yaml.
+  - fill: { block: air, from: [1, -49, -1], to: [1, -46, 1] }
+  - fill: { block: air, from: [2, -50, -1], to: [2, -47, 1] }
+  - fill: { block: air, from: [3, -51, -1], to: [3, -48, 1] }
+  - fill: { block: air, from: [4, -52, -1], to: [4, -49, 1] }
+  - fill: { block: air, from: [5, -53, -1], to: [5, -50, 1] }
+  - fill: { block: air, from: [6, -54, -1], to: [6, -52, 1] }
+  - fill: { block: air, from: [7, -55, -1], to: [7, -53, 1] }
+  - fill: { block: air, from: [8, -55, -1], to: [26, -54, 1] }
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -48, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: cooked_beef, count: 8 }
+entities:
+  # Open quarry on the slab, 12 blocks from the bot. The driver teleports it into the pocket once the bot moves.
+  - { type: chicken, pos: [12.5, -48, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b}' }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hunt-cave.ts]
+params:
+  # Task 0: the old behaviour. Task 3 sets { cave_boldness: cautious }.
+  caveInput: {}
+  checkpoint: [0, -48, 0]
+  boxes:
+    pocket: [[8, -55, -1], [26, -54, 1]]
+    slab: [[9, -48, -1], [16, -48, 1]]
+  # The quarry is the chicken in the slab box; the driver teleports only that chicken (not every lane's) to moveTo.
+  moveFrom: slab
+  moveTo: [26.5, -55, 0.5]
+  responseWithinTicks: 200
+# Goal: timeout 120 is the hunt default. No stillTicks: the completion and health goals hold without one.
+# Measured at 20 tps (Task 0 red runs, client.log "goal still spans"): longest 161 ticks; hunt ticks 480 (its own
+# duration). 10 tps is unmeasured in Task 0 (plan Task 3 proof).
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: health, who: Actor, health: 1 }

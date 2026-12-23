@@ -1,7 +1,8 @@
 // Tests raw caring needs before persona weighting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
+import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
+import { caringNeeds } from "./caring.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { vanillaItemFamilies } from "./testing.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
@@ -127,6 +128,15 @@ test("the food need names the animals in sight, and no villager", () => {
   const hungryWith = (mobs: BotSnapshot["mobs"]) => ({ ...facts(), snapshot: { ...snapshotWith([]), food: 12, foods: [], mobs } });
   assert.equal(need(hungryWith([cow]), "food")[0]?.text, "you carry no food; your hunger is 12/20; animals in sight: 1 cow 4 blocks away");
   assert.equal(need(hungryWith([villager]), "food")[0]?.text, "you carry no food; your hunger is 12/20");
+  // The goal hint keeps its plain text: a young count and a breedable food stay out of it (spec D3, `animalsNearby`).
+  const breedingChicken = { name: "chicken", kind: "animal" as const, hostile: false, count: 3, distance: 14.2, young: 1, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } };
+  assert.equal(need(hungryWith([breedingChicken]), "food")[0]?.text, "you carry no food; your hunger is 12/20; animals in sight: 3 chicken 14 blocks away");
+});
+
+test("the food need says how many animals in sight are in water (pf1)", () => {
+  const sheep = { name: "sheep", kind: "animal" as const, hostile: false, count: 12, distance: 2, inWater: 12 };
+  const text = need({ ...facts(), snapshot: { ...snapshotWith([]), food: 12, foods: [], mobs: [sheep] } }, "food")[0]?.text;
+  assert.equal(text, "you carry no food; your hunger is 12/20; animals in sight: 12 sheep 2 blocks away (12 in water)");
 });
 
 test("the food need says what raw food cooks into and when the hunger reflex eats it", () => {
@@ -250,22 +260,29 @@ test("the home hint offers the list step only when it covers every role", () => 
 
 test("the home hint names the best known sites, and its list step carries the first one's coordinates", () => {
   const sites: HomeSite[] = [
-    { door: { x: 120, y: 70, z: -44 }, spread: 1, wet: 0, trees: 3 },
-    { door: { x: 8, y: 64, z: 5 }, spread: 0, wet: 4, trees: 0 },
+    { door: { x: 120, y: 70, z: -44 }, spread: 1, wet: 0, trees: 3, room: 3, known: 8 },
+    { door: { x: 8, y: 64, z: 5 }, spread: 0, wet: 4, trees: 0, room: 1, known: 2 },
   ];
   const snapshot = { ...snapshotWith([]), position: { x: 0, y: 64, z: 0 } };
   const text = need({ ...facts(snapshot), cheapHouse: { blocks: ["cobblestone", "dirt"], door: true, styleDoor: "oak_door" }, homeSites: sites }, "home")[0]?.text;
   const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: ["cobblestone", "dirt"], x: 120, y: 70, z: -44 });
   assert.equal(text, `${HOME_HEAD}; a temporary house from what you carry: ${step} (improve_house swaps in your style's blocks later); best known sites: `
-    + "128 blocks east at 120 70 -44 (flat within 1, dry, 3 of 100 columns under trees); "
-    + "9 blocks south-east at 8 64 5 (flat within 0, water in 4 of 100 columns, 0 of 100 columns under trees)");
+    + "128 blocks east at x=120 y=70 z=-44 (flat within 1, dry, 3 of 100 columns under trees, room to grow on 3 of 8 sides, 0 unexplored); "
+    + "9 blocks south-east at x=8 y=64 z=5 (flat within 0, water in 4 of 100 columns, 0 of 100 columns under trees, room to grow on 1 of 8 sides, 6 unexplored)");
+});
+
+test("the home hint names the room around the bot's own chunk, after the sites", () => {
+  const snapshot = { ...snapshotWith([]), position: { x: 0, y: 64, z: 0 } };
+  const text = need({ ...facts(snapshot), homeHere: { room: 3, known: 4 } }, "home")[0]?.text;
+  assert.ok(text?.endsWith("; here: room to grow on 3 of 8 sides, 4 unexplored"), String(text));
+  assert.equal(need({ ...facts(snapshot), homeHere: null }, "home")[0]?.text.includes("here:"), false, "no here without an explored own chunk");
 });
 
 /** The home hint the goal tier builds for a bot carrying `inventory` (the shared fake: sand and gravel fall). */
 async function homeHint(inventory: BotSnapshot["inventory"]): Promise<string | undefined> {
   const runtime = new FakeRuntime();
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined }, snapshotWith(inventory), 1);
+  const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "self" }, snapshotWith(inventory), 1);
   return needs.find((entry) => entry.kind === "home")?.text;
 }
 
@@ -285,13 +302,17 @@ test("caringFor hands the home hint the shortest list of carried full blocks tha
   assert.ok(falling?.endsWith("the roof alone takes 49 (you carry no full block)"), String(falling));
 });
 
-/** A shared fake runtime whose bot-data reads answer the site survey's row shape (`homeSitesSql`: x, z, ground y, spread, wet, trees) and count the reads. */
+/** A shared fake runtime whose bot-data reads answer the survey's two shapes and count the survey reads: the sites (`homeSitesSql`: x, z, ground y, spread, wet, trees, room, known) and the here row (`homeHereSql`: room, known). */
 function surveyedHome(): { readonly runtime: FakeRuntime; readonly memory: AgentMemory; readonly reads: () => number } {
   const runtime = new FakeRuntime();
   let reads = 0;
-  runtime.queryBotData = async () => {
-    reads += 1;
-    return [[3, 2, 70, 1, 0, 4]];
+  runtime.queryBotData = async (sql) => {
+    // The sites query is the only one ordered; one survey read runs it once.
+    if (sql.includes("ORDER BY")) {
+      reads += 1;
+      return [[3, 2, 70, 1, 0, 4, 5, 6]];
+    }
+    return [[2, 5]];
   };
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
   return { runtime, memory, reads: () => reads };
@@ -300,15 +321,27 @@ function surveyedHome(): { readonly runtime: FakeRuntime; readonly memory: Agent
 test("caringFor reads the site survey into the home hint only while the hint can fire", async () => {
   const snapshot = { ...snapshotWith([]), position: { x: 56, y: 70, z: 17 } };
   const homeless = surveyedHome();
-  const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined }, snapshot, 1);
-  assert.ok(needs.find((entry) => entry.kind === "home")?.text.endsWith("; best known sites: 20 blocks south at 56 70 37 (flat within 1, dry, 4 of 100 columns under trees)"), String(needs.find((entry) => entry.kind === "home")?.text));
+  const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined, self: "self" }, snapshot, 1);
+  // The sites clause, then the here clause for the bot's own chunk (room 2, known 5).
+  assert.ok(needs.find((entry) => entry.kind === "home")?.text.endsWith("; best known sites: 20 blocks south at x=56 y=70 z=37 (flat within 1, dry, 4 of 100 columns under trees, room to grow on 5 of 8 sides, 2 unexplored); here: room to grow on 2 of 8 sides, 3 unexplored"), String(needs.find((entry) => entry.kind === "home")?.text));
   assert.equal(homeless.reads(), 1);
 
   const housed = surveyedHome();
   housed.memory.learnPlace({ name: "the small house you built", detail: "door 0 64 2 facing north", own: true });
-  const result = await caringFor({ memory: housed.memory, facts: new GameFacts(housed.runtime, () => undefined), runtime: housed.runtime, style: undefined, log: () => undefined }, snapshot, 1);
+  const result = await caringFor({ memory: housed.memory, facts: new GameFacts(housed.runtime, () => undefined), runtime: housed.runtime, style: undefined, log: () => undefined, self: "self" }, snapshot, 1);
   assert.equal(result.needs.some((entry) => entry.kind === "home"), false);
   assert.equal(housed.reads(), 0, "a bot with a house of its own does not read the survey");
+});
+
+test("caringFor names no best known site when the only known site holds the bot's own stored home plot (self given)", async () => {
+  const snapshot = { ...snapshotWith([]), position: { x: 56, y: 70, z: 17 } };
+  const homeless = surveyedHome();
+  // Ayla's home plot is stored on the one site the survey knows (door 56 70 37): nothing else is known to offer.
+  homeless.runtime.seedLand({ home: { x: 56, y: 70, z: 37 }, owner: "Ayla" });
+  const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined, self: "Ayla" }, snapshot, 1);
+  const home = needs.find((entry) => entry.kind === "home")?.text;
+  assert.ok(home !== undefined, "the home hint still fires");
+  assert.ok(!home.includes("best known sites"), home);
 });
 
 test("gearBetter entries fire armour_unworn with the equip best text, off-hand included, the hand entry left out", () => {
@@ -342,7 +375,37 @@ test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {
   assert.equal(need(withClock({ phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }, [{ name: "mob", count: 1, distance: 4, hostile: true }]), "gear_craftable")[0]?.urgency, 0.8);
   assert.deepEqual(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; get_items makes them" });
-  for (const phase of ["day", "night"] as const) assert.equal(need({ ...withClock({ phase, minutesUntilChange: 8 }), ownHome: false }, "gear_craftable")[0]?.urgency, 0.3);
+  // Spec D2: an armour piece before a home shows at the show threshold (the torso entry is armour).
+  for (const phase of ["day", "night"] as const) assert.equal(need({ ...withClock({ phase, minutesUntilChange: 8 }), ownHome: false }, "gear_craftable")[0]?.urgency, CARING_SHOW_AT);
+});
+
+test("before a home each contract slot: an armour slot shows at CARING_SHOW_AT, hand and off-hand stay 0.3, a mixed need is armour; a smelted piece shows too", () => {
+  // The weapon need is not found (stone sword), so a hand entry stays in the hint.
+  const armed = { ...snapshotWith([]), combat: { melee: "stone_sword", bow: null, arrows: 0, shield: null } };
+  type Slot = NonNullable<BotSnapshot["gearCraftable"]>[number]["slot"];
+  const cases: [Slot[], number][] = [
+    [["head"], CARING_SHOW_AT],
+    [["torso"], CARING_SHOW_AT],
+    [["legs"], CARING_SHOW_AT],
+    [["feet"], CARING_SHOW_AT],
+    [["hand"], 0.3],
+    [["off-hand"], 0.3],
+    [["off-hand", "feet"], CARING_SHOW_AT],
+  ];
+  for (const [slots, expected] of cases) {
+    const gearCraftable = slots.map((slot) => ({ slot, item: "iron_piece", table: false }));
+    assert.equal(need(facts({ ...armed, gearCraftable }), "gear_craftable")[0]?.urgency, expected, slots.join(" + "));
+  }
+  assert.equal(need({ ...homedWith(pieceOf()), ownHome: false }, "gear_craftable")[0]?.urgency, CARING_SHOW_AT);
+});
+
+test("the cap still holds: the armour hint before a home is not shown beside two needs at 0.7", () => {
+  const gearCraftable = [{ slot: "feet" as const, item: "iron_boots", table: false }];
+  const needs = caringNeeds(facts({ ...snapshotWith([]), food: 12, gearCraftable }), 1);
+  assert.equal(needs.find((entry) => entry.kind === "gear_craftable")?.weighted, CARING_SHOW_AT);
+  assert.equal(needs.find((entry) => entry.kind === "gear_craftable")?.shown, false);
+  // The house kinds (bed, home) take no place of the cap; the two other needs at 0.7 take it.
+  assert.deepEqual(needs.filter((entry) => entry.shown).map((entry) => entry.kind).sort(), ["bed", "food", "home", "weapon"]);
 });
 
 test("the hand entry is left out of gear_craftable while the weapon need is found", () => {
@@ -371,11 +434,11 @@ const pieceOf = (over: Partial<ArmourNext[number]> = {}): ArmourNext => [{ slot:
 const homedWith = (armourNext: ArmourNext | undefined, gearCraftable?: BotSnapshot["gearCraftable"], clock?: BotSnapshot["clock"]): CaringFacts => ({ ...facts({ ...snapshotWith([]), armourNext, gearCraftable, clock }), ownHome: true });
 const gearText = (f: CaringFacts) => need(f, "gear_craftable")[0]?.text;
 
-test("a smelted piece alone is the benched text, its urgency 0.6 by day, 0.8 at night, 0.3 before a home", () => {
+test("a smelted piece alone is the benched text, its urgency 0.6 by day, 0.8 at night, CARING_SHOW_AT before a home", () => {
   assert.equal(gearText(homedWith(pieceOf())), "you can craft better gear once your 4 raw_iron are smelted: iron_boots; get_items smelts and makes it");
   assert.equal(need(homedWith(pieceOf()), "gear_craftable")[0]?.urgency, 0.6);
   assert.equal(need(homedWith(pieceOf(), undefined, { phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
-  assert.equal(need({ ...homedWith(pieceOf()), ownHome: false }, "gear_craftable")[0]?.urgency, 0.3);
+  assert.equal(need({ ...homedWith(pieceOf()), ownHome: false }, "gear_craftable")[0]?.urgency, CARING_SHOW_AT);
 });
 
 test("craftable gear and the smelted piece share one line; the table words sit on the piece", () => {

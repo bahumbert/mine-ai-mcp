@@ -1,12 +1,15 @@
 // Raw caring needs derived from the bot's observed condition.
 import { describePlaces } from "#src/world/sighting-words.js";
 import { animalsNearby } from "./animals-nearby.ts";
-import { sitesClause, type HomeSite } from "./building/site-survey.ts";
+import { sameDimension } from "./bot-data-sql.ts";
+import { hereClause, sitesClause, type HomeSite, type Surroundings } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
+import { nearlyWorn } from "./carried-stack.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { STORAGE_FAMILY, carriesFamily } from "./inventory-room.ts";
+import { fewerSince, type KnownPen, type PenCensus } from "./memory.ts";
 import type { OpportunityFacts } from "./opportunities.ts";
-import type { BotSnapshot, ItemCount } from "./runtime-client.ts";
+import type { BotSnapshot, ItemCount, Position } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
 
 export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest" | "home_light";
@@ -26,10 +29,6 @@ export function prefersRanged(snapshot: BotSnapshot): boolean {
 export const WEAPON_FAMILIES = ["sword", "axe"] as const;
 /** The first tools a player makes by hand (unverified: the break-speed claim for stone and logs has no measurement or Mineflayer line cited). */
 export const FIRST_TOOL_FAMILIES = ["pickaxe", "axe"] as const;
-/** A tool with this share of its uses left or fewer is nearly worn out. */
-const WORN_SHARE = 0.1;
-/** ... or with this many uses left or fewer, whatever its tier. */
-const WORN_USES = 16;
 /** Hunger points of food carried that count as enough for now: a full bar. (unverified: an estimate of a Minecraft day's needs for a working player; the model sees the numbers and decides.) */
 const ENOUGH_FOOD_POINTS = 20;
 /** Hunger at or under this is starving: sprinting stops at 6 (unverified: the game's sprint rule, no measurement or Mineflayer line cited). */
@@ -68,6 +67,8 @@ export interface CaringFacts {
   readonly bed?: BedSources | null;
   /** The best known house sites, best first (the survey; absent or empty: the home hint names none). */
   readonly homeSites?: readonly HomeSite[];
+  /** The room the bot's own chunk gives to grow on (absent or null: the home hint names no here). */
+  readonly homeHere?: Surroundings | null;
   /** The chest need's fact (null or absent: no need). */
   readonly chest?: ChestFacts | null;
   /** The home's light read (null or absent: no home or no read yet, no need). */
@@ -85,6 +86,8 @@ export function homeLightUrgency(interiorUncovered: number, areaUncovered: numbe
   return areaUncovered > 0 ? HOME_LIGHT_URGENCY.area : 0;
 }
 const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+/** The armour slots of the status contract (`ARMOUR_SLOT_NAMES`, `src/actions/view-status/armour-next.ts`; the `armourNext` enum of `status-schema.ts`). */
+const ARMOUR_SLOTS: readonly string[] = ["head", "torso", "legs", "feet"];
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -93,9 +96,11 @@ function nightDanger(snapshot: BotSnapshot): boolean {
 }
 
 /** One need for each tool near its end of life. */
-const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap(({ name, durability }) =>
-  durability && durability.remaining <= Math.max(WORN_USES, durability.maximum * WORN_SHARE)
-    ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : []);
+const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap((stack) => {
+  const { name, durability } = stack;
+  return durability && nearlyWorn(stack)
+    ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : [];
+});
 
 /** The reflex's melee weapon and the danger around it. */
 const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {
@@ -175,14 +180,16 @@ export function smeltedPiece(snapshot: BotSnapshot): { readonly item: string; re
   return { item: piece.item, table: piece.table, smelt: piece.smelt };
 }
 
-/** Ready-to-craft gear that beats what the bot wears or holds, and the first armour piece once smelted; the hand entry is the weapon need's while that need is found. */
+/** Ready-to-craft gear that beats what the bot wears or holds, and the first armour piece once smelted; the hand entry is the weapon need's while that need is found. Before a home an armour piece shows (spec armour-and-flight D2); other gear stays at 0.3. */
 const gearCraftable: CaringFinder = (facts) => {
   const weaponNeeded = weapon(facts).length > 0;
   const items = (facts.snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand"));
   const piece = smeltedPiece(facts.snapshot);
   if (!items.length && piece === null) return [];
   const list = items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
-  const urgency = !facts.ownHome ? URGENCY.upgradeBeforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable;
+  const armourPiece = piece !== null || items.some((entry) => ARMOUR_SLOTS.includes(entry.slot));
+  const beforeHome = armourPiece ? CARING_SHOW_AT : URGENCY.upgradeBeforeHome;
+  const urgency = !facts.ownHome ? beforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable;
   if (piece === null) return [{ kind: "gear_craftable", urgency, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
   const smelted = `your ${piece.smelt.map(({ item, count }) => `${count} ${item}`).join(" and ")} are smelted: ${piece.item}${piece.table ? " (needs a crafting table)" : ""}`;
   const text = items.length === 0
@@ -197,7 +204,7 @@ const home: CaringFinder = (facts) => {
   const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
   const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
   const sites = facts.homeSites ?? [];
-  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0])}${sitesClause(sites, facts.snapshot.position)}` }];
+  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0])}${sitesClause(sites, facts.snapshot.position)}${hereClause(facts.homeHere ?? null)}` }];
 };
 
 /** The home hint's offer of a house from carried blocks: the ready step when they cover it, else the part they cannot. */
@@ -284,6 +291,89 @@ const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
   const urgency = ownHome ? URGENCY.toolUpgrade : URGENCY.toolUpgradeBeforeHome;
   return [{ kind: "tool_upgrade", urgency, basic: false, item: upgrade.next, text: `${tierText}${ready}${missing}` }];
 };
+
+/** The pen line's kinds named at most; the rest are counted (`, <j> more kinds`). */
+const PEN_KINDS_SHOWN = 4;
+/** The several-pens line shows this many pens' parts, the nearest first; the rest are counted (`| <m> more pens`). */
+const PEN_PARTS_SHOWN = 3;
+/** The kinds one part of the several-pens line names (the head names the sum of all). */
+const PART_KINDS_SHOWN = 2;
+
+/** The kinds inside, most animals first (name for a tie), with their adults and young; `more` counts the kinds past the `limit` shown. */
+function penKindWords(animals: PenCensus["animals"], limit: number): { readonly shown: string; readonly more: number } {
+  const kinds = animals.filter((kind) => kind.adults + kind.young > 0)
+    .sort((a, b) => (b.adults + b.young) - (a.adults + a.young) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const words = kinds.slice(0, limit).map((kind) => `${kind.adults} ${kind.name}${kind.young > 0 ? ` (${kind.young} young)` : ""}`);
+  return { shown: words.join(", "), more: kinds.length - limit };
+}
+
+/** The pen as the line names it: `your cow pen` for a pen of one kind, `your pen` for any kind (`own` false: without `your`, for a part). */
+const penSubject = (pen: KnownPen, own: boolean): string => `${own ? "your " : ""}${pen.animal === undefined ? "" : `${pen.animal} `}pen`;
+
+/** The pen's horizontal distance from the bot, infinite for a pen of another dimension (the gate's distance is not a walk from here). */
+const penDistance = (pen: KnownPen, position: Position, dimension: string): number =>
+  (sameDimension(pen.dimension, dimension) ? Math.hypot(pen.gate.x - position.x, pen.gate.z - position.z) : Infinity);
+
+/** Where the pen is: its distance from the bot, or, in another dimension, the dimension with no distance. */
+const penWhere = (pen: KnownPen, subject: string, position: Position, dimension: string): string =>
+  (sameDimension(pen.dimension, dimension) ? `${subject} ${Math.round(penDistance(pen, position, dimension))} blocks away` : `${subject} is in ${pen.dimension}`);
+
+/** What the last census says of the pen: its animals (at most `kindLimit` kinds), the minutes since its last whole read, and the clauses for fewer animals, an open gate, gates missing and fences gone. */
+function penReading(pen: KnownPen, now: number, kindLimit: number): string {
+  const census = pen.census;
+  if (census === undefined) return "not seen yet";
+  const minutes = Math.max(0, Math.round((now - Date.parse(census.seenAt)) / 60_000));
+  const { shown, more } = penKindWords(census.animals, kindLimit);
+  const stamp = shown === "" ? `empty, ${minutes} min ago` : `${shown}${more > 0 ? `, ${more} more kinds` : ""}; ${minutes} min ago`;
+  const fewer = fewerSince(pen).map((kind) => `; ${kind.fewer} fewer ${kind.name}`).join("");
+  const gate = census.gateOpen === true ? "; gate open" : "";
+  const gates = census.gateMissing > 0 ? `; ${census.gateMissing} gates missing` : "";
+  const fences = census.gone > 0 ? `; ${census.gone} fences gone` : "";
+  return `${stamp}${fewer}${gate}${gates}${fences}`;
+}
+
+/**
+ * One pen's census as one hint line (plan 2026-12-14-animal-farm-herd e4): its distance from the bot, its animals, the
+ * minutes since its last whole read, and the clauses for fewer animals, an open gate, gates missing and fences gone.
+ * In another dimension the head names the pen's dimension, with no distance. A pen of one kind says so (`your cow pen`).
+ */
+function penLine(pen: KnownPen, position: Position, now: number, dimension: string): string {
+  return `${penWhere(pen, penSubject(pen, true), position, dimension)}: ${penReading(pen, now, PEN_KINDS_SHOWN)}`;
+}
+
+/** The head of the several-pens line: how many pens, and the kinds summed over every pen with a census. */
+function pensHead(pens: readonly KnownPen[]): string {
+  const seen = pens.flatMap((pen) => pen.census?.animals ?? []);
+  const sums = new Map<string, { name: string; adults: number; young: number }>();
+  for (const kind of seen) {
+    const sum = sums.get(kind.name) ?? { name: kind.name, adults: 0, young: 0 };
+    sums.set(kind.name, { ...sum, adults: sum.adults + kind.adults, young: sum.young + kind.young });
+  }
+  const { shown, more } = penKindWords([...sums.values()], PEN_KINDS_SHOWN);
+  // A pen not seen yet is no pen known to be empty: "hold nothing" only when every pen was seen, no clause when none was.
+  const unseen = pens.filter((pen) => pen.census === undefined).length;
+  const holds = unseen === pens.length || (shown === "" && unseen > 0) ? "" : shown === "" ? " hold nothing" : ` hold ${shown}${more > 0 ? `, ${more} more kinds` : ""}`;
+  return `your ${pens.length} pens${holds}`;
+}
+
+/**
+ * The census of every pen as one hint line (plan 2026-12-21-several-pens D2): one pen gives {@link penLine}; two or more give
+ * `your <n> pens hold <the kinds of all>: <part> | <part> | <part>[ | <m> more pens]`, the parts nearest first (a pen of
+ * another dimension last), each as the pen's own line without `your` and with at most two kinds, a pen being built as
+ * `being built`. Null with no pen.
+ */
+export function pensLine(pens: readonly KnownPen[], position: Position, now: number, dimension: string): string | null {
+  const [only, ...others] = pens;
+  if (only === undefined) return null;
+  if (others.length === 0) return penLine(only, position, now, dimension);
+  const nearestFirst = [...pens].sort((a, b) => penDistance(a, position, dimension) - penDistance(b, position, dimension));
+  const parts = nearestFirst.slice(0, PEN_PARTS_SHOWN).map((pen) => {
+    const where = penWhere(pen, penSubject(pen, false), position, dimension);
+    return `${where}: ${pen.state === "building" ? "being built" : penReading(pen, now, PART_KINDS_SHOWN)}`;
+  });
+  const unshown = pens.length - PEN_PARTS_SHOWN;
+  return `${pensHead(pens)}: ${parts.join(" | ")}${unshown > 0 ? ` | ${unshown} more pen${unshown === 1 ? "" : "s"}` : ""}`;
+}
 
 /** Finders in tie-break order. The bed comes before the home: where they tie, the bed text leads the shared house line (bench arm `bed-first`, plan 2026-12-13-l6fix-home-texts Task 2). */
 export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, bed, home, chest, homeLight];

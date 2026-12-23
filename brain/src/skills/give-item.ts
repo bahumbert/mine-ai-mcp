@@ -5,6 +5,7 @@ import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { come } from "./follow.ts";
 import { findPlayer } from "./positions.ts";
+import { answered, stepOf } from "./step-outcome.ts";
 
 /** The code `drop_item` answers with when the recipient never stood still: nothing was tossed. */
 const RECIPIENT_MOVING_CODE = "[DROP_RECIPIENT_MOVING]";
@@ -48,13 +49,16 @@ function failedGiveReason(error: string | null | undefined): { readonly reason: 
 export async function giveTo(context: SkillContext, player: string, item: string, count: number): Promise<{ readonly result: SkillResult; readonly taken: number | null; readonly settled: boolean; readonly droppedAt: Position | null }> {
   const approach = await come(context, player);
   // A walk that failed beside the player is not the end: the drop's own approach knows the stance and names a recipient out of reach by height (F3: a pillar made `come` fail with a plain navigation error, hiding recipient_unreachable). A walk that failed far away keeps its own error: the drop would call distance or water a ledge.
-  if (approach.status !== "done" && !(approach.status === "failed" && await endedBeside(context, player))) return { result: approach, taken: null, settled: true, droppedAt: null };
+  // A part-done walk (a tool lost in a portal) left the bot short of the player: nothing is dropped at them.
+  const short = approach.status === "done" ? approach.partly === true : !(approach.status === "failed" && await endedBeside(context, player));
+  if (short) return { result: approach, taken: null, settled: true, droppedAt: null };
   // A player's request is the consent allow_equipped stands for: the item may be the one held (worn armour stays refused by the runtime).
   const outcome = await context.body.act("drop_item", { items: [{ item_name: item, count }], to_player: player, allow_equipped: true }, `${player} asked me for ${item}.`, { signal: context.signal });
-  if (context.signal.aborted) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
-  if (outcome.status !== "succeeded") return { result: { status: "failed", detail: outcome.error ?? `drop_item ${outcome.status}`, ...failedGiveReason(outcome.error) }, taken: null, settled: true, droppedAt: null };
-  const given: SkillResult = handedOver(outcome.result) === false
-    ? { status: "done", detail: `left ${count} ${item} at ${player}'s feet (not picked up yet)`, unconfirmed: true }
-    : { status: "done", detail: `gave ${count} ${item} to ${player}` };
+  // The answer first: a drop that answered (succeeded or partial) before the stop is the step's answer.
+  if (context.signal.aborted && !answered(outcome)) return { result: { status: "stopped" }, taken: null, settled: true, droppedAt: null };
+  if (!answered(outcome)) return { result: { status: "failed", detail: outcome.error ?? `drop_item ${outcome.status}`, ...failedGiveReason(outcome.error) }, taken: null, settled: true, droppedAt: null };
+  const unconfirmed = handedOver(outcome.result) === false;
+  const step = stepOf("drop_item", outcome, unconfirmed ? `left ${count} ${item} at ${player}'s feet (not picked up yet)` : `gave ${count} ${item} to ${player}`);
+  const given: SkillResult = step.status === "done" && unconfirmed ? { ...step, unconfirmed: true } : step;
   return { result: given, taken: recipientTook(outcome.result), settled: recipientSettled(outcome.result), droppedAt: tossSpot(outcome.result) };
 }

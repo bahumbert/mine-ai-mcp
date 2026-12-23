@@ -190,11 +190,14 @@ async function waitForProcessTick(bot: Bot, signal?: AbortSignal): Promise<void>
   signal?.throwIfAborted();
 }
 
-/** What a routed leg set out with, and how many routes in a row have stopped with nothing to show. */
+/**
+ * What a routed leg set out with, how many routes in a row have stopped with nothing to show, and the confirmed work
+ * at the last dive that ended out of breath.
+ */
 interface RouteLeg {
   readonly targets: string;
   readonly work: string;
-  readonly stops: { fruitless: number };
+  readonly stops: { fruitless: number; oneBreathWork?: string };
 }
 
 const targetsIdentity = (targets: readonly MineTarget[]) => targets.map(targetIdentity).join("|");
@@ -214,10 +217,21 @@ function afterStoppedRoute(
   const currentTargets = targeting.refresh();
   // A refused match with nothing else admitted ends the run at the loop head (mineStopAfterScan), not as a stopped route.
   if (targeting.refused > 0 && currentTargets.length === 0) return null;
-  if (targetsIdentity(currentTargets) !== leg.targets) return null;
+  const work = confirmedWork(request, targeting);
+  if (route.oneBreath) {
+    // A dive out of breath is judged even when the targets changed: one more with nothing broken or gained since ends
+    // the run, since each takes about a minute and a third would pass the collection's stall.
+    if (leg.stops.oneBreathWork === work) {
+      // The step is said here, not by the dive, whose reason other walks show too. The reason alone had the model ask
+      // the same collection again, 20 of 20; with this sentence it explored over land, 20 of 20.
+      targeting.lastReason = `${route.reason}. The same collection here ends the same way: explore over land to another place, then collect there.`;
+      return settledMineResult(targeting, "stopped");
+    }
+    leg.stops.oneBreathWork = work;
+  } else if (targetsIdentity(currentTargets) !== leg.targets) return null;
   // A live item can vanish after pickup while the route still refers to it.
   // Productive work is not evidence that the remaining block is unreachable.
-  if (confirmedWork(request, targeting) !== leg.work) {
+  if (work !== leg.work) {
     leg.stops.fruitless = 0;
     return null;
   }

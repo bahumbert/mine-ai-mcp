@@ -6,7 +6,7 @@ import type { FamilyIndex, ItemFamily } from "../../world/item-families.js";
 
 export const EQUIP = "equip" as const;
 export const EQUIP_DESCRIPTION =
-  "Equip carried items: wear armor in its slot, hold a tool or weapon, or put a shield in the off-hand. Give items or best: true. best: true wears the best carried armour in each slot, puts the best shield in the off-hand and holds the best melee weapon, ranked from the game's measured values (armour points, toughness, damage per second); a slot already holding its best is left alone. Use source_slot from view_status to choose a particular copy by its durability or other properties. Without source_slot, keep an already-equipped matching name or choose the first carried match. Each item's destination is inferred from what the item is (armor piece, shield, elytra...) unless given. Reports every equipment slot afterwards. Does not craft, fetch, or move.";
+  "Equip carried items: wear armor in its slot, hold a tool or weapon, or put a shield in the off-hand. Give items or best: true. best: true wears the best carried armour in each slot, puts the best shield in the off-hand and holds the best melee weapon, ranked from the game's measured values (armour points, toughness, damage per second); a slot already holding its best is left alone. Use source_slot from view_status to choose a particular copy by its durability or other properties. A worn armour piece is taken off by its source_slot with destination hand: it is put in an empty inventory slot and held. Without source_slot, keep an already-equipped matching name or choose the first carried match. Each item's destination is inferred from what the item is (armor piece, shield, elytra...) unless given. Reports every equipment slot afterwards. Does not craft, fetch, or move.";
 
 export const EQUIPMENT_DESTINATIONS = ["hand", "off-hand", "head", "torso", "legs", "feet"] as const;
 export type EquipmentDestination = (typeof EQUIPMENT_DESTINATIONS)[number];
@@ -110,6 +110,10 @@ export const equipAnnotations = {
 
 export const equipOutcomes = {
   notCarried: (item: string) => `[EQUIP_NOT_CARRIED] No ${item} is carried.`,
+  noRoom: (item: string) =>
+    `[EQUIP_NO_ROOM] ${item} stays worn: no empty inventory slot to take it off into; drop or store something first.`,
+  wornNoSource: (item: string, place: string, sourceSlot: number) =>
+    `[EQUIP_WORN] ${item} is worn in the ${place} slot: to take it off, give source_slot ${sourceSlot} and destination hand.`,
   sourceMismatch: (item: string, sourceSlot: number, observed: string | null) =>
     `[EQUIP_SOURCE_MISMATCH] Slot ${sourceSlot} contains ${observed ?? "nothing"}, not ${item}.`,
   rejected: (item: string, cause: unknown) =>

@@ -10,10 +10,15 @@ import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type HitFact, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { placeText } from "#src/world/place-text.js";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
-import { noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
+import { animalMobs, freeAnimals, waterClause } from "../animals-nearby.ts";
+import { FOOD, type FoodSource } from "../gathering/food-source.ts";
+import { HUNGRY_FETCH_COUNT } from "./hunger-watch.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -91,6 +96,8 @@ export interface SituationViewInput {
   readonly chosen?: string;
   /** Whether a trip to this pile was already tried from here with the same things carried (`FailedSteps.pileTried`); absent: never. */
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  /** A hungry question's food sources as last read, nearest first; absent or empty: the menu names none. */
+  readonly foods?: readonly FoodSource[];
 }
 
 /** A bed in the inventory (family `bed`): a `sleep` places it at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2). */
@@ -205,7 +212,11 @@ function respawnFacts(snapshot: BotSnapshot, found: { readonly last: LastDeath; 
     if (!sameDimension(pile.dimension, snapshot.dimension)) facts.push(`your things are in ${pile.dimension}`);
     else {
       const distance = distanceBetween(snapshot.position, pile.position);
-      facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
+      const onWay = deathsOnTheWay(snapshot, pile);
+      const newest = snapshot.recentDeaths?.[0];
+      const unknownOnWay = newest?.worldTicksAgo === null && deathsOnTheWay({ ...snapshot, recentDeaths: [newest] }, pile) > 0;
+      const window = unknownOnWay ? "" : ` in ${RECENT_DEATH_TICKS / TICKS_PER_MINUTE} game min`;
+      facts.push(`your things are ${Math.round(distance)} blocks away (${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min walk)${onWay === 0 ? "" : `; ${onWay} ${onWay === 1 ? "death" : "deaths"} on the way${window}`}`);
       // The pile's place, the mobs the game shows around it now and the weapon (spec D3, D5), after its distance.
       // Only a pile in this dimension gets them (spec D3: "When the respawn has a pile in this dimension").
       const place = pilePlaceFact(pile);
@@ -258,6 +269,36 @@ function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
   return best;
 }
 
+/** A `get_items` step for the item the source names, as the model answers it. */
+const getItemsForm = (item: string, count: number): string => JSON.stringify({ skill: "get_items", items: [{ item, count }] });
+
+/**
+ * The hungry menu's food options (spec D5), after carry on: the nearest chest that holds food and the nearest animal that gives
+ * some (loaded, or a kept place), each a `get_items` of the source's own item, except a kept place, which is asked as `food`, the only form that walks to it (`get-items.ts:210`), then a look for food in new land. Each is
+ * offered only when the persona has the skill; a read that found nothing leaves the explore alone. A loaded species is counted by
+ * its animals outside protected areas, and one in sight with none of them is passed over.
+ */
+function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boolean): SituationOption[] {
+  const chest = (input.foods ?? []).find(({ kind }) => kind === "stored");
+  const inSight = new Map(animalMobs(input.snapshot.mobs).map((mob) => [mob.name, freeAnimals(mob)]));
+  const living = (input.foods ?? []).find(({ kind, mob }) => kind === "sighting" || (kind === "animal" && inSight.get(mob ?? "") !== null));
+  const result: SituationOption[] = [];
+  if (has("get_items") && chest !== undefined) {
+    const count = Math.min(HUNGRY_FETCH_COUNT, chest.held ?? HUNGRY_FETCH_COUNT);
+    result.push({ label: `take ${count} ${chest.item} from a chest ${Math.round(chest.distance)} blocks away (it holds ${chest.held})`, form: getItemsForm(chest.item, count) });
+  }
+  if (has("get_items") && living?.mob != null) {
+    const seen = living.kind === "animal" ? inSight.get(living.mob) : undefined;
+    const where = living.kind === "sighting" && living.at !== null ? ` at ${placeText({ x: Math.floor(living.at.x), y: Math.floor(living.at.y), z: Math.floor(living.at.z) })}` : "";
+    const animal = seen ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
+    const form = living.kind === "sighting" ? getItemsForm(FOOD, HUNGRY_FETCH_COUNT) : getItemsForm(living.item, HUNGRY_FETCH_COUNT);
+    const parentheses = [living.item, seen ? waterClause(seen) : ""].filter((part) => part !== "").join("; ");
+    result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${parentheses})`, form });
+  }
+  if (has("explore")) result.push({ label: "look for food in new land", form: step({ skill: "explore", toward: "<compass words>" }) });
+  return result;
+}
+
 /** Option 1: carry on (or go back to own goals, or leave a pushed event); an order's requester hears the answer. */
 function carryOnOption(input: SituationViewInput, hearing: string): SituationOption {
   const label = input.pushed ? "leave this event" : input.chosen !== undefined ? `carry on with the step chosen just before: ${input.chosen}` : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
@@ -277,7 +318,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
     return { options: result, withheld, home: null };
   }
   const home = nearestOwnHome(places, snapshot);
-  const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
+  const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health" && info.kind !== "hungry";
   const lowHealthNight = info.kind === "low_health" && night;
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;
   const distance = availableHome === null ? null : Math.round(availableHome.distance);
@@ -287,6 +328,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
   const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
   const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
+  if (info.kind === "hungry") result.push(...hungryOptions(input, has));
   if (availableHome !== null) {
     if (nightEvent && !close && !playSafe) hide(goTo(availableHome.door), "go home", drawReason);
     else result.push({ label: "go home", form: goTo(availableHome.door) });
@@ -347,7 +389,7 @@ function eventFacts(input: SituationViewInput, menu: ReturnType<typeof options>)
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(found === null ? [] : respawnFacts(snapshot, found)),
     ...(found === null ? [] : wayFacts(snapshot, input.places)),
-    ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
+    ...(night && info.kind !== "low_health" && info.kind !== "hungry" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
 }
 

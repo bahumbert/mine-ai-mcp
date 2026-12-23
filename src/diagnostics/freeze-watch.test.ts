@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fsSync from "node:fs";
 import { mkdtempDisposable, readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import { blockThread as wedge } from "../test-support/block-thread.js";
 import { createFakeClock } from "../test-support/fake-bot/index.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
 import { createFreezeCheck, readMarkers, readOpenSections } from "./freeze-watch-check.js";
+import { writeFreezeRecord, type FreezeBody, type FreezeFs } from "./freeze-record.js";
 import {
   activeFreezeViews,
   enterSection,
@@ -23,10 +25,20 @@ import {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function withWatch(run: (dir: string, watch: ReturnType<typeof startFreezeWatch>) => Promise<void>) {
+/** A watch on a fresh folder; `pipeFile` makes it write its record's line to that file in the folder too, as a freeze pipe. */
+async function withWatch(
+  run: (dir: string, watch: ReturnType<typeof startFreezeWatch>, pipeFile: string) => Promise<void>,
+  options: { pipeFile?: boolean } = {},
+) {
   await using dir = await mkdtempDisposable(path.join(os.tmpdir(), "freeze-watch-"));
-  using watch = startFreezeWatch({ dir: dir.path, botName: "Kenji", stallMs: 1000 });
-  await run(dir.path, watch);
+  const pipeFile = path.join(dir.path, "pipe.jsonl");
+  const pipeFd = options.pipeFile ? fsSync.openSync(pipeFile, "w") : null;
+  try {
+    using watch = startFreezeWatch({ dir: dir.path, botName: "Kenji", stallMs: 1000, pipeFd });
+    await run(dir.path, watch, pipeFile);
+  } finally {
+    if (pipeFd !== null) fsSync.closeSync(pipeFd);
+  }
 }
 
 /**
@@ -36,7 +48,8 @@ async function withWatch(run: (dir: string, watch: ReturnType<typeof startFreeze
 async function freezeRecordIn(dir: string): Promise<{ count: number; file: string; record: any }> {
   const deadline = monotonicNow() + 5000;
   for (;;) {
-    const files = (await readdir(dir)).filter((name) => name.startsWith("freeze-"));
+    // The record is `<name>.json`, written as `<name>.json.part` and renamed: the `.part` file is not the record.
+    const files = (await readdir(dir)).filter((name) => name.startsWith("freeze-") && name.endsWith(".json"));
     if (files.length > 0) {
       const file = path.join(dir, files[0]!);
       try {
@@ -51,8 +64,8 @@ async function freezeRecordIn(dir: string): Promise<{ count: number; file: strin
   }
 }
 
-test("a wedged main thread leaves one freeze file: its last markers, and the sync section open in the wedge", async () => {
-  await withWatch(async (dir, watch) => {
+test("a wedged main thread leaves one freeze file, and the line the file holds goes down the freeze pipe: its last markers, and the sync section open in the wedge", async () => {
+  await withWatch(async (dir, watch, pipeFile) => {
     markPhase("progress: swim: moving");
     await sleep(300);
     markPhase("physicsTick: swim");
@@ -73,7 +86,14 @@ test("a wedged main thread leaves one freeze file: its last markers, and the syn
     // The stall counts from the last heartbeat, which can be one 100 ms beat before the section opened: open >= stall - beat.
     assert.ok(record.openSections[0].openMs >= 900, `open for ${record.openSections[0].openMs} ms`);
     assert.equal(watch.lastRecord(), file);
-  });
+    const pipeText = await readFile(pipeFile, "utf8");
+    assert.equal(pipeText.split("\n").length, 2, "one line on the pipe, ended by a newline");
+    const onPipe = JSON.parse(pipeText);
+    assert.equal(onPipe.stallStart, record.stallStart);
+    assert.ok(onPipe.stalledForMs >= 1000);
+    assert.equal(onPipe.writtenAfterMs, record.writtenAfterMs);
+    assert.ok(onPipe.writtenAfterMs >= 0);
+  }, { pipeFile: true });
 });
 
 test("inSection closes its section when the work returns and when it throws", async () => {
@@ -133,6 +153,112 @@ test("no freeze file is written without a stall", async () => {
     await sleep(1500);
     assert.deepEqual(await readdir(dir), []);
   });
+});
+
+/**
+ * A FreezeFs that records each call in order. The pipe takes at most `maxPipeChunk` bytes a call, or fails with
+ * `pipeError`. A short write on a blocking pipe is **unverified**: the spike saw writes block at a full buffer, then
+ * complete, and no short write; the writer's loop is the plan's.
+ */
+function recordingFs(options: {
+  maxPipeChunk?: number;
+  pipeError?: NodeJS.ErrnoException;
+  mkdirError?: NodeJS.ErrnoException;
+  writeFileError?: NodeJS.ErrnoException;
+} = {}) {
+  const calls: string[] = [];
+  const pipeBytes: number[] = [];
+  const files = new Map<string, string>();
+  const fs: FreezeFs = {
+    writeSync(fd, bytes, offset, length) {
+      calls.push(`pipe ${fd}`);
+      if (options.pipeError) throw options.pipeError;
+      const count = Math.min(length, options.maxPipeChunk ?? length);
+      pipeBytes.push(...bytes.subarray(offset, offset + count));
+      return count;
+    },
+    mkdirSync() {
+      calls.push("mkdir");
+      if (options.mkdirError) throw options.mkdirError;
+    },
+    writeFileSync(file, text) {
+      calls.push(`write ${path.basename(file)}`);
+      if (options.writeFileError) throw options.writeFileError;
+      files.set(file, text);
+    },
+    renameSync(from, to) {
+      calls.push("rename");
+      files.set(to, files.get(from)!);
+      files.delete(from);
+    },
+  };
+  return { fs, calls, pipe: () => Buffer.from(pipeBytes).toString("utf8"), files };
+}
+
+const freezeBody: FreezeBody = {
+  bot: "Kenji",
+  stallStart: "2026-12-21T10:00:00.000Z",
+  stalledForMs: 1200,
+  stallMs: 1000,
+  markers: [],
+  openSections: [],
+  sectionOverflow: 0,
+  memory: { rss: 1 },
+  stack: "at wedge",
+};
+const freezeFileName = "freeze-2026-12-21T10-00-00-000Z.json";
+
+// A pipe that takes the whole line in one write, and one that takes 5 bytes a call (a blocking pipe's partial write).
+for (const maxPipeChunk of [undefined, 5]) {
+  test(`the record reaches the freeze pipe before the file, as one compact line with writtenAfterMs (pipe takes ${maxPipeChunk ?? "all"} bytes a write)`, () => {
+    const fake = recordingFs({ maxPipeChunk });
+    const file = writeFreezeRecord(freezeBody, { dir: "/freezes", pipeFd: 4, fs: fake.fs, startedAtMs: 1000, nowMs: () => 1007 });
+    assert.equal(file, path.join("/freezes", freezeFileName));
+    const pipeWrites = fake.calls.filter((call) => call === "pipe 4").length;
+    assert.equal(pipeWrites > 1, maxPipeChunk !== undefined, "a short pipe takes several writes");
+    assert.deepEqual(fake.calls.slice(pipeWrites), ["mkdir", `write ${freezeFileName}.part`, "rename"], "every pipe write comes before the file");
+    const line = fake.pipe();
+    assert.equal(line.split("\n").length, 2, "one line, ended by a newline");
+    const onPipe = JSON.parse(line);
+    assert.equal(onPipe.writtenAfterMs, 7, "the time from the crossing reading to the pipe write");
+    assert.deepEqual(JSON.parse(fake.files.get(file)!), onPipe, "the file holds the record the pipe got");
+  });
+}
+
+// EPIPE: a pipe with no reader (spike (d): 90 of 90 writes); EBADF: a descriptor that is not the pipe (POSIX, not measured).
+for (const code of ["EPIPE", "EBADF"]) {
+  test(`a pipe write that fails with ${code} is not thrown, is reported once, and the file record is still written`, () => {
+    const fake = recordingFs({ pipeError: Object.assign(new Error(`write ${code}`), { code }) });
+    const reports: string[] = [];
+    const file = writeFreezeRecord(freezeBody, { dir: "/freezes", pipeFd: 4, fs: fake.fs, startedAtMs: 0, nowMs: () => 3, report: (text) => reports.push(text) });
+    assert.equal(fake.calls[0], "pipe 4", "the pipe is tried first");
+    assert.equal(JSON.parse(fake.files.get(file)!).stallStart, freezeBody.stallStart);
+    assert.equal(reports.length, 1);
+    assert.match(reports[0]!, new RegExp(code));
+  });
+}
+
+// The directory cannot be made, or the `.part` cannot be written: each fails after the pipe write.
+const fileFailures = {
+  "the directory cannot be made": { mkdirError: Object.assign(new Error("no space"), { code: "ENOSPC" }) },
+  "the .part cannot be written": { writeFileError: Object.assign(new Error("no space left"), { code: "ENOSPC" }) },
+};
+for (const [name, failure] of Object.entries(fileFailures)) {
+  test(`when ${name} after the pipe write: it throws, no .json is renamed into place, and the pipe line is intact`, () => {
+    const fake = recordingFs(failure);
+    assert.throws(
+      () => writeFreezeRecord(freezeBody, { dir: "/freezes", pipeFd: 4, fs: fake.fs, startedAtMs: 0, nowMs: () => 3 }),
+      { code: "ENOSPC" },
+    );
+    assert.equal(fake.calls.includes("rename"), false);
+    assert.equal(JSON.parse(fake.pipe()).stallStart, freezeBody.stallStart);
+  });
+}
+
+test("without a pipe the record goes to the file alone", () => {
+  const fake = recordingFs();
+  writeFreezeRecord(freezeBody, { dir: "/freezes", pipeFd: null, fs: fake.fs, startedAtMs: 0, nowMs: () => 3 });
+  assert.deepEqual(fake.calls, ["mkdir", `write ${freezeFileName}.part`, "rename"]);
 });
 
 test("a freeze is recorded once until a reading below the stall threshold", async () => {
@@ -211,7 +337,8 @@ test("a wall clock step forward of the main thread does not hide a wedge", async
       wedge(2300);
       await sleep(600);
     });
-    const files = (await readdir(dir)).filter((name) => name.startsWith("freeze-"));
+    // The record is `<name>.json`, written as `<name>.json.part` and renamed: the `.part` file is not the record.
+    const files = (await readdir(dir)).filter((name) => name.startsWith("freeze-") && name.endsWith(".json"));
     assert.equal(files.length, 1);
     const record = JSON.parse(await readFile(path.join(dir, files[0]!), "utf8"));
     assert.ok(record.stalledForMs >= 1000 && record.stalledForMs < 2000, `detected at the 1 s threshold, not later: ${record.stalledForMs}`);

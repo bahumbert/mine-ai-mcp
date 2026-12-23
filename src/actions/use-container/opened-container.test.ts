@@ -1,12 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { createFakeBot, stackText } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, stackText } from "../../test-support/fake-bot/index.js";
 import { SERVER_ANSWER_TICKS } from "../../world/world-age.js";
 import { CLICK_WALL_MS } from "./window-answer.js";
-import { OpenedContainer } from "./opened-container.js";
+import { OpenedContainer, UseContainerActionError } from "./opened-container.js";
 
 const CELL = "1,64,1";
+
+/** A chest under a solid block: the fake's server sends it no window (measured: contract check `window-open-ticks`). */
+function silentChest(clock: ReturnType<typeof createFakeClock>) {
+  const harness = createFakeBot({ position: new Vec3(0, 64, 0), cells: { [CELL]: "chest", "1,65,1": "stone" }, containers: { [CELL]: {} }, clock });
+  return { ...harness, block: () => harness.bot.blockAt(new Vec3(1, 64, 1))! };
+}
+
+test("a chest that answers no window gives up within 40 server ticks: the open fails with the bound's message", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const h = silentChest(clock);
+  const failure = await clock.settle(OpenedContainer.open(h.bot, h.block()).then(() => null, (error: unknown) => error), 30_000);
+  assert.ok(failure instanceof UseContainerActionError, `the open failed with ${String(failure)}`);
+  assert.equal((failure.cause as Error).message, "no window within 40 server ticks");
+});
+
+test("a cancel ends a chest open that no window answers at once, with the signal's reason and no wrapping", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const h = silentChest(clock);
+  const controller = new AbortController();
+  const reason = new Error("the caller stopped the open");
+  const open = OpenedContainer.open(h.bot, h.block(), undefined, controller.signal).then(() => null, (error: unknown) => error);
+  await clock.advance(500);
+  controller.abort(reason);
+  assert.equal(await clock.settle(open, 1_000), reason);
+});
 
 /** The bot beside a chest at CELL holding `stacks` (names of items or of `ITEM_VARIANTS`, by slot); the waits under test read the harness clock. */
 function chest(stacks: readonly { slot: number; name: string; count: number }[]) {

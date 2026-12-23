@@ -5,13 +5,18 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 import { defineAction, actionResultSchema, type Action } from "../actions/index.js";
 import { DEBUG_EXECUTE_JAVASCRIPT } from "../actions/debug-execute-javascript/contract.js";
-import type { ActionRequestInput, ActionResponseInput } from "../bot-data/action-call-log.js";
+import type { Worker } from "node:worker_threads";
+import { recordActionRequest, type ActionRequestInput, type ActionResponseInput } from "../bot-data/action-call-log.js";
 import { NOTIFICATION_HINT, notificationSummarySchema, type NotificationSummary } from "../bot-data/event-log.js";
+import { SqlBotData } from "../bot-data/sql-bot-data.js";
 import { ActionRunner } from "../session/action-runner.js";
+import { AsyncActions } from "../session/async-actions.js";
+import { commitGate, persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
+import { captureStderr } from "../test-support/stderr.js";
 import { createMinecraftMcpServer } from "./mcp.js";
 
 const inputSchema = z.strictObject({
-  outcome: z.enum(["succeeded", "partial", "failed"]).default("succeeded"),
+  outcome: z.enum(["succeeded", "partial", "failed", "after_goal"]).default("succeeded"),
 });
 
 const resultSchema = actionResultSchema({ value: z.number() });
@@ -28,6 +33,9 @@ function testAction<const Name extends string>(name: Name) {
     execute: async ({ outcome }) => {
       if (outcome === "failed") throw new Error("executor stopped");
       if (outcome === "partial") return { status: "partial" as const, error: "half finished", value: 1 };
+      if (outcome === "after_goal") {
+        return { status: "succeeded" as const, value: 3, afterGoal: "[HUNT_UNSAFE_HANDOFF] No withdrawal route." };
+      }
       return { status: "succeeded" as const, value: 2 };
     },
   });
@@ -49,9 +57,9 @@ const jsonStructuredContentSchema = z.strictObject({
 
 interface ConnectedClientOptions {
   readonly actions?: readonly Action[];
-  readonly notificationSummary?: () => NotificationSummary;
-  readonly recordActionRequest?: (request: ActionRequestInput) => number;
-  readonly recordActionResponse?: (response: ActionResponseInput) => void;
+  readonly notificationSummary?: () => Promise<NotificationSummary>;
+  readonly recordActionRequest?: (request: ActionRequestInput) => Promise<number>;
+  readonly recordActionResponse?: (response: ActionResponseInput) => Promise<void>;
   readonly beforeRun?: () => void;
 }
 
@@ -65,9 +73,9 @@ async function connectedClient(t: TestContext, options: ConnectedClientOptions =
     {
       actions: options.actions ?? [action],
       run,
-      notificationSummary: options.notificationSummary ?? (() => ({ unreadCount: 0 })),
-      recordActionRequest: options.recordActionRequest ?? (() => 1),
-      recordActionResponse: options.recordActionResponse ?? (() => undefined),
+      notificationSummary: options.notificationSummary ?? (async () => ({ unreadCount: 0 })),
+      recordActionRequest: options.recordActionRequest ?? (async () => 1),
+      recordActionResponse: options.recordActionResponse ?? (async () => undefined),
     },
     "TestBot",
   );
@@ -96,15 +104,86 @@ test("publishes usage instructions, naming the debug action only where it is pub
   assert.match(withDebug, /explain in its rationale why debug access is required/);
 });
 
+test("the reply waits for the response row", async (t) => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let written = false;
+  let entered!: () => void;
+  const writeEntered = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const client = await connectedClient(t, {
+    recordActionResponse: () => {
+      entered();
+      return held.then(() => {
+        written = true;
+      });
+    },
+  });
+  let settled = false;
+  const call = client.callTool({
+    name: action.name,
+    arguments: { rationale: "Hold the reply until its response row is written." },
+  }).then(() => {
+    settled = true;
+  });
+
+  await writeEntered;
+  // The write is held: one macrotask flushes every pending promise step, so an early reply would have gone out by now.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "the reply went out before its response row was written");
+  release();
+  await call;
+  assert.equal(written, true);
+});
+
+test("a notification read that fails after the action leaves its reply standing and logs one line", async (t) => {
+  const stderr = captureStderr(t);
+  let runs = 0;
+  const client = await connectedClient(t, {
+    beforeRun: () => { runs += 1; },
+    notificationSummary: async () => { throw new Error("bot-data worker lost: exit code 1"); },
+  });
+  const reply = await client.callTool({ name: action.name, arguments: { rationale: "Keep the reply of a run action." } });
+
+  assert.notEqual(reply.isError, true, "an action that ran is not answered as a failed call");
+  assert.match(JSON.stringify(reply.content), /Value: \*\*2\*\*/);
+  assert.equal(runs, 1);
+  assert.equal(stderr.length, 1);
+  assert.match(stderr[0] ?? "", /^\[mine-ai-mcp\] Notifications not read after the call: bot-data worker lost/);
+});
+
+test("a response row that fails to write leaves the reply standing and logs one line", async (t) => {
+  const stderr = captureStderr(t);
+  const client = await connectedClient(t, {
+    recordActionResponse: async () => {
+      throw new Error("store closed");
+    },
+  });
+  const reply = await client.callTool({
+    name: action.name,
+    arguments: { rationale: "Keep the reply when its row fails." },
+  });
+
+  assert.notEqual(reply.isError, true, "a failed row must not turn the observed result into an error");
+  assert.match(JSON.stringify(reply.content), /Value: \*\*2\*\*/);
+  assert.equal(stderr.length, 1);
+  assert.match(stderr[0] ?? "", /^\[mine-ai-mcp\] Could not record response for request 1 \(test_action\): /);
+});
+
 test("records the request before execution and its exact MCP response afterward", async (t) => {
   const requests: ActionRequestInput[] = [];
   const responses: ActionResponseInput[] = [];
   const client = await connectedClient(t, {
-    recordActionRequest: (request) => {
+    recordActionRequest: async (request) => {
       requests.push(request);
       return 17;
     },
-    recordActionResponse: (response) => responses.push(response),
+    recordActionResponse: async (response) => {
+      responses.push(response);
+    },
     beforeRun: () => {
       assert.equal(requests.length, 1);
       assert.equal(responses.length, 0);
@@ -252,7 +331,7 @@ test("adds unread notification awareness to both MCP response formats", async (t
     recentPreview: ["Alex: hello", "Sam: bring wood"],
     hint: NOTIFICATION_HINT,
   } satisfies NotificationSummary;
-  const client = await connectedClient(t, { notificationSummary: () => notifications });
+  const client = await connectedClient(t, { notificationSummary: async () => notifications });
 
   const markdown = await client.callTool({
     name: action.name,
@@ -272,4 +351,76 @@ test("adds unread notification awareness to both MCP response formats", async (t
   });
   assert.deepEqual(json.content, []);
   assert.deepEqual(jsonStructuredContentSchema.parse(json.structuredContent).notifications, notifications);
+});
+
+/** A worker store that loses the next request row it is given with its thread; a second loss stops the store. */
+async function requestLosingStore(t: TestContext) {
+  captureStderr(t);
+  const gate = commitGate();
+  const workers: Worker[] = [];
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root: storage.root },
+    identity: { worldId: "w", scope: { kind: "shared" } },
+    commitHold: gate.commitHold,
+    onWorker: (worker) => workers.push(worker),
+  });
+  storage.alsoClose(() => void data.close());
+  return (request: ActionRequestInput): Promise<number> => {
+    gate.arm();
+    const row = recordActionRequest(data, "TestBot", request);
+    void gate.killHeld(workers.at(-1)!);
+    return row;
+  };
+}
+
+test("a call whose request row is lost with the store says the action was not started", async (t) => {
+  let runs = 0;
+  const client = await connectedClient(t, { recordActionRequest: await requestLosingStore(t), beforeRun: () => { runs += 1; } });
+  const restarting = await client.callTool({ name: action.name, arguments: { rationale: "Lose the request row." } });
+  assert.equal(restarting.isError, true);
+  assert.deepEqual(restarting.content, [{ type: "text", text:
+    "bot-data worker lost: exit code 1. The store is restarting: test_action was not started; call it again." }]);
+  const stopped = await client.callTool({ name: action.name, arguments: { rationale: "Stop the store." } });
+  assert.deepEqual(stopped.content, [{ type: "text", text:
+    "bot-data store stopped: second death: exit code 1. test_action was not started: nothing can be saved or read until this bot is restarted." }]);
+  assert.equal(runs, 0);
+});
+
+test("a foreground call whose request row is lost says the action was not started", async (t) => {
+  let runs = 0;
+  const runner = new ActionRunner();
+  const task = defineAction({
+    name: "test_task", description: "Test work", inputSchema: z.object({}), resultSchema: actionResultSchema({ run: z.number() }),
+    formatResult: () => "ok", execution: { kind: "task" }, parse: () => ({}),
+    execute: async () => ({ status: "succeeded", run: ++runs }),
+  });
+  const server = createMinecraftMcpServer({
+    actions: [task], run: runner.run, asyncActions: new AsyncActions(runner, runner.run),
+    notificationSummary: async () => ({ unreadCount: 0 }),
+    recordActionRequest: await requestLosingStore(t), recordActionResponse: async () => undefined,
+  }, "TestBot");
+  const client = new Client({ name: "lost-request", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  t.after(async () => { await client.close(); await server.close(); });
+  const reply = await client.callTool({ name: task.name, arguments: { submission_id: "s", rationale: "Lose the request row." } });
+  assert.equal(reply.isError, true);
+  assert.deepEqual(reply.content, [{ type: "text", text:
+    "bot-data worker lost: exit code 1. The store is restarting: test_task was not started; call it again." }]);
+  assert.equal(runs, 0);
+});
+
+test("prints afterGoal after the status line of a succeeded answer, and only then", async (t) => {
+  const client = await connectedClient(t, { actions: [action] });
+  const answered = await client.callTool({
+    name: action.name,
+    arguments: { outcome: "after_goal", rationale: "Exercise the afterGoal line." },
+  });
+  const text = JSON.stringify(answered.content);
+  assert.match(text, /\*\*Status:\*\* succeeded/);
+  assert.match(text, /\*\*After the goal:\*\* \[HUNT_UNSAFE_HANDOFF\] No withdrawal route\./);
+  const plain = await client.callTool({ name: action.name, arguments: { rationale: "Exercise the plain answer." } });
+  assert.doesNotMatch(JSON.stringify(plain.content), /After the goal/);
 });

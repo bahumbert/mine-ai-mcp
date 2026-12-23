@@ -28,11 +28,6 @@ function planOfHouse(house: { readonly template?: string; readonly kind?: string
   return template === undefined ? null : planTemplate(template, site, materials ?? {}, shapes ?? {});
 }
 
-/** Resume the same blueprint as build, without surveying the world between visits. */
-function unfinishedPlan(house: UnfinishedHouse): HousePlan | null {
-  return unfinishedHousePlan(house);
-}
-
 /** Keep only the newest house notes; legacy ownership is safe only for an explicitly own house. */
 export function visitHouses(context: SkillContext, places: readonly KnownPlace[]): VisitHouse[] {
   const houses: VisitHouse[] = [];
@@ -49,7 +44,8 @@ export function visitHouses(context: SkillContext, places: readonly KnownPlace[]
   const unfinished = context.building?.unfinished;
   if (unfinished?.owner !== undefined && unfinished.dimension !== undefined) houses.push({
     door: unfinished.site.door, dimension: unfinished.dimension, owner: unfinished.owner, what: unfinished.kind,
-    claim: unfinished.claim ?? null, plan: () => unfinishedPlan(unfinished),
+    // The same blueprint as build, without surveying the world between visits.
+    claim: unfinished.claim ?? null, plan: () => unfinishedHousePlan(unfinished),
     remember: (claim) => { context.building!.unfinished = { ...unfinished, claim }; },
   });
   return houses;
@@ -59,7 +55,7 @@ export function visitHouses(context: SkillContext, places: readonly KnownPlace[]
 function reservedForHouse(context: SkillContext): readonly MaterialCount[] {
   const house = context.building?.unfinished;
   if (house === undefined || house === null) return [];
-  return unfinishedPlan(house)?.bill ?? [];
+  return unfinishedHousePlan(house)?.bill ?? [];
 }
 
 export class ClaimVisits {

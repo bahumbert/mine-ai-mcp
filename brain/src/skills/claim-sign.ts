@@ -2,6 +2,7 @@
 import type { MaterialCount, SignSpot } from "../building/blueprint.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
+import type { HousePlan } from "../building/plan.ts";
 import type { SignLinesInput } from "../mind.ts";
 import { parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -124,9 +125,11 @@ async function writeSign(run: ClaimRun, lines: readonly string[], attach: Attach
 
 /** Map runtime refusals without guessing from message fragments. */
 function signOutcome(run: ClaimRun, outcome: ActOutcome | null, filled: boolean): ClaimResult {
-  if (outcome === null || run.context.signal.aborted || outcome.status === "cancelled") return result(run, "stopped", "Claim stopped; check the sign on the next visit.");
+  if (outcome === null) return result(run, "stopped", "Claim stopped; check the sign on the next visit.");
   const evidence = outcome.result === undefined ? undefined : parsePlaceSign(outcome.result).sign;
+  // The confirmed sign is the answer, whatever set the agent aside after it (plan 2026-12-20-goal-met-reads-done Task 6c).
   if (outcome.status === "succeeded" && evidence?.confirmed) return result(run, filled ? "filled" : "placed", `Claim sign ${filled ? "filled" : "placed"}: ${evidence.lines.filter(Boolean).join(" / ")}`);
+  if (run.context.signal.aborted || outcome.status === "cancelled") return result(run, "stopped", "Claim stopped; check the sign on the next visit.");
   if (outcome.code === "PLACE_SIGN_CELL_TAKEN") return result(run, "taken", "The claim cell is taken; keep its existing text or block.");
   if (outcome.code === "PLACE_SIGN_TEXT_UNKNOWN") return result(run, "unknown", "The sign text is unknown; read it on the next visit.");
   if (filled && (outcome.code === "PLACE_SIGN_TEXT_UNCONFIRMED" || outcome.code === "PLACE_SIGN_NO_EDITOR")) return result(run, "blank", "The sign's text is still unconfirmed; read it before trying a fill on the next visit.");
@@ -247,5 +250,34 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
     return await claimFromReading(run, options);
   } catch (error) {
     return { status: context.signal.aborted ? "stopped" : "failed", detail: `${String(error)}; inspect the claim cell on the next visit.`, claim: run?.record ?? null };
+  }
+}
+
+/** The claim of a planned house. Old notes without an owner or dimension cannot safely acquire an automatic claim. */
+export async function claimHouse(context: SkillContext, { plan, identity, what }: { readonly plan: HousePlan; readonly identity: { readonly owner?: string; readonly dimension?: string }; readonly what: string }, knownClaim?: ClaimResult["claim"]): Promise<ClaimResult | null> {
+  if (plan.sign === null || identity.owner === undefined || identity.dimension === undefined) return null;
+  try {
+    return await ensureClaimSign(context, { spot: plan.sign, door: plan.site.door, owner: identity.owner, dimension: identity.dimension, what }, { craft: false, reserved: plan.bill, knownClaim });
+  } catch (error) {
+    return { status: context.signal.aborted ? "stopped" : "failed", detail: `${String(error)}; inspect the claim cell on the next visit.`, claim: null };
+  }
+}
+
+/**
+ * Whether the claim sign waits for the house: its support is a cell of the plan (a porch or terrace floor in front of the
+ * door) that does not stand yet, and no sign stands at its spot. Placed first, the sign keeps the ground under it, and the
+ * part that builds that cell is refused for good; it is placed before the next part sent once the cell stands, or at the end.
+ */
+export async function claimWaitsForSupport(context: SkillContext, plan: HousePlan, known: ClaimResult["claim"] | undefined): Promise<boolean> {
+  if (plan.sign === null || (known !== undefined && known !== null)) return false;
+  const { support, position } = plan.sign;
+  const planned = plan.cells.find((cell) => sameCell(cell, support));
+  if (planned === undefined) return false;
+  try {
+    const [cell] = await context.runtime.cellsAt([support]);
+    if (cell?.loaded === true && cell.name === planned.block) return false;
+    return (await context.runtime.readSigns(position)).length === 0;
+  } catch {
+    return false;
   }
 }

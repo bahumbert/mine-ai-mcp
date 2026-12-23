@@ -13,7 +13,7 @@ export interface LoadedScenario {
   readonly scenario: Scenario;
 }
 
-function yamlFilesUnder(directory: string): string[] {
+export function yamlFilesUnder(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(directory, entry.name);
     if (entry.isDirectory()) return yamlFilesUnder(full);

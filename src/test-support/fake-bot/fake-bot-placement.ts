@@ -19,6 +19,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { type MineflayerBlock, blockClass } from "../../navigation/mineflayer/world.js";
 import { hasItemFamily, signBlockFor } from "../../world/item-families.js";
+import { tagsOf } from "../../world/block-tags.js";
 import { itemTagsOf } from "../../world/item-tags.js";
 import type { FakeBot } from "./fake-bot.js";
 import { FACE_VECTORS } from "./fake-bot-look.js";
@@ -287,6 +288,11 @@ function placedCells(bot: FakeBot, world: FakeWorld, name: string, destination: 
   return [{ cell: destination, block: name }];
 }
 
+/** Whether `block` is a fence gate (the game's own `fence_gates` tag, not a name): the server uses it on a click, `fake-bot-gates.ts` answers. */
+export function isFenceGate(bot: Pick<Bot, "version">, block: Pick<MineflayerBlock, "name">): boolean {
+  return tagsOf(block.name, bot.version).includes("fence_gates");
+}
+
 /**
  * The server sends a block as the client's `block_change` packet; Mineflayer sets the state it carries and the world
  * emits a `blockUpdate` for it, changed or not. The update of the first packet that changes the cell is `setCell`'s own,
@@ -439,10 +445,10 @@ export function attachFakePlacement(bot: FakeBot, parts: PlacementParts): void {
   parts.server.onPacket("block_place", (data) => {
     const click = data as BlockPlaceClick;
     const face = FACE_VECTORS[click.direction];
-    // A block the server uses takes the click and nothing is placed against it: a bed (fake-bot-sleep.ts answers it) or a container (it opens its window, `fake-window-server.ts`).
+    // A block the server uses takes the click and nothing is placed against it: a bed (fake-bot-sleep.ts answers it), a fence gate (fake-bot-gates.ts) or a container (it opens its window, `fake-window-server.ts`).
     const clicked = parts.world.blockAt(click.location);
     if (parts.takesClick(click.location)) return;
-    if (clicked !== null && bot.isABed(clicked as never)) return;
-    if (face !== undefined && !parts.windows.opensWindowAt(click.location)) parts.server.answer(() => answerPlacement(bot, parts, click, face));
+    if (clicked !== null && (bot.isABed(clicked as never) || isFenceGate(bot, clicked))) return;
+    if (face !== undefined && !parts.windows.takesUseAt(click.location)) parts.server.answer(() => answerPlacement(bot, parts, click, face));
   });
 }

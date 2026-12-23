@@ -6,6 +6,7 @@ reset: []
 setup:
   - difficulty peaceful
   - gamerule sendCommandFeedback true
+  - tick rate 20
 players:
   - name: Actor
     pos: [1024.5, -60, 0.5]

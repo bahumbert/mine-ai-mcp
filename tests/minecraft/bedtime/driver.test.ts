@@ -9,6 +9,7 @@ import { scenarioTestContext } from "../scenario-test-context.ts";
 import { arenaFrame } from "../arena/frame.ts";
 import { Vec3 } from "vec3";
 import { run, waitForSceneObservation, waitForShelterHold, assertShelterHandoff } from "./driver.ts";
+import { unusedAnswer } from "./agent.ts";
 
 test("the handoff requires a completed shelter on the upper exit and every shelter span attributed", () => {
   const dig = { kind: "step", objective: "night", requester: null, step: "dig", input: { skill: "dig_shelter" }, thought: "", outcome: "done", detail: "done", ms: 10, purpose: null, times: [{ activity: "sheltering", purpose: "sheltering", ms: 10 }] } as const;
@@ -119,21 +120,24 @@ test("the scene leaves its bot to the host's stop, never quits it itself", async
   assert.equal(quits, 0, "the host's stop closes the bot; the scene does not quit it too");
 });
 
-for (const rate of [20, 10] as const) for (const target of ["bedtime watch observation", "held answer", "shelter hold", "sleep metadata", "wake metadata"]) {
+for (const rate of [20, 10] as const) for (const target of ["bedtime watch observation", "held answer", "shelter hold", "bed carried", "sleep metadata", "wake metadata"]) {
   test(`the composed scene stops at ${target} without a later action at ${rate} tps`, async () => {
     const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
-    const shelter = target === "shelter hold";
-    const { bot, server } = createFakeBot({ clock, username: "Bedtime", server: { timeOfDay: shelter ? 12_099 : 12_541, ticksPerSecond: rate }, ...(shelter ? { position: new Vec3(0.5, -62, 0.5), cells: { "0,-60,0": "dirt", "0,-63,0": "dirt" } } : {}) });
+    const shelter = target === "shelter hold" || target === "bed carried";
+    // The shelter scene's bed comes from its own /give after the roofed shelter; only the "bed carried" stop starts without one.
+    const carried: Record<string, number> = target === "bed carried" ? {} : { red_bed: 1 };
+    const { bot, server } = createFakeBot({ clock, username: "Bedtime", server: { timeOfDay: shelter ? 12_099 : 12_541, ticksPerSecond: rate }, ...(shelter ? { position: new Vec3(0.5, -62, 0.5), cells: { "0,-60,0": "dirt", "0,-63,0": "dirt" }, carried } : {}) });
     bot.setMaxListeners(40);
     columnRevision(bot);
     const botListeners = listenerCounts(bot), clientListeners = listenerCounts(bot._client), timers = clock.pendingGlobalTimers();
     const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ goal: { kind: "completion" }, params: { mode: shelter ? "shelter" : "carried" } }), call: async () => assert.fail("no host action") });
-    let stoppedAge = -1, callsAtStop = 0, callsAfter = () => -1;
+    let stoppedAge = -1, callsAtStop = 0, callsAfter = () => -1, unusedAtStop: ReturnType<typeof unusedAnswer> = { form: "not reached", reason: "" };
     const watching = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
     const pending = run(context, { beforeWait(label, scene, observed) {
       if (label === "initial watch observation") watching.resolve();
       if (label === target) {
         reached.resolve();
+        unusedAtStop = unusedAnswer(scene.events);
         const actions = () => scene.calls.filter(call => {
           const request = call.request;
           return typeof request === "object" && request !== null && typeof Reflect.get(request, "arguments") === "object" && Reflect.get(Reflect.get(request, "arguments"), "submission_id") !== undefined;
@@ -162,6 +166,7 @@ for (const rate of [20, 10] as const) for (const target of ["bedtime watch obser
     assert.equal(result.status, "failed");
     assert.match(result.detail ?? "", new RegExp(`${target}: stalled`));
     assert.ok(stoppedAge >= 0);
+    assert.equal(unusedAtStop, undefined, "the menu left no scripted answer unused before the stop");
     assert.equal(server.age, stoppedAge);
     assert.equal(callsAfter(), callsAtStop);
     assert.equal(bot.listenerCount("sleep"), 0);
@@ -174,3 +179,36 @@ for (const rate of [20, 10] as const) for (const target of ["bedtime watch obser
     assert.ok(clock.pendingGlobalTimers() <= timers);
   });
 }
+
+// A refused pick (the menu hid the scripted dig) fails the scene at the wait it is pushed at, with its form and reason, not as a stall.
+for (const rate of [20, 10] as const) test(`a refused scripted answer fails the scene at its next wait at ${rate} tps`, async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
+  const { bot, server } = createFakeBot({ clock, username: "Bedtime", server: { timeOfDay: 12_099, ticksPerSecond: rate }, position: new Vec3(0.5, -62, 0.5), cells: { "0,-60,0": "dirt", "0,-63,0": "dirt" }, carried: { red_bed: 1 } });
+  bot.setMaxListeners(40);
+  columnRevision(bot);
+  const botListeners = listenerCounts(bot), clientListeners = listenerCounts(bot._client), timers = clock.pendingGlobalTimers();
+  const form = '{"skill":"dig_shelter"}', reason = "dig an emergency shelter here: sleep digs a shelter for your carried bed";
+  const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ goal: { kind: "completion" }, params: { mode: "shelter" } }), call: async () => assert.fail("no host action") });
+  let ageAtRefusal = -1;
+  const pending = run(context, { beforeWait(label, scene, observed) {
+    if (label === "initial watch observation") observed.push(12_099);
+    if (label === "dusk decision") {
+      ageAtRefusal = server.age;
+      scene.events.push({ kind: "situation", event: "refused", situation: "night", text: "night", choiceForm: form, reason });
+    }
+  } });
+  // The dusk wait runs 1080 ticks: 108 s of clock at 10 tps, so the bound is past it (the failure is the wait's own, not this bound).
+  const result = await clock.settle(pending, 120_000);
+  assert.equal(result.status, "failed");
+  assert.ok((result.detail ?? "").includes(`dusk decision: the menu left the scripted answer unused: ${form} ${reason} (world age ${ageAtRefusal})`), result.detail);
+  assert.equal(server.age, ageAtRefusal);
+  // The failed exit runs the scene's cleanup once: no sleep or wake listener left, the bot and client listeners as before, no timer, and no world age after the stop.
+  assert.equal(bot.listenerCount("sleep"), 0);
+  assert.equal(bot.listenerCount("wake"), 0);
+  assert.deepEqual(listenerCounts(bot), botListeners);
+  assert.deepEqual(listenerCounts(bot._client), clientListeners);
+  assert.ok(clock.pendingGlobalTimers() <= timers);
+  server.stop();
+  await clock.advance(DRIVER_CLOCK_STOPPED_MS + 100);
+  assert.equal(server.age, ageAtRefusal);
+});

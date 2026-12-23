@@ -79,6 +79,15 @@ export class ReplacementGuard {
     return this.waiting.size > 0;
   }
 
+  /**
+   * The kept items a craft waits on that are still short of their raised count in `wanted`: a restock still to do, as
+   * `restockShort` is for what a craft already used, so its collects stay near too (plan 2026-12-20-ranching-r1-fixes-a3
+   * Task a3-6: a far walk never replaces carried stock).
+   */
+  short(wanted: readonly ItemCount[], inventory: Stacks): ItemCount[] {
+    return [...this.waiting.keys()].map((item) => ({ item, count: countOf(wanted, item) - carriedOf(inventory, item) })).filter((entry) => entry.count > 0);
+  }
+
   /** What to fetch first when crafting `crafts` now would use kept items below their count (see {@link replacementFirst}); null when it would not. */
   replaceFirst(runtime: BotRuntime, crafts: readonly ItemCount[], inventory: Stacks): Promise<ReplaceFirst | null> {
     return replacementFirst(runtime, crafts, this.keep, inventory);

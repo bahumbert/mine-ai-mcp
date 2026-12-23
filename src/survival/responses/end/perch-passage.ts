@@ -1,7 +1,7 @@
 // The prepared perch passage, a notch and the stairs going away from the exit fountain, and what its routes may build.
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
-import { createMovements, type MovementPolicy } from "../../../navigation/index.js";
+import { createEscapeMovements, type MovementPolicy } from "../../../navigation/index.js";
 import { DRAGON_PROTECTION_BLOCKS } from "../../positioning/combat/hide-blocks.js";
 
 /** The notch first, then each stair one block higher and farther from the fountain. */
@@ -24,7 +24,7 @@ export function perchRouteMovements(
   bot: Bot, base: MovementPolicy,
   route: { passage: readonly Vec3[] | null; scaffoldNames: readonly string[]; scaffolding: boolean },
 ): MovementPolicy {
-  const resistant = createMovements(bot, {
+  const resistant = createEscapeMovements(bot, {
     protectedScaffoldNames: route.scaffoldNames.filter(name => !DRAGON_PROTECTION_BLOCKS.includes(name)),
     scaffolding: route.scaffolding,
   });

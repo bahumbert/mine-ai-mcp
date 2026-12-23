@@ -2,9 +2,12 @@
 import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
+import { ProtectedRegionStore } from "../../bot-data/protected-regions.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { type HuntTarget } from "../../navigation/processes/hunting/hunt-process.js";
 import type { CombatOutcome } from "../../survival/index.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
 import { carriedCountField } from "../../test-support/carried-counts.js";
 import { engagingCombat } from "../../test-support/combat.js";
 import { type FakeClock, type FakeEntitySpec, type FakeHarness, type FakeServerOptions, createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
@@ -18,6 +21,30 @@ export type EntitySpec = FakeEntitySpec & { readonly id: number; readonly positi
 
 export function mob(id: number, entityType: number, name: string, x: number, kind = "Passive mobs"): EntitySpec {
   return { id, entityType, name, kind, position: new Vec3(x, 64, 0) };
+}
+
+/** The same mob as a young one: the baby metadata the game sends (`FakeEntitySpec.baby`). */
+export const young = (spec: EntitySpec): EntitySpec => ({ ...spec, baby: true });
+
+/** The request of a hunt for `count` 1 of `dropName` from `mobName`; `unarmed` accepts a fight with no margin or shield. */
+export const huntOf = (mobName: string, dropName: string, { observeForMs = 0, unarmed = false } = {}) =>
+  ({ campSpawner: false, allowBelowMargin: unarmed, allowWithoutShield: unarmed, observeForMs, mobName, dropName, count: 1 });
+
+/** The bot's own protected-region store, read by the hunt through the provider the runtime sets. */
+export async function protectedStore(bot: Bot, t: { after(fn: () => void): void }) {
+  const store = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  setProtectedRegionsProvider(bot, () => store.list());
+  return {
+    store,
+    box: async (min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }, label = "pen") => {
+      assert.equal((await store.protect({ dimension: bot.game.dimension, min, max, owner: bot.username, label, reason: "test", createdBy: bot.username })).kind, "created");
+    },
+    /** One cell: the one the entity's feet stand in. */
+    around: async (entity: { position: Vec3 }, label = "new pen") => {
+      const feet = entity.position.floored();
+      assert.equal((await store.protect({ dimension: bot.game.dimension, min: feet, max: feet, owner: bot.username, label, reason: "test", createdBy: bot.username })).kind, "created");
+    },
+  };
 }
 
 /** The registry the dropped stacks are made from: the version's own, as every harness has it. */
@@ -185,6 +212,52 @@ export function dependencies(
     combatContext: { resolvedIds: new Set(), attackerIds: new Set(), foes: NO_FOES },
     declareQuarry: () => {},
   };
+}
+
+export const COW = itemRegistry.entitiesByName.cow!.id;
+/** A pen region: x 1..6 are inside; the bot stands at x 0. */
+export const PEN = { min: { x: 1, y: 64, z: -1 }, max: { x: 6, y: 65, z: 1 } } as const;
+
+/** Cows standing at the given x, ids from `firstId`. */
+export const cows = (xs: readonly number[], firstId = 10): EntitySpec[] => xs.map((x, index) => mob(firstId + index, COW, "cow", x));
+
+/** The request `parseHuntMobRequest` builds for a cull: no drop, `count` the kill bound. */
+export const cullOf = (regionId: number | undefined, maxKills: number, keepAdults?: number) => ({
+  ...huntOf("cow", ""),
+  count: maxKills,
+  cull: {
+    maxKills,
+    ...(regionId !== undefined && { regionId }),
+    ...(keepAdults !== undefined && { keepAdults }),
+  },
+});
+
+/** The bot's own pen region, `label` its name; the id the brain would send. */
+export async function ownPen(bot: Bot, t: { after(fn: () => void): void }, label = "pen") {
+  const pens = await protectedStore(bot, t);
+  await pens.box(PEN.min, PEN.max, label);
+  return { pens, id: pens.store.list()[0]!.regionId };
+}
+
+/**
+ * An engagement that kills its target the way the server does (the fake's `combat.kill`: `entity_status` 3, `entityDead`, the
+ * entity still listed and valid for 19 ticks of death animation, then `entityGone`; contract check `attack-hurts-and-kills`).
+ */
+export function killing(bot: Bot, killed: number[], after: (target: { id: number }) => void | Promise<void> = () => {}): HuntMobDependencies["engageTarget"] {
+  return async (target) => {
+    killed.push(target.id);
+    harnesses.get(bot)!.combat.kill(target.id);
+    await after(target);
+    return died(1, target.position.x);
+  };
+}
+
+/** Every free slot of the main inventory and the hotbar holds a stick: no free slot is left. */
+export function fillInventory(bot: Bot): void {
+  const { inventory } = harnesses.get(bot)!;
+  for (let slot = bot.inventory.inventoryStart; slot < bot.inventory.inventoryEnd; slot++) {
+    if (bot.inventory.slots[slot] == null) inventory.updateSlot(slot, itemOf(bot.registry, "stick"));
+  }
 }
 
 export const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;

@@ -2699,25 +2699,26 @@ test("a target removed, replaced or unloaded between the drain and the seal ends
 
 test("a seal cell that overlaps the bot's own body refuses the live stance; another body in the cell blacklists the target", async () => {
   const lava = new Vec3(1, 64, 1);
-  const overlapped = "Placement cell (1, 64, 1) overlaps the bot's own body.";
+  const overlapped = "Placement cell (1, 64, 1) overlaps your own body at (0.9, 64, 0.9): step out of the cell.";
   const occupied = "Placement cell (1, 64, 1) overlaps player Steve at (1.5, 64, 1.5): ask Steve to step out.";
   // The body straddles x 0.6-1.2, z 0.6-1.2, so the lava cell overlaps it; the other bot stands apart from the lava.
-  {
+  // An `entity` refusal of a cell the bot's own body overlaps is the bot's own body too: the same stance refusal.
+  for (const [cause, error] of [["own_body", overlapped], ["entity", "Placement cell (1, 64, 1) overlaps pig #7 at (1.2, 64, 1.2)."]] as const) {
     using own = mineScene({ blocks: [STANCE_TARGET], lava: [lava], feet: new Vec3(0.9, 64, 0.9) });
     let seen: boolean[] = [];
     let swings = 0;
     await runMine(own, {
       canMine: dryStanceTarget,
       isSatisfied: () => seen.length > 0,
-      placeInto: async () => ({ kind: "failed", error: overlapped, cause: "entity" }),
+      placeInto: async () => ({ kind: "failed", error, cause }),
       breakInPlace: async () => { swings += 1; return { status: "broken" }; },
       route: async ({ goal }) => {
         seen = acceptedStances(own, goal, [STANCE_CELL, new Vec3(1, 64, -1)]);
         return { status: "completed", elapsedMs: 0 };
       },
     });
-    assert.deepEqual(seen, [false, true], "the body's own cell is refused, the target stays");
-    assert.equal(swings, 0);
+    assert.deepEqual(seen, [false, true], `${cause}: the body's own cell is refused, the target stays`);
+    assert.equal(swings, 0, cause);
   }
   {
     using other = mineScene({ blocks: [STANCE_TARGET], lava: [lava], feet: STANCE_CELL.offset(0.5, 0, 0.5) });

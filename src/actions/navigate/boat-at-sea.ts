@@ -2,7 +2,8 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { holdsWater, isDeepOpenWater } from "../../navigation/world/deep-water.js";
-import { launchSpot, waterSurface } from "./boat-crossing.js";
+import { waterSurface } from "./boat-bank.js";
+import { launchSpot } from "./boat-crossing.js";
 
 /** Deep water under the boat, with no observed bank within the policy's distance from that boat. */
 export function atSeaFrom(bot: Bot, boatCell: Vec3, range: number): boolean {

@@ -1,6 +1,7 @@
-# Pull request checks: the full test suite with coverage (blocking), the quality gate (checks 6-10, 12 and 15 blocking),
-# and a report comment (token cost of the change, new or grown long functions, duplicated code, coverage). The model review runs
-# locally before pushing (pre-push gate), not here.
+# Pull request checks: the size report (tokens and lines of the change, new or grown long functions, duplicated code),
+# posted as a comment before the tests start (owner 2026-12-22); the full test suite with coverage (blocking), its coverage
+# added to that comment; the quality gate (checks 6-10, 12 and 15 blocking). The model review runs locally before pushing
+# (pre-push gate), not here.
 name: PR checks
 
 on:
@@ -15,7 +16,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Tokens, lines and long functions (tokscan)
+        run: |
+          python .github/scripts/tokscan.py . --no-home --no-init --files 0 \
+            --compare "origin/${{ github.base_ref }}" --long-functions 80 \
+            --markdown tokscan.md --json tokscan.json > tokscan.log
+      - name: Duplicated code (jscpd)
+        if: ${{ !cancelled() }}
+        run: |
+          npx --yes jscpd@4.0.5 src brain/src --min-lines 12 --min-tokens 80 \
+            --ignore "**/*.test.ts,**/data/**" --reporters markdown --output jscpd --silent || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: size
+          overwrite: true
+          path: |
+            tokscan.md
+            jscpd/
+          retention-days: 14
+      - name: Post the report, the coverage to come
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/post-pr-report.sh "${{ github.repository }}" "${{ github.event.pull_request.number }}" "The tests are running."
+
+  # After the size report, whatever its outcome: a failed report never keeps the suite from running.
   test:
+    needs: size
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,31 +126,18 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Waits for the suite to carry its coverage (owner 2026-10-21, Q2); a red suite still gets its report, a run
-  # cancelled by a newer push posts nothing over the newer comment.
+  # The same comment again with the suite's coverage (owner 2026-10-21, Q2); a red suite still gets it, a run cancelled by
+  # a newer push posts nothing over the newer comment.
   report:
-    needs: test
+    needs: [size, test]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Token cost and long functions (tokscan)
-        run: |
-          python .github/scripts/tokscan.py . --no-home --no-init --files 0 \
-            --compare "origin/${{ github.base_ref }}" --long-functions 80 \
-            --markdown tokscan.md --json tokscan.json > tokscan.log
-      - name: Duplicated code (jscpd)
-        run: |
-          npx --yes jscpd@4.0.5 src brain/src --min-lines 12 --min-tokens 80 \
-            --ignore "**/*.test.ts,**/data/**" --reporters markdown --output jscpd --silent || true
+          name: size
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
@@ -118,22 +146,4 @@ jobs:
       - name: Post the report
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "<!-- pr-checks-report -->"
-            echo "## PR report"
-            cat tokscan.md
-            echo
-            echo "### Duplicated code (jscpd, ≥ 12 lines)"
-            if [ -f jscpd/jscpd-report.md ]; then head -n 40 jscpd/jscpd-report.md; else echo "No report."; fi
-            echo
-            echo "### Coverage (bun test --coverage)"
-            if [ -f coverage/summary.md ]; then cat coverage/summary.md; else echo "No coverage data."; fi
-          } > report.md
-          id=$(gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
-            --jq '[.[] | select(.body | startswith("<!-- pr-checks-report -->"))][0].id // empty')
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -F body=@report.md > /dev/null
-          else
-            gh pr comment "${{ github.event.pull_request.number }}" --body-file report.md
-          fi
+        run: bash .github/scripts/post-pr-report.sh "${{ github.repository }}" "${{ github.event.pull_request.number }}" "No coverage data."

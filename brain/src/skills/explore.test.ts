@@ -4,37 +4,20 @@ import test from "node:test";
 import { skillUsage, stepSchema } from "../actions.ts";
 import { biomePlaceText, fetchablePlace } from "./explore.ts";
 import { runStep } from "../skills.ts";
-import type { MobWhereabouts, NameFacts } from "../gathering/mob-source.ts";
+import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, ProtectedArea, SeenBlock } from "../runtime-client.ts";
 import { cut } from "../prompt-budget.ts";
 import { FAILURE_DETAIL_CHARS, STEP_DETAIL_CHARS } from "../prompt-parts.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, TEMPLATES_WITH_HIGH_ROOF } from "../testing.ts";
 import { peerRegionsInput } from "../runtime-regions.ts";
 import { viewProtectedRegionsInputSchema } from "../../../src/actions/view-protected-regions/contract.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { contextFor, facts, knowing, MobsLoadAt } from "./skill-fixtures.test.ts";
 
 /** An explore result without its closing list of how far unseen land is each way. */
 const withoutWays = (detail: string) => detail.split("; unseen land from here: ")[0]!;
 
 /** What a refusal says explore can look for. */
 const LOOKS_FOR = "explore looks for a block, a creature, what a creature drops, or a biome by its Minecraft name";
-
-/**
- * A word's facts as the runtime answers them on 1.21.4: copied from the answers measured by
- * `src/actions/view-block-drops/view-block-drops.test.ts` ("names classifies a word by every registry" and "names gives
- * the closest names measured on 1.21.4"). The words that test does not ask (apple, blaze_rod, white_wool, unicorn,
- * arrow) copy the same read of the 1.21.4 registry, run once on 2026-12-07; alpine_grove is its test's added biome.
- */
-const facts = (name: string, kinds: Partial<NameFacts> = {}): NameFacts =>
-  ({ name, block: false, item: false, mob: false, creature: false, biome: false, biomeDimension: null, biomeCategory: null, closest: [], ...kinds });
-
-/** A walking fake at the origin that knows these words. */
-function knowing(words: readonly NameFacts[], runtime = new FakeRuntime()): FakeRuntime {
-  runtime.walkOnNavigate = true;
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
-  runtime.names = Object.fromEntries(words.map((word) => [word.name, word]));
-  return runtime;
-}
 
 const exploreFor = (runtime: FakeRuntime, word: string) =>
   runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: word }), contextFor(runtime));
@@ -71,7 +54,7 @@ test("explore names a drowned or roofed nearest log and offers only the open one
     if (open) runtime.world.set("120,64,0", "oak_log");
     const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "oak_log" }), contextFor(runtime));
     const detail = "detail" in result ? result.detail : "";
-    assert.match(detail, new RegExp(`the nearest oak_log you know of lies ${situation === "under_water" ? "under water" : "roofed over"} at 80 60 0`, "u"));
+    assert.match(detail, new RegExp(`the nearest oak_log you know of lies ${situation === "under_water" ? "under water" : "roofed over"} at x=80 y=60 z=0`, "u"));
     if (open) assert.match(detail, /the nearest in the open is .*around 120 0: get_items oak_log goes there/u);
     else assert.doesNotMatch(detail, /get_items oak_log.*(?:goes there|fetches it)/u);
     assert.equal(runtime.snapshot.position.x, open ? 96 : 128, "only an open hit ends the walk early");
@@ -84,8 +67,29 @@ test("a refused explore names drowned logs without offering them as a get_items 
   runtime.situations = { "10,60,0": "under_water" };
   runtime.unseenAlong = async () => null;
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime));
-  assert.match("detail" in result ? result.detail : "", /lies under water at 10 60 0/u);
+  assert.match("detail" in result ? result.detail : "", /lies under water at x=10 y=60 z=0/u);
   assert.doesNotMatch("detail" in result ? result.detail : "", /get_items oak_log.*fetches it/u);
+});
+
+test("explore names a wheat seen only as a planted crop, and offers no get_items trip for it", async () => {
+  // Live 2026-12-20 (Ayla seq 41): the trip offered for a planted wheat was refused by get_items at once.
+  const planted = (runtime: FakeRuntime) => { runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] }; };
+  const open = new FakeRuntime();
+  planted(open);
+  open.walkOnNavigate = true;
+  open.alsoSeen = { wheat: [{ dimension: "overworld", x: 120, z: 0, sky: "open" }] };
+  const openResult = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "wheat" }), contextFor(open));
+  assert.match(detailOf(openResult), /the nearest wheat you know of is \d+ blocks \S+, around 120 0: a planted crop, which get_items never gathers/u);
+  assert.doesNotMatch(detailOf(openResult), /get_items wheat (?:goes there|fetches it)/u);
+  assert.equal("explored" in openResult ? openResult.explored?.known : undefined, false, "a planted crop names no place get_items fetches");
+  const roofed = new FakeRuntime();
+  planted(roofed);
+  roofed.walkOnNavigate = true;
+  roofed.alsoSeen = { wheat: [{ dimension: "overworld", x: 300, z: 8, sky: "roofed" }] };
+  const roofedResult = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "wheat" }), contextFor(roofed));
+  assert.match(detailOf(roofedResult), /the nearest wheat you know of, around 300 8, was seen there only under ground or under a roof, or gone since; a planted crop, which get_items never gathers/u);
+  assert.doesNotMatch(detailOf(roofedResult), /get_items wheat/u);
+  assert.equal("explored" in roofedResult ? roofedResult.explored?.known : undefined, false);
 });
 
 test("explore states a nearest log seen only under ground or a roof, and offers the one in the open", async () => {
@@ -120,15 +124,6 @@ test("explore names a wet frontier place without offering a go_to or a fetch", a
   assert.doesNotMatch(detail, /go_to there yourself/u);
   assert.doesNotMatch(detail, /go_to -?\d+ -?\d+ yourself/u);
 });
-
-/** A fake whose snapshot lists these mobs once the bot stands at or past `fromX` (what loads as she walks on). */
-class MobsLoadAt extends FakeRuntime {
-  constructor(private readonly fromX: number, private readonly mobs: BotSnapshot["mobs"]) { super(); }
-
-  override async status(): Promise<BotSnapshot> {
-    return { ...this.snapshot, mobs: this.snapshot.position.x >= this.fromX ? this.mobs : [] };
-  }
-}
 
 test("a refused explore offers get_items only for a known far place outside others' claims", async () => {
   const runtime = new FakeRuntime();
@@ -514,7 +509,7 @@ test("explore for a drop with its mob in sight does not walk", async () => {
   const runtime = knowing([facts("porkchop", { item: true })]);
   runtime.mobDrops = porkchopSources();
   runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: "pig", hostile: false, count: 1, distance: 40 }] };
-  assert.deepEqual(await exploreFor(runtime, "porkchop"), { status: "done", detail: "pig already in sight, 40 blocks away: get_items porkchop hunts it there" });
+  assert.deepEqual(await exploreFor(runtime, "porkchop"), { status: "done", detail: "pig already in sight, 40 blocks away: get_items porkchop hunts it there", explored: { target: "pig", label: "porkchop", found: true, complete: true, known: true } });
   assert.deepEqual(runtime.submitted, []);
 });
 
@@ -631,7 +626,7 @@ test("explore for a biome walks until a chunk of it is within reach", async () =
   const result = await exploreFor(runtime, "plains");
   assert.equal(result.status, "done");
   assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 1);
-  assert.match(detailOf(result), /; found plains: plains is within reach, \d+ blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; unseen land from here: /u);
+  assert.match(detailOf(result), /; found plains: plains is within reach, \d+ blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; new here: plains; unseen land from here: /u);
 });
 
 test("a biome known far away is named in a refusal before any leg", async () => {
@@ -674,8 +669,8 @@ test("a refusal made before any leg names a far biome also out on the water and 
 test("the end re-read names a biome scanned late: within reach, farther, or never", async () => {
   // Reads: the start is the first, the read after the one leg the second, the report's re-read the third.
   for (const { ahead, said } of [
-    { ahead: 30, said: /; found plains: plains is within reach, 30 blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; unseen land from here: /u },
-    { ahead: 100, said: /; no plains within reach; you have seen plains 100 blocks east, around \d+ 0: go_to \d+ 0; unseen land from here: /u },
+    { ahead: 30, said: /; found plains: plains is within reach, 30 blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; new here: plains; unseen land from here: /u },
+    { ahead: 100, said: /; no plains within reach; you have seen plains 100 blocks east, around \d+ 0: go_to \d+ 0; new here: plains; unseen land from here: /u },
     { ahead: undefined, said: /; no plains seen on the way; unseen land from here: /u },
   ]) {
     const runtime = knowing([PLAINS]);
@@ -809,26 +804,6 @@ test("explore names only blocks in no other bot's area: a log in Bruno's house i
   assert.equal(withoutWays(result.status === "done" ? result.detail : ""), "explored east: now 64 blocks east from where you started, at 64 64 0; the nearest oak_log you know of is 86 blocks east, around 150 0: get_items oak_log goes there and gathers it");
 });
 
-test("a failed peer read leaves explore to her own areas: the log in Bruno's house is still named", async () => {
-  const runtime = new FakeRuntime();
-  runtime.walkOnNavigate = true;
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
-  runtime.world.set("40,64,0", "oak_log");
-  runtime.world.set("150,64,0", "oak_log");
-  runtime.peers = [BRUNO_HOUSE];
-  runtime.peerRegions = async () => { throw new Error("[MCP_CALL_FAILED] view_protected_regions: unknown tool"); };
-  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
-  assert.match(withoutWays(result.status === "done" ? result.detail : ""), /the nearest oak_log you know of is .* around 40 0:/u);
-});
-
-test("explore with no block of the name in the world reads no peer area", async () => {
-  const runtime = new FakeRuntime();
-  runtime.walkOnNavigate = true;
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
-  await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(runtime.peerReads, []);
-});
-
 test("explore's peer read is centred on the bot's position, its radius reaches the farthest block (at least 1), and a block in a peer's area is not named", async () => {
   // Rows: the bot's position, the log, Bruno's box, the radius of the one read, and whether the log is named (outside his box).
   // 40 40 is 56.6 blocks from 0.9 0.9, so the read reaches 57; 0 0 and 1 1 sit at the bot's own block (radius 1) and one out (radius 2).
@@ -853,6 +828,26 @@ test("explore's peer read is centred on the bot's position, its radius reaches t
     assert.deepEqual(runtime.peerReads[0]?.center, row.at);
     for (const { center, radius } of runtime.peerReads) assert.ok(viewProtectedRegionsInputSchema.safeParse(peerRegionsInput(center, radius)).success, `the tool takes radius ${radius}`);
   }
+});
+
+test("a failed peer read leaves explore to her own areas: the log in Bruno's house is still named", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.world.set("40,64,0", "oak_log");
+  runtime.world.set("150,64,0", "oak_log");
+  runtime.peers = [BRUNO_HOUSE];
+  runtime.peerRegions = async () => { throw new Error("[MCP_CALL_FAILED] view_protected_regions: unknown tool"); };
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
+  assert.match(withoutWays(result.status === "done" ? result.detail : ""), /the nearest oak_log you know of is .* around 40 0:/u);
+});
+
+test("explore with no block of the name in the world reads no peer area", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [] }));
+  assert.deepEqual(runtime.peerReads, []);
 });
 
 // What a walk dug out of (plan 2026-11-29-destructive-orders-rest-a2 T3): a peer's area names its holder only, a stored one its id.

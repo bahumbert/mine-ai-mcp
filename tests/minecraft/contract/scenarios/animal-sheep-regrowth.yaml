@@ -1,0 +1,39 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-sheep-regrowth
+tags: [contract]
+description: Observe shorn sheep wool and grass without requiring regrowth.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: animal-sheep-regrowth
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock -1 -60 1 oak_fence
+  - setblock 0 -60 1 oak_fence
+  - setblock 1 -60 1 oak_fence
+  - setblock -1 -60 2 oak_fence
+  - setblock 1 -60 2 oak_fence
+  - setblock -1 -60 3 oak_fence
+  - setblock 0 -60 3 oak_fence
+  - setblock 1 -60 3 oak_fence
+entities:
+  - type: sheep
+    pos: [0.5, -60, 2.5]
+    nbt: '{Color:0b}'
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: shears, count: 1 }
+goal:
+  kind: all
+  # Provisional until the 20/10-tps real measurements.
+  timeout: 360
+  stillTicks: 5200
+  goals:
+    - { kind: completion, who: Actor }

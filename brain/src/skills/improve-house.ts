@@ -7,14 +7,14 @@ import { builderStand, type HousePlan, type Materials } from "../building/plan.t
 import { describeShortfall, fetchClause, inPlaceWorks, scaffoldNeed, scaffoldReserve } from "../building/stage-progress.ts";
 import { templateOfHouse, type Template } from "../building/templates.ts";
 import { remadeClause } from "../building/tool-loss.ts";
-import { withMaterialsKept } from "../gathering/gather-materials.ts";
+import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
 import { billShortfall } from "../relations/items.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { walkKeeping } from "../walks.ts";
 import { noted } from "./build-house.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
-import { noteArea } from "./protected-areas.ts";
 import { isHomeHouse } from "./set-home.ts";
 
 /**
@@ -41,13 +41,14 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   const { missing, owedNote } = billShortfall(bill, snapshot.inventory, context.owed?.() ?? []);
   // A roof swapped in place is reached the same way a roof built is: from the ground, by the routes' scaffold.
   const scaffold = scaffoldNeed(inPlaceWorks(after, changed), house.door.y, snapshot.inventory, snapshot.policy?.scaffoldBlocks, bill.map((entry) => entry.item));
-  if (missing.length > 0 || scaffold !== null) return { status: "failed", detail: `missing ${describeShortfall({ missing, scaffold })} to improve ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`}): ${fetchClause({ missing, scaffold })}, then improve again` };
+  // The whole bill goes with the refusal: the step's record keeps it, its work keeps the names.
+  if (missing.length > 0 || scaffold !== null) return { status: "failed", detail: `missing ${describeShortfall({ missing, scaffold })} to improve ${what} (the rest is carried${owedNote === "" ? "" : `; ${owedNote}`}): ${fetchClause({ missing, scaffold })}, then improve again`, bill };
   const { x, y, z } = house.door;
-  context.progress?.(`walking to ${what} at ${x} ${y} ${z}`);
-  const there = await walkKeeping(context, builderStand(after.site), `Walk to ${what}.`, { items: bill.map((entry) => entry.item), reserve: [], scaffold: scaffoldReserve(inPlaceWorks(after, changed), house.door.y, snapshot.policy?.scaffoldBlocks, bill.map((entry) => entry.item)) }, bill);
+  context.progress?.(`walking to my ${kind} at ${x} ${y} ${z}`);
+  const there = await walkKeeping(context, builderStand(after.site), `Walk to my ${kind}.`, { items: bill.map((entry) => entry.item), reserve: [], scaffold: scaffoldReserve(inPlaceWorks(after, changed), house.door.y, snapshot.policy?.scaffoldBlocks, bill.map((entry) => entry.item)) }, bill);
   if (context.signal.aborted) return { status: "stopped" };
   if (there.status !== "succeeded") return { status: "failed", detail: `could not reach ${what} at ${x} ${y} ${z}: ${there.error ?? there.status}` };
-  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), () => improveOnSite(context, { place, house, template, roles, after, rest, plainRoles, bill, kind, what }));
+  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), (release) => improveOnSite(context, { place, house, template, roles, after, rest, plainRoles, bill, kind, what, release }));
 }
 
 /** What {@link improveHouse} worked out before the house is protected and improved. */
@@ -62,18 +63,25 @@ interface ImprovePlan {
   readonly bill: readonly MaterialCount[];
   readonly kind: string;
   readonly what: string;
+  /** Gives the bill's blocks back to the scaffold list once no part still places them (`withMaterialsKept`). */
+  readonly release: Release;
 }
 
 /** {@link improveHouse} from the protection of the house to the end. */
-async function improveOnSite(context: SkillContext, { place, house, template, roles, after, rest, plainRoles, bill, kind, what }: ImprovePlan): Promise<SkillResult> {
-  // Protected again under the same label (the runtime keeps one region per box), as a build does.
-  const protection = await context.runtime.protectRegion({
-    ...houseBox(after.batches.flat()),
-    label: kind,
-    reason: `Keep my own digging out of the ${kind} I am improving.`,
-  });
-  if (protection.status === "failed") return { status: "failed", detail: `could not protect ${what}: ${protection.error}` };
-  noteArea(context, protection.area);
+async function improveOnSite(context: SkillContext, { place, house, template, roles, after, rest, plainRoles, bill, kind, what, release }: ImprovePlan): Promise<SkillResult> {
+  // Protected again under the same label (the runtime keeps one region per box), as a build does. The home gets its home
+  // plot again first; an old home whose plot is refused keeps its house box alone and says so in the result.
+  const home = context.home?.();
+  const atHome = home !== null && home !== undefined && isHomeHouse(home, house.door, house.dimension);
+  const reason = `Keep my own digging out of the ${kind} I am improving.`;
+  const box = houseBox(after.batches.flat());
+  const reserved = atHome ? await protectPlot(context, "home", house.door, kind, `Keep my home plot of the ${kind} I am improving.`, context.self) : undefined;
+  const { outcome: protection, noPlot } = await protectHouseBox(context, reserved, box, kind, reason, context.self);
+  if (protection.status === "failed") {
+    // A plot this step made, with no box in it, is given back (an improve keeps what stands).
+    if (reserved !== undefined && !("refused" in reserved) && reserved.created) await releasePlot(context, reserved.plot);
+    return { status: "failed", detail: `could not protect ${what}: ${protection.error}` };
+  }
   const claim = house.claim;
   const [fx, fz] = FACING_VECTOR[claim?.facing ?? house.facing];
   const keepAlways = claim === undefined ? [] : [claim.position, claim.attach === "wall"
@@ -81,15 +89,14 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
     : { ...claim.position, y: claim.position.y - 1 }];
   const remadeNotes: { readonly item: string; readonly note: string }[] = [];
   const spare = await spareCells(context, houseBox(after.batches.flat()), house.door, house.dimension);
-  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, spare, region: protection.area.regionId, leave: () => undefined, again: "; improve your house again", remadeNotes });
+  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, spare, region: protection.area.regionId, leave: () => undefined, again: "; improve your house again", remadeNotes, release, told: `my ${kind}` });
   if (stopped !== null) return noted(stopped, remadeClause(remadeNotes));
   const { plainRoles: _improved, ...kept } = house;
   const improved = { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) };
   // The home is kept in its record, never as a place under its "your home: ..." name; any other house is a place.
-  const home = context.home?.();
-  if (home !== null && home !== undefined && isHomeHouse(home, house.door, house.dimension)) context.setHome?.({ ...home, house: improved });
+  if (atHome && home !== null && home !== undefined) context.setHome?.({ ...home, house: improved });
   else context.remember?.({ ...place, house: improved });
   const swapped = roles.map((role) => template.palette[role] ?? "nothing"); // a role the house has no block for has nothing to swap back
   const still = [...Object.entries(rest).map(([role, block]) => `${role} ${block}`), ...plainRoles.filter((role) => rest[role] === undefined).map((role) => `${role} as full blocks`)].join(", ");
-  return { status: "done", detail: `improved ${what}: ${roles.join(", ")} now ${swapped.join(", ")}${still === "" ? "" : `; still temporary: ${still}`}${remadeClause(remadeNotes)}` };
+  return { status: "done", detail: `improved ${what}: ${roles.join(", ")} now ${swapped.join(", ")}${still === "" ? "" : `; still temporary: ${still}`}${remadeClause(remadeNotes)}${noPlot === undefined ? "" : `; no home plot yet: ${noPlot}`}` };
 }

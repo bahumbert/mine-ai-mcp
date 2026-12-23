@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { OSKAR_DEATHS } from "./agent/fixtures/pile-trips-r57b-oskar.ts";
-import { depthText, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, speciesList, wayHomeFact } from "./death-danger.ts";
+import { deathsOnTheWay, depthText, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, speciesList, wayHomeFact } from "./death-danger.ts";
 import type { LastDeath } from "./last-death.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
@@ -33,7 +33,32 @@ test("pileNowFact: the mobs the game shows near the things now, none, or the pla
   assert.equal(pileNowFact(pile()), null);
   assert.equal(pileNowFact(pile({ hostilesNow: null })), "your things' place is not loaded now");
   assert.equal(pileNowFact(pile({ hostilesNow: [] })), "the game shows you no hostile mob within 16 blocks of your things now");
-  assert.equal(pileNowFact(pile({ hostilesNow: [{ name: "zombie", count: 1, nearest: 5 }] })), "the game shows you these hostile mobs within 16 blocks of your things now: zombie (5.0 blocks from them)");
+  assert.equal(pileNowFact(pile({ hostilesNow: [{ name: "zombie", count: 1, nearest: 5 }] })), "hostile mobs within 16 blocks of your things now: zombie (5.0 blocks from them)");
+});
+
+test("deaths on the way count eligible records individually within the 3-D segment and outside the pile", () => {
+  const target = pile({ position: { x: 100, y: 64, z: 0 }, worldTicksAgo: 100 });
+  const at = (x: number, y = 64, z = 0, worldTicksAgo: number | null = 200) => pile({ position: { x, y, z }, worldTicksAgo });
+  const count = (recentDeaths: LastDeath[], destination = target) => deathsOnTheWay(snapshot({ position: { x: 0, y: 64, z: 0 }, recentDeaths }), destination);
+  const rows: [string, LastDeath[], number][] = [
+    ["empty", [], 0],
+    ["two on way", [target, at(99), at(40, 64, 5), at(70, 64, -3), at(40, 64, 60), at(50, 64, 0, 24_001)], 2],
+    ["segment edge", [at(40, 64, 16)], 1], ["past segment edge", [at(40, 64, 16.1)], 0],
+    ["do not group across segment edge", [at(40, 64, 16), at(40, 64, 16.1)], 1],
+    ["pile edge", [at(84)], 0], ["outside pile", [at(83.9)], 1],
+    ["do not group across pile edge", [at(84), at(83.9)], 1],
+    ["vertical edge", [at(50, 80)], 1], ["past vertical edge", [at(50, 80.1)], 0],
+    ["3-D pile distance", [at(90, 77)], 1],
+    ["start edge", [at(-16)], 1], ["before start", [at(-16.1)], 0],
+    ["window edge", [at(40, 64, 0, 24_000)], 1], ["after window", [at(40, 64, 0, 24_001)], 0],
+    ["unknown ages", [at(40, 64, 0, null), at(70, 64, 0, null)], 1],
+    ["unknown and too old", [{ ...at(40, 64, 0, null), minutesAgo: 20 }], 0],
+    ["unknown after other dimension", [{ ...at(50), dimension: "the_nether" }, at(40, 64, 0, null)], 0],
+    ["unknown after off-way death", [at(40, 64, 60), at(40, 64, 0, null)], 0],
+    ["different dimension", [{ ...at(40), dimension: "the_nether" }], 0],
+  ];
+  for (const [label, deaths, expected] of rows) assert.equal(count(deaths), expected, label);
+  assert.equal(count([at(40)], { ...target, dimension: "the_nether" }), 0, "pile in another dimension");
 });
 
 test("pilePlaceFact: the depth, the cave, and the mobs at the death; without depth it starts at the mobs; nothing without a place", () => {

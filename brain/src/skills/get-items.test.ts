@@ -11,10 +11,11 @@ import type { CavePolicy } from "../cave-caution.ts";
 import { newKnowledge, RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
 import { huntAll } from "../gathering/hunt-drops.ts";
 import { acrossWaterWords } from "../gathering/fetch-farther.ts";
-import type { MobSource } from "../runtime-client.ts";
+import type { DropSource, MobSource } from "../runtime-client.ts";
 import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
-import { gatherMaterials, keepInputRefusal, type GatherContext } from "../gathering/gather-materials.ts";
+import { gatherMaterials, type GatherContext } from "../gathering/gather-materials.ts";
+import { keepInputRefusal } from "../gathering/input-refusal.ts";
 import { planRound } from "../gathering/plan-round.ts";
 import { ReplacementGuard } from "../kept-replacement.ts";
 import { carried } from "../gathering/stacks.ts";
@@ -291,7 +292,8 @@ test("nested collect delivers its result before abort while the existing outcome
       collected: { requested: 2, gained: count, gainedByItem: { oak_log: count }, blocksBroken: count,
         brokenAt: Array.from({ length: count }, (_, x) => ({ x, y: 64, z: 1, distanceFromStart: 1 })) },
     });
-    const effect = () => controller.abort();
+    // The gain is in the inventory, as the game puts it: the goal is met before the stop.
+    const effect = () => { runtime.addItem("oak_log", count); controller.abort(); };
     if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect };
     else runtime.succeedNext.collect_block = { result: receipt, effect };
     const events: unknown[] = [];
@@ -299,16 +301,17 @@ test("nested collect delivers its result before abort while the existing outcome
     const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 2 }] }, context);
     events.push(result.status);
     assert.equal(events[0], receipt);
-    assert.deepEqual([...events], [receipt, "stopped"]);
+    // A succeeded collect answers its goal before the stop (plan 2026-12-20-goal-met-reads-done Task 6b); a partial stays stopped.
+    assert.deepEqual([...events], [receipt, partial ? "stopped" : "done"]);
     const next = new AbortController();
     const fresh = contextFor(runtime, { signal: next.signal, onCollectEvidence: (result) => events.push(result) });
     const observed: unknown[] = [];
     const abortNext = () => next.abort();
     if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect: abortNext };
     else runtime.succeedNext.collect_block = { result: receipt, effect: abortNext };
-    const stopped = await act(fresh, "collect_block", { block_name: "oak_log", count: 2 }, "Gather.", undefined, (outcome) => observed.push(outcome));
-    assert.deepEqual(stopped, { status: "stopped" });
-    assert.deepEqual(observed, []);
+    const stopped = await act(fresh, "collect_block", { block_name: "oak_log", count: 2 }, "Gather.", undefined, (outcome) => observed.push(outcome.result));
+    assert.deepEqual(stopped, partial ? { status: "stopped" } : null, "a succeeded collect is no stop");
+    assert.deepEqual(observed, partial ? [] : [receipt], "the observer stays silent once stopped, except for a succeeded collect: its breaks and gains count");
     assert.equal(events[2], receipt);
     assert.equal((await runStep({ skill: "eat", food: "bread" }, { ...context, signal: new AbortController().signal })).status, "done");
     assert.equal(events.length, 3, "other tools emit no collect evidence");
@@ -776,7 +779,7 @@ test("the fetch after a refused hunt tries the cow again and finishes the bill",
 });
 
 for (const porkchop of [3, 0]) {
-  test(`a refused cow hunt leaves the porkchop job running, ${porkchop > 0 ? "its input carried" : "its pig still to hunt"}`, async () => {
+  test(`a refused cow hunt leaves the porkchop job running, ${porkchop > 0 ? "its input carried" : "its pig hunted in the same round"}`, async () => {
     const context = carriedBeefContext(4);
     const { runtime } = context;
     runtime.smelting = { ...runtime.smelting, cooked_porkchop: ["porkchop"] };
@@ -785,11 +788,66 @@ for (const porkchop of [3, 0]) {
     runtime.failNext.collect_mob_drop = { error: NO_COW };
     const result = await fetchFood(context, ["cooked_beef", 5], ["cooked_porkchop", 3]);
     assert.equal(result.status, "failed", JSON.stringify(result));
-    assert.match(result.status === "failed" ? result.detail : "", /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u);
+    // The pig is hunted in the cow's round (plan 2026-12-21-meat-asks Task 1), so its got lead heads the refusal (was: the pig hunted in a later round, the plain refusal).
+    assert.match(result.status === "failed" ? result.detail : "", porkchop > 0 ? /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u : /still missing 1 cooked_beef: hunted 3 porkchop from pig; \[HUNT_TARGET_NOT_LOADED\]/u);
     assert.deepEqual(hunted(runtime), porkchop > 0 ? ["beef"] : ["beef", "porkchop"]);
     assert.deepEqual(smeltCalls(runtime).map(({ item_name, count }) => `${String(item_name)}:${String(count)}`).sort(), ["beef:4", "porkchop:3"]);
     assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 4);
     assert.equal(carried(runtime.snapshot.inventory, "cooked_porkchop"), 3);
+  });
+}
+
+/** Beef and porkchop both smelt; a cow and a pig are loaded; `beef` raw beef is carried, with fuel and a furnace. */
+function beefAndPorkContext(beef: number): GatherContext & { runtime: FakeRuntime } {
+  const context = carriedBeefContext(beef);
+  context.runtime.smelting = { ...context.runtime.smelting, cooked_porkchop: ["porkchop"] };
+  context.runtime.mobDrops = { beef: COW, porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  return context;
+}
+
+// Red on the old code (plan 2026-12-21-meat-asks Task 2): the old answer ends at the cow's refusal, the pig's raw porkchop (and any carried raw beef)
+// unsmelted: the round reads no `refused`, and raw meat got is no progress in cooked units, so no smelt_item call.
+for (const { beef, smelts, cookedBeef } of [
+  { beef: 0, smelts: ["porkchop:4"], cookedBeef: 0 },
+  { beef: 2, smelts: ["beef:2", "porkchop:4"], cookedBeef: 2 },
+] satisfies { beef: number; smelts: string[]; cookedBeef: number }[]) {
+  test(`a cow refused in a round that hunted the pig too, ${beef} raw beef carried: what is carried is smelted, then the fetch ends with the cow's refusal`, async () => {
+    const context = beefAndPorkContext(beef);
+    const { runtime } = context;
+    runtime.failNext.collect_mob_drop = { error: NO_COW };
+    const result = await fetchFood(context, ["cooked_beef", 4], ["cooked_porkchop", 4]);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.deepEqual(hunted(runtime), ["beef", "porkchop"]);
+    assert.deepEqual(smeltCalls(runtime).map(({ item_name, count }) => `${String(item_name)}:${String(count)}`).sort(), smelts);
+    assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), cookedBeef);
+    assert.equal(carried(runtime.snapshot.inventory, "cooked_porkchop"), 4);
+    const detail = result.status === "failed" ? result.detail : "";
+    assert.match(detail, new RegExp(`still missing ${4 - cookedBeef} cooked_beef: hunted 4 porkchop from pig; \\[HUNT_TARGET_NOT_LOADED\\]`, "u"));
+    assert.equal(detail.match(/HUNT_TARGET_NOT_LOADED/gu)?.length, 1, detail);
+  });
+}
+
+// Red on the old code (row 1): the old match is by equal detail with a stored refusal, which a combined answer (a got lead) never equals.
+// Rows 2-3 are the bound's other sides (plan 2026-12-21-meat-asks Task 2): nothing carried to smelt keeps nothing; a refused item no furnace job uses keeps nothing.
+for (const { why, beef, porkchop, refused, kept } of [
+  { why: "a refused carried input is kept once, not a second time", beef: 2, porkchop: 4, refused: "beef", kept: true },
+  { why: "no furnace input carried: nothing is kept, the round ends the gathering", beef: 0, porkchop: 0, refused: "beef", kept: false },
+  { why: "a refused item no furnace job uses: nothing is kept", beef: 2, porkchop: 4, refused: "sand", kept: false },
+] satisfies { why: string; beef: number; porkchop: number; refused: string; kept: boolean }[]) {
+  test(`keepInputRefusal of a combined answer: ${why}`, async () => {
+    const runtime = beefAndPorkContext(beef).runtime;
+    const knowledge = newKnowledge();
+    const wanted = [{ item: "cooked_beef", count: 4 }, { item: "cooked_porkchop", count: 4 }];
+    const { inventory } = await runtime.status();
+    const plan = await planRound(runtime, wanted, inventory, knowledge);
+    assert.ok(typeof plan !== "string");
+    const step = { status: "failed", detail: `hunted 4 porkchop from pig; ${NO_COW}`, sourceFailure: true, refused: [refused] } as const;
+    const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
+    const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [], guard: new ReplacementGuard(wanted, []) }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
+    const now = porkchop > 0 ? [...inventory, { name: "porkchop", count: porkchop }] : inventory;
+    assert.equal(keepInputRefusal(outcome, now), kept);
+    assert.equal(knowledge.inputRefused.has(refused), kept);
+    assert.equal(keepInputRefusal(outcome, now), false);
   });
 }
 
@@ -1052,7 +1110,9 @@ test("smeltAtHome does not return to water after gathering its input on dry grou
   assert.equal(runtime.snapshot.position.x, 30);
 });
 
-test("a cancel or death during the wet-site reads stops the fetch instead of reporting carried items", async () => {
+// A cancel during the walk back's wet-site reads after the gain: done, the walk back stopped (plan Task 6b); a death (the inventory
+// cleared) stops the fetch instead of reporting carried items.
+test("a cancel or death during the wet-site reads: a cancel after the gain is done, a death stops the fetch", async () => {
   for (const abortAt of [1, 2]) {
     const runtime = new FakeRuntime();
     const controller = new AbortController();
@@ -1069,7 +1129,8 @@ test("a cancel or death during the wet-site reads stops the fetch instead of rep
       return cellsAt(positions);
     };
     const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
-    assert.equal(result.status, "stopped", JSON.stringify(result));
+    assert.equal(result.status, abortAt === 1 ? "done" : "stopped", JSON.stringify(result));
+    if (abortAt === 1) assert.match(JSON.stringify(result), /; the walk back was stopped: go_to back to where the fetch began"/u);
   }
 });
 
@@ -1222,10 +1283,27 @@ test("seed and flint fetches send their exact drop near and far and end with it 
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => input),
       Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: block, drop: item, count, max_distance: 64, allow_same_need: false })));
-    assert.ok(progress.some((text) => text.includes(`gathering ${count} ${item} from ${block}`)));
+    // The whole line: a single item's purpose is the item itself, nothing else (T5 guard, 2026-12-20).
+    assert.ok(progress.some((text) => text === `gathering ${count} ${item} from ${block} for getting ${count} ${item}`), progress.join(" | "));
     assert.equal(runtime.snapshot.inventory.find(({ name }) => name === item)?.count, count);
     assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count ?? 0, gravel);
   }
+});
+
+test("each progress line of a fetch names what is still missing in its round, not all it asked", async () => {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { crafting_table: HOUSE_RECIPES.crafting_table, wooden_pickaxe: HOUSE_RECIPES.wooden_pickaxe };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 4 }] };
+  // Round 1 still lacks both (its dirt and planks are gathered together); round 2 lacks only the table, then crafts it.
+  const progress: string[] = [];
+  const result = await runStep({ skill: "get_items", items: [{ item: "dirt", count: 2 }, { item: "crafting_table", count: 1 }] }, contextFor(runtime, { progress: (text) => progress.push(text) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(progress, [
+    "gathering 2 dirt for getting 2 dirt, 1 crafting_table",
+    "gathering 8 oak_planks for getting 2 dirt, 1 crafting_table",
+    "crafting 1 crafting_table for getting 1 crafting_table",
+  ]);
 });
 
 test("abort after a partial flint gain stops; the next get_items fetches only the missing flint", async () => {
@@ -1243,6 +1321,46 @@ test("abort after a partial flint gain stops; the next get_items fetches only th
   assert.equal((await runStep({ skill: "get_items", items: [{ item: "flint", count: 2 }] }, contextFor(runtime))).status, "done");
   assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => [input.drop, input.count]), [["flint", 4], ["flint", 2]]);
   assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "flint")?.count, 4);
+});
+
+// Goal reached, then a stop after the answer (plan 2026-12-20-goal-met-reads-done Task 6b (a), (b), (e)); the old code read any stop as stopped.
+// The collect that succeeds with a stop after it is done with no second action; the one that fails with the stop is stopped (nothing got).
+for (const outcome of ["succeeded", "failed"] as const) test(`a get_items 1 oak_log whose collect ${outcome} while the signal aborts: ${outcome === "succeeded" ? "done" : "stopped"}, no action after the stop`, async () => {
+  const controller = new AbortController();
+  const runtime = new FakeRuntime();
+  const effect = () => { if (outcome === "succeeded") runtime.addItem("oak_log", 1); controller.abort(); };
+  if (outcome === "succeeded") runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 1, gained: 1, gainedByItem: { oak_log: 1 }, blocksBroken: 1, brokenAt: brokenCells(1),
+  } }), effect };
+  else runtime.failNext.collect_block = { status: "failed", error: "Nothing broke.", effect };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
+  if (outcome === "succeeded") assert.equal(result.status, "done", JSON.stringify(result));
+  else assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_block"], "no second action after the abort");
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "oak_log")?.count, outcome === "succeeded" ? 1 : undefined);
+});
+
+test("the walk back after a gather that got its oak_log is stopped: done, and the detail says the walk back was stopped", async () => {
+  const controller = new AbortController();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 1, gained: 1, gainedByItem: { oak_log: 1 }, blocksBroken: 1, brokenAt: brokenCells(1),
+  } }), effect: () => {
+    runtime.addItem("oak_log", 1);
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } };
+    controller.abort();
+  } };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.detail ?? "", /^got 1 oak_log, now carrying 1 oak_log \(.*\); the walk back was stopped: go_to back to where the fetch began$/u);
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_block"], "the walk back is never sent after the stop");
+  // The next action from that end state (the bot 40 blocks from where it began) finishes: one more oak_log, then done.
+  runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 1, gained: 1, gainedByItem: { oak_log: 1 }, blocksBroken: 1, brokenAt: brokenCells(1),
+  } }), effect: () => runtime.addItem("oak_log", 1) };
+  const next = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
+  assert.equal(next.status, "done", JSON.stringify(next));
+  assert.equal(runtime.submitted.filter(({ tool }) => tool === "collect_block").length, 2);
 });
 
 for (const broken of [63, 64]) test(`apple and stick from one leaves block keep separate rare counts (${broken} breaks)`, async () => {
@@ -1302,6 +1420,63 @@ test("an item that only grows as a crop is not gathered from someone's farm: get
   assert.equal(result.status, "failed");
   assert.match(result.status === "failed" ? result.detail : "", /wheat grows as a crop: farm it/u);
   assert.deepEqual(runtime.submitted, []);
+});
+
+test("a crop planted from a seed is answered with the farm step that plants it, never a fetch of the crop, whichever planted source names the seed", async () => {
+  // Live 2026-12-20 Ayla seq 41 read her wheat farm as "get wheat". Row 2: the first planted source names no seed, the seed is found past it.
+  const rows: readonly (readonly DropSource[])[] = [
+    [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }],
+    [{ block: "wheat", chance: 1, planted: true }, { block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }],
+  ];
+  for (const sources of rows) {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.dropSources = { ...runtime.dropSources, wheat: sources };
+    const result = await runStep({ skill: "get_items", items: [{ item: "wheat", count: 3 }] }, contextFor(runtime));
+    assert.equal(result.status, "failed");
+    assert.equal(result.status === "failed" ? result.detail : "", 'wheat grows as a crop planted from wheat_seeds: get_items never gathers it; a farm of it is made with the farm step ("crop":"wheat_seeds"), which needs wheat_seeds, none of wheat; or harvest a farm of yours, then use it');
+    assert.deepEqual(runtime.submitted, []);
+  }
+});
+
+test("hay_block with none in reach is refused as crafted from wheat, which grows as a crop: the refusal names the farm, not a hay bale to find", async () => {
+  // Spec D3 (plan 2026-12-21 Task 4): the refusal said "no hay_block within 64 blocks" with wheat only planted.
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  runtime.unplannable = ["hay_block"];
+  runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No hay_block block left within 64 blocks of you.";
+  const result = await runStep({ skill: "get_items", items: [{ item: "hay_block", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /^hay_block is crafted from wheat: wheat grows as a crop planted from wheat_seeds: get_items never gathers it;/u);
+});
+
+test("crafted-from-crop refusal rows that must not change: 9 wheat carried crafts, a hay_block in reach is broken, an oak_log none in reach keeps its text", async () => {
+  // Guard rows: they pass on the old code too (no red proof needed); they fix the three behaviours the new refusal must leave alone.
+  const crafted = new FakeRuntime();
+  crafted.simulateInventory = true;
+  crafted.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  crafted.dropSources = { ...crafted.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  crafted.addItem("wheat", 9);
+  crafted.addItem("crafting_table", 1);
+  const made = await runStep({ skill: "get_items", items: [{ item: "hay_block", count: 1 }] }, contextFor(crafted));
+  assert.equal(made.status, "done", JSON.stringify(made));
+
+  const broken = new FakeRuntime();
+  broken.simulateInventory = true;
+  broken.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  broken.unplannable = ["hay_block"];
+  broken.dropSources = { ...broken.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  const gathered = await runStep({ skill: "get_items", items: [{ item: "hay_block", count: 1 }] }, contextFor(broken));
+  assert.equal(gathered.status, "done", JSON.stringify(gathered));
+
+  const oak = new FakeRuntime();
+  oak.simulateInventory = true;
+  oak.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log block left within 64 blocks of you.";
+  const refused = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(oak));
+  assert.equal(refused.status, "failed");
+  assert.match(refused.status === "failed" ? refused.detail : "", /^no oak_log within 64 blocks/u);
 });
 
 test("what get_items fetches is not scaffolding meanwhile; the scaffold list is put back after", async () => {
@@ -1955,7 +2130,7 @@ test("a failed hunt names other sources and their whereabouts and margins withou
     assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), [mob]);
     // The re-read after an `after` fixture no longer lists the hunted mob, so it has no clause of its own.
     const hunted = after === undefined ? `${mob}: none loaded, spawns in plains, none explored; ` : "";
-    assert.deepEqual(result, { status: "failed", detail: `${error} (${hunted}hunted ${mob} for ${item}; other sources: ${expected})` });
+    assert.deepEqual(result, { status: "failed", detail: `${error} (${hunted}hunted ${mob} for ${item}; other sources: ${expected})`, sourceFailure: true });
   }
 });
 
@@ -2044,6 +2219,151 @@ test("death keeps the runtime hunt detail alone while abort during source reasse
   }
 });
 
+// A hunt that got its drop, then a stop: done (plan 2026-12-20-goal-met-reads-done Task 6b).
+test("a hunt that got its beef before a stop is done, with no second hunt", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.succeedNext.collect_mob_drop = { result: {}, effect: () => { runtime.addItem("beef", 1); controller.abort(); } };
+  const context = { ...contextFor(runtime, { signal: controller.signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+  assert.deepEqual(await huntAll(context, new Map([["beef", { mob: "cow", count: 1 }]]), "food", newKnowledge()), { status: "done", detail: "got 1 beef from cow" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "beef")?.count, 1);
+});
+
+test("a hunt that got its beef, then a death and a stop: get_items is stopped and the dead bot carries no beef", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
+  // The drop is taken and then lost with the death: the hunt's done answer must not stand for a dead bot.
+  runtime.succeedNext.collect_mob_drop = { result: {}, effect: () => {
+    runtime.addItem("beef", 1);
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+    controller.abort();
+  } };
+  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "beef")?.count ?? 0, 0);
+});
+
+test("a stop after the first of two hunts is stopped: the second hunt is not tried and the first is not answered as done", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }], porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.succeedNext.collect_mob_drop = { result: {}, effect: () => { runtime.addItem("beef", 1); controller.abort(); } };
+  const context = { ...contextFor(runtime, { signal: controller.signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+  const hunts = new Map([["beef", { mob: "cow", count: 1 }], ["porkchop", { mob: "pig", count: 1 }]]);
+  assert.deepEqual(await huntAll(context, hunts, "food", newKnowledge()), { status: "stopped" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
+});
+
+// Several hunts of one ask (plan 2026-12-21-meat-asks Task 1): a source refusal does not end the round, the other items are hunted.
+const COW_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/4.";
+const PIG_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded pig remained after observing porkchop 0/4.";
+const SHEEP_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded sheep remained after observing mutton 0/4.";
+const INVENTORY_FULL = "[INVENTORY_FULL] No free slot or matching stack space for the drops: inventory full after 0 kills. Make room (drop or store items), then hunt again.";
+const BEEF_AND_PORK = () => new Map([["beef", { mob: "cow", count: 4 }], ["porkchop", { mob: "pig", count: 4 }]]);
+/** A cow and a pig loaded; the beef hunt is of the cow, the porkchop hunt of the pig. */
+function meatRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }], porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  return runtime;
+}
+function huntContext(runtime: FakeRuntime, signal = new AbortController().signal) {
+  return { ...contextFor(runtime, { signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+}
+/** A runtime whose next collect of a mob refuses with `error` (the fake's `failNext` is single-shot). */
+function refusing(error: string, runtime: FakeRuntime = meatRuntime()): FakeRuntime {
+  runtime.failNext.collect_mob_drop = { error };
+  return runtime;
+}
+/** The answer of one hunt alone: the refusal the same item gives in a round of several. */
+async function huntAlone(runtime: FakeRuntime, hunts: ReadonlyMap<string, { readonly mob: string; readonly count: number }>) {
+  return huntAll(huntContext(runtime), hunts, "food", newKnowledge());
+}
+
+// Red on the old code: the old loop returns at the cow refusal, so the pig is never hunted.
+test("a cow refused in a round of beef and porkchop: the pig is hunted, the answer leads with the got and names the refusal", async () => {
+  const alone = await huntAlone(refusing(COW_REFUSED), new Map([["beef", { mob: "cow", count: 4 }]]));
+  const aloneDetail = alone.status === "failed" ? alone.detail : "";
+  assert.ok(aloneDetail.startsWith(COW_REFUSED), aloneDetail);
+  const runtime = refusing(COW_REFUSED);
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge());
+  assert.deepEqual(result, { ...alone, refused: ["beef"], detail: `hunted 4 porkchop from pig; ${aloneDetail}` });
+  assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name]), [["collect_mob_drop", "cow"], ["collect_mob_drop", "pig"]]);
+});
+
+// Red on the old code: the old loop makes one call; the second refusal is never asked for.
+test("both hunts of a round refused: the answer names both refusals in order, with no got lead", async () => {
+  const cowAlone = await huntAlone(refusing(COW_REFUSED), new Map([["beef", { mob: "cow", count: 4 }]]));
+  const pigAlone = await huntAlone(refusing(PIG_REFUSED), new Map([["porkchop", { mob: "pig", count: 4 }]]));
+  const cowDetail = cowAlone.status === "failed" ? cowAlone.detail : "";
+  const pigDetail = pigAlone.status === "failed" ? pigAlone.detail : "";
+  const runtime = meatRuntime();
+  // The cow's refusal is taken, then the pig's: the fake arms the second failure from the first one's effect.
+  runtime.failNext.collect_mob_drop = { error: COW_REFUSED, effect: () => { runtime.failNext.collect_mob_drop = { error: PIG_REFUSED }; } };
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge());
+  assert.deepEqual(result, { ...cowAlone, refused: ["beef", "porkchop"], detail: `${cowDetail}; ${pigDetail}` });
+});
+
+// Red on the old code: the old loop returns the kept refusal, so no pig is hunted.
+test("a refusal kept from an earlier round is answered at its item, and the next item is still hunted", async () => {
+  const runtime = meatRuntime();
+  const knowledge = newKnowledge();
+  knowledge.huntFailed.set("beef", { status: "failed", sourceFailure: true, detail: COW_REFUSED });
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", knowledge);
+  assert.deepEqual(result, { status: "failed", sourceFailure: true, refused: ["beef"], detail: `hunted 4 porkchop from pig; ${COW_REFUSED}` });
+  assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name]), [["collect_mob_drop", "pig"]]);
+});
+
+// Red on the old code: the loop ends at the first refusal, so white_wool is never listed as refused. Here the sheep is asked once: the second item of the same mob is listed as refused without a second call.
+test("two items of one mob: the first refusal stands for the second, which is listed and not hunted", async () => {
+  const sheep = [{ mob: "sheep", chance: 1, hostile: false, loaded: 1 }];
+  const sheepRuntime = (): FakeRuntime => refusing(SHEEP_REFUSED, Object.assign(new FakeRuntime(), { mobDrops: { mutton: sheep, white_wool: sheep } }));
+  const alone = await huntAlone(sheepRuntime(), new Map([["mutton", { mob: "sheep", count: 4 }]]));
+  const runtime = sheepRuntime();
+  const result = await huntAll(huntContext(runtime), new Map([["mutton", { mob: "sheep", count: 4 }], ["white_wool", { mob: "sheep", count: 4 }]]), "food", newKnowledge());
+  assert.deepEqual(result, { ...alone, refused: ["mutton", "white_wool"] });
+  assert.deepEqual(runtime.submitted.map(({ input }) => input.drop_name), ["mutton"]);
+});
+
+// Guard: green before and after. Both hunts succeed: the done answer is the old one.
+test("two hunts that both succeed are done, listing each got in order", async () => {
+  const runtime = meatRuntime();
+  assert.deepEqual(await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge()), { status: "done", detail: "got 4 beef from cow, got 4 porkchop from pig" });
+});
+
+// Guard: green before and after. One item refused and nothing got: the old answer object, with no refused field (existing single-item tests).
+test("one hunt refused and no other: the answer is the old refusal object, with no refused field", async () => {
+  const runtime = meatRuntime();
+  runtime.failNext.collect_mob_drop = { error: COW_REFUSED };
+  const result = await huntAll(huntContext(runtime), new Map([["beef", { mob: "cow", count: 4 }]]), "food", newKnowledge());
+  assert.equal(result.status, "failed");
+  assert.deepEqual(Object.keys(result).sort(), ["detail", "sourceFailure", "status"]);
+  assert.ok(result.status === "failed" && result.detail.startsWith(COW_REFUSED), JSON.stringify(result));
+});
+
+// Guard: green before and after. An inventory refusal is no source refusal: it returns at once, as before.
+test("a first hunt that answers inventory full returns at once with no refused items and one call", async () => {
+  const runtime = meatRuntime();
+  runtime.failNext.collect_mob_drop = { error: INVENTORY_FULL };
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge());
+  assert.equal(result.status, "failed");
+  assert.equal("refused" in result, false, JSON.stringify(result));
+  assert.equal(runtime.submitted.length, 1);
+});
+
+// Guard: green before and after. A refused hunt then an abort inside its read is stopped, as before.
+test("a refusal followed by an abort during its read is stopped, with one hunt call", async () => {
+  const runtime = meatRuntime();
+  const controller = new AbortController();
+  runtime.mobSources = async () => { controller.abort(); return {}; };
+  runtime.failNext.collect_mob_drop = { error: COW_REFUSED };
+  assert.deepEqual(await huntAll(huntContext(runtime, controller.signal), BEEF_AND_PORK(), "food", newKnowledge()), { status: "stopped" });
+  assert.equal(runtime.submitted.length, 1);
+});
+
 test("get_items chooses only a local non-hostile source with a sufficient known margin", async () => {
   for (const margin of [1.49, 1.5]) {
     const runtime = new FakeRuntime();
@@ -2073,7 +2393,7 @@ test("the model's hunt appends other sources after an outmatched refusal", async
   runtime.mobDrops = { cod: [{ mob: "dolphin", chance: 1, hostile: false, loaded: 1 }] };
   runtime.failNext.collect_mob_drop = { error: "[HUNT_OUTMATCHED] Refused before approaching." };
   assert.deepEqual(await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime)), {
-    status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching. (hunted guardian for cod; other sources: dolphin: 1 loaded)",
+    status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching. (hunted guardian for cod; other sources: dolphin: 1 loaded)", sourceFailure: true,
   });
 });
 
@@ -2087,7 +2407,7 @@ test("an unreadable hunt assessment preserves the failure and honors cancellatio
       throw new Error("view_block_drops unavailable");
     };
     const result = await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime, { signal: controller.signal }));
-    assert.deepEqual(result, abort ? { status: "stopped" } : { status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching." });
+    assert.deepEqual(result, abort ? { status: "stopped" } : { status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching.", sourceFailure: true });
     assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["guardian"]);
   }
 });

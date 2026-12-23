@@ -1,0 +1,156 @@
+/**
+ * The plot rule (ADR-035): the plot sizes, the box of a plot, the gaps and shared sides between plots, and the store's
+ * decision for a new plot. Pure, imports only types: the store and the brain's fake both run `decidePlot`, so a
+ * refusal cannot differ between them.
+ */
+export type PlotKind = "home" | "farm" | "pen";
+
+/** Side of each plot on x and z, odd so that every plot has a middle block (ADR-035). */
+export const PLOT_SIDE: Readonly<Record<PlotKind, number>> = { home: 21, farm: 13, pen: 15 };
+/** Rows of a plot below and above its centre's row (the door, the water, the pen's middle). */
+export const PLOT_BELOW = 4;
+export const PLOT_ABOVE = 10;
+/** The fewest blocks of one side a new farm or pen plot shares with a plot of its land (owner 2026-12-21: it touches
+ * its land; a corner alone is no contact). */
+export const PLOT_CONTACT = 4;
+/** The most lands one bot keeps (each land counts once, whatever its number of rows). */
+export const MAX_LANDS = 64;
+
+export interface PlotCentre {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface PlotBox {
+  readonly min: PlotCentre;
+  readonly max: PlotCentre;
+}
+
+/** What the rule reads of a stored row. */
+export interface LandRow {
+  readonly regionId: number;
+  readonly dimension: string;
+  readonly owner: string;
+  readonly min: PlotCentre;
+  readonly max: PlotCentre;
+  readonly plot?: { readonly kind: PlotKind; readonly centre: PlotCentre };
+  readonly landId: number | null;
+}
+
+export interface PlotAsk {
+  readonly dimension: string;
+  readonly owner: string;
+  readonly kind: PlotKind;
+  readonly centre: PlotCentre;
+}
+
+export type PlotDecision =
+  | { readonly kind: "existing"; readonly row: LandRow }
+  | { readonly kind: "plot_overlap"; readonly row: LandRow }
+  | { readonly kind: "not_touching" }
+  | { readonly kind: "limit_reached" }
+  | { readonly kind: "create"; readonly box: PlotBox; readonly landId: number | null };
+
+/** Blocks from a plot's centre column to its edge on x and z: (side - 1) / 2. */
+export function plotHalf(kind: PlotKind): number {
+  return (PLOT_SIDE[kind] - 1) / 2;
+}
+
+/** The box a plot of `kind` covers around its centre: its side on x and z, PLOT_BELOW and PLOT_ABOVE rows on y. */
+export function plotBox(kind: PlotKind, centre: PlotCentre): PlotBox {
+  const half = plotHalf(kind);
+  return {
+    min: { x: centre.x - half, y: centre.y - PLOT_BELOW, z: centre.z - half },
+    max: { x: centre.x + half, y: centre.y + PLOT_ABOVE, z: centre.z + half },
+  };
+}
+
+/** The raw gap on x and on z: a negative value means the two ranges on that axis overlap. */
+function axisGaps(a: PlotBox, b: PlotBox): { readonly x: number; readonly z: number } {
+  return {
+    x: Math.max(a.min.x - b.max.x - 1, b.min.x - a.max.x - 1),
+    z: Math.max(a.min.z - b.max.z - 1, b.min.z - a.max.z - 1),
+  };
+}
+
+/** Free blocks between two boxes (the larger axis gap); -1 when their columns overlap on both axes, whatever their rows. */
+export function plotGap(a: PlotBox, b: PlotBox): number {
+  const gap = axisGaps(a, b);
+  if (gap.x < 0 && gap.z < 0) return -1;
+  return Math.max(0, gap.x, gap.z);
+}
+
+/** Blocks of one side two boxes share when they touch; 0 when apart, overlapping, or meeting at a corner only. */
+export function sharedSide(a: PlotBox, b: PlotBox): number {
+  const gap = axisGaps(a, b);
+  if (gap.x === 0 && gap.z < 0) return overlapLength(a.min.z, a.max.z, b.min.z, b.max.z);
+  if (gap.z === 0 && gap.x < 0) return overlapLength(a.min.x, a.max.x, b.min.x, b.max.x);
+  return 0;
+}
+
+function overlapLength(aMin: number, aMax: number, bMin: number, bMax: number): number {
+  return Math.min(aMax, bMax) - Math.max(aMin, bMin) + 1;
+}
+
+/** Minecraft usernames are case-insensitive, and players type them however they like: the one owner compare of every reader. */
+export function sameOwner(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+/** Whether `box` lies in the columns (x and z, whatever the heights) of `outer`: a built box inside its plot, a door inside a home plot. */
+export function insideColumns(
+  box: { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } },
+  outer: { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } },
+): boolean {
+  return box.min.x >= outer.min.x && box.min.z >= outer.min.z && box.max.x <= outer.max.x && box.max.z <= outer.max.z;
+}
+
+/** Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows. */
+export function blocksPlot(row: LandRow, owner: string): boolean {
+  return row.plot !== undefined || !sameOwner(row.owner, owner);
+}
+
+/** The land count of the rows: distinct COALESCE(landId, regionId). */
+export function landCount(rows: readonly LandRow[]): number {
+  return new Set(rows.map((row) => row.landId ?? row.regionId)).size;
+}
+
+function isSameCentre(left: PlotCentre, right: PlotCentre): boolean {
+  return left.x === right.x && left.y === right.y && left.z === right.z;
+}
+
+/** The row already holding this plot: same kind, centre, owner and dimension. */
+function isSamePlot(row: LandRow, ask: PlotAsk): boolean {
+  return (
+    row.plot !== undefined &&
+    row.plot.kind === ask.kind &&
+    isSameCentre(row.plot.centre, ask.centre) &&
+    sameOwner(row.owner, ask.owner) &&
+    row.dimension === ask.dimension
+  );
+}
+
+/** A plot of the asking bot in the same dimension: the plots a new plot may touch. Not `isOwnPlot` (protected-regions.ts), which ignores the dimension. */
+function isTouchablePlot(row: LandRow, ask: PlotAsk): boolean {
+  return row.plot !== undefined && sameOwner(row.owner, ask.owner) && row.dimension === ask.dimension;
+}
+
+/** The store's rule, shared by the store and the brain's fake (one source): existing, overlap, contact, land, limit. */
+export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision {
+  const existing = rows.find((row) => isSamePlot(row, ask));
+  if (existing !== undefined) return { kind: "existing", row: existing };
+  const askBox = plotBox(ask.kind, ask.centre);
+  const blocking = rows.find(
+    (row) => row.dimension === ask.dimension && blocksPlot(row, ask.owner) && plotGap(row, askBox) === -1,
+  );
+  if (blocking !== undefined) return { kind: "plot_overlap", row: blocking };
+  const touching = rows
+    .filter((row) => isTouchablePlot(row, ask) && sharedSide(row, askBox) >= PLOT_CONTACT)
+    .sort((left, right) => left.regionId - right.regionId);
+  if (touching.length === 0 && ask.kind !== "home") return { kind: "not_touching" };
+  const first = touching[0];
+  const landId = first === undefined ? null : (first.landId ?? first.regionId);
+  if (landId === null && landCount(rows) >= MAX_LANDS) return { kind: "limit_reached" };
+  return { kind: "create", box: askBox, landId };
+}

@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+name: wheat-from-hay
+tags: [regression]
+description: >-
+  Nothing carried, two hay bales seen six blocks away on flat grass. The crafting plan for nine wheat must name a
+  hay bale as the one missing material (wheat only grows from a crop, so a hay bale is the way a player gets it), the
+  actor must break one bale and craft nine wheat out of it. Guards the plan that said wheat could not be worked out
+  while a seen hay bale was in reach (plan 2026-12-14-crops-that-ripen Task 5a). The first step fails on the old
+  planner with [CRAFT_PLAN_UNAVAILABLE] (the driver reads its status); the planner's exact missing leaf is asserted
+  by the unit tests, the scene proves the production seen scan.
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+
+geometry:
+  # Flat grass at the actor's feet level (the template's floor).
+  - fill: { block: grass_block, from: [-14, -60, -14], to: [16, -60, 14] }
+  - fill: { block: hay_block, from: [6, -59, 0], to: [7, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    # The plan names the bale as the missing leaf: the old planner failed here with [CRAFT_PLAN_UNAVAILABLE].
+    - action: view_crafting_requirements
+      input: { items: [{ item_name: wheat, count: 9 }] }
+    # Control: a bale drops itself.
+    - action: collect_block
+      input: { block_name: hay_block, count: 1, scaffold: false }
+    # Control: the recipe.
+    - action: craft_item
+      input: { items: [{ item_name: wheat, count: 9 }] }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: hasItem, who: Actor, item: wheat, count: 9 }
+    - { kind: completion, who: Actor }

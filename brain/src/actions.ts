@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { BUILD_ROLES, describeMaterials, FACINGS, turnFacing } from "./building/blueprint.ts";
+import { PEN_SIZES, planPen } from "./building/pen.ts";
 import { wallLine } from "./building/plan.ts";
 import { STRUCTURE_IDS, STRUCTURE_NOUNS } from "./building/structures.ts";
 import { CLASSIC_SIZES, familiesOf, housesOf, TEMPLATES, type Template } from "./building/templates.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { CHEST_FETCH_RANGE, FAR_TRIES, FETCH_RANGE } from "./gathering/limits.ts";
+import { PLOT_SIDES, type PlotSide } from "./land/plots.ts";
 import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
 import { CHEST_REACH, INVENTORY_SLOTS } from "./inventory-room.ts";
 import { LEVEL_LIMITS } from "./building/terrain.ts";
@@ -35,8 +37,12 @@ export const FARM_RANGE = 8;
 export const SET_HOME_RANGE = 16;
 /** A follow_player on her own goal lasts this many minutes unless the step says otherwise (skills/follow.ts). */
 export const FOLLOW_OWN_MINUTES = 5;
-/** The runtime's limit for a centre and radius (src/actions/protect-region/contract.ts `MAX_REGION_RADIUS`). */
-const MAX_AREA_RADIUS = 31;
+/** A place a farm or a pen names by its plot ("home", "pen 1"): the model's own words, 1 to 24 characters. */
+const placeName = z.string().trim().min(1).max(24).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters");
+/** `"none"` in a farm's or a pen's `beside` or `side` reads as not given (plan 2026-12-22-one-farm-per-order Task 1 step 1); any other word is parsed as before. */
+const noneIsNotGiven = (value: unknown): unknown => (value === "none" ? undefined : value);
+const besideField = z.preprocess(noneIsNotGiven, placeName.optional()).optional();
+const sideField = z.preprocess(noneIsNotGiven, z.enum(PLOT_SIDES).optional()).optional();
 
 /**
  * The runtime's `fight_player` `stop_when` ranges (src/actions/fight-player/contract.ts): `target_farther_than` starts
@@ -63,6 +69,20 @@ export const COMPASS_HEADINGS = {
 const COMPASS_WORDS = Object.keys(COMPASS_HEADINGS) as [keyof typeof COMPASS_HEADINGS, ...(keyof typeof COMPASS_HEADINGS)[]];
 /** The runtime's `explore_frontier` limit (src/actions/explore-frontier/contract.ts `MAX_EXPLORE_CHUNKS`). */
 const MAX_EXPLORE_CHUNKS = 8;
+
+/** The fields of a `pen` step, the ones each form takes or refuses (`PEN_FORMS`). */
+type PenField = "size" | "animal" | "keep" | "beside" | "side";
+
+/**
+ * What each `pen` form takes and needs (plan 2026-12-14-animal-farm-pen a6, herd e5, capture b6). One map: the schema's
+ * refine accepts or refuses a step by it, and the refusal names the fields to remove or the field to add from it.
+ */
+const PEN_FORMS: Record<"build" | "bring" | "cull" | "release", { required: readonly PenField[]; allowed: readonly PenField[]; takes: string; needs: string }> = {
+  build: { required: ["size"], allowed: ["size", "beside", "side", "animal"], takes: `size (${PEN_SIZES.min}-${PEN_SIZES.max}), beside, side, animal`, needs: `size (${PEN_SIZES.min}-${PEN_SIZES.max})` },
+  bring: { required: ["animal"], allowed: ["animal"], takes: "animal", needs: "animal" },
+  cull: { required: ["animal"], allowed: ["animal", "keep"], takes: "animal, keep", needs: "animal" },
+  release: { required: [], allowed: ["animal"], takes: "animal", needs: "" },
+};
 
 /** The build step's refusal when it gives both `own` and `for`: which half fits which order (live stage 1d: both retries kept the wrong one). */
 export const OWN_FOR_REFUSAL = `give "own":true when the house is yours (you were asked to build yourself one, or it is for your own goal), or "for":"<player>" when it is for a player who is not the one asking; never both`;
@@ -108,11 +128,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("hunt"), mob: minecraftId, drop: minecraftId, count: z.number().int().min(1).max(16).default(1) }),
   z.strictObject({
     skill: z.literal("protect_area"),
-    player: playerName.optional(),
-    x: coordinate.optional(),
-    y: z.number().int().min(-64).max(320).optional(),
-    z: coordinate.optional(),
-    radius: z.number().int().min(1).max(MAX_AREA_RADIUS).default(8),
+    // A 21 x 21 plot around the player (skills/protect-area.ts); no coordinates, no radius (plan 2026-12-21-land-plots-w2 Task 7).
+    player: playerName,
     label: z.string().trim().min(1).max(80),
   }),
   z.strictObject({ skill: z.literal("release_area"), area: z.number().int().positive() }),
@@ -132,12 +149,12 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({
     skill: z.literal("farm"),
     crop: minecraftId.optional(),
-    size: z.literal(FARM_SIZES).default(9),
-    x: coordinate.optional(),
-    y: z.number().int().min(-64).max(320).optional(),
-    z: coordinate.optional(),
+    size: z.literal(FARM_SIZES).optional(),
+    grow: z.literal(false).optional(),
+    beside: besideField,
+    side: sideField,
     ignore_claims: ignoreClaims,
-  }).refine((step) => [step.x, step.y, step.z].every((axis) => axis === undefined) || [step.x, step.y, step.z].every((axis) => axis !== undefined), "give x, y and z together, or none"),
+  }),
   z.strictObject({
     skill: z.literal("build"),
     structure: z.enum(STRUCTURE_IDS).default("house"),
@@ -175,11 +192,41 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("set_home") }),
   // No spacing key: the grid's spacing is code, from the light of the block placed (owner 2026-12-11, spec 2026-12-11-l6-light-at-home O2).
   z.strictObject({ skill: z.literal("light_zone"), zone: z.enum(["interior", "area"]), block: minecraftId.optional() }),
+  // No count, no box: the runtime's own limits (4 animals, 16 blocks) apply; a pen's box joins with the pen (plan 2026-12-14-animal-farm-shearing f4 review).
+  z.strictObject({ skill: z.literal("use_on"), animal: minecraftId, item: minecraftId }),
+  // No count, no box, no pen: the runtime picks the pair and the food from the game's tags; `food` names one for a kind with no tag (plan 2026-12-14-animal-breeding Task 10).
+  z.strictObject({ skill: z.literal("breed"), animal: minecraftId, food: minecraftId.optional(), in: z.literal("pen").optional() }),
+  // `build` asks a size (the fences it takes) and takes an `animal` (its kind's pen, plan 2026-12-21-several-pens Task 4a); `release` frees the pen of that kind, or the one for any kind with none named (plan 2026-12-14-animal-farm-pen a6).
+  // `cull` kills the grown animals of one kind beyond `keep`, the model's own number (no default, plan 2026-12-14-animal-farm-herd e5); a cull sent with no `keep` parses and the skill answers what it needs.
+  // `bring` leads animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6): the kind only, the pen and the food are the bot's own.
+  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional(), beside: besideField, side: sideField })
+    .superRefine((step, ctx) => {
+      const form = PEN_FORMS[step.do];
+      const extra = (["size", "animal", "keep", "beside", "side"] as const).filter((field) => step[field] !== undefined && !form.allowed.includes(field));
+      const missing = form.required.filter((field) => step[field] === undefined);
+      if (extra.length > 0) ctx.addIssue({ code: "custom", message: `pen ${step.do} takes ${form.takes}${form.allowed.length > 0 ? " only" : ""}: remove ${extra.join(", ")}`, input: step });
+      else if (missing.length > 0) ctx.addIssue({ code: "custom", message: `pen ${step.do} needs ${form.needs}`, input: step });
+    }),
   z.strictObject({ skill: z.literal("fight_player"), player: playerName, stop_when: stopWhen.optional() }),
   z.strictObject({ skill: z.literal("call_off_fight"), player: playerName }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
+
+/** The skill names of the step schema: a refused field whose value is one of them names that skill. */
+const STEP_SKILL_NAMES = new Set<string>(stepSchema.options.map((candidate) => candidate.shape.skill.value));
+
+/** The skill names the refused fields of a raw step hold (`structure: "pen"`), each once, in the order the issues come. */
+function skillNamesInRefusedFields(raw: unknown, error: z.ZodError): string[] {
+  const names = new Set<string>();
+  for (const issue of error.issues) {
+    if (issue.path.length === 0) continue;
+    let value: unknown = raw;
+    for (const key of issue.path) value = typeof value === "object" && value !== null ? (value as Record<PropertyKey, unknown>)[key] : undefined;
+    if (typeof value === "string" && STEP_SKILL_NAMES.has(value)) names.add(value);
+  }
+  return [...names];
+}
 
 const nestedText = { reason: z.string().optional(), summary: z.string().optional() };
 /** An end written as the step's skill, its text also under the same end's own key or not; the other end's key refuses it. */
@@ -206,18 +253,29 @@ export function endOfWorkReply(step: unknown, thought: string): { kind: "done"; 
   return "done" in keyed.data ? { kind: "done", summary: keyed.data.done } : { kind: "give_up", reason: keyed.data.give_up };
 }
 
+/** The fields a step skill's schema takes besides `skill`, quoted for a refusal. */
+function takenFields(shape: object): string {
+  const fields = Object.keys(shape).filter((name) => name !== "skill").map((name) => `"${name}"`);
+  return fields.length === 0 ? "no fields besides skill" : fields.join(", ");
+}
+
 /**
  * Why a step was refused, in words a model can act on: zod's text, plus, when the skill is known and the step carried
  * fields it does not have, the fields it does accept (read from its own schema, so every skill's list is current).
+ * A refused field whose value is a skill name adds that skill's usage line when the work prompt offers it
+ * (`offeredLines`: skill name to its line), else that the skill is not offered now (plan 2026-12-19-animal-farm-pen-a4 f3).
  */
-export function describeStepError(raw: unknown, error: z.ZodError): string {
+export function describeStepError(raw: unknown, error: z.ZodError, offeredLines: ReadonlyMap<string, string> = new Map()): string {
   const text = z.prettifyError(error);
   const skill = typeof raw === "object" && raw !== null ? (raw as { skill?: unknown }).skill : undefined;
   const extra = error.issues.some((issue) => issue.code === "unrecognized_keys" && issue.path.length === 0);
   const option = extra ? stepSchema.options.find((candidate) => candidate.shape.skill.value === skill) : undefined;
-  if (!option) return text;
-  const fields = Object.keys(option.shape).filter((name) => name !== "skill").map((name) => `"${name}"`);
-  return `${text}\n${String(skill)} takes only: ${fields.length === 0 ? "no fields besides skill" : fields.join(", ")}`;
+  const errorText = option === undefined ? text : `${text}\n${String(skill)} takes only: ${takenFields(option.shape)}`;
+  const named = skillNamesInRefusedFields(raw, error).map((name) => {
+    const line = offeredLines.get(name);
+    return line === undefined ? `\n${name} is a skill that is not offered now: pick one of the listed skills` : `\n${name} is a skill: ${line}`;
+  });
+  return `${errorText}${named.join("")}`;
 }
 export type SkillName = Step["skill"];
 
@@ -227,7 +285,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "wait", "fight_player", "call_off_fight",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight",
 ] as const satisfies readonly SkillName[];
 
 /** The two fight skills of the default menu, named apart for the pvp-choices bench's arms. */
@@ -238,9 +296,12 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
-  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, wait: {},
+  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {}, wait: {},
   fight_player: {}, call_off_fight: {},
 };
+
+/** The gates a new pen takes: the plan's own count (plan 2026-12-19-l6-review-b-fixes Task 13), never typed here. */
+const NEW_PEN_GATES = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).gates.length;
 
 /** The wall clause of the build line, present only when the registry holds a wall (plan 2026-11-29-build-engine-stages-order-registry-a1 T10). */
 function wallsUsage(templates: ReadonlyMap<string, Template>): string {
@@ -280,9 +341,9 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry: into your own chest within ${CHEST_REACH} blocks when one has room and does not hold a full stack of that item yet, else buried in a small hole beside you (lost, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all ${INVENTORY_SLOTS} inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once`;
-    case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home`;
+    case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory: at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it); intermediate items (planks, sticks) are crafted automatically; it never gathers the item's other materials`;
-    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel and crafts a furnace); keep carried items, then return here; it first takes what the chests you know of within ${CHEST_FETCH_RANGE} blocks hold; it fetches within ${FETCH_RANGE} blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes; optional "caves":"avoid"|"accept": omit for your own caution; avoid prefers open blocks, accept takes the nearest even in caves`;
+    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel, crafts a furnace); keep carried items, then return here; it first takes what the chests you know of within ${CHEST_FETCH_RANGE} blocks hold; it fetches within ${FETCH_RANGE} blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes; item "food" gets the nearest food there is; optional "caves":"avoid"|"accept" (omit for your own caution; accept goes into caves)`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
     case "equip": return `{"skill":"equip","item":"<carried item id>"} or {"skill":"equip","best":true}  hold or wear a carried item; best: the best carried armour, shield and weapon, each in its slot`;
     case "sleep": return `{"skill":"sleep"}  sleep in a bed, which makes it your respawn point: a free bed nearby, else the one you carry, placed and left in a protected region; elsewhere at night it digs a shelter for it and leaves with it at dawn (sleeps at night or in thunder; by day sets respawn, but takes back a bed it put outside a region)`;
@@ -290,9 +351,9 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "combat_stance": return `{"skill":"combat_stance","stance":"<name>"}  choose your fight reflex until changed (also after death), by your character and last fights: ${stances.map(stanceUsage).join("; ")}. Takes effect at once, even mid-fight.`;
     case "hunt": return `{"skill":"hunt","mob":"<entity id>","drop":"<item id>","count":<1-16>}  hunt nearby mobs for that many drops (hostile mobs need a carried shield; a mob that outmatches your weapon and armour is refused)`;
     case "level_area": return `{"skill":"level_area","markers":"<block id>"}  flatten (level, terraform) the zone between the nearest 2-4 blocks of that kind a player placed as markers: it finds the markers itself (do not look for them first) and keeps them, digs everything above their level and fills holes below, with the right tool for each block (it fetches the tools and fill it needs); add "y":<walking level> for another height. Or {"skill":"level_area","around":"<username>","radius":<2-16>} for a square around a player at their level (your own name for around yourself, never the speaker's name for "around you"), or "x1","z1","x2","z2" corners with "y" (they keep no block; when a player placed markers, use "markers" so they stay); at most ${LEVEL_LIMITS.side} by ${LEVEL_LIMITS.side}; holes, water and drops get a one-block floor of dirt (or cobblestone), or of the block in "fill":"<block id>" when one is asked for; takes minutes`;
-    case "protect_area": return `{"skill":"protect_area","player":"<username>","radius":8,"label":"<short name>"}  never dig or place blocks within radius (1-${MAX_AREA_RADIUS}) of where that player stands, or give "x","y","z" instead of "player"; omit "player" (or give your own name) for the area around yourself, never the speaker's name for "around you"; e.g. around a build someone asked you to respect; you can still walk there`;
-    case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting one of your protected areas, so you may dig and place blocks there again: whatever it protects can then be dug up (leveling over your own house digs the house); an area owned by another player is theirs, released only when they say so`;
-    case "farm": return `{"skill":"farm","crop":"<item to plant>","size":<${FARM_SIZES.join("|")}>}  make a crop farm like a player: a size x size plot (size ${farmSizeNeeds()}) right behind you (away from whoever asked; or add "x","y","z" for its middle, y at walking level), leveled, water poured in its middle, tilled and planted with the crop item (wheat_seeds, carrot, potato, beetroot_seeds); needs a hoe, some of the crop item and a bucket (or a water bucket) carried; farming one of your farms again (within ${FARM_RANGE} blocks of its middle) harvests what is ripe and replants it; crops take a while to ripen near the water`;
+    case "protect_area": return `{"skill":"protect_area","player":"<username>","label":"<short name>"}  keep your own digging and placing out of another player's home: a 21 x 21 plot around where they stand; you can still walk there`;
+    case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting another player's area, a box of yours that is no part of your land, or your home plot with no house, so you may dig and place blocks there again: what it protects can then be dug up; your other plots and boxes stay with their builds (a pen: pen do:"release"); another player's area is released only when they say so`;
+    case "farm": return `{"skill":"farm","crop":"<item to plant>"}  make a crop farm like a player on a plot touching your land: leveled, water poured in its middle, tilled and planted with the crop item; needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket (or a water bucket) carried; farming one of your farms again harvests what is ripe and replants it, then grows it with the crop item left, then makes a new one close by (add "grow":false to only tend it): within ${FARM_RANGE} blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2"); a new farm somewhere else also takes "beside" and "side" of a place of the room line`;
     case "build": return buildUsage(family, templates) + wallsUsage(templates);
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for the house's own blocks, in place; every block needed must be carried first`;
     case "abandon_house": return `{"skill":"abandon_house"}  give up your unfinished ${STRUCTURE_NOUNS} for good: it is no longer tracked and its protected area is released; what stands stays`;
@@ -300,19 +361,14 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "wait": return `{"skill":"wait","seconds":<5-60>,"for":"<username>"}  stand still until that player has moved, at most that long: when a result says a player must move first (out of a cell you build in)`;
     case "set_home": return `{"skill":"set_home"}  make the house of yours you stand in (or the nearest within ${SET_HOME_RANGE} blocks) your home: the house your situation calls home, where improve_house works first`;
     case "light_zone": return `{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home's room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry`;
-    case "fight_player": return `{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (it walks up first if they are within ${FIGHT_FARTHER_MAX} blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
+    case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
+    // Shown only when a kind near is breedable and no situation event decides (`offersBreed`); it names no aim and no amount (spec 2026-12-14-animal-breeding D3).
+    case "breed": return `{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you`;
+    // One form per `do` (plan 2026-12-19-animal-farm-pen-a4 f2; the words of plan 2026-12-14-animal-farm-pen a8, the cull of herd e5, the bring of capture b6); `release` stays out. The prompt shows it only with a home (`offersPen`); its tests pin the length.
+    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and ${NEW_PEN_GATES} gates you carry ("animal":"<id>": the pen for that kind only); {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
+    case "fight_player": return`{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (it walks up first if they are within ${FIGHT_FARTHER_MAX} blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
     case "call_off_fight": return `{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you`;
   }
-}
-
-/** "3, 5, 7 or 9" for the sizes of `FARM_SIZES`, "8, 24, 48 or 80" for the crop items each plants (size x size cells, the middle is water). */
-function orList(values: readonly number[]): string {
-  return `${values.slice(0, -1).join(", ")} or ${values.at(-1)}`;
-}
-
-/** The farm line's size clause: each size and what it plants, so the model picks by what it carries instead of copying one. */
-function farmSizeNeeds(): string {
-  return `${orList(FARM_SIZES)}, plants ${orList(FARM_SIZES.map((size) => size * size - 1))} of the crop item`;
 }
 
 /** The approved short usage keeps three health thresholds and weapon preference; results retain full facts. */
@@ -374,9 +430,13 @@ export function describeStep(step: Step): string {
     case "combat_stance": return `combat stance ${step.stance}`;
     case "hunt": return `hunt ${step.mob} for ${step.count} ${step.drop}`;
     case "level_area": return `level ${step.markers !== undefined ? `the zone between the ${step.markers} markers` : step.around !== undefined ? `${step.radius} blocks around ${step.around}` : `${step.x1} ${step.z1} to ${step.x2} ${step.z2}`}${step.y === undefined ? "" : ` at y ${step.y}`}${step.fill === undefined ? "" : `, filled with ${step.fill}`}`;
-    case "protect_area": return `protect ${step.label} (${step.radius} blocks around ${step.player ?? `${step.x} ${step.y} ${step.z}`})`;
+    case "protect_area": return `protect ${step.label} (around ${step.player})`;
     case "release_area": return `release area #${step.area}`;
-    case "farm": return `farm ${step.crop ?? "the crop it has"} (${step.size}x${step.size})${step.x === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}`;
+    case "breed": return `breed ${step.animal}${step.food === undefined ? "" : ` with ${step.food}`}${step.in === "pen" ? " in the pen" : ""}`;
+    case "farm": {
+      const parts = [...(step.size === undefined ? [] : [`${step.size}x${step.size}`]), ...(step.grow === false ? ["only tend"] : [])];
+      return `farm ${step.crop ?? "the crop it has"}${parts.length === 0 ? "" : ` (${parts.join(", ")})`}${describePlace(step)}`;
+    }
     case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : step.for === undefined ? "" : ` for ${step.for}`}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
@@ -384,9 +444,16 @@ export function describeStep(step: Step): string {
     case "wait": return `wait up to ${step.seconds} s for ${step.for} to move`;
     case "set_home": return "make this house your home";
     case "light_zone": return `light your home's ${step.zone === "interior" ? "inside" : "area"}${step.block === undefined ? "" : ` with ${step.block}`}`;
+    case "use_on": return `use ${step.item} on ${step.animal}`;
+    case "pen": return step.do === "release" ? `release your ${step.animal === undefined ? "" : `${step.animal} `}pen` : step.do === "bring" ? `pen bring ${step.animal}` : step.do === "cull" ? `pen cull ${step.animal}${step.keep === undefined ? "" : ` keep ${step.keep}`}` : `pen build size ${step.size}${step.animal === undefined ? "" : ` animal ${step.animal}`}${describePlace(step)}`;
     case "fight_player": return `fight ${step.player} until ${describeStops(step.stop_when)}`;
     case "call_off_fight": return `call off the fight with ${step.player}`;
   }
+}
+
+/** ` beside home east` for the place a farm or a pen names; nothing without. */
+function describePlace(place: { readonly beside?: string | undefined; readonly side?: PlotSide | undefined }): string {
+  return `${place.beside === undefined ? "" : ` beside ${place.beside}`}${place.side === undefined ? "" : ` ${place.side}`}`;
 }
 
 /** The stops a fight step sets, as the field names with their numbers; the fight's own ends when it sets none. */

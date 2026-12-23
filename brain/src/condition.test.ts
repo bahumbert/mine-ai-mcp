@@ -76,19 +76,13 @@ test("Ayla's unworn iron set", () => {
   assert.ok(conditionLine(snapshot({ armour: { worn, carried: items.map((item) => ({ item, count: 1 })) } }), []).includes(`armour: none worn; carried, not worn: ${items.join(", ")};`));
 });
 
-test("no armour worn: the first piece an empty slot could make, what it lacks and the table; armour worn or no field: today's text", () => {
+test("armour worn: a short first piece names no segment, today's text (spec D1)", () => {
   const armourNext = [{ slot: "feet" as const, item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }];
-  const bare = { armour: { worn, carried: [] } };
-  assert.ok(conditionLine(snapshot({ ...bare, armourNext }), []).includes("armour: none worn; first armour piece: leather_boots, 4 more leather (needs a crafting table); "));
-  const withTable = [{ slot: "feet" as const, item: "leather_boots", table: false, missing: [{ item: "leather", count: 1 }] }];
-  const line = conditionLine(snapshot({ ...bare, armourNext: withTable }), []);
-  assert.ok(line.includes("armour: none worn; first armour piece: leather_boots, 1 more leather; "), line);
-  assert.ok(!line.includes("crafting table"), line);
   const wornHelmet = [{ slot: "head", item: "iron_helmet" }, { slot: "torso", item: null }, { slot: "legs", item: null }, { slot: "feet", item: null }];
   assert.equal(conditionLine(snapshot({ armour: { worn: wornHelmet, carried: [] }, armourNext }), []), conditionLine(snapshot({ armour: { worn: wornHelmet, carried: [] } }), []));
 });
 
-test("no armour worn, the piece smelt: ready from what you carry, ready once the raw iron is smelted, or short after smelting", () => {
+test("no armour worn, the piece smelt: ready from what you carry, or ready once the raw iron is smelted", () => {
   const bare = { armour: { worn, carried: [] } };
   const text = (armourNext: unknown) => conditionLine(snapshot({ ...bare, armourNext: armourNext as BotSnapshot["armourNext"] }), []);
   const ready = text([{ slot: "feet", item: "iron_boots", table: false, missing: [], smelt: [] }]);
@@ -99,11 +93,19 @@ test("no armour worn, the piece smelt: ready from what you carry, ready once the
   assert.ok(smelted.includes("first armour piece: iron_boots, ready once your 4 raw_iron are smelted; "), smelted);
   const severalInputs = text([{ slot: "feet", item: "iron_boots", table: false, missing: [], smelt: [{ item: "raw_iron", count: 2 }, { item: "iron_ore", count: 2 }] }]);
   assert.ok(severalInputs.includes("first armour piece: iron_boots, ready once your 2 raw_iron and 2 iron_ore are smelted; "), severalInputs);
+});
+
+test("a short piece has no segment", () => {
+  const bare = { armour: { worn, carried: [] } };
+  const text = (armourNext: unknown) => conditionLine(snapshot({ ...bare, armourNext: armourNext as BotSnapshot["armourNext"] }), []);
+  const bareLine = conditionLine(snapshot({ ...bare }), []);
+  assert.equal(text([{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }]), bareLine);
   const short = text([{ slot: "feet", item: "iron_boots", table: false, missing: [{ item: "iron_ingot", count: 1 }], smelt: [{ item: "raw_iron", count: 3 }] }]);
-  assert.ok(short.includes("first armour piece: iron_boots, 1 more iron_ingot after smelting your 3 raw_iron; "), short);
-  // An older runtime sends no smelt field: today's wording.
-  const older = text([{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }]);
-  assert.ok(older.includes("first armour piece: leather_boots, 4 more leather (needs a crafting table); "), older);
+  assert.equal(short, bareLine, short);
+  assert.ok(!bareLine.includes("first armour piece"), bareLine);
+  const noSmelt = text([{ slot: "feet", item: "iron_boots", table: false, missing: [{ item: "iron_ingot", count: 1 }] }]);
+  assert.equal(noSmelt, bareLine, noSmelt);
+  assert.ok(!noSmelt.includes("first armour piece"), noSmelt);
 });
 
 test("better carried armour and off-hand gear are marked, while old readouts stay unchanged", () => {

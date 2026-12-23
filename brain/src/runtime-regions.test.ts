@@ -17,7 +17,7 @@ test("ownRegionsSql takes a 1-character and a 16-character username, and the und
 test("ownRegionsSql reads only the rows one bot created, from a file the other bots share", () => {
   const database = new DatabaseSync(":memory:");
   database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
-  const insert = database.prepare("INSERT INTO protected_regions VALUES (?, 'overworld', 0, 64, 0, 4, 70, 4, ?, ?, 'test', ?, 'now')");
+  const insert = database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (?, 'overworld', 0, 64, 0, 4, 70, 4, ?, ?, 'test', ?, 'now')");
   insert.run(1, "Kev", "Ayla's patch", "Ayla");
   insert.run(2, "Kev", "Tom's patch", "Tom");
   insert.run(3, "Ayla", "Ayla's house", "Ayla");

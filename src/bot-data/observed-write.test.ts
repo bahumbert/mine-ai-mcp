@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureStderr } from "../test-support/stderr.js";
-import { guardObservedWrite } from "./observed-write.js";
+import { captureStderr, settleWrites } from "../test-support/stderr.js";
+import { guardObservedWrite, settleObservedWrite } from "./observed-write.js";
 
 const failing = (message: string) => () => {
   throw new Error(message);
@@ -64,4 +64,18 @@ test("a thrown value that is not an Error is logged by its text", (t) => {
   const lines = captureStderr(t);
   guardObservedWrite("bot-status")(() => { throw "SQLITE_FULL"; });
   assert.deepEqual(lines, ["[bot-status] SQLITE_FULL\n"]);
+});
+
+test("a settled write's failure is logged once per message and its success lets the message be logged again", async (t) => {
+  const lines = captureStderr(t);
+  const guard = guardObservedWrite("observed-signs");
+  settleObservedWrite(guard, Promise.reject(new Error("database is locked")));
+  settleObservedWrite(guard, Promise.reject(new Error("database is locked")));
+  await settleWrites();
+  assert.deepEqual(lines, ["[observed-signs] database is locked\n"]);
+  settleObservedWrite(guard, Promise.resolve());
+  await settleWrites();
+  settleObservedWrite(guard, Promise.reject(new Error("database is locked")));
+  await settleWrites();
+  assert.equal(lines.length, 2, "a settled success reset the guard");
 });

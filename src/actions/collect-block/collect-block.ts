@@ -34,7 +34,7 @@ import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
 import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
 import { showTargets } from "./collection-highlights.js";
-import { createCollectionMovements } from "./collection-movements.js";
+import { createCollectionMovements, ownRegionOptions } from "./collection-movements.js";
 import {
   caveCollectionLines, createCollectionCaves, endOnCaveRefusal, createCollectionSubstitutes, finishCollectionCaveRun, recordCollectionBreak,
   type CollectionCaves,
@@ -124,7 +124,7 @@ function collectionMovements(bot: Bot, request: CollectBlockRequest, target: Col
     },
     exactTarget: request.exactTarget,
     scaffolding: request.scaffolding,
-    ...(request.ignoreOwnRegions === true && { ignoreRegionsOwnedBy: bot.username }),
+    ...ownRegionOptions(request, bot.username),
   });
 }
 
@@ -313,12 +313,12 @@ async function runCollection(attempt: CollectionAttempt, context: ActionContext)
   return { ...result, collected: { ...result.collected, brokenAt, caves: attempt.caves } };
 }
 
-/** Cancellation owns the same observed inventory and breaks, even when the requested count was already met. */
+/** Cancellation owns the same observed inventory and breaks; a count already met answers succeeded (owner 2026-12-20), its `afterGoal` the cancel text. */
 function cancelCollection(attempt: CollectionAttempt, reason: unknown): CollectBlockResult {
   const error = reason instanceof Error ? reason.message : String(reason);
-  const { collected } = settle(attempt.bot, attempt.request, attempt.inventoryBefore, attempt.target.itemNames,
+  const settled = settle(attempt.bot, attempt.request, attempt.inventoryBefore, attempt.target.itemNames,
     attempt.start, { status: "stopped", broken: attempt.broken, reason: error }, attempt.lostDrops);
-  return { status: "cancelled", error, collected };
+  return settled.status === "succeeded" ? settled : { status: "cancelled", error, collected: settled.collected };
 }
 
 /** Run the physical collection with the existing capacity, stall and tool-loss cleanup. */
@@ -538,15 +538,15 @@ export function settle(
 ): CollectBlockResult {
   const gainedByItem = inventoryGains(bot, inventoryBefore, collectable);
   const gained = request.drop === undefined ? sumValues(gainedByItem) : gainedByItem[request.drop] ?? 0;
-  // Quantity is observed here; the process also owns completing any cast's
-  // pending water recovery. Inventory alone must not hide that failed work.
+  // The count carried is the goal: a stop after it is `afterGoal`, and only a counted gain is part done.
+  // The process also owns completing any cast's pending water recovery; inventory alone must not hide that failed work.
   const bucketNames = bucketItems();
   const bucketsBefore = bucketNames.reduce((count, name) => count + (inventoryBefore[name] ?? 0), 0);
   const after = inventoryCounts(bot);
   const bucketsAfter = bucketNames.reduce((count, name) => count + (after[name] ?? 0), 0);
   const missingBucket = bucketsAfter < bucketsBefore && blockMatchesSelector(CAST_BLOCK, request.selector, bot);
-  const met = gained >= request.requested && result.status === "satisfied" && !missingBucket;
-  const status = met ? "succeeded" : gained > 0 || result.broken.length > 0 ? "partial" : "failed";
+  const met = gained >= request.requested && !missingBucket;
+  const status = met ? "succeeded" : gained > 0 ? "partial" : "failed";
   // Where the blocks came from is the one thing a count cannot say. The
   // nearest match may be a deposit sixty blocks down or the frame the bot just
   // built beside itself, and only the cells tell those apart.
@@ -558,7 +558,7 @@ export function settle(
   }));
   const collected = { requested: request.requested, gained, gainedByItem, blocksBroken: brokenAt.length, brokenAt, lostDrops,
     ...(result.routingRefusal && { routingRefusal: routingReceipt(result.routingRefusal) }) };
-  if (status === "succeeded") return { status, collected };
+  if (status === "succeeded") return { status, collected, ...(result.status !== "satisfied" && { afterGoal: result.status === "stopped" && result.reason ? result.reason : `The mine run ended (${result.status}) after the requested count was carried.` }) };
   return {
     status,
     error: outcomes.progress(

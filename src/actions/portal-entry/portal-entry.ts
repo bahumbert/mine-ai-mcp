@@ -163,7 +163,7 @@ export function beginPortalEntry(
       if (positionedDimension !== bot.game.dimension && !died) {
         const arrived = await waitForPositionedArrival(context);
         if (died) return { status: "failed", error: "[PORTAL_DIED] The bot died during portal entry.", navigation: receipt() };
-        if (!arrived) return { status: "failed", error: "[PORTAL_ENTRY_TIMEOUT] The dimension changed, but no server-positioned arrival was observed within 30 seconds.", navigation: receipt() };
+        if (!arrived) return { status: "failed", error: "[PORTAL_ENTRY_TIMEOUT] The dimension changed, but no server-positioned arrival was observed within 30 seconds. Check your dimension and position before entering again.", navigation: receipt() };
       }
       return !died && bot.game.dimension === destination && positionedDimension === destination
         ? { status: "succeeded", navigation: receipt() }
@@ -191,7 +191,7 @@ export function beginPortalEntry(
       if (bot.game.dimension !== startDimension && positionedDimension !== bot.game.dimension && !died) {
         const arrived = await waitForPositionedArrival(context);
         if (died) return { status: "failed", error: "[PORTAL_DIED] The bot died during portal entry.", navigation: receipt() };
-        if (!arrived) return { status: "failed", error: "[PORTAL_ENTRY_TIMEOUT] The dimension changed, but no server-positioned arrival was observed within 30 seconds.", navigation: receipt() };
+        if (!arrived) return { status: "failed", error: "[PORTAL_ENTRY_TIMEOUT] The dimension changed, but no server-positioned arrival was observed within 30 seconds. Check your dimension and position before entering again.", navigation: receipt() };
       }
       context.signal?.throwIfAborted();
       const finalReceipt = receipt();
@@ -201,7 +201,7 @@ export function beginPortalEntry(
       elapsedMs = elapsedBefore + elapsedSince(startedAt);
       if (context.signal?.aborted) throw cause;
       const timedOut = cause instanceof DOMException && cause.name === "TimeoutError";
-      return { status: "failed", error: timedOut ? "[PORTAL_ENTRY_TIMEOUT] No positioned portal arrival was observed within 30 seconds." : `[PORTAL_FAILED] Portal entry threw: ${cause instanceof Error ? cause.message : String(cause)}`, navigation: receipt() };
+      return { status: "failed", error: timedOut ? "[PORTAL_ENTRY_TIMEOUT] No positioned portal arrival was observed within 30 seconds. Check your dimension and position before entering again." : `[PORTAL_FAILED] Portal entry threw: ${cause instanceof Error ? cause.message : String(cause)}`, navigation: receipt() };
     }
   };
 }

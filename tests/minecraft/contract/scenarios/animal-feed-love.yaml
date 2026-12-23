@@ -1,0 +1,27 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-feed-love
+tags: [contract]
+description: Measure feeding and renewed love in adult cows and chickens.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params: { check: animal-feed-love }
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: wheat, count: 2 }
+      - { item: wheat_seeds, count: 2 }
+goal:
+  kind: all
+  # Measured 2026-12-14, 3 runs at 20 tps and 3 at 10: at most 1519 ticks; the guard is twice that.
+  timeout: 300
+  stillTicks: 3040
+  goals:
+    - { kind: completion, who: Actor }

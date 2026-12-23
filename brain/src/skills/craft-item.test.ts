@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { contextFor, HOUSE_RECIPES, needsOnlyTools } from "./skill-fixtures.test.ts";
 import { wearGained } from "./single-action.ts";
 
 function shieldRuntime(): FakeRuntime {
@@ -153,4 +153,33 @@ test("crafting that needs a table makes one from what it carries: a chest holdin
   assert.equal(runtime.submitted.filter((call) => call.tool === "use_container").length, 0);
   assert.deepEqual(runtime.queries, []);
   assert.ok(runtime.submitted.some((call) => call.tool === "craft_item" && JSON.stringify(call.input).includes("crafting_table")), "the table was crafted from the carried planks");
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 5 (g): `craft_item` answers `partial` for a full inventory after earlier crafts (craft-item.ts `:120-123`); the step reads it part done, and the room retry still runs on it.
+const partialFull = "[INVENTORY_FULL] Your inventory has no free inventory slot for the next stick.";
+function crowdedRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.recipes = HOUSE_RECIPES;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_pickaxe", count: 1 }, { name: "oak_planks", count: 8 }, { name: "dirt", count: 64 }, { name: "gravel", count: 16 }] };
+  return runtime;
+}
+
+test("a craft that answered partial for a full inventory makes room and sends a second craft_item", async () => {
+  const runtime = crowdedRuntime();
+  runtime.failNext.craft_item = { status: "partial", error: partialFull };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "dirt", dropped: 64 }] });
+  const result = await runStep({ skill: "craft_item", item: "stick", count: 4 }, { ...contextFor(runtime), needed: needsOnlyTools });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "craft_item" || tool === "drop_item"), ["craft_item", "drop_item", "craft_item"]);
+  // The retry asks the whole count again, as the plan words it (the master decides whether it should ask only the count still missing, task review I1).
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "craft_item").map((call) => call.input), [{ items: [{ item_name: "stick", count: 4 }] }, { items: [{ item_name: "stick", count: 4 }] }]);
+});
+
+test("a craft that answered partial for another reason is part done, with no room made and no second craft", async () => {
+  const runtime = crowdedRuntime();
+  const error = "[CRAFT_INCOMPLETE] 2 of 4 sticks were crafted.";
+  runtime.failNext.craft_item = { status: "partial", error };
+  const result = await runStep({ skill: "craft_item", item: "stick", count: 4 }, { ...contextFor(runtime), needed: needsOnlyTools });
+  assert.deepEqual(result, { status: "done", partly: true, detail: `part done: ${error}` });
+  assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "craft_item" || tool === "drop_item"), ["craft_item"]);
 });

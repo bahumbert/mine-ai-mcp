@@ -13,6 +13,8 @@ import { waitForTicksOrCancel } from "../../utils/physics-ticks.js";
 import { ripeState, seedOf } from "../../world/block-drops.js";
 import { tagsOf } from "../../world/block-tags.js";
 import { droppedItemName, isItemEntity, pickupObservedItem, snapshotEntityIds } from "../../world/item-pickup.js";
+import { tilledSoilNames } from "../../world/farmland.js";
+import { isGroundCoverTags } from "../../world/ground-cover.js";
 import { useItemAt } from "../../world/item-use.js";
 import { regionChangeRefusal } from "../../world/protected-regions.js";
 import { snapshotTools } from "../../world/tool-tiers.js";
@@ -32,13 +34,11 @@ function message(cause: unknown): string {
 }
 
 /**
- * Ground cover is what the version's tags say a player clears off soil without a thought: the replaceable plants (grass,
- * ferns, snow layers) and the flowers, saplings never (the flowers tag holds the mangrove propagule too). A version
- * or a modded block with no shipped tag is no ground cover: it is left and reported.
+ * Ground cover by the version's tags ({@link isGroundCoverTags}). A version or a modded block with no shipped tag is no
+ * ground cover: it is left and reported.
  */
 export function isGroundCover(name: string, version: string): boolean {
-  const tags = tagsOf(name, version);
-  return !tags.includes("saplings") && (tags.includes("replaceable") || tags.includes("flowers"));
+  return isGroundCoverTags(tagsOf(name, version));
 }
 
 /** Tilled soil is a block whose state has moisture (registry states; farmland in 1.21.4): no block name needed. */
@@ -46,9 +46,20 @@ export function isTilledSoil(block: CellBlock): boolean {
   return block.properties.moisture !== undefined;
 }
 
-/** The registry blocks that can be tilled soil: the ones whose states hold moisture. */
-export function tilledSoilNames(bot: Pick<Bot, "registry">): string[] {
-  return bot.registry.blocksArray.filter((entry) => entry.states?.some((state) => state.name === "moisture")).map((entry) => entry.name);
+/** The version's tag for plain soil a hoe turns (a2 D3); one game tag, named once, as `BEDS_TAG` in bed-placement.ts. */
+const SOIL_TAG = "dirt";
+
+/**
+ * Soil a farm cell may be (a2 D3): a block whose states hold moisture (farmland), or one the version tags `dirt`. The
+ * till itself decides whether a hoe turns it; a soil a hoe refuses is reported when tilled, as today.
+ */
+export function isSoilName(name: string, registry: SoilRegistry, version: string): boolean {
+  return registry.blocksByName[name]?.states?.some((state) => state.name === "moisture") === true || tagsOf(name, version).includes(SOIL_TAG);
+}
+
+/** The part of a version's registry that names each block's states (the live bot's and the shared fake's both fit). */
+export interface SoilRegistry {
+  readonly blocksByName: Readonly<Record<string, { readonly states?: readonly { readonly name: string }[] } | undefined>>;
 }
 
 /** The plot as the game data describes it: crops ripe in the state their crop drops in and planted from their unripe drop, ground cover by tag, tilled soil by state. */
@@ -72,6 +83,7 @@ export function plotFacts(bot: Pick<Bot, "registry" | "version">): PlotFacts {
     seedOf: (name) => seedOf(name, bot.version),
     isGroundCover: (name) => isGroundCover(name, bot.version),
     isTilledSoil,
+    isSoilName: (name) => isSoilName(name, bot.registry, bot.version),
   };
 }
 

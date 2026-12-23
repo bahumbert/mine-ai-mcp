@@ -5,6 +5,7 @@ import { stepSchema } from "../actions.ts";
 import { planTemplate } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
+import type { ProtectedArea } from "../runtime-types.ts";
 import type { CarriedStack, ForegroundState, ForegroundTool, KnownContainer, Position } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
@@ -70,6 +71,9 @@ const calls = (runtime: FakeRuntime, tool: ForegroundTool) => runtime.submitted.
 const target = (x: number, z: number) => ({ x, y: 64, z });
 const DEPOSIT = { operation: "deposit" };
 
+/** The home's own plot row (the land the bot keeps: `plots.ts`'s box of a home at the door), owned by the bot and in its dimension. */
+const HOME_PLOT: ProtectedArea = { regionId: 1, label: "your home", owner: "Ayla", min: { x: -4, y: 60, z: -4 }, max: { x: 4, y: 70, z: 4 }, plot: { kind: "home", centre: DOOR }, landId: 1, dimension: "overworld" };
+
 test("a bot with no home, or whose home is in another dimension, is refused before any action", async () => {
   const text = "you have no home: build your own house or set_home first (drop_item buries instead)";
   for (const home of [null, homeIn("the_nether")]) {
@@ -86,7 +90,7 @@ test("the last pickaxe is kept and the rest goes into the home chest: one walk, 
   assert.deepEqual(tools(runtime), ["navigate", "use_container"]);
   assert.deepEqual(calls(runtime, "navigate"), [{ x: 0, y: 64, z: 0, range: 1 }]);
   assert.deepEqual(calls(runtime, "use_container"), [{ ...DEPOSIT, ...target(1, -2), items: [{ item_name: "cobblestone", count: 64 }] }]);
-  assert.match(detailOf(result), /^stored 64 cobblestone in your home chest at 1 64 -2/u);
+  assert.match(detailOf(result), /^stored 64 cobblestone in your home chest at x=1 y=64 z=-2/u);
   assert.match(detailOf(result), /kept 1 stone_pickaxe/u);
 });
 
@@ -119,12 +123,58 @@ test("a count never takes more than is carried, and a smaller one moves exactly 
 
 test("with no chest inside, a carried container is placed at the first spot, whatever it is called, and filled", async () => {
   const runtime = homeRuntime([COBBLE(64), { name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }], []);
+  // The bot's own plot is there, so the beside-house spots exist too: the inside spot still comes first.
+  runtime.areas = [HOME_PLOT];
   const result = await store(runtime, [{ item: "cobblestone" }]);
   assert.equal(result.status, "done");
   assert.deepEqual(tools(runtime), ["navigate", "place_block", "use_container"]);
   assert.deepEqual(calls(runtime, "place_block"), [{ block_name: "barrel", ...SPOTS[0] }]);
   assert.deepEqual(calls(runtime, "use_container")[0], { ...DEPOSIT, ...SPOTS[0], items: [{ item_name: "cobblestone", count: 64 }] });
-  assert.match(detailOf(result), /^stored 64 cobblestone in your home chest at -1 64 -3; placed it there/u);
+  assert.match(detailOf(result), /^stored 64 cobblestone in your home chest at x=-1 y=64 z=-3; placed it there/u);
+});
+
+test("a full house puts its chest beside the house, outside the walls and never in the door's 3 x 3 columns, and the next store takes that chest", async () => {
+  const runtime = homeRuntime([COBBLE(64), CHEST_STACK], [chestAt(-1, -1, { slotCount: 27, usedSlots: 27 })]);
+  runtime.areas = [HOME_PLOT];
+  for (let x = -1; x <= 1; x += 1) for (let z = -1; z >= -3; z -= 1) runtime.world.set(`${x},64,${z}`, "cobblestone");
+  const result = await store(runtime, [{ item: "cobblestone" }]);
+  const [placed] = calls(runtime, "place_block").map((call) => ({ x: Number(call.x), y: Number(call.y), z: Number(call.z) }));
+  assert.equal(result.status, "done", detailOf(result));
+  assert.equal(calls(runtime, "place_block").length, 1, "one chest placed");
+  // The ring cell nearest the door: beside the west wall's line (x -2), one row in front of the front wall, not in the door's 3 x 3 columns.
+  assert.deepEqual(placed, { x: -2, y: 64, z: 1 });
+  assert.deepEqual(calls(runtime, "use_container").map((call) => [call.x, call.y, call.z]), [[-2, 64, 1]]);
+  // The next store takes the chest beside the house while it has room: it places no second chest.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [COBBLE(64)] };
+  const next = await store(runtime, [{ item: "cobblestone" }]);
+  assert.equal(next.status, "done", detailOf(next));
+  assert.equal(calls(runtime, "place_block").length, 1, "no second chest");
+  assert.deepEqual(calls(runtime, "use_container").map((call) => [call.x, call.y, call.z]), [[-2, 64, 1], [-2, 64, 1]]);
+});
+
+test("a full house whose own plot holds no cell beside it says that the cells beside were looked at too", async () => {
+  // The plot is the house's inside only: no ring cell lies in it, so the cells beside the house are looked at and none is free.
+  const insideOnly: ProtectedArea = { ...HOME_PLOT, min: { x: -1, y: 60, z: -3 }, max: { x: 1, y: 70, z: 0 } };
+  const runtime = homeRuntime([COBBLE(64), CHEST_STACK], [chestAt(-1, -1, { slotCount: 27, usedSlots: 27 })]);
+  runtime.areas = [insideOnly];
+  for (let x = -1; x <= 1; x += 1) for (let z = -1; z >= -3; z -= 1) runtime.world.set(`${x},64,${z}`, "cobblestone");
+  const result = await store(runtime, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.equal(calls(runtime, "place_block").length, 0);
+  assert.match(detailOf(result), /^no free cell in your home or beside it on your plot to put the chest on: clear a floor cell inside the house, or a cell beside it/u);
+});
+
+test("a full house with a plot it does not own, or in another dimension, or with another home's centre, has no free cell for the chest", async () => {
+  const otherCentre: ProtectedArea = { ...HOME_PLOT, plot: { kind: "home", centre: { x: 9, y: 64, z: 9 } } };
+  for (const area of [{ ...HOME_PLOT, owner: "Bob" }, { ...HOME_PLOT, dimension: "the_nether" }, otherCentre]) {
+    const runtime = homeRuntime([COBBLE(64), CHEST_STACK], [chestAt(-1, -1, { slotCount: 27, usedSlots: 27 })]);
+    runtime.areas = [area];
+    for (let x = -1; x <= 1; x += 1) for (let z = -1; z >= -3; z -= 1) runtime.world.set(`${x},64,${z}`, "cobblestone");
+    const result = await store(runtime, [{ item: "cobblestone" }]);
+    assert.equal(calls(runtime, "place_block").length, 0, JSON.stringify(area.plot ?? area.owner));
+    assert.equal(result.status, "failed", JSON.stringify(area.plot ?? area.owner));
+    assert.match(detailOf(result), /no free cell/u);
+  }
 });
 
 test(`a refused spot is left and the next one tried, none beside a tried one: after ${CHEST_PLACE_TRIES - 1} refusals the spot is placed and filled, after ${CHEST_PLACE_TRIES} the step ends with the last error, no further try, no deposit`, async () => {
@@ -189,19 +239,19 @@ test("a chest that takes only part: the rest goes to the next chest, else into a
   half(next);
   const second = await store(next, [{ item: "cobblestone" }]);
   assert.deepEqual(calls(next, "use_container").map((call) => [call.x, call.z, (call.items as { count: number }[])[0]?.count]), [[-1, -1, 128], [1, -3, 64]], "nearest the door first, then the rest");
-  assert.match(detailOf(second), /^stored 128 cobblestone in your home chests at -1 64 -1, 1 64 -3/u);
+  assert.match(detailOf(second), /^stored 128 cobblestone in your home chests at x=-1 y=64 z=-1, x=1 y=64 z=-3/u);
 
   const placed = homeRuntime([COBBLE(128), CHEST_STACK], [chestAt(-1, -1)]);
   half(placed);
   const third = await store(placed, [{ item: "cobblestone" }]);
   assert.deepEqual(tools(placed), ["navigate", "use_container", "place_block", "use_container"]);
-  assert.match(detailOf(third), /^stored 128 cobblestone in your home chests at -1 64 -1, -1 64 -3; placed it there/u);
+  assert.match(detailOf(third), /^stored 128 cobblestone in your home chests at x=-1 y=64 z=-1, x=-1 y=64 z=-3; placed it there/u);
 
   const alone = homeRuntime([COBBLE(128)], [chestAt(-1, -1)]);
   half(alone);
   const last = await store(alone, [{ item: "cobblestone" }]);
   assert.equal(last.status, "done");
-  assert.match(detailOf(last), /^stored 64 cobblestone in your home chest at -1 64 -1/u);
+  assert.match(detailOf(last), /^stored 64 cobblestone in your home chest at x=-1 y=64 z=-1/u);
   assert.match(detailOf(last), /; still carrying 64 cobblestone/u);
 });
 
@@ -219,7 +269,7 @@ test("a failing walk home ends the step with its error and deposits nothing", as
   runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] Pathfinder stopped: no path to the door." };
   const result = await store(runtime, [{ item: "cobblestone" }]);
   assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /\[NAVIGATION_STOPPED\] Pathfinder stopped: no path to the door\./u);
+  assert.equal(detailOf(result), "could not walk to your home (door x=0 y=64 z=0): [NAVIGATION_STOPPED] Pathfinder stopped: no path to the door.; go_to it, then store again");
   assert.deepEqual(tools(runtime), ["navigate"]);
 });
 
@@ -340,13 +390,13 @@ test("a placing that fails after some items went in, a chest placed and left emp
   failInTurn(stored, "place_block", [refused, refused, refused]);
   const lateRefusal = await store(stored, [{ item: "cobblestone" }]);
   assert.equal(lateRefusal.status, "failed");
-  assert.match(detailOf(lateRefusal), new RegExp(`^could not place a chest in your home: ${refused.replace(/[.[\]()]/gu, "\\$&")}; stored 64 cobblestone in your home chest at -1 64 -1 first; still carrying 64 cobblestone`, "u"));
+  assert.match(detailOf(lateRefusal), new RegExp(`^could not place a chest in your home: ${refused.replace(/[.[\]()]/gu, "\\$&")}; stored 64 cobblestone in your home chest at x=-1 y=64 z=-1 first; still carrying 64 cobblestone`, "u"));
 
   const empty = homeRuntime([COBBLE(64), CHEST_STACK], []);
   failInTurn(empty, "use_container", ["[CONTAINER_TRANSFER_FAILED] Could not deposit: the chest is out of reach"]);
   const standing = await store(empty, [{ item: "cobblestone" }]);
   assert.equal(standing.status, "failed");
-  assert.match(detailOf(standing), /^\[CONTAINER_TRANSFER_FAILED\] Could not deposit: the chest is out of reach; the chest you placed stands empty at -1 64 -3; still carrying 64 cobblestone/u);
+  assert.match(detailOf(standing), /^\[CONTAINER_TRANSFER_FAILED\] Could not deposit: the chest is out of reach; the chest you placed stands empty at x=-1 y=64 z=-3; still carrying 64 cobblestone/u);
 
   const full = homeRuntime(Array.from({ length: 36 }, (_, index) => ({ name: `item_${index}`, count: 5 })));
   const stillFull = await store(full, [{ item: "item_0", count: 2 }]);
@@ -358,5 +408,5 @@ test("a placing that fails after some items went in, a chest placed and left emp
   for (let x = -1; x <= 1; x += 1) for (let z = -3; z <= -1; z += 1) crowded.world.set(`${x},64,${z}`, "white_bed");
   const noCell = await store(crowded, [{ item: "cobblestone" }]);
   assert.equal(noCell.status, "failed");
-  assert.match(detailOf(noCell), /^no free cell in your home to put the chest on: .*; stored 64 cobblestone in your home chest at -1 64 -1 first; still carrying 64 cobblestone/u);
+  assert.match(detailOf(noCell), /^no free cell in your home to put the chest on: .*; stored 64 cobblestone in your home chest at x=-1 y=64 z=-1 first; still carrying 64 cobblestone/u);
 });

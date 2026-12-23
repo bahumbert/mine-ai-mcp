@@ -36,14 +36,15 @@ export type {
 } from "./execution/in-place-break.js";
 export { SupportedPositionController } from "./execution/supported-position-controller.js";
 export { setSneaking, writeShiftKey } from "./mineflayer/sneak.js";
+export { walkStraightUntil, type StraightWalkEnd } from "./mineflayer/straight-walk.js";
 export { observeNavigationDigs, reportNavigationDig, type NavigationDig } from "./mineflayer/dig-observer.js";
 export { enterPortal, portalApproachGoal, type PortalBlock } from "./processes/portal-entry.js";
 export { floodRoom, obstructs, type RoomFill } from "./processes/building/build-enclosure.js";
-export { createNavigationRuntime, createMovements } from "./runtime.js";
+export { createEscapeMovements, createNavigationRuntime, createMovements } from "./runtime.js";
 export { RouteOutcomes } from "./route-outcomes.js";
 export type { NavigationRuntime } from "./runtime.js";
 export type { CoverExit } from "./cover-watch.js";
-export { centerOnCell, horizontalControlsToward, steeringPortFor } from "./steering/local-steering.js";
+export { centerBodyOnCell, centerOnCell, horizontalControlsToward, steeringPortFor } from "./steering/local-steering.js";
 export { bucketAvailable, placeWaterInto, waterLandingSupply, waterableLanding } from "./mineflayer/water-landing.js";
 export { SupportedPositionHold } from "./steering/supported-position.js";
 export { dropColumn, hasSupportedCorridor, heldByBlockAt, knockbackCorridorHazard, MAXIMUM_BUCKET_DROP, type KnockbackHazard } from "./world/block-geometry.js";
@@ -94,7 +95,7 @@ export { STANDARD_SCAFFOLD_ITEMS, TERRAIN_BREAK_PENALTY } from "./mineflayer/mov
 export { selectHarvestTool } from "./mineflayer/movement-policy.js";
 export { longestBreakDurationMs } from "./mineflayer/break-duration.js";
 export { SWIM_UP_TICKS } from "./world/swimming.js";
-export { blockClass, liveBlockReader, observeMineflayerBlock, stateObservation } from "./mineflayer/world.js";
+export { blockClass, liveBlockReader, observeMineflayerBlock, opensByHand, stateObservation } from "./mineflayer/world.js";
 export { cellHoldsWater, waterAtOf } from "./world/deep-water.js";
 export type { MineflayerBlock } from "./mineflayer/world.js";
 export { BREAK_OPENS_INTO_LIQUID } from "./movements/policy.js";
@@ -112,7 +113,10 @@ export type { NavigationEvent } from "./telemetry/index.js";
 export { canOccupyWater } from "./mineflayer/water.js";
 
 export { canAccessLiquid, liquidAccessGoal } from "./goals/liquid-access.js";
+export { blockInSightGoal, seesBlockFrom, standingSpotSees } from "./goals/block-in-sight.js";
 export { dryLandGoal } from "./goals/dry-land.js";
 export { DIG_REACH } from "./movements/excavation.js";
+export { BUILD_REACH } from "./processes/building/build-process.js";
+export { placeableGoal } from "./processes/building/build-placement-goal.js";
 export { watchServerChange } from "./mineflayer/server-block-changes.js";
 export { installNativeDigClock, nativeDigTicks } from "./mineflayer/native-dig-clock.js";

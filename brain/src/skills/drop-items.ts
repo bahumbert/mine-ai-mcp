@@ -1,4 +1,5 @@
 // Making room in the inventory and giving items up: drop_item, with its chest deposit and the room made for crafts.
+import { placeText } from "#src/world/place-text.js";
 import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
 import { homeChestRoom } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
@@ -7,6 +8,7 @@ import { bestTool, CHEST_REACH, heldKinds as chestHeldKinds, INVENTORY_SLOTS, ju
 import { carriedOf, heldKinds, owedSentence, spareFor } from "../relations/items.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { answered } from "./step-outcome.ts";
 
 /**
  * Frees a slot for a craft or a smelt from the carried items neither its own work nor the objective needs (the same
@@ -22,7 +24,7 @@ export async function makeRoom(context: SkillContext, inputs: ReadonlySet<string
     // The kind junkStacks lists first (most stacks: a lone bucket or pair of shears is never first), and a count drops
     // the kind's stacks in inventory order: the first stack's count frees exactly the first stack.
     // A kind an open trade owes all of is never junk; a partly owed one is dropped down to its spare (spareDrop).
-    const [kind] = junkStacks(before, new Set([...context.needed(before), ...inputs, ...heldKinds(context.owed?.() ?? [], before.inventory)]));
+    const [kind] = junkStacks(before, new Set([...context.needed(before), ...(context.billed ?? []), ...inputs, ...heldKinds(context.owed?.() ?? [], before.inventory)]));
     if (kind === undefined) return false;
     const dropped = await dropItems(context, { skill: "drop_item", items: [{ item: kind.name, count: kind.stacks[0]! }] }, "Make room in the inventory for what I am crafting.");
     if (dropped.status !== "done") return false;
@@ -71,7 +73,7 @@ export function keepLastOfKind(entries: readonly { item: string; count?: number 
  * the items are then buried as ever (run 15 N5: 378 cobblestone buried while a chest stood by the house; review 2026-10-19
  * #8: a village chest, the Nether).
  */
-async function storeInChest(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<{ head: string; room: string; rest: { item: string; count?: number }[] } | "stopped" | null> {
+async function storeInChest(context: SkillContext, entries: readonly { item: string; count?: number }[], before: BotSnapshot, why: string): Promise<Stored | "stopped" | null> {
   if (context.self === undefined) return null;
   const chests = await context.runtime.knownContainers(context.self, before.position, CHEST_REACH, before.dimension).catch(() => []);
   const chest = chests.find((known) => known.slotCount === null || known.usedSlots < known.slotCount);
@@ -80,15 +82,23 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   const items = entries.filter((entry) => !held.has(entry.item)).map((entry) => ({ item_name: entry.item, count: Math.min(entry.count ?? carriedOf(before.inventory, entry.item), carriedOf(before.inventory, entry.item)) })).filter((entry) => entry.count > 0);
   if (items.length === 0) return null;
   const outcome = await context.body.act("use_container", { operation: "deposit", x: chest.x, y: chest.y, z: chest.z, items }, why, { signal: context.signal });
-  if (context.signal.aborted) return "stopped";
-  if (outcome.status !== "succeeded") return null;
-  const free = Math.max(0, INVENTORY_SLOTS - (await context.runtime.status()).inventory.length);
-  return {
-    head: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} in your chest at ${chest.x} ${chest.y} ${chest.z}`,
-    room: free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`,
-    rest: entries.filter((entry) => held.has(entry.item) && carriedOf(before.inventory, entry.item) > 0),
-  };
+  // A deposit that answered (`succeeded`, or `partial` when a stop came after it) is the step's result even then (plan 2026-12-20-goal-met-reads-done Task 6c).
+  if (context.signal.aborted && !answered(outcome)) return "stopped";
+  const partAbort = context.signal.aborted && outcome.status === "partial";
+  if (outcome.status !== "succeeded" && !partAbort) return null;
+  const after = await context.runtime.status();
+  const free = Math.max(0, INVENTORY_SLOTS - after.inventory.length);
+  const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
+  const where = `in your chest at ${placeText(chest)}`;
+  // A partial deposit does not say which items moved: the step names no count, and every kind still carried after it is owed a drop.
+  if (partAbort) {
+    return { head: `part of the deposit reached your chest at ${placeText(chest)} (${outcome.error ?? "use_container partial"})`, room, rest: entries.filter((entry) => carriedOf(after.inventory, entry.item) > 0), partly: true };
+  }
+  return { head: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} ${where}`, room, rest: entries.filter((entry) => held.has(entry.item) && carriedOf(before.inventory, entry.item) > 0) };
 }
+
+/** A deposit the step read: its text, the room text, the kinds left for the burial; `partly` when the chest got only a part. */
+type Stored = { head: string; room: string; rest: { item: string; count?: number }[]; partly?: true };
 
 /**
  * What the refusal of a drop says about storing: the home's distance from the bot and whether a chest in its box (or a carried
@@ -115,7 +125,7 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   const own = keepLastOfKind(dropEntries(step), before.inventory);
   // The work's items are spared only while something else could go: with everything needed, keeping them all made
   // a full inventory a dead end (run 11, 2026-10-14: Mira, "nothing dropped; kept all 100 cobblestone" 16 times).
-  const workNeeds = context.needed?.(before) ?? new Set<string>();
+  const workNeeds = new Set([...(context.needed?.(before) ?? []), ...(context.billed ?? [])]);
   const needed = before.inventory.some((stack) => !workNeeds.has(stack.name)) ? workNeeds : new Set<string>();
   const kept = [...own.kept];
   const wanted = own.entries.filter((entry) => {
@@ -137,7 +147,13 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   if (stored === "stopped") return { status: "stopped" };
   if (stored === null) return bury(context, entries, kept, why);
   // A kind a chest already holds a full stack of is buried (the deposit above took the others): one detail for both.
-  if (stored.rest.length === 0) return { status: "done", detail: `${stored.head}; ${stored.room}` };
+  if (stored.rest.length === 0 && stored.partly !== true) return { status: "done", detail: `${stored.head}; ${stored.room}` };
+  // A stop after the deposit: its text is the result; a burial that did not run is said when one is left, and the step is part done (resending it buries the rest).
+  if (context.signal.aborted) {
+    if (stored.rest.length === 0) return { status: "done", partly: true, detail: `${stored.head}; ${stored.room}` };
+    const left = stored.rest.map((entry) => entry.item).join(", ");
+    return { status: "done", partly: true, detail: `${stored.head}; ${stored.room}; the burial of ${left} was stopped: drop ${stored.rest.length === 1 ? "it" : "them"} again to bury ${stored.rest.length === 1 ? "it" : "them"}` };
+  }
   const buried = await bury(context, stored.rest, kept, why);
   if (buried.status === "stopped") return buried;
   return { status: "done", detail: buried.status === "done" ? `${stored.head}; ${buried.detail}` : `${stored.head}; could not bury ${stored.rest.map((entry) => entry.item).join(", ")}: ${buried.detail}` };
@@ -149,12 +165,13 @@ async function bury(context: SkillContext, entries: readonly { item: string; cou
   const act = (input: Record<string, unknown>) => context.body.act("drop_item", { items, allow_equipped: true, ...input }, why, { signal: context.signal });
   // Buried, not tossed at her feet: a toss lands within a block or two, and she picked most of it up again
   // (owner, live 2026-10-07).
+  // A drop that answered (`succeeded` or `partial`, counted by `reallyDropped` below) is the result even when a stop came after it.
   let outcome = await act({ in_a_hole: true });
-  if (context.signal.aborted) return { status: "stopped" };
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   let onGround = false;
   if (outcome.status !== "succeeded" && outcome.code === "DROP_HOLE_UNAVAILABLE") {
     outcome = await act({});
-    if (context.signal.aborted) return { status: "stopped" };
+    if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
     onGround = true;
   }
   const dropped = reallyDropped(outcome.result);

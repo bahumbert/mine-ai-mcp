@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { navigateOutcomes } from "#src/actions/navigate/contract.js";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { stepKey, stepSchema, type Step } from "../actions.ts";
+import type { KnownHerd } from "../memory.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, TEMPLATES_WITH_HIGH_ROOF } from "../testing.ts";
 import { walkKeeping } from "../walks.ts";
@@ -63,12 +65,12 @@ const withTom = (runtime: FakeRuntime) => {
 };
 
 const AREA_ROWS: readonly { readonly name: string; readonly step: Record<string, unknown>; readonly walk: WalkAnswer; readonly status: "done" | "failed"; readonly detail: string }[] = [
-  { name: "go_to succeeded", step: { skill: "go_to", ...at }, walk: { status: "succeeded", error: null, result: navigation(ownStored) }, status: "done", detail: "reached 0 64 0; opened Ayla's protected area #4 (owner Someone) to leave it" },
+  { name: "go_to succeeded", step: { skill: "go_to", ...at }, walk: { status: "succeeded", error: null, result: navigation(ownStored) }, status: "done", detail: "reached x=0 y=64 z=0; opened Ayla's protected area #4 (owner Someone) to leave it" },
   { name: "go_to failed", step: { skill: "go_to", ...at }, walk: { status: "failed", error: "[NAVIGATION_FAILED] x", result: navigation(peerArea) }, status: "failed", detail: "[NAVIGATION_FAILED] x; opened Tom's protected area (owner Someone) to leave it" },
   { name: "go_to_player succeeded", step: { skill: "go_to_player", player: "Tom" }, walk: { status: "succeeded", error: null, result: navigation(peerArea) }, status: "done", detail: "reached Tom; opened Tom's protected area (owner Someone) to leave it" },
   { name: "go_to_player failed", step: { skill: "go_to_player", player: "Tom" }, walk: { status: "failed", error: "[NAVIGATION_FAILED] x", result: navigation(peerArea) }, status: "failed", detail: "[NAVIGATION_FAILED] x; opened Tom's protected area (owner Someone) to leave it" },
-  { name: "two areas in one result, in the result's order", step: { skill: "go_to", ...at }, walk: { status: "succeeded", error: null, result: navigation(ownStored, peerArea) }, status: "done", detail: "reached 0 64 0; opened Ayla's protected area #4 (owner Someone) to leave it; opened Tom's protected area (owner Someone) to leave it" },
-  { name: "go_to with no opened area keeps its plain words", step: { skill: "go_to", ...at }, walk: { status: "succeeded", error: null, result: {} }, status: "done", detail: "reached 0 64 0" },
+  { name: "two areas in one result, in the result's order", step: { skill: "go_to", ...at }, walk: { status: "succeeded", error: null, result: navigation(ownStored, peerArea) }, status: "done", detail: "reached x=0 y=64 z=0; opened Ayla's protected area #4 (owner Someone) to leave it; opened Tom's protected area (owner Someone) to leave it" },
+  { name: "go_to with no opened area keeps its plain words", step: { skill: "go_to", ...at }, walk: { status: "succeeded", error: null, result: {} }, status: "done", detail: "reached x=0 y=64 z=0" },
   { name: "go_to_player with no opened area keeps its plain words", step: { skill: "go_to_player", player: "Tom" }, walk: { status: "succeeded", error: null, result: {} }, status: "done", detail: "reached Tom" },
 ];
 
@@ -87,7 +89,7 @@ test("go_to whose relaxed second walk opened nothing still says the area its fir
   answerWalksInOrder(runtime, [{ status: "failed", error: NO_PATH, result: navigation(ownStored) }, { status: "succeeded", error: null }]);
   const outcome = await runStep(stepSchema.parse({ skill: "go_to", ...at }), contextFor(runtime, { style: "medieval", building: UNFINISHED_HOUSE, templates: TEMPLATES_WITH_HIGH_ROOF }));
   assert.equal(navigates(runtime).length, 2, "the relaxed walk ran");
-  assert.deepEqual(outcome, { status: "done", detail: "reached 0 64 0; opened Ayla's protected area #4 (owner Someone) to leave it" });
+  assert.deepEqual(outcome, { status: "done", detail: "reached x=0 y=64 z=0; opened Ayla's protected area #4 (owner Someone) to leave it" });
 });
 
 test("go_to names each area once when its two walks opened overlapping sets", async () => {
@@ -99,7 +101,7 @@ test("go_to names each area once when its two walks opened overlapping sets", as
   assert.equal(navigates(runtime).length, 2, "the relaxed walk ran");
   assert.deepEqual(outcome, {
     status: "done",
-    detail: "reached 0 64 0; opened Ayla's protected area #4 (owner Someone) to leave it; opened Tom's protected area (owner Someone) to leave it",
+    detail: "reached x=0 y=64 z=0; opened Ayla's protected area #4 (owner Someone) to leave it; opened Tom's protected area (owner Someone) to leave it",
   });
 });
 
@@ -134,21 +136,22 @@ const bestAnswer = (status: "succeeded" | "partial" | "failed", equipped: readon
   equip: { equipped, equipment: { hand, offHand: null, head, torso: null, legs: null, feet: null } },
 });
 
-const bestCases: readonly { readonly name: string; readonly answer: unknown; readonly failed: boolean; readonly detail: string }[] = [
+const bestCases: readonly { readonly name: string; readonly answer: unknown; readonly failed: boolean; readonly detail: string; readonly partly?: true }[] = [
   { name: "nothing better says so", answer: bestAnswer("succeeded", []), failed: false, detail: "nothing better is carried" },
   { name: "names every item it wore", answer: bestAnswer("succeeded", [helmet, { item: "iron_sword", destination: "hand", equipped: true }], "iron_helmet", "iron_sword"), failed: false, detail: "wore iron_helmet, iron_sword" },
-  { name: "partial keeps failed and names both halves", answer: bestAnswer("partial", [helmet, boots], "iron_helmet"), failed: true, detail: `${incomplete}; wore iron_helmet; could not wear iron_boots: ${sourceMismatch}` },
+  // Plan 2026-12-20-goal-met-reads-done Task 5: a partial is a counted part of the goal, so the step is done part way (it read failed before).
+  { name: "partial is part done and names both halves", answer: bestAnswer("partial", [helmet, boots], "iron_helmet"), failed: false, partly: true, detail: `part done: ${incomplete}; wore iron_helmet; could not wear iron_boots: ${sourceMismatch}` },
   { name: "failed with every item refused names each", answer: bestAnswer("failed", [boots]), failed: true, detail: `${incomplete}; could not wear iron_boots: ${sourceMismatch}` },
   { name: "a result it cannot read keeps the old text", answer: { status: "succeeded", nonsense: true }, failed: false, detail: "wore the best carried gear" },
 ];
 
-for (const { name, answer, failed, detail } of bestCases) test(`equip best ${name}`, async () => {
+for (const { name, answer, failed, detail, partly } of bestCases) test(`equip best ${name}`, async () => {
   const runtime = new FakeRuntime();
   const status = (answer as { status: string }).status;
-  if (failed) runtime.failNext.equip = { error: incomplete, status: status as "failed" | "partial", result: answer as Record<string, unknown> };
+  if (failed || partly === true) runtime.failNext.equip = { error: incomplete, status: status as "failed" | "partial", result: answer as Record<string, unknown> };
   else runtime.succeedNext.equip = { result: answer as Record<string, unknown> };
   const result = await runStep({ skill: "equip", best: true }, contextFor(runtime));
-  assert.deepEqual(result, { status: failed ? "failed" : "done", detail });
+  assert.deepEqual(result, { status: failed ? "failed" : "done", ...(partly === true && { partly }), detail });
 });
 
 test("equip best failed without evidence keeps the runtime error", async () => {
@@ -158,12 +161,16 @@ test("equip best failed without evidence keeps the runtime error", async () => {
   assert.deepEqual(result, { status: "failed", detail: "[EQUIP_NOT_CARRIED] No iron_sword is carried." });
 });
 
-test("equip best aborted during the call is stopped", async () => {
+// Plan 2026-12-20-goal-met-reads-done Task 5: an equip that answered before the stop is done (it read stopped); one stopped before it ran stays stopped.
+test("equip best that answered while the signal aborted is done; aborted before it ran is stopped", async () => {
   const runtime = new FakeRuntime();
   const controller = new AbortController();
   runtime.succeedNext.equip = { result: bestAnswer("succeeded", []), effect: () => controller.abort() };
   const result = await runStep({ skill: "equip", best: true }, contextFor(runtime, { signal: controller.signal }));
-  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(result, { status: "done", detail: "nothing better is carried" });
+  const before = new AbortController();
+  before.abort();
+  assert.deepEqual(await runStep({ skill: "equip", best: true }, contextFor(new FakeRuntime(), { signal: before.signal })), { status: "stopped" });
 });
 
 for (const failed of [false, true]) test(`go_to ${failed ? "failed" : "done"} detail ends with every loss on the way`, async () => {
@@ -185,7 +192,7 @@ const endAt = (x: number, y: number, z: number) => ({ navigation: { end: { x, y,
 
 // Rows: the feet height, the near_y sent (its floor, truncation would give -40 for -40.3), the floor walked to, the detail.
 test("go_to x z sends the feet height's floor as near_y, above ground and underground", async () => {
-  const rows = [[71.9, 71, 66, "reached 40 66 12"], [-40.3, -41, -41, "reached 40 -41 12"]] as const;
+  const rows = [[71.9, 71, 66, "reached x=40 y=66 z=12"], [-40.3, -41, -41, "reached x=40 y=-41 z=12"]] as const;
   for (const [feetY, nearY, endY, detail] of rows) {
     const runtime = new FakeRuntime();
     runtime.snapshot = { ...runtime.snapshot, position: { x: 3.7, y: feetY, z: -2.2 } };
@@ -195,6 +202,52 @@ test("go_to x z sends the feet height's floor as near_y, above ground and underg
     assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: nearY, open_floor: true, range: 1 });
     assert.deepEqual(result, { status: "done", detail });
   }
+});
+
+// Spec s9 SF2: a walk that starts in the remembered hole sends `open_own_plots` (its own plot's digs are opened for it).
+const shelterHole = { x: 40, y: 66, z: 12, depth: 3, roofed: true, at: "2026-12-22 06:00" };
+
+// The walk asks the remembered hole (surface cell y 66) with its remembered depth; the hole's bounds are `isInShaft`'s
+// table (`shelter/spot.test.ts`).
+const HOLE_CASES = [
+  ["on the floor of the hole", 3, { x: 40.5, y: 63, z: 12.5 }, true],
+  ["one block under the floor", 3, { x: 40.5, y: 62, z: 12.5 }, false],
+  ["under the floor of a hole one cell deep", 1, { x: 40.5, y: 64, z: 12.5 }, false],
+] as const;
+
+for (const [what, depth, position, inside] of HOLE_CASES) {
+  test(`go_to x z from ${what} sends open_own_plots only when it starts inside the remembered hole`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { ...position } };
+    runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+    await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { shelter: () => ({ ...shelterHole, depth }) }));
+    const field = inside ? { open_own_plots: true } : {};
+    assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: Math.floor(position.y), open_floor: true, range: 1, ...field });
+  });
+}
+
+test("go_to with y from inside the remembered hole sends open_own_plots", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 40.5, y: 64, z: 12.5 } };
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+  await runStep({ skill: "go_to", x: 40, y: 64, z: 12 }, contextFor(runtime, { shelter: () => shelterHole }));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, y: 64, z: 12, range: 1, open_own_plots: true });
+});
+
+test("go_to with no remembered hole sends no open_own_plots", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 40.5, y: 64, z: 12.5 } };
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+  await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { shelter: () => null }));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: 64, open_floor: true, range: 1 });
+});
+
+test("go_to with y from the remembered hole whose status read throws still walks, without the field", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 64, 12.5) } };
+  runtime.status = async () => { throw new Error("transport closed"); };
+  await runStep({ skill: "go_to", x: 40, y: 64, z: 12 }, contextFor(runtime, { shelter: () => shelterHole }));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, y: 64, z: 12, range: 1 });
 });
 
 test("go_to with y sends the block it names and no open_floor", async () => {
@@ -246,17 +299,18 @@ test("go_to x z that ends underground is followed by a go_to with y from there",
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 3.7, y: -40.3, z: -2.2 } };
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, -41, 12.5) } };
-  assert.deepEqual(await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached 40 -41 12" });
+  assert.deepEqual(await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached x=40 y=-41 z=12" });
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 66, 12.5) } };
-  assert.deepEqual(await runStep({ skill: "go_to", x: 40, y: 66, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached 40 66 12" });
+  assert.deepEqual(await runStep({ skill: "go_to", x: 40, y: 66, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached x=40 y=66 z=12" });
 });
 
-test("go_to x z stopped during the walk is stopped", async () => {
+// Plan 2026-12-20-goal-met-reads-done Task 5: a walk that answered before the stop is done (it read stopped); the stops before it ran are covered above.
+test("go_to x z whose walk answered while the signal aborted is done", async () => {
   const runtime = new FakeRuntime();
   const controller = new AbortController();
   runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 66, 12.5) }, effect: () => controller.abort() };
   const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { signal: controller.signal }));
-  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(result, { status: "done", detail: "reached x=40 y=66 z=12" });
 });
 
 test("go_to x z refused for water keeps the refusal code", async () => {
@@ -336,5 +390,79 @@ test("wearGained after a stopped step sends no status read and no equip", async 
   runtime.status = async () => { reads++; return runtime.snapshot; };
   assert.deepEqual(await wearGained(contextFor(runtime), before, { status: "stopped" }), { status: "stopped" });
   assert.equal(reads, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+});
+
+// A refused hunt of a kind the bot bred leads with where and when (plan 2026-12-14-animal-breeding-a2 Task 11b).
+test("the hunt answer leads with the herd", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 14 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: ["plains"], explored: null }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  const result = await runStep({ skill: "hunt", mob: "cow", drop: "beef", count: 1 }, contextFor(runtime, { herds: () => [herd] }));
+  assert.deepEqual(result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 12 -16, 20 blocks away, 14 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 5: a step whose action answered is never read as stopped because the agent set it aside after the answer.
+const aborts = (controller: AbortController) => () => controller.abort();
+
+test("once: an answer that settled succeeded while the signal aborted is done, a cancelled one is stopped", async () => {
+  const answered = new FakeRuntime();
+  const during = new AbortController();
+  answered.succeedNext.eat_food = { result: { status: "succeeded" }, effect: aborts(during) };
+  assert.deepEqual(await runStep({ skill: "eat", food: "bread" }, contextFor(answered, { signal: during.signal })), { status: "done", detail: "ate bread" });
+  const before = new AbortController();
+  before.abort();
+  assert.deepEqual(await runStep({ skill: "eat", food: "bread" }, contextFor(new FakeRuntime(), { signal: before.signal })), { status: "stopped" });
+});
+
+test("once: a partial answer is part done", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.eat_food = { status: "partial", error: "[EAT_INCOMPLETE] half" };
+  assert.deepEqual(await runStep({ skill: "eat", food: "bread" }, contextFor(runtime)), { status: "done", partly: true, detail: "part done: [EAT_INCOMPLETE] half" });
+});
+
+test("go_to with y: a walk that answered succeeded while the signal aborted is done, a cancelled one is stopped", async () => {
+  const answered = new FakeRuntime();
+  const during = new AbortController();
+  answered.succeedNext.navigate = { result: { status: "succeeded" }, effect: aborts(during) };
+  assert.deepEqual(await runStep({ skill: "go_to", x: 12, y: 60, z: 2 }, contextFor(answered, { signal: during.signal })), { status: "done", detail: "reached x=12 y=60 z=2" });
+  const before = new AbortController();
+  before.abort();
+  assert.deepEqual(await runStep({ skill: "go_to", x: 12, y: 60, z: 2 }, contextFor(new FakeRuntime(), { signal: before.signal })), { status: "stopped" });
+});
+
+test("collect_block: an answer read after the stop is done; partial is part done; failed stays failed", async () => {
+  const stopped = new FakeRuntime();
+  const during = new AbortController();
+  stopped.succeedNext.collect_block = { result: { status: "succeeded" }, effect: aborts(during) };
+  assert.deepEqual(await runStep({ skill: "collect_block", block: "oak_log", count: 2 }, contextFor(stopped, { signal: during.signal })), { status: "done", detail: "collected 2 oak_log" });
+  const part = new FakeRuntime();
+  part.failNext.collect_block = { status: "partial", error: "[COLLECT_SHORT] got 1 of 2" };
+  assert.deepEqual(await runStep({ skill: "collect_block", block: "oak_log", count: 2 }, contextFor(part)), { status: "done", partly: true, detail: "part done: [COLLECT_SHORT] got 1 of 2" });
+  const failed = new FakeRuntime();
+  failed.failNext.collect_block = { error: "[COLLECT_NO_BLOCK] none" };
+  assert.equal((await runStep({ skill: "collect_block", block: "oak_log", count: 2 }, contextFor(failed))).status, "failed");
+});
+
+test("recover_items: a partial pickup that gained a piece of gear still wears it, and says part done", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedEffects.equip = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [], gearBetter: [] }; };
+  const error = "[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.";
+  runtime.failNext.pick_up_items = { status: "partial", error, effect: () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_chestplate", count: 1 }], gearBetter: [chestplateGained] }; } };
+  const result = await runStep({ skill: "recover_items" }, contextFor(runtime));
+  assert.deepEqual(result, { status: "done", partly: true, detail: `part done: ${error}; wore iron_chestplate` });
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 1);
+});
+
+test("recover_items: a pickup that answered succeeded while the signal aborted is done and wears nothing", async () => {
+  const runtime = new FakeRuntime();
+  const during = new AbortController();
+  runtime.succeedNext.pick_up_items = { result: { status: "succeeded" }, effect: () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_chestplate", count: 1 }], gearBetter: [chestplateGained] }; during.abort(); } };
+  const result = await runStep({ skill: "recover_items" }, contextFor(runtime, { signal: during.signal }));
+  assert.equal(result.status, "done");
   assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
 });

@@ -1,13 +1,63 @@
 // The step schema, its words and its skill lines: the build templates and their registry, and the skills' usage lines.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 import { describeStep, describeStepError, SKILL_NAMES, SKILL_TRAITS, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { PEN_SIZES, planPen } from "./building/pen.ts";
 import { STRUCTURE_IDS } from "./building/structures.ts";
 import { TEMPLATES, templateFor, type Template } from "./building/templates.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { CHEST_FETCH_RANGE } from "./gathering/limits.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
+
+test("the get_items line names the word food and is no longer than it was before it did (plan 2026-12-16-l6-food-first Task 2)", () => {
+  const usage = skillUsage("get_items", "europe");
+  assert.ok(usage.includes('item "food" gets the nearest food there is'), usage);
+  assert.ok(usage.length <= 638, `${usage.length} characters, 638 before the food clause: ${usage}`);
+});
+
+test("farm takes a place and no coordinates (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  const coordinates = { skill: "farm", crop: "wheat_seeds", x: 1 };
+  assert.equal(stepSchema.safeParse(coordinates).success, false);
+  assert.match(describeStepError(coordinates, stepSchema.safeParse(coordinates).error!), /farm takes only: "crop", "size", "grow", "beside", "side"/u);
+  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "home", side: "east" }), { skill: "farm", crop: "wheat_seeds", beside: "home", side: "east" });
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "pen 1" }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", side: "south" }).success, true);
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", size: 5, beside: "home", side: "east" }), "farm wheat_seeds (5x5) beside home east");
+});
+
+test("pen build takes beside and side; pen release with beside is refused naming it (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "build", size: 5, beside: "home", side: "south" }), { skill: "pen", do: "build", size: 5, beside: "home", side: "south" });
+  assert.equal(describeStep({ skill: "pen", do: "build", size: 5, beside: "home", side: "south" }), "pen build size 5 beside home south");
+  const release = stepSchema.safeParse({ skill: "pen", do: "release", beside: "home" });
+  assert.equal(release.success, false);
+  assert.match(release.error?.issues.map((issue) => issue.message).join("; ") ?? "", /remove beside/u);
+});
+
+test("a direction that is no plot side is refused naming the 8 (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  const behind = stepSchema.safeParse({ skill: "farm", side: "behind" });
+  assert.equal(behind.success, false);
+  const message = behind.error?.issues.map((issue) => issue.message).join(" ") ?? "";
+  for (const side of ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]) assert.match(message, new RegExp(side, "u"));
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, side: "behind" }).success, false);
+});
+
+test("a beside name is 1 to 24 characters (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(25) }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(24) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x" }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "home\nfront" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, beside: "pen\t1" }).success, false);
+});
+
+test("protect_area needs a player and takes no coordinates (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", label: "home" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Ayla", label: "home" }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Ayla", label: "home", x: 1, y: 64, z: 2 }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Ayla", label: "home", radius: 8 }).success, false);
+});
 
 /** The templates of two families, as a fixture registry: two of the medieval persona's own, one of another family. */
 const fixture: ReadonlyMap<string, Template> = new Map(["medieval-small", "rustic-small", "japanese-small"].map((id) => [id, templateFor(id)!]));
@@ -281,16 +331,32 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("craft_item").includes("at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it)"), usage("craft_item"));
   assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
-  // The size is a choice, never a literal the model copies (set 55 B1: 142 of 142 farm steps asked 9x9 from `"size":9`).
-  assert.ok(usage("farm").includes('"size":<3|5|7|9>}'), usage("farm"));
-  assert.doesNotMatch(usage("farm"), /"size":\d/u);
-  // What each size needs, from size x size - 1 cells (the middle is water), so the model picks by what it carries.
-  assert.ok(usage("farm").includes("(size 3, 5, 7 or 9, plants 8, 24, 48 or 80 of the crop item)"), usage("farm"));
+  // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
+  // The template holds the crop alone (plan 2026-12-22-one-farm-per-order a2 Task a2-1): a template with "beside" and "side" was copied by a step that meant to tend.
+  assert.equal(usage("farm").length, 672, usage("farm"));
+  assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot|<plot>|<direction>/u);
+  assert.ok(usage("farm").startsWith('{"skill":"farm","crop":"<item to plant>"}  '), usage("farm"));
+  assert.ok(usage("farm").includes('within 8 blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2")'), usage("farm"));
+  assert.ok(usage("farm").endsWith('takes "beside" and "side" of a place of the room line'), usage("farm"));
 });
 
-test("a farm step with a string size is refused", () => {
+test("a farm step with a string size is refused, a size of 4 is refused and 5 kept, and no size is kept absent (spec D6)", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: "5" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: 4 }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: 5 }).success, true);
+  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds" }), { skill: "farm", crop: "wheat_seeds" });
+});
+
+test("a farm step takes grow false only: tend without growing, and grow true or \"no\" is refused (spec D6)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", grow: false }), { skill: "farm", crop: "wheat_seeds", grow: false });
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", grow: true }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", grow: "no" }).success, false);
+});
+
+test("describeStep names a farm's size only when the step gives one, and says only tend with grow false (spec D6)", () => {
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds" }), "farm wheat_seeds");
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", size: 9 }), "farm wheat_seeds (9x9)");
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", grow: false }), "farm wheat_seeds (only tend)");
 });
 
 test("build takes its materials as a role map or as a list of one to six blocks", () => {
@@ -354,7 +420,149 @@ test("the get_items line says it first takes from the chests the bot knows withi
 });
 
 test("the store_items line says what the code does, in the spec's words", () => {
-  assert.equal(skillUsage("store_items", "europe"), '{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home');
+  assert.equal(skillUsage("store_items", "europe"),'{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot');
+});
+
+test("use_on takes an animal and an item, refuses any other field, is a listed skill and is described (plan 2026-12-14-animal-farm-shearing f4)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "use_on", animal: "sheep", item: "shears" }), { skill: "use_on", animal: "sheep", item: "shears" });
+  for (const bad of [{ skill: "use_on" }, { skill: "use_on", animal: "sheep" }, { skill: "use_on", item: "shears" }, { skill: "use_on", animal: "Sheep", item: "shears" }, { skill: "use_on", animal: "sheep", item: "shears", count: 2 }, { skill: "use_on", animal: "sheep", item: "shears", within: {} }]) {
+    assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.ok((SKILL_NAMES as readonly string[]).includes("use_on"));
+  assert.deepEqual(SKILL_TRAITS.use_on, {});
+  assert.equal(describeStep({ skill: "use_on", animal: "sheep", item: "shears" }), "use shears on sheep");
+});
+
+test("the use_on line is the plan's exact words: a fact about the call, no advice", () => {
+  const usage = skillUsage("use_on", "europe");
+  assert.equal(usage, '{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours');});
+
+test("a breed step parses an animal and an optional food, refuses any other field, is a listed skill and describes itself (plan 2026-12-14-animal-breeding Task 10)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow" }), { skill: "breed", animal: "cow" });
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow", food: "wheat" }), { skill: "breed", animal: "cow", food: "wheat" });
+  for (const bad of [{ skill: "breed" }, { skill: "breed", food: "wheat" }, { skill: "breed", animal: "Cow" }, { skill: "breed", animal: "cow", count: 2 }, { skill: "breed", animal: "cow", within: {} }]) {
+    assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.ok((SKILL_NAMES as readonly string[]).includes("breed"));
+  assert.deepEqual(SKILL_TRAITS.breed, {});
+  assert.equal(describeStep({ skill: "breed", animal: "cow" }), "breed cow");
+  assert.equal(describeStep({ skill: "breed", animal: "cow", food: "wheat" }), "breed cow with wheat");
+});
+
+test("a breed step takes in:\"pen\" (the pen's own animals), refuses any other place, and describes it (plan 2026-12-19-l6-review-b-fixes Task 10, s1 F1)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow", in: "pen" }), { skill: "breed", animal: "cow", in: "pen" });
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow", food: "wheat", in: "pen" }), { skill: "breed", animal: "cow", food: "wheat", in: "pen" });
+  for (const bad of [{ skill: "breed", animal: "cow", in: "wall" }, { skill: "breed", animal: "cow", in: "" }, { skill: "breed", animal: "cow", in: null }]) {
+    assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.equal(describeStep({ skill: "breed", animal: "cow", in: "pen" }), "breed cow in the pen");
+  assert.equal(describeStep({ skill: "breed", animal: "cow", food: "wheat", in: "pen" }), "breed cow with wheat in the pen");
+});
+
+test("the breed line is the plan's exact words (its prompt placement is asserted in llm-mind-budget.test.ts)", () => {
+  assert.equal(
+    skillUsage("breed", "europe"),
+    '{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you',
+  );
+});
+
+test("the farm line has no item names and no ripening clause (the room the breed line takes; plan 2026-12-14-animal-breeding Task 10)", () => {
+  const usage = skillUsage("farm", "europe");
+  assert.ok(usage.includes("tilled and planted with the crop item;"), usage);
+  // Plan 2026-12-20-farm-by-home-a2 Task T3: a harvest is planted from its seed, so the line asks for one or more carried, not a harvest.
+  assert.ok(usage.includes("needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket"), usage);
+  for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
+  // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.
+  assert.ok(usage.includes("on a plot touching your land:"), usage);
+  // Plan 2026-12-22-one-farm-per-order Task 1 step 5: no size of the plot, and no line offers "none" (the schema reads it as not given).
+  assert.doesNotMatch(usage, /13 x 13|none/u);
+});
+
+test("\"none\" in beside or side of farm and pen reads as not given; any other side is still refused (plan 2026-12-22-one-farm-per-order Task 1 step 1)", () => {
+  const farm = stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "farm 1", side: "none" });
+  assert.ok(farm.skill === "farm");
+  assert.equal(farm.beside, "farm 1");
+  assert.equal(farm.side, undefined);
+  const bare = stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "none" });
+  assert.ok(bare.skill === "farm");
+  assert.equal(bare.beside, undefined);
+  const pen = stepSchema.parse({ skill: "pen", do: "build", size: 5, beside: "none", side: "north" });
+  assert.ok(pen.skill === "pen");
+  assert.equal(pen.beside, undefined);
+  assert.equal(pen.side, "north");
+  assert.equal(stepSchema.safeParse({ skill: "farm", side: "up" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, side: "up" }).success, false);
+});
+
+test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {
+  const usage = skillUsage("pen", "europe");
+  // Plan 2026-12-19-animal-farm-pen-a4 f2: one form per `do` (the line was 255 characters, plan 2026-12-14-animal-farm-herd e5 with `bring`).
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and 2 gates you carry ("animal":"<id>": the pen for that kind only); {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
+  // Plan 2026-12-22-one-farm-per-order-a2 task a2-8: how a pen of one kind is asked stands on the line, not in the built
+  // pen's answer. "the pen", not "a new pen": with that kind's pen standing the same step mends it.
+  assert.equal(`- ${usage}`.length, 496);
+  for (const [step, told] of [
+    [{ skill: "pen", do: "bring", animal: "cow" }, "pen bring cow"],
+    [{ skill: "pen", do: "cull", animal: "cow", keep: 2 }, "pen cull cow keep 2"],
+    [{ skill: "pen", do: "cull", animal: "cow" }, "pen cull cow"],
+    [{ skill: "pen", do: "build", size: 5 }, "pen build size 5"],
+    [{ skill: "pen", do: "release" }, "release your pen"],
+  ] as const) assert.equal(describeStep(step), told);
+  const persona = testPersona();
+  assert.ok(workSystemPrompt(persona, false, false, true, false, { pen: true }).includes(`- ${usage}`), "pen offered: the line");
+  assert.ok(!workSystemPrompt(persona, false, false, true, false, { pen: false }).includes(usage), "pen not offered: no line");
+});
+
+test("the pen line names the gates a new pen takes (plan 2026-12-19-l6-review-b-fixes Task 13, s2 S2)", () => {
+  const gates = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).gates.length;
+  const usage = skillUsage("pen", "europe");
+  assert.ok(usage.includes(`from fences and ${gates} gates you carry (`), usage);
+});
+
+test("a refused pen step names the fields to drop or the field it needs (plan 2026-12-19-animal-farm-pen-a4 f1)", () => {
+  const cases: readonly (readonly [Record<string, unknown>, string])[] = [
+    [{ skill: "pen", do: "build", animal: "cow", size: 5, keep: 1 }, "pen build takes size (5-9), beside, side, animal only: remove keep"],
+    [{ skill: "pen", do: "bring", animal: "cow", size: 3 }, "pen bring takes animal only: remove size"],
+    [{ skill: "pen", do: "cull", animal: "cow", size: 3 }, "pen cull takes animal, keep only: remove size"],
+    [{ skill: "pen", do: "release", animal: "cow", size: 5 }, "pen release takes animal only: remove size"],
+    [{ skill: "pen", do: "build" }, "pen build needs size (5-9)"],
+  ];
+  for (const [raw, line] of cases) {
+    const parsed = stepSchema.safeParse(raw);
+    assert.equal(parsed.success, false, JSON.stringify(raw));
+    const text = describeStepError(raw, parsed.error!);
+    assert.ok(text.split("\n").some((row) => row.replace(/^✖ /u, "") === line), `${JSON.stringify(raw)} -> ${text}`);
+  }
+  const buildRefusal = describeStepError({ skill: "pen", do: "build", animal: "cow", size: 5, keep: 1 }, stepSchema.safeParse({ skill: "pen", do: "build", animal: "cow", size: 5, keep: 1 }).error!);
+  for (const other of ["cull", "bring", "release"]) assert.ok(!buildRefusal.includes(other), `${other} in: ${buildRefusal}`);
+  // The accepted forms keep their old shape (the refine's rules, now in PEN_FORMS).
+  for (const ok of [{ skill: "pen", do: "build", size: 5 }, { skill: "pen", do: "bring", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow", keep: 2 }, { skill: "pen", do: "release" }]) {
+    assert.equal(stepSchema.safeParse(ok).success, true, JSON.stringify(ok));
+  }
+});
+
+test("build and release take a kind; their words name it (plan 2026-12-21-several-pens Task 4a, rows j and l)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "build", size: 5, animal: "cow" }), { skill: "pen", do: "build", size: 5, animal: "cow" });
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "release", animal: "cow" }), { skill: "pen", do: "release", animal: "cow" });
+  assert.equal(describeStep({ skill: "pen", do: "build", size: 5, animal: "cow" }), "pen build size 5 animal cow");
+  assert.equal(describeStep({ skill: "pen", do: "release", animal: "cow" }), "release your cow pen");
+  assert.equal(describeStep({ skill: "pen", do: "release" }), "release your pen");
+  // Plan a6 p2: the offer starts at the smallest size a bring can use (5): sizes 3 and 4 hold no animal and are refused, as is 10.
+  for (const size of [3, 4, 10]) assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size }).success, false, `size ${size}`);
+});
+
+test("a refused field whose value is a skill name says that skill: its line when offered, else that it is not offered now (plan 2026-12-19-animal-farm-pen-a4 f3)", () => {
+  const penLine = skillUsage("pen", "europe");
+  const offered = new Map<string, string>([["pen", penLine]]);
+  const pen = { skill: "build", structure: "pen", size: "3" };
+  const penError = stepSchema.safeParse(pen).error!;
+  assert.match(describeStepError(pen, penError, offered), new RegExp(`pen is a skill: ${penLine.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "u"));
+  assert.match(describeStepError(pen, penError), /pen is a skill that is not offered now: pick one of the listed skills$/u);
+  // A value that is no skill name keeps the old text exactly.
+  const castle = { skill: "build", structure: "castle" };
+  const castleError = stepSchema.safeParse(castle).error!;
+  assert.equal(describeStepError(castle, castleError, offered), z.prettifyError(castleError));
+  assert.equal(describeStepError(castle, castleError), z.prettifyError(castleError));
 });
 
 // Plan 2026-12-05-pvp-by-relationship-w2 T1: the two fight steps over the runtime's `fight_player` and `call_off_fight`.

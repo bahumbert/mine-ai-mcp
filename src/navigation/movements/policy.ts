@@ -138,6 +138,12 @@ export interface MovementPolicy {
   readonly allowDownward: boolean;
   readonly maximumDrop: number;
   readonly maximumBucketDrop?: number;
+  /**
+   * Block state ids no route lands on from above or by a jump: farmland, whose landing tramples the crop it holds. The
+   * production policy fills it with every farmland state unless its caller allows the landing (`farmlandLanding`). A
+   * run whose search finds no route because of it empties it for its one last resort (`FarmlandLastResort`).
+   */
+  readonly noLandingOn: ReadonlySet<number>;
   /** One last-resort dry fall, armed only after an escape's ordinary searches fail. */
   readonly hurtingDrop?: { readonly budget: number; readonly rule: FallRule } | null;
   /** The body's current health margin and fall attributes, re-read before takeoff. */
@@ -239,6 +245,7 @@ export function createMovementPolicy(overrides: Partial<MovementPolicy> = {}): M
         return confirmed.kind === "prohibited" ? { decision: confirmed, tool: priced.tool } : priced;
       }));
   const base: MovementPolicy = {
+    noLandingOn: new Set(),
     allowDigging: true,
     // Keep this on. Every placement is already gated on `remainingScaffolds`,
     // which callers recount from the live inventory on each observation, so an

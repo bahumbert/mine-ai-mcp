@@ -4,15 +4,17 @@ import * as fs from "node:fs/promises";
 import { z } from "zod";
 import type { CombatDecision } from "../survival/control/combat/contract.js";
 
-import type { Bot } from "mineflayer";
+import type { Bot, BotEvents } from "mineflayer";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import type { Worker } from "node:worker_threads";
 import { Vec3 } from "vec3";
 import { readRecentEventsResultSchema } from "../actions/read-recent-events/contract.js";
 import * as incidentLog from "../bot-data/incident-log.js";
 import { memoryIncidentWriter } from "../test-support/incident-writer.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
+import { ActionRunner } from "../session/action-runner.js";
 import { CombatExecution, combatExecutionSnapshotSchema } from "../survival/control/combat/execution.js";
 import { engagingCombat } from "../test-support/combat.js";
 import { PEER_REGION_REFRESH_MS } from "../bot-data/peer-regions.js";
@@ -25,9 +27,24 @@ import { serverPacedWallMs } from "../world/world-age.js";
 import { readProtectedRegions } from "../world/protected-regions.js";
 import { readSignClaims } from "../world/claim-provider.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
+import { commitGate, tmpfsDirectory } from "../test-support/bot-data.js";
 import { DEFAULT_SIGN_SETTINGS } from "./sign-watch.js";
 import { captureStderr } from "../test-support/stderr.js";
-import { readSqlQuery } from "../bot-data/index.js";
+import { SqlBotData, querySqlQuery } from "../bot-data/index.js";
+import type { SqlBotDataOpenOptions } from "../bot-data/sql-bot-data.js";
+import { ridersOf } from "../actions/navigate/vehicle-sync.js";
+import { loadOpenExecutionsOp } from "../bot-data/operations/executions.js";
+import {
+  chunkScannedAtOperation,
+  frontierStartOperation,
+  legacyFrontierBatchOperation,
+  legacyFrontierEndOperation,
+  legacyFrontierForgetOperation,
+  legacyFrontierLeftOperation,
+  legacyFrontierUpsertOperation,
+} from "../bot-data/operations/frontier.js";
+import { dataVersionOp, readSignMemoryOp } from "../bot-data/operations/places.js";
+import { installMinecraftKnowledgeOp } from "../bot-data/minecraft-knowledge.js";
 import { unreadEventsPageQuery } from "../actions/read-recent-events/read-recent-events.js";
 import { caveReader } from "../world/cave.js";
 
@@ -191,9 +208,9 @@ for (const ending of ["close", "disconnect", "end"] as const) {
     assert.equal(runtime.close(), closing);
     await closing;
     const data = stores.open(worldId, scope);
-    const caveEvents = () => readSqlQuery(data, unreadEventsPageQuery.bind({ botId: bot.username, readThroughEventId: 0, limit: 100 }))
+    const caveEvents = async () => (await querySqlQuery(data, unreadEventsPageQuery.bind({ botId: bot.username, readThroughEventId: 0, limit: 100 })))
       .filter(event => event.type.startsWith("cave_"));
-    assert.deepEqual(caveEvents().map(event => event.type), ["cave_entered", "cave_left"]);
+    assert.deepEqual((await caveEvents()).map(event => event.type), ["cave_entered", "cave_left"]);
     for (const event of ["death", "spawn", "respawn", "forcedMove"]) assert.equal(added(event), 0, event);
     assert.equal(clock.pendingGlobalTimers(), timers);
     world.setCell(new Vec3(0, 70, 0), "air");
@@ -201,11 +218,213 @@ for (const ending of ["close", "disconnect", "end"] as const) {
     bot.emit("forcedMove");
     bot.emit("spawn");
     await clock.advance(10_000);
-    assert.deepEqual(caveEvents().map(event => event.type), ["cave_entered", "cave_left"]);
+    assert.deepEqual((await caveEvents()).map(event => event.type), ["cave_entered", "cave_left"]);
     assert.equal(clock.pendingGlobalTimers(), timers);
     assert.equal(stderr.some(line => line.includes("cave-watch")), false, "no writes attempted through the closed runtime store");
   });
 }
+
+test("a runtime on a persistent tmpfs store starts, answers view_status and query_bot_data, and stops", async (t) => {
+  const stores = persistentBotData(t, { directory: tmpfsDirectory() });
+  const runtime = await createMinecraftRuntime(runtimeBot(), {
+    botData: {
+      storage: { kind: "persistent", root: stores.root },
+      identity: { worldId: "persistent-tmpfs", scope: { kind: "bot", botId: "runtime-bot" } },
+    },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  assert.equal(runtime.status().botData.diagnostics.executor, "worker");
+  const view = runtime.actions.find(action => action.name === "view_status")!;
+  assert.ok((await runtime.run(view, {})).result);
+  const query = runtime.actions.find(action => action.name === "query_bot_data")!;
+  const catalog = await runtime.run(query, {
+    sql: "SELECT action_name, query_id FROM knowledge.action_queries ORDER BY action_name, query_id",
+  });
+  const answer = catalog.result as { status: string; query?: { rows: unknown[] } };
+  assert.equal(answer.status, "succeeded");
+  assert.ok(answer.query && answer.query.rows.length > 0);
+  await runtime.close();
+  assert.equal(
+    (runtime.status().botData.diagnostics as { state?: string }).state,
+    "closed",
+    "close waits for the store's worker to close",
+  );
+});
+
+for (const failing of [
+  { name: "open-record read", operation: loadOpenExecutionsOp.name, message: "open read failed" },
+  { name: "knowledge install", operation: installMinecraftKnowledgeOp.name, message: "knowledge install failed" },
+]) {
+  test(`a failed ${failing.name} attaches no listener and schedules no timer`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot } = createFakeBot({ clock, groundY: 63 });
+    bot.setMaxListeners(40);
+    const added = listenersAddedSince(bot);
+    const timers = clock.pendingGlobalTimers();
+    const run = SqlBotData.prototype.run;
+    t.mock.method(SqlBotData.prototype, "run", function (this: SqlBotData, operation: Parameters<typeof run>[0], args: Parameters<typeof run>[1]) {
+      if (operation.name === failing.operation) return Promise.reject(new Error(failing.message));
+      return run.call(this, operation, args);
+    });
+    await assert.rejects(createMinecraftRuntime(bot, {
+      botData: { storage: { kind: "temporary" }, identity: { worldId: "start-read-failed", scope: { kind: "bot", botId: "bot" } } },
+      createCombatController: () => combatController,
+    }), new RegExp(failing.message));
+    for (const event of ["end", "physicsTick", "chat", "death"]) assert.equal(added(event), 0, event);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+  });
+}
+
+test("no store call is awaited after the first listener, except the frontier's start", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock, groundY: 63 });
+  bot.setMaxListeners(40);
+  const order: string[] = [];
+  const on = bot.on.bind(bot);
+  bot.on = ((eventName: keyof BotEvents, listener: (...args: never[]) => void) => {
+    order.push(`listener ${eventName}`);
+    return on(eventName, listener);
+  }) as typeof bot.on;
+  const run = SqlBotData.prototype.run;
+  const post = SqlBotData.prototype.post;
+  let posting = false;
+  t.mock.method(SqlBotData.prototype, "run", function (this: SqlBotData, operation: Parameters<typeof run>[0], args: Parameters<typeof run>[1]) {
+    if (!posting) order.push(`store ${operation.name}`);
+    return run.call(this, operation, args);
+  });
+  // A posted call is not awaited: its run is not a store call the start waits for.
+  t.mock.method(SqlBotData.prototype, "post", function (this: SqlBotData, operation: Parameters<typeof post>[0], args: Parameters<typeof post>[1]) {
+    posting = true;
+    try { post.call(this, operation, args); } finally { posting = false; }
+  });
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "store-order", scope: { kind: "bot", botId: "bot" } } },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  // Before the store's reads only what records an event the server says once is attached (before the store opens).
+  // `chat:localChat` is main's recorder of a Localized Chat line (`player-events.ts`).
+  const recorders = new Set(["chat", "chat:localChat", "whisper", "death", "spawn", "health", "respawn", "forcedMove", "entityGone", "heldItemChanged"]
+    .map((event) => `listener ${event}`));
+  // The first listener of anything that acts, or watches for an action.
+  const firstListener = order.findIndex((entry) => entry.startsWith("listener ") && !recorders.has(entry));
+  const early = order.slice(0, order.findIndex((entry) => entry.startsWith("store ")));
+  assert.deepEqual(early.filter((entry) => !recorders.has(entry)), [], "nothing that acts attaches before the store's reads");
+  assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) >= 0, "the knowledge install is a store call");
+  assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) < firstListener, "before anything acts");
+  // The frontier's start, and the chunk recorder's read of a chunk's last scan: `ChunkRecorder.remember` issues that read
+  // synchronously, not awaited, both from chunk-load listeners and from the spawn-ring loop in `attachSessionFrontier`, so it
+  // is not a start-up await. The move of the old per-bot frontier into the world file runs in the background, and the
+  // sign watch's scan asks whether the stored signs changed without waiting: neither is a start-up await. Every other
+  // store call after the first listener fails this test. (The stored-flag recheck this list once named is gone: the
+  // world file's view computes the frontier.)
+  const allowed = new Set([
+    frontierStartOperation.name, chunkScannedAtOperation.name,
+    legacyFrontierLeftOperation.name, legacyFrontierBatchOperation.name, legacyFrontierUpsertOperation.name,
+    legacyFrontierForgetOperation.name, legacyFrontierEndOperation.name,
+    dataVersionOp.name, readSignMemoryOp.name,
+  ]);
+  const lateAwaited = order.slice(firstListener).filter((entry) => entry.startsWith("store ") && !allowed.has(entry.slice("store ".length)));
+  assert.deepEqual(lateAwaited, []);
+});
+
+test("a store worker that dies under a running bot fails that action, frees the body, and the next actions work", async (t) => {
+  captureStderr(t);
+  const workers: Worker[] = [];
+  let store: SqlBotData | undefined;
+  const open = SqlBotData.open;
+  t.mock.method(SqlBotData, "open", async (options: SqlBotDataOpenOptions) => {
+    store = await open.call(SqlBotData, { ...options, onWorker: (worker: Worker) => workers.push(worker) });
+    return store;
+  });
+  const gate = commitGate();
+  const stores = persistentBotData(t, { directory: tmpfsDirectory() });
+  const runtime = await createMinecraftRuntime(runtimeBot(), {
+    botData: {
+      storage: { kind: "persistent", root: stores.root },
+      identity: { worldId: "worker-death", scope: { kind: "bot", botId: "runtime-bot" } },
+      commitHold: gate.commitHold,
+    },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  const action = (name: string) => runtime.actions.find((candidate) => candidate.name === name)!;
+  const query = async (sql: string) =>
+    (await runtime.run(action("query_bot_data"), { sql })).result as { status: string; query?: { rows: unknown[] } };
+  const knowledge = "SELECT (SELECT count(*) FROM knowledge.blocks) AS blocks, (SELECT count(*) FROM knowledge.action_queries) AS queries";
+  const before = await query(knowledge);
+  assert.equal(before.status, "succeeded");
+  gate.arm();
+  const saving = runtime.run(action("note_save"), { note: "lost note", context: "the worker dies" });
+  const restarted = new Promise<void>((resolve) => store!.on("restarted", resolve));
+  await gate.killHeld(workers[0]!);
+
+  const lost = await saving;
+  assert.equal(lost.result.status, "failed");
+  assert.match((lost.result as { error?: string }).error ?? "", /bot-data worker lost.*may or may not have been saved; check what is already done before you call it again/);
+  assert.equal(runtime.status().busy, false, "the body is free");
+
+  await restarted;
+  const saved = await runtime.run(action("note_save"), { note: "next note", context: "after the restart" });
+  assert.equal(saved.result.status, "succeeded");
+  assert.deepEqual((await query("SELECT note FROM notes")).query?.rows, [["next note"]]);
+  assert.deepEqual((await query(knowledge)).query?.rows, before.query?.rows, "the replacement has the knowledge and the catalog");
+  assert.equal((runtime.status().botData.diagnostics as { state?: string }).state, "running");
+  assert.equal(workers.length, 2);
+});
+
+test("what the server says only once while the store is still opening is kept", async (t) => {
+  const bot = runtimeBot();
+  const open = SqlBotData.open;
+  const run = SqlBotData.prototype.run;
+  t.mock.method(SqlBotData, "open", async (options: SqlBotDataOpenOptions) => {
+    bot.emit("chat", "Steve", "during the open", null, {} as never, null);
+    bot.emit("death");
+    bot._client.emit("set_passengers", { entityId: 41, passengers: [7] });
+    // Entity status 49: the head slot's item broke (LivingEntity.handleEntityEvent).
+    bot._client.emit("entity_status", { entityId: bot.entity.id, entityStatus: 49 });
+    return open.call(SqlBotData, options);
+  });
+  t.mock.method(SqlBotData.prototype, "run", function (this: SqlBotData, operation: Parameters<typeof run>[0], args: Parameters<typeof run>[1]) {
+    if (operation.name === installMinecraftKnowledgeOp.name) bot.emit("whisper", "Alex", "during the reads", null, {} as never, null);
+    return run.call(this, operation, args);
+  });
+  const stores = persistentBotData(t, { directory: tmpfsDirectory() });
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: {
+      storage: { kind: "persistent", root: stores.root },
+      identity: { worldId: "start-window", scope: { kind: "bot", botId: "runtime-bot" } },
+    },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  const read = runtime.actions.find((candidate) => candidate.name === "read_recent_events")!;
+  const { events } = readRecentEventsResultSchema.parse((await runtime.run(read, {})).result);
+  assert.deepEqual(
+    events.map((event) => [event.type, event.type === "player_message" ? event.payload.message : ""]),
+    [["player_message", "during the open"], ["player_death", ""], ["equipment_broken", ""], ["player_message", "during the reads"]],
+  );
+  assert.deepEqual(ridersOf(bot, 41), [7]);
+});
+
+test("a store that does not open leaves no listener for what was to be kept", async (t) => {
+  const bot = runtimeBot();
+  const slotListeners = bot.inventory.listenerCount("updateSlot");
+  t.mock.method(SqlBotData, "open", () => Promise.reject(new Error("open failed")));
+  const packets = listenersAddedSince(bot._client);
+  await assert.rejects(createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "open-failed", scope: { kind: "bot", botId: "bot" } } },
+    createCombatController: () => combatController,
+  }), /open failed/);
+  for (const event of ["set_passengers", "death_combat_event", "entity_status"]) assert.equal(packets(event), 0, event);
+  for (const event of ["chat", "whisper", "death", "health", "respawn", "spawn", "forcedMove", "entityGone", "heldItemChanged"]) {
+    assert.equal(added(bot, event), 0, event);
+  }
+  assert.equal(bot.inventory.listenerCount("updateSlot"), slotListeners);
+});
 
 test("temporary incident folders are removed after close without affecting another runtime", async () => {
   const options = {
@@ -481,7 +700,7 @@ test("Mineflayer end captures the foreground request and still fails a nonsettli
     const query = runtime.actions.find((action) => action.name === "query_bot_data");
     assert.ok(query);
     assert.equal(query.begin, undefined);
-    const requestId = runtime.recordActionRequest({
+    const requestId = await runtime.recordActionRequest({
       actionName: query.name,
       rationale: "Prove disconnect correlation",
       requestedAt: new Date().toISOString(),
@@ -506,21 +725,21 @@ test("Mineflayer end captures the foreground request and still fails a nonsettli
     );
     await entered;
     // An information call can overlap the foreground request without owning its incident.
-    const informationId = runtime.recordActionRequest({
+    const informationId = await runtime.recordActionRequest({
       actionName: query.name,
       rationale: "Observe during work",
       requestedAt: new Date().toISOString(),
       request: {},
     });
     assert.equal((await runtime.run(query, { sql: "SELECT 1" }, undefined, informationId)).result.status, "succeeded");
-    assert.deepEqual(runtime.readRequestIncidents(informationId), []);
+    assert.deepEqual(await runtime.readRequestIncidents(informationId), []);
     bot.emit("physicsTick");
     bot.emit("end", "socketClosed");
     const output = await pending;
     assert.equal(output.result.status, "failed");
     assert.match(output.result.error ?? "", /MINECRAFT_DISCONNECTED.*socketClosed/);
     await runtime.flushIncidents();
-    const incidents = runtime.readRequestIncidents(requestId);
+    const incidents = await runtime.readRequestIncidents(requestId);
     assert.equal(incidents[0]?.requestId, requestId);
     assert.equal(incidents[0]?.trigger, "disconnect");
     assert.equal(incidents[0]?.artifact.kind, "written");
@@ -555,7 +774,7 @@ test("an artifact write failure remains evidence and does not turn successful ga
   const query = runtime.actions.find((action) => action.name === "query_bot_data");
   assert.ok(query);
   assert.equal(query.begin, undefined);
-  const requestId = runtime.recordActionRequest({
+  const requestId = await runtime.recordActionRequest({
     actionName: query.name,
     rationale: "Check persistence failure",
     requestedAt: new Date().toISOString(),
@@ -576,7 +795,7 @@ test("an artifact write failure remains evidence and does not turn successful ga
   );
   assert.equal(output.result.status, "succeeded");
   await runtime.flushIncidents();
-  const incidents = runtime.readRequestIncidents(requestId);
+  const incidents = await runtime.readRequestIncidents(requestId);
   assert.equal(incidents.length, 1);
   assert.equal(incidents[0]?.artifact.kind, "failed");
   const reader = runtime.actions.find((action) => action.name === "read_recent_events");
@@ -684,9 +903,14 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
       "smelt_item",
       "use_bucket",
       "use_container",
+      "use_gate",
+      "use_on_animals",
+      "breed_animals",
+      "lead_animals",
       "view_blocks",
       "view_crafting_requirements",
       "view_item_family",
+      "view_animals",
       "view_smelting_recipes",
       "view_block_drops",
       "view_frontier",
@@ -702,7 +926,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     busy: false,
     activeAction: null,
     owner: "idle",
-    frontier: { observedChunks: 0, pendingChunks: 0, error: null, legacyLeft: 0, legacyImportError: null },
+    frontier: { observedChunks: 0, pendingChunks: 0, error: null, countError: null, legacyLeft: 0, legacyImportError: null },
     incidents: {
       samples: 0,
       recordingMs: 0,
@@ -718,7 +942,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     },
     botData: { persistence: "temporary", scope: "bot", file: null, diagnostics: runtime.status().botData.diagnostics },
   });
-  assert.deepEqual(runtime.notificationSummary(), { unreadCount: 0 });
+  assert.deepEqual(await runtime.notificationSummary(), { unreadCount: 0 });
 
   const queryAction = runtime.actions.find((action) => action.name === "query_bot_data");
   assert.ok(queryAction);
@@ -747,7 +971,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
   });
 
   bot.emit("chat", "Alex", "Hello RuntimeBot", null, {} as never, null);
-  assert.deepEqual(runtime.notificationSummary(), {
+  assert.deepEqual(await runtime.notificationSummary(), {
     unreadCount: 1,
     recentPreview: ["Alex: Hello RuntimeBot"],
     hint: "Use read_recent_events to read and advance through recent events.",
@@ -757,7 +981,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
   assert.ok(sendMessageAction);
   const sent = await runtime.run(sendMessageAction, { message: "Hello Alex" });
   assert.deepEqual(sent.result, { status: "succeeded", message: "Hello Alex" });
-  assert.deepEqual(runtime.notificationSummary(), {
+  assert.deepEqual(await runtime.notificationSummary(), {
     unreadCount: 1,
     recentPreview: ["Alex: Hello RuntimeBot"],
     hint: "Use read_recent_events to read and advance through recent events.",
@@ -935,7 +1159,7 @@ test("recent calls are published with their own arguments and rationale, then th
   });
   t.after(() => runtime.close());
   assert.deepEqual(runtime.recentCalls(), []);
-  const requestId = runtime.recordActionRequest({
+  const requestId = await runtime.recordActionRequest({
     actionName: "navigate",
     rationale: "Walk to the village",
     requestedAt: "2026-09-08T12:00:00.000Z",
@@ -951,7 +1175,7 @@ test("recent calls are published with their own arguments and rationale, then th
     respondedAt: null,
     durationMs: null,
   }]);
-  runtime.recordActionResponse({
+  await runtime.recordActionResponse({
     requestId,
     respondedAt: "2026-09-08T12:00:05.000Z",
     durationMs: 5000,
@@ -972,7 +1196,7 @@ test("recent calls keep the newest first and stay bounded", async (t) => {
   });
   t.after(() => runtime.close());
   for (let call = 0; call < 12; call++) {
-    runtime.recordActionRequest({
+    await runtime.recordActionRequest({
       actionName: `navigate_${call}`,
       rationale: "Keep walking",
       requestedAt: "2026-09-08T12:00:00.000Z",
@@ -1006,12 +1230,16 @@ const tomsPlace = (x: number) => ({
   owner: "Tom", label: `Tom's ${x}`, reason: "test", createdBy: "Tom",
 });
 
-/** A runtime bot on `clock` (installed by the test), over a persistent root where bot "Tom" already holds one region. */
+/**
+ * A runtime bot on `clock` (installed by the test), over a persistent root where bot "Tom" already holds one region.
+ * Region sharing is on (`shareRegions`, the host's `--share-regions`): off, the runtime opens no file of another bot
+ * (`peer-regions.test.ts` "the provider with region sharing on holds the other bots' regions; off, no sibling file is read").
+ */
 async function runtimeBesideTom(t: test.TestContext, clock: ReturnType<typeof createFakeClock>, storage: "persistent" | "temporary") {
   // The runtime's own timers read the globals the test's clock installed.
   const files = persistentBotData(t);
-  const tom = new ProtectedRegionStore(files.open("peer-runtime", { kind: "bot", botId: "Tom" }), "Tom");
-  tom.protect(tomsPlace(200));
+  const tom = await ProtectedRegionStore.open(files.open("peer-runtime", { kind: "bot", botId: "Tom" }), "Tom");
+  await tom.protect(tomsPlace(200));
   const { bot } = createFakeBot({ username: "RuntimeBot", position: new Vec3(0, 64, 0), loadedColumns: [], clock });
   bot.setMaxListeners(40);
   const runtime = await createMinecraftRuntime(bot, {
@@ -1019,9 +1247,18 @@ async function runtimeBesideTom(t: test.TestContext, clock: ReturnType<typeof cr
       storage: storage === "persistent" ? { kind: "persistent", root: files.root } : { kind: "temporary" },
       identity: { worldId: "peer-runtime", scope: { kind: "bot", botId: "RuntimeBot" } },
     },
+    shareRegions: true,
     createCombatController: () => combatController,
   });
   return { bot, runtime, tom };
+}
+
+/**
+ * The refresh reads through the runtime's store, whose answers are not on the mocked timers: one awaited read of the
+ * same store (answered after the reads queued before it) per turn, until `done` or `turns` of them.
+ */
+async function afterStoreAnswers(runtime: { notificationSummary(): Promise<unknown> }, done: () => boolean, turns = 20): Promise<void> {
+  for (let turn = 0; turn < turns && !done(); turn++) await runtime.notificationSummary();
 }
 
 test("the provider returns own and peer regions as one array, the same array until a change", async (t) => {
@@ -1039,13 +1276,15 @@ test("the provider returns own and peer regions as one array, the same array unt
     assert.deepEqual(withOwn.map((region) => [region.heldBy, region.peer]), [["RuntimeBot", false], ["Tom", true]], "own regions first, at once");
     assert.equal(readProtectedRegions(bot), withOwn);
 
-    tom.protect(tomsPlace(300));
+    await tom.protect(tomsPlace(300));
     assert.equal(readProtectedRegions(bot), withOwn, "a peer's new region waits for the next refresh");
     await clock.advance(PEER_REGION_REFRESH_MS + 100);
+    await afterStoreAnswers(runtime, () => readProtectedRegions(bot) !== withOwn);
     const refreshed = readProtectedRegions(bot);
     assert.deepEqual(refreshed.map((region) => region.label), ["mine", "Tom's 200", "Tom's 300"]);
     assert.equal(readProtectedRegions(bot), refreshed);
     await clock.advance(PEER_REGION_REFRESH_MS);
+    await afterStoreAnswers(runtime, () => false, 5);
     assert.equal(readProtectedRegions(bot), refreshed, "nothing changed, so the same array");
   } finally {
     await runtime.close(); // before the clock is restored: closing clears the mocked interval
@@ -1186,3 +1425,58 @@ for (const rate of [20, 10, "stopped"] as const)
     assert.equal(navigateCalls, 1);
     for (const event of ["physicsTick", "end", "chat", "death"]) assert.equal(added(event), 0, event);
   });
+
+test("a changed dimension reaches the runner once, and a repeated game event in the same dimension does not", async (t) => {
+  const original = ActionRunner.prototype.dimensionChanged;
+  const changes: Array<[string, string]> = [];
+  t.mock.method(ActionRunner.prototype, "dimensionChanged", function (this: ActionRunner, from: string, to: string) {
+    changes.push([from, to]);
+    original.call(this, from, to);
+  });
+  const bot = runtimeBot();
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "dimension-runtime-test", scope: { kind: "bot", botId: "RuntimeBot" } } },
+    createCombatController: () => combatController,
+  });
+  t.after(() => runtime.close());
+  bot.game.dimension = "the_nether";
+  bot.emit("game");
+  assert.deepEqual(changes, [["overworld", "the_nether"]]);
+  bot.emit("game");
+  assert.deepEqual(changes, [["overworld", "the_nether"]]);
+  await runtime.close();
+  bot.game.dimension = "the_end";
+  bot.emit("game");
+  assert.deepEqual(changes, [["overworld", "the_nether"]], "no watch is left after the close");
+});
+
+test("an action run leaves an execution record in a captured incident", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "execution-incident-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const requestContext = ActionRunner.prototype.requestContext;
+  let contextReads = 0;
+  t.mock.method(ActionRunner.prototype, "requestContext", function (this: ActionRunner) {
+    contextReads++;
+    return requestContext.call(this);
+  });
+  const bot = runtimeBot();
+  const runtime = await createMinecraftRuntime(bot, {
+    incidents: { directory },
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "execution-incident-test", scope: { kind: "bot", botId: "RuntimeBot" } } },
+    createCombatController: () => combatController,
+  });
+  try {
+    const rawAction = runtime.actions.find((action) => action.name === "raw_action");
+    assert.ok(rawAction);
+    const output = await settleWithPhysics(bot, runtime.run(rawAction, { operation: "control", state: "jump", ticks: 1 }));
+    assert.equal(output.result.status, "succeeded");
+    const capture = await runtime.captureIncident();
+    assert.ok(capture.kind === "completed" && capture.reference.artifact.kind === "written");
+    const records = (await readFile(capture.reference.artifact.path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    const executions = records.filter((record) => record.kind === "execution");
+    assert.ok(executions.some((record) => record.event.owner.bot === "RuntimeBot" && record.event.owner.operation === "raw_action"), "an execution record names the action");
+  } finally { await runtime.close(); }
+  const readsAtClose = contextReads;
+  new ExecutionScope({ bot: "RuntimeBot", operation: "after-close", targetId: null }).progress("decide", "after the close");
+  assert.equal(contextReads, readsAtClose, "no execution is recorded after the close");
+});

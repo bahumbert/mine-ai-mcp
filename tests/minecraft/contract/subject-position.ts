@@ -46,13 +46,16 @@ function holdMotion(bot: ContractSubject["bot"]): Disposable {
   return { [Symbol.dispose]: () => { bot.physicsEnabled = enabled; } };
 }
 
+/** A whole x or z without its decimal is moved to the block's centre by the game's `/tp`. */
+const exactCoordinate = (value: number): string => Number.isInteger(value) ? value.toFixed(1) : String(value);
+
 /** Vanilla places the body with `/tp` and exposes the resulting air and feet through player NBT. */
 export function serverBodyPosition(bot: ContractSubject["bot"], clock: SubjectClock): BodyPosition {
   const reader = createMeasureReader({ bot });
   const commands = ["run data get entity @s Air", ...[0, 1, 2].map((axis) => `run data get entity @s Pos[${axis}] ${POSITION_SCALE}`)];
   return {
     holdBodyStill: () => holdMotion(bot),
-    teleportFeet: (position) => teleportTo(bot, clock, position, () => bot.chat(`/tp @s ${position.x} ${position.y} ${position.z}`)),
+    teleportFeet: (position) => teleportTo(bot, clock, position, () => bot.chat(`/tp @s ${position.toArray().map(exactCoordinate).join(" ")}`)),
     async readBodyOnServer() {
       const readings = await reader.read(commands);
       if (readings.some(({ present, raw }) => !present || !Number.isInteger(raw))) throw new Error("body probe: missing or invalid Air or Pos in the server reply");

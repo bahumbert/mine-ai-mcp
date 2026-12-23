@@ -3,13 +3,19 @@ import test from "node:test";
 import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
+import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js";
 import { watch } from "../test-support/pending.js";
 import { protectedRegion } from "../test-support/protected-region.js";
-import { useItemAt } from "./item-use.js";
+import { useBlockAt, useItemAt } from "./item-use.js";
 import { regionRefusalText, setProtectedRegionsProvider, type ProtectedRegion } from "./protected-regions.js";
 
 /** One client tick, in ms of clock. */
 const TICK_MS = 50;
+
+/** Mineflayer's send step of a block use (`_sendBlockUse`, outside its public types): a test stands it in. */
+function sendBlockUseOf(bot: object): { _sendBlockUse: (block: { name: string }, direction?: { x: number; y: number; z: number }) => void } {
+  return bot as unknown as { _sendBlockUse: (block: { name: string }, direction?: { x: number; y: number; z: number }) => void };
+}
 
 /**
  * A bot that carries `carried` and stands by a water source at (3, 63, 0) over obsidian. The server answers its use of an
@@ -110,7 +116,8 @@ test("a stacked bucket fill is confirmed by a new inventory item while the empty
 test("an item that acts on a block is used on the named face", async () => {
   const { bot, calls, clock, obsidian, stack, target } = usingBot(1, { flint_and_steel: 1 });
   const activated: string[] = [];
-  bot.activateBlock = async (block, face) => {
+  // The block use goes out as Mineflayer's send step, `_sendBlockUse`; the look before it is `useBlockAt`'s own.
+  sendBlockUseOf(bot)._sendBlockUse = (block, face) => {
     activated.push(`${block.name} ${face?.x},${face?.y},${face?.z}`);
     bot.activateItem();
   };
@@ -138,8 +145,8 @@ test("onSent fires once, after the equip and the look, right before the use goes
 
 test("onSent also fires before a use on a block, and not when the look throws or the signal aborts before the send", async () => {
   const onBlock = usingBot(1, { flint_and_steel: 1 });
-  onBlock.bot.activateBlock = async () => {
-    onBlock.calls.push("activateBlock");
+  sendBlockUseOf(onBlock.bot)._sendBlockUse = () => {
+    onBlock.calls.push("sendBlockUse");
   };
   await onBlock.clock.settle(useItemAt(onBlock.bot, {
       item: onBlock.stack("flint_and_steel"),
@@ -149,8 +156,8 @@ test("onSent also fires before a use on a block, and not when the look throws or
       timeoutTicks: 1,
     }), 2 * TICK_MS);
   assert.deepEqual(
-    onBlock.calls.filter((call) => call === "sent" || call === "activateBlock"),
-    ["sent", "activateBlock"],
+    onBlock.calls.filter((call) => call === "sent" || call === "sendBlockUse"),
+    ["sent", "sendBlockUse"],
   );
 
   let sent = 0;
@@ -268,15 +275,19 @@ test("a cancel ends the wait for the use's effect at once when physics has stopp
 
 test("a cancel ends a use held by a pending equip, look or block activation at once, and releases the hand", async () => {
   // A death leaves these Mineflayer calls pending until their own timeout; the use awaits them through the signal.
-  for (const pending of ["equip", "lookAt", "activateBlock"] as const) {
+  for (const pending of ["equip", "lookAt", "block look"] as const) {
     const { bot, clock, stack, obsidian } = usingBot(40);
     const abort = new AbortController();
-    bot[pending] = () => new Promise<void>(() => undefined);
+    if (pending === "block look") {
+      // The look at the block (`useBlockAt`, `force` false) never ends; the look at the item's point finishes.
+      const look = bot.lookAt;
+      bot.lookAt = (point, force) => (force ? look(point, force) : new Promise<void>(() => undefined));
+    } else bot[pending] = () => new Promise<void>(() => undefined);
     clock.after(100, () => abort.abort(new Error("bot died")));
     const use = useItemAt(bot, {
       item: stack("bucket"),
       lookAt: { x: 3.5, y: 63.9, z: 0.5 },
-      ...(pending === "activateBlock" && { on: { block: obsidian, face: { x: 0, y: 1, z: 0 } } }),
+      ...(pending === "block look" && { on: { block: obsidian, face: { x: 0, y: 1, z: 0 } } }),
       signal: abort.signal,
     });
     await assert.rejects(clock.settle(use, 1_000), /bot died/, `a pending ${pending}`);
@@ -367,4 +378,47 @@ test("a server wait frozen 10 s then moving again still sees a change that arriv
   const result = await world.clock.settle(pending, 200);
 
   assert.deepEqual(result, { kind: "used" });
+});
+
+test("a block use asked after its signal aborted neither looks nor sends", async () => {
+  const { bot, obsidian } = usingBot(1);
+  const done: string[] = [];
+  bot.lookAt = async () => { done.push("look"); };
+  sendBlockUseOf(bot)._sendBlockUse = () => { done.push("send"); };
+  await assert.rejects(useBlockAt(bot, obsidian, undefined, AbortSignal.abort(new Error("already cancelled"))), /already cancelled/);
+  assert.deepEqual(done, []);
+});
+
+test("a cancel while the block use looks at the block sends no block use", async () => {
+  const { bot, clock, obsidian, stack, target } = usingBot(1, { flint_and_steel: 1 });
+  const controller = new AbortController();
+  const writes: string[] = [];
+  const write = bot._client.write.bind(bot._client);
+  bot._client.write = ((name: string, data: unknown) => {
+    writes.push(name);
+    return write(name, data as never);
+  }) as typeof bot._client.write;
+  const look = bot.lookAt;
+  bot.lookAt = async (point, force) => {
+    // The cancel lands during the look the activation makes at the block (`force` false), which the game finishes after it.
+    if (!force) controller.abort(new Error("cancel during look"));
+    await look(point, force);
+  };
+  let sent = false;
+  const added = listenersAddedSince(bot);
+  const result = await clock.settle(useItemAt(bot, {
+      item: stack("flint_and_steel"),
+      lookAt: { x: 3.5, y: 63.01, z: 0.5 },
+      on: { block: obsidian, face: { x: 0, y: 1, z: 0 } },
+      expectedCells: [{ position: target, matches: (block) => block.name === "air" }],
+      onSent: () => { sent = true; },
+      signal: controller.signal,
+    }).catch((error: unknown) => error), 2 * TICK_MS);
+  assert.ok(result instanceof Error, "the cancel ends the use");
+  // The look the activation made goes on after the cancel, as the game's does: the send would follow it.
+  await clock.advance(10 * TICK_MS, TICK_MS);
+  assert.deepEqual(writes.filter((name) => name === "block_place"), [], "the cancelled use sent no block use");
+  assert.equal(sent, false, "onSent did not fire for a use that the cancel stopped");
+  assert.equal(added("physicsTick"), 0, "the cancelled use left no physics listener");
+  assert.equal(clock.pendingGlobalTimers(), 0, "the cancelled use left no timer");
 });

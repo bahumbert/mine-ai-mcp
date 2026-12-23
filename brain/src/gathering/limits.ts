@@ -21,5 +21,8 @@ export const CHEST_FETCH_RANGE = 1024;
 /** The most chests one `get_items` step visits (an estimate): they are ordered nearest from where the step began, not as a route, so one leg between two stops can be up to twice {@link CHEST_FETCH_RANGE}. */
 export const MAX_CHEST_STOPS = 6;
 
+/** The most food sources one `get_items food` step tries (an estimate): each source once, so the step never loops. */
+export const FOOD_SOURCE_TRIES = 3;
+
 /** Rows of the any-chest read (one row per chest and item); it is bounded, not measured. */
 export const CHEST_STOCK_ROWS = 64;

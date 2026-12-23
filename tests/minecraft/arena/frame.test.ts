@@ -89,6 +89,8 @@ const WORLD_COORDINATES_NOT_DESCRIBED_ABSOLUTE: ReadonlyMap<string, string> = ne
   ["protect_region.corner_b.z", "a corner of the protected box, a world block"],
   ["protect_region.center.x", "centre of the protected box, a world block"],
   ["protect_region.center.z", "centre of the protected box, a world block"],
+  ["protect_region.plot.center.x", "centre of the plot, a world block"],
+  ["protect_region.plot.center.z", "centre of the plot, a world block"],
   ["raw_action.x", "target of look, dig, place: a world position"],
   ["raw_action.z", "target of look, dig, place: a world position"],
   ["smelt_item.x", "'Furnace block X coordinate': the furnace's world position"],

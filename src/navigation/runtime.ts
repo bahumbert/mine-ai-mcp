@@ -22,8 +22,9 @@ import { MineflayerWorldView } from "./mineflayer/world.js";
 import { isWater } from "./world/block-geometry.js";
 import { openWaterSurface } from "./world/swimming.js";
 import { blockPosition, type WorldView } from "./world/world.js";
+import type { LeftGate } from "./execution/opened-passages.js";
 import type { MovementPolicy } from "./movements/policy.js";
-import type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
+import { NavigationCancelledError, type Navigate, type NavigateOptions, type NavigationResult } from "./navigate.js";
 import { navigateAroundDragonBreath } from "./navigate-around-dragon-breath.js";
 import { createNavigator, type Navigator } from "./orchestration/navigator.js";
 import { waterStancesHeld } from "./steering/hold-water-position.js";
@@ -34,9 +35,10 @@ import type { NavigationEvent, TelemetrySink } from "./telemetry/index.js";
 /**
  * Everything one connected bot's navigation offers.
  *
- * Route execution and in-place excavation share the same world and bot adapter.
+ * Route execution and in-place excavation share the same world and bot adapter. A sender of a gate use outside a route asks `awaitsUse` and
+ * `settle`, which are the navigator's own.
  */
-export interface NavigationRuntime extends AsyncDisposable {
+export interface NavigationRuntime extends AsyncDisposable, Pick<Navigator, "awaitsUse" | "settle"> {
   /** First planned open-sky destination of a foreground route; reporting never changes execution. */
   coverExit(): CoverExit | null;
   /** Called when a new foreground action is admitted, including actions without routes. */
@@ -69,6 +71,12 @@ export interface NavigationRuntime extends AsyncDisposable {
    * returns null when no obligation holds.
    */
   setRouteAdmissionProvider(provider: RouteAdmissionProvider | null): void;
+  /**
+   * Gates a caller opened outside navigation and leaves open: the next run of this bot closes each within reach once nobody stands in it (the
+   * `closeLeftOpen` rule), and forgets one it cannot close. One whose use has no answer yet is named `unanswered`. Returns how many were kept
+   * (`Navigator.keepLeftOpen`).
+   */
+  keepLeftOpen(gates: readonly LeftGate[]): number;
   /** Whether a route currently owns the bot. */
   readonly active: boolean;
   /** Whether navigation steers the body: a route, process or dive owns it, or a water stance is held (mining under water keeps its depth). */
@@ -82,6 +90,11 @@ export interface NavigationRuntime extends AsyncDisposable {
 
 export function createMovements(bot: Bot, options?: MineflayerMovementPolicyOptions): MovementPolicy {
   return createMineflayerMovementPolicy(bot, options);
+}
+
+/** Movements for a survival escape: it may land on farmland, which tramples the crop, because a life beats it. */
+export function createEscapeMovements(bot: Bot, options?: Omit<MineflayerMovementPolicyOptions, "farmlandLanding">): MovementPolicy {
+  return createMineflayerMovementPolicy(bot, { ...options, farmlandLanding: "allow" });
 }
 
 export interface NavigationRuntimeOptions {
@@ -172,7 +185,7 @@ async function settledWithin(pending: Promise<unknown>, ms: number): Promise<boo
 }
 
 /** The dive owns its preflight and swim-back controls. A guarded request can only own a supported walk. */
-async function runGuardedNavigation(bot: Bot, surface: MineflayerBotSurface, world: WorldView, navigate: Navigate, request: NavigateOptions,
+export async function runGuardedNavigation(bot: Bot, surface: MineflayerBotSurface, world: WorldView, navigate: Navigate, request: NavigateOptions,
   cancelled: AbortSignal): Promise<NavigationResult> {
   const started = monotonicNow();
   request.signal?.throwIfAborted();
@@ -188,6 +201,8 @@ async function runGuardedNavigation(bot: Bot, surface: MineflayerBotSurface, wor
   try {
     return await navigate({ ...request, stopSignal });
   } catch (error) {
+    // The caller's cancel reason would replace the door's name, which a caller that asked for it needs to see.
+    if (request.signal?.aborted && request.reportOpenDoorway && error instanceof NavigationCancelledError) throw error;
     request.signal?.throwIfAborted();
     if (cancelled.aborted) return { status: "stopped", reason: String(cancelled.reason), elapsedMs: elapsedSince(started) };
     throw error;
@@ -307,6 +322,9 @@ export function createNavigationRuntime(bot: Bot, options: NavigationRuntimeOpti
     breakBlockInPlace: (options) => breakInPlaceWithinDive({ bot, world, navigationBot, diving, requireOpen }, options),
     setStepFieldProvider: (provider) => navigator.setStepFieldProvider(provider),
     setRouteAdmissionProvider: (provider) => navigator.setRouteAdmissionProvider(provider),
+    keepLeftOpen: (gates) => navigator.keepLeftOpen(gates),
+    awaitsUse: (position) => navigator.awaitsUse(position),
+    settle: (position) => navigator.settle(position),
     get active() {
       return requests.guarded || diving.active || navigator.active !== null;
     },

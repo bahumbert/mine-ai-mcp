@@ -3,10 +3,10 @@ import test from "node:test";
 import { recordActionRequest, recordActionResponse } from "./action-call-log.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 
-test("exposes a pending action request until its response is recorded", (t) => {
+test("exposes a pending action request until its response is recorded", async (t) => {
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
 
-  const requestId = recordActionRequest(data, "TestBot", {
+  const requestId = await recordActionRequest(data, "TestBot", {
     actionName: "navigate",
     rationale: "Reach the observed oak tree.",
     requestedAt: "2026-08-24T01:02:03.000Z",
@@ -29,7 +29,7 @@ test("exposes a pending action request until its response is recorded", (t) => {
     [{ request_id: 1, response_request_id: null }],
   );
 
-  recordActionResponse(data, {
+  await recordActionResponse(data, {
     requestId,
     respondedAt: "2026-08-24T01:02:04.250Z",
     durationMs: 1_250,

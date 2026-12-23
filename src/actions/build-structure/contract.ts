@@ -1,12 +1,13 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { type ActionOutput } from "../action.js";
+import { afterGoalField, type ActionOutput } from "../action.js";
 import { registryNameSchema } from "../registry-name.js";
 import { reserveCountsOf, reserveItemsInputSchema } from "../reserve-items.js";
 import { REFUSAL_CAUSES } from "../../world/placement.js";
 import { HORIZONTAL_FACINGS, type HorizontalFacing } from "../../world/facing.js";
 import { BLOCK_AXES, CELL_HALVES, DOOR_HINGES, type BlockAxis, type CellHalf, type DoorHinge } from "../../world/block-states.js";
 import { DIG_CLEAR_BLOCK } from "../../world/dig-clear.js";
+import { HOLE_LEFT_REASONS } from "../../navigation/processes/building/build-end.js";
 
 export { DIG_CLEAR_BLOCK } from "./dig-clear.js";
 export const BUILD_STRUCTURE = "build_structure" as const;
@@ -92,6 +93,10 @@ export const buildStructureInputSchema = z.strictObject({
     .max(MAX_KEEP_CELLS)
     .optional()
     .describe("Cells routes must not dig while this call works: what earlier calls of the same structure already built. The structure's own correct cells are always kept."),
+  refill_route_digs: z
+    .boolean()
+    .optional()
+    .describe("Fill back, when the build ends, the ground cells the build's own routes dug near it. Off by default."),
   keep_region: z
     .number()
     .int()
@@ -135,6 +140,8 @@ export interface BuildStructureRequest {
   readonly onToolLoss?: "stop" | "continue";
   /** Cells routes must not dig: earlier parts of the structure. */
   readonly keep?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
+  /** Fill back, when the build ends, the ground cells the build's own routes dug near it (`holes` of the audit). */
+  readonly refillRouteDigs?: boolean;
   /** This bot's own protected region the structure stands in: routes keep what stands in its box but the request's own cells and scaffold. */
   readonly keepRegion?: number;
   /** Counts the routes keep back of a scaffold item (blocks kept for later work): placed only above the count. Absent: none. */
@@ -199,6 +206,7 @@ export function parseBuildStructureRequest(input: unknown): BuildStructureReques
     removeWrongBlocks: value.remove_wrong_blocks,
     onToolLoss: value.on_tool_loss,
     ...(value.keep !== undefined && value.keep.length > 0 && { keep: value.keep }),
+    refillRouteDigs: value.refill_route_digs ?? false,
     ...(value.keep_region !== undefined && { keepRegion: value.keep_region }),
     ...(value.reserve_items.length > 0 && { reserveItems: reserveCountsOf(value.reserve_items) }),
   };
@@ -232,7 +240,7 @@ export const leftCellSchema = z.strictObject({
   holds: z.string().optional(),
   /** What refused the cell, when something did. */
   detail: z.string().optional(),
-  /** Present with `detail`: what refused it. Only a policy refusal is for good; an entity, a route or a placement may pass. */
+  /** Present with `detail`: what refused it. Only a policy refusal is for good; an entity, the bot's own body, a route or a placement may pass. */
   cause: z.enum(REFUSAL_CAUSES).optional(),
 });
 
@@ -265,10 +273,21 @@ export const structureAuditSchema = z.strictObject({
       leftCount: z.number().int().nonnegative(),
     })
     .optional(),
+  /** Present when the request asks for it and the routes dug at least one cell outside its own: the holes, and those not refilled. */
+  holes: z
+    .strictObject({
+      dug: z.number().int().positive(),
+      filled: z.number().int().nonnegative(),
+      left: z
+        .array(z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int(), reason: z.enum(HOLE_LEFT_REASONS) }))
+        .max(NAMED_CELLS_PER_REASON),
+      leftCount: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 
 export const buildStructureResultSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("succeeded"), structure: structureAuditSchema }),
+  z.strictObject({ status: z.literal("succeeded"), structure: structureAuditSchema, ...afterGoalField }),
   z.strictObject({ status: z.literal("partial"), error: z.string(), structure: structureAuditSchema.nullable() }),
   z.strictObject({ status: z.literal("failed"), error: z.string(), structure: structureAuditSchema.nullable() }),
 ]);

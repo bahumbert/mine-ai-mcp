@@ -2,7 +2,7 @@
 import type { Agent, AgentOptions } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { recall } from "../memory.ts";
-import type { Persona } from "../persona.ts";
+import type { Persona, Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
@@ -40,7 +40,7 @@ export function moodyAgent(t: Parameters<typeof agentFor>[0], runtime: FakeRunti
 
 export const GIVE_STEPS = [{ step: { skill: "give_item", player: "Theo", item: "bread", count: 5 } }, { done: "Theo has the bread" }] as const;
 /** Preferences make the chat tier answer `work` (`LlmMind` keeps it only then): the reading an order is let through a trade on. */
-export const PREFS = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } as const;
+export const PREFS: Preferences = { loves: ["farming"], likes: ["building"], dislikes: ["mob_combat"], hates: ["mining"] };
 export const THEO_OFFER = { id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 5 }], get: [{ item: "bread", count: 5 }], first: "me" as const, postedAt: 1 };
 
 // Spec 2026-11-08-trading-p2-fixes D1-D2 (plan Task 1.2): an order the model read as an activity is taken during a trade; a give inside it is guarded at its step.
@@ -86,7 +86,7 @@ export function chatFromFarAgent(t: Parameters<typeof agentFor>[0], vexX: number
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: vexX, y: 64, z: 0 } }, { username: "Theo", position: { x: 200, y: 64, z: 0 } }] };
   const events: BrainEvent[] = [];
   const logs: string[] = [];
-  return { runtime, events, logs, ...agentFor(t, runtime, { preferences: { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } }, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line) })) };
+  return { runtime, events, logs, ...agentFor(t, runtime, { preferences: PREFS }, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line) })) };
 }
 export const ORDER = { spoken_to: ["Ayla"], asks: "", language: "English", say: "On my way.", route: "act", request: "bring 5 iron_ingot to Vex", work: "trading" };
 

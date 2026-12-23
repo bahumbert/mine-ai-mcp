@@ -83,12 +83,21 @@ test("unknown distance starts the window only when it becomes known", () => {
   f.window.close();
 });
 
-test("pause excludes elapsed time and ignores escape events", () => {
+test("pause excludes its own time, the time walked before it stays, and escape events are ignored while paused", () => {
   const f = windowFixture(40);
   f.clock.advance(100_000); f.window.pause(); f.emit("escape_relaxed");
-  f.clock.advance(150_000); f.window.resume(); f.clock.advance(100_000);
+  f.clock.advance(150_000); f.window.resume(); f.clock.advance(19_000);
   assert.equal(f.window.reason(), null);
-  f.clock.advance(20_000); assert.ok(f.window.signal.aborted);
+  f.clock.advance(1_000); assert.ok(f.window.signal.aborted);
+  f.window.close();
+});
+
+test("ground lost during a pause is regained before it counts as progress", () => {
+  const f = windowFixture(40);
+  f.clock.advance(100_000); f.window.pause(); f.setDistance(65); f.clock.advance(50_000); f.window.resume();
+  f.setDistance(50); f.clock.advance(19_000);
+  assert.equal(f.window.reason(), null);
+  f.clock.advance(1_000); assert.ok(f.window.signal.aborted);
   f.window.close();
 });
 

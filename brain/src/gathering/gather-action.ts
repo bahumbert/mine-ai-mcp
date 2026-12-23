@@ -27,6 +27,9 @@ export function lostToolDetail(loss: ReturnType<typeof lostTools>[number]): stri
   return `${loss.item} broke on the way; ${loss.remaining === null ? `no ${loss.class}` : loss.remaining} remains`;
 }
 
+/** A fight or a broken tool tier is survival as usual: a setback, not why a source or a station is refused. */
+export const SURVIVAL_SETBACKS: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST"];
+
 /** Stops a gathering once a tool class has been lost too often, including between a walk and its craft. */
 export function wornOutTool(knowledge: Knowledge | undefined, remakes?: ReadonlyMap<string, number>): string | null {
   const worn = [...(knowledge?.losses ?? [])].find(([, count]) => count >= MAX_TOOL_LOSSES);
@@ -76,14 +79,16 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
     knowledge?.lostItems.set(loss.class, loss.item);
     knowledge?.losses.set(loss.class, (knowledge.losses.get(loss.class) ?? 0) + 1);
   }
-  if (context.signal.aborted) return { status: "stopped" };
+  // A succeeded action answers even when a stop came with it: its goal is met, the stop is read by the round (plan 2026-12-20-goal-met-reads-done Task 6b).
+  if (context.signal.aborted && outcome.status !== "succeeded") return { status: "stopped" };
   const sealedBlock = tool === "collect_block" ? recordSeal(knowledge, String(input.block_name), outcome, retrying) : undefined;
   // A craft or a smelt with no room for its result or its workstation: room is made once, then it runs again (run 12).
   if (outcome.status !== "succeeded" && (tool === "craft_item" || tool === "smelt_item") && FULL_INVENTORY.test(outcome.error ?? "") && context.makeRoom !== undefined && (await context.makeRoom(await consumedBy(context.runtime, tool, input)))) {
     outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
-    if (context.signal.aborted) return { status: "stopped" };
+    if (context.signal.aborted && outcome.status !== "succeeded") return { status: "stopped" };
   }
-  observe?.(outcome);
+  // Once stopped the observer stays silent, except for a succeeded action: its breaks and gains are counted, and it answers below.
+  if (!context.signal.aborted || outcome.status === "succeeded") observe?.(outcome);
   if (outcome.status === "succeeded") return null;
   return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}`, ...(sealedBlock !== undefined && { sealedBlock }), ...(tool === "collect_block" && toolRefusal(outcome)) };
 }

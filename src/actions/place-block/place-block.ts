@@ -6,16 +6,16 @@ import { Vec3 } from "vec3";
 import {
   createMovements,
   nearGoal,
+  placeableGoal,
   type Goal,
   type Navigate,
   type NavigationResult,
   type NavigationRuntime,
 } from "../../navigation/index.js";
 import { recordPlacedContainer, type SqlBotData } from "../../bot-data/index.js";
-import { navigationFeet } from "../../navigation/world/block-geometry.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
-import { cellIntersectsPlayerBody, cellKey } from "../../utils/index.js";
+import { cellIntersectsPlayerBody } from "../../utils/index.js";
 import {
   awaitOwnPlacement,
   carriedCount,
@@ -36,6 +36,8 @@ import {
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { unconfirmedCount } from "../markdown.js";
+import { placingWalk } from "../placing-walk.js";
+import { isBedItem, placeCarriedBed } from "../sleep/bed-placement.js";
 import {
   parsePlaceBlockRequest,
   placeBlockAnnotations,
@@ -125,30 +127,15 @@ export async function approachTarget(
   // wall is reachable from the floor beneath it, and asking for closer left
   // only cells inside the wall, which the route then planned to dig.
   const reach = nearGoal({ x: target.x, y: target.y, z: target.z }, PLACEMENT_REACH);
+  // The stance test is the one `placeableGoal` shares with the build: future
+  // stances are planned at their centres, and at the actual cell the observed
+  // body must clear the target (entering the adjacent cell can still leave the
+  // player's shoulder inside the doorway).
   const goal: Goal = {
     resolve(observation) {
       const resolved = reach.resolve(observation);
       if (resolved.kind !== "active") return resolved;
-      const currentCell = cellKey(navigationFeet(observation.position, observation.stance === "supported"));
-      const obstructed = cellIntersectsPlayerBody(target, observation.position);
-      return {
-        ...resolved,
-        revision: `placement-clear:${resolved.revision}:${obstructed ? currentCell : "clear"}`,
-        isSatisfied: (node, world) => {
-          // Future stances are planned at their centres. At the actual cell,
-          // require the observed body to clear the target: entering the adjacent
-          // cell can still leave the player's shoulder inside the doorway.
-          const position =
-            cellKey(node.feet) === currentCell
-              ? observation.position
-              : {
-                  x: node.feet.x + 0.5,
-                  y: node.feet.y,
-                  z: node.feet.z + 0.5,
-                };
-          return resolved.isSatisfied(node, world) && !cellIntersectsPlayerBody(target, position);
-        },
-      };
+      return placeableGoal(resolved, observation, target, (standing) => !cellIntersectsPlayerBody(target, standing));
     },
   };
   return dependencies.navigate({
@@ -222,31 +209,60 @@ async function earlierPlacement(run: PlaceRun, context: ActionContext): Promise<
   }
 }
 
-/** Put one carried block on a cell chosen around the bot, without moving. */
+/**
+ * A carried bed by the bed's own rule (`placeCarriedBed` with the `place_block` options): a footprint away from home or
+ * at home, never by a door or into a room it would cut off, the same refusals as `sleep` with `place_block` named.
+ */
+async function placeBedNearby(run: PlaceRun, context: ActionContext): Promise<PlaceBlockResult> {
+  const { bot, request, dependencies } = run;
+  const result = await placeCarriedBed(bot, context.signal, recordSent(run),
+    undefined, placingWalk(bot, dependencies.navigate, context.signal, dependencies.createMovements),
+    { itemName: request.blockName, action: "place_block", awayTier: true });
+  // Read after the call: at home the bed may have walked a few steps first.
+  const feet = bot.entity.position.floored();
+  if (result.kind === "placed") return placedNearby(run, context, result.foot, result.block);
+  if (result.reason === "missing_bed") return failedPlacement(run, placeBlockOutcomes.noItem(request.blockName, 0), feet, null);
+  return failedPlacement(run, placeBlockOutcomes.failed(result.error), feet, bot.blockAt(feet)?.name ?? null);
+}
+
+/**
+ * The success of a block placed on `cell` (a bed's foot, or a block's own cell): its evidence is read from the cell
+ * under it. The block update resolved the placement; the slot that loses the block is broadcast after it.
+ */
+async function placedNearby(run: PlaceRun, context: ActionContext, cell: Vec3, block: WorldBlock): Promise<PlaceBlockResult> {
+  const { bot, request, inventoryBefore } = run;
+  run.chosen = cell;
+  return {
+    status: "succeeded",
+    placement: evidence(
+      bot,
+      request,
+      cell,
+      inventoryBefore,
+      run.beforeBlock,
+      { block: bot.blockAt(cell.offset(0, -1, 0)) ?? block, face: new Vec3(0, 1, 0) },
+      true,
+      await settledAfterSend(run, context),
+    ),
+  };
+}
+
+/** Put one carried block on a cell chosen around the bot, without moving; a bed by its own rule (`placeBedNearby`). */
 async function placeNearby(run: PlaceRun, context: ActionContext): Promise<PlaceBlockResult> {
-  const { bot, request, inventoryBefore, dependencies } = run;
+  const { bot, request, dependencies } = run;
   const earlier = await earlierPlacement(run, context);
   if (earlier !== null) return earlier;
+  if (isBedItem(bot, request.blockName)) return placeBedNearby(run, context);
+  const result = await dependencies.placeNearby(bot, request.blockName, {
+    signal: context.signal,
+    onPlacementSent: recordSent(run),
+    walk: placingWalk(bot, dependencies.navigate, context.signal, dependencies.createMovements),
+  });
+  // Read after the call: at home the bot may have walked a few steps first.
   const feet = bot.entity.position.floored();
-  const result = await dependencies.placeNearby(bot, request.blockName, { signal: context.signal, onPlacementSent: recordSent(run) });
   switch (result.kind) {
     case "placed":
-      run.chosen = result.position;
-      return {
-        status: "succeeded",
-        placement: evidence(
-          bot,
-          request,
-          result.position,
-          inventoryBefore,
-          run.beforeBlock,
-          { block: bot.blockAt(result.position.offset(0, -1, 0)) ?? result.block, face: new Vec3(0, 1, 0) },
-          true,
-          // The block update resolved the placement; the slot that loses the
-          // block is broadcast after it.
-          await settledAfterSend(run, context),
-        ),
-      };
+      return placedNearby(run, context, result.position, result.block);
     case "failed":
       return failedPlacement(run, placeBlockOutcomes.failed(result.error), result.position, bot.blockAt(result.position)?.name ?? null);
     case "no_item":

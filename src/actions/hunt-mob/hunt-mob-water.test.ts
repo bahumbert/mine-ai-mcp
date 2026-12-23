@@ -162,7 +162,8 @@ for (const rate of [20, 10]) {
       }), input);
       assert.equal(held, true, "the actual nested pickup seam ran");
       assert.equal(resumedRoutes, 1, "pickup pauses must leave active water work to resume");
-      assert.equal(result.result.status, gain || seam === "death pickup" || seam === "other sweep" ? "partial" : "failed");
+      // `partial` is a counted gain (spec D2b): a death or an attack with nothing carried is `failed`.
+      assert.equal(result.result.status, gain ? "partial" : "failed");
       assert.match(result.result.error ?? "", /water are excluded/);
     });
 

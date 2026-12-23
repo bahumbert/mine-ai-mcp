@@ -1,7 +1,7 @@
 import {
   defineSqlQuery,
   nearestFrontierQuery,
-  readSqlQuery,
+  querySqlQuery,
   refreshNearestFrontier,
   type BotStatusSnapshot,
   type NearestFrontierTarget,
@@ -120,16 +120,16 @@ const VIEW_FRONTIER_QUERIES = [
 ] as const;
 
 /** Determine the smallest scale in [1, 2, 4, 8, 16] that fits the remembered chunks in the viewport. */
-export function determineAutoZoom(
+export async function determineAutoZoom(
   data: SqlBotData,
   dimension: string,
   centerChunkX: number,
   centerChunkZ: number,
   width: number,
   height: number,
-): FrontierMapScale {
+): Promise<FrontierMapScale> {
   try {
-    const row = readSqlQuery(data, frontierMapBoundsQuery.bind({ dimension }))[0];
+    const row = (await querySqlQuery(data, frontierMapBoundsQuery.bind({ dimension })))[0];
 
     if (!row || row.minX === null || row.maxX === null || row.minZ === null || row.maxZ === null) {
       return 1;
@@ -155,23 +155,23 @@ export function determineAutoZoom(
 }
 
 /** Refresh the real bot status, read the canonical chunk views, then render one bounded text map. */
-export function viewFrontier(
+export async function viewFrontier(
   data: SqlBotData,
   status: BotStatusSnapshot,
   request: ViewFrontierRequest,
-): FrontierView {
+): Promise<FrontierView> {
   const { chunkX: centerChunkX, chunkZ: centerChunkZ } = chunkPosition(status);
   const chunksPerCell =
     request.chunksPerCell ??
-    determineAutoZoom(data, status.dimension, centerChunkX, centerChunkZ, request.width, request.height);
+    (await determineAutoZoom(data, status.dimension, centerChunkX, centerChunkZ, request.width, request.height));
 
   const window = mapWindow(centerChunkX, centerChunkZ, request.width, request.height, chunksPerCell);
-  const chunks = readChunks(data, status.dimension, window);
+  const chunks = await readChunks(data, status.dimension, window);
   const cells = aggregateCells(chunks, window, chunksPerCell);
   const biomeSymbols = assignBiomeSymbols(cells);
-  const closestFrontier = refreshNearestFrontier(data, status);
+  const closestFrontier = await refreshNearestFrontier(data, status);
   const targetUnexplored = closestFrontier
-    ? findUnexploredTarget(data, status.dimension, closestFrontier.chunkX, closestFrontier.chunkZ)
+    ? await findUnexploredTarget(data, status.dimension, closestFrontier.chunkX, closestFrontier.chunkZ)
     : null;
 
   if (request.perspective === "all") {
@@ -312,7 +312,7 @@ export function createViewFrontierAction(
     parse: parseViewFrontierRequest,
     execute: async (request) => ({
       status: "succeeded",
-      view: viewFrontier(data, status(), request),
+      view: await viewFrontier(data, status(), request),
       source: sqlActionSource(VIEW_FRONTIER_QUERIES),
     }),
   });
@@ -343,8 +343,8 @@ function mapWindow(
   };
 }
 
-function readChunks(data: SqlBotData, dimension: string, window: MapWindow): ChunkSummary[] {
-  return readSqlQuery(
+async function readChunks(data: SqlBotData, dimension: string, window: MapWindow): Promise<ChunkSummary[]> {
+  return querySqlQuery(
     data,
     frontierMapWindowQuery.bind({
       dimension,
@@ -356,16 +356,16 @@ function readChunks(data: SqlBotData, dimension: string, window: MapWindow): Chu
   );
 }
 
-function findUnexploredTarget(
+async function findUnexploredTarget(
   data: SqlBotData,
   dimension: string,
   chunkX: number,
   chunkZ: number,
-): { chunkX: number; chunkZ: number } {
+): Promise<{ chunkX: number; chunkZ: number }> {
   for (const [deltaX, deltaZ] of CARDINAL_OFFSETS) {
     const unobsX = chunkX + deltaX;
     const unobsZ = chunkZ + deltaZ;
-    const rows = readSqlQuery(data, frontierChunkExistsQuery.bind({ dimension, chunkX: unobsX, chunkZ: unobsZ }));
+    const rows = await querySqlQuery(data, frontierChunkExistsQuery.bind({ dimension, chunkX: unobsX, chunkZ: unobsZ }));
     if (rows.length === 0) {
       return { chunkX: unobsX, chunkZ: unobsZ };
     }

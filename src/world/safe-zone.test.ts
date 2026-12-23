@@ -38,3 +38,15 @@ test("usableSafeZoneAt is null in a player's region, the own region's zone other
   assert.equal(usableSafeZoneAt(botWith([own]), { x: 30, y: 65, z: 2 }), null);
   assert.equal(usableSafeZoneAt(botWith([own, players]), inside), null);
 });
+
+test("an own farm or pen plot is no safe zone, a built box inside it is one, and the own home plot is one", () => {
+  const plot = (kind: "farm" | "pen" | "home"): ProtectedRegion =>
+    ({ ...own, regionId: 3, label: kind, plot: { kind, centre: { x: 3, y: 64, z: 2 } }, landId: null });
+  for (const kind of ["farm", "pen"] as const) {
+    assert.equal(safeZoneAt(botWith([plot(kind)]), inside), null, `own ${kind} plot`);
+    assert.equal(usableSafeZoneAt(botWith([plot(kind)]), inside), null, `own ${kind} plot, usable`);
+    const built = { ...own, regionId: 4, label: "built box", min: { x: 2, y: 64, z: 1 }, max: { x: 4, y: 66, z: 3 } };
+    assert.deepEqual(safeZoneAt(botWith([plot(kind), built]), inside), { kind: "region", region: built }, `built box in own ${kind} plot`);
+  }
+  assert.deepEqual(safeZoneAt(botWith([plot("home")]), inside), { kind: "region", region: plot("home") }, "own home plot");
+});

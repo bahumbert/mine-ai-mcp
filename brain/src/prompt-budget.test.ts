@@ -22,8 +22,9 @@ import {
 
 test("the order check's worst case fits its budget at level 0, and 10 tokens less would cut its steps", () => {
   const input = orderCheckWorst();
-  const system = orderCheckSystemPrompt(personaPrompt(input.persona));
-  assert.ok(personaPrompt(input.persona).length >= 1800);
+  // The check's persona text: without the family-safe clause (`LlmMind.checkOrder`).
+  const system = orderCheckSystemPrompt(personaPrompt(input.persona, true, false));
+  assert.ok(personaPrompt(input.persona, true, false).length >= 1800);
   assert.equal(input.steps.length, 20);
   const fitted = (tokens: number) => fitPrompt(system, orderCheckParts(input), SHRINK_ORDER.check, tokens, DEFAULT_CHARS_PER_TOKEN);
   assert.deepEqual(fitted(PROMPT_BUDGET.check).shrunk, []);
@@ -112,12 +113,12 @@ test("separators: empty renders are skipped with their separator, none before th
 });
 
 test("budgetFor takes the table value, cut by the window minus the reply room, never under MIN_BUDGET", () => {
-  assert.equal(budgetFor("work", null), 10264);
-  assert.equal(budgetFor("work", 16384), 10264);
+  assert.equal(budgetFor("work", null), 10411);
+  assert.equal(budgetFor("work", 16384), 10411);
   assert.equal(budgetFor("goal", null), 6400);
   assert.equal(budgetFor("goal", 16384), 6400);
-  assert.equal(budgetFor("work", 12312), 10264);
-  assert.equal(budgetFor("work", 12311), 10263);
+  assert.equal(budgetFor("work", 12459), 10411);
+  assert.equal(budgetFor("work", 12458), 10410);
   assert.equal(budgetFor("goal", 8448), 6400);
   assert.equal(budgetFor("goal", 8447), 6399);
   assert.equal(budgetFor("work", 4096), 2048);
@@ -179,7 +180,7 @@ test("estimateTokens rounds up", () => {
 test("four farm hints fit the hint budget with a house and bed still shown", () => {
   const { places, opportunities } = farmPromptFacts();
   assert.equal(places.length, 4);
-  assert.ok(places.every((place) => place.detail.includes("stage 2.0/7") && place.detail.includes("near")));
+  assert.ok(places.every((place) => place.detail.includes("stage 2.0/7") && !place.detail.includes("near")));
   assert.ok(places.every((place) => place.detail.includes("2 dry farmland")));
   assert.equal(places.filter((place) => place.detail.includes("water within 4 blocks hydrates it")).length, 1, "one general explanation covers all dry farm counts");
   assert.equal(opportunities.filter((hint) => hint.activities.includes("farming")).length, 4);

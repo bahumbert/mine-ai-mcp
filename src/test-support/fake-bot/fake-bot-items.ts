@@ -29,6 +29,8 @@ export interface FakeEntities {
   nextId(): number;
   /** A Prismarine entity of `name` at `position`, its size from the version's data; not added to the bot. */
   make(name: string, position: Vec3, id?: number): Entity;
+  /** The extra fields of an entity spec put on a made entity: `baby: true` is the baby metadata the game sends (the fake reads no nbt), the rest go on the entity as they are. */
+  fill(entity: Entity, extra: Readonly<Record<string, unknown>>): Entity;
 }
 
 /** Give `bot` its hand, `equip`, `toss` and `tossStack`. */
@@ -95,8 +97,18 @@ export function createFakeEntities(registry: Bot["registry"], EntityClass: new (
         width: known?.width ?? 0,
         position: position.clone(),
       });
+      // The fake's own uuid per id (fixture-only convention, unverified: the game's uuids are random): the same v4 shape, a prefix no test constant uses.
+      entity.uuid = `fa0e0000-0000-4000-8000-${id.toString(16).padStart(12, "0")}`;
       const healthKey = known?.metadataKeys?.indexOf("health") ?? -1;
       if (healthKey >= 0 && !NOT_HURTABLE_TYPES.has(entity.type)) Reflect.set(entity.metadata, healthKey, DEFAULT_MOB_HEALTH);
+      return entity;
+    },
+    fill(entity, { baby, ...extra }) {
+      Object.assign(entity, extra);
+      if (baby !== true) return entity;
+      const babyKey = registry.entitiesByName[entity.name!]?.metadataKeys?.indexOf("baby") ?? -1;
+      if (babyKey < 0) throw new Error(`${entity.name} has no baby metadata in ${registry.version.minecraftVersion}`);
+      Reflect.set(entity.metadata, babyKey, true);
       return entity;
     },
   };

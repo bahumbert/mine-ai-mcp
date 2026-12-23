@@ -1,10 +1,12 @@
 // Serial situation decisions beside the work loop, with captured work and detached late answers.
 import { randomUUID } from "node:crypto";
+import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
 import { CAUTION_CURVE_VERSION, NIGHT_FACTOR, OVERWORLD_CAVE_DANGER, nightCautionChance } from "../../../src/world/risk-score.ts";
 import { describeStep, SKILL_TRAITS } from "../actions.ts";
 import type { SituationLogEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
+import { bodyAway } from "../runtime-errors.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { hitSituation, hitsToRaise, replacedHits } from "./hit-situations.ts";
 import { chosenOfferedForm, matchesOfferedForm } from "./offered-form.ts";
@@ -14,6 +16,7 @@ import { personaSkills } from "../persona.ts";
 import type { BotSnapshot, HurtBy, Position } from "../runtime-client.ts";
 import { underCover } from "../shelter/spot.ts";
 import { sleepMs } from "../wall-timers.ts";
+import { HungerFoods, hungerObjective } from "./hunger-watch.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
 import type { DecisionsHost, PendingDecision, PendingStop } from "./pending-decision.ts";
 import { checkShelterOffer } from "./shelter-ground.ts";
@@ -44,6 +47,7 @@ export function objectiveText(info: SituationInfo): string {
   if (info.kind === "bedtime") return "beds work now: decide what to do until day";
   if (info.kind === "night") return "night has fallen: decide what to do until day";
   if (info.kind === "respawn") return "you died and respawned: decide what to do now";
+  if (info.kind === "hungry") return hungerObjective({ food: info.food ?? 0 });
   if (info.kind === "hit") return "someone hit you: decide what to do now";
   return `your health is low (${info.health}/20): decide what to do now`;
 }
@@ -63,6 +67,7 @@ export class SituationDecisions implements SituationHost {
   private observations = 0;
   private stopped = 0;
   private latest: BotSnapshot | null = null;
+  private readonly foods = new HungerFoods(() => this.host.options.runtime);
 
   constructor(private readonly host: DecisionsHost) { this.watch = new SituationWatch(this); }
   get persona() { return this.host.options.persona; }
@@ -81,6 +86,7 @@ export class SituationDecisions implements SituationHost {
     if (this.host.runSignal().aborted) return;
     this.observations++;
     this.observeLife(snapshot);
+    this.foods.warm();
     for (const work of [...this.host.stack]) work.situation?.canStart?.(snapshot);
     void this.watch.observe(snapshot).then(() => {
       this.finishEndings();
@@ -137,6 +143,9 @@ export class SituationDecisions implements SituationHost {
     return this.host.stack.some((work) => work !== besides && (work.running?.step.skill === "sleep" || work.planned?.step.skill === "sleep"));
   }
 
+  /** The step running now fetches food (the word `food` or a food of the game), eats or farms: the hungry question waits for it. */
+  gettingFood(): boolean { return this.foods.getting(this.host.stack.at(-1)?.running?.step); }
+
   /** A night or bedtime question is queued or being asked: no work call starts meanwhile (spec 2026-12-13-l6fix-nightfall D2). */
   questionOpen(): boolean {
     return [...this.queue, ...(this.active === null ? [] : [this.active])].some(({ info }) => info.kind === "night" || info.kind === "bedtime");
@@ -192,10 +201,11 @@ export class SituationDecisions implements SituationHost {
     const label = runningStep === null ? null : describeStep(runningStep.step);
     const input: WorkInput = {
       persona: this.persona, objective: { text: objectiveText(info), requester: null, purpose: null }, snapshot,
-      places: this.host.places(), areas: [], claims: [...this.host.claims()], steps: [], paused: this.host.stack.map((work) => work.objective),
+      places: this.host.places(), areas: [], claims: [...this.host.claims()], steps: [], paused: this.host.stack.map((work) => work.objective), farmOffered: this.host.farmOffered(),
       situation: { info, view, objective: running?.objective ?? null, running: label, deciding: true }, combatStance,
     };
-    this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, offered: view, controller: new AbortController(), told: false });
+    this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, offered: view, controller: new AbortController(), yielding: new AbortController(), told: false });
+    this.active?.yielding.abort();
     this.host.journal({ kind: "situation", event: "raised", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), options: view.options.map(({ label }) => label), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}), weigh: view.weigh, running: label, setAside: running === undefined ? null : { text: running.objective.text, requester: running.objective.requester } });
     if (info.kind === "night" || info.kind === "bedtime") this.host.stopWorkCall?.(new Error(`[WORK_CALL_STOPPED] a ${info.kind} question was raised`));
     this.startNext();
@@ -225,16 +235,21 @@ export class SituationDecisions implements SituationHost {
    * A hit is always told: carry on is its answer, and any step is open to the model.
    */
   private oneOption(info: SituationInfo, view: SituationView): boolean {
-    return info.kind !== "low_health" && info.kind !== "hit" && this.watch.nightActive() && view.options.length === 1;
+    return info.kind !== "low_health" && info.kind !== "hungry" && info.kind !== "hit" && this.watch.nightActive() && view.options.length === 1;
   }
 
   private skipped(info: SituationInfo, view: SituationView): void {
     this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), reason: "one option", hidden: view.hidden, weigh: view.weigh });
   }
 
+  /** The offer against the ground, keeping out of what the dig flow keeps out of: her own plots are hers to dig in. */
+  private checkDigOffer(offered: SituationView, signal: AbortSignal): Promise<SituationView> {
+    return checkShelterOffer(offered, { runtime: this.host.options.runtime, areas: withoutOwnPlots(this.host.areas(), this.persona.username), signal });
+  }
+
   /** The menu the model reads: the one built, without the dig when the flow's own search finds no ground now. */
   private async checkGround(pending: PendingDecision, signal: AbortSignal): Promise<void> {
-    const view = await checkShelterOffer(pending.offered, { runtime: this.host.options.runtime, areas: this.host.areas(), signal });
+    const view = await this.checkDigOffer(pending.offered, signal);
     pending.input = { ...pending.input, situation: { ...pending.input.situation!, view } };
   }
 
@@ -261,12 +276,12 @@ export class SituationDecisions implements SituationHost {
   /** Unavailability preserves the event; two unusable answers (a hidden pick counts as one) leave the running work alone. */
   private async decide(pending: PendingDecision): Promise<void> {
     const signal = AbortSignal.any([pending.controller.signal, this.host.runSignal()]);
-    if (pending.info.kind === "bedtime" && !await this.refreshBedtime(pending)) return;
-    let failures = 0;
-    let unusable = 0;
+    let failures = 0, unusable = 0, refreshed = pending.info.kind !== "bedtime";
     while (this.isCurrent(pending) && !signal.aborted) {
       try {
-        this.refreshNight(pending);
+        if (!refreshed && !(refreshed = await this.refreshBedtime(pending))) return;
+        await this.foods.read(pending.info, this.latest ?? pending.input.snapshot, signal, pending.yielding.signal);
+        this.refreshMenu(pending);
         this.refreshChosen(pending);
         await this.checkGround(pending, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
@@ -274,15 +289,17 @@ export class SituationDecisions implements SituationHost {
         const view = pending.input.situation!.view;
         if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
         this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, view), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}) });
+        pending.input = { ...pending.input, farmOffered: this.host.farmOffered() };
         const answer = await this.host.options.mind.next(pending.input, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
         if (!this.refuseWithheld(pending, answer)) { await this.apply(pending, answer); return; }
         if (++unusable >= 2) { this.decided(pending, "no usable answer"); return; }
       } catch (error) {
         if (!this.isCurrent(pending) || signal.aborted) return;
-        if (error instanceof ModelUnavailable) {
+        if (error instanceof ModelUnavailable || bodyAway(error)) {
           const delay = modelRetryDelay(++failures, this.host.options.pollMs ?? 500, this.random);
-          this.host.options.log(`situation model unavailable (${failures} times): ${error.message}`);
+          const message = error instanceof Error ? error.message : String(error);
+          this.host.options.log(error instanceof ModelUnavailable ? `situation model unavailable (${failures} times): ${message}` : `situation waits (${failures} times): ${message}`);
           await sleepMs(delay, signal).catch(() => undefined);
         } else if (++unusable >= 2) {
           this.decided(pending, "no usable answer");
@@ -292,9 +309,9 @@ export class SituationDecisions implements SituationHost {
     }
   }
 
-  /** Rebuild queued/retried night and low-health menus without changing the captured work or draw. */
-  private refreshNight(pending: PendingDecision): void {
-    if (pending.info.kind !== "night" && pending.info.kind !== "low_health") return;
+  /** Rebuild queued/retried night, low-health and hungry menus without changing the captured work or draw. */
+  private refreshMenu(pending: PendingDecision): void {
+    if (pending.info.kind !== "night" && pending.info.kind !== "low_health" && pending.info.kind !== "hungry") return;
     const snapshot = this.latest !== pending.observedAtRaise ? this.latest ?? pending.input.snapshot : pending.input.snapshot;
     const combatStance = this.host.combatStanceView?.(snapshot);
     pending.input = { ...pending.input, snapshot, combatStance, places: this.host.places(), situation: { ...pending.input.situation!, view: this.view(pending.info, snapshot, pending.running, pending.ordinary, false, combatStance) } };
@@ -324,9 +341,12 @@ export class SituationDecisions implements SituationHost {
     pending.offered = pending.input.situation!.view;
   }
 
+  /** A question's status read: a body away is thrown (the question waits and asks again); any other failure is no snapshot. */
+  private readStatus(): Promise<BotSnapshot | null> { return this.status().catch((error: unknown) => { if (bodyAway(error)) throw error; return null; }); }
+
   /** A queued bedtime uses the work and menu actually present when its model slot opens. */
   private async refreshBedtime(pending: PendingDecision): Promise<boolean> {
-    const snapshot = await this.status().catch(() => null);
+    const snapshot = await this.readStatus();
     if (!this.isCurrent(pending) || pending.controller.signal.aborted) return false;
     if (snapshot === null || !this.bedtimeStillEligible(snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return false; }
     const info = { ...pending.info, cause: bedtimeCause(snapshot) };
@@ -353,7 +373,7 @@ export class SituationDecisions implements SituationHost {
 
   private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
     if (pending.info.kind === "bedtime") {
-      const snapshot = await this.status().catch(() => null);
+      const snapshot = await this.readStatus();
       if (!this.isCurrent(pending) || pending.controller.signal.aborted) return;
       if (!this.validBedtime(pending, snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
     }
@@ -465,6 +485,7 @@ export class SituationDecisions implements SituationHost {
     this.host.journal({ kind: "situation", event: "decided", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, context.view), choiceForm, answer, latencyMs: Math.round(monotonicNow() - pending.info.raisedAt), ...(pending.info.kind === "bedtime" ? { options: context.view.options.map(({ label }) => label), hidden: context.view.hidden, weigh: context.view.weigh, running: context.running, setAside: context.objective === null ? null : { text: context.objective.text, requester: context.objective.requester } } : {}) });
     this.tell(pending, answer === "no usable answer" ? "carried on" : answer);
     if (pending.info.kind === "bedtime" && answer === "no usable answer") this.ended(pending.info, answer);
+    if (pending.info.kind === "hungry" && answer !== "no usable answer") this.watch.hungerAnswered();
   }
   private ended(info: SituationInfo, detail: string): void {
     this.host.journal({ kind: "situation", event: "ended", situation: info.kind, text: info.cause, eventId: this.evidence.get(info)?.eventId, detail });
@@ -478,19 +499,19 @@ export class SituationDecisions implements SituationHost {
   }
 
   /** Watch endings detach decisions immediately; pushed events leave after their exact step returns. */
-  end(kind: SituationKind, detail: string, _snapshot: BotSnapshot): void {
+  end(kind: SituationKind, detail: string, _snapshot: BotSnapshot, keepRunning = false): void {
     this.dropDecisions((pending) => pending.info.kind === kind, detail);
     // Every pushed event of the kind ends: several hits from different attackers can be on the stack at once.
-    for (const work of this.host.stack) if (work.situation?.info.kind === kind) this.endWork(work, detail);
+    for (const work of this.host.stack) if (work.situation?.info.kind === kind) this.endWork(work, detail, keepRunning);
     this.finishEndings();
   }
 
-  /** Marks one pushed event as ending: its stops are dropped, and a running step stops at its safe point unless the detail is a heal. */
-  private endWork(work: Work, detail: string): void {
+  /** Marks one pushed event as ending: its stops are dropped, and a running step stops at its safe point unless it is kept running (a heal, a hunger that ended). */
+  private endWork(work: Work, detail: string, keepRunning = false): void {
     if (this.endings.has(work)) return;
     this.dropStops(work);
     this.endings.set(work, detail);
-    if (work.running !== null && !detail.startsWith("health back")) this.stopAtSafePoint(work, work.running.controller);
+    if (work.running !== null && !keepRunning) this.stopAtSafePoint(work, work.running.controller);
   }
 
   /** No model call or old-life queued decision may survive a death, even before respawn is reported. */
@@ -555,8 +576,9 @@ export class SituationDecisions implements SituationHost {
     if (work.situation === null) return undefined;
     const below = this.host.stack.slice(0, this.host.stack.indexOf(work));
     const running = below.at(-1);
+    await this.foods.read(work.situation.info, snapshot, this.host.runSignal(), new AbortController().signal);
     const offered = this.view(work.situation.info, snapshot, running, topWork(this.host.stack), true, this.host.combatStanceView?.(snapshot));
-    const view = await checkShelterOffer(offered, { runtime: this.host.options.runtime, areas: this.host.areas(), signal: this.host.runSignal() });
+    const view = await this.checkDigOffer(offered, this.host.runSignal());
     return { info: this.newestInfo(work.situation.info, snapshot), view, objective: running?.objective ?? null, running: null, deciding: false };
   }
 
@@ -569,7 +591,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {
-    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), recovering: running?.running?.step.skill === "recover_items",...(chosen === undefined ? {} : { chosen }), ...(this.host.pileTried === undefined ? {} : { pileTried: this.host.pileTried }), ...this.eventEvidence(info, snapshot) });
+    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), recovering: running?.running?.step.skill === "recover_items", foods: this.foods.sourcesOf(info), ...(chosen === undefined ? {} : { chosen }), ...(this.host.pileTried === undefined ? {} : { pileTried: this.host.pileTried }), ...this.eventEvidence(info, snapshot) });
   }
 
   /** The event owns one draw, including skipped events; fresh menu facts never reroll it. */

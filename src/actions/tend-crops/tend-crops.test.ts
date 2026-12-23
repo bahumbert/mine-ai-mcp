@@ -4,7 +4,8 @@ import { createFakeBot, createFakeClock, listenersAddedSince, type FakeClock } f
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
-import { mineflayerFarmBody, plantFailure, plotFacts, tilledSoilNames, tillFailure } from "./farm-body.js";
+import { mineflayerFarmBody, plantFailure, plotFacts, tillFailure } from "./farm-body.js";
+import { tilledSoilNames } from "../../world/farmland.js";
 import { watch } from "../../test-support/pending.js";
 import { Vec3 } from "vec3";
 import { PLOT_FACTS, cutAfter, FakeFarm } from "../../test-support/fake-farm.js";
@@ -44,8 +45,8 @@ test("a crop's ripe age is the age its loot table drops it in, else its last age
 
 const evidence = (overrides: Partial<TendEvidence> = {}): TendEvidence => ({
   cells: 4, harvested: 0, cleared: 0, tilled: 0, tilledSoil: {}, untillable: {}, planted: 0, gained: {}, skipped: {}, dropsLeft: [],
-  before: { crops: {} },
-  after: { crops: {}, ripeAge: {}, emptyFarmland: 0, dryFarmland: 0, water: 0 }, ...overrides,
+  before: { crops: {}, untilled: 0 },
+  after: { crops: {}, ripeAge: {}, emptyFarmland: 0, dryFarmland: 0, water: 0, lower: 0 }, ...overrides,
 });
 
 test("growing crops and water are a farm as it should be; other skipped cells make the run partial, or failed with no work", () => {
@@ -61,8 +62,8 @@ test("tend_crops presents what each cell became and what was left, with why", ()
   const text = formatTendCropsResult(settleTend(evidence({
     harvested: 2, planted: 3, gained: { wheat: 2, wheat_seeds: 1 },
     skipped: { "no wheat_seeds left": [{ x: 3, z: 0 }] },
-    before: { crops: { "wheat age 7 ripe": 2 } },
-    after: { crops: { "wheat age 0": 3 }, ripeAge: { wheat: 7 }, emptyFarmland: 1, dryFarmland: 0, water: 0 },
+    before: { crops: { "wheat age 7 ripe": 2 }, untilled: 0 },
+    after: { crops: { "wheat age 0": 3 }, ripeAge: { wheat: 7 }, emptyFarmland: 1, dryFarmland: 0, water: 0, lower: 0 },
   }), null, null));
   assert.match(text, /harvested 2, cleared 0, tilled 0, planted 3/u);
   assert.match(text, /Items gained: wheat 2, wheat_seeds 1/u);
@@ -74,10 +75,10 @@ test("tend_crops presents what each cell became and what was left, with why", ()
 test("the tend result schema carries the untillable cells by block name, each crop's ripe age and the crops before the tend", () => {
   const parsed = tendEvidenceSchema.parse(evidence({
     untillable: { podzol: [{ x: 2, z: 3 }] },
-    before: { crops: { "wheat age 7 ripe": 2 } },
-    after: { crops: { "wheat age 3": 1 }, ripeAge: { wheat: 7 }, emptyFarmland: 0, dryFarmland: 0, water: 0 },
+    before: { crops: { "wheat age 7 ripe": 2 }, untilled: 0 },
+    after: { crops: { "wheat age 3": 1 }, ripeAge: { wheat: 7 }, emptyFarmland: 0, dryFarmland: 0, water: 0, lower: 0 },
   }));
-  assert.deepEqual([parsed.untillable, parsed.before, parsed.after.ripeAge], [{ podzol: [{ x: 2, z: 3 }] }, { crops: { "wheat age 7 ripe": 2 } }, { wheat: 7 }]);
+  assert.deepEqual([parsed.untillable, parsed.before, parsed.after.ripeAge], [{ podzol: [{ x: 2, z: 3 }] }, { crops: { "wheat age 7 ripe": 2 }, untilled: 0 }, { wheat: 7 }]);
   assert.throws(() => tendEvidenceSchema.parse({ ...evidence(), untillable: { podzol: [{ x: 2 }] } }));
   assert.throws(() => tendEvidenceSchema.parse({ ...evidence(), untillable: undefined }));
   assert.throws(() => tendEvidenceSchema.parse({ ...evidence(), before: undefined }));
@@ -256,6 +257,26 @@ function stallClock() {
 }
 
 const wheatPlot = () => parseTendCropsRequest({ x1: 0, z1: 0, x2: 1, z2: 0, y: 63 });
+
+test("tills of lower cells are progress for the stall watch: four lower cells, each 61 s out of reach, are no stall", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot: farmer, world } = createFakeBot({ clock, server: { ticksPerSecond: 10 } });
+  const farm = new FakeFarm();
+  for (let x = 0; x < 4; x += 1) farm.setLower(x, 0, "dirt");
+  farm.reach = async () => { await clock.sleep(61_000); return null; };
+  // The stall watch reads the bot's own world, which the farm fake does not write: a till is mirrored there (the soil one row under the water's row).
+  const till = farm.till.bind(farm);
+  farm.till = async (cell) => {
+    const failure = await till(cell);
+    if (failure === null) world.setCell(new Vec3(cell.x, cell.y, cell.z), { name: "farmland", properties: { moisture: 7 } });
+    return failure;
+  };
+  const run = beginTendCrops(farmer, parseTendCropsRequest({ x1: 0, z1: 0, x2: 3, z2: 0, y: 63 }), PLOT_FACTS, () => farm, () => {}, { stallTicks: 1_200, clock });
+  const result = await clock.settle(run({}), 400_000, 1_000);
+  assert.equal(result.status, "succeeded", "a till on a lower cell changes the soil one row under the water's row: that is progress");
+  assert.equal(result.tended.tilled, 4);
+});
 
 test("a 10 tps tend gets 1200 world ticks without cell changes and its next call gets a fresh window", async () => {
   const clock = createFakeClock({ mode: "mocked" });

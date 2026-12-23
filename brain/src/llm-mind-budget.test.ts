@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
-import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, workSystemPrompt } from "./llm-mind.ts";
+import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
-import { goalParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { ROOM_PLACES } from "./land/places.ts";
+import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
 
@@ -32,9 +34,161 @@ test("a model with no token count fits with 3.4 characters per token", async () 
   const input = workWorst();
   assert.deepEqual(await mind.next(input, signal), { kind: "done", summary: "ok" });
   const sent = action.requests[0]?.[1]?.content ?? "";
-  const expected = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
+  const expected = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
   assert.equal(sent, expected.text);
   assert.ok(expected.shrunk.length > 0, "the worst case does shrink: the fit is not a no-op");
+});
+
+test("the work call carries the animals rule only when its animals line says what an animal gives", async () => {
+  const { action, mind } = mindOver(false);
+  action.reply(done).reply(done);
+  const { persona, objective, snapshot } = workP50();
+  const mobs = [{ name: "sheep", kind: "animal" as const, hostile: false, count: 3, distance: 14 }];
+  const input = { ...workP50(), persona, objective, snapshot: { ...snapshot, mobs } };
+  await mind.next({ ...input, animalUses: { sheep: "mutton: you carry no food" } }, signal);
+  await mind.next({ ...input, animalUses: {} }, signal);
+  const [ruled, plain] = action.requests.map((request) => ({ system: request[0]?.content ?? "", user: request[1]?.content ?? "" }));
+  assert.ok(ruled?.system.includes("may be hunted first, even when the objective is another one"), "uses: the rule");
+  assert.ok(ruled?.user.includes("3 sheep 14 blocks away (mutton: you carry no food)"), "uses: the line");
+  assert.ok(!plain?.system.includes("may be hunted first"), "no uses: today's rules");
+  assert.ok(plain?.user.includes("3 sheep 14 blocks away.") && !plain.user.includes("mutton"), "no uses: today's line");
+});
+
+const USE_ON_LINE = '{"skill":"use_on","animal":"<id>","item":"<id>"}';
+
+/** The system and user text of each work call of `inputs`, in order. */
+async function workTexts(...inputs: ReturnType<typeof workP50>[]): Promise<{ system: string; user: string }[]> {
+  const { action, mind } = mindOver(false);
+  for (const input of inputs) {
+    action.reply(done);
+    await mind.next(input, signal);
+  }
+  return action.requests.map((request) => ({ system: request[0]?.content ?? "", user: request[1]?.content ?? "" }));
+}
+
+test("the use_on line is in the work prompt only with an animal near and no situation event; a clause only beside it (plan 2026-12-14-animal-farm-shearing f4)", async () => {
+  const base = workP50();
+  const sheep = [{ name: "sheep", kind: "animal" as const, hostile: false, count: 3, distance: 14 }];
+  const zombie = [{ name: "zombie", kind: "hostile" as const, hostile: true, count: 1, distance: 5 }];
+  const learned = { animalLearned: { sheep: "shears gave white_wool" } };
+  const near = { ...base, snapshot: { ...base.snapshot, mobs: sheep }, ...learned };
+  const [withSheep, nothing, hostile, event, rest] = await workTexts(
+    near,
+    { ...base, snapshot: { ...base.snapshot, mobs: [] }, ...learned },
+    { ...base, snapshot: { ...base.snapshot, mobs: zombie }, ...learned },
+    { ...near, situation: workWorst().situation },
+    { ...base, snapshot: { ...base.snapshot, mobs: sheep } },
+  );
+  assert.ok(withSheep?.system.includes(USE_ON_LINE), "an animal near: the line");
+  assert.ok(withSheep?.user.includes("3 sheep 14 blocks away (shears gave white_wool)"), "an animal near: the clause");
+  assert.ok(!nothing?.system.includes("use_on") && !nothing?.user.includes("shears gave"), "no animal: no line, no clause");
+  assert.ok(!hostile?.system.includes("use_on"), "a hostile mob is no animal: no line");
+  assert.ok(!event?.system.includes("use_on") && !event?.user.includes("shears gave"), "a situation event: no line, no clause");
+  assert.ok(rest?.system.includes(USE_ON_LINE) && rest.user.includes("3 sheep 14 blocks away.") && !rest.user.includes("shears gave"), "no note learned: the line, no clause");
+});
+
+test("a persona's own skill list without use_on never sees the line, and the goal prompt's capabilities never list it", () => {
+  const persona = testPersona({ skills: ["go_to", "use_on"] });
+  assert.ok(workSystemPrompt(persona, false, false, true, false, { useOn: true }).includes(USE_ON_LINE));
+  assert.ok(!workSystemPrompt(persona, false, false, true, false, { useOn: false }).includes(USE_ON_LINE), "no animal near: no line");
+  assert.ok(!workSystemPrompt(testPersona({ skills: ["go_to"] }), false, false, true, false, { useOn: true }).includes(USE_ON_LINE));
+  assert.ok(!capabilities(persona).includes("use on"), capabilities(persona));
+  assert.ok(!goalSystemPrompt(persona, DRAWABLE_ACTIVITIES).includes("use on"));
+});
+
+const PEN_LINE = '{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"}';
+
+test("the pen line is in the work call only with a home and no situation event (plan 2026-12-14-animal-farm-pen a8; the reach clause goes in plan 2026-12-19-animal-farm-pen-a4 f4)", async () => {
+  const base = workWorst();
+  const noEvent = { ...base, situation: undefined };
+  const [plain, event, noHome] = await workTexts(
+    { ...noEvent, hasHome: true },
+    { ...base, hasHome: true },
+    { ...noEvent, hasHome: false },
+  );
+  assert.ok(plain?.system.includes(PEN_LINE), "home, no event: the line survives the fit");
+  assert.ok(!event?.system.includes(PEN_LINE), "a situation event: no line, the respawn worst");
+  assert.ok(!noHome?.system.includes(PEN_LINE), "no home: no line");
+});
+
+const BREED_LINE = '- {"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you';
+
+test("breed listed only when breedable: the line is in the work call with canBreed and no situation event (plan 2026-12-14-animal-breeding Task 10)", async () => {
+  const base = workWorst();
+  const noEvent = { ...base, situation: undefined };
+  const [plain, notBreedable, event, unset] = await workTexts(
+    { ...noEvent, canBreed: true },
+    { ...noEvent, canBreed: false },
+    { ...base, canBreed: true },
+    { ...noEvent, canBreed: undefined },
+  );
+  assert.ok(plain?.system.includes(BREED_LINE), "a breedable kind, no event: the line survives the fit");
+  assert.equal(BREED_LINE.length, 183, "the breed line with its in:\"pen\" clause (plan 2026-12-19-l6-review-b-fixes Task 10): 183 characters");
+  assert.ok(!notBreedable?.system.includes('"skill":"breed"'), "canBreed false: no line");
+  assert.ok(!unset?.system.includes('"skill":"breed"'), "canBreed unset (an input that never says it): no line");
+  assert.ok(!event?.system.includes('"skill":"breed"'), "no breed line in a situation prompt: the respawn worst sheds it");
+});
+
+test("a persona whose skills leave breed out never sees the line; the chat, goal and capabilities lists never name it", () => {
+  const persona = testPersona({ skills: ["go_to", "breed"] });
+  assert.ok(workSystemPrompt(persona, false, false, true, false, { breed: true }).includes(BREED_LINE));
+  assert.ok(!workSystemPrompt(persona, false, false, true, false, { breed: false }).includes(BREED_LINE), "no breedable kind: no line");
+  assert.ok(!workSystemPrompt(testPersona({ skills: ["go_to"] }), false, false, true, false, { breed: true }).includes(BREED_LINE));
+  for (const prompt of [capabilities(persona), goalSystemPrompt(persona, DRAWABLE_ACTIVITIES), chatSystemPrompt(persona)]) assert.doesNotMatch(prompt, /"skill":"breed"|\bbreed\b/u);
+});
+
+test("the ordinary work worst with the longer pen line (bring and cull), the use_on line and the breed line fits the work room; the respawn worst has no pen or breed line (plans 2026-12-14-animal-farm-herd e5, animal-breeding Task 10)", () => {
+  const ordinary = { ...workWorst(), situation: undefined };
+  const respawn = workWorst();
+  const system = (input: ReturnType<typeof workWorst>) => workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+  const fitted = fitPrompt(system(ordinary), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(system(ordinary).includes(PEN_LINE) && system(ordinary).includes(USE_ON_LINE) && system(ordinary).includes(BREED_LINE), "the three animal lines are in the ordinary worst's system prompt (the fit shrinks the user parts, never the skill lines)");
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.ok(fitted.text.includes("- Animals nearby:") && fitted.text.includes("- Places you know:"), "the fitted ordinary worst keeps the animals part and the places part (plan 2026-12-19-animal-farm-pen-a4 f2, review N4)");
+  assert.ok(fitted.text.includes("- Pen:") && fitted.text.includes("- Breeding:"), "the fitted ordinary worst keeps the pen bill and a breed line (plan 2026-12-20-ranching-sooner Task 4)");
+  assert.ok(!system(respawn).includes(PEN_LINE) && !system(respawn).includes('"skill":"breed"'), "the respawn worst has neither the pen line nor the breed line");
+  console.log(`work worst with the one-form-per-do pen line and the breed line: ${fitted.estimated}/${room("work")}`);
+});
+
+test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14-animal-farm-pen a8)", () => {
+  const goal = goalWorst();
+  const pen = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, pen: { made: false, animalNear: true, home: true } }, [], []).filter((hint) => hint.activities.includes("ranching"));
+  assert.equal(pen.length, 1, "the hint is found");
+  const input = { ...goal, opportunities: [...goal.opportunities, ...pen] };
+  const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+});
+
+test("the goal worst with the longest pen line fits the goal room (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const worst = goalWorst();
+  // The real finder caps the goal prompt at six hints (MAX_OPPORTUNITIES) and puts a drawn activity's hint before the others:
+  // the caring hints, then the pen line (ranching drawn), then two farm hints.
+  const goal = { ...worst, opportunities: [...worst.opportunities.slice(0, 3), ...penWorst(), ...worst.opportunities.slice(3, 5)] };
+  assert.ok(goal.opportunities.length <= 6, `${goal.opportunities.length} hints`);
+  const pen = goal.opportunities.filter((hint) => hint.activities.includes("ranching"));
+  assert.equal(pen.length, 1, "the pen line is in the worst goal prompt");
+  assert.match(pen[0]?.text ?? "", /^your pen \d{3} blocks away: .*; 3 min ago; 1 fewer .*; gate open; 2 gates missing; 3 fences gone$/u);
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, DRAWABLE_ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.match(fitted.text, /your pen \d{3} blocks away/u, "the fitted goal prompt keeps the pen line");
+});
+
+test("the goal prompt with the longest several-pens line fits the goal room and holds the whole line; under the worst caring hints the hint cap sheds the line whole, never cut (plan 2026-12-21-several-pens Task 2, row m)", () => {
+  const [hint] = pensWorst();
+  const line = hint?.text ?? "";
+  assert.match(line, /^your 4 pens hold .*, 1 more kinds: .* \| .* \| .* \| 1 more pen$/u, "the head, three parts, the tail");
+  assert.equal(line.split(" | ").length, 4, "three parts and the tail");
+  const alone = { ...goalP50(), opportunities: pensWorst() };
+  const fittedAlone = fitPrompt(goalSystemPrompt(alone.persona, DRAWABLE_ACTIVITIES), goalParts(alone), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fittedAlone.estimated <= room("goal"), `${fittedAlone.estimated} tokens against ${room("goal")}`);
+  assert.ok(fittedAlone.text.includes(line), "the fitted goal prompt holds the whole line");
+  // The worst goal's three pressing hints take 1 229 of the 1 600 characters of the hint cap (`HINTS`): a line of this length does not fit with them and the cap drops it whole.
+  const worst = goalWorst();
+  const crowded = { ...worst, opportunities: [...worst.opportunities.slice(0, 3), ...pensWorst(), ...worst.opportunities.slice(3, 5)] };
+  const fitted = fitPrompt(goalSystemPrompt(crowded.persona, DRAWABLE_ACTIVITIES), goalParts(crowded), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.equal(fitted.text.includes(line), false, "the cap drops the long line whole");
+  assert.equal(fitted.text.includes("your 4 pens hold"), false, "no part of it is left");
 });
 
 test("characters per token are learnt from the model's own first replies, clamped to 2.5..4", async () => {
@@ -146,13 +300,13 @@ test("the chat request is the chat parts fitted into the budget", async () => {
 });
 
 /** The room a tier has after the reservations of the ledger (`reservedTokens`): what its parts must fit. */
-const room = (tier: "work" | "goal" | "chat"): number => PROMPT_BUDGET[tier] - reservedTokens(tier);
+const room = (tier: "work" | "goal" | "chat" | "narrate"): number => PROMPT_BUDGET[tier] - reservedTokens(tier);
 
 test("the worst work prompt with a stance, its refusal and eight fights fits the work room at floor", () => {
   for (const unknownLast of [false, true]) {
     const view = stanceWorst(unknownLast);
     const input = { ...workWorst(), combatStance: view, situation: askedAgainWorst(view) };
-    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
     assert.match(fitted.text, /combat stance /u);
     assert.ok(fitted.estimated <= room("work"), `unknown last ${unknownLast}: ${fitted.estimated} tokens against ${room("work")}`);
   }
@@ -165,12 +319,43 @@ test("the worst chat prompt with a stance fits the chat room at floor", () => {
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
 });
 
+test("the worst chat prompt with a pen line fits the chat room and keeps the line whole", () => {
+  const pen = penWorst()[0]!.text;
+  const input = { ...chatWorst(), pen };
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(fitted.text.includes(`Your pen: ${pen}`), "the pen line is not cut");
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+});
+
 test("the worst goal prompt with a stance fits the goal room at floor", () => {
   const input = { ...goalWorst(), combatStance: stanceWorst() };
   const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.match(fitted.text, /You have stayed within 16 blocks/u);
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+});
+
+test("chat, goal and narrate worst prompts fit with every longest preference", () => {
+  const chat = chatWorst();
+  const goal = goalWorst();
+  const narrate = narrateWorst();
+  const preferences = testPersona({ preferences: preferencesWorst }).preferences;
+  const chatInput = { ...chat, persona: { ...chat.persona, preferences }, combatStance: stanceWorst() };
+  const goalInput = { ...goal, persona: { ...goal.persona, preferences }, combatStance: stanceWorst() };
+  const narrateInput = { ...narrate, persona: { ...narrate.persona, preferences } };
+  const { news, tell } = narrateText(narrateInput);
+  const cases = [
+    { tier: "chat" as const, system: chatSystemPrompt(chatInput.persona, true), parts: chatParts(chatInput, true) },
+    { tier: "goal" as const, system: goalSystemPrompt(goalInput.persona, DRAWABLE_ACTIVITIES), parts: goalParts(goalInput) },
+    { tier: "narrate" as const, system: narrateSystemPrompt(narrateInput.persona), parts: narrateParts(narrateInput, news, tell) },
+  ];
+  const sentence = "You love digging out a cellar, a pond or a tunnel and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
+  for (const { tier, system, parts } of cases) {
+    assert.ok(system.includes(sentence), tier);
+    const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], room(tier), 3.4);
+    assert.ok(fitted.estimated <= room(tier), `${tier}: ${fitted.estimated} tokens against ${room(tier)}`);
+    console.log(`${tier} longest feelings: ${fitted.estimated}/${room(tier)}`);
+  }
 });
 
 /** Six persona stances of 24-character names, each with the four facts `stanceUsage` prints (actions.ts:184-192). */
@@ -180,7 +365,7 @@ function sixMaximalStances() {
 
 test("six maximal persona stances keep the work prompt within the work room at floor", () => {
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }) };
-  const system = workSystemPrompt(input.persona, true, input.hasHome === true);
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
   for (const name of Object.keys(input.persona.combatStances ?? {})) {
     assert.ok(system.includes(`${name} = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close`), `${name} prints its four facts`);
   }
@@ -188,15 +373,61 @@ test("six maximal persona stances keep the work prompt within the work room at f
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 
-test("the worst respawn keeps its death-trip facts whole at the work room (plan 2026-12-11-l5-death-trips T2 step 4)", () => {
-  const input = { ...workWorst(), situation: situationWorst() };
-  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+test("the worst work prompts with eight preferences fit and the respawn retains its death-trip facts", () => {
+  const worst = workWorst();
+  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+  const ordinary = { ...worst, persona, situation: undefined };
+  const ordinaryFit = fitPrompt(workSystemPrompt(persona, ordinary.ownsTemporaryHouse === true, ordinary.hasHome === true, true, hasAnimalUses(ordinary), offeredLines(ordinary)), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.doesNotMatch(ordinaryFit.text, /- Facts: /u);
+  assert.ok(ordinaryFit.estimated <= room("work"), `${ordinaryFit.estimated} tokens against ${room("work")}`);
+  const input = { ...worst, persona, situation: situationWorst() };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /- Facts: /u);
   assert.match(fitted.text, /your things lie 6 blocks below the surface \(surface at y 59\), in a cave; when you died there, hostile mobs within 16 blocks/u);
-  assert.match(fitted.text, /the game shows you these hostile mobs within 16 blocks of your things now/u);
+  assert.match(fitted.text, /hostile mobs within 16 blocks of your things now/u);
+  assert.match(fitted.text, /14 deaths on the way in 20 game min/u);
   assert.match(fitted.text, /you carry no weapon \(bare hands, no bow with arrows\)/u);
   assert.match(fitted.text, /the game shows you these hostile mobs at the place you died on the straight way home/u);
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+});
+
+// The search record removed (plan 2026-12-16-l6-explore-enough-a1 A4): the death-trip facts line was whole at the work
+// budget and shed one token under it. The farm line's 90 characters cut (plan 2026-12-14-animal-breeding Task 10, room for
+// the breed line) moved that edge down 26 tokens to 9332 (a scan in steps of 1, `prompt-budget.ts`); the budget stays 9358.
+// The farm line's "by your home (within 16 blocks of your house)" (plan 2026-12-20-farm-by-home Task t2) moved it up 14 tokens
+// to 9346 (a scan in steps of 1 from 9000); the ordinary worst's estimate went from 9248 to 9262.
+// The farm line's seed clause (plan 2026-12-20-farm-by-home-a2 T3) moved the edge up 27 tokens, from 9346 to 9373 (a scan in steps of 1
+// from 9000); the work budget rose 9358 -> 9378 for it (master decision 2026-12-20).
+// The protect_area and farm usage lines changed in plan 2026-12-21-land-plots-w2 Task 7 and moved the edge down 40
+// tokens, from 9373 to 9333 (a bisection over the token target, the first target that keeps the facts line).
+// The release_area usage line's wording (plan 2026-12-21-land-plots-w2 Task 12, review item 6) moved the edge up 23 tokens,
+// from 9333 to 9356 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
+// The store_items usage line's ", or beside it on your plot" (w3 Task 15, review fixes) moved the edge up 8 tokens, from
+// 9356 to 9364 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
+// The farm usage line of plan 2026-12-21-farm-grows Task C (spec D7: no size key or size clause, the grow end) is 23
+// characters shorter and moved the edge down 6 tokens, from 9364 to 9358 (a scan in steps of 1 from 9000); the budget stays 9378.
+// The "Your land" line of plan 2026-12-22-level6-d-fixes-brain Task B9 (spec s9 SF3: the own plots apart, the worst's areas
+// hold three plots with their boxes) moved the edge up 4 tokens, from 9358 to 9362 (a scan in steps of 1 from 9300); the budget stays 9378.
+// The farm usage line of plan 2026-12-22-one-farm-per-order Task 1 (it drops "13 x 13" and "; none: its first", and its tend clause names `beside` by position)
+// is 8 characters shorter and moved the edge down 2 tokens, from 9362 to 9360 (a scan in steps of 1 from 9000, 2026-12-22);
+// the budget stays 9378.
+// The line of the same plan's a2 (the crop alone in the template, a farm named by `"beside":"farm"`) is 9 characters shorter
+// and moved the edge down 3 tokens, from 9360 to 9357 (a scan in steps of 1 from 9000, 2026-12-22); the budget stays 9378.
+// The merge of main into level 6 (main's work texts: trades, relations, fights, house templates; main's budget was 10264)
+// moved the edge up 1054 tokens, from 9357 to 10411 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the budget is
+// the edge, 10411.
+const DEATH_TRIP_FACTS_EDGE = 10411;
+test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
+  assert.equal(PROMPT_BUDGET.work, 10411);
+  const worst = workWorst();
+  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+  const input = { ...worst, persona, situation: situationWorst() };
+  const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+  const fitAt = (tokens: number): string => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4).text;
+  assert.match(fitAt(PROMPT_BUDGET.work), /- Facts: /u);
+  assert.match(fitAt(PROMPT_BUDGET.work), /14 deaths on the way in 20 game min/u);
+  assert.match(fitAt(DEATH_TRIP_FACTS_EDGE), /- Facts: /u);
+  assert.doesNotMatch(fitAt(DEATH_TRIP_FACTS_EDGE - 1), /- Facts: /u);
 });
 
 // The combined case below sheds its facts line even at 9000 (measured 2026-12-11: 8801 estimated, facts line dropped):
@@ -204,11 +435,37 @@ test("the worst respawn keeps its death-trip facts whole at the work room (plan 
 test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: askedAgainWorst(view) };
-  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.match(fitted.text, /Your last answer \{"skill":"dig_shelter","minutes":15\} was not offered/u);
   assert.match(fitted.text, /You have stayed within 16 blocks/u);
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+});
+
+test("the worst hungry menu (a 30-character item, five-digit distances and places, every option, an order's carry on) fits the work room at floor and keeps every option", () => {
+  const situation = hungryWorst();
+  const input = { ...workWorst(), situation };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.equal(situation.view.options.length, 5, "carry on, chest, animal, new land, home");
+  for (const { form } of situation.view.options) assert.ok(fitted.text.includes(form), form);
+  assert.match(fitted.text, /You are hungry \(0\/20\) and carry no food/u);
+  const event = situationEventPart(situation);
+  for (let level = 0; level <= event.maxLevel; level++) assert.match(event.render(level), /look for food in new land/u, `level ${level}`);
+});
+
+test("the worst work call carries the room line at its longest, a farm and a pen of ROOM_PLACES places each, and sheds it first (plan 2026-12-21-land-plots-w2 Task 13)", () => {
+  const input = workWorst();
+  assert.equal(input.room?.match(/of your farm \d+ \(9999 blocks to level\)/gu)?.length, 2 * ROOM_PLACES, input.room ?? "no room line");
+  assert.match(input.room ?? "", /^room for a farm: .*; room for a pen: /u);
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+  const whole = fitPrompt(system, workParts(input), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4);
+  assert.ok(whole.text.includes(`- Room: ${input.room}.`), "unshrunk, the line is whole");
+  const oneOver = fitPrompt(system, workParts(input), SHRINK_ORDER.work, whole.estimated - 1, 3.4);
+  assert.deepEqual(oneOver.shrunk, ["room level 1"]);
+  assert.equal(oneOver.text.includes("- Room:"), false);
+  const fitted = fitPrompt(system, workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  console.log(`work worst: room line of ${input.room?.length} characters, ${fitted.text.includes("- Room:") ? "kept" : "shed"} to fit ${fitted.estimated}/${room("work")}`);
 });
 
 test("the worst respawn event keeps the fight reflex option at both shrink levels it is rendered at", () => {

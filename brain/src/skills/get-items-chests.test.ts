@@ -40,7 +40,7 @@ test("a chest 100 blocks away holding the item is withdrawn from: no navigate of
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"], "the runtime's own reach walks to the chest");
   assert.deepEqual(calls(runtime, "use_container"), [{ operation: "withdraw", x: 100, y: 64, z: 0, items: [{ item_name: "oak_log", count: 20 }] }]);
-  assert.match(detailOf(result), /^took 20 oak_log from the chest at 100 64 0; got 20 oak_log/u);
+  assert.match(detailOf(result), /^took 20 oak_log from the chest at x=100 y=64 z=0; got 20 oak_log/u);
   assert.match(runtime.queries[0] ?? "", /replace\(dimension, 'minecraft:', ''\) = 'overworld'/u, "the SQL carries the bot's dimension");
   assert.equal(carried(runtime, "oak_log"), 20);
 });
@@ -48,7 +48,7 @@ test("a chest 100 blocks away holding the item is withdrawn from: no navigate of
 test("a barrel is named as it is", async () => {
   const runtime = chestRuntime([[10, 64, 0, "barrel", "oak_log", 74]]);
   const result = await runStep(GET(20), contextFor(runtime));
-  assert.match(detailOf(result), /^took 20 oak_log from the barrel at 10 64 0; /u);
+  assert.match(detailOf(result), /^took 20 oak_log from the barrel at x=10 y=64 z=0; /u);
 });
 
 test("a chest with less than asked is emptied and gathering covers the rest", async () => {
@@ -57,7 +57,7 @@ test("a chest with less than asked is emptied and gathering covers the rest", as
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime, "use_container").map((input) => (input.items as { count: number }[])[0]?.count), [5]);
   assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [15], "gathering asks only for what is still missing");
-  assert.match(detailOf(result), /^took 5 oak_log from the chest at 10 64 0; /u);
+  assert.match(detailOf(result), /^took 5 oak_log from the chest at x=10 y=64 z=0; /u);
   assert.equal(carried(runtime, "oak_log"), 20);
 });
 
@@ -75,7 +75,7 @@ test("a partial withdraw counts what it moved", async () => {
   runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_INCOMPLETE] Observed withdraw transfer 3/20.", status: "partial", effect: () => runtime.addItem("oak_log", 3) };
   const result = await runStep(GET(20), contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(detailOf(result), /^took 3 oak_log from the chest at 10 64 0; /u);
+  assert.match(detailOf(result), /^took 3 oak_log from the chest at x=10 y=64 z=0; /u);
   assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [17]);
 });
 
@@ -84,7 +84,7 @@ test("the only chest is 1500 blocks away: no withdraw, gathering as today, the d
   const result = await runStep(GET(20), contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime, "use_container"), []);
-  assert.match(detailOf(result), /; note: you have 200 oak_log in a chest 1442 blocks away at 1200 64 800$/u);
+  assert.match(detailOf(result), /; note: you have 200 oak_log in a chest 1442 blocks away at x=1200 y=64 z=800$/u);
   assert.doesNotMatch(detailOf(result), /took/u);
 });
 
@@ -93,14 +93,14 @@ test("a gather that fails carries the same note", async () => {
   runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log within 64 blocks.";
   const result = await runStep(GET(20), contextFor(runtime));
   assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /; note: you have 200 oak_log in a chest 1442 blocks away at 1200 64 800$/u);
+  assert.match(detailOf(result), /; note: you have 200 oak_log in a chest 1442 blocks away at x=1200 y=64 z=800$/u);
 });
 
 test("two short items give two note clauses joined by a comma", async () => {
   const runtime = chestRuntime([[1200, 64, 800, "chest", "oak_log", 200], [-1500, 64, 0, "barrel", "dirt", 40]]);
   const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 2 }, { item: "dirt", count: 2 }] }, contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(detailOf(result), /; note: you have 200 oak_log in a chest 1442 blocks away at 1200 64 800, 40 dirt in a barrel 1500 blocks away at -1500 64 0$/u);
+  assert.match(detailOf(result), /; note: you have 200 oak_log in a chest 1442 blocks away at x=1200 y=64 z=800, 40 dirt in a barrel 1500 blocks away at x=-1500 y=64 z=0$/u);
 });
 
 test("a chest in range that holds all of it leaves no note even when a farther chest also holds it", async () => {
@@ -122,6 +122,40 @@ test("an abort during the withdraw is stopped, with no gathering", async () => {
   const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal }));
   assert.equal(result.status, "stopped");
   assert.deepEqual(calls(runtime, "collect_block"), []);
+});
+
+test("a withdraw that meets the count and then a stop: done with the took clause, no gathering", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const controller = new AbortController();
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw(input);
+    controller.abort();
+  };
+  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(detailOf(result), /^took 20 oak_log from the chest at x=10 y=64 z=0; got 20 oak_log, now carrying 20 oak_log/u);
+  assert.deepEqual(calls(runtime, "collect_block"), []);
+  assert.equal(carried(runtime, "oak_log"), 20);
+  // The next action from that end state finishes: a fresh get_items for 20 more withdraws them from the same chest, and is done.
+  const next = await runStep(GET(20), contextFor(runtime));
+  assert.equal(next.status, "done", JSON.stringify(next));
+  assert.equal(carried(runtime, "oak_log"), 40);
+});
+
+test("a withdraw that meets the count, then a death and a stop: stopped, nothing is carried", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const controller = new AbortController();
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw(input);
+    // The death drops what was taken: the goal is not carried when the stop is read.
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+    controller.abort();
+  };
+  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+  assert.equal(carried(runtime, "oak_log"), 0);
 });
 
 test("an abort after the first of two stops is stopped and the second stop is not tried", async () => {
@@ -240,7 +274,7 @@ test("a gather that fails after a stop keeps what was taken and says where the b
   runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log within 64 blocks.";
   const result = await runStep(GET(60), contextFor(runtime));
   assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /^took 40 oak_log from the chest at 900 64 0; /u);
+  assert.match(detailOf(result), /^took 40 oak_log from the chest at x=900 y=64 z=0; /u);
   assert.match(detailOf(result), /; you are 900 blocks east from where you started fetching: \{"skill":"go_to","x":0,"y":64,"z":0\} walks back/u);
 });
 

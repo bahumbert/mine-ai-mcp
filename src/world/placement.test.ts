@@ -203,6 +203,52 @@ test("a player standing in the cell is named by username, with a request to step
   }
 });
 
+for (const entersDuringAim of [false, true]) {
+  test(`the bot's own body in the cell is its own refusal, not a player to ask (${entersDuringAim ? "entering during aim" : "already in the cell"})`, async () => {
+    const target = new Vec3(0, 64, 0);
+    let equips = 0;
+    const { bot, clock, server, item } = placer("cobblestone", {
+      position: new Vec3(0.5, 64, entersDuringAim ? 3 : 0.5),
+      overrides: {
+        equip: async () => {
+          equips++;
+        },
+        lookAt: async () => {
+          bot.entity.position = new Vec3(0.5, 64, 0.5);
+        },
+      },
+    });
+    using _timers = clock.install();
+    const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target, { matches: () => true })), 0);
+    assert.equal(result.kind, "failed");
+    if (result.kind === "failed") {
+      assert.equal(result.cause, "own_body");
+      assert.match(result.error, /overlaps your own body/u);
+      assert.doesNotMatch(result.error, /ask .* to step out/u);
+    }
+    assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, 0);
+    assert.equal(equips, entersDuringAim ? 1 : 0);
+  });
+}
+
+test("a player in the cell with the bot is the one named, though the bot's own entity is listed first", async () => {
+  const target = new Vec3(0, 64, 0);
+  const { bot, clock, item } = placer("cobblestone", {
+    position: new Vec3(0.5, 64, 0.5),
+    entities: { 305: { name: "player", username: "Tester", position: new Vec3(0.5, 64, 0.5) } },
+    players: { Tester: { gamemode: 0 } },
+  });
+  assert.equal(Object.values(bot.entities)[0], bot.entity);
+  using _timers = clock.install();
+  const result = await clock.settle(placeBlock(bot, placementAt(bot, item, target, { matches: () => true })), 0);
+  assert.equal(result.kind, "failed");
+  if (result.kind === "failed") {
+    assert.equal(result.cause, "entity");
+    assert.match(result.error, /overlaps player Tester/u);
+    assert.match(result.error, /ask Tester to step out/u);
+  }
+});
+
 test("does not accept half of a multi-block placement", async () => {
   const foot = new Vec3(1, 64, 0);
   const head = new Vec3(2, 64, 0);

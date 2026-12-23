@@ -1,0 +1,33 @@
+template: ../../templates/flat-single-action.yaml
+
+name: door-beside-own-body
+tags: [regression]
+description: >-
+  A door's panel can reach the cell beside the bot's feet (live run 5, house of Ayla 06:32Z: the body stood 0.02 into
+  the door cell, the server refused each placement with "is still air", and the house stopped at part 9 of 9). A
+  stone floor, the bot standing 0.02 into a south-facing oak_door cell from its north, and build_structure of that one
+  door. The build must place the door from a stance its body does not overlap, and the door must stand.
+
+geometry:
+  - fill: { block: stone, from: [-8, -60, -8], to: [8, -60, 8] }
+
+players:
+  - name: Actor
+    # Feet at z -0.28: the body's north-south half width is 0.3, so its south face reaches z 0.02, into the door cell (z 0).
+    pos: [0.5, -59, -0.28]
+    inventory:
+      - { item: oak_door, count: 1 }
+
+params:
+  action: build_structure
+  expect: { status: succeeded }
+  input:
+    blocks:
+      - { x: 0, y: -59, z: 0, block_name: oak_door, facing: south }
+
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: blocksAt, block: oak_door, positions: [[0, -59, 0]] }

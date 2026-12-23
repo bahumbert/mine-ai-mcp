@@ -1,0 +1,210 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  blocksPlot,
+  decidePlot,
+  landCount,
+  MAX_LANDS,
+  PLOT_SIDE,
+  plotBox,
+  plotGap,
+  plotHalf,
+  sharedSide,
+  type LandRow,
+  type PlotCentre,
+} from "./plots.js";
+
+const DIMENSION = "overworld";
+
+/** A stored plot row of `kind` on `centre`, as the store reads it (box from the plot rule). */
+function plotRow(regionId: number, kind: "home" | "farm" | "pen", centre: PlotCentre, owner: string, landId: number | null): LandRow {
+  const box = plotBox(kind, centre);
+  return { regionId, dimension: DIMENSION, owner, min: box.min, max: box.max, plot: { kind, centre }, landId };
+}
+
+/** A stored row that is no plot (a built box, an old box, a margin) over the given corners. */
+function boxRow(regionId: number, owner: string, min: PlotCentre, max: PlotCentre, landId: number | null): LandRow {
+  return { regionId, dimension: DIMENSION, owner, min, max, landId };
+}
+
+test("every plot side is odd, so a plot has a middle block", () => {
+  assert.deepEqual(PLOT_SIDE, { home: 21, farm: 13, pen: 15 });
+  assert.equal(plotHalf("home"), 10);
+  assert.equal(plotHalf("farm"), 6);
+  assert.equal(plotHalf("pen"), 7);
+});
+
+test("a plot's box spans its side on x and z, and rows below and above its centre", () => {
+  assert.deepEqual(plotBox("home", { x: 0, y: 64, z: 0 }), {
+    min: { x: -10, y: 60, z: -10 },
+    max: { x: 10, y: 74, z: 10 },
+  });
+  assert.deepEqual(plotBox("farm", { x: 5, y: 62, z: -3 }), {
+    min: { x: -1, y: 58, z: -9 },
+    max: { x: 11, y: 72, z: 3 },
+  });
+});
+
+test("the gap between a home at 0 0 and a farm, on each side and at a corner", () => {
+  const home = plotBox("home", { x: 0, y: 64, z: 0 });
+  const farmAt = (x: number, z: number) => plotBox("farm", { x, y: 64, z });
+  assert.equal(plotGap(home, farmAt(17, 0)), 0, "touching on x");
+  assert.equal(plotGap(home, farmAt(16, 0)), -1, "columns overlap on both axes");
+  assert.equal(plotGap(home, farmAt(25, 0)), 8, "eight free blocks");
+  assert.equal(plotGap(home, farmAt(26, 0)), 9, "nine free blocks");
+  assert.equal(plotGap(home, farmAt(17, 17)), 0, "diagonal corner");
+  assert.equal(plotGap(home, farmAt(0, 40)), 23, "far on z");
+  assert.equal(plotGap(home, plotBox("farm", { x: 0, y: 79, z: 0 })), -1, "a farm 15 rows above the home's columns");
+  assert.equal(plotGap(home, farmAt(-17, 0)), 0, "touching on the west side");
+});
+
+test("the shared side between a home at 0 0 and a farm, by length and at corners", () => {
+  const home = plotBox("home", { x: 0, y: 64, z: 0 });
+  const farmAt = (x: number, z: number) => plotBox("farm", { x, y: 64, z });
+  assert.equal(sharedSide(home, farmAt(17, 0)), 13, "the whole farm side");
+  assert.equal(sharedSide(home, farmAt(17, 13)), 4, "four blocks");
+  assert.equal(sharedSide(home, farmAt(17, 14)), 3, "three blocks");
+  assert.equal(sharedSide(home, farmAt(17, 17)), 0, "a corner alone");
+  assert.equal(sharedSide(home, farmAt(18, 0)), 0, "a gap of one");
+  assert.equal(sharedSide(home, farmAt(0, 17)), 13, "the north side, the z axis");
+});
+
+test("a farm beside the home: 4 shared blocks join its land; a corner, a gap of 1 or 3 blocks do not touch", () => {
+  const rows = [plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null)];
+  const askAt = (x: number, z: number) => ({ dimension: DIMENSION, owner: "Ann", kind: "farm" as const, centre: { x, y: 64, z } });
+  assert.deepEqual(decidePlot(rows, askAt(17, 13)), { kind: "create", box: plotBox("farm", { x: 17, y: 64, z: 13 }), landId: 1 });
+  assert.deepEqual(decidePlot(rows, askAt(17, 14)), { kind: "not_touching" }, "3 blocks");
+  assert.deepEqual(decidePlot(rows, askAt(17, 17)), { kind: "not_touching" }, "a corner alone");
+  assert.deepEqual(decidePlot(rows, askAt(18, 0)), { kind: "not_touching" }, "a gap of 1");
+});
+
+test("an old farm box is no plot to touch", () => {
+  const oldFarmBox = boxRow(2, "Ann", { x: 11, y: 58, z: -6 }, { x: 23, y: 72, z: 6 }, null);
+  assert.deepEqual(decidePlot([oldFarmBox], { dimension: DIMENSION, owner: "Ann", kind: "farm", centre: { x: 17, y: 64, z: 0 } }), {
+    kind: "not_touching",
+  });
+});
+
+test("a home far away starts a land", () => {
+  const rows = [plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null)];
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 100, y: 64, z: 100 } }), {
+    kind: "create",
+    box: plotBox("home", { x: 100, y: 64, z: 100 }),
+    landId: null,
+  });
+});
+
+test("a plot over a plot of any owner, or over Tom's box, is plot_overlap", () => {
+  const home = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null);
+  assert.deepEqual(decidePlot([home], { dimension: DIMENSION, owner: "Tom", kind: "home", centre: { x: 0, y: 64, z: 0 } }), {
+    kind: "plot_overlap",
+    row: home,
+  });
+  const tomBox = boxRow(3, "Tom", { x: 10, y: 60, z: 0 }, { x: 14, y: 70, z: 4 }, null);
+  assert.deepEqual(decidePlot([tomBox], { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 0, y: 64, z: 0 } }), {
+    kind: "plot_overlap",
+    row: tomBox,
+  });
+});
+
+test("a plot over its own old box or built box is created", () => {
+  const oldBox = boxRow(4, "Ann", { x: -10, y: 60, z: -10 }, { x: 10, y: 74, z: 10 }, null);
+  assert.deepEqual(decidePlot([oldBox], { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 0, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("home", { x: 0, y: 64, z: 0 }),
+    landId: null,
+  });
+  const home = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null);
+  const builtBox = boxRow(2, "Ann", { x: 15, y: 60, z: -3 }, { x: 19, y: 70, z: 3 }, 1);
+  assert.deepEqual(decidePlot([home, builtBox], { dimension: DIMENSION, owner: "Ann", kind: "farm", centre: { x: 17, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("farm", { x: 17, y: 64, z: 0 }),
+    landId: 1,
+  });
+});
+
+test("a farm stacked over the home's columns is plot_overlap", () => {
+  const home = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null);
+  assert.deepEqual(decidePlot([home], { dimension: DIMENSION, owner: "Ann", kind: "farm", centre: { x: 0, y: 79, z: 0 } }), {
+    kind: "plot_overlap",
+    row: home,
+  });
+});
+
+test("the same plot again is existing", () => {
+  const home = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null);
+  assert.deepEqual(decidePlot([home], { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 0, y: 64, z: 0 } }), {
+    kind: "existing",
+    row: home,
+  });
+});
+
+test("64 lands: a new land is limit_reached, a 5th plot on land 1 is created", () => {
+  assert.equal(MAX_LANDS, 64);
+  // Land 1: a home and three farms and a pen, four plots that share its columns' rule.
+  const rows: LandRow[] = [
+    plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null),
+    plotRow(2, "farm", { x: 17, y: 64, z: 0 }, "Ann", 1),
+    plotRow(3, "farm", { x: -17, y: 64, z: 0 }, "Ann", 1),
+    plotRow(4, "farm", { x: 0, y: 64, z: 17 }, "Ann", 1),
+  ];
+  // Sixty-three more lands, each one home, far apart.
+  for (let land = 2; land <= MAX_LANDS; land++) {
+    rows.push(plotRow(land + 3, "home", { x: 200 * land, y: 64, z: 0 }, "Ann", null));
+  }
+  assert.equal(landCount(rows), 64);
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 20000, y: 64, z: 0 } }), {
+    kind: "limit_reached",
+  });
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Ann", kind: "pen", centre: { x: 0, y: 64, z: -18 } }), {
+    kind: "create",
+    box: plotBox("pen", { x: 0, y: 64, z: -18 }),
+    landId: 1,
+  });
+  // Sixty-three lands leave room for a new one: the limit is the 64th land, not the 63rd.
+  assert.deepEqual(decidePlot(rows.slice(0, -1), { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 20000, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("home", { x: 20000, y: 64, z: 0 }),
+    landId: null,
+  });
+});
+
+test("a farm touching a farm of land 1 joins land 1, not that farm's own id", () => {
+  const rows = [plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null), plotRow(2, "farm", { x: 17, y: 64, z: 0 }, "Ann", 1)];
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Ann", kind: "farm", centre: { x: 30, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("farm", { x: 30, y: 64, z: 0 }),
+    landId: 1,
+  });
+});
+
+test("a plot touching two own plots of two lands joins the lower regionId's land", () => {
+  // The higher regionId comes first in the rows: the land must come from the sort by regionId, not the row order.
+  const rows = [
+    plotRow(12, "farm", { x: 17, y: 64, z: 13 }, "Ann", 3),
+    plotRow(9, "home", { x: 0, y: 64, z: 0 }, "Ann", null),
+  ];
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Ann", kind: "farm", centre: { x: 17, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("farm", { x: 17, y: 64, z: 0 }),
+    landId: 9,
+  });
+});
+
+test("a plot, its built box and a margin count two lands", () => {
+  const rows: LandRow[] = [
+    plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null),
+    boxRow(2, "Ann", { x: 2, y: 60, z: 2 }, { x: 6, y: 70, z: 6 }, 1),
+    boxRow(3, "Ann", { x: 30, y: 60, z: 30 }, { x: 40, y: 70, z: 40 }, null),
+  ];
+  assert.equal(landCount(rows), 2);
+});
+
+test("blocksPlot: a plot blocks any owner, a box blocks another owner, an own box does not", () => {
+  const home = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ann", null);
+  const tomBox = boxRow(2, "Tom", { x: 30, y: 60, z: 30 }, { x: 40, y: 70, z: 40 }, null);
+  const ownBox = boxRow(3, "Ann", { x: 50, y: 60, z: 50 }, { x: 60, y: 70, z: 60 }, null);
+  assert.equal(blocksPlot(home, "Tom"), true);
+  assert.equal(blocksPlot(tomBox, "Ann"), true);
+  assert.equal(blocksPlot(ownBox, "Ann"), false);
+});

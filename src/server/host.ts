@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SourceIdentity } from "../diagnostics/incident-recorder.js";
+import { FREEZE_PIPE_FD } from "../diagnostics/freeze-record.js";
 import { parseHostOptions, type HostOptions } from "./config.js";
 import { formatProcessFault, reportUnhandledRejections, type ProcessFault } from "./process-faults.js";
 import { startMcpSupervisor } from "./runtime-supervisor.js";
@@ -15,8 +16,25 @@ export interface RuntimeBootstrap {
   readonly configuration: HostOptions;
   /** Where the runtime's watch worker writes freeze-*.json when its main thread stalls: the supervisor's incident directory. */
   readonly freezeDirectory: string;
+  /** The descriptor of the freeze pipe the supervisor gave the runtime (fd 4), or null when it gave none. */
+  readonly freezePipeFd: number | null;
   /** A brain's child (`startEmbeddedHost`, T4): the runtime ignores SIGINT/SIGTERM while its parent is connected. */
   readonly embedded: boolean;
+}
+
+/** The host gives every runtime a freeze pipe; the supervisor's `freezePipe` option is this value. */
+const freezePipe = true;
+
+/** The bootstrap the runtime process reads: its freeze pipe is fd 4 when the supervisor gives it one, else none. */
+export function runtimeBootstrap(parts: {
+  readonly source: SourceIdentity;
+  readonly configuration: HostOptions;
+  readonly freezeDirectory: string;
+  readonly freezePipe: boolean;
+  readonly embedded: boolean;
+}): RuntimeBootstrap {
+  const { freezePipe: hasPipe, ...rest } = parts;
+  return { ...rest, freezePipeFd: hasPipe ? FREEZE_PIPE_FD : null };
 }
 
 export interface Host extends AsyncDisposable {
@@ -37,7 +55,7 @@ export async function startHost(
     "host-incidents",
     encodeURIComponent(configuration.instanceId),
   );
-  const bootstrap: RuntimeBootstrap = { source, configuration, freezeDirectory: incidentDirectory, embedded: false };
+  const bootstrap = runtimeBootstrap({ source, configuration, freezeDirectory: incidentDirectory, freezePipe, embedded: false });
   // Use the sibling in this installation, both from TypeScript and built JS.
   const runtimeFile = new URL(
     import.meta.url.endsWith(".ts") ? "./runtime-process.ts" : "./runtime-process.js",
@@ -54,6 +72,8 @@ export async function startHost(
       directory: incidentDirectory,
       retention: configuration.incidentRetention,
     },
+    freezePipe,
+    restartRule: configuration.restartRule ?? "window",
     restart: configuration.restart,
   });
   const address = supervisor.server.address();

@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { installAndValidateMetadata, validateExistingMetadata } from "./file-metadata.js";
 import { migrationContextFor, runMigrations, WORLD_DATA_STEPS } from "./migrations.js";
 import { worldDataFileFor } from "./bot-data-paths.js";
-import { closeSqlDatabase } from "./close-sql-database.js";
+import { closeSqlDatabase } from "./bot-data-connection.js";
 import type { BotDataStorage } from "./sql-bot-data.js";
 import { sqliteLock } from "./storage-diagnostics.js";
 import { restoreAutomaticCheckpoints, startWalCheckpointer, WAL_JOURNAL_SIZE_LIMIT_BYTES } from "./wal-checkpointer.js";
@@ -143,7 +143,8 @@ export class SqlWorldData implements Disposable {
     this.close();
   }
 
-  private restoreAutomaticCheckpoints(cause: string): void {
+  /** The world file's checkpoint worker died: SQLite checkpoints inside this connection's commits again. Once, and only while open. */
+  restoreAutomaticCheckpoints(cause: string): void {
     if (this.closed || this.walCheckpointer === null) return;
     this.walCheckpointer = null;
     restoreAutomaticCheckpoints(this.database, "World WAL checkpointer", cause);

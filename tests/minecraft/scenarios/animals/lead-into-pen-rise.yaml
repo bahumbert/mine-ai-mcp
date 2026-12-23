@@ -1,0 +1,89 @@
+template: ../../templates/flat-single-action.yaml
+
+name: lead-into-pen-rise
+tags: [regression]
+description: >-
+  Run 2 of the ranching live orders (plan 2026-12-20-ranching-r1-fixes-a2 Task B0, cause C3, the rise): the geometry of `lead-into-pen` (a 5x5 pen,
+  two shut gates side by side on its west side, the bot 12 blocks west of it, two grown cows with AI 6 blocks west of the bot, 8 wheat) with a
+  two-step rise between the bot and the pen: a stone base x 5..10, y -60, and a stone top x 6..9, y -59, both z -7..9 (the way round it is
+  longer than twice the way over). The first leg point on the straight line, 5 blocks along, has the bot's own y (-60): the cell (7, -60, 2)
+  is inside the rise, with solid cells above it, so no cell within the leg's goal range of it should be standable (the 15 red runs at both rates say "closest node was 7,-58,<z>"). One step: lead_animals
+  {animal: cow, to: the inside centre, gates: both gate cells, box: the inside} -> succeeded, the legs following the planned way up and over.
+  Witnesses as `lead-into-pen`, each latched on the one before it: A both cows inside the pen; C after A, the bot west of the ring (x 6..12.5,
+  which includes the rise: it latches only after A, when the bot walks out of the pen); B after C, both gates read shut; V after B, a cow
+  outside the pen (it must stay air).
+  Not proven: that cows follow up two steps on any route (a control: a red with the cows left behind on the rise is a finding for Task B1, not
+  this scene's cause); the goal bounds are those Task B1 measured (see the comment above `goal`).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  # The pen's ring, the rise's base and the floor row are built by setup: this clears the row a previous run left (y -60).
+  - "fill 13 -60 -1 19 -60 5 air"
+  - "fill 5 -60 -7 10 -60 9 air"
+
+setup:
+  # The pen's inside is x 14-18, z 0-4 at y -60 (5 by 5); the ring is one cell out (x 13 and 19, z -1 and 5). Its west side holds
+  # the two gates, side by side at z 2 and 3, both shut.
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "fill 19 -60 -1 19 -60 5 oak_fence"
+  - "fill 14 -60 -1 18 -60 -1 oak_fence"
+  - "fill 14 -60 5 18 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=false]"
+  - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
+  # The rise: a base one block high (y -60), a top one block higher (y -59), both across z -7..9, so the way round is long.
+  - "fill 5 -60 -7 10 -60 9 stone"
+  - "fill 6 -59 -7 9 -59 9 stone"
+
+entities:
+  - { type: cow, pos: [-3.5, -60, 1.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_a"]}' }
+  - { type: cow, pos: [-3.5, -60, 3.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_b"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [2.5, -60, 2.5]
+    inventory:
+      - { item: wheat, count: 8 }
+
+tick:
+  # Marker A (lapis) latches when both grown cows stand in the pen's box (x 14..18, z 0..4). C (redstone) latches after A when the
+  # bot stands west of the ring: its box reaches x 6..12.5, short of the gate column (x 13..14), so a bot in the gate cell does not
+  # count. B (gold) latches after C on the first tick both gates read shut. V (emerald) latches after B when either cow is not in the
+  # pen: it must stay air. All sit in air the reset clears.
+  - "execute unless block 8 -50 7 lapis_block if entity @e[type=cow,tag=cow_a,x=14,y=-61,z=0,dx=4,dy=2,dz=4] if entity @e[type=cow,tag=cow_b,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block if entity @a[name=Actor,x=6,y=-61,z=-4,dx=6.5,dy=3,dz=10] run setblock 8 -50 8 redstone_block"
+  - "execute if block 8 -50 8 redstone_block if block 13 -60 2 oak_fence_gate[open=false] if block 13 -60 3 oak_fence_gate[open=false] run setblock 8 -50 9 gold_block"
+  - "execute if block 8 -50 9 gold_block unless entity @e[type=cow,tag=cow_a,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "execute if block 8 -50 9 gold_block unless entity @e[type=cow,tag=cow_b,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: lead_animals
+      input:
+        animal: cow
+        to: { x: 16, y: -60, z: 2 }
+        gates: [{ x: 13, y: -60, z: 2 }, { x: 13, y: -60, z: 3 }]
+        box: { min: { x: 14, y: -60, z: 0 }, max: { x: 18, y: -60, z: 4 } }
+
+# Measured (Task B1, plan 2026-12-20-ranching-r1-fixes-a2, shared daemon, 2026-12-21): 15 runs at 20 tps and 15 at 10, all 30 green (the cows climb the two steps). The spans are
+# server ticks (world age: the client log's `goal progress at tick`, first progress to completion): 505 to 557 at 20 tps, 457 to 478 at 10; the longest gap without goal progress
+# 203 ticks at 20 tps and 184 at 10. stillTicks 420 is 2 x the longest gap (203 = 406) rounded up to 20; timeout 56 game seconds (1120 ticks) is 2 x the longest span (557 = 1114)
+# rounded up to a second.
+goal:
+  kind: all
+  timeout: 56
+  stillTicks: 420
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: redstone_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 10], block: air }
+    - { kind: completion, who: Actor }

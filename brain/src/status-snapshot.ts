@@ -66,20 +66,72 @@ export interface NearbyMob {
   readonly count: number;
   readonly distance: number;
   readonly position?: Position;
+  /** The baby animals of the species (the `baby` age group's count); unset when none is loaded or the runtime sends no age. */
+  readonly young?: number;
+  /** The runtime's `breedable` fact: the food the bot carries, its count, and the grown ones free to breed in range. */
+  readonly breedable?: { readonly food: string; readonly carried: number; readonly adults: number };
+  /** How many of the species' loaded animals have their feet in water, the groups' counts added; unset when none, or from an older runtime. */
+  readonly inWater?: number;
+  /** How many of the species' loaded animals lie in a protected area of the bot's own, the groups' counts added; unset when none, or from an older runtime. */
+  readonly protected?: number;
+  /** The nearest loaded animal outside protected areas (the shape of `nearest`); set only with `protected`, and absent when every one is protected. */
+  readonly free?: { readonly distance: number; readonly position?: Position };
 }
 
-/** The runtime lists a species once per age group: one entry per species, counts added, the nearest distance kept. */
-function mobSpecies(groups: readonly { name: string; kind?: MobKind | undefined; hostile: boolean; count: number; nearest: { distance: number; position?: Position | undefined } }[]): NearbyMob[] {
+/** The nearest animal outside protected areas of a species: its distance and place (the shape of `NearbyMob.free`). */
+type FreeSpot = NonNullable<NearbyMob["free"]>;
+
+/** One mob group as the runtime lists it (`view_status`'s `nearby.mobs`): one per species and observed age. */
+type MobGroup = {
+  name: string; kind?: MobKind | undefined; hostile: boolean; count: number; age?: string | undefined;
+  breedable?: NearbyMob["breedable"] | undefined; inWater?: number | undefined; protected?: number | undefined;
+  free?: { distance: number; position?: Position | undefined } | undefined;
+  nearest: { distance: number; position?: Position | undefined };
+};
+
+/**
+ * The runtime lists a species once per age group: one entry per species, counts added, the nearest distance kept. The
+ * `baby` groups' counts make `young`; `breedable` is kept from the group that has it (the grown one); `inWater` is the
+ * sum of the groups' positive counts, set only when that sum is above 0. `protected` is the sum of the groups' protected
+ * counts, set only when above 0; with it, `free` is the nearest animal outside protected areas: a group with none
+ * protected offers its `nearest`, one with some its `free`; absent when every animal of the species is protected.
+ */
+function mobSpecies(groups: readonly MobGroup[]): NearbyMob[] {
   const species = new Map<string, NearbyMob>();
+  const free = new Map<string, FreeSpot>();
   for (const group of groups) {
     const seen = species.get(group.name);
     const nearest = { distance: group.nearest.distance, ...(group.nearest.position === undefined ? {} : { position: group.nearest.position }) };
     const kind = group.kind === undefined ? {} : { kind: group.kind };
+    const young = group.age === "baby" ? { young: group.count } : {};
+    const breedable = group.breedable === undefined ? {} : { breedable: group.breedable };
+    const wet = group.inWater !== undefined && group.inWater > 0 ? group.inWater : 0;
+    const protectedNow = (seen?.protected ?? 0) + (group.protected ?? 0);
+    const protectedFact = protectedNow > 0 ? { protected: protectedNow } : {};
+    const outside = nearerFree(free.get(group.name), (group.protected ?? 0) === 0 ? nearest : group.free);
+    if (outside !== undefined) free.set(group.name, outside);
     species.set(group.name, seen === undefined
-      ? { name: group.name, ...kind, hostile: group.hostile, count: group.count, ...nearest }
-      : { ...seen, count: seen.count + group.count, ...(group.nearest.distance < seen.distance ? nearest : {}) });
+      ? { name: group.name, ...kind, hostile: group.hostile, count: group.count, ...nearest, ...young, ...breedable, ...(wet > 0 ? { inWater: wet } : {}), ...protectedFact }
+      : {
+        ...seen,
+        count: seen.count + group.count,
+        ...(group.nearest.distance < seen.distance ? nearest : {}),
+        ...(group.age === "baby" ? { young: (seen.young ?? 0) + group.count } : {}),
+        ...breedable,
+        ...(wet > 0 ? { inWater: (seen.inWater ?? 0) + wet } : {}),
+        ...protectedFact,
+      });
   }
-  return [...species.values()].sort((a, b) => a.distance - b.distance);
+  return [...species.values()]
+    .map((mob) => (mob.protected === undefined || !free.has(mob.name) ? mob : { ...mob, free: free.get(mob.name)! }))
+    .sort((a, b) => a.distance - b.distance);
+}
+
+/** The nearer of two animals outside protected areas (`undefined` when there is none yet); a tie keeps the first. */
+function nearerFree(kept: FreeSpot | undefined, spot: { distance: number; position?: Position | undefined } | undefined): FreeSpot | undefined {
+  if (spot === undefined) return kept;
+  const next: FreeSpot = { distance: spot.distance, ...(spot.position === undefined ? {} : { position: spot.position }) };
+  return kept === undefined || next.distance < kept.distance ? next : kept;
 }
 
 /** The snapshot a parsed `view_status` reply stands for; an optional field an older runtime does not send stays unset. */
@@ -109,6 +161,8 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.chestItem === undefined ? {} : { chestItem: situation.chestItem }),
     difficulty: situation.difficulty,
     inventory: situation.inventory.stacks.map(({ name, count, durability, families }) => ({ name, count, durability, families })),
+    // Both hands lure an animal that follows the item (the selected slot and the off-hand).
+    held: situation.inventory.stacks.filter((stack) => stack.held || stack.location === "off-hand").map((stack) => stack.name),
     foods: situation.inventory.foods,
     ...(situation.inventory.rawFood === undefined ? {} : { rawFood: situation.inventory.rawFood }),
     mobs: mobSpecies(situation.nearby.mobs),
@@ -116,6 +170,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.foes === undefined ? {} : { foes: situation.foes }),
     ...(situation.clock === undefined ? {} : { clock: situation.clock }),
     ...(situation.navigation?.coverExit === undefined ? {} : { coverExit: situation.navigation.coverExit }),
+    ...(situation.sightings === undefined ? {} : { sightings: situation.sightings }),
     ...(situation.tools === undefined ? {} : { gear: situation.tools }),
     ...(situation.lastDeath === undefined ? {} : { lastDeath: parseLastDeath(situation.lastDeath, situation.observedAt) }),
     ...(situation.recentDeaths === undefined ? {} : { recentDeaths: parseRecentDeaths(situation.recentDeaths, situation.observedAt) }),

@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { createMovements, nearGoal, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
 import { planCraftingFromInventory, type CraftPlanOptions, type CraftPreparation, type CraftTarget } from "../../utils/craft-plan.js";
 import type { Position3 } from "../../utils/index.js";
 import {
@@ -16,6 +16,9 @@ import {
 } from "../../world/index.js";
 import { executeCraftPlan } from "../../world/crafting.js";
 import { CRAFTING_STATION } from "../../world/workstations.js";
+import type { ViewWalk } from "../../world/nearby-placement.js";
+import { BLOCK_USE_REACH, approachInSight, seenFromHere, sightWalkWith, type SightApproach } from "../block-in-sight.js";
+import { standingStationsAtHome } from "../temporary-workstation.js";
 import { craftItemOutcomes } from "./contract.js";
 
 type CraftingStation =
@@ -41,6 +44,13 @@ interface StationOptions {
   readonly pending?: Parameters<typeof executeCraftPlan>[5];
   /** Replaced in tests: setting a block down needs a world. */
   readonly place?: typeof placeCarriedBlockNearby;
+  /**
+   * Walks the bot to a place that sees a table in reach that no clear line reaches; true when it is in sight then. Without
+   * it such a table is not used, and a carried one is placed instead.
+   */
+  readonly approach?: (table: WorldBlock) => Promise<boolean>;
+  /** Walks to a spot that sees where a carried table goes at home; without it the table is placed from where the bot stands. */
+  readonly walk?: ViewWalk;
 }
 
 /** The table a craft request sets down and the temporary workstation holds: the item the request credits and recovers. */
@@ -56,18 +66,28 @@ export function placedTableAt(hold: TableHold): Position3 | undefined {
   return cell && { x: cell.x, y: cell.y, z: cell.z };
 }
 
-/** Within this many blocks of a table a craft opens it (the same bound `findBlock` uses to look for one). */
-const TABLE_REACH = 4;
-
-/** Walk back within reach of a table a reflex moved the bot away from; a table already in reach costs nothing. */
-export async function reachCraftingTable(
+/**
+ * Walk the bot to see a table a reflex moved it away from, when no clear line reaches it now; a table already in sight
+ * costs nothing. The answer says how the bot stands: `in_sight` is the only one a craft opens the table on.
+ */
+export function reachCraftingTable(
   bot: Bot,
   navigation: NavigationRuntime,
   table: WorldBlock,
   signal?: AbortSignal,
-): Promise<void> {
-  if (bot.entity.position.distanceTo(table.position) <= TABLE_REACH) return;
-  await navigation.navigate({ movements: createMovements(bot), goal: nearGoal(table.position, 2), signal });
+): Promise<SightApproach> {
+  return approachInSight(bot, table.position, sightWalkWith(bot, { navigate: (options) => navigation.navigate(options), createMovements }, signal));
+}
+
+/** The crafting tables within a block use's reach, nearest first. */
+function tablesInReach(bot: Bot): WorldBlock[] {
+  const origin = bot.entity.position;
+  const tables: WorldBlock[] = [];
+  for (const position of bot.findBlocks({ matching: bot.registry.blocksByName[CRAFTING_TABLE_ITEM]!.id, maxDistance: BLOCK_USE_REACH, count: 4 })) {
+    const block = bot.blockAt(position);
+    if (block) tables.push(block);
+  }
+  return tables.sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin));
 }
 
 /**
@@ -94,13 +114,28 @@ export async function prepareCraftingStation(
   bot: Bot,
   items: readonly CraftTarget[],
   required: boolean,
-  { hold, signal, planOptions = {}, onCrafted, pending, place = placeCarriedBlockNearby }: StationOptions,
+  { hold, signal, planOptions = {}, onCrafted, pending, place = placeCarriedBlockNearby, approach, walk }: StationOptions,
 ): Promise<CraftingStation> {
   if (!required) return { kind: "ready", craftingTable: null };
   const kept = await keptTable(bot, hold, signal);
   if (kept) return kept;
-  const nearby = bot.findBlock({ matching: bot.registry.blocksByName[CRAFTING_TABLE_ITEM]!.id, maxDistance: TABLE_REACH });
-  if (nearby) return { kind: "ready", craftingTable: nearby };
+  const tables = tablesInReach(bot);
+  const sighted = tables.find((table) => seenFromHere(bot, table.position));
+  if (sighted) return { kind: "ready", craftingTable: sighted };
+  // A table in reach that a wall hides is walked to, nearest first; one no walk brings into sight is not used.
+  if (approach) {
+    for (const table of tables) {
+      if (await approach(table)) return { kind: "ready", craftingTable: table };
+    }
+  }
+  // No table in reach is seen: a table left standing in the home plot is walked to, not placed again (plan 2026-12-21-land-plots-w3
+  // Task 14b), nearest first. A table in reach that a walk did not see does not hide a home table, and is not asked again.
+  if (approach) {
+    for (const home of standingStationsAtHome(bot, CRAFTING_TABLE_ITEM)) {
+      if (tables.some((table) => table.position.equals(home.position))) continue;
+      if (await approach(home)) return { kind: "ready", craftingTable: home };
+    }
+  }
   const carriedBefore = carriedCount(bot, CRAFTING_TABLE_ITEM);
   if (carriedBefore === 0) {
     const definition = bot.registry.itemsByName[CRAFTING_TABLE_ITEM]!;
@@ -118,7 +153,7 @@ export async function prepareCraftingStation(
   // Recorded at the send, before the placement can throw an abort: a block set in that wait is this request's table,
   // found again by the next attempt. An abort before the send records nothing.
   const sent = (cells: readonly Vec3[]) => recordPlacementSent(hold.own, cells, bot.time?.age);
-  const placement = await place(bot, CRAFTING_TABLE_ITEM, { signal, onPlacementSent: sent });
+  const placement = await place(bot, CRAFTING_TABLE_ITEM, { signal, onPlacementSent: sent, walk });
   if (placement.kind !== "placed") {
     forgetPlacement(hold.own);
     const foreign = placement.kind === "no_cell" && placement.foreignArea ? ` The only free cells are ${placement.foreignArea}: a table there would be left where it cannot be picked up again.` : "";

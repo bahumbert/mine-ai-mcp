@@ -1,0 +1,314 @@
+/** `breed_animals`: feed two grown animals of a kind the food the game says they eat, and watch for the young (spec `2026-12-14-animal-breeding` D1). */
+import type { Bot } from "mineflayer";
+import type { Entity } from "prismarine-entity";
+import { createMovements, nearEntityGoal, type NavigationRuntime } from "../../navigation/index.js";
+import { prepareBotForMovement } from "../../session/prepare-body.js";
+import { carriedFood, tagsOfItemFor } from "../../world/animal-food.js";
+import { carriedCount } from "../../world/inventory-count.js";
+import { snapshotEntityIds } from "../../world/item-pickup.js";
+import { observeMobAge } from "../../world/mob-age.js";
+import { nearestGrownAnimal, type NearestGrownAnimal } from "../../world/nearest-grown-animal.js";
+import { waitForServerPaced } from "../../world/server-paced.js";
+import { defineAction, type ActionContext } from "../action.js";
+import { aimAtEntity } from "../barter/barter.js";
+import { insideBox, pickPair, type BreedCandidate } from "./breed-pair.js";
+import { type Run, type Stop, type Tally, markFedInLove, newTally, positionOf, restAtLeast, restKeyOf, restMapOf, watchHearts } from "./breed-run.js";
+import { recordYoung, unsend, waitForYoung } from "./breed-young.js";
+import { stowAnimalFood } from "./stow-food.js";
+import {
+  BREED_ANIMALS,
+  BREED_ANIMALS_DESCRIPTION,
+  BREED_ANSWER_TICKS,
+  BREED_FOOD_MIN,
+  BREED_LOVE_TICKS,
+  BREED_REACH,
+  BREED_WALK_GOAL,
+  FOOD_STILL_HELD,
+  breedAnimalsAnnotations,
+  breedAnimalsCheckpointSchema,
+  breedAnimalsInputSchema,
+  breedAnimalsOutcomes,
+  breedAnimalsResultSchema,
+  parseBreedAnimalsRequest,
+  type BreedAnimalsReceipt,
+  type BreedAnimalsRequest,
+  type BreedAnimalsResult,
+  type BreedPosition,
+  type BreedWithin,
+} from "./contract.js";
+
+/** How many times the food is put back in the hand and the aim redone when something changed them under the call. */
+const HOLD_ATTEMPTS = 2;
+
+export { breedRestOf, restKeyOf } from "./breed-run.js";
+
+const reasonOf = (signal: AbortSignal | undefined): string =>
+  signal?.reason instanceof Error ? signal.reason.message : String(signal?.reason ?? "cancelled");
+
+function receiptOf(bot: Bot, request: BreedAnimalsRequest, food: string | null, tally: Tally, foodHeld?: boolean): BreedAnimalsReceipt {
+  return {
+    animal: request.animal,
+    food,
+    fed: tally.fed,
+    foodUnconfirmed: tally.foodUnconfirmed,
+    young: tally.young,
+    parents: tally.parents,
+    dimension: bot.game.dimension,
+    adultsNear: tally.adultsNear,
+    youngNear: tally.youngNear,
+    ...(foodHeld !== undefined && { foodHeld }),
+  };
+}
+
+/** The nearest grown animal of the kind this call may use (inside `within` when it has one), at any distance, for a refusal's clause. */
+function nearestUsableGrown(bot: Bot, animal: string, within: BreedWithin | undefined): NearestGrownAnimal {
+  return nearestGrownAnimal(bot, animal, bot.entity.position, (entity) => within === undefined || insideBox(entity.position, within));
+}
+
+/** The loaded animals of the kind as the pair pick reads them. */
+function candidatesOf(bot: Bot, animal: string): BreedCandidate[] {
+  return Object.values(bot.entities)
+    .filter((entity) => entity.name === animal && entity.isValid)
+    .map((entity) => ({
+      id: entity.id,
+      uuid: restKeyOf(entity),
+      age: observeMobAge(bot, entity),
+      distance: entity.position.distanceTo(bot.entity.position),
+      position: positionOf(entity),
+    }));
+}
+
+/** The food to feed, or why there is none: the kind's tag items (or the named item) carried at least twice over. */
+function chooseFood(bot: Bot, request: BreedAnimalsRequest): { readonly food: string } | { readonly food: string | null; readonly error: string } {
+  const registryItems = Object.keys(bot.registry.itemsByName);
+  const tagsOfItem = tagsOfItemFor(bot);
+  const stacks = bot.inventory.items().map(({ name, count }) => ({ name, count }));
+  const carried = carriedFood(request.animal, stacks, registryItems, tagsOfItem, request.food);
+  if (carried.kind === "no_tag") return { food: null, error: breedAnimalsOutcomes.noFoodTag(request.animal) };
+  if (carried.kind === "none_carried") return { food: null, error: breedAnimalsOutcomes.noFood(request.animal, carried.foods) };
+  if (carried.count >= BREED_FOOD_MIN) return { food: carried.item };
+  // One item carried: the refusal names every food of the kind, not the one item.
+  const foods = carriedFood(request.animal, [], registryItems, tagsOfItem, request.food);
+  return { food: carried.item, error: breedAnimalsOutcomes.noFood(request.animal, foods.kind === "none_carried" ? foods.foods : [carried.item]) };
+}
+
+/** The loaded, valid, grown animal of that id, wherever it stands; null otherwise. */
+function grownAnimal(bot: Bot, id: number): Entity | null {
+  const animal = bot.entities[id];
+  return animal?.isValid && observeMobAge(bot, animal) === "adult" ? animal : null;
+}
+
+/** The animal when it is still the loaded, valid, grown one it was picked as, and inside `within` when the call has one; null otherwise. */
+function liveGrown(run: Run, id: number): Entity | null {
+  const animal = grownAnimal(run.bot, id);
+  return animal !== null && (run.request.within === undefined || insideBox(animal.position, run.request.within)) ? animal : null;
+}
+
+/** Why `liveGrown` found no animal: it left the box, or it is gone, moved off or not grown any more. */
+function goneReason(run: Run, id: number): string {
+  const animal = grownAnimal(run.bot, id);
+  return animal !== null && run.request.within !== undefined && !insideBox(animal.position, run.request.within)
+    ? breedAnimalsOutcomes.outsideBox
+    : "it moved off or is not grown any more";
+}
+
+/** With `within`, before each feed: the bot is still in the call's dimension and both of the pair are alive, grown and inside the box. The stop, or null. */
+function recheckPair(run: Run, last: BreedPosition): Stop | null {
+  const { bot, request, tally, pair } = run;
+  if (request.within === undefined) return null;
+  if (bot.game.dimension !== run.dimension) return { error: breedAnimalsOutcomes.unreachable(request.animal, last, breedAnimalsOutcomes.otherDimension, tally.fed) };
+  for (const candidate of pair) {
+    if (liveGrown(run, candidate.id) !== null) continue;
+    const where = bot.entities[candidate.id]?.isValid ? positionOf(bot.entities[candidate.id]!) : candidate.position;
+    return { error: breedAnimalsOutcomes.unreachable(request.animal, where, goneReason(run, candidate.id), tally.fed) };
+  }
+  return null;
+}
+
+const withinReach = (bot: Bot, animal: Entity): boolean => animal.position.distanceTo(bot.entity.position) <= BREED_REACH;
+
+/** Whether the first parent's love is over at this world age (false when an age is unknown: the server's own answer decides). */
+function loveEnded(run: Run): boolean {
+  const age = run.bot.time?.age ?? null;
+  return run.tally.firstHeartsAge !== null && age !== null && age > run.tally.firstHeartsAge + BREED_LOVE_TICKS;
+}
+
+/** Walk up to the animal unless it is within reach; null when it is there, else the stop. */
+async function walkToReach(run: Run, id: number, last: BreedPosition): Promise<Stop | null> {
+  const { bot, navigation, signal, request, tally } = run;
+  const here = liveGrown(run, id);
+  if (here !== null && withinReach(bot, here)) return null;
+  const route = here === null
+    ? null
+    : await navigation.navigate({ movements: createMovements(bot), goal: nearEntityGoal({ id }, BREED_WALK_GOAL), signal });
+  signal?.throwIfAborted();
+  const arrived = liveGrown(run, id);
+  if (arrived === null) return { error: breedAnimalsOutcomes.unreachable(request.animal, last, goneReason(run, id), tally.fed) };
+  if (withinReach(bot, arrived)) return null;
+  const reason = route?.status === "stopped" ? route.reason : "out of reach";
+  return { error: breedAnimalsOutcomes.unreachable(request.animal, positionOf(arrived), reason, tally.fed) };
+}
+
+/** Hold the food and aim at the animal, then read both again right before the send; the animal to send to, or the stop. */
+async function holdAndAim(run: Run, id: number, last: BreedPosition): Promise<Entity | Stop> {
+  const { bot, signal, request, tally, food } = run;
+  const gone = (reason: string): Stop => ({ error: breedAnimalsOutcomes.unreachable(request.animal, last, reason, tally.fed) });
+  for (let attempt = 0; attempt < HOLD_ATTEMPTS; attempt += 1) {
+    const stack = bot.inventory.items().find((item) => item.name === food);
+    if (stack === undefined) return { error: breedAnimalsOutcomes.foodGone(request.animal, food, tally.fed) };
+    if (bot.heldItem?.name !== food) await bot.equip(stack, "hand");
+    signal?.throwIfAborted();
+    const target = liveGrown(run, id);
+    if (target === null) return gone(goneReason(run, id));
+    if (!(await aimAtEntity(bot, target.position.offset(0, 1, 0), signal))) return gone("the aim did not finish");
+    const live = liveGrown(run, id);
+    if (live === null) return gone(goneReason(run, id));
+    if (!withinReach(bot, live)) return gone("out of reach after the aim");
+    if (bot.heldItem?.name === food) return live;
+  }
+  return gone("the food kept leaving your hand");
+}
+
+/** The server's answer to one feed: hearts, and one food less. Neither is a refusal; one without the other is a feed whose use is unconfirmed. */
+async function sendAndObserve(run: Run, animal: Entity): Promise<Stop | null> {
+  const { bot, signal, request, tally, hearts, food } = run;
+  const before = carriedCount(bot, food);
+  const where = positionOf(animal);
+  hearts.ages.delete(animal.id);
+  if (tally.fed === 0) for (const id of snapshotEntityIds(bot)) run.baseline.add(id);
+  // Counted before the send: an abort from here on cannot tell whether the packet went out.
+  tally.fed += 1;
+  tally.parents.push(where);
+  tally.fedAnimals.push({ id: animal.id, key: restKeyOf(animal) });
+  try {
+    await bot.activateEntity(animal);
+  } catch (cause) {
+    // Mineflayer writes the packet last: a throw that is no abort went out before it, so nothing was sent.
+    if (!signal?.aborted) unsend(tally);
+    throw cause;
+  }
+  const spent = () => carriedCount(bot, food) < before;
+  const end = await waitForServerPaced(bot, BREED_ANSWER_TICKS, { signal, until: () => hearts.ages.has(animal.id) && spent() });
+  const heart = hearts.ages.has(animal.id);
+  if (!heart && !spent()) {
+    // Only a server that ran the 40 ticks has refused; a stopped one has said nothing. A refusing animal is in love or resting, the game does not say which: it is left out for the shorter of the two, the love span.
+    const age = bot.time?.age;
+    if (end === "ticks" && age !== undefined) restAtLeast(bot, restKeyOf(animal), age + BREED_LOVE_TICKS);
+    unsend(tally);
+    return { error: end === "ticks" ? breedAnimalsOutcomes.notAccepted(request.animal, food, where, tally.fed) : breedAnimalsOutcomes.noAnswer(request.animal, food, tally.fed) };
+  }
+  if (!(heart && spent())) tally.foodUnconfirmed += 1;
+  if (tally.fed === 1) tally.firstHeartsAge = hearts.ages.get(animal.id) ?? bot.time?.age ?? null;
+  return null;
+}
+
+/** One animal: check the food and the love, walk up, hold and aim, send, observe. The stop, or null when it was fed. */
+async function feedOne(run: Run, id: number, last: BreedPosition): Promise<Stop | null> {
+  const { bot, request, tally, signal, food } = run;
+  if (carriedCount(bot, food) < 1) return { error: breedAnimalsOutcomes.foodGone(request.animal, food, tally.fed) };
+  const changed = recheckPair(run, last);
+  if (changed !== null) return changed;
+  const walked = await walkToReach(run, id, last);
+  if (walked !== null) return walked;
+  const held = await holdAndAim(run, id, last);
+  if ("error" in held) return held;
+  // The walk and the aim took game time: the love may have ended in them, and the food is spent only by a send.
+  if (loveEnded(run)) return { error: breedAnimalsOutcomes.loveEnded(request.animal) };
+  const changedInAim = recheckPair(run, last);
+  if (changedInAim !== null) return changedInAim;
+  signal?.throwIfAborted();
+  return await sendAndObserve(run, held);
+}
+
+/** The two feeds and the wait for the young: the stop, or null when a young was seen. */
+async function feedPairAndWatch(run: Run, pair: readonly [BreedCandidate, BreedCandidate]): Promise<Stop | null> {
+  for (const candidate of pair) {
+    const stopped = await feedOne(run, candidate.id, candidate.position);
+    if (stopped !== null) return stopped;
+  }
+  const young = await waitForYoung(run);
+  if (young === null) return { error: breedAnimalsOutcomes.noYoungSeen(run.request.animal) };
+  recordYoung(run, young);
+  return null;
+}
+
+/** How a call ended, before its hand is put right: done, or stopped with the text the model reads. */
+type Ending = { readonly status: "succeeded" } | { readonly status: "failed" | "cancelled"; readonly error: string };
+
+/** The feeds and the wait for the young as one ending; never throws (a cancel is an ending, not an error). */
+async function runPair(run: Run): Promise<Ending> {
+  const { signal, tally } = run;
+  try {
+    const stopped = await feedPairAndWatch(run, run.pair);
+    return stopped === null ? { status: "succeeded" } : { status: "failed", error: stopped.error };
+  } catch (cause) {
+    if (signal?.aborted) return { status: "cancelled", error: `${reasonOf(signal)}${tally.fed > 0 ? `; fed ${tally.fed}` : ""}` };
+    return { status: "failed", error: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
+/**
+ * Feed the two nearest grown animals of the kind that stand together and have not just bred, and report the young seen near
+ * them. A cancel or a reflex ends the call with the receipt so far (`cancelled`); the call is not resumable. With `within` the
+ * pair and the counts are the box's; on every exit, with or without `within`, the food leaves the hand (`stowAnimalFood`).
+ */
+export async function breedAnimals(
+  bot: Bot,
+  navigation: NavigationRuntime,
+  request: BreedAnimalsRequest,
+  context: ActionContext,
+): Promise<BreedAnimalsResult> {
+  const tally = newTally();
+  const chosen = chooseFood(bot, request);
+  if ("error" in chosen) return { ...receiptOf(bot, request, chosen.food, tally), status: "failed", error: chosen.error };
+  const carriedAtStart = carriedCount(bot, chosen.food);
+  context.observeProgress?.(() => ({
+    baseline: { carried: carriedAtStart },
+    checkpoint: { phase: tally.fed === 0 ? "approaching" : "feeding", fed: tally.fed, carried: carriedCount(bot, chosen.food) },
+    completion: { kind: "event", observed: tally.young !== null, owes: "Two grown animals fed and the young seen near them." },
+  }));
+  const now = bot.time?.age ?? 0;
+  const picked = pickPair(candidatesOf(bot, request.animal), restMapOf(bot), now, request.within);
+  tally.adultsNear = picked.adults;
+  tally.youngNear = picked.young;
+  if (picked.pair === null) {
+    const nearest = picked.adults === 0 ? nearestUsableGrown(bot, request.animal, request.within) : undefined;
+    return { ...receiptOf(bot, request, chosen.food, tally), status: "failed", error: breedAnimalsOutcomes.noPair(request.animal, picked.adults, picked.young, request.within, nearest) };
+  }
+  using hearts = watchHearts(bot);
+  const run: Run = {
+    bot, navigation, request, signal: context.signal, tally, hearts, food: chosen.food, baseline: new Set(),
+    pair: picked.pair, dimension: bot.game.dimension, startSlot: bot.quickBarSlot,
+  };
+  const ending = await runPair(run);
+  if (ending.status !== "succeeded") markFedInLove(run);
+  // The one place the hand is put right, whatever the ending was and whether or not the call had `within`: a cancel or a reflex takeover ends the call here as an abort (a death is not tested: **(unverified)** that it reaches here as one).
+  const foodHeld = stowAnimalFood(bot, request.animal, run.food, run.startSlot);
+  const receipt = receiptOf(bot, request, chosen.food, tally, foodHeld);
+  if (ending.status === "succeeded") return { ...receipt, status: "succeeded" };
+  const error = `${ending.error}${foodHeld === true ? FOOD_STILL_HELD : ""}`;
+  return ending.status === "cancelled" ? { ...receipt, status: "cancelled", error } : { ...receipt, status: "failed", error };
+}
+
+/** The result as the model reads it: the done line, or the failure's text. */
+export function formatBreedAnimalsResult(result: BreedAnimalsResult): string {
+  if (result.status !== "succeeded") return result.error;
+  // Only a young seen ends a call as succeeded, and it fed with a food.
+  if (result.young === null || result.food === null) throw new Error("A succeeded breed_animals result carries its food and its young.");
+  return breedAnimalsOutcomes.done(result.animal, result.food, result.young.position, result.foodUnconfirmed, result.foodHeld === true);
+}
+
+export function createBreedAnimalsAction(bot: Bot, navigation: NavigationRuntime) {
+  return defineAction({
+    checkpointSchema: breedAnimalsCheckpointSchema,
+    name: BREED_ANIMALS,
+    description: BREED_ANIMALS_DESCRIPTION,
+    inputSchema: breedAnimalsInputSchema,
+    resultSchema: breedAnimalsResultSchema,
+    parse: (input: unknown) => parseBreedAnimalsRequest(bot, input),
+    execution: { kind: "task", prepare: (signal) => prepareBotForMovement(bot, navigation, signal) },
+    annotations: breedAnimalsAnnotations,
+    formatResult: formatBreedAnimalsResult,
+    execute: (request, context) => breedAnimals(bot, navigation, request, context),
+  });
+}

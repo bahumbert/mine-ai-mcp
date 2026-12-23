@@ -65,7 +65,7 @@ at that ref and reads nothing from the build context, so the image contents
 depend only on the commit. `MINE_AI_MCP_REF` defaults to the commit that beat
 the game, tagged `beat-the-game`; the resolved commit is recorded at
 `/etc/mine-ai-mcp-commit` inside the image. The exact seed, bot name, and model
-of the winning run are in the [root README](../README.md#rebuild-the-run-that-beat-the-game).
+of the winning run are in [the original project](../docs/original-project.md#rebuild-the-run-that-beat-the-game).
 
 ### 2. Log into Claude Code inside the container
 
@@ -244,7 +244,7 @@ automatically permits its tools. Slash commands and ordinary settings sources ar
 disabled. This is tool restriction, not a hardened sandbox against MCP code;
 unrestricted MCP JavaScript debug tools are not enabled.
 
-Minecraft tool calls have a one-hour client timeout in [mcp.json](mcp.json), including Claude's idle window. This accommodates long smelting and collection actions; see the [client setup guidance](../README.md#allow-long-minecraft-actions). Rebuild the image to apply changes on the next run; the active run is unaffected.
+Minecraft tool calls have a one-hour client timeout in [mcp.json](mcp.json), including Claude's idle window. This accommodates long smelting and collection actions; see the [client setup guidance](../docs/mcp/clients.md#allow-long-minecraft-actions). Rebuild the image to apply changes on the next run; the active run is unaffected.
 
 The versions of Bun, Minecraft, and Claude Code are pinned in the Dockerfile;
 base image tags can still move. The Minecraft download is checked against Mojang's

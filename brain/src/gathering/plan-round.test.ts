@@ -5,7 +5,8 @@ import minecraftData from "minecraft-data";
 import { FakeRuntime } from "../testing.ts";
 import { GLASS_RECIPES, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
 import { newKnowledge } from "./how-to-get.ts";
-import { MAX_SMELT, planRound, requiresTool, smeltNeeds, toolMissing } from "./plan-round.ts";
+import type { CraftingNeeds, ItemCount } from "../runtime-client.ts";
+import { MAX_SMELT, planRound, requiresTool, smeltNeeds, toolMissing, type Round } from "./plan-round.ts";
 
 // Planks smelt 1.5 items each: a load rarely divides evenly, and never exceeds one input slot.
 for (const { count, input, fuel } of [
@@ -288,4 +289,120 @@ test("a smelted leaf of a craft plans the furnace harvest tool on a later pass",
   assert.equal(result.toolFirst, "wooden_pickaxe");
   assert.deepEqual(result.smelt.map(({ output, count }) => ({ output, count })), [{ output: "glass", count: 6 }]);
   assert.deepEqual(finds, ["furnace"], "the placed furnace is read once, even across later passes");
+});
+
+// Leather pieces: 4 rabbit hides make 1 leather (1.21.4); the planner's answer is stated per case, since the fake's
+// leaves ignore carried items. Cow drops leather at chance 1 (src/world/data/mob-drops/1.21.4.json).
+const COW = { mob: "cow", chance: 1, hostile: false, loaded: 3 };
+const RABBIT = { mob: "rabbit", chance: 1, hostile: false, loaded: 0 };
+
+/** Plans the crafts `pieces` with the planner's answer `answer` for them, the carried `stock` and the mobs `mobs` drop from. */
+async function planPieces(pieces: readonly ItemCount[], answer: CraftingNeeds, stock: readonly { name: string; count: number }[], mobs: FakeRuntime["mobDrops"]): Promise<Round | string> {
+  const runtime = new FakeRuntime();
+  runtime.dropSources = { leather: [], rabbit_hide: [] };
+  runtime.mobDrops = mobs;
+  const inventory = [{ name: "crafting_table", count: 1 }, ...stock];
+  runtime.snapshot = { ...runtime.snapshot, inventory };
+  const tops = pieces.map(({ item }) => item);
+  const plan = runtime.craftingNeeds.bind(runtime);
+  runtime.craftingNeeds = async (items, prefer) => (items.some(({ item }) => tops.includes(item)) ? answer : plan(items, prefer));
+  return planRound(runtime, pieces, inventory, newKnowledge());
+}
+
+test("a piece's leather is hunted from the cow in sight", async () => {
+  const round = await planPieces([{ item: "leather_boots", count: 1 }], {
+    status: "missing_materials", missing: [{ item: "rabbit_hide", count: 16 }],
+    recipes: [{ result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] }, { result: "leather", ingredients: [{ item: "rabbit_hide", count: 16 }] }],
+  }, [], { leather: [COW], rabbit_hide: [RABBIT] });
+  if (typeof round === "string") throw new Error(round);
+  assert.deepEqual([...round.hunt], [["leather", { mob: "cow", count: 4 }]]);
+  assert.deepEqual([...round.collect], []);
+  assert.deepEqual(round.craft, [{ item: "leather_boots", count: 1 }]);
+});
+
+test("carried hides: no hunt", async () => {
+  const round = await planPieces([{ item: "leather_boots", count: 1 }], {
+    status: "ready", missing: [],
+    recipes: [{ result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] }, { result: "leather", ingredients: [{ item: "rabbit_hide", count: 16 }] }],
+  }, [{ name: "rabbit_hide", count: 16 }], { leather: [COW], rabbit_hide: [RABBIT] });
+  if (typeof round === "string") throw new Error(round);
+  assert.deepEqual([...round.hunt], []);
+  assert.deepEqual(round.craft, [{ item: "leather_boots", count: 1 }]);
+});
+
+// The hunt rows: the planner's answer, the carried stock, and the cows hunted for the leather (the leaves they stand for
+// are not gathered: `collect` is empty). The planner gives one `leather` edge per application.
+const HUNT_ROWS: { name: string; pieces: ItemCount[]; answer: CraftingNeeds; stock: { name: string; count: number }[]; count: number }[] = [
+  {
+    name: "part of the hides carried", pieces: [{ item: "leather_boots", count: 1 }], stock: [{ name: "rabbit_hide", count: 4 }], count: 3,
+    answer: { status: "missing_materials", missing: [{ item: "rabbit_hide", count: 12 }], recipes: [{ result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] }, { result: "leather", ingredients: [{ item: "rabbit_hide", count: 16 }] }] },
+  },
+  {
+    name: "carried leather lowers the hunt", pieces: [{ item: "leather_boots", count: 1 }], stock: [{ name: "leather", count: 1 }], count: 3,
+    answer: { status: "missing_materials", missing: [{ item: "rabbit_hide", count: 12 }], recipes: [{ result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] }, { result: "leather", ingredients: [{ item: "rabbit_hide", count: 12 }] }] },
+  },
+  {
+    // 13 hides missing for 16 per 4 leather: ceil(4 x 13 / 16) = 4 cows, not floor 3.
+    name: "the hunt rounds its count up", pieces: [{ item: "leather_boots", count: 1 }], stock: [{ name: "rabbit_hide", count: 3 }], count: 4,
+    answer: { status: "missing_materials", missing: [{ item: "rabbit_hide", count: 13 }], recipes: [{ result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] }, { result: "leather", ingredients: [{ item: "rabbit_hide", count: 16 }] }] },
+  },
+  {
+    // Two `leather` edges (16 and 20 hides), not one of 36: 9 leather in all, 36 hides missing: 9 cows, not 38.
+    name: "two pieces sum their leather", pieces: [{ item: "leather_boots", count: 1 }, { item: "leather_helmet", count: 1 }], stock: [], count: 9,
+    answer: {
+      status: "missing_materials", missing: [{ item: "rabbit_hide", count: 36 }],
+      recipes: [
+        { result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] },
+        { result: "leather_helmet", ingredients: [{ item: "leather", count: 5 }] },
+        { result: "leather", ingredients: [{ item: "rabbit_hide", count: 16 }] },
+        { result: "leather", ingredients: [{ item: "rabbit_hide", count: 20 }] },
+      ],
+    },
+  },
+];
+
+test("a piece's leather is hunted from the cow in sight, by its planner's edges", async () => {
+  for (const { name, pieces, answer, stock, count } of HUNT_ROWS) {
+    const round = await planPieces(pieces, answer, stock, { leather: [COW], rabbit_hide: [RABBIT] });
+    if (typeof round === "string") throw new Error(`${name}: ${round}`);
+    assert.deepEqual([...round.hunt], [["leather", { mob: "cow", count }]], name);
+    assert.deepEqual([...round.collect], [], name);
+  }
+});
+
+// Rows where the hunt must not replace the craft: each keeps today's refusal, which names the hides.
+const KEEP_ROWS: { name: string; answer: CraftingNeeds; mobs: FakeRuntime["mobDrops"] }[] = [
+  {
+    name: "no passive source", mobs: { leather: [{ ...COW, loaded: 0 }], rabbit_hide: [RABBIT] },
+    answer: { status: "missing_materials", missing: [{ item: "rabbit_hide", count: 16 }], recipes: [{ result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] }, { result: "leather", ingredients: [{ item: "rabbit_hide", count: 16 }] }] },
+  },
+  {
+    name: "an older runtime without recipes", mobs: { leather: [COW], rabbit_hide: [RABBIT] },
+    answer: { status: "missing_materials", missing: [{ item: "rabbit_hide", count: 16 }] },
+  },
+  {
+    name: "a hostile source", mobs: { leather: [{ mob: "hoglin", chance: 1, hostile: true, loaded: 3 }], rabbit_hide: [RABBIT] },
+    answer: { status: "missing_materials", missing: [{ item: "rabbit_hide", count: 16 }], recipes: [{ result: "leather_boots", ingredients: [{ item: "leather", count: 4 }] }, { result: "leather", ingredients: [{ item: "rabbit_hide", count: 16 }] }] },
+  },
+];
+
+test("no passive source, an older runtime or a hostile source keeps today's path", async () => {
+  for (const { name, answer, mobs } of KEEP_ROWS) {
+    const round = await planPieces([{ item: "leather_boots", count: 1 }], answer, [], mobs);
+    assert.equal(typeof round, "string", name);
+    assert.match(String(round), /rabbit_hide/u, name);
+  }
+});
+
+test("a bed with carried string hunts no sheep", async () => {
+  const round = await planPieces([{ item: "white_bed", count: 1 }], {
+    status: "ready", missing: [],
+    recipes: [
+      { result: "white_bed", ingredients: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }] },
+      { result: "white_wool", ingredients: [{ item: "string", count: 12 }] },
+    ],
+  }, [{ name: "string", count: 12 }, { name: "oak_planks", count: 3 }], { white_wool: [{ mob: "sheep", chance: 1, hostile: false, loaded: 3 }] });
+  if (typeof round === "string") throw new Error(round);
+  assert.deepEqual([...round.hunt], []);
+  assert.deepEqual(round.craft, [{ item: "white_bed", count: 1 }]);
 });

@@ -5,6 +5,7 @@ import { captureStderr } from "../test-support/stderr.js";
 import type { SignClaim } from "../world/sign-claim.js";
 import { listClaims, recordSignAndClaim, SignMemory } from "./sign-claims.js";
 import { forgetSign, observeSign, recordOwnSign, signKey, type SignObservation } from "./sign-observations.js";
+import type { SqlBotData } from "./sql-bot-data.js";
 
 const FIRST_SEEN = new Date("2026-11-25T10:00:00.000Z");
 const LATER = new Date("2026-11-25T10:11:00.000Z");
@@ -24,10 +25,13 @@ const aylaHouse: SignClaim = {
 const claimRows = (data: ReturnType<typeof temporaryBotData>) => data.read("SELECT * FROM observed_claims ORDER BY sign_key");
 const signRows = (data: ReturnType<typeof temporaryBotData>) => data.read("SELECT * FROM observed_signs ORDER BY sign_key");
 
-test("a sign and its claim round-trip in one write", (t) => {
+// The stores of this file are inline (`temporaryBotData`, `persistentBotData`): a posted write has run when its call
+// returns, so the rows are read straight after it; the memory's reload is awaited (`settled()`).
+
+test("a sign and its claim round-trip in one write", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   recordSignAndClaim(data, tomSign, tomHouse, FIRST_SEEN);
-  assert.deepEqual(listClaims(data), [{
+  assert.deepEqual(await listClaims(data), [{
     ...tomHouse,
     dimension: "overworld", sign: tomSign.position, placedBy: null,
     claimedAt: FIRST_SEEN.toISOString(), checkedAt: FIRST_SEEN.toISOString(),
@@ -35,7 +39,7 @@ test("a sign and its claim round-trip in one write", (t) => {
   assert.equal(signRows(data)[0]?.front_json, JSON.stringify(tomSign.front));
   assert.equal(signRows(data)[0]?.observed_at, FIRST_SEEN.toISOString());
   recordSignAndClaim(data, aylaSign, aylaHouse, FIRST_SEEN);
-  const area = listClaims(data).find((claim) => claim.owner === "Ayla");
+  const area = (await listClaims(data)).find((claim) => claim.owner === "Ayla");
   assert.deepEqual([area?.kind, area?.pending, area?.door], ["area", true, null]);
 });
 
@@ -48,12 +52,12 @@ test("a null claim deletes the claim row and keeps the sign", (t) => {
   assert.equal(signRows(data)[0]?.observed_at, LATER.toISOString());
 });
 
-test("a refused sign write writes no claim and is logged, not thrown", (t) => {
+test("a refused sign write writes no claim and is logged, not thrown", async (t) => {
   const lines = captureStderr(t);
   const data = temporaryBotData({ closeAfter: t });
   recordSignAndClaim(data, tomSign, tomHouse, FIRST_SEEN);
   assert.doesNotThrow(() => recordSignAndClaim(data, { ...tomSign, front: ["Sam"] }, { ...tomHouse, owner: "Sam" }, LATER));
-  assert.deepEqual(listClaims(data).map((claim) => [claim.owner, claim.checkedAt]), [["Tom", FIRST_SEEN.toISOString()]]);
+  assert.deepEqual((await listClaims(data)).map((claim) => [claim.owner, claim.checkedAt]), [["Tom", FIRST_SEEN.toISOString()]]);
   assert.match(lines[0]!, /^\[observed-signs\]/u);
 });
 
@@ -66,19 +70,19 @@ test("forgetting a sign forgets its claim", (t) => {
   assert.equal(signRows(data).length, 1);
 });
 
-test("a re-recorded claim keeps claimed_at and moves checked_at", (t) => {
+test("a re-recorded claim keeps claimed_at and moves checked_at", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   recordSignAndClaim(data, tomSign, tomHouse, FIRST_SEEN);
   recordSignAndClaim(data, tomSign, { ...tomHouse, kind: "area", door: null }, LATER);
-  const [claim] = listClaims(data);
+  const [claim] = await listClaims(data);
   assert.deepEqual([claim?.claimedAt, claim?.checkedAt, claim?.kind], [FIRST_SEEN.toISOString(), LATER.toISOString(), "area"]);
 });
 
-test("a new owner line restarts claimed_at", (t) => {
+test("a new owner line restarts claimed_at", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   recordSignAndClaim(data, tomSign, tomHouse, FIRST_SEEN);
   recordSignAndClaim(data, { ...tomSign, front: ["Sam", "", "", ""] }, { ...tomHouse, owner: "Sam" }, LATER);
-  const [claim] = listClaims(data);
+  const [claim] = await listClaims(data);
   assert.deepEqual([claim?.owner, claim?.claimedAt], ["Sam", LATER.toISOString()]);
 });
 
@@ -88,7 +92,7 @@ test("observeSign writes the given at", (t) => {
   assert.equal(signRows(data)[0]?.observed_at, FIRST_SEEN.toISOString());
 });
 
-test("others() leaves out own claims (by owner name, case-insensitive, and by placer) and other dimensions", (t) => {
+test("others() leaves out own claims (by owner name, case-insensitive, and by placer) and other dimensions", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Tom");
   memory.record({ ...tomSign, front: ["TOM", "", "", ""] }, { ...tomHouse, owner: "TOM" }, FIRST_SEEN);
@@ -100,16 +104,18 @@ test("others() leaves out own claims (by owner name, case-insensitive, and by pl
       .run(signKey(placedSign.dimension, placedSign.position));
   });
   memory.record({ ...aylaSign, dimension: "the_nether" }, aylaHouse, FIRST_SEEN);
+  await memory.settled();
   assert.deepEqual(memory.claims().length, 4, "own claims are kept");
   assert.deepEqual(memory.others("overworld").map((claim) => claim.owner), ["Ayla"]);
   assert.deepEqual(memory.others("the_nether").map((claim) => claim.dimension), ["the_nether"]);
 });
 
-test("at() finds a cell inside an others' box and not one outside", (t) => {
+test("at() finds a cell inside an others' box and not one outside", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Ayla");
   memory.record(tomSign, tomHouse, FIRST_SEEN);
   memory.record(aylaSign, aylaHouse, FIRST_SEEN);
+  await memory.settled();
   assert.equal(memory.at("overworld", 0, 2, 2)?.owner, "Tom");
   assert.equal(memory.at("overworld", -2, 0, 0)?.owner, "Tom", "the min corner is inside");
   assert.equal(memory.at("overworld", 2, 4, 4)?.owner, "Tom", "the max corner is inside");
@@ -120,12 +126,13 @@ test("at() finds a cell inside an others' box and not one outside", (t) => {
   assert.equal(memory.at("the_nether", 0, 2, 2), null);
 });
 
-test("signsNear returns the nearest within the radius, at most limit, claims or not", (t) => {
+test("signsNear returns the nearest within the radius, at most limit, claims or not", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Ayla");
   for (const x of [5, 1, 3, 9]) memory.record({ ...tomSign, position: { x, y: 1, z: 0 } }, null, FIRST_SEEN);
   memory.record(tomSign, tomHouse, FIRST_SEEN);
   memory.record({ ...tomSign, dimension: "the_nether", position: { x: 0, y: 1, z: 0 } }, null, FIRST_SEEN);
+  await memory.settled();
   const origin = { x: 0, y: 1, z: 0 };
   assert.deepEqual(memory.signsNear("overworld", origin, 5, 10).map((sign) => sign.position.x), [1, 1, 3, 5]);
   assert.deepEqual(memory.signsNear("overworld", origin, 5, 2).map((sign) => sign.position.x), [1, 1]);
@@ -139,28 +146,40 @@ test("signsNear returns the nearest within the radius, at most limit, claims or 
   assert.equal(memory.sign("overworld|99|99|99"), null);
 });
 
-test("forget() drops the sign and its claim from memory", (t) => {
+test("forget() drops the sign and its claim from memory", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Ayla");
   memory.record(tomSign, tomHouse, FIRST_SEEN);
   memory.forget(tomSign.dimension, tomSign.position);
+  await memory.settled();
   assert.deepEqual([memory.claims(), memory.signsNear("overworld", tomSign.position, 4, 4)], [[], []]);
 });
 
-/** How many times the memory loaded its sign rows. */
-function countSignLoads(t: TestContext, data: ReturnType<typeof temporaryBotData>): () => number {
+test("the memory shows the rows as they were until its reload answers", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const memory = new SignMemory(data, "Ayla");
+  await memory.settled();
+  memory.record(tomSign, tomHouse, FIRST_SEEN);
+  assert.deepEqual(memory.claims(), [], "the reload is asked for, not waited for");
+  await memory.settled();
+  assert.deepEqual(memory.claims().map((claim) => claim.owner), ["Tom"]);
+});
+
+/** How many times the memory asked the store for its rows. */
+function countSignLoads(t: TestContext, data: SqlBotData): () => number {
   let loads = 0;
-  const read = data.read.bind(data);
-  t.mock.method(data, "read", (sql: string, ...parameters: never[]) => {
-    if (/FROM observed_signs ORDER BY/u.test(sql)) loads += 1;
-    return read(sql, ...parameters);
-  });
+  const run = data.run.bind(data);
+  t.mock.method(data, "run", ((operation, args) => {
+    if (operation.name === "readSignMemory") loads += 1;
+    return run(operation, args);
+  }) as SqlBotData["run"]);
   return () => loads;
 }
 
-test("writes in a batch reload the memory once, after the last", (t) => {
+test("writes in a batch reload the memory once, after the last", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Bot");
+  await memory.settled();
   const loads = countSignLoads(t, data);
   memory.batch(() => undefined);
   assert.equal(loads(), 0, "a batch with no write reloads nothing");
@@ -170,50 +189,53 @@ test("writes in a batch reload the memory once, after the last", (t) => {
     memory.forget(tomSign.dimension, tomSign.position);
   });
   assert.equal(loads(), 1);
+  await memory.settled();
   assert.deepEqual(memory.claims().map((claim) => claim.owner), ["Ayla"]);
   memory.record(tomSign, tomHouse, FIRST_SEEN);
   assert.equal(loads(), 2, "outside a batch each write reloads");
 });
 
-test("a batch that throws still reloads what it wrote", (t) => {
+test("a batch that throws still reloads what it wrote", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Bot");
   assert.throws(() => memory.batch(() => {
     memory.record(tomSign, tomHouse, FIRST_SEEN);
     throw new Error("scan broke");
   }), /scan broke/u);
+  await memory.settled();
   assert.deepEqual(memory.claims().map((claim) => claim.owner), ["Tom"]);
 });
 
-test("a forgetSign on the bot's own store (read_signs) reaches its SignMemory at refresh", (t) => {
+test("a forgetSign on the bot's own store (read_signs) reaches its SignMemory at refresh", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Ayla");
   memory.record(tomSign, tomHouse, FIRST_SEEN);
   forgetSign(data, tomSign.dimension, tomSign.position); // read-signs.ts, same SqlBotData
-  assert.equal(memory.refresh(), true);
+  assert.equal(await memory.refresh(), true);
   assert.equal(memory.at("overworld", 0, 2, 2), null);
-  assert.equal(memory.refresh(), false);
+  assert.equal(await memory.refresh(), false);
 });
 
-test("a recordOwnSign on the bot's own store (place_sign) reaches its SignMemory at refresh", (t) => {
+test("a recordOwnSign on the bot's own store (place_sign) reaches its SignMemory at refresh", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const memory = new SignMemory(data, "Builder");
   memory.record(tomSign, tomHouse, FIRST_SEEN); // the watch saw the requester's sign first
   recordOwnSign(data, "Builder", tomSign); // place-sign.ts, same SqlBotData
-  memory.refresh();
+  await memory.refresh();
   assert.deepEqual(memory.others("overworld"), []);
 });
 
-test("two bots on one file: each sees its own house as own and the other's as another's", (t) => {
+test("two bots on one file: each sees its own house as own and the other's as another's", async (t) => {
   const storage = persistentBotData(t);
   const tom = new SignMemory(storage.open("shared-world"), "Tom");
   const ayla = new SignMemory(storage.open("shared-world"), "Ayla");
-  tom.refresh(); // opening Ayla's connection wrote the file's metadata: start from a settled version
+  await tom.refresh(); // opening Ayla's connection wrote the file's metadata: start from a settled version
   tom.record(tomSign, tomHouse, FIRST_SEEN);
   ayla.record(tomSign, tomHouse, LATER);
   ayla.record(aylaSign, aylaHouse, LATER);
   tom.record(aylaSign, aylaHouse, LATER);
-  ayla.refresh();
+  await tom.settled();
+  await ayla.refresh();
   assert.deepEqual(tom.others("overworld").map((claim) => claim.owner), ["Ayla"]);
   assert.deepEqual(ayla.others("overworld").map((claim) => claim.owner), ["Tom"]);
 
@@ -221,8 +243,9 @@ test("two bots on one file: each sees its own house as own and the other's as an
   const before = tom.claims();
   ayla.record(tomShed, { ...tomHouse, min: { x: 0, y: 0, z: 41 }, max: { x: 2, y: 3, z: 43 } }, LATER);
   assert.equal(tom.claims(), before, "nothing is seen before the refresh");
-  assert.equal(tom.refresh(), true);
+  assert.equal(await tom.refresh(), true);
   assert.equal(tom.claims().length, 3);
   assert.equal(tom.others("overworld").length, 1);
+  await ayla.settled();
   assert.equal(ayla.others("overworld").length, 2);
 });

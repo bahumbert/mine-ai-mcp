@@ -6,10 +6,11 @@ import type { ForegroundTool } from "./runtime-client.ts";
  * the skill names, not game knowledge. Preferences name them, the time per activity is counted in them, and the
  * opportunities a character sees are tagged with them. Some have no skill yet (guarding): a persona may
  * still love or hate them, the feeling is in the prompt until the skill exists. Storing has `store_items`, but that is an
- * errand like `drop_item` (no activity: {@link activityOf} gives null), so no skill does storing as work yet.
+ * errand like `drop_item` (no activity: {@link activityOf} gives null), so no skill does storing as work yet. Ranching
+ * (raising animals) has no skill either.
  */
 export const ACTIVITIES = [
-  "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "mob_combat", "pvp",
+  "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "ranching", "mob_combat", "pvp",
   "exploring", "following", "socialising", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring", "sheltering",
 ] as const;
 export type Activity = (typeof ACTIVITIES)[number];
@@ -19,6 +20,13 @@ export type Activity = (typeof ACTIVITIES)[number];
  * but nobody loves or hates it, so no preference names it.
  */
 export const NEUTRAL_ACTIVITIES: ReadonlySet<Activity> = new Set(["travelling", "sheltering"]);
+
+/**
+ * Kept out of the draw, the goal's fallback and the chat's work list until a skill does it: a character names one
+ * kind of work it does, and a kind no skill does would be a promise nothing keeps. A persona may still love or hate
+ * them (spec 2026-12-14-animal-farm, stage 0).
+ */
+export const AWAITING_SKILL: ReadonlySet<Activity> = new Set(["ranching"]);
 
 /** A span of one of these is for itself whatever its objective: spec P4-10 a2. */
 export const OWN_PURPOSE: ReadonlySet<Activity> = new Set(["caring", "sheltering"]);
@@ -34,6 +42,7 @@ const WORDS: Readonly<Partial<Record<Activity, string>>> = {
   trading: "trading items with someone",
   foraging: "foraging",
   exploring: "exploring",
+  ranching: "raising animals",
 };
 
 /** How an activity reads in a prompt or the monitor: `fighting monsters` for `mob_combat`. */
@@ -123,6 +132,9 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "list_houses": return "building";
     case "level_area": return "terraforming";
     case "farm": return "farming";
+    case "use_on":
+    case "breed":
+    case "pen": return "ranching";
     case "hunt": return facts.hostile.has(step.mob) ? "mob_combat" : "hunting";
     case "explore": return "exploring";
     case "go_to":
@@ -170,6 +182,9 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   list_houses: ["building"],
   level_area: ["terraforming"],
   farm: ["farming"],
+  use_on: ["ranching"],
+  breed: ["ranching"],
+  pen: ["ranching"],
   explore: ["exploring"],
   go_to: ["travelling"],
   go_to_player: ["travelling", "socialising"],
@@ -195,6 +210,20 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   wait: [],
   set_home: [],
 };
+
+/**
+ * Whether an activity of {@link AWAITING_SKILL} still waits for a skill: once `mapping` (the skills' work, injected in
+ * tests) gives it to one, it is offered and drawn like the others.
+ */
+export function awaitingSkill(activity: Activity, mapping: Readonly<Record<SkillName, readonly Activity[]>> = SKILL_ACTIVITIES): boolean {
+  return AWAITING_SKILL.has(activity) && !Object.values(mapping).some((activities) => activities.includes(activity));
+}
+
+/** The work a model named for a request, when it is offered now: {@link parseActivity}, but none still awaiting a skill. */
+export function offeredActivity(text: string | undefined): Activity | null {
+  const named = parseActivity(text);
+  return named !== null && !awaitingSkill(named) ? named : null;
+}
 
 /** A part of a step's time spent on one activity. */
 export interface ActivitySpan {

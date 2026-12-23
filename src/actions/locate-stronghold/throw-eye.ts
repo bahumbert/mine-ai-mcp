@@ -34,13 +34,9 @@ function observeThrownEye(bot: Bot, store: StrongholdThrows): { promise: Promise
     };
     const finish = (state: "observed" | "incomplete") => {
       if (settled) return;
-      try {
-        store.finish(id, state);
-        cleanup();
-        resolve();
-      } catch (error) {
-        fail(error);
-      }
+      store.finish(id, state);
+      cleanup();
+      resolve();
     };
     const spawn: BotEvents["entitySpawn"] = (entity) => {
       if (
@@ -52,20 +48,12 @@ function observeThrownEye(bot: Bot, store: StrongholdThrows): { promise: Promise
         return;
       const start = point(entity.position);
       flight = { uuid: entity.uuid, entityId: entity.id, start, end: start };
-      try {
-        store.observe(id, flight.uuid, start, start);
-      } catch (error) {
-        fail(error);
-      }
+      store.observe(id, flight.uuid, start, start);
     };
     const moved: BotEvents["entityMoved"] = (entity) => {
       if (!flight || entity.id !== flight.entityId || entity.uuid !== flight.uuid) return;
       flight.end = point(entity.position);
-      try {
-        store.observe(id, flight.uuid, flight.start, flight.end);
-      } catch (error) {
-        fail(error);
-      }
+      store.observe(id, flight.uuid, flight.start, flight.end);
     };
     const gone: BotEvents["entityGone"] = (entity) => {
       if (flight && entity.id === flight.entityId && entity.uuid === flight.uuid) finish("observed");

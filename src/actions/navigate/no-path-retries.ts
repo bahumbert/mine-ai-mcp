@@ -40,9 +40,9 @@ export function regionsOpenedBy(lifetime: AbortSignal): readonly OpenedRegion[] 
 /** One planned and walked route of the leg to `goal`: with the request's movements (plus the fallback scaffold), or with `movements`. */
 export type RouteAttempt = (goal: Goal, options: { readonly scaffoldFallback: boolean; readonly movements?: MovementPolicy }) => Promise<NavigationResult>;
 
-/** The movement options a navigate request asks for: its dig and scaffold switches and its kept and reserved items. */
+/** The movement options a navigate request asks for: its dig and scaffold switches, its kept and reserved items, and its own plots when asked open. */
 export function requestMovementOptions(request: NavigateRequest): MineflayerMovementPolicyOptions {
-  return { scaffolding: request.scaffold, allowDigging: request.dig, ...keptScaffoldOption(request) };
+  return { scaffolding: request.scaffold, allowDigging: request.dig, ...keptScaffoldOption(request), ...(request.openOwnPlots && { openOwnPlots: true }) };
 }
 
 type StoppedRoute = Extract<NavigationResult, { status: "stopped" }>;
@@ -90,7 +90,8 @@ async function leaveForeignRegions(
 ): Promise<NavigationResult> {
   const { bot, request } = leg;
   const out = outsideRegionsGoal(foreign, bot.game.dimension);
-  const opened = foreign.map(({ heldBy, regionId, owner, peer }) => ({ heldBy, regionId: peer ? null : regionId, owner, peer }));
+  // A region with no `heldBy` or `peer` is one this bot stored (`ProtectedRegion`).
+  const opened = foreign.map(({ heldBy = bot.username, regionId, owner, peer = false }) => ({ heldBy, regionId: peer ? null : regionId, owner, peer }));
   let spentMs = asked.route.elapsedMs;
   let legOut = await attempt(out, { scaffoldFallback: false });
   spentMs += legOut.elapsedMs;

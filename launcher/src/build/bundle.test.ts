@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
+import { FAMILY_SAFE_REQUEST_CLAUSE, FAMILY_SAFE_RULE } from "../../../brain/src/persona.ts";
 import { loadPaperSettings } from "../install/paper-settings.ts";
 import { APP_ASSETS, bundleEntries, copyAssets, ENTRY_POINTS, minecraftDataFiles, packageApp, WORKER_ENTRY_POINTS, WORKER_FOLDER } from "./bundle.ts";
 
@@ -53,7 +54,7 @@ test("every entry point and worker is bundled to its source path with a .js name
 });
 
 test("the workers sit beside the runtime bundle that starts them, whichever module asks", () => {
-  for (const sibling of ["wal-checkpoint-worker.js", "freeze-watch-worker.js", "runtime-process.js", "host.js"]) {
+  for (const sibling of ["wal-checkpoint-worker.js", "bot-data-worker-thread.js", "freeze-watch-worker.js", "runtime-process.js", "host.js"]) {
     assert.ok(existsSync(join(appDir, "src", "server", sibling)), `src/server/${sibling} is missing`);
   }
 });
@@ -189,4 +190,16 @@ test("the real repository packs into an app folder of under 300 files with no no
   for (const entry of ENTRY_POINTS) assert.ok(files.includes(entry.replace(/\.ts$/u, ".js")), entry);
   for (const asset of CHECKOUT_ASSETS) assert.ok(files.some((file) => file === asset || file.startsWith(`${asset}/`)), asset);
   assert.deepEqual(files.filter((file) => file.endsWith(".ts")), [], "a source file shipped");
+});
+
+test("the brain bundle carries the family-safe text (spec 2026-12-20-family-safe-chat D2: the text is inlined, no file beside it)", () => {
+  assert.ok(FAMILY_SAFE_RULE.length > 0, "the rule's text is read");
+  const bundled = readFileSync(join(appDir, "brain", "src", "main.js"), "utf8");
+  assert.ok(bundled.includes(FAMILY_SAFE_RULE.slice(0, 40)), "the shipped brain has no family-safe text");
+});
+
+test("the brain bundle carries the request clause (plan 2026-12-20-family-safe-chat Task 1b step 6)", () => {
+  assert.ok(FAMILY_SAFE_REQUEST_CLAUSE.length > 0, "the clause's text is read");
+  const bundled = readFileSync(join(appDir, "brain", "src", "main.js"), "utf8");
+  assert.ok(bundled.includes(FAMILY_SAFE_REQUEST_CLAUSE.slice(0, 40)), "the shipped brain has no request clause");
 });

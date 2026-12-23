@@ -1,7 +1,8 @@
 /**
  * One native craft call owns what it may write, its table and its receipts (Mineflayer patch, `craft-lifetime.js`).
- * No test here answers for a crafting table: the lifetime cases are orchestration (controlled look, round trip and
- * sync; the fake server's chest windows stand for any window), and the native cases stop before a crafting answer.
+ * The lifetime cases are orchestration (controlled look, round trip and sync; the fake server's chest windows stand for
+ * any window). The scene turns off the fake's crafting-table answer, so a case serves its own table window (`serveWindow`),
+ * and the native cases stop before a crafting answer.
  */
 import assert from "node:assert/strict";
 import test from "node:test";

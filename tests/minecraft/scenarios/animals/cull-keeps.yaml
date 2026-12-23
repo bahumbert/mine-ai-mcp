@@ -1,0 +1,96 @@
+template: ../../templates/flat-single-action.yaml
+
+name: cull-keeps
+tags: [regression, exclusive]
+description: >-
+  Five grown cows stand inside the bot's own protected pen, and a sixth grown cow (the walker) stands in the pen's corner by the open gate
+  (inside the region at the start, cell x 0 z -2; the scene relies on the cull taking the nearest cow first: the walker is 3.61 blocks
+  from the bot, the nearest pen cow 3.16, a margin of 0.45 block).
+  The pen's west side is a fence line with an open fence gate; the bot stands outside it. collect_mob_drop for cow with region_id
+  (the pen), max_kills 3 and keep_adults 2 must kill exactly three of the five inside cows and leave two alive inside. The walker
+  leaves the pen through the open gate while the cull runs (from the 40th server tick of a counter that starts when the first kill is seen it moves 0.1 block per
+  tick west through the gate cell, 65 ticks): it must survive and never be counted as pen stock. It ends outside the pen, near the
+  bot, so a cull that counts grown cows without the region's box takes it. Red when both the region's box rule and the max_kills end of
+  the cull are planted out (plan 2026-12-14-animal-farm-herd Task e2): the cull kills 4, not 3 (the box rule alone planted out stays
+  green: the walker is never the nearest cow). Witnesses read on the server: marker
+  M (emerald) latches when the exit starts with three or more pen cows still alive (the walker leaves mid-cull); marker
+  P (gold) is set on the last tick when exactly two pen cows are alive inside the pen; marker W (redstone) when the walker is alive
+  west of the pen. The driver cull-keeps.ts checks the kill count; the goal's re-read after completion covers the walker's exit.
+  Not proven: the walker's walk is a stepped move through the gate cell, not its own pathing (a cow's wander is not steerable).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated.
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+  # The fence line and the gate stand at y -60, under the band above.
+  - "fill -1 -60 -3 -1 -60 3 air"
+
+setup:
+  # The pen's west side (x -1): fences from z -1 to 2 and an open gate at z -2, the walker's way out.
+  - "fill -1 -60 -1 -1 -60 2 oak_fence"
+  - "setblock -1 -60 -2 oak_fence_gate[facing=west,open=true]"
+
+entities:
+  # Five pen cows inside the region (x 0..4, z -2..2) and the walker in the gate corner. The walker stays the last entity listed: the
+  # counter below starts only once the walker is tagged, when all five pen cows exist. NoAI keeps them in place; the walker is
+  # moved by the tick commands. The tags are the server-side selectors.
+  - { type: cow, pos: [1.5, -60, -0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_cow"]}' }
+  - { type: cow, pos: [2.5, -60, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_cow"]}' }
+  - { type: cow, pos: [3.5, -60, -0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_cow"]}' }
+  - { type: cow, pos: [3.5, -60, 1.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_cow"]}' }
+  - { type: cow, pos: [0.5, -60, 1.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_cow"]}' }
+  - { type: cow, pos: [0.5, -60, -1.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["walker"]}' }
+
+players:
+  - name: Actor
+    op: true
+    # 2.5 blocks west of the pen's west edge (1.5 from the fence line's west face), level with the pen's middle: the walker's way passes 2 blocks from the bot.
+    pos: [-2.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: cooked_beef, count: 8 }
+
+tick:
+  # exclusive (tags): the scoreboard below is shared by every lane, so this scene runs on a server of its own. The objective is
+  # created on the first tick and tolerated after. The counter "ticks" starts at the cull's first kill (fewer than five pen cows
+  # alive inside the pen box x 0..4, z -2..2: the selector x=0,dx=4 covers x 0..4); from its 40th to its 104th count the walker moves 0.1 block west per tick (from x 0.5 to -6).
+  - "execute unless entity @e[type=cow,tag=walk_ready] run scoreboard objectives add walk dummy"
+  - "execute unless entity @e[type=cow,tag=walk_ready] run scoreboard players set ticks walk 0"
+  - "tag @e[type=cow,tag=walker] add walk_ready"
+  - "scoreboard players set alive walk 0"
+  - "execute as @e[type=cow,tag=pen_cow,x=0,y=-61,z=-2,dx=4,dy=4,dz=4] run scoreboard players add alive walk 1"
+  - "execute if score alive walk matches ..4 run scoreboard players add ticks walk 1"
+  - "execute if score ticks walk matches 40..104 as @e[type=cow,tag=walker] at @s run tp @s ~-0.1 ~ ~"
+  # Marker M (emerald) latches when the walker's exit starts (the 40th count after the first kill) while three or more pen cows are
+  # still alive: at least one more kill came after the exit began, so the walker left mid-cull (a stale exit proves nothing).
+  - "execute if score ticks walk matches 40 if score alive walk matches 3.. run setblock 8 -50 10 emerald_block"
+  # Marker P (gold) is rewritten every tick: exactly two pen cows alive inside the pen box, so the final world says whether two
+  # remain. Marker W (redstone) is rewritten every tick: the walker alive in the box west of the fence line (x -9..-2).
+  - "execute if score alive walk matches 2 run setblock 8 -50 8 gold_block"
+  - "execute unless score alive walk matches 2 run setblock 8 -50 8 air"
+  - "execute if entity @e[type=cow,tag=walker,x=-9,y=-61,z=-4,dx=7,dy=4,dz=8] run setblock 8 -50 9 redstone_block"
+  - "execute unless entity @e[type=cow,tag=walker,x=-9,y=-61,z=-4,dx=7,dy=4,dz=8] run setblock 8 -50 9 air"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/cull-keeps.ts]
+
+params:
+  # Arena-local cells of the protected region: the pen's interior (five cows fit), one block of air above the cows' feet.
+  penMin: { x: 0, y: -60, z: -2 }
+  penMax: { x: 4, y: -58, z: 2 }
+
+# Measured (22 green runs of 2026-12-19, plan Task e7 handover): a trial takes 25.6 to 36.0 s at 20 tps (13 runs) and 38.7 to 48.7 s at
+# 10 tps (9 runs; a red run at 10 tps 49.7 s). The longest span without goal progress is 122 to 266 ticks (the 266 in a batch of
+# four runs at once), under the default 520-tick still bound, so no stillTicks. timeout 120 (game seconds) is 2.4 times the worst
+# 10 tps trial.
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: redstone_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 10], block: emerald_block }
+    - { kind: completion, who: Actor }

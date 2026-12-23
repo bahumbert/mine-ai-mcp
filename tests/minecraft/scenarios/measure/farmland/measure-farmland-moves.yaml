@@ -1,0 +1,93 @@
+template: ../../../templates/flat-single-action.yaml
+name: measure-farmland-moves
+tags: [reliability]
+description: >-
+  Game facts G3 to G6 (plan 2026-12-21-land-plots-w2-a2 Task F0): what turns farmland to dirt under a walker (falls from
+  a stone block and from farmland one row up, a one-block jump up, walking across farmland, a sprint jump over a one-cell
+  gap), and whether a dropped item lying beside the walker on farmland is picked up. The driver repeats each try with
+  the farmland set back first and reads the cells after it. Its pass: every try of every lane reaches its farmland (a
+  fall counts where it stopped), and no dirt after any of the 40 jump and walk tries.
+  Every coordinate is arena-local; the layout repeats in drivers/measure-farmland.ts (change both together).
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    # The template's 0: only the walker and the scene's own commands change the farmland, never a random tick.
+    randomTickSpeed: 0
+
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -56 -59 -3 -6 -40 3 air"
+  - "fill -16 -59 -16 20 -40 16 air"
+
+setup:
+  - "weather clear"
+  - "gamerule doWeatherCycle false"
+
+geometry:
+  # Support: stone at y -59 and -58 under every lane, so each cell below is supported and the gap of the sprint lane is
+  # a true hole to y -59 (its hole cell is cut out below).
+  - fill: { block: stone, from: [-52, -59, -2], to: [-8, -59, 2] }
+  - fill: { block: stone, from: [-52, -58, -2], to: [-8, -58, 2] }
+  - fill: { block: air, from: [-39, -58, 0], to: [-39, -58, 0] }
+  # Lane a-stone: a stone block at W+1 (y -56) that the walker steps off; the landing is farmland at W (y -57).
+  - fill: { block: stone, from: [-10, -57, 0], to: [-10, -56, 0] }
+  - fill: { block: "farmland[moisture=7]", from: [-9, -57, 0], to: [-9, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-9, -56, 0], to: [-9, -56, 0] }
+  # Lane a-farm: farmland at W+1 that the walker steps off; the landing is farmland at W.
+  - fill: { block: stone, from: [-20, -57, 0], to: [-20, -57, 0] }
+  - fill: { block: "farmland[moisture=7]", from: [-20, -56, 0], to: [-20, -56, 0] }
+  - fill: { block: "wheat[age=0]", from: [-20, -55, 0], to: [-20, -55, 0] }
+  - fill: { block: "farmland[moisture=7]", from: [-19, -57, 0], to: [-19, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-19, -56, 0], to: [-19, -56, 0] }
+  # Lane b-jump: farmland at W-1 (y -58) to jump up from; the landing is farmland at W (y -57).
+  - fill: { block: "farmland[moisture=7]", from: [-30, -58, 0], to: [-30, -58, 0] }
+  - fill: { block: "wheat[age=0]", from: [-30, -57, 0], to: [-30, -57, 0] }
+  - fill: { block: "farmland[moisture=7]", from: [-29, -57, 0], to: [-29, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-29, -56, 0], to: [-29, -56, 0] }
+  # Lane b-walk: stone at W (y -57) to start on, then three farmland cells at W, then stone to stop on.
+  - fill: { block: stone, from: [-28, -57, 0], to: [-28, -57, 0] }
+  - fill: { block: "farmland[moisture=7]", from: [-27, -57, 0], to: [-25, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-27, -56, 0], to: [-25, -56, 0] }
+  - fill: { block: stone, from: [-24, -57, 0], to: [-24, -57, 0] }
+  # Lane c: take-off farmland at W, a one-cell gap (its hole is cut above), landing farmland at W.
+  - fill: { block: "farmland[moisture=7]", from: [-40, -57, 0], to: [-40, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-40, -56, 0], to: [-40, -56, 0] }
+  - fill: { block: "farmland[moisture=7]", from: [-38, -57, 0], to: [-38, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-38, -56, 0], to: [-38, -56, 0] }
+  # Lane d: farmland at W-1 (y -58) with an item lying on it, and the walker's farmland at W beside it.
+  - fill: { block: "farmland[moisture=7]", from: [-50, -58, 0], to: [-50, -58, 0] }
+  - fill: { block: "wheat[age=0]", from: [-50, -57, 0], to: [-50, -57, 0] }
+  - fill: { block: "farmland[moisture=7]", from: [-49, -57, 0], to: [-49, -57, 0] }
+  - fill: { block: "wheat[age=0]", from: [-49, -56, 0], to: [-49, -56, 0] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../../..
+  args:
+    - client-host.ts
+    - drivers/measure-farmland.ts
+
+tick:
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  part: moves
+
+goal:
+  kind: all
+  timeout: 1800
+  # S1: longest passing still span 197 ticks (spans 172-197, 3 runs at 20 and 3 at 10 tps, 2026-12-22: the item tries
+  # stand still); twice it is 394, rounded up to 100: 400.
+  stillTicks: 400
+  goals:
+    - { kind: completion, who: Actor }

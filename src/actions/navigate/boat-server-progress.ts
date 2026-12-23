@@ -3,8 +3,12 @@ import type { Bot } from "mineflayer";
 import { SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 
 const BOAT_PROGRESS_WALL_MS = 10_000;
+/** Blocks a boat moves per tick: about 7 blocks a second, under the 8 a player's boat reaches on water. */
+export const BOAT_STEP = 0.35;
 /** Time packets cover twenty server ticks: never send more than that many steps without another age. */
 const STEPS_PER_TIME_PACKET = 20;
+/** The most a ride's own place may lead the server's boat: one time packet's steps (a far `position` is farther than this, plus a block: boat-moved-off.ts). */
+export const MAX_RIDE_LEAD_BLOCKS = STEPS_PER_TIME_PACKET * BOAT_STEP;
 
 export interface BoatStepCredit {
   age: number | undefined;

@@ -6,7 +6,7 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { saveBotNote } from "../actions/note-save/note-save.js";
+import { postBotNote } from "../actions/note-save/note-save.js";
 import type { SqlBotData } from "../bot-data/sql-bot-data.js";
 import { bodyDependsOnBlock, createMovements, customGoal, DIG_REACH, liveBlockReader, watchServerChange, type Navigate } from "../navigation/index.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
@@ -134,6 +134,8 @@ async function approachPlacement(bot: Bot, cell: Vec3, signal: AbortSignal): Pro
   try {
     const result = await navigate({
       movements: bounded,
+      // A reflex-owned walk (a survival action): it takes no inherited gate (`closeLeftOpen`), but hands back the gates it opens to the next run.
+      closeLeftOpen: false,
       goal: customGoal(`remove emergency placement ${cell}`, (node, { position }) => {
         // The node the body is in is judged where the body is: its centre may be over a drop while the footprint is on the step.
         const inThisNode = Math.floor(position.x) === node.feet.x && Math.floor(position.z) === node.feet.z && Math.abs(position.y - node.feet.y) < 0.5;
@@ -212,8 +214,8 @@ async function settlePlacement(bot: Bot, entry: LifeSavingPlacement, signal: Abo
     const data = contexts.get(bot)?.data;
     if (!data) throw new Error(`${why} No bot note store is configured.`);
     if (notedFailures.get(entry) !== why) {
-      saveBotNote(data, bot, why, "A life-saving placement could not be removed after the reflex ended.");
       notedFailures.set(entry, why);
+      postBotNote(data, bot, why, "A life-saving placement could not be removed after the reflex ended.");
     }
     attempt = { kind: "left", why };
   }

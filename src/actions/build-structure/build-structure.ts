@@ -58,7 +58,7 @@ import {
 } from "./contract.js";
 
 /** The physical side of a build, injectable so the contract can be exercised without a server. */
-export type BuildStructurePhysics = Pick<BuildRequest, "movements" | "route" | "breakInPlace" | "canSeeDig" | "place">;
+export type BuildStructurePhysics = Pick<BuildRequest, "movements" | "route" | "breakInPlace" | "canSeeDig" | "place" | "refillMovements">;
 
 /**
  * The cells of the site are asked for by the build itself: a wrong block standing in one (a crafting table set down
@@ -85,6 +85,8 @@ export function productionPhysics(
   // Where the structure will hold its own block: scaffold there would stand in a cell that is not its own to fill (the
   // roof call of 2026-11-12 laid its dirt in the doorway and on the floor line). Air cells stay open: an inside pillar.
   const ownBlockCells = new Set(request.cells.filter((cell) => cell.blockName !== DIG_CLEAR_BLOCK).map((cell) => packKey(cell.x, cell.y, cell.z)));
+  // Blocks the caller keeps for a later stage, by count: a spare above it may still bridge.
+  const reserved = request.reserveItems && { reservedScaffoldCounts: request.reserveItems };
   return {
     // What the structure is made of must not be spent building scaffold to reach it.
     movements: (protectedCells) =>
@@ -95,9 +97,20 @@ export function productionPhysics(
         // The build is the deliberate edit of its own house: pillaring up to a roof needs scaffold inside it.
         ignoreRegionsOwnedBy: bot.username,
         protectedScaffoldNames: [...structureBlockNames(request)],
-        // Blocks the caller keeps for a later stage, by count: a spare above it may still bridge.
-        ...(request.reserveItems && { reservedScaffoldCounts: request.reserveItems }),
+        ...reserved,
       }),
+    // The refill pass digs nothing and never reopens the bot's own regions, so it cannot make a hole to fill.
+    ...(request.refillRouteDigs === true && {
+      refillMovements: (protectedCells, alsoProtected) =>
+        createMovements(bot, {
+          protectedCells,
+          allowDigging: false,
+          ownRegionsShut: true,
+          scaffoldRefusedCells: ownBlockCells,
+          protectedScaffoldNames: [...new Set([...structureBlockNames(request), ...alsoProtected])],
+          ...reserved,
+        }),
+    }),
     route: navigation.navigate,
     breakInPlace: navigation.breakBlockInPlace,
     canSeeDig: (target, standing) => {
@@ -197,7 +210,7 @@ function shortfall(bot: Bot, result: BuildResult): StructureAudit["missing"] {
     .sort((left, right) => left.block.localeCompare(right.block));
 }
 
-function audit(bot: Bot, result: BuildResult): StructureAudit {
+function audit(bot: Bot, result: BuildResult, reportHoles: boolean): StructureAudit {
   const left = new Map<LeftReason, StructureAudit["left"][number]>();
   for (const { cell, state } of result.cells) {
     const reason = leftReason(state);
@@ -231,6 +244,14 @@ function audit(bot: Bot, result: BuildResult): StructureAudit {
         removed: result.scaffold.removed,
         left: result.scaffold.left.slice(0, NAMED_CELLS_PER_REASON).map(({ x, y, z }) => ({ x, y, z })),
         leftCount: result.scaffold.left.length,
+      },
+    }),
+    ...(reportHoles && result.holes.dug > 0 && {
+      holes: {
+        dug: result.holes.dug,
+        filled: result.holes.filled,
+        left: result.holes.left.slice(0, NAMED_CELLS_PER_REASON).map(({ position: { x, y, z }, reason }) => ({ x, y, z, reason })),
+        leftCount: result.holes.left.length,
       },
     }),
   };
@@ -270,6 +291,13 @@ const REASON_WORDS: Record<LeftReason, string> = {
   refused: "were refused",
   not_reached: "were still to do when the build stopped",
 };
+
+/** A hole's reason for the model: a missing carried block is named with what fills it. */
+function holeLeftText(reason: string): string {
+  return reason === "block_not_carried"
+    ? "block_not_carried (carry the dug block, its drop or a block of the build to fill it)"
+    : reason;
+}
 
 function describeLeft(group: StructureAudit["left"][number]): string {
   const named = group.named
@@ -376,11 +404,15 @@ function requestRefusal(run: BuildRun): BuildStructureResult | null {
 /** One attempt: build what is still wrong with the request's shared progress, then settle the whole request's audit. */
 async function buildAttempt(run: BuildRun, context: ActionContext): Promise<BuildStructureResult> {
   const { bot, request, physics, progress, toolLoss } = run;
+  const refill = physics.refillMovements;
   const result = await build(bot, {
     ...physics,
     // Its own correct cells, and what earlier calls of the same structure built (`keep`, `keep_region`): a route to the
     // roof must not dig through the walls (live 2026-10-01: 11 cells of a finished house dug out).
     movements: (protectedCells) => physics.movements(keptCells(run, protectedCells)),
+    ...(refill && {
+      refillMovements: (protectedCells, alsoProtected) => refill(keptCells(run, protectedCells), alsoProtected),
+    }),
     route: (options) => physics.route({ ...options, ...(toolLoss && { onToolSelected: toolLoss.select }) }),
     breakInPlace: (options) => physics.breakInPlace({ ...options, ...(toolLoss && { onToolSelected: toolLoss.select }) }),
     cells: request.cells.map(toBuildCell),
@@ -388,10 +420,11 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
     signal: context.signal,
     ...(toolLoss && request.onToolLoss !== "continue" && { stopSignal: toolLoss.signal }),
   }, false, progress);
-  const structure = audit(bot, result);
+  const structure = audit(bot, result, request.refillRouteDigs === true);
   const lost = toolLoss?.loss();
+  // The goal is read before the interruption: a complete structure answers succeeded, the tool loss after it is `afterGoal`.
+  if (structure.complete) return { status: "succeeded", structure, ...(lost && request.onToolLoss !== "continue" && { afterGoal: lost.reason }) };
   if (lost && request.onToolLoss !== "continue") return { status: "partial", error: lost.reason, structure };
-  if (structure.complete) return { status: "succeeded", structure };
   const error = result.reason
     ? buildStructureOutcomes.stopped(result.reason, result.routeStop ? noScaffoldCarried(bot, request, result) : undefined)
     : buildStructureOutcomes.incomplete(
@@ -466,6 +499,13 @@ export function formatBuildStructureResult(result: BuildStructureResult): string
     lines.push(
       `- Scaffold: ${placed} placed by the routes, ${removed} taken down` +
         (leftCount > 0 ? `, ${leftCount} still standing (${left.map(({ x, y, z }) => `${x} ${y} ${z}`).join("; ")}${leftCount > left.length ? "; ..." : ""})` : ""),
+    );
+  }
+  if (structure.holes !== undefined) {
+    const { dug, filled, left, leftCount } = structure.holes;
+    lines.push(
+      `- Holes the routes dug: ${dug}, refilled ${filled}` +
+        (leftCount > 0 ? `, ${leftCount} left (${left.map(({ x, y, z, reason }) => `${x} ${y} ${z}: ${holeLeftText(reason)}`).join("; ")}${leftCount > left.length ? "; ..." : ""})` : ""),
     );
   }
   if (result.status !== "succeeded") lines.push("", `**Observed stop:** ${result.error}`);

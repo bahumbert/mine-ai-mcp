@@ -1,19 +1,13 @@
 import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import { type NavigationResult, type NavigationRuntime } from "../../navigation/index.js";
-import {
-  hunt,
-  type EngagementOutcome,
-  type HuntRequest,
-  type HuntResult,
-} from "../../navigation/processes/hunting/hunt-process.js";
+import { hunt, type EngagementOutcome, type HuntRequest, type HuntResult } from "../../navigation/processes/hunting/hunt-process.js";
 import { WaterPursuitAllowance } from "../../navigation/processes/hunting/water-pursuit.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import type { ObserveRequest } from "../../session/request.js";
 import {
   HOSTILE_CONTACT_RANGE,
   type CombatController,
-  type CombatStyle,
   type CombatPursuitControl,
 } from "../../survival/index.js";
 import { Budgets } from "../../survival/state/budgets.js";
@@ -34,10 +28,13 @@ import {
 } from "../../world/item-pickup.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { huntAdmissionChecks, type HuntAdmissionDependencies, type HuntRefusal } from "./margin-gate.js";
-import { fightStop, pursuitStop } from "./hunt-stops.js";
+import { fightStop, HUNT_AGAIN_STEP, pursuitStop, withProtectedAreasAnswer } from "./hunt-stops.js";
 import { withHuntTerrain } from "./hunt-terrain.js";
 import { engageTarget, positionOf, type TargetEngagement } from "./engage-target.js";
 export { engageTarget, type TargetEngagement };
+import { beginCullHunt } from "./cull-hunt.js";
+import { formatHuntMobResult } from "./hunt-format.js";
+export { formatHuntMobResult };
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import { NO_FOES } from "../../survival/state/foe-marks.js";
 import {
@@ -49,13 +46,13 @@ import {
   huntMobInputSchema,
   huntMobResultSchema,
   type HuntEvidence,
-  type HuntTargetSighting,
   type HuntTermination,
   type HuntMobRequest,
   type HuntMobResult,
 } from "./contract.js";
-import { observeHuntDrops } from "./drop-accounting.js";
+import { huntEvidence, isLiveQuarry, startHuntObservation, watchDeaths, type HuntObservation } from "./hunt-observation.js";
 import { collectionTargetSafetyTier, compareCollectionTargets } from "./target-selection.js";
+import { isHuntQuarry, isProtectedAnimal, livingWaysOf, protectedAnimalCount, youngQuarryCount } from "../../world/protected-animals.js";
 import { closestLoadedSpawner, observationTicksOf, observationWindow, SpawnerCamp, spawnerCampGoal, waitInObservationWindow, type ObservationWindow } from "./spawner-camp.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
@@ -332,67 +329,6 @@ export async function gatherLoadedDrops(
   return collected;
 }
 
-interface HuntObservation {
-  stopReason: HuntTermination;
-  readonly drops: ReturnType<typeof observeHuntDrops>;
-  readonly mob: string;
-  readonly drop: string;
-  readonly arrowHunt: boolean;
-  readonly requested: number;
-  readonly inventoryBefore: number;
-  inventoryAfter: number;
-  targetsEngaged: number;
-  selectedTargetId: number | null;
-  readonly targetChanges: HuntEvidence["targetChanges"];
-  targetDeathsObserved: number;
-  attacks: number;
-  readonly combatStyles: Set<CombatStyle>;
-  projectileGuards: number;
-  otherDropsCollected: number;
-  /** The matching mobs the client holds right now, nearest first. */
-  readonly loadedTargets: () => HuntTargetSighting[];
-}
-
-function huntEvidence(observation: HuntObservation): HuntEvidence {
-  return {
-    mob: observation.mob,
-    drop: observation.drop,
-    ...(observation.arrowHunt && { arrowHunt: true }),
-    requested: observation.requested,
-    inventoryBefore: observation.inventoryBefore,
-    inventoryAfter: observation.inventoryAfter,
-    gained: Math.max(0, observation.inventoryAfter - observation.inventoryBefore),
-    targetsEngaged: observation.targetsEngaged,
-    retargets: observation.targetChanges.length,
-    targetChanges: [...observation.targetChanges],
-    targetDeathsObserved: observation.targetDeathsObserved,
-    attacks: observation.attacks,
-    combatStyles: [...observation.combatStyles],
-    projectileGuards: observation.projectileGuards,
-    otherDropsCollected: observation.otherDropsCollected,
-    targets: observation.loadedTargets(),
-    // Only what is still lying there is something the caller can go and pick up.
-    drops: observation.drops().filter((drop) => drop.state === "loaded"),
-  };
-}
-
-/** The quarry census as it stands when evidence is taken, not as the pursuit once scanned it. */
-function loadedTargets(bot: Bot, species: string, entityType: number | undefined): HuntTargetSighting[] {
-  const origin = bot.entity?.position;
-  if (!origin || entityType === undefined) return [];
-  return Object.values(bot.entities ?? {})
-    .filter((entity) => entity.id !== bot.entity.id && entity.isValid && entity.entityType === entityType)
-    .map((entity) => ({
-      species,
-      id: entity.id,
-      x: Math.floor(entity.position.x),
-      y: Math.floor(entity.position.y),
-      z: Math.floor(entity.position.z),
-      distance: Number(entity.position.distanceTo(origin).toFixed(1)),
-    }))
-    .sort((left, right) => left.distance - right.distance);
-}
-
 type HuntAttemptResult =
   | { readonly status: "succeeded"; readonly hunt: HuntEvidence; readonly termination: HuntTermination }
   | {
@@ -408,8 +344,8 @@ function stoppedResult(
   termination: HuntTermination = observation.stopReason,
 ): HuntAttemptResult {
   const hunt = huntEvidence(observation);
-  const madePhysicalProgress = hunt.gained > 0 || hunt.targetDeathsObserved > 0 || hunt.attacks > 0;
-  return { status: madePhysicalProgress ? "partial" : "failed", error, hunt, termination };
+  // `partial` is a counted part of the goal: attacks or deaths with nothing carried are no part of it (spec D2b).
+  return { status: hunt.gained > 0 ? "partial" : "failed", error, hunt, termination };
 }
 
 /** Whether the requested drop's carried count meets the request: a read only, the observation is not written. */
@@ -471,14 +407,14 @@ interface HuntEngagement {
 async function fightQuarry(fight: HuntEngagement, target: Entity): Promise<TargetEngagement & { readonly waterExpired: boolean }> {
   using pursuit = fight.waterPursuit.start(target.id, "fight");
   return { ...(await fight.dependencies.engageTarget(target, fight.context,
-    () => quantityCarried(fight.bot, fight.drop, fight.observation), pursuit)), waterExpired: pursuit.expired };
+    () => quantityCarried(fight.bot, fight.drop, fight.observation) || isProtectedAnimal(fight.bot, target), pursuit)), waterExpired: pursuit.expired };
 }
 
 /** Fight in contact range, attribute the drop and sweep; preserve combat's own stop wording. */
 async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise<EngagementOutcome> {
   const { bot, request, drop, observation, dependencies, context } = fight;
   const target = bot.entities[targetId];
-  if (!target?.isValid) return { kind: "target_lost" };
+  if (!target?.isValid || !isHuntQuarry(bot, target)) return { kind: "target_lost" };
   observation.targetsEngaged += 1;
   const dropEntityBaseline = snapshotEntityIds(bot);
   const dropInventoryBefore = observation.inventoryAfter;
@@ -555,35 +491,6 @@ export async function huntMob(
   }
 }
 
-/** The hunt's evidence before its first step: nothing engaged, the drop count at the start. */
-function startHuntObservation(
-  bot: Bot,
-  request: HuntMobRequest,
-  lifetime: AbortSignal,
-  inventoryBefore: number,
-  mobEntityType: number | undefined,
-): HuntObservation {
-  return {
-    stopReason: "execution_failed",
-    drops: observeHuntDrops(bot, request.dropName, lifetime),
-    mob: request.mobName,
-    drop: request.dropName,
-    arrowHunt: hasItemFamily(bot, request.dropName, "arrow"),
-    requested: request.count,
-    inventoryBefore,
-    inventoryAfter: inventoryBefore,
-    targetsEngaged: 0,
-    selectedTargetId: null,
-    targetChanges: [],
-    targetDeathsObserved: 0,
-    attacks: 0,
-    combatStyles: new Set(),
-    projectileGuards: 0,
-    otherDropsCollected: 0,
-    loadedTargets: () => loadedTargets(bot, request.mobName, mobEntityType),
-  };
-}
-
 type HuntPhase = { kind: "collecting" | "observing" } | { kind: "finishing"; result: HuntAttemptResult };
 
 /** Retain collection evidence, water work and finishing across physical run interruptions. */
@@ -600,6 +507,7 @@ class HuntCollection {
   private readonly quarryController = new AbortController();
   private readonly quarryLifetime;
   private quarryDeclared = false;
+  private readonly dead;
 
   constructor(
     private readonly bot: Bot,
@@ -618,7 +526,8 @@ class HuntCollection {
       signal: lifetime,
     });
     this.camp = request.campSpawner ? dependencies.createCamp(request.observeForMs) : null;
-    this.observation = startHuntObservation(bot, request, lifetime, this.inventoryBefore, this.mob?.id);
+    this.dead = watchDeaths(bot, lifetime);
+    this.observation = startHuntObservation(bot, request, lifetime, this.inventoryBefore, this.mob?.id, this.dead);
     this.quarryLifetime = AbortSignal.any([lifetime, this.quarryController.signal]);
     observeHuntProgress(bot, request, this.observation, observe, () => ({
       phase: this.phase.kind, window: this.quarryWindow, camp: this.camp, handedOff: this.handedOff,
@@ -650,7 +559,7 @@ class HuntCollection {
   }
 
   private available = () =>
-    Object.values(this.bot.entities).some(entity => entity.isValid && entity.entityType === this.mob?.id) ||
+    Object.values(this.bot.entities).some(entity => entity.entityType === this.mob?.id && isLiveQuarry(this.bot, entity, this.dead)) ||
     (this.drop !== undefined && settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation));
 
   /** One physical collection run shares the request's original inventory and water allowance. */
@@ -658,7 +567,7 @@ class HuntCollection {
     const { bot, request, dependencies, mob, drop, observation, waterPursuit } = this;
     context.signal?.throwIfAborted();
     if (!mob) return stoppedResult(huntMobOutcomes.unknownMob(request.mobName), observation, "invalid_request");
-    if (!drop) return stoppedResult(huntMobOutcomes.unknownDrop(request.dropName, similarItemNames(bot, request.dropName), mobNotItemAnswer(request.dropName, bot.registry.entitiesByName, bot.version)), observation, "invalid_request");
+    if (!drop) return stoppedResult(huntMobOutcomes.unknownDrop(request.dropName, similarItemNames(bot, request.dropName), mobNotItemAnswer(request.dropName, bot.registry.entitiesByName, bot.version, livingWaysOf(bot))), observation, "invalid_request");
     const quarry: HuntDrop = { name: request.dropName, id: drop.id };
     const settled = () => settleInventory(bot, quarry, observation);
     if (settled()) return { status: "succeeded", hunt: huntEvidence(observation), termination: "quantity_collected" };
@@ -679,7 +588,7 @@ class HuntCollection {
     const pursuit = await dependencies.pursue({
       waterPursuit,
       preflight: target => checks.leg(target)?.reason ?? null,
-      matches: entity => entity.entityType === mob.id && entity.isValid,
+      matches: entity => entity.entityType === mob.id && isLiveQuarry(bot, entity, this.dead),
       compareTargets: (left, right) => compareCollectionTargets(bot, left, right),
       isSatisfied: settled,
       contactRange: HOSTILE_CONTACT_RANGE,
@@ -699,7 +608,7 @@ class HuntCollection {
     if (pursuit.status === "no_targets") observation.stopReason = "no_loaded_targets";
     if (pursuit.status === "unreachable") observation.stopReason = "targets_unreachable";
     if (pursuit.status === "capability_blocked") observation.stopReason = "capability_blocked";
-    return stoppedResult(pursuitStop(request, pursuit, evidence.gained), observation);
+    return stoppedResult(pursuitStop(request, pursuit, evidence.gained, youngQuarryCount(bot, mob.id) > 0), observation);
   }
 
   private recordTargetChange({ previous, selected, reason }: Parameters<NonNullable<HuntRequest["onTargetChanged"]>>[0]): void {
@@ -719,6 +628,8 @@ class HuntCollection {
     const settled = () => settleInventory(bot, drop, observation);
     if (!settled()) await dependencies.gatherLoadedDrops(drop, context);
     if (settled()) return { kind: "defeated" };
+    // The reflex can kill the selected target while the drops are gathered: a corpse is priced by no leg and fought by no engagement.
+    if (this.dead.has(targetId)) return { kind: "target_lost" };
     const refusal = bot.entities[targetId] ? checks.leg(bot.entities[targetId]!) : null;
     if (refusal) return { kind: "stopped", reason: refusal.reason };
     const chance = mobSourcesOf(request.dropName, bot.version).find(source => source.mob === request.mobName)?.chance ?? null;
@@ -754,7 +665,7 @@ class HuntCollection {
     });
     await waitInObservationWindow(bot, window, this.available, context.signal);
     return this.available() ? null : stoppedResult(
-      "[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed before the requested observation window ended.",
+      `[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed before the requested observation window ended.${HUNT_AGAIN_STEP}`,
       observation, "observation_exhausted",
     );
   }
@@ -768,20 +679,27 @@ class HuntCollection {
     this.handedOff = handoff.kind === "safe" && Boolean(quantityStillCarried);
     const settled: HuntAttemptResult = result.status === "succeeded" && !quantityStillCarried
       ? stoppedResult("[HUNT_INVENTORY_CHANGED] The requested net inventory gain is no longer carried after protection.", observation, "inventory_changed")
-      : { ...result, hunt: huntEvidence(observation) };
-    if (handoff.kind === "unsafe") return {
+      : { ...(this.mob ? withProtectedAreasAnswer(result, request.mobName, protectedAnimalCount(bot, this.mob.id)) : result), hunt: huntEvidence(observation) };
+    if (handoff.kind !== "unsafe") return { ...settled, handoff };
+    // A met goal stays met: the unsafe body is told in `afterGoal`, the next action runs from it.
+    if (settled.status === "succeeded") return { ...settled, handoff, afterGoal: `[HUNT_UNSAFE_HANDOFF] ${handoff.reason}` };
+    return {
       ...settled, handoff,
       status: settled.hunt.gained > 0 ? "partial" : "failed",
-      error: `${settled.status === "succeeded" ? "Requested items collected." : settled.error} [HUNT_UNSAFE_HANDOFF] ${handoff.reason}`,
+      error: `${settled.error} [HUNT_UNSAFE_HANDOFF] ${handoff.reason}`,
     };
-    return { ...settled, handoff };
   }
 
   private interrupted(signal: AbortSignal): HuntMobResult {
-    if (this.drop) settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation);
+    const met = this.drop !== undefined && settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation);
     const reason: unknown = signal.reason;
     const interruption = reason instanceof Error ? reason.message : String(reason);
     const phase = this.phase;
+    // The count is carried now, whatever phase the abort landed in: the goal was met before the interruption.
+    if (met) return {
+      status: "succeeded", termination: "quantity_collected", hunt: huntEvidence(this.observation),
+      afterGoal: `[HUNT_HANDOFF_INTERRUPTED] ${interruption}`, handoff: { kind: "interrupted", reason: interruption },
+    };
     const message = phase.kind === "finishing" && phase.result.status !== "succeeded"
       ? `${phase.result.error} [HUNT_HANDOFF_INTERRUPTED] ${interruption}` : interruption;
     return {
@@ -793,59 +711,9 @@ class HuntCollection {
 
 function beginHuntMob(bot: Bot, request: HuntMobRequest, dependencies: HuntMobDependencies, lifetime: AbortSignal,
   observe: ObserveRequest = () => {}, budgets = new Budgets()) {
+  if (request.cull) return beginCullHunt(bot, request, dependencies, lifetime, observe);
   const collection = new HuntCollection(bot, request, dependencies, lifetime, observe, budgets);
   return (context: ActionContext) => collection.run(context);
-}
-
-/** Loaded quarry beyond this many are counted, not listed; the nearest are the ones worth walking to. */
-const MAX_LISTED_TARGETS = 16;
-
-function coordinate(position: { x: number; y: number; z: number }): string {
-  const axis = (value: number) => String(Math.round(value * 10) / 10);
-  return `${axis(position.x)},${axis(position.y)},${axis(position.z)}`;
-}
-
-export function formatHuntMobResult(result: HuntMobResult): string {
-  const { hunt } = result;
-  const styles = hunt.combatStyles.length > 0 ? hunt.combatStyles.join(", ") : "none";
-  const evidence = [
-    `- Collection outcome: ${result.termination}.`,
-    `- Handoff: ${result.handoff.kind === "safe" ? `observed ${result.handoff.basis} at ${JSON.stringify(result.handoff.position)}` : `${result.handoff.kind}: ${result.handoff.reason}`}.`,
-    `Observed **${hunt.drop} ${hunt.gained}/${hunt.requested}** while intentionally hunting loaded \`${hunt.mob}\`.`,
-    ...(hunt.arrowHunt
-      ? ["- Bow policy: bow use was temporarily disabled for this arrow hunt, including defensive interruptions. The hunt restriction is released when the request ends; the survival policy's combat permissions apply again, including any existing bow prohibition."]
-      : []),
-    `- Inventory: ${hunt.inventoryBefore} → ${hunt.inventoryAfter}`,
-    `- Engagement attempts: ${hunt.targetsEngaged}; retargets: ${hunt.retargets}`,
-    ...hunt.targetChanges.map((change) => `- Target #${change.fromTargetId} → #${change.toTargetId}: ${change.reason}`),
-    `- Target deaths observed: ${hunt.targetDeathsObserved}`,
-    `- Attacks: ${hunt.attacks}; combat styles: ${styles}; ranged windups met with the shield: ${hunt.projectileGuards}`,
-    `- Other drops picked up: ${hunt.otherDropsCollected}`,
-    `- Items still lying loaded at return (not kill attribution): ${
-      hunt.drops.length === 0
-        ? "none"
-        : hunt.drops
-            .map(
-              (drop) =>
-                `#${drop.id} ${drop.item} ×${drop.observedCount} at ${coordinate(drop.position)}` +
-                ` (in ${drop.blocks.atPosition ?? "unknown"}, above ${drop.blocks.belowPosition ?? "unknown"}` +
-                `${drop.collectedByOther ? "; other collector observed" : ""}; last seen ${drop.observedAt})`,
-            )
-            .join("; ")
-    }`,
-    // Where the mobs are is the one thing a count cannot say, and it is what
-    // a model needs to walk closer and ask again.
-    `- Loaded ${hunt.mob} at return: ${
-      hunt.targets.length === 0
-        ? "none"
-        : hunt.targets
-            .slice(0, MAX_LISTED_TARGETS)
-            .map((target) => `#${target.id} at ${target.x},${target.y},${target.z} (${target.distance} blocks)`)
-            .join("; ") +
-          (hunt.targets.length > MAX_LISTED_TARGETS ? `; +${hunt.targets.length - MAX_LISTED_TARGETS} more farther away` : "")
-    }`,
-  ].join("\n");
-  return result.status === "succeeded" ? evidence : `${evidence}\n\n**Observed stop:** ${result.error}`;
 }
 
 export function createCollectMobDropAction(

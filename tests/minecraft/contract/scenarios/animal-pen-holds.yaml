@@ -1,0 +1,74 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-pen-holds
+tags: [contract]
+description: Observe a cow and chicken in a closed pen, including a navigation round trip.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: animal-pen-holds
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock -2 -61 -2 grass_block
+  - setblock -2 -61 -1 grass_block
+  - setblock -2 -61 0 grass_block
+  - setblock -2 -61 1 grass_block
+  - setblock -2 -61 2 grass_block
+  - setblock -1 -61 -2 grass_block
+  - setblock -1 -61 -1 grass_block
+  - setblock -1 -61 0 grass_block
+  - setblock -1 -61 1 grass_block
+  - setblock -1 -61 2 grass_block
+  - setblock 0 -61 -2 grass_block
+  - setblock 0 -61 -1 grass_block
+  - setblock 0 -61 0 grass_block
+  - setblock 0 -61 1 grass_block
+  - setblock 0 -61 2 grass_block
+  - setblock 1 -61 -2 grass_block
+  - setblock 1 -61 -1 grass_block
+  - setblock 1 -61 0 grass_block
+  - setblock 1 -61 1 grass_block
+  - setblock 1 -61 2 grass_block
+  - setblock 2 -61 -2 grass_block
+  - setblock 2 -61 -1 grass_block
+  - setblock 2 -61 0 grass_block
+  - setblock 2 -61 1 grass_block
+  - setblock 2 -61 2 grass_block
+  - setblock -2 -60 -2 oak_fence
+  - setblock -2 -60 -1 oak_fence
+  - setblock -2 -60 0 oak_fence
+  - setblock -2 -60 1 oak_fence
+  - setblock -2 -60 2 oak_fence
+  - setblock -1 -60 -2 oak_fence
+  - setblock -1 -60 2 oak_fence
+  - setblock 0 -60 -2 oak_fence_gate[facing=north,open=false]
+  - setblock 0 -60 2 oak_fence
+  - setblock 1 -60 -2 oak_fence
+  - setblock 1 -60 2 oak_fence
+  - setblock 2 -60 -2 oak_fence
+  - setblock 2 -60 -1 oak_fence
+  - setblock 2 -60 0 oak_fence
+  - setblock 2 -60 1 oak_fence
+  - setblock 2 -60 2 oak_fence
+players:
+  - name: Actor
+    pos: [0.5, -60, -4.5]
+    op: true
+    inventory: []
+entities:
+  - type: cow
+    pos: [-0.5, -60, 0.5]
+    nbt: "{Age:0}"
+  - type: chicken
+    pos: [1.5, -60, 0.5]
+    nbt: "{Age:0}"
+goal:
+  kind: all
+  timeout: 600
+  stillTicks: 6000 # Provisional until the master's 20/10 tps measurements.
+  goals:
+    - kind: completion
+      who: Actor

@@ -29,7 +29,14 @@ export const mobSourceSchema = z.strictObject({
 export type MobSource = Readonly<z.infer<typeof mobSourceSchema>>;
 
 /** Where one mob is found (a `view_block_drops` `mobs` entry): its mob source without the drop chance. */
-export const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true });
+export const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true }).extend({
+  /** What the mob drops (`view_block_drops`; its text line names food first); unset on an older runtime. */
+  drops: z.array(z.strictObject({ item: z.string(), chance: z.number(), food: z.number().nullable() })).optional(),
+  /** What the mob eats: the items of its food tag, null when the game has none (`view_block_drops`); unset on an older runtime. */
+  eats: z.array(z.string()).nullable().optional(),
+  /** What makes the mob follow when held (`view_block_drops`): its tempt tag's items, else its food list, null when neither; unset on an older runtime. */
+  tempts: z.array(z.string()).nullable().optional(),
+});
 
 export type MobWhereabouts = Readonly<z.infer<typeof mobWhereaboutsSchema>>;
 

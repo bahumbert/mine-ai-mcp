@@ -1,7 +1,7 @@
 // Attaches one concern of a bot's runtime each: createMinecraftRuntime calls these in the order its resources need.
 import type { Bot } from "mineflayer";
 import { actionSqlQueries, createActions } from "../actions/index.js";
-import { installActionQueryCatalog } from "../bot-data/index.js";
+import { actionCatalogRows, installActionQueryCatalogOp } from "../bot-data/index.js";
 import { observeIncidents } from "../diagnostics/incident-observer.js";
 import { INCIDENT_HISTORY_MS } from "../diagnostics/incident-recorder.js";
 import { observeExecution } from "../execution/execution-scope.js";
@@ -137,6 +137,6 @@ export function createRuntimeActions(sources: ActionSources, extras: Parameters<
     },
     extras,
   );
-  installActionQueryCatalog(shared.botData, actionSqlQueries(actions));
+  shared.botData.post(installActionQueryCatalogOp, actionCatalogRows(actionSqlQueries(actions)));
   return actions;
 }

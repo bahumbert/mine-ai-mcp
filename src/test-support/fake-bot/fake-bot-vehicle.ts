@@ -11,6 +11,7 @@ import type { FakeBot } from "./fake-bot.js";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { boxMeetsBlocks } from "./fake-bot-boxes.js";
+import { isBoatEntity } from "../../actions/navigate/boat-entities.js";
 import { inEntityReach, vehicleOnServer } from "./fake-bot-entity-reach.js";
 import { onServerTick } from "./fake-bot-server-ticks.js";
 import type { FakeServer } from "./fake-server.js";
@@ -89,7 +90,8 @@ function answerVehicleMove(bot: FakeBot, server: FakeServer, move: VehicleMove, 
  */
 function answerMount(bot: FakeBot, server: FakeServer, target: number, seatPositionLeadTicks: number): void {
   const vehicle = bot.entities[target];
-  if (vehicle === undefined || server.ridersOf(target).length >= BOAT_SEATS || server.ridersOf(target).includes(bot.entity.id) || !inEntityReach(bot, server, vehicle)) return;
+  // Only a boat is seated here (the one vehicle measured): a sheep or a cow used with shears or a bucket seats nobody.
+  if (vehicle === undefined || !isBoatEntity(vehicle) || server.ridersOf(target).length >= BOAT_SEATS || server.ridersOf(target).includes(bot.entity.id) || !inEntityReach(bot, server, vehicle)) return;
   server.seatRider(target, bot.entity.id);
   const sendList = () => {
     // Mineflayer's handler for the list runs before any other listener of the packet: the client is seated when the list is heard.

@@ -2,16 +2,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
+import { planPen } from "../building/pen.ts";
 import { planTemplate } from "../building/plan.ts";
 import { templateFor, type ClassicSize } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockKind, CarriedStack, Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import { plotBox } from "../../../src/world/plots.ts";
 import { houseBox } from "../building/house-site.ts";
-import { lightSpacing, roomBox, roomCells } from "./light-plan.ts";
-import { readZone } from "./light-zone.ts";
+import { areaGrid, boxCells, lightSpacing, roomBox, roomCells, zoneSpots } from "./light-plan.ts";
+import { readZone, zoneOutOfReach } from "./light-zone.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
+import { farmPlot } from "../farming/plot.ts";
+import { growthSite } from "../farming/site.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
@@ -26,6 +30,8 @@ const SMALL = homeOf("small");
 const MEDIUM = homeOf("medium");
 
 const own = (regionId: number, min: Position, max: Position, label = "farm plot", owner = "Xena"): ProtectedArea => ({ regionId, label, owner, min, max });
+/** The plain boxes of the home's area: `areaGrid` without its heights and fields (the cells only). */
+const areaBoxes = (...args: Parameters<typeof areaGrid>) => areaGrid(...args).map(({ min, max }) => ({ min, max }));
 const carry = (name: string, count: number): CarriedStack => ({ name, count });
 
 interface Rig {
@@ -38,12 +44,7 @@ interface Rig {
 function rig(inventory: CarriedStack[], options: { position?: Position; home?: HomeRecord | null; lightBlock?: string; kinds?: Record<string, Partial<BlockKind>> } = {}): Rig {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: options.position ?? at(0, 64, -5), inventory };
-  runtime.succeedEffects.build_structure = (input) => {
-    for (const block of input.blocks as { x: number; y: number; z: number; block_name: string }[]) {
-      runtime.world.set(keyOf(block), block.block_name);
-      runtime.addItem(block.block_name, -1);
-    }
-  };
+  runtime.placesBuiltBlocks();
   // Invented blocks the fake has no data for (a boundary of the light given): the box read and the lookup both answer them.
   if (options.kinds !== undefined) runtime.blockKindOverrides = options.kinds;
   const stale = { count: 0 };
@@ -61,13 +62,63 @@ const builds = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call
 const cellsOf = (runtime: FakeRuntime) => builds(runtime).flatMap((call) => call.blocks.map(({ x, y, z }) => at(x, y, z)));
 const lightOf = (result: SkillResult) => (result as { light?: { zone: string; block: string; placed: Position[]; left: number } }).light;
 
+test("the area lights an own pen region beside the home", async () => {
+  const runtime = new FakeRuntime();
+  runtime.groundTop = 0;
+  for (let x = 14; x <= 18; x++) for (let z = -8; z <= -4; z++) runtime.world.set(keyOf(at(x, 63, z)), "grass_block");
+  // The gates' outside cells: a two-gate pen needs ground behind each of its gates (pen-site.ts), so the row holds both sides.
+  for (const x of [15, 16, 17]) runtime.world.set(keyOf(at(x, 63, -3)), "grass_block");
+  // A size 3 pen on that ground, beside the home.
+  const plan = planPen(at(16, 64, -4), "north", 3);
+  const pen = own(1, plan.box.min, plan.box.max, "pen");
+  // The home's land plot (a home reads its ring only when it has no land plot): the pen is on the same land.
+  const homePlot: ProtectedArea = { regionId: 2, label: "home plot", owner: "Xena", min: at(-10, 50, -10), max: at(10, 80, 10), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const boxes = areaBoxes(SMALL, [homePlot, pen], "Xena", DOOR);
+  const read = await runtime.blocksIn(at(14, 62, -8), at(18, 65, -4));
+  const spots = zoneSpots(read, boxCells(boxes), SMALL, "area", []);
+  for (let x = 15; x <= 17; x++) for (let z = -7; z <= -5; z++) {
+    assert.ok(spots.some((spot) => keyOf(spot) === keyOf(at(x, 64, z))));
+  }
+});
+
+test("standing at a pen 54 blocks from the door, on its land: the pen's lines are offered (the area is the land's plots, nearest the bot first)", async () => {
+  const runtime = new FakeRuntime();
+  const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const pen: ProtectedArea = { regionId: 2, label: "pen", owner: "xena", ...plotBox("pen", at(54, 64, 0)), plot: { kind: "pen", centre: at(54, 64, 0) }, landId: 1 };
+  runtime.areas = [homePlot, pen];
+  const plan = await readZone(runtime, SMALL, "area", "Xena", { name: "torch", emitLight: 14 }, lightSpacing(14), at(54, 64, 0));
+  assert.ok(plan.uncovered.some((cell) => cell.x >= 50 && cell.x <= 58), "a line of the pen is offered");
+});
+
+test("the area's reach is the land's: 48 blocks past the pen's edge is accepted, 49 refused; the interior keeps the door's reach", async () => {
+  const runtime = new FakeRuntime();
+  const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const pen: ProtectedArea = { regionId: 2, label: "pen", owner: "Xena", ...plotBox("pen", at(54, 64, 0)), plot: { kind: "pen", centre: at(54, 64, 0) }, landId: 1 };
+  runtime.areas = [homePlot, pen];
+  const status = (x: number) => ({ position: at(x, 64, 0), dimension: runtime.snapshot.dimension });
+  assert.equal(await zoneOutOfReach(runtime, SMALL, "area", "Xena", status(109)), null, "109 is 48 past the pen's max x 61");
+  assert.equal(await zoneOutOfReach(runtime, SMALL, "area", "Xena", status(110)), "your land is 49 blocks away (x=54 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there");
+  assert.equal(await zoneOutOfReach(runtime, SMALL, "interior", "Xena", status(54)), "your home is 54 blocks away (door x=0 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there", "the interior is the home's reach, not the land's");
+});
+
+test("the area with a home plot refuses another dimension: no torch is placed in the Nether at the overworld land's x and z", async () => {
+  const homePlot: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  const nether = rig([carry("torch", 5)], { position: at(0, 64, -5) });
+  nether.runtime.areas = [homePlot];
+  nether.runtime.snapshot = { ...nether.runtime.snapshot, dimension: "minecraft:the_nether" };
+  const result = await nether.run({ zone: "area" });
+  assert.equal(result.status, "failed");
+  assert.ok(detailOf(result).startsWith("your home is in another dimension"), detailOf(result));
+  assert.deepEqual(builds(nether.runtime), []);
+});
+
 test("refusals before any read: no home, a home in another dimension, a door 49 blocks away (48 is accepted), a block not carried or too weak", async () => {
   const none = rig([carry("torch", 5)], { home: null });
   assert.deepEqual(await none.run({ zone: "interior" }), { status: "failed", detail: "you have no home: build one or set_home first" });
   const nether = rig([carry("torch", 5)], { home: homeOf("small", "the_nether") });
-  assert.deepEqual(await nether.run({ zone: "interior" }), { status: "failed", detail: "your home is in another dimension (door 0 64 0): go there first" });
+  assert.deepEqual(await nether.run({ zone: "interior" }), { status: "failed", detail: "your home is in another dimension (door x=0 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there" });
   const far = rig([carry("torch", 5)], { position: at(0, 64, -49) });
-  assert.deepEqual(await far.run({ zone: "interior" }), { status: "failed", detail: "your home is 49 blocks away (door 0 64 0): go there first" });
+  assert.deepEqual(await far.run({ zone: "interior" }), { status: "failed", detail: "your home is 49 blocks away (door x=0 y=64 z=0): light_zone lights your home, never elsewhere; go there and send it there" });
   assert.deepEqual(builds(far.runtime), []);
   const edge = rig([carry("torch", 5)], { position: at(0, 64, -48) });
   assert.equal((await edge.run({ zone: "interior" })).status, "done", "48 blocks away is in range");
@@ -159,7 +210,7 @@ test("already covered: done with no call; a room all furnished says how many spo
 test("fewer torches than uncovered spots: the nearest to the bot are sent, the text counts the rest and says none is left", async () => {
   const position = at(-14, 64, -12);
   const probe = rig([carry("torch", 40)], { position });
-  const plan = await readZone(probe.runtime, SMALL, "area", "Xena", { name: "torch", emitLight: 14 }, lightSpacing(14));
+  const plan = await readZone(probe.runtime, SMALL, "area", "Xena", { name: "torch", emitLight: 14 }, lightSpacing(14), at(0, 64, -5));
   const distance = (cell: Position) => (cell.x - position.x) ** 2 + (cell.z - position.z) ** 2;
   const nearest = [...plan.uncovered].sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
   assert.ok(nearest.length >= 5, "the plain area needs 5 or more torches");
@@ -203,8 +254,9 @@ test("only feet-cell spots left: failed with the way out, nothing sent", async (
 test("40 chosen cells are re-read as 32 and 8, all credited; a cell answering unloaded is neither placed nor left", async () => {
   const run = rig([carry("redstone_torch", 40)]);
   // More than 41 torches are needed: the plain area plus an own farm beside it, the redstone torch's grid of 3.
-  run.runtime.areas = [own(1, at(13, 62, -10), at(23, 64, 14))];
-  const uncovered = (await readZone(run.runtime, SMALL, "area", "Xena", { name: "redstone_torch", emitLight: 7 }, lightSpacing(7))).uncovered;
+  const homePlot: ProtectedArea = { regionId: 2, label: "home plot", owner: "Xena", min: at(-10, 50, -10), max: at(10, 80, 10), plot: { kind: "home", centre: DOOR }, landId: 1 };
+  run.runtime.areas = [homePlot, { ...own(1, at(13, 62, -10), at(33, 64, 30)), plot: { kind: "farm", centre: at(23, 64, 10) }, landId: 1 }];
+  const uncovered = (await readZone(run.runtime, SMALL, "area", "Xena", { name: "redstone_torch", emitLight: 7 }, lightSpacing(7), at(0, 64, -5))).uncovered;
   assert.ok(uncovered.length > 41, `a zone of more than 41 torches (${uncovered.length})`);
   const position = run.runtime.snapshot.position;
   const nearest = [...uncovered].sort((a, b) => (a.x - position.x) ** 2 + (a.z - position.z) ** 2 - (b.x - position.x) ** 2 - (b.z - position.z) ** 2 || a.x - b.x || a.z - b.z);
@@ -263,4 +315,83 @@ test("a build that stops early with some torches placed is done with the rest le
   assert.match(detailOf(failed), /\[PLACE_REFUSED\] no support/u);
   assert.deepEqual(lightOf(failed), { zone: "interior", block: "torch", placed: [], left: 1 });
   assert.equal(none.stale.count, 0);
+});
+
+/** A farm plot of the land 1 around `centre`, the plot rows of the game (`plotBox`). */
+const farmRow = (regionId: number, centre: Position): ProtectedArea => ({ regionId, label: "farm plot", owner: "Xena", ...plotBox("farm", centre), plot: { kind: "farm", centre }, landId: 1 });
+/** The home plot of the land 1 (21 x 21 around the door). */
+const homePlotRow: ProtectedArea = { regionId: 1, label: "home plot", owner: "Xena", ...plotBox("home", DOOR), plot: { kind: "home", centre: DOOR }, landId: 1 };
+
+/**
+ * The plot's columns stand on ground whose top is `top`: stone below, grass on it, air above (the fake's own ground is dirt
+ * to 63). A farm's 9 x 9 field around its centre stands on `soilTop`, the row of the centre (`farming/plot.ts`: the soil
+ * level). The fake's own ground is dirt to 63.
+ */
+function standOn(runtime: FakeRuntime, plot: ProtectedArea, top: number, soilTop = top): void {
+  const centre = plot.plot?.centre;
+  for (let x = plot.min.x; x <= plot.max.x; x += 1) for (let z = plot.min.z; z <= plot.max.z; z += 1) {
+    const ground = plot.plot?.kind === "farm" && centre !== undefined && Math.abs(x - centre.x) <= 4 && Math.abs(z - centre.z) <= 4 ? soilTop : top;
+    for (let y = plot.min.y - 1; y <= plot.max.y + 1; y += 1) runtime.world.set(keyOf(at(x, y, z)), y < ground ? "stone" : y === ground ? "grass_block" : "air");
+  }
+}
+
+for (const centreY of [57, 56, 54, 71, 72, 74]) {
+  const rows = centreY - DOOR.y;
+  test(`a farm plot whose centre is ${Math.abs(rows)} rows ${rows < 0 ? "under" : "over"} the door is lit once, nothing is left on the replan, no torch is in its 9 x 9 field, and every column is within 13 of a light (review s10 S2, s11 S2)`, async () => {
+    const r = rig([carry("torch", 40)]);
+    const farm = farmRow(2, at(17, centreY, 0));
+    r.runtime.areas = [homePlotRow, farm];
+    standOn(r.runtime, farm, centreY);
+    const first = await r.run({ zone: "area" });
+    assert.equal(first.status, "done", detailOf(first));
+    assert.equal(lightOf(first)?.left, 0, "every spot planned is sent");
+    const second = await r.run({ zone: "area" });
+    assert.equal(detailOf(second), "your home's area already has light", "the replan has nothing to place");
+    const torches = cellsOf(r.runtime);
+    assert.equal(torches.some((cell) => Math.abs(cell.x - 17) <= 4 && Math.abs(cell.z) <= 4), false, "no torch in the field of 9 x 9");
+    for (let x = farm.min.x; x <= farm.max.x; x += 1) for (let z = farm.min.z; z <= farm.max.z; z += 1) {
+      const nearest = Math.min(...torches.map((cell) => Math.abs(cell.x - x) + Math.abs(cell.y - centreY) + Math.abs(cell.z - z)));
+      assert.ok(nearest <= 13, `column ${x},${z} is ${nearest} from a light`);
+    }
+  });
+}
+
+// Uneven ground (review s10 blocking, T10): the field stands on the soil row (63), the outer rows on `outer`. A torch on the
+// outer rows covers the centre point only from one row above the soil's ground to three below; past that no spot covers it,
+// and the replan must add nothing (before the covering filter each call added one torch on the outer rows).
+for (const outer of [64, 65, 60, 59]) {
+  test(`a farm whose outer ground top is ${outer} (soil 63): a second and a third light_zone add no torch, the centre point is no spot it cannot reach (review s10 blocking, T10)`, async () => {
+    const r = rig([carry("torch", 40)]);
+    const farm = farmRow(2, at(17, 63, 0));
+    r.runtime.areas = [homePlotRow, farm];
+    standOn(r.runtime, farm, outer, 63);
+    await r.run({ zone: "area" });
+    const afterFirst = cellsOf(r.runtime).length;
+    for (const call of [2, 3]) {
+      await r.run({ zone: "area" });
+      assert.equal(cellsOf(r.runtime).length, afterFirst, `call ${call} adds no torch`);
+    }
+  });
+}
+
+test("after light_zone area the farm at 17 63 0 still grows to 5, 7 and 9 (review s11 S2, P3)", async () => {
+  const r = rig([carry("torch", 40)]);
+  const farm = farmRow(2, at(17, 63, 0));
+  r.runtime.areas = [homePlotRow, farm];
+  for (let x = 16; x <= 18; x += 1) for (let z = -1; z <= 1; z += 1) r.runtime.world.set(keyOf(at(x, 63, z)), "farmland");
+  for (let x = 16; x <= 18; x += 1) for (let z = -1; z <= 1; z += 1) if (x !== 17 || z !== 0) r.runtime.world.set(keyOf(at(x, 64, z)), "wheat");
+  r.runtime.world.set(keyOf(at(17, 63, 0)), "water");
+  r.runtime.world.set(keyOf(at(17, 64, 0)), "air");
+  for (let x = 11; x <= 23; x += 1) for (let z = -6; z <= 6; z += 1) {
+    if (Math.abs(x - 17) > 1 || Math.abs(z) > 1) r.runtime.world.set(keyOf(at(x, 63, z)), "grass_block");
+  }
+  const first = await r.run({ zone: "area" });
+  assert.equal(first.status, "done", detailOf(first));
+  const torches = cellsOf(r.runtime);
+  assert.ok(torches.some((cell) => cell.x >= 11 && cell.x <= 23 && Math.abs(cell.z) <= 6), "torches stand on the farm plot");
+  assert.equal(torches.some((cell) => cell.x >= 13 && cell.x <= 21 && Math.abs(cell.z) <= 4), false, "none in the 9 x 9 field");
+  for (const size of [5, 7, 9] as const) {
+    const found = await growthSite(r.runtime, farmPlot(at(17, 63, 0), size), undefined);
+    assert.ok("plot" in found, `size ${size}: ${"refusal" in found ? found.refusal : ""}`);
+  }
 });

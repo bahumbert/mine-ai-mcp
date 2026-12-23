@@ -9,6 +9,7 @@ import { type FakeBotOptions, type FakeCell, type FakeHarness, createFakeBot, cr
 import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
 import { useNativeDigging } from "../../test-support/fake-bot/native-digging.js";
 import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
+import { plotBox } from "../../world/plots.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { personalRespawnObservation } from "../portal-entry/respawn-knowledge.js";
@@ -54,6 +55,13 @@ export function bedPocketWorld(h: FakeHarness, { floorY, dir }: { floorY: number
   return { feet, foot, head };
 }
 
+/** Stone on every side of the red bed at 2,64,0 (head 3,64,0) and over it: no standing place sees it. */
+export function shelledBed(): Record<string, FakeCell> {
+  const cells: Record<string, FakeCell> = {};
+  for (let x = 1; x <= 4; x += 1) for (let z = -1; z <= 1; z += 1) for (const y of [64, 65]) cells[`${x},${y},${z}`] = "stone";
+  return { ...cells, ...bedCells("red_bed", new Vec3(2, 64, 0)) };
+}
+
 /** Stone walls around a bot standing at the origin: every cell of x, z in -5..5 and y 64..66, but its own two cells. */
 export function walledCells(): Record<string, string> {
   const cells: Record<string, string> = {};
@@ -70,6 +78,22 @@ export function sleeper(options: FakeBotOptions = {}): FakeHarness {
 }
 
 export const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;
+
+/** Where a case stands, for its failure message: the fake clock, the world age the client knows, and its time of day. */
+export const at = (h: FakeHarness, what: string): string => `${what}: clock ${h.clock.now()} ms, world age ${h.bot.time.age}, time of day ${h.bot.time.timeOfDay}`;
+
+/** What an exit is compared with: the listeners and timers there were before the action began. */
+export function beforeAction(h: FakeHarness) {
+  return { added: listenersAddedSince(h.bot), clientAdded: listenersAddedSince(h.bot._client), timers: h.clock.pendingGlobalTimers() };
+}
+
+/** After an exit, no listener stays on the bot or its connection and no wall timer is left (T6). */
+export function leftNothing(h: FakeHarness, started: ReturnType<typeof beforeAction>, why: string): void {
+  // `bed.js` keeps its own `spawnReset` listener for as long as she is in bed (it is not ours: she leaves the bed, it goes).
+  for (const event of h.bot.eventNames()) if (event !== "spawnReset") assert.equal(started.added(String(event)), 0, `${why}: bot listeners on ${String(event)}`);
+  for (const event of h.bot._client.eventNames()) assert.equal(started.clientAdded(String(event)), 0, `${why}: client listeners on ${String(event)}`);
+  assert.equal(h.clock.pendingGlobalTimers(), started.timers, `${why}: wall timers`);
+}
 
 /** For a test whose subject is not the take-back: the bed it may take is left untouched. */
 export const noTakeBack: BedTakeBackOperations = {
@@ -131,6 +155,16 @@ export const itemsLying = (h: FakeHarness) => Object.values(h.bot.entities).filt
 export const region = (h: FakeHarness, min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }) =>
   setProtectedRegionsProvider(h.bot, () => [{ regionId: 7, dimension: "overworld", owner: h.bot.username, label: "camp", min, max, heldBy: "TestBot", peer: false }]);
 export const REGION_TEXT = "protected region #7 'camp' (owner TestBot)";
+
+/** A plot of the bot's own land, centred four cells off the bot (the store's row: a plot, no built box). */
+const PLOT_CENTRE = { x: 4, y: 64, z: 4 };
+export function ownPlot(h: FakeHarness, kind: "home" | "farm" | "pen"): void {
+  const box = plotBox(kind, PLOT_CENTRE);
+  setProtectedRegionsProvider(h.bot, () => [{
+    regionId: 1, dimension: "overworld", owner: h.bot.username, label: kind, min: box.min, max: box.max,
+    plot: { kind, centre: PLOT_CENTRE }, landId: null,
+  }]);
+}
 
 /**
  * Both halves are broken by someone else as she wakes. The server stops with it: the fake clears `occupied` a tick after
@@ -199,7 +233,7 @@ export function leftoverCheck(h: FakeHarness): (navigation: NavigationRuntime) =
     await h.clock.advance(SERVER_CLOCK_STOPPED_MS + 1_000);
     assert.equal(h.clock.pendingGlobalTimers(), idle, "no timer left");
     for (const event of ["time", "physicsTick", "entitySpawn", "entityGone", "playerCollect", "message", "death"]) assert.equal(added(event), 0, event);
-    // One stays for the bot's life: the dig planner's cache (`movement-policy.ts` breakPlanner). The pickup's own is gone.
+    // One stays for the bot's life: the dig planner's cache (`break-plans.ts` breakPlanner). The pickup's own is gone.
     assert.equal(inventoryAdded("updateSlot"), 1, "updateSlot");
   };
 }

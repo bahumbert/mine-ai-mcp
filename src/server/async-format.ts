@@ -7,7 +7,7 @@ import { formatSurvivalStatus } from "../survival/evidence/format.js";
 import type { SurvivalStatus } from "../survival/evidence/contract.js";
 import { formatToolChange } from "../world/tool-tiers.js";
 
-type ProtocolReply = (Acceptance | WaitOutcome | ReturnType<AsyncActions["cancel"]>) & {
+type ProtocolReply = (Acceptance | WaitOutcome | Awaited<ReturnType<AsyncActions["cancel"]>>) & {
   survival?: SurvivalStatus;
   vitalsDuringWait?: { healthBefore: number; healthAfter: number; foodBefore: number; foodAfter: number };
 };

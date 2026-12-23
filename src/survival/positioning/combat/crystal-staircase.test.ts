@@ -145,6 +145,32 @@ test("a tread a body held is named before a route-refused one, with its own next
   assert.equal(result?.blockingCloudIds, undefined);
 });
 
+test("a tread the bot's own body holds is named before a route-refused one, with its own next step and no cloud text", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot, entities, plan } = oneTreadPlan("own", { clock });
+  const far = { x: 12, y: 64, z: 0 };
+  const cells = [{ position: far, blockName: "end_stone" }, ...plan.cells];
+  const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+  const metadata: unknown[] = [];
+  metadata[keys.indexOf("radius")] = 7;
+  metadata[keys.indexOf("particle")] = { type: "dragon_breath" };
+  entities.spawn({ name: "area_effect_cloud", position: new Vec3(5, 64, 0), metadata });
+  // The bot's body enters the tread during the placement's equip, after the first check: the second check refuses it.
+  const equip = bot.equip.bind(bot);
+  bot.equip = async (item, destination) => {
+    await equip(item, destination);
+    bot.entity.position = new Vec3(0.9, 64, 0.5);
+  };
+  const noWay = { navigate: async () => ({ status: "stopped", reason: "No route found.", elapsedMs: 0 }) } as unknown as NavigationRuntime;
+  using _timers = clock.install();
+  await clock.advance(2_000);
+
+  const result = await clock.settle(buildCrystalStaircase(bot, noWay, DEFAULT_SURVIVAL_POLICY, { ...plan, cells }, new AbortController().signal), 30_000);
+
+  assert.match(result?.reason ?? "", /^\[CRYSTAL_STAIRCASE_INCOMPLETE\] 2 cells remain; refused at \{"x":1,"y":64,"z":0\}: Placement cell \(1, 64, 0\) overlaps your own body at \(0\.9, 64, 0\.5\)\: step out of the cell\. Your own body held the named cell: step out of it, then retry this crystal, or choose a different approach\.$/);
+  assert.equal(result?.blockingCloudIds, undefined);
+});
+
 for (const replacement of ["air", "iron_bars"]) {
   test(`the staircase refuses a native tower with ${replacement} in its surveyed core`, () => {
     const blocks = spikeCells(2);

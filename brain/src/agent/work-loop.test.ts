@@ -10,7 +10,7 @@ import { summariseFights } from "../fight-record.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
-import { applyBuilds, builds, GLASS_RECIPES, levelingWorld } from "../skills/skill-fixtures.test.ts";
+import { applyBuilds, builds, GLASS_RECIPES, knowing, levelingWorld } from "../skills/skill-fixtures.test.ts";
 import type { Step } from "../actions.ts";
 import { findCaringNeeds } from "../caring.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -66,6 +66,110 @@ test("objective finish records model, refusal, step cap, loop, bad replies and d
     assert.equal(agent["stack"].at(-1)?.objective.text, "next");
     if (kind === "model") assert.ok(next?.lately.some((line) => line.includes("partly done")));
   }
+});
+
+test("an own objective whose explores for one target find nothing ends as searched, and the next objective's first explore walks", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  const events: BrainEvent[] = [];
+  const mind = scriptedMind().mind;
+  const compass = ["north", "east", "south", "west"] as const;
+  let calls = 0;
+  mind.next = async () => ({ kind: "step", thought: "", step: { skill: "explore", toward: compass[calls++ % compass.length]!, chunks: 4, for: "sheep" } });
+  const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, goalCallsPerMinute: Number.MAX_SAFE_INTEGER, maxFruitlessExplores: 3 } });
+  const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {}, journal: (event) => events.push(event) });
+  const first = newWork({ text: "find a sheep", requester: null, purpose: "caring" });
+  agent["stack"].push(first);
+  const walks = () => runtime.submitted.filter((call) => call.tool === "navigate").length;
+  for (let i = 0; i < 2; i++) await clock.settle(agent["advance"](first), 600_000);
+  assert.ok(agent["stack"].includes(first), "two misses of three: the objective goes on");
+  assert.equal(first.misses.worst()?.times, 2);
+  await clock.settle(agent["advance"](first), 600_000);
+  assert.equal(agent["stack"].includes(first), false, "the third miss ends it");
+  const finish = events.find((event) => event.kind === "objective" && event.event === "finished");
+  assert.ok(finish && finish.kind === "objective");
+  assert.equal(finish.ended, "searched");
+  assert.match(finish.detail ?? "", /^explored 3 times for sheep in this objective, \d+ min, and found none: reach the objective another way, or do something else$/u);
+  const steps = events.filter((event) => event.kind === "step");
+  assert.equal(steps.length, 3);
+  assert.ok(steps.every((event) => event.kind === "step" && event.explored?.target === "sheep"), "each step event carries its outcome");
+  // The next action from this end state: a new objective starts with no miss and its first explore walks.
+  const before = walks();
+  const next = newWork({ text: "find a sheep again", requester: null, purpose: "caring" });
+  agent["stack"].push(next);
+  assert.equal(next.misses.worst(), null);
+  await clock.settle(agent["advance"](next), 600_000);
+  assert.ok(walks() > before, "the explore walked");
+  assert.equal(next.steps.at(-1)?.outcome, "done");
+  assert.equal(next.misses.worst()?.times, 1);
+});
+
+test("an order's explores end nothing: its misses are not counted", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  const mind = scriptedMind().mind;
+  const compass = ["north", "east"] as const;
+  let calls = 0;
+  mind.next = async () => {
+    calls += 1;
+    return { kind: "step", thought: "", step: { skill: "explore", toward: compass[(calls - 1) % compass.length]!, chunks: 4, for: "sheep" } };
+  };
+  const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, goalCallsPerMinute: Number.MAX_SAFE_INTEGER } });
+  const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+  const order = newWork({ text: "find me a sheep", requester: "Ayla", purpose: null });
+  agent["stack"].push(order);
+  for (let i = 0; i < 2; i++) await clock.settle(agent["advance"](order), 600_000);
+  assert.equal(calls, 2, "the order's two work calls ran");
+  assert.equal(order.misses.worst(), null, "an order's explores end nothing: its misses are not counted");
+});
+
+test("an own objective's work call carries what the animals in sight give, by the persona's food reserve; an order's carries none", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  /** The `animalUses` of the first work call of one objective with a sheep in sight and no food carried. */
+  const usesSeen = async (persona: ReturnType<typeof testPersona>, requester: string | null): Promise<WorkInput["animalUses"]> => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, foods: [], mobs: [{ name: "sheep", kind: "animal", hostile: false, count: 3, distance: 14 }] };
+    runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 3, drops: [{ item: "mutton", chance: 1, food: 2 }] } };
+    const mind = scriptedMind().mind;
+    const seen: WorkInput["animalUses"][] = [];
+    mind.next = async (input) => { seen.push(input.animalUses); return { kind: "done", summary: "ok" }; };
+    const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+    const work = newWork({ text: "gather dirt", requester, purpose: null });
+    agent["stack"].push(work);
+    await clock.settle(agent["advance"](work), 60_000);
+    assert.equal(seen.length, 1);
+    return seen[0];
+  };
+  assert.deepEqual(await usesSeen(testPersona(), null), { sheep: "mutton: you carry no food" }, "own objective: the sheep gives the food it lacks");
+  assert.deepEqual(await usesSeen(testPersona({ foodReserve: 0 }), null), {}, "the persona's reserve 0: no food need, no use");
+  assert.deepEqual(await usesSeen(testPersona(), "Ayla"), {}, "an order: none");
+});
+
+test("the work call carries canBreed only when a mob group in sight carries the runtime's breedable fact (plan 2026-12-14-animal-breeding Task 10)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const cows = { name: "cow", kind: "animal" as const, hostile: false, count: 3, distance: 6 };
+  const canBreedSeen = async (mobs: BotSnapshot["mobs"]): Promise<boolean | undefined> => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, mobs };
+    const mind = scriptedMind().mind;
+    const seen: (boolean | undefined)[] = [];
+    mind.next = async (input) => { seen.push(input.canBreed); return { kind: "done", summary: "ok" }; };
+    const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(), log: () => {} });
+    const work = newWork({ text: "gather dirt", requester: null, purpose: null });
+    agent["stack"].push(work);
+    await clock.settle(agent["advance"](work), 60_000);
+    assert.equal(seen.length, 1);
+    return seen[0];
+  };
+  assert.equal(await canBreedSeen([{ ...cows, breedable: { food: "wheat", carried: 2, adults: 2 } }]), true, "a breedable group: the flag");
+  assert.equal(await canBreedSeen([cows]), false, "an animal group with no fact (an older runtime, or no food carried): no flag");
+  assert.equal(await canBreedSeen([]), false, "no animal: no flag");
 });
 
 test("a partly finished order narrates the progress and resumes the paused objective", async () => {
@@ -878,7 +982,8 @@ test("caring errand accounting: a block gather that also gains an avoided food k
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
-  runtime.snapshot = { ...runtime.snapshot, food: 4, foods: [], inventory: [{ name: "wooden_pickaxe", count: 1 }] };
+  // Food 7: one over the hungry bar (plan 2026-12-16-l6-food-first Task 4), so no hungry question takes the scripted replies; the caring need reads carried points.
+  runtime.snapshot = { ...runtime.snapshot, food: 7, foods: [], inventory: [{ name: "wooden_pickaxe", count: 1 }] };
   runtime.durations.collect_block = 6_000;
   // The block gather also yields rotten flesh (an avoided food): the step did not target it, so it must not answer the caring need.
   runtime.succeedEffects.collect_block = () => {
@@ -1743,6 +1848,24 @@ test("a chat line is asked again for CHAT_RETRY_MS of monotonic time, whatever t
   await clock.advance(1_500);
   await clock.settle(until(() => logs.some((line) => line.includes("no answer in time"))), 60_000);
   await handling;
+});
+
+// Plan 2026-12-20-ranching-r1-fixes R1: a line to another character while the model is down does not drop Ayla's line.
+test("a line to Ayla is asked again when Steve's line to Tom came while the model was down", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const logs: string[] = [];
+  const { chat } = agentFor(t, runtime, {}, { log: (line) => logs.push(line), otherAgents: others("Tom") });
+  // The first call and the first retry find the model down; Steve's line to Tom arrives while the wait runs, before the retry fails.
+  chat.unavailable(2);
+  chat.reply({ spoken_to: ["Ayla"], say: "Hello!", route: "talk", request: "" }, { spoken_to: ["Tom"], say: "", route: "ignore", request: "" });
+  runtime.inbox.push(say("Steve", "Ayla, hello"));
+  await clock.settle(until(() => logs.some((line) => line.startsWith("model unavailable"))), 10_000);
+  runtime.inbox.push(say("Steve", "Tom, hello", false));
+  await clock.settle(until(() => runtime.said.length === 1), 60_000);
+  assert.deepEqual(logs.filter((line) => line.includes("dropped")), [], "a line to Tom does not drop the line to Ayla");
+  assert.deepEqual(runtime.said, ["Hello!"]);
 });
 
 test("a step's journal ms is its monotonic time: a wall clock step back of 60 s in the step does not make it negative", async () => {

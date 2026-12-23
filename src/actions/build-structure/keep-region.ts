@@ -4,7 +4,8 @@
  */
 import { unpackKey } from "../../navigation/index.js";
 import type { CellKeys } from "../../navigation/processes/building/build-process.js";
-import { sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
+import { sameOwner } from "../../world/plots.js";
+import type { ProtectedRegion } from "../../world/protected-regions.js";
 
 /**
  * The region `id` when it is this bot's own in this dimension, else null. Only a region this bot stored counts (`peer`

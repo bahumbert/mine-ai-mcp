@@ -3,13 +3,28 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
-import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
-import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
-import { describeStep, stepKey, stepSchema } from "./actions.ts";
+import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
+import { describeStep, SKILL_NAMES, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { situationView } from "./agent/situation-options.ts";
+import type { SituationInfo } from "./agent/situations.ts";
+import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
+import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
+import { ModelQueue } from "./model-queue.ts";
+import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 const signal = new AbortController().signal;
+
+test("the work prompt has no farm line while farming is not offered", () => {
+  const persona = testPersona();
+  const offered = workSystemPrompt(persona, false, false, true);
+  const hidden = workSystemPrompt(persona, false, false, false);
+  assert.match(offered, /"skill":"farm"/u);
+  assert.doesNotMatch(hidden, /"skill":"farm"/u);
+  assert.equal(hidden, offered.split("\n").filter((line) => !line.includes('"skill":"farm"')).join("\n"));
+});
 
 test("work instructions credit successful steps even when the last failed", () => {
   const sentence = '"Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed.';
@@ -155,7 +170,17 @@ test("the chat tier asks in the chat lane at 0 for a person's addressed line, 1 
   await mind.chat(chatInput("anyone got bread?", false), signal);
   await mind.chat({ ...chatInput("Ayla, hello", true), message: { username: "Steve", channel: "whisper", message: "psst", addressed: false } }, signal);
   await mind.chat({ ...chatInput("Ayla, hello", true), fromAgent: true }, signal);
-  assert.deepEqual(chat.options, [{ lane: "chat", priority: 0 }, { lane: "chat", priority: 1 }, { lane: "chat", priority: 0 }, { lane: "shared", priority: 2 }]);
+  assert.deepEqual(chat.options, [{ lane: "chat", priority: 0 }, { lane: "chat", priority: 1 }, { lane: "chat", priority: 0 }, { lane: "shared", priority: 2 }]);});
+
+test("the chat tier sees her pen's census as a line, and no line without a pen note", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ say: "Two.", route: "talk" }, { say: "Two.", route: "talk" });
+  await mind.chat({ ...chatInput("how many cows in your pen?"), pen: "your pen 6 blocks away: 2 cow; 1 min ago" }, signal);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Your pen: your pen 6 blocks away: 2 cow; 1 min ago/u);
+  await mind.chat(chatInput("how many cows in your pen?"), signal);
+  const withLine = chat.requests[0]?.[1]?.content ?? "";
+  const withoutLine = chat.requests[1]?.[1]?.content ?? "";
+  assert.equal(withLine.replace(/Your pen: your pen 6 blocks away: 2 cow; 1 min ago\n\n/u, ""), withoutLine, "without a pen note the message is the same to the letter, the line aside");
 });
 
 test("taking something on without restating it is repaired once", async () => {
@@ -195,6 +220,20 @@ test("a step with fields its skill does not have is sent back naming the fields 
   assert.match(action.requests[3]?.at(-1)?.content ?? "", /go_to_player takes only: "player"/u);
 });
 
+test("a build step whose structure is the pen skill is sent back naming it: its line with a home, else not offered now (plan 2026-12-19-animal-farm-pen-a4 f3)", async () => {
+  const bad = { step: { skill: "build", structure: "pen", size: "3" } };
+  const ok = { step: { skill: "go_to", x: 1, z: 2 } };
+  const withHome = scriptedMind();
+  withHome.action.reply(bad, ok);
+  await withHome.mind.next(workInput("build a pen", { hasHome: true }), signal);
+  assert.match(withHome.action.requests[1]?.at(-1)?.content ?? "", /pen is a skill: \{"skill":"pen","do":"build"/u);
+  const noHome = scriptedMind();
+  noHome.action.reply(bad, ok);
+  await noHome.mind.next(workInput("build a pen"), signal);
+  assert.match(noHome.action.requests[1]?.at(-1)?.content ?? "", /pen is a skill that is not offered now/u);
+  assert.doesNotMatch(noHome.action.requests[1]?.at(-1)?.content ?? "", /pen is a skill: /u);
+});
+
 test("a skill outside the catalog, or one this character cannot use, is rejected after the repair round", async () => {
   const { action, mind } = scriptedMind();
   const bad = { step: { skill: "op_player", player: "Steve" } };
@@ -204,6 +243,16 @@ test("a skill outside the catalog, or one this character cannot use, is rejected
   action.reply(collect, collect, collect);
   const walker = testPersona({ skills: ["follow_player", "go_to"] });
   await assert.rejects(mind.next(workInput("dig", { persona: walker }), signal), /you cannot use collect_block/u);
+});
+
+test("a breed step outside the persona's skills is refused, one inside them is taken (plan 2026-12-14-animal-breeding Task 10)", async () => {
+  const { action, mind } = scriptedMind();
+  const breed = { step: { skill: "breed", animal: "cow" } };
+  action.reply(breed, breed, breed);
+  await assert.rejects(mind.next(workInput("breed cows", { persona: testPersona({ skills: ["follow_player", "go_to"] }) }), signal), /you cannot use breed/u);
+  action.reply(breed);
+  const decision = await mind.next(workInput("breed cows", { persona: testPersona({ skills: ["go_to", "breed"] }) }), signal);
+  assert.deepEqual(decision, { kind: "step", step: { skill: "breed", animal: "cow" }, thought: "" });
 });
 
 test("the work request states the chosen combat stance on its condition line, with its last fights", async () => {
@@ -220,12 +269,17 @@ test("the work tier sees the objective, who asked, what was set aside, places an
   action.reply({ step: { skill: "go_to", x: -4, y: 70, z: 0 } });
   await mind.next(workInput("go to the roof", {
     places: [house],
-    areas: [{ regionId: 2, label: "small medieval house", owner: "Ayla", min: { x: -6, y: 63, z: -3 }, max: { x: 0, y: 70, z: 3 } }],
+    areas: [
+      { regionId: 2, label: "small medieval house", owner: "Ayla", min: { x: -6, y: 63, z: -3 }, max: { x: 0, y: 70, z: 3 } },
+      // Spec s9 SF3: her own plot is her land (levelling, building, a shelter), not a place she never digs in.
+      { regionId: 1, label: "home", owner: "Ayla", plot: { kind: "home", centre: { x: -2, y: 64, z: 0 } }, min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 } },
+    ],
     paused: [{ text: "gather wood for my base", requester: null, purpose: null }],
     steps: [{ step: "go to Steve", outcome: "done", detail: "reached Steve" }],
   }), signal);
   const request = action.requests[0]?.[1]?.content ?? "";
   assert.match(request, /\n- Places you know: the small medieval house you built for Steve \(door -2 64 0 facing east; stand on its roof at -4 70 0\)\.\n/u);
+  assert.match(request, /\n- Your land \(you may level, build and shelter there, not gather\): #1 home \(-10 60 -10 to 10 74 10\)\.\n/u);
   assert.match(request, /\n- Protected areas \(you never dig or place blocks there\): #2 small medieval house \(owner Ayla, -6 63 -3 to 0 70 3\)\.\n/u);
   assert.match(request, /Objective \(asked by Steve\): "go to the roof"/u);
   assert.match(request, /Set aside until this one ends: "gather wood for my base"/u);
@@ -238,27 +292,51 @@ test("preferences reach the init prompt as feelings, never as a rule: her feelin
   assert.doesNotMatch(personaPrompt(testPersona()), /You love/u);
 });
 
-test("with preferences, how a request is taken is the character's call; the work tier may pick the liked way; narration may show it", async () => {
+test("work omits persona feelings while goal, chat and narration retain them", () => {
+  const persona = testPersona({ preferences: { loves: ["farming", "ranching"], likes: ["building"], dislikes: [], hates: ["mining"] } });
+  const feelings = "You love farming";
+  assert.equal(workSystemPrompt(persona, false), workSystemPrompt({ ...persona, preferences: undefined }, false));
+  assert.ok(goalSystemPrompt(persona, []).includes(feelings));
+  assert.ok(chatSystemPrompt(persona).includes(feelings));
+  assert.ok(narrateSystemPrompt(persona).includes(feelings));
+});
+
+test("with preferences, how a request is taken is the character's call and narration may show it", async () => {
   const preferences = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } as const;
   const chatPrompt = chatSystemPrompt(testPersona({ preferences }));
   assert.match(chatPrompt, /reply with only a JSON object \{"spoken_to": \[\.\.\.\], "asks": "\.\.\.", "type": "\.\.\.", "language": "\.\.\.", "work": "\.\.\.", "say": "\.\.\.", "starts_now": true, "route": "\.\.\.", "place": "\.\.\.", "request": "\.\.\."\}/u);
   assert.match(chatPrompt, /- "work": first, the kind of work the message asks of you, one of building, reshaping ground, farming, [^\n]*fighting monsters/u);
   assert.match(chatPrompt, /and how you take it \(gladly,\n  grudgingly, bargaining, or declining\) is yours, in character, as your stance and whose requests come first allow, and how you feel about who asks./u);
   assert.doesNotMatch(chatSystemPrompt(testPersona()), /grudgingly|"work"/u);
+  const workKinds = /one of ([^\n]*?), or/u.exec(chatSystemPrompt(testPersona({ preferences: { loves: "ranching", likes: "building", dislikes: "mob_combat", hates: "mining" } })))?.[1] ?? "";
+  assert.match(workKinds, /fighting monsters/u);
+  assert.match(workKinds, /raising animals/u, "ranching is offered as work now that use_on does it (plan 2026-12-14-animal-farm-shearing f4)");
   const { mind, action, chat } = scriptedMind();
   action.reply({ done: "nothing to do" });
   await mind.next({ persona: testPersona({ preferences }), objective: { text: "get food", requester: null, purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, signal);
-  assert.match(action.requests[0]?.[0]?.content ?? "", /- When there are several ways to reach the objective \(food from a farm or from hunting\), you may pick the one\n  you like\./u);
+  assert.doesNotMatch(action.requests[0]?.[0]?.content ?? "", /When there are several ways to reach the objective/u);
   chat.reply({ say: "Tilling again!" });
   await mind.narrate({ persona: testPersona({ preferences }), objective: "make a farm", outcome: "progress", detail: "tilling", history: [] }, signal);
   assert.match(chat.requests[0]?.[0]?.content ?? "", /Your feelings about the work may show in what you say\./u);
 });
 
-test("the work tier knows crops ripen over time near water and bread is made from wheat", async () => {
+test("the work tier knows crops grow near a player and bread is made from wheat", async () => {
   const { mind, action } = scriptedMind();
   action.reply({ done: "ok" });
   await mind.next({ persona: testPersona(), objective: { text: "make bread", requester: "Tom", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, new AbortController().signal);
-  assert.match(action.requests[0]?.[0]?.content ?? "", /Crops ripen over time near water[^\n]*bread is crafted from 3 wheat/u);
+  const line = "- Crops grow only while a player is near (about 128 blocks), so a farm is planted now and harvested later; bread is crafted from 3 wheat.";
+  assert.ok(line.length <= 142);
+  for (const prompt of [action.requests[0]?.[0]?.content ?? "", goalSystemPrompt(testPersona(), [])]) {
+    assert.ok(prompt.includes(line));
+    assert.doesNotMatch(prompt, /half an hour/u);
+  }
+});
+
+test("the work tier answers done only when its steps did the objective, and no prompt says half an hour", async () => {
+  const { mind, action } = scriptedMind();
+  action.reply({ done: "ok" });
+  await mind.next({ persona: testPersona(), objective: { text: "make bread", requester: "Tom", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, new AbortController().signal);
+  for (const prompt of [action.requests[0]?.[0]?.content ?? "", goalSystemPrompt(testPersona(), [])]) assert.doesNotMatch(prompt, /half an hour/u);
   // Live 2026-10-03: "give Tom 1 bread" ended "done (gave Tom 1 bread)" right after crafting it; no give step ran.
   assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /When the last result shows the objective reached, answer done now\. Send a step that just succeeded again only if the objective needs it done once more\. Done needs the steps so far to have done every part of it/u);
 });
@@ -615,6 +693,35 @@ test("a step naming an end as its skill and as its key is read when both are the
   }
 });
 
+// Plan 2026-12-19-day-dig-in Task 9: the carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers).
+const doneWork: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "StarOr1", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] };
+
+// Plan 2026-12-22-live-run5-fixes Task T9: a bare give_up written inside step (bench 2026-12-22, gemma4:12b: 3 of 20 answers).
+test("a done or give_up written inside step is read in one call, with or without a thought", async () => {
+  const cases = [
+    [{ thought: "Health is low.", step: { done: "carry on" } }, { kind: "done", summary: "carry on" }],
+    [{ step: { done: "carry on" } }, { kind: "done", summary: "carry on" }],
+    [{ thought: "x", step: { give_up: "it is worn" } }, { kind: "give_up", reason: "it is worn" }],
+    [{ step: { give_up: "it is worn" } }, { kind: "give_up", reason: "it is worn" }],
+  ] as const;
+  for (const [reply, decision] of cases) {
+    const { mind, action } = scriptedMind();
+    action.reply(reply);
+    assert.deepEqual(await mind.next(doneWork, signal), decision, JSON.stringify(reply));
+    assert.equal(action.requests.length, 1, JSON.stringify(reply));
+  }
+});
+
+test("a refused step with a done or give_up in it is repaired, then the valid step runs", async () => {
+  for (const bad of [{ skill: "go_to", x: 1, z: 2, done: "x" }, { skill: "go_to", x: 1, z: 2, give_up: "a" }, { done: 3 }, { done: "carry on", note: "x" }]) {
+    const { mind, action } = scriptedMind();
+    action.reply({ step: bad }, { step: { skill: "go_to", x: 1, z: 2 } });
+    assert.deepEqual(await mind.next(doneWork, signal), { kind: "step", step: { skill: "go_to", x: 1, z: 2 }, thought: "" }, JSON.stringify(bad));
+    assert.equal(action.requests.length, 2, JSON.stringify(bad));
+    assert.match(action.requests[1]?.at(-1)?.content ?? "", /That was not valid \(step: /u, JSON.stringify(bad));
+  }
+});
+
 /**
  * Live 2026-10-03, in a conversation with Ayla: "no stop harvesting, this is important" and "I can move away, no
  * problem" were read as spoken to StarOr1, who said them, and ignored.
@@ -856,15 +963,43 @@ test("the code writes where a request happens, from the reply's place: the speak
   const act = (place?: string) => ({ spoken_to: ["Ayla"], say: "On my way!", route: "act", request: "build Steve a small house", ...(place !== undefined && { place }) });
   chat.reply(act("speaker"), act("speaker"), act("you"), act("named"), act("none"), act());
   const seen = await mind.chat(input(), signal);
-  assert.deepEqual([seen.request, seen.place], ["build Steve a small house (at 103 64 -40, where Steve stands)", "speaker"]);
+  assert.deepEqual([seen.request, seen.place, seen.placeClause], ["build Steve a small house (at 103 64 -40, where Steve stands)", "speaker", " (at 103 64 -40, where Steve stands)"]);
   const unseen = await mind.chat(input({ ...crowded(), players: [{ username: "Steve", position: null }] }), signal);
-  assert.equal(unseen.request, "build Steve a small house (where Steve is; you cannot see them from here)");
+  assert.deepEqual([unseen.request, unseen.placeClause], ["build Steve a small house (where Steve is; you cannot see them from here)", " (where Steve is; you cannot see them from here)"]);
   const hers = await mind.chat(input(), signal);
-  assert.equal(hers.request, "build Steve a small house (at 0 64 0, where you stand)");
+  assert.deepEqual([hers.request, hers.placeClause], ["build Steve a small house (at 0 64 0, where you stand)", " (at 0 64 0, where you stand)"]);
   for (const expected of ["named", "none", undefined]) {
     const asis = await mind.chat(input(), signal);
-    assert.deepEqual([asis.request, asis.place], ["build Steve a small house", expected]);
+    assert.deepEqual([asis.request, asis.place, asis.placeClause], ["build Steve a small house", expected, undefined]);
   }
+});
+
+test("a request around the speaker's home is written with the home's box, middle and door; no home or another dimension says so", async () => {
+  // Live 2026-12-20 (R6, Ayla seq 577): "protect the area around your house" from far protected where she stood.
+  const home: HomeRecord = {
+    name: "the house", door: { x: 10, y: 64, z: -5 }, facing: "south", dimension: "overworld",
+    min: { x: 6, y: 63, z: -13 }, max: { x: 14, y: 70, z: -5 },
+    house: { size: "small", style: "medieval", door: { x: 10, y: 64, z: -5 }, facing: "south", materials: { wall: "dirt" } },
+  };
+  const { chat, mind } = scriptedMind();
+  const input = (overrides: Partial<ChatInput> = {}): ChatInput => ({ ...chatInput("Ayla, protect the area around your house"), snapshot: crowded(), ...overrides });
+  const act = { spoken_to: ["Ayla"], say: "On my way!", route: "act", request: "protect the area around your house", place: "home" };
+  chat.reply(act, act, act, act);
+  const here = await mind.chat(input({ home }), signal);
+  assert.deepEqual([here.request, here.place], ["protect the area around your house (around your home: the house from x=6 y=63 z=-13 to x=14 y=70 z=-5, its middle x=10 y=66 z=-9, door x=10 y=64 z=-5)", "home"]);
+  assert.equal((await mind.chat(input({ home: null }), signal)).request, "protect the area around your house (you have no home yet)");
+  assert.equal((await mind.chat(input(), signal)).request, "protect the area around your house (you have no home yet)", "a home not wired is no home");
+  const away = await mind.chat(input({ home, snapshot: { ...crowded(), dimension: "the_nether" } }), signal);
+  assert.equal(away.request, "protect the area around your house (your home is in another dimension: door x=10 y=64 z=-5)");
+});
+
+test("the chat prompt names the home as the place of the speaker's words for the bot's own house", () => {
+  // The clause is wording W4 of plan farm-by-home-a2 T1's amendment (the master's option 2 round): the shortest clause, no example
+  // phrases. W1 and W2 (examples in the clause) made "release that area" ask "which area?" in bench runs (base 0 of 20).
+  // The old "named" wording stays whole: a space dropped there is read by the model on every chat turn.
+  const prompt = chatSystemPrompt(testPersona());
+  assert.ok(prompt.includes(`"home" = your home;`));
+  assert.ok(prompt.includes(`"home" = your home; "named" = a place or coordinates the message gives`));
 });
 
 test("\"act\" whose own line does not start now goes back; later and talk are not held to it", async () => {
@@ -1031,6 +1166,11 @@ test("an empty goal draw does not accept unavailable purposes", async () => {
     planner.reply({ objective: "An idea", for: purpose });
     assert.equal((await mind.chooseObjective(goalInput(), signal)).purpose, null);
   }
+  for (const [purpose, farmOffered, expected] of [["farming", false, null], ["farming", true, "farming"], ["mining", false, "mining"], ["caring", false, "caring"], ["raising animals", true, "ranching"]] as const) {
+    const { planner, mind } = scriptedMind();
+    planner.reply({ objective: "An idea", for: purpose });
+    assert.equal((await mind.chooseObjective(goalInput({ farmOffered }), signal)).purpose, expected);
+  }
 });
 
 test("goal purpose uses the available list while retaining caring", async () => {
@@ -1128,6 +1268,23 @@ test("a step that failed once is shown and runs when sent again; failed twice, i
   assert.match(shown.action.requests[0]?.[1]?.content ?? "", /- craft 3 cooked_beef, failed 2 times, the last 4 minutes ago \(refused now: do not send it\)/u);
 });
 
+test("a refused step's skill detail is shown and sent back whole at budget level 0, and the send-back is never cut (pen run 61)", async () => {
+  // Live 2026-12-19, run 61: the pen text for a site too far from home is the whole reason; llm-mind.ts must not cut or rewrite it.
+  // The prompt's budget cut (prompt-parts.ts FAILURE_DETAIL_CHARS, levels 1-2) is not reached here.
+  const FAR = "your home is 120 blocks away (door -524 72 158): a pen is built close to your home, never elsewhere; go there and send it there";
+  const build = { skill: "pen", do: "build", size: 5 } as const;
+  const walk = { skill: "go_to", x: 1, z: 2 } as const;
+  const failure = { step: "pen build size 5", key: stepKey(build), detail: FAR, objective: "Build a pen where Tester stands", minutesAgo: 1, count: 2, changed: false };
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Pen.", step: build }, { thought: "Walk.", step: walk });
+  assert.deepEqual(await mind.next(workInput("Build a pen where Tester stands", { earlierFailures: [failure] }), signal), { kind: "step", step: walk, thought: "Walk." });
+  assert.equal(action.requests.length, 2, "the refused step is sent back once, then the other step is accepted");
+  assert.ok((action.requests[0]?.[1]?.content ?? "").includes(`- pen build size 5, failed 2 times, the last 1 minute ago (refused now: do not send it): ${FAR}`), "the prompt shows the detail whole");
+  const sentBack = action.requests[1]?.at(-1)?.content ?? "";
+  assert.ok(sentBack.includes(`${FAR}. It is refused until`), "the send-back carries the detail whole, then the refusal");
+  assert.match(sentBack, /It is refused until what you carry changes, you are 8 or more blocks from where it failed, or bedtime starts or ends: choose a different step, or give this objective up/u);
+});
+
 test("a step that failed twice is allowed again once the inventory or the place changed since, and is no longer shown (rule 2, A1b)", async () => {
   const craft = { skill: "craft_item", item: "cooked_beef", count: 6 } as const;
   const twice = { step: "craft 3 cooked_beef", key: stepKey({ ...craft, count: 3 }), detail: "[ITEMS_NOT_CRAFTABLE] no recipe", objective: "Cook beef", minutesAgo: 4, count: 2, changed: true };
@@ -1190,6 +1347,12 @@ test("the work tier is told a failed step comes back with its reason, is refused
   assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step\. A step that failed twice is refused \("refused now"\): never send it again until what you carry changes, you are 8 or more blocks from where it failed, or bedtime starts or ends\. When nothing works for an objective, give it up: giving up is better than trying again\./u);
 });
 
+test("the work and goal tiers no longer carry the fetch-anywhere line (plan 2026-12-16-l6-food-first Task 5c: no case of the 5b bench needed it)", () => {
+  for (const prompt of [workSystemPrompt(testPersona(), false), goalSystemPrompt(testPersona(), [])]) {
+    assert.doesNotMatch(prompt, /get_items fetches from anywhere/u);
+  }
+});
+
 test("the work and goal tiers explain get_items once, cooked food included", () => {
   for (const prompt of [workSystemPrompt(testPersona(), false), goalSystemPrompt(testPersona(), [])]) {
     assert.ok(prompt.replace(/\s+/gu, " ").includes("- get_items adds to what you carry: ask it only for what is missing (a failed step names it), and for the finished item itself (a tool, a bed, glass_pane), never its ingredients: it gathers, smelts and crafts the rest, the furnace and crafting table included, and makes the tools blocks need (a pickaxe for stone). For cooked meat, ask get_items for the cooked meat itself: it smelts the raw meat you carry and hunts animals for the rest. It needs free inventory slots: to make room, drop what neither the objective nor you need, never its materials."));
@@ -1247,6 +1410,33 @@ test("a done right after a part that goes on is sent back once, then taken, in e
     assert.equal(action.requests.length, 2);
     assert.match(action.requests[1]?.at(-1)?.content ?? "", /said it goes on \(tile 16,-76\): answer done only if the order asked for just that part/u);
   }
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 5b (b): a step done part way is no step that "just succeeded": sending it again is the way to finish it.
+test("a step done part way, sent again with the same label, is not sent back as just succeeded; a plain done step still is", async () => {
+  const hunt = { skill: "hunt", mob: "cow", drop: "beef", count: 3 } as const;
+  const label = describeStep(hunt);
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Again.", step: hunt }, { thought: "Again.", step: hunt }, { thought: "Done.", done: "got the beef" });
+  const part = workInput("get beef", { steps: [{ step: label, outcome: "done", detail: "part done: [HUNT_TARGET_NOT_LOADED] No loaded cow remained.", partly: true }] });
+  assert.deepEqual(await mind.next(part, signal), { kind: "step", step: hunt, thought: "Again." });
+  assert.equal(action.requests.length, 1, "no send-back");
+  const whole = workInput("get beef", { steps: [{ step: label, outcome: "done", detail: "got 3 beef from cow" }] });
+  assert.deepEqual(await mind.next(whole, signal), { kind: "done", summary: "got the beef" });
+  assert.match(action.requests[2]?.at(-1)?.content ?? "", /just succeeded/u);
+});
+
+test("a step that only told a place is no step that just succeeded: the same step sent again stands, not sent back", async () => {
+  const explore = { skill: "explore", toward: "north", chunks: 2, for: "sheep" } as const;
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Again.", step: explore });
+  const label = describeStep(explore);
+  const answer = { step: label, outcome: "done", detail: "not walked: a sheep went out of sight 3 minutes ago at 1 2, 5 blocks from you: go_to 1 2 first", told: true } as const;
+  // The same explore failed once earlier (its failure is not raised by the answer, so no refusal): it still stands.
+  const once = { step: label, key: stepKey(explore), detail: "no sheep seen", objective: "find a sheep", minutesAgo: 4, count: 1, changed: false };
+  const input = workInput("find a sheep", { steps: [{ step: label, outcome: "failed", detail: "no sheep seen" }, answer], earlierFailures: [once] });
+  assert.deepEqual(await mind.next(input, signal), { kind: "step", step: explore, thought: "Again." });
+  assert.equal(action.requests.length, 1, "no send-back");
 });
 
 test("explore for a player or for air goes back before it runs (live 2026-10-11 improve test: 'explore for player' x3, 'explore for air' x7)", async () => {
@@ -1308,9 +1498,9 @@ test("the explore send-back names the place from each explore text a block can g
   const cases: ReadonlyArray<readonly [string, string, string | null]> = [
     ["open place, hyphenated way, negative coordinates", "the nearest oak_log you know of is 13 blocks north-west, around -20 -30: get_items oak_log goes there and gathers it", "13 blocks north-west, around -20 -30"],
     ["place known before the walk", "you already know of oak_log 20 blocks east, around 30 4: get_items oak_log fetches it", "20 blocks east, around 30 4"],
-    ["roofed nearest, open place offered", `the nearest oak_log you know of lies roofed over at 3 60 4; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
+    ["roofed nearest, open place offered", `the nearest oak_log you know of lies roofed over at x=3 y=60 z=4; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
     ["seen only under a roof, open place offered after a death note", `the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; you died 2 times within 10 blocks of it lately; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
-    ["roofed nearest, no open place", "the nearest oak_log you know of lies under water at 3 60 4", null],
+    ["roofed nearest, no open place", "the nearest oak_log you know of lies under water at x=3 y=60 z=4", null],
     ["seen only under a roof, no open place", "the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; get_items oak_log goes there only after any place in the open", null],
     ["mostly water", "the oak_log you know of farther away was seen only in chunks that are mostly water (1 place, nearest around 3 4): it may lie under water, and get_items does not go there; explore toward land you have not seen, use another material, or say so", null],
     ["across the water", "the nearest oak_log you know of is across the water, 30 blocks north-east, around 20 -20: take a boat (get_items oak_boat); with a boat carried, get_items oak_log again also goes to the places across the water, nearest first, or go_to 20 -20 yourself. Or use another material, or say so (none near)", null],
@@ -1365,17 +1555,17 @@ test("only this objective's failed steps are shown; another objective's still re
   assert.equal(refused.action.requests.length, 2, "refused by key although not shown");
 });
 
-test("an area order around you, given with the requester's name, goes back once; with place \"speaker\" the same step stands (A3)", async () => {
+test("an area order around you, given with the requester's name, goes back once; with place \"speaker\" or \"home\" the same step stands (A3)", async () => {
   // Live 2026-10-11, L7: the chat tier read place "you", the work tier sent protect_area for "Tester" anyway.
-  const protect = { skill: "protect_area", player: "Steve", radius: 5, label: "my place" } as const;
+  const protect = { skill: "protect_area", player: "Steve", label: "my place" } as const;
   const level = { skill: "level_area", around: "Steve", radius: 5 } as const;
-  const around = (place: "you" | "speaker") => workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place } });
-  const fixed = { skill: "protect_area", radius: 5, label: "my place" } as const;
+  const around = (place: "you" | "speaker" | "home") => workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place } });
+  const fixed = { skill: "protect_area", player: "Ayla", label: "my place" } as const;
   const sentBack = scriptedMind();
   sentBack.action.reply({ thought: "Protect.", step: protect }, { thought: "Protect.", step: fixed });
   assert.deepEqual(await sentBack.mind.next(around("you"), signal), { kind: "step", step: fixed, thought: "Protect." });
   assert.equal(sentBack.action.requests.length, 2);
-  assert.match(sentBack.action.requests[1]?.at(-1)?.content ?? "", /the order is around you \(at 0 64 0, where you stand\): omit "player" \(or give your own name\)/u);
+  assert.match(sentBack.action.requests[1]?.at(-1)?.content ?? "", /the order is around you \(at 0 64 0, where you stand\): protect_area is for another player's home only: your own land comes with what you build: a house makes your home plot, and a farm or a pen adds one beside it/u);
   const once = scriptedMind();
   once.action.reply({ thought: "Protect.", step: protect }, { thought: "Protect.", step: protect });
   assert.deepEqual(await once.mind.next(around("you"), signal), { kind: "step", step: protect, thought: "Protect." });
@@ -1388,6 +1578,11 @@ test("an area order around you, given with the requester's name, goes back once;
   stands.action.reply({ thought: "Protect.", step: protect });
   assert.deepEqual(await stands.mind.next(around("speaker"), signal), { kind: "step", step: protect, thought: "Protect." });
   assert.equal(stands.action.requests.length, 1);
+  // The speaker's home (plan farm-by-home-a2 T1): the order is around her house, not her own spot, so it is not sent back.
+  const home = scriptedMind();
+  home.action.reply({ thought: "Protect.", step: protect });
+  assert.deepEqual(await home.mind.next(around("home"), signal), { kind: "step", step: protect, thought: "Protect." });
+  assert.equal(home.action.requests.length, 1, "place \"home\" is not sent back");
 });
 
 test("the chat prompt gives examples for the routes and places the 2026-10-11 re-run got wrong (A6: come here, around you, where you are)", () => {
@@ -1399,8 +1594,8 @@ test("the chat prompt gives examples for the routes and places the 2026-10-11 re
 test("the around-you send-back is once per step, not once per objective (live L7: step 1 spent it, step 2 'protect Tester's area' went through)", async () => {
   const input = workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place: "you" } });
   const level = { skill: "level_area", around: "Steve", radius: 5 } as const;
-  const protect = { skill: "protect_area", player: "Steve", radius: 5, label: "my place" } as const;
-  const fixed = { skill: "protect_area", radius: 5, label: "my place" } as const;
+  const protect = { skill: "protect_area", player: "Steve", label: "my place" } as const;
+  const fixed = { skill: "protect_area", player: "Ayla", label: "my place" } as const;
   const { action, mind } = scriptedMind();
   action.reply({ thought: "Level.", step: level }, { thought: "Level.", step: level });
   assert.equal((await mind.next(input, signal)).kind, "step");
@@ -1413,8 +1608,8 @@ test("the around-you send-back is once per step, not once per objective (live L7
 
 test("content checks have their own budget: two send-backs and a malformed reply are not a bad reply (C21)", async () => {
   const input = workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place: "you" } });
-  const protect = { skill: "protect_area", player: "Steve", radius: 5, label: "my place" } as const;
-  const fixed = { skill: "protect_area", radius: 5, label: "my place" } as const;
+  const protect = { skill: "protect_area", player: "Steve", label: "my place" } as const;
+  const fixed = { skill: "protect_area", player: "Ayla", label: "my place" } as const;
   const give = { skill: "give_item", player: "Steve", item: "oak_log", count: 4 } as const;
   const { action, mind } = scriptedMind();
   // Sent back as a repeat of the step that just succeeded, then around-you, with one reply that is not JSON between.
@@ -1916,4 +2111,161 @@ test("no preferences: no feelings line; idle: no busy line (both read with the p
   assert.match(chat.requests[0]?.at(-1)?.content ?? "", /stops it at once/u);
   assert.doesNotMatch(chat.requests[1]?.at(-1)?.content ?? "", /stops it at once/u);
   assert.match(chat.requests[1]?.at(-1)?.content ?? "", /How you feel about work/u);
+});
+
+test("the chat and goal lists never name the pen skill: its line is the work tier's alone (plan 2026-12-14-animal-farm-pen a8)", () => {
+  const persona = testPersona();
+  for (const prompt of [capabilities(persona), goalSystemPrompt(persona, []), chatSystemPrompt(persona)]) {
+    assert.doesNotMatch(prompt, /"skill":"pen"|\bpen\b/u);
+  }
+  assert.match(skillUsage("pen", styleOrDefault(persona.style).family), /^\{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"\}  build \(or mend and shut\) your pen touching your land/u);
+});
+
+/** A model that answers its replies in order, each with the wait the model queue would have reported for it. */
+function timedModel(name: string, replies: { readonly text: string; readonly waitMs?: number }[]): ChatModel {
+  const pending = [...replies];
+  return {
+    name,
+    complete: async () => {
+      const next = pending.shift();
+      if (next === undefined) throw new Error("no reply left");
+      return { text: next.text, promptTokens: null, contextTokens: null, ...(next.waitMs === undefined ? {} : { waitMs: next.waitMs }) };
+    },
+  };
+}
+
+test("a work call raised by a situation records its event and rounds", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  models.action.reply("not json", { done: "slept" });
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  await mind.next(workInput("sleep", { situation: { info, view, objective: null, running: null, deciding: true } }), signal);
+  assert.equal(calls[0]?.event, "bedtime");
+  assert.deepEqual(calls[0]?.rounds, { repairs: 1, sendBacks: 0, reasons: [] });
+});
+
+test("an own-goal call answered at once has no event, rounds or waitMs", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  models.action.reply({ done: "finished" });
+  await mind.next(workInput("work"), signal);
+  for (const key of ["event", "rounds", "waitMs"] as const) assert.equal(key in calls[0]!, false, key);
+});
+
+test("a send-back round records its reason", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const give = { skill: "give_item", player: "Steve", item: "oak_log", count: 4 } as const;
+  models.action.reply({ thought: "Again.", step: give }, { thought: "Done.", done: "gave the logs" });
+  const input = workInput("give me 4 oak logs", { steps: [{ step: describeStep(give), outcome: "done", detail: "gave 4 oak_log" }] });
+  assert.deepEqual(await mind.next(input, signal), { kind: "done", summary: "gave the logs" });
+  assert.deepEqual(calls[0]?.rounds, { repairs: 0, sendBacks: 1, reasons: ["just-succeeded"] });
+});
+
+test("a stopped call keeps its rounds", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const controller = new AbortController();
+  const action = timedModel("action", [{ text: "not json" }]);
+  const stopping: ChatModel = { name: "action", complete: async (turns, reached) => { if (reached.aborted) throw reached.reason; const first = await action.complete(turns, reached); controller.abort(new Error("owner stop")); return first; } };
+  const mind = new LlmMind({ chat: models.chat, action: stopping, planner: models.planner }, (call) => calls.push(call));
+  await assert.rejects(mind.next(workInput("work"), controller.signal), /owner stop/u);
+  assert.equal(calls[0]?.rounds?.repairs, 1);
+  assert.match(calls[0]?.error ?? "", /owner stop/u);
+});
+
+test("a call's waitMs sums the waits of its rounds, 0 included", async () => {
+  const cases: [number[], number][] = [[[300, 200], 500], [[0], 0]];
+  for (const [waits, total] of cases) {
+    const models = scriptedMind();
+    const calls: ModelCall[] = [];
+    const action = timedModel("action", waits.map((waitMs, index) => ({ text: index < waits.length - 1 ? "not json" : "{\"done\":\"finished\"}", waitMs })));
+    const mind = new LlmMind({ chat: models.chat, action, planner: models.planner }, (call) => calls.push(call));
+    await mind.next(workInput("work"), signal);
+    assert.equal(calls[0]?.waitMs, total, `waits ${waits.join("+")}`);
+  }
+});
+
+const ANSWER: ChatReply = { text: "{\"say\":\"ok\"}", promptTokens: null, contextTokens: null };
+const NARRATE = { persona: testPersona(), history: [], objective: "work", outcome: "done" as const, detail: "finished" };
+
+/** A chat model whose calls wait until the test answers them, in the order they reached it. */
+function awaitingChat(): { model: ChatModel; pending: ((reply: ChatReply) => void)[] } {
+  const pending: ((reply: ChatReply) => void)[] = [];
+  return { model: { name: "chat", complete: () => new Promise<ChatReply>((resolve) => pending.push(resolve)) }, pending };
+}
+
+test("a held narrate aborted with no reason is recorded with its wait and rejects as the abort", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const chat = awaitingChat();
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: queue.track(chat.model, "bo"), action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const holding = queue.track(chat.model, "ada").complete([], signal);
+  const controller = new AbortController();
+  const narrating = mind.narrate(NARRATE, controller.signal);
+  await clock.advance(700);
+  assert.equal(queue.waiting(), 1, "bo waits for the slot ada holds");
+  controller.abort();
+  const aborted = new AbortController();
+  aborted.abort();
+  const expected = aborted.signal.reason as Error;
+  const error = await narrating.then(() => assert.fail("an aborted narrate must reject"), (rejection: unknown) => rejection);
+  assert.ok(!(error instanceof TypeError), "the rejection is the abort, not a TypeError");
+  assert.equal(calls.length, 1, "the aborted held call has its model record");
+  assert.equal(calls[0]?.waitMs, 700);
+  assert.equal(calls[0]?.error, expected.message);
+  chat.pending[0]!(ANSWER);
+  await holding;
+});
+
+test("a round that waited for a slot and then failed records its wait, and the rethrow keeps its class", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const chat = awaitingChat();
+  const failing: ChatModel = { name: "chat", complete: async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: the model server did not answer"); } };
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: queue.track(failing, "bo"), action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const holding = queue.track(chat.model, "ada").complete([], signal);
+  const narrating = mind.narrate(NARRATE, signal);
+  await clock.advance(1500);
+  chat.pending[0]!(ANSWER);
+  await holding;
+  const error = await narrating.then(() => assert.fail("a failed narrate must reject"), (rejection: unknown) => rejection);
+  assert.ok(error instanceof ModelUnavailable, "the rethrow is still a ModelUnavailable");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.waitMs, 1500);
+});
+
+test("a call whose second round waits for a slot and then fails sums the waits of both rounds", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const ada = awaitingChat();
+  const failing: ChatModel = { name: "chat", complete: async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: the model server did not answer"); } };
+  const second = queue.track(failing, "bo");
+  let rounds = 0;
+  const chat: ChatModel = { name: "chat", complete: (turns, reached) => { rounds += 1; return rounds === 1 ? Promise.resolve({ ...ANSWER, text: "not json", waitMs: 300 }) : second.complete(turns, reached); } };
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const holding = queue.track(ada.model, "ada").complete([], signal);
+  const narrating = mind.narrate(NARRATE, signal);
+  await clock.advance(1500);
+  assert.equal(queue.waiting(), 1, "the second round waits for the slot ada holds");
+  ada.pending[0]!(ANSWER);
+  await holding;
+  const error = await narrating.then(() => assert.fail("a failed narrate must reject"), (rejection: unknown) => rejection);
+  assert.ok(error instanceof ModelUnavailable, "the rethrow is still a ModelUnavailable");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.rounds?.repairs, 1);
+  assert.equal(calls[0]?.waitMs, 1800, "300 ms from the first round and 1500 ms held for the second");
 });

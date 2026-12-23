@@ -3,6 +3,7 @@ import { mkdir, writeFile, readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { SqlBotData } from "./sql-bot-data.js";
+import { readRequestIncidentsOp, recordIncidentOp } from "./operations/calls.js";
 
 export const incidentTriggerSchema = z.enum([
   "non_entity_damage",
@@ -104,31 +105,10 @@ export async function writeIncidentArtifact(
 
 /** Developer evidence never creates an unread gameplay event. Writes may finish after the response. */
 export function recordIncident(data: SqlBotData, reference: IncidentReference): void {
-  data.transaction((database) => {
-    database
-      .prepare(
-        `INSERT INTO action_incidents (incident_id, request_id, preceding_request_id, reference_json)
-      VALUES (?, ?, ?, ?)`,
-      )
-      .run(reference.incidentId, reference.requestId, reference.precedingRequestId, JSON.stringify(reference));
-    const relatedId = reference.requestId ?? reference.precedingRequestId;
-    if (relatedId !== null)
-      database
-        .prepare(
-          `UPDATE action_responses SET response_json =
-      json_set(response_json, '$.incidentReferences', json((SELECT json_group_array(json(reference_json))
-        FROM action_incidents WHERE request_id = ? OR preceding_request_id = ?))) WHERE request_id = ?`,
-        )
-        .run(relatedId, relatedId, relatedId);
-  }, { name: "recordIncident" });
+  data.post(recordIncidentOp, reference);
 }
 
-export function readRequestIncidents(data: SqlBotData, requestId: number): IncidentReference[] {
-  return data
-    .read(
-      "SELECT reference_json FROM action_incidents WHERE request_id = ? OR preceding_request_id = ? ORDER BY rowid",
-      requestId,
-      requestId,
-    )
-    .map((row) => incidentReferenceSchema.parse(JSON.parse(String(row.reference_json))));
+export async function readRequestIncidents(data: SqlBotData, requestId: number): Promise<IncidentReference[]> {
+  const rows = await data.run(readRequestIncidentsOp, { requestId });
+  return rows.map((row) => incidentReferenceSchema.parse(JSON.parse(String(row.reference_json))));
 }

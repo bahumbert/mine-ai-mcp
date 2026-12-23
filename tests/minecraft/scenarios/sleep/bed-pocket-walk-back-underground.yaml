@@ -34,7 +34,7 @@ goal:
   kind: all
   # goal.timeout counts game seconds (20 server ticks each, trial/run.ts), not wall time: a hang bound of 2400 ticks, about 2 x a measured run (still span's end at tick 1136-1206; 59 s at 20 tps, 113 s at 10).
   timeout: 120
-  # The night in bed is one still span: longest 986, 984, 986 ticks over 3 runs at 20 tps and 1025, 1006, 1025 at 10 tps (a temporary copy with `tick rate 10` in setup: `--tick-rate` leaves an exclusive scene at 20). 2 x 1025 = 2050, rounded up to 2060 (covers both rates).
+  # The night in bed is one still span: longest 986, 984, 986 ticks over 3 runs at 20 tps and 1025, 1006, 1025 at 10 tps (a temporary copy with `tick rate 10` in setup: until plan 2026-12-19-tick-rate-exclusive, `--tick-rate` left an exclusive scene at 20). 2 x 1025 = 2050, rounded up to 2060 (covers both rates).
   stillTicks: 2060
   goals:
     - { kind: completion, who: Actor }

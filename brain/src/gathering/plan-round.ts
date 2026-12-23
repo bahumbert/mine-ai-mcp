@@ -1,4 +1,5 @@
 // Plans one round of a gathering: what to collect, hunt, craft and smelt, and which tools to make first.
+import { SMELTING_STATION } from "#src/world/workstations.js";
 import { describeMaterials, shortfall } from "../building/blueprint.ts";
 import { toolToMake } from "../building/tool-loss.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -24,6 +25,8 @@ export interface SmeltJob {
   readonly fuelCount: number;
   /** Items one fuel item smelts. */
   readonly fuelWorth: number;
+  /** A placed furnace in reach serves the job, so no furnace is carried for it (spec l6d-s8 F5). */
+  readonly furnaceStands?: boolean;
 }
 
 /** A source block and the exact drop wanted from it; null asks for the block itself. */
@@ -71,7 +74,7 @@ export interface RoundFacts {
 }
 
 export const TABLE = { item: "crafting_table", count: 1 } as const;
-const FURNACE = "furnace";
+export const FURNACE = SMELTING_STATION;
 
 /** The input a furnace job uses: the one it carries most of, else the game's first that is not an ore block. */
 function chooseInput(recipes: readonly SmeltingRecipe[], inventory: Stacks): string {
@@ -98,15 +101,22 @@ function chooseFuel(count: number, input: string, inventory: Stacks, coming: rea
   return { fuel, fuelCount: Math.ceil(count / fuelWorth), fuelWorth };
 }
 
-/** The furnace, the input and the fuel the job's next furnace load takes. */
+/** The furnace (unless a placed one serves the job), the input and the fuel the job's next furnace load takes. */
 export function smeltNeeds(job: SmeltJob): ItemCount[] {
   const load = Math.min(job.count, MAX_SMELT);
-  return [{ item: FURNACE, count: 1 }, { item: job.input, count: load }, { item: job.fuel, count: Math.ceil(load / job.fuelWorth) }];
+  const furnace: ItemCount[] = job.furnaceStands === true ? [] : [{ item: FURNACE, count: 1 }];
+  return [...furnace, { item: job.input, count: load }, { item: job.fuel, count: Math.ceil(load / job.fuelWorth) }];
 }
 
 /** Whether it carries all of the job's next furnace load. */
 export function smeltReady(job: SmeltJob, inventory: Stacks): boolean {
   return shortfall(smeltNeeds(job), inventory).length === 0;
+}
+
+/** What the furnace job's next load lacks, as {@link smeltReady} counts it. */
+export function smeltGap(job: SmeltJob, inventory: Stacks): string {
+  const lacks = shortfall(smeltNeeds(job), inventory);
+  return lacks.length === 0 ? `smelting ${job.output} was not ready when tried` : `smelting ${job.output} needs ${describeMaterials(lacks)}`;
 }
 
 /**
@@ -142,7 +152,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     const jobProblem = await addSmeltJobs(tally, free, missing, facts);
     if (jobProblem !== null) return jobProblem;
     if (tally.jobs.size > 0 && furnaceNeedsTool === undefined) {
-      furnaceNeedsTool = (await placedStation(runtime, FURNACE, stationRange(inventory, FURNACE))) === undefined;
+      furnaceNeedsTool = (await tally.placed(FURNACE, stationRange(inventory, FURNACE))) === undefined;
     }
     missingToolList = await missingTools(runtime, [...tally.collect.values(), ...tally.leaves.values()].map(({ block }) => block).concat(furnaceNeedsTool ? [FURNACE] : []), inventory, knowledge);
     tools = missingToolList.map(({ item }) => item);
@@ -163,12 +173,13 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   const replacement = await chooseReplacement(runtime, [...tally.collect.values()].map(({ block }) => block).concat(furnaceNeedsTool ? [FURNACE] : []), inventory, knowledge);
   // A placed table she would walk to is used instead of making one (live 2026-10-07: a table was crafted, and lost,
   // beside one already standing).
-  const tableFirst = (toolFirst !== null || replacement?.tool != null || tally.crafted.size > 0) && await needsTable(runtime, inventory);
+  const tableFirst = (toolFirst !== null || replacement?.tool != null || tally.crafted.size > 0) && await needsTable(runtime, inventory, knowledge.refusedTables);
   return {
     collect: tally.collect,
     forItems: tally.forItems,
     recipeLeaves: tally.recipeLeaves,
-    hunt: tally.hunt,
+    // An item whose source refused this gathering is not hunted again (review s10 S1): the rest of the round goes on.
+    hunt: new Map([...tally.hunt].filter(([item]) => !knowledge.refusedItems.has(item))),
     tableFirst,
     toolFirst,
     toolFirstKind,
@@ -179,10 +190,22 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   };
 }
 
-/** Whether crafting needs a new table instead of one carried or placed nearby. */
-export async function needsTable(runtime: BotRuntime, inventory: Stacks): Promise<boolean> {
+/**
+ * Whether a placed furnace in reach smelts the job, so no furnace is carried for it (spec l6d-s8 F5): one not refused this
+ * gathering (`tally.placed` passes those over; a carried furnace is then wanted, as the table is).
+ */
+async function standingFurnaceServes(tally: RoundTally, inventory: Stacks): Promise<boolean> {
+  // The reach the smelt walks to a placed furnace by (`stationRange`), so the plan and the walk agree.
+  return (await tally.placed(FURNACE, stationRange(inventory, FURNACE))) !== undefined;
+}
+
+/**
+ * Whether crafting needs a new table instead of one carried or placed nearby. The cells of `refused` are placed tables no
+ * walk reached (`refusedTables`): they are not a table to use (plan 2026-12-22-live-run5-fixes Task T5).
+ */
+export async function needsTable(runtime: BotRuntime, inventory: Stacks, refused?: ReadonlySet<string>): Promise<boolean> {
   return carried(inventory, TABLE.item) === 0
-    && (await placedStation(runtime, TABLE.item, STATION_RANGE_NONE_CARRIED)) === undefined;
+    && (await placedStation(runtime, TABLE.item, STATION_RANGE_NONE_CARRIED, refused)) === undefined;
 }
 
 /** A ready family member nearest to, but preferably no better than, the observed lost item (gathering D5, 2026-12-04). */
@@ -193,7 +216,7 @@ async function readyFamilyReplacement(runtime: BotRuntime, kind: string, invento
     knowledge.lostItems.delete(kind);
     return null;
   }
-  const table = await needsTable(runtime, inventory) ? [TABLE] : [];
+  const table = await needsTable(runtime, inventory, knowledge.refusedTables) ? [TABLE] : [];
   const ready: string[] = [];
   for (const item of members) {
     if ((await runtime.craftingNeeds([...table, { item, count: 1 }])).status === "ready") ready.push(item);
@@ -254,6 +277,17 @@ class RoundTally {
   readonly crafted = new Map<string, number>();
   readonly smelts = new Map<string, number>();
   readonly jobs = new Map<string, SmeltJob>();
+  private readonly placedLookups = new Map<string, ReturnType<typeof placedStation>>();
+  /** A placed station's lookup, read once per block and range while this round is planned (each read is a world query). */
+  placed(block: string, range: number): ReturnType<typeof placedStation> {
+    const key = `${block}:${range}`;
+    let found = this.placedLookups.get(key);
+    if (found === undefined) {
+      found = placedStation(this.runtime, block, range, block === FURNACE ? this.knowledge.refusedFurnaces : block === TABLE.item ? this.knowledge.refusedTables : undefined);
+      this.placedLookups.set(key, found);
+    }
+    return found;
+  }
   /** Smelted outputs with no job, their input's source having refused, with that refusal. */
   readonly refused = new Map<string, FailedGather>();
   readonly runtime: BotRuntime;
@@ -305,16 +339,51 @@ async function addSmeltJobs(tally: RoundTally, inventory: Stacks, missing: reado
       continue;
     }
     const fuel = chooseFuel(count, input, inventory, missing, knowledge.fuels);
-    jobs.set(output, { output, count, input, ...fuel });
+    const furnaceStands = await standingFurnaceServes(tally, inventory);
+    jobs.set(output, { output, count, input, ...fuel, furnaceStands });
     for (const [item, wantedCount] of [[input, count], [fuel.fuel, fuel.fuelCount], [FURNACE, 1]] as const) {
       const short = wantedCount - carried(inventory, item);
-      if (short <= 0 || (item === FURNACE && crafted.has(FURNACE))) continue;
+      if (short <= 0 || (item === FURNACE && (crafted.has(FURNACE) || furnaceStands))) continue;
       if (item !== FURNACE) tally.exactItems.add(item);
       const problem = await tally.need(item, short);
       if (problem !== null) return problem;
     }
   }
   return null;
+}
+
+/**
+ * The intermediates of a recipe tree that a passive mob gives (`gatherFrom` gives a mob), hunted for the missing part of
+ * them. For each intermediate `R` (not asked for) that some edge makes and that lacks an ingredient, `R` is hunted
+ * `ceil(R_edge × missing_leaf / leaf_total)` times: `R_edge` is what all the edges take of `R` less what is carried, and
+ * `leaf_total` is how much of the leaf the edges making `R` take in all (the planner gives one edge per application).
+ * `covered` says how much of each leaf that hunt stands for, so the gathering skips it (spec armour-and-flight D3: a
+ * piece's leather from the cow in sight, not 16 rabbit hides).
+ */
+async function huntedIntermediates(needs: CraftingNeeds, batch: readonly ItemCount[], inventory: Stacks, runtime: BotRuntime, knowledge: Knowledge): Promise<{ hunt: Map<string, { mob: string; count: number }>; covered: Map<string, number> }> {
+  const hunt = new Map<string, { mob: string; count: number }>();
+  const covered = new Map<string, number>();
+  const edges = needs.recipes ?? [];
+  const asked = new Set(batch.map(({ item }) => item));
+  const missing = new Map(needs.missing.map(({ item, count }) => [item, count] as const));
+  for (const result of new Set(edges.map((edge) => edge.result))) {
+    if (asked.has(result)) continue;
+    // The ingredient the edges making `result` lack most of; `leafTotal` is how many of it those edges take.
+    const made = edges.filter((edge) => edge.result === result).flatMap((edge) => edge.ingredients);
+    const lacking = made.filter(({ item }) => (missing.get(item) ?? 0) > 0).sort((a, b) => (missing.get(b.item) ?? 0) - (missing.get(a.item) ?? 0))[0];
+    if (lacking === undefined) continue;
+    const leafTotal = made.filter(({ item }) => item === lacking.item).reduce((sum, { count }) => sum + count, 0);
+    const eaten = edges.flatMap((edge) => edge.ingredients).filter(({ item }) => item === result).reduce((sum, { count }) => sum + count, 0);
+    const resultEdge = eaten - carried(inventory, result);
+    if (resultEdge <= 0) continue;
+    const from = await gatherFrom(runtime, result, knowledge);
+    if (from === null || !("mob" in from)) continue;
+    const missingLeaf = missing.get(lacking.item) ?? 0;
+    const count = Math.ceil((resultEdge * missingLeaf) / leafTotal);
+    hunt.set(result, { mob: from.mob, count });
+    covered.set(lacking.item, (covered.get(lacking.item) ?? 0) + Math.min(missingLeaf, Math.floor((count * leafTotal) / resultEdge)));
+  }
+  return { hunt, covered };
 }
 
 /**
@@ -339,16 +408,21 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
     return `current crafting plan still needs ${describeMaterials(exhausted)}; no usable alternative recipe was found: explore for its source, use another material, or choose another task`;
   }
   const consumers = immediateConsumers(needs.recipes ?? [], tally.exactItems);
+  const { hunt, covered } = await huntedIntermediates(needs, batch, inventory, runtime, knowledge);
+  for (const [item, { mob, count }] of hunt) tally.huntedLeaves.set(item, { mob, count: (tally.huntedLeaves.get(item)?.count ?? 0) + count });
   const blockConsumers = new Map<string, Set<string | null>>();
   for (const leaf of needs.missing) {
+    // What a hunt of an intermediate stands for is not gathered again.
+    const left = leaf.count - (covered.get(leaf.item) ?? 0);
+    if (left <= 0) continue;
     // A leaf a furnace makes (glass for panes) is a furnace job; the others are gathered.
-    if ((await howToGet(runtime, leaf.item, knowledge)) === "smelt") tally.smelts.set(leaf.item, Math.max(tally.smelts.get(leaf.item) ?? 0, leaf.count));
+    if ((await howToGet(runtime, leaf.item, knowledge)) === "smelt") tally.smelts.set(leaf.item, Math.max(tally.smelts.get(leaf.item) ?? 0, left));
     else {
       const from = await gatherFrom(runtime, leaf.item, knowledge);
       if (from === null) return notDropped(runtime, leaf.item, knowledge);
-      if ("mob" in from) tally.huntedLeaves.set(leaf.item, { mob: from.mob, count: (tally.huntedLeaves.get(leaf.item)?.count ?? 0) + leaf.count });
+      if ("mob" in from) tally.huntedLeaves.set(leaf.item, { mob: from.mob, count: (tally.huntedLeaves.get(leaf.item)?.count ?? 0) + left });
       else {
-        addCollect(tally.leaves, from.block, leaf.item, leaf.count);
+        addCollect(tally.leaves, from.block, leaf.item, left);
         tally.recipeLeaves.set(from.block, new Set([...(tally.recipeLeaves.get(from.block) ?? []), leaf.item]));
         blockConsumers.set(from.block, new Set([...(blockConsumers.get(from.block) ?? []), ...(consumers.get(leaf.item) ?? [null])]));
       }

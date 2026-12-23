@@ -12,7 +12,7 @@ for (const carry of [false, true]) test(`work validation of a reply that arrives
   const h = setup(clock);
   const work = ordinary(h, "Bob");
   const key = stepKey(FETCH.step);
-  for (let i = 0; i < 2; i++) h.agent["failedSteps"].remember(work.objective, describeStep(FETCH.step), key, "blocked", "", h.runtime.snapshot.position, null);
+  for (let i = 0; i < 2; i++) h.agent["failedSteps"].remember(work.objective, describeStep(FETCH.step), key, "blocked", "", h.runtime.snapshot.position, { inWindow: null });
   const workAnswer = h.hold();
   const eventAnswer = h.hold();
   // Content send-backs and format repairs have separate budgets: exhaust all three format attempts.

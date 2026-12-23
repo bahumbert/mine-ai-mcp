@@ -90,7 +90,7 @@ function surface(overrides: Partial<MineflayerBotSurface>): MineflayerBotSurface
     stopDigging: () => undefined,
     placementObstacle: () => null,
     placeBlock: async () => undefined,
-    activateBlock: async () => undefined,
+    sendBlockUse: () => undefined,
     on: () => undefined,
     off: () => undefined,
     ...overrides,

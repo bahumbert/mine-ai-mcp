@@ -43,7 +43,7 @@ for (const tps of RATES) {
     assert.match(failure(result), /^\[BED_OUT_OF_REACH_BY_DAY\] /);
     assert.match(failure(result), /It is day, so no one sleeps; you carry no bed and none is within reach\./);
     assert.match(failure(result), /The nearest free bed stands at 12,64,0, 12\.0 blocks away and at your height\./);
-    assert.match(failure(result), /Your respawn point is unchanged\. At night, or in a thunderstorm, this call walks to the nearest free bed itself\. By day, go there and call sleep again: it then sets that bed as your respawn point, or takes it back if sleep itself placed it outside a protected region\.$/);
+    assert.match(failure(result), /Your respawn point is unchanged\. At night, or in a thunderstorm, this call walks to the nearest free bed itself\. By day, go there and call sleep again: it then sets that bed as your respawn point, or takes it back if sleep itself placed it outside every safe zone\.$/);
   });
 }
 
@@ -91,7 +91,7 @@ for (const [timeOfDay, walks] of [[BEDTIME_START_TICK - 1, false], [BEDTIME_STAR
   });
 }
 
-// The line is `approachBed`'s own: a bed within 3.2 blocks is used with no walk, one farther needs it (BED_USE_DISTANCE).
+// The line is `approachBed`'s own: a bed within 3.2 blocks and in sight is used with no walk, one farther needs it (BED_USE_DISTANCE).
 // A day thunderstorm walks too: the `bed-walk.test.ts` rows run it at both rates.
 for (const [footX, used] of [[3, true], [4, false]] as const) {
   test(`by day a free bed ${footX} blocks off is ${used ? "used from where the bot stands" : "named, not walked to"}`, async () => {

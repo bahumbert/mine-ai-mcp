@@ -1,13 +1,16 @@
 import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
-import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, pensLine } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
 import { unfinishedName } from "./building/house-facts.ts";
+import { PEN_SIZES } from "./building/pen.ts";
+import { penBillCounts } from "./building/pen-parts.ts";
 import type { CheapHouse } from "./building/materials.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
-import type { KnownFarm } from "./memory.ts";
-import { describeNearTend, ripeInNearMinutes, type Near } from "./farming/growth.ts";
+import { carriesFamily } from "./inventory-room.ts";
+import type { KnownFarm, KnownPen } from "./memory.ts";
+import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -64,6 +67,10 @@ export interface OpportunityFacts {
     readonly roles: readonly { readonly role: BlockRole; readonly block: string; readonly own: string }[];
     readonly shortfall: readonly Shortfall[];
   } | null;
+  /** Whether she has a pen made, whether an animal is listed near, and whether she has a home record (the pen skill needs it); absent for a caller that does not look it up. */
+  readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean };
+  /** Her pen notes with their last census (plan 2026-12-14-animal-farm-herd e4, 2026-12-21-several-pens D2): none or absent, no pen line; one line for all. */
+  readonly penNotes?: readonly KnownPen[];
   /** What partners in reach said they need and she carries, newest first (relations/trading.ts `heardNeeds`). */
   readonly heardNeeds?: readonly { readonly partner: string; readonly item: string; readonly carried: number; readonly saidAt: number }[];
   /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
@@ -72,7 +79,7 @@ export interface OpportunityFacts {
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
 export const MAX_OPPORTUNITIES = HINTS.lines;
-/** Fallback while no pace is measured (spec 2026-11-07-p4-08b-crops, open choice 3); measured r35 growth: reports/2026-11-08-p4-08b-crop-growth.md. */
+/** Fallback while no estimate is usable (spec 2026-11-07-p4-08b-crops, open choice 3). */
 const FARM_RECHECK_MINUTES = 20;
 
 const TRADE_PARTNERS_SHOWN = 3;
@@ -111,24 +118,24 @@ function where(farm: KnownFarm, facts: OpportunityFacts): string {
   return `your ${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}, ${away} blocks away,`;
 }
 
-/** Farms with ripe crops observed, a ripe estimate from near time, or the no-pace fallback. */
+/** Farms with ripe crops observed, a due estimate, or no usable estimate after the fallback interval. */
 function farmsToHarvest(facts: OpportunityFacts): Opportunity[] {
   return facts.farms.flatMap((farm) => farmToHarvest(farm, facts));
 }
 
-/** One farm worth checking, using its observed ripe cells or measured growth; no pace keeps the old fallback. */
+/** One farm worth checking, using observed ripe cells or a fresh first-ripe estimate. */
 function farmToHarvest(farm: KnownFarm, facts: OpportunityFacts): Opportunity[] {
   const minutes = minutesSince(farm.tendedAt, facts.now);
   const near = facts.nearMinutes?.(farm) ?? null;
-  const remaining = ripeInNearMinutes(farm, near);
-  const estimatedRipe = remaining !== null && remaining <= 0;
-  if (farm.state.ripe === 0 && !estimatedRipe && (farm.pace !== undefined || minutes < FARM_RECHECK_MINUTES)) return [];
+  const usable = farm.firstRipeIn !== undefined && farm.paceFresh !== false && near !== null;
+  const estimatedRipe = usable && near.near >= farm.firstRipeIn;
+  if (farm.state.ripe === 0 && !estimatedRipe && (usable || minutes < FARM_RECHECK_MINUTES)) return [];
   const distance = Math.round(Math.hypot(farm.centre.x - facts.snapshot.position.x, farm.centre.z - facts.snapshot.position.z));
   const shortWhere = `your ${farm.crop} farm ${distance} blocks away`;
-  if (estimatedRipe) return [{ activities: ["farming"], text: `${shortWhere}: ripe by now at seen pace (${describeNearTend(farm, minutes, near)})` }];
-  if (farm.pace !== undefined) return [{ activities: ["farming"], text: `${shortWhere} was tended ${minutes} min ago (${farm.state.ripe} ripe then; ${describeNearTend(farm, minutes, near)})` }];
+  if (farm.state.ripe === 0 && estimatedRipe) return [{ activities: ["farming"], text: `${shortWhere}: first crops should be ripe by now (${describeTend(farm, minutes)})` }];
   const { stage, ripeAge } = farm.state;
-  if (stage !== undefined && ripeAge !== undefined) return [{ activities: ["farming"], text: `${shortWhere} was tended ${minutes} min ago (${farm.state.ripe} ripe then; stage ${stage.toFixed(1)} of ${ripeAge}; no pace known yet)` }];
+  const stagePart = stage !== undefined && ripeAge !== undefined ? `; stage ${stage.toFixed(1)}/${ripeAge}` : "";
+  if (farm.state.ripe > 0 || stagePart !== "") return [{ activities: ["farming"], text: `${shortWhere} was tended ${minutes} min ago (${farm.state.ripe} ripe then${stagePart})` }];
   return [{ activities: ["farming"], text: `${where(farm, facts)} was tended ${minutes} min ago (${farm.state.ripe} ripe then)` }];
 }
 
@@ -146,14 +153,38 @@ function farmsToSow(facts: OpportunityFacts): Opportunity[] {
  * was refused, and some never tried one.
  */
 function noFarm(facts: OpportunityFacts): Opportunity[] {
-  if (facts.farms.length > 0) return [];
+  if (!facts.ownHome || facts.farms.length > 0) return [];
   const inventory = facts.snapshot.inventory;
   const missing = [
-    ...(inventory.some((stack) => stack.name.endsWith("_hoe")) ? [] : ["no hoe"]),
+    ...(carriesFamily(inventory, "hoe") ? [] : ["no hoe"]),
     ...(inventory.some((stack) => stack.name === "bucket" || stack.name === "water_bucket") ? [] : ["no bucket"]),
   ];
   const carried = missing.length === 0 ? "" : `; you carry ${missing.join(", ")}`;
   return [{ activities: ["farming"], text: `you have no farm yet: a new one takes a hoe, a bucket for its water and seeds to plant (wheat_seeds come from breaking grass)${carried}; get_items fetches what is missing, then farm` }];
+}
+
+/**
+ * The size the no-pen hint names: the smallest size a bring can use (`PEN_SIZES.min`, the lead rule's minimum; owner 2026-12-19,
+ * O12 (a) with (b): 22 fences and 2 fence gates; the hint only shows one size). Plan 2026-12-19 animal-farm-capture-a2 b0,
+ * plan 2026-12-14 animal-farm-pen-a6 p2.
+ */
+const PEN_HINT_SIZE = PEN_SIZES.min;
+
+/**
+ * No pen, an animal near and a house of her own (plan 2026-12-14-animal-farm-pen a8): the hint pen's fences, from the
+ * pen geometry, and its two gates. Shelter alone offers nothing (the owner's house rule).
+ */
+function noPen(facts: OpportunityFacts): Opportunity[] {
+  const pen = facts.pen;
+  if (!facts.ownHome || pen === undefined || pen.made || !pen.animalNear || !pen.home) return [];
+  const bill = penBillCounts(PEN_HINT_SIZE);
+  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${bill.fences} fences and ${bill.gates} fence gates` }];
+}
+
+/** Her pens and their last census, read from her notes (plan 2026-12-14-animal-farm-herd e4): one hint for all of them, none with no pen note. */
+function penCensus(facts: OpportunityFacts): Opportunity[] {
+  const text = pensLine(facts.penNotes ?? [], facts.snapshot.position, facts.now, facts.snapshot.dimension);
+  return text === null ? [] : [{ activities: ["ranching"], text }];
 }
 
 function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
@@ -223,7 +254,7 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
   // What a trade could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
   const trade = [tradeNeeds, offersAsked].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm].flatMap((finder) => finder(facts));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...trade, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }

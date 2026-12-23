@@ -23,6 +23,10 @@ function containerOf(harness: ReturnType<typeof createFakeBot>) {
     set contents(stacks: readonly ContainerStack[]) {
       windows.setContainerStacks(CELL, stacks);
     },
+    /** The bot used the block (`block_place` written), the packet after which the fake server opens the window: false for a refused use. */
+    get opened(): boolean {
+      return server.packets.some(({ name }) => name === "block_place");
+    },
     /** The window was closed by the bot (`close_window` written). */
     get closed(): boolean {
       return server.packets.some(({ name }) => name === "close_window");
@@ -39,11 +43,13 @@ function testBot(
   blockName: string,
   contents: readonly ContainerStack[] | number,
   carried: Readonly<Record<string, number>> = { cobblestone: 10 },
+  cells: Readonly<Record<string, string>> = {},
+  position: Vec3 = new Vec3(0, 64, 0),
 ) {
   const harness = createFakeBot({
     username: "StorageBot",
-    position: new Vec3(0, 64, 0),
-    cells: { [CELL]: blockName },
+    position,
+    cells: { [CELL]: blockName, ...cells },
     carried,
     containers: { [CELL]: {} },
   });
@@ -66,10 +72,20 @@ export function scene(
     block = "chest",
     contents = 0,
     carried,
-  }: { block?: string; contents?: readonly ContainerStack[] | number; carried?: Readonly<Record<string, number>> } = {},
+    cells,
+    position,
+  }: {
+    block?: string;
+    contents?: readonly ContainerStack[] | number;
+    carried?: Readonly<Record<string, number>>;
+    /** Other cells of the world, by `"x,y,z"` (a wall, a second chest), beside the container at `CELL`. */
+    cells?: Readonly<Record<string, string>>;
+    /** The bot's feet; the bot stands at the origin when omitted. */
+    position?: Vec3;
+  } = {},
 ) {
   const data = temporaryBotData({ closeAfter: t });
-  const { harness, container } = testBot(block, contents, carried);
+  const { harness, container } = testBot(block, contents, carried, cells, position);
   const { bot, inventory, clock } = harness;
   /** A call of the action, run on the fake clock until it ends, with the server's last answer (the close) delivered. */
   const settled = async <T>(call: Promise<T>): Promise<T> => {

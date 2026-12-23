@@ -182,7 +182,33 @@ const itemFamiliesStep: MigrationStep = {
   },
 };
 
-export const BOT_DATA_STEPS: readonly MigrationStep[] = [baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep];
+/**
+ * Adds a column an older database lacks, keeping every row: the column is nullable with no default, so the rows read NULL
+ * ("not known") until the runtime writes them again. A fresh database has no such table yet: the schema script creates it.
+ */
+function addColumnWhenMissing(database: DatabaseSync, table: string, column: string, definition: string): void {
+  if (tableMissingColumn(database, table, column)) database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+/**
+ * The plot columns of `protected_regions` (land plots, ADR-035). A file that ran steps 1 to 4 before them (`user_version`
+ * 4) lacks them. A file of the land-plot line that never had a version (`user_version` 0) already holds them and reaches
+ * this step through steps 1 to 4: nothing is added then. The rows stay: a region stored before the plots reads as a
+ * plain box that is its own land.
+ */
+const landPlotsStep: MigrationStep = {
+  version: 5,
+  name: "land-plots",
+  up(database) {
+    addColumnWhenMissing(database, "protected_regions", "plot_kind", "TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen'))");
+    addColumnWhenMissing(database, "protected_regions", "centre_x", "INTEGER");
+    addColumnWhenMissing(database, "protected_regions", "centre_y", "INTEGER");
+    addColumnWhenMissing(database, "protected_regions", "centre_z", "INTEGER");
+    addColumnWhenMissing(database, "protected_regions", "land_id", "INTEGER");
+  },
+};
+
+export const BOT_DATA_STEPS: readonly MigrationStep[] = [baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep, landPlotsStep];
 
 /** Whether the table exists and lacks the column. */
 function tableMissingColumn(database: DatabaseSync, table: string, column: string): boolean {

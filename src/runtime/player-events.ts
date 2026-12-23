@@ -1,5 +1,5 @@
 import type { Bot, BotEvents } from "mineflayer";
-import { guardObservedWrite, recordEvent, type PlayerDeathContext, type SqlBotData } from "../bot-data/index.js";
+import { guardObservedWrite, recordEvent, type BotDataPoster, type PlayerDeathContext } from "../bot-data/index.js";
 import { describeDeathContext } from "../bot-data/death-context-text.js";
 import { isChatCommandLine, type ChatCommandRing } from "./chat-commands.js";
 import { damageSourceEntity } from "./damage-source.js";
@@ -51,7 +51,7 @@ type ChatCommands = { readonly prefix: string; readonly ring: ChatCommandRing };
  */
 export function observePlayerEvents(
   bot: Bot,
-  data: SqlBotData,
+  data: BotDataPoster,
   cancelForegroundAction: CancelForegroundAction,
   commands?: ChatCommands,
 ): () => void {
@@ -98,7 +98,7 @@ export function observePlayerEvents(
 }
 
 /** Records public talk and whispers, the bot's own included, heard by vanilla chat or Localized Chat; returns the stop. */
-function observeChat(bot: Bot, data: SqlBotData, guarded: GuardedWrite, commands: ChatCommands | undefined): () => void {
+function observeChat(bot: Bot, data: BotDataPoster, guarded: GuardedWrite, commands: ChatCommands | undefined): () => void {
   const recordMessage = (channel: "chat" | "whisper", username: string, message: string, distance?: number) => {
     const direction = username.toLowerCase() === bot.username.toLowerCase() ? "outgoing" : "incoming";
     if (direction === "incoming" && commands && isChatCommandLine(message, commands.prefix)) {
@@ -171,7 +171,7 @@ function hostilesBeside(bot: Bot): string[] {
 }
 
 /** Records each hit a player (by hand or by arrow) lands on the bot as `hurt_by`; mobs, the environment and self-damage record nothing; returns the stop. */
-function observeHurts(bot: Bot, data: SqlBotData, guarded: GuardedWrite): () => void {
+function observeHurts(bot: Bot, data: BotDataPoster, guarded: GuardedWrite): () => void {
   const onDamage = (packet: DamagePacket) => {
     if (packet.entityId !== bot.entity?.id) return;
     const cause = damageSourceEntity(bot, packet.sourceCauseId ?? 0)?.entity;
@@ -203,7 +203,7 @@ function observeHurts(bot: Bot, data: SqlBotData, guarded: GuardedWrite): () => 
  * The three listeners of one death: `health` keeps the last alive reading, the cause packet (which arrives while the gear
  * is still on) names the cause and reads the state, and `death` records both and cancels the foreground action.
  */
-function deathListeners(bot: Bot, data: SqlBotData, cancelForegroundAction: CancelForegroundAction, guarded: GuardedWrite) {
+function deathListeners(bot: Bot, data: BotDataPoster, cancelForegroundAction: CancelForegroundAction, guarded: GuardedWrite) {
   let lastDeathMessage: string | null = null;
   let lastAlive: LastAliveReading | null = null;
   let contextAtCause: PlayerDeathContext | undefined;
@@ -266,7 +266,7 @@ function readDeathContextSafely(bot: Bot, lastAlive: LastAliveReading | null): P
 /** The context is read by the caller before this cancels; the action is cancelled before the event is written, so a failing write cannot keep the dead bot working. */
 function recordPlayerDeath(
   bot: Bot,
-  data: SqlBotData,
+  data: BotDataPoster,
   cause: string | null,
   context: PlayerDeathContext | undefined,
   worldAge: number | undefined,
@@ -294,7 +294,7 @@ function recordPlayerDeath(
   );
 }
 
-function recordDimensionArrival(bot: Bot, data: SqlBotData, from: string, to: string, guarded: GuardedWrite): void {
+function recordDimensionArrival(bot: Bot, data: BotDataPoster, from: string, to: string, guarded: GuardedWrite): void {
   const position = {
     x: bot.entity.position.x,
     y: bot.entity.position.y,

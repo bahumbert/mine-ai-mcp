@@ -1,0 +1,632 @@
+{
+  "anselm.json": {
+    "loves": [
+      "caring"
+    ],
+    "likes": [
+      "crafting"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "exploring"
+    ]
+  },
+  "ayla.json": {
+    "loves": [
+      "farming"
+    ],
+    "likes": [
+      "building"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "mining"
+    ]
+  },
+  "brea.json": {
+    "loves": [
+      "farming"
+    ],
+    "likes": [
+      "cooking"
+    ],
+    "dislikes": [
+      "terraforming"
+    ],
+    "hates": [
+      "mob_combat"
+    ]
+  },
+  "bruno.json": {
+    "loves": [
+      "digging"
+    ],
+    "likes": [
+      "mining"
+    ],
+    "dislikes": [
+      "farming"
+    ],
+    "hates": [
+      "exploring"
+    ]
+  },
+  "cleo.json": {
+    "loves": [
+      "exploring"
+    ],
+    "likes": [
+      "building"
+    ],
+    "dislikes": [
+      "farming"
+    ],
+    "hates": [
+      "digging"
+    ]
+  },
+  "dara.json": {
+    "loves": [
+      "cooking"
+    ],
+    "likes": [
+      "farming"
+    ],
+    "dislikes": [
+      "mining"
+    ],
+    "hates": [
+      "mob_combat"
+    ]
+  },
+  "dirk.json": {
+    "loves": [
+      "mining"
+    ],
+    "likes": [
+      "storing"
+    ],
+    "dislikes": [
+      "building"
+    ],
+    "hates": [
+      "foraging"
+    ]
+  },
+  "egon.json": {
+    "loves": [
+      "hunting"
+    ],
+    "likes": [
+      "woodcutting"
+    ],
+    "dislikes": [
+      "crafting"
+    ],
+    "hates": [
+      "storing"
+    ]
+  },
+  "elsa.json": {
+    "loves": [
+      "building"
+    ],
+    "likes": [
+      "terraforming"
+    ],
+    "dislikes": [
+      "mining"
+    ],
+    "hates": [
+      "hunting"
+    ]
+  },
+  "finn.json": {
+    "loves": [
+      "mining"
+    ],
+    "likes": [
+      "crafting"
+    ],
+    "dislikes": [
+      "woodcutting"
+    ],
+    "hates": [
+      "caring"
+    ]
+  },
+  "freya.json": {
+    "loves": [
+      "terraforming"
+    ],
+    "likes": [
+      "woodcutting"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "cooking"
+    ]
+  },
+  "gus.json": {
+    "loves": [
+      "hunting"
+    ],
+    "likes": [
+      "exploring"
+    ],
+    "dislikes": [
+      "crafting"
+    ],
+    "hates": [
+      "terraforming"
+    ]
+  },
+  "hana.json": {
+    "loves": [
+      "farming"
+    ],
+    "likes": [
+      "cooking"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "digging"
+    ]
+  },
+  "hugo.json": {
+    "loves": [
+      "building"
+    ],
+    "likes": [
+      "crafting"
+    ],
+    "dislikes": [
+      "exploring"
+    ],
+    "hates": [
+      "hunting"
+    ]
+  },
+  "ines.json": {
+    "loves": [
+      "terraforming"
+    ],
+    "likes": [
+      "building"
+    ],
+    "dislikes": [
+      "hunting"
+    ],
+    "hates": [
+      "cooking"
+    ]
+  },
+  "iris.json": {
+    "loves": [
+      "crafting"
+    ],
+    "likes": [
+      "cooking"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "mining"
+    ]
+  },
+  "ivan.json": {
+    "loves": [
+      "building"
+    ],
+    "likes": [
+      "woodcutting"
+    ],
+    "dislikes": [
+      "cooking"
+    ],
+    "hates": [
+      "storing"
+    ]
+  },
+  "jonas.json": {
+    "loves": [
+      "digging"
+    ],
+    "likes": [
+      "mining"
+    ],
+    "dislikes": [
+      "foraging"
+    ],
+    "hates": [
+      "crafting"
+    ]
+  },
+  "karl.json": {
+    "loves": [
+      "mob_combat"
+    ],
+    "likes": [
+      "mining"
+    ],
+    "dislikes": [
+      "storing"
+    ],
+    "hates": [
+      "foraging"
+    ]
+  },
+  "kenji.json": {
+    "loves": [
+      "exploring"
+    ],
+    "likes": [
+      "woodcutting"
+    ],
+    "dislikes": [
+      "digging"
+    ],
+    "hates": [
+      "farming"
+    ]
+  },
+  "lena.json": {
+    "loves": [
+      "hunting"
+    ],
+    "likes": [
+      "mob_combat"
+    ],
+    "dislikes": [
+      "building"
+    ],
+    "hates": [
+      "caring"
+    ]
+  },
+  "luna.json": {
+    "loves": [
+      "foraging"
+    ],
+    "likes": [
+      "exploring"
+    ],
+    "dislikes": [
+      "mining"
+    ],
+    "hates": [
+      "mob_combat"
+    ]
+  },
+  "mako.json": {
+    "loves": [
+      "mob_combat"
+    ],
+    "likes": [
+      "hunting"
+    ],
+    "dislikes": [
+      "farming"
+    ],
+    "hates": [
+      "cooking"
+    ]
+  },
+  "maya.json": {
+    "loves": [
+      "foraging"
+    ],
+    "likes": [
+      "farming"
+    ],
+    "dislikes": [
+      "mining"
+    ],
+    "hates": [
+      "digging"
+    ]
+  },
+  "milo.json": {
+    "loves": [
+      "farming"
+    ],
+    "likes": [
+      "foraging"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "mining"
+    ]
+  },
+  "mira.json": {
+    "loves": [
+      "caring"
+    ],
+    "likes": [
+      "farming"
+    ],
+    "dislikes": [
+      "mining"
+    ],
+    "hates": [
+      "mob_combat"
+    ]
+  },
+  "nia.json": {
+    "loves": [
+      "cooking"
+    ],
+    "likes": [
+      "hunting"
+    ],
+    "dislikes": [
+      "digging"
+    ],
+    "hates": [
+      "exploring"
+    ]
+  },
+  "nora.json": {
+    "loves": [
+      "caring"
+    ],
+    "likes": [
+      "hunting"
+    ],
+    "dislikes": [
+      "mining"
+    ],
+    "hates": [
+      "exploring"
+    ]
+  },
+  "oskar.json": {
+    "loves": [
+      "crafting"
+    ],
+    "likes": [
+      "storing"
+    ],
+    "dislikes": [
+      "hunting"
+    ],
+    "hates": [
+      "digging"
+    ]
+  },
+  "otto.json": {
+    "loves": [
+      "woodcutting"
+    ],
+    "likes": [
+      "crafting"
+    ],
+    "dislikes": [
+      "exploring"
+    ],
+    "hates": [
+      "terraforming"
+    ]
+  },
+  "pavel.json": {
+    "loves": [
+      "crafting"
+    ],
+    "likes": [
+      "mining"
+    ],
+    "dislikes": [
+      "farming"
+    ],
+    "hates": [
+      "exploring"
+    ]
+  },
+  "pia.json": {
+    "loves": [
+      "exploring"
+    ],
+    "likes": [
+      "foraging"
+    ],
+    "dislikes": [
+      "building"
+    ],
+    "hates": [
+      "digging"
+    ]
+  },
+  "ravi.json": {
+    "loves": [
+      "exploring"
+    ],
+    "likes": [
+      "mining"
+    ],
+    "dislikes": [
+      "storing"
+    ],
+    "hates": [
+      "farming"
+    ]
+  },
+  "rosa.json": {
+    "loves": [
+      "foraging"
+    ],
+    "likes": [
+      "cooking"
+    ],
+    "dislikes": [
+      "digging"
+    ],
+    "hates": [
+      "mob_combat"
+    ]
+  },
+  "rurik.json": {
+    "loves": [
+      "hunting"
+    ],
+    "likes": [
+      "mob_combat"
+    ],
+    "dislikes": [
+      "cooking"
+    ],
+    "hates": [
+      "building"
+    ]
+  },
+  "sana.json": {
+    "loves": [
+      "woodcutting"
+    ],
+    "likes": [
+      "foraging"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "mining"
+    ]
+  },
+  "sven.json": {
+    "loves": [
+      "woodcutting"
+    ],
+    "likes": [
+      "hunting"
+    ],
+    "dislikes": [
+      "mining"
+    ],
+    "hates": [
+      "storing"
+    ]
+  },
+  "tariq.json": {
+    "loves": [
+      "digging"
+    ],
+    "likes": [
+      "building"
+    ],
+    "dislikes": [
+      "hunting"
+    ],
+    "hates": [
+      "foraging"
+    ]
+  },
+  "tess.json": {
+    "loves": [
+      "crafting"
+    ],
+    "likes": [
+      "storing"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "farming"
+    ]
+  },
+  "theo.json": {
+    "loves": [
+      "terraforming"
+    ],
+    "likes": [
+      "building"
+    ],
+    "dislikes": [
+      "hunting"
+    ],
+    "hates": [
+      "woodcutting"
+    ]
+  },
+  "tom.json": {
+    "loves": [
+      "building"
+    ],
+    "likes": [
+      "woodcutting"
+    ],
+    "dislikes": [
+      "exploring"
+    ],
+    "hates": [
+      "mob_combat"
+    ]
+  },
+  "vex.json": {
+    "loves": [
+      "mining"
+    ],
+    "likes": [
+      "exploring"
+    ],
+    "dislikes": [
+      "building"
+    ],
+    "hates": [
+      "caring"
+    ]
+  },
+  "wren.json": {
+    "loves": [
+      "exploring"
+    ],
+    "likes": [
+      "storing"
+    ],
+    "dislikes": [
+      "mob_combat"
+    ],
+    "hates": [
+      "mining"
+    ]
+  },
+  "yuki.json": {
+    "loves": [
+      "farming"
+    ],
+    "likes": [
+      "crafting"
+    ],
+    "dislikes": [
+      "exploring"
+    ],
+    "hates": [
+      "digging"
+    ]
+  },
+  "zora.json": {
+    "loves": [
+      "mining"
+    ],
+    "likes": [
+      "digging"
+    ],
+    "dislikes": [
+      "farming"
+    ],
+    "hates": [
+      "woodcutting"
+    ]
+  }
+}

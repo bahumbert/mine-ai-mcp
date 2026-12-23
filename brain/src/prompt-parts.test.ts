@@ -3,14 +3,15 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { MindTier } from "./brain-log.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import { withPlace } from "./chat-place.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { ACTIVITIES } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
@@ -19,6 +20,9 @@ import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client
 import type { NearbyMob } from "./status-snapshot.ts";
 import type { MobKind } from "#src/actions/view-status/contract.js";
 import { StayWatch } from "./agent/stay.ts";
+import type { BreedFood } from "./agent/game-facts.ts";
+import type { PenBill } from "./building/pen-parts.ts";
+import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -27,6 +31,21 @@ const part = (parts: readonly PromptPart[], key: string): PromptPart => {
   return found;
 };
 const unlimited = (parts: readonly PromptPart[], tier: MindTier) => fitPrompt("", parts, SHRINK_ORDER[tier], Number.POSITIVE_INFINITY, 3.4);
+
+test("the work turn's objective line drops the code's place words once the order has built, for each form of them, and keeps them until then (plan 2026-12-22-one-farm-per-order a2 Task a2-4)", () => {
+  const order = "make a wheat farm";
+  const seen = chatP50();
+  const unseen = { ...seen, snapshot: { ...seen.snapshot, players: [] } };
+  for (const [place, input] of [["you", seen], ["home", seen], ["speaker", seen], ["speaker", unseen]] as const) {
+    const text = withPlace(order, place, input);
+    assert.notEqual(text, order, `${place}: the code wrote a place`);
+    const objective = { text, requester: "Steve", purpose: null, placeClause: text.slice(order.length) };
+    const line = (built?: boolean) => part(workParts({ ...workP50(), objective, ...(built !== undefined && { built }) }), "objective").render(0);
+    assert.equal(line(true), `Objective (asked by Steve): ${JSON.stringify(order)}`, place);
+    assert.equal(line(false), `Objective (asked by Steve): ${JSON.stringify(text)}`, place);
+    assert.equal(line(), line(false), place);
+  }
+});
 
 test("the stay is absent before its threshold and present and shrinkable in both tiers afterwards", () => {
   const tried = Array.from({ length: 7 }, (_, index) => ({ step: `explore ${index}`, count: 7 - index, done: 7 - index, failed: 0, unchanged: 7 - index, lastUnchangedDetail: 'water\n"' + "x".repeat(100), codes: {} }));
@@ -102,7 +121,8 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "claims", "paused", "situation-event", "animals", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["room", "steps", "made", "failures", "players", "areas", "claims", "paused", "pen", "animals", "situation-event", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "claims", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
   assert.equal(part(workParts({ ...workP50(), made: { ...made, doneLabels: ["x".repeat(81)] } }), "made").render(0).endsWith(`"${"x".repeat(79)}…"`), true);
@@ -159,7 +179,7 @@ test("the worst case of every tier fits its budget with the room still reserved"
   for (const persona of [work.persona, goal.persona, chat.persona, narrate.persona]) assert.ok(personaPrompt(persona).length >= 1800);
   const cases: [MindTier, string, readonly PromptPart[]][] = [
     ["chat", chatSystemPrompt(chat.persona, true), chatParts(chat, true)],
-    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true, work.hasHome === true), workParts(work)],
+    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true, work.hasHome === true, true, hasAnimalUses(work), offeredLines(work)), workParts(work)],
     ["goal", goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal)],
     ["narrate", narrateSystemPrompt(narrate.persona), narrateParts(narrate, "news", "tell")],
   ];
@@ -168,6 +188,14 @@ test("the worst case of every tier fits its budget with the room still reserved"
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
     if (tier !== "narrate") assert.match(fitted.text, /Places claimed by signs/u, `${tier}: the 200 full claims keep their line`);
   }
+});
+
+test("the pen line follows the home alone: a home with no situation event offers it, no home or a situation event does not (plan 2026-12-19-animal-farm-pen-a4 f4)", () => {
+  const work = workWorst();
+  const noEvent = { ...work, situation: undefined };
+  assert.equal(offeredLines({ ...noEvent, hasHome: true }).pen, true, "a home, no event: the line");
+  assert.equal(offeredLines({ ...noEvent, hasHome: false }).pen, false, "no home: no line");
+  assert.equal(offeredLines({ ...work, hasHome: true }).pen, false, "a home with a situation event: no line");
 });
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
@@ -286,12 +314,151 @@ test("with only a villager and a zombie in sight, no line starts with Animals", 
   assert.ok(!text.split("\n").some((line) => line.startsWith("- Animals")));
 });
 
-test("the animals line shrinks at its bounds: level 1 shows 3, level 2 shows 1", () => {
-  assert.equal(animalsLine(animals(3), 1), "- Animals nearby: 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away.");
-  assert.ok(animalsLine(animals(4), 1).endsWith(", and 1 more."));
-  assert.ok(animalsLine(animals(5), 1).endsWith(", and 2 more."));
-  assert.equal(animalsLine(animals(1), 2), "- Animals nearby: 1 animal_1 1 blocks away.");
-  assert.ok(animalsLine(animals(5), 2).endsWith(", and 4 more."));
+test("the animals line shrinks at its bounds: level 2 shows 3, level 3 shows 1", () => {
+  assert.equal(animalsLine(animals(3), 2), "- Animals nearby: 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away.");
+  assert.ok(animalsLine(animals(4), 2).endsWith(", and 1 more."));
+  assert.ok(animalsLine(animals(5), 2).endsWith(", and 2 more."));
+  assert.equal(animalsLine(animals(1), 3), "- Animals nearby: 1 animal_1 1 blocks away.");
+  assert.ok(animalsLine(animals(5), 3).endsWith(", and 4 more."));
+});
+
+const SHEEP_USE = "mutton: you carry no food; white_wool: 3 more for a bed";
+const withUses = (mobs: readonly NearbyMob[], animalUses: Readonly<Record<string, string>>): readonly PromptPart[] => workParts({ ...workWithMobs(mobs), animalUses });
+
+test("the animals line says what each animal gives that the bot lacks, animals with a use first", () => {
+  const mobs = [mob("cow", "animal", 3, 14.4), mob("sheep", "animal", 3, 14.2)];
+  assert.equal(part(withUses(mobs, { sheep: SHEEP_USE }), "animals").render(0), `- Animals nearby: 3 sheep 14 blocks away (${SHEEP_USE}), 3 cow 14 blocks away.`);
+  assert.equal(part(withUses(mobs, {}), "animals").render(0), "- Animals nearby: 3 cow 14 blocks away, 3 sheep 14 blocks away.", "no use: today's line");
+  assert.equal(animalsLine(mobs, 0), part(workParts({ ...workWithMobs(mobs), animalUses: {} }), "animals").render(0), "an empty record is no record");
+});
+
+test("the animals line keeps the use of the animals it still shows when it shrinks, the useful ones first", () => {
+  const mobs = [...animals(4), mob("sheep", "animal", 2, 30)];
+  const shown = part(withUses(mobs, { sheep: SHEEP_USE }), "animals");
+  assert.equal(shown.render(2), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, and 2 more.`);
+  assert.equal(shown.render(3), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), and 4 more.`);
+});
+
+test("the animals line shows a young count and the food a breedable kind eats, after the words of its uses", () => {
+  const chicken: NearbyMob = { name: "chicken", kind: "animal", hostile: false, count: 3, distance: 14.2, young: 1, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } };
+  assert.equal(part(workParts(workWithMobs([chicken])), "animals").render(0), "- Animals nearby: 3 chicken 14 blocks away (1 young; eats your wheat_seeds).");
+  assert.equal(part(withUses([chicken], { chicken: SHEEP_USE }), "animals").render(0), `- Animals nearby: 3 chicken 14 blocks away (${SHEEP_USE}; 1 young; eats your wheat_seeds).`);
+});
+
+test("the water count stays at every level: level 1 sheds the young and food clauses, never the water, and the first animal shown keeps it at level 3 (pf1)", () => {
+  const sheep: NearbyMob = { name: "sheep", kind: "animal", hostile: false, count: 12, distance: 2, young: 1, inWater: 12, breedable: { food: "wheat", carried: 2, adults: 2 } };
+  const shown = part(workParts(workWithMobs([sheep, ...animals(4)])), "animals");
+  assert.ok(shown.render(0).startsWith("- Animals nearby: 12 sheep 2 blocks away (12 in water; 1 young; eats your wheat), "));
+  assert.ok(shown.render(1).startsWith("- Animals nearby: 12 sheep 2 blocks away (12 in water), "));
+  assert.equal(shown.render(3), "- Animals nearby: 12 sheep 2 blocks away (12 in water), and 4 more.");
+});
+
+test("the young and breedable clauses shed first: level 1 keeps every animal without them", () => {
+  const chicken: NearbyMob = { name: "chicken", kind: "animal", hostile: false, count: 3, distance: 14.2, young: 1, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } };
+  const shed = part(workParts(workWithMobs([chicken])), "animals");
+  assert.equal(shed.render(0), "- Animals nearby: 3 chicken 14 blocks away (1 young; eats your wheat_seeds).");
+  assert.equal(shed.render(1), "- Animals nearby: 3 chicken 14 blocks away.");
+  // Level 1 keeps every animal (more than 3 here: the list cut starts at level 2) and drops every clause.
+  const herd = part(workParts(workWithMobs([chicken, ...animals(4)])), "animals");
+  assert.equal(herd.render(1), "- Animals nearby: 3 chicken 14 blocks away, 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away, 1 animal_4 4 blocks away.");
+});
+
+// The pen part (plan 2026-12-20-ranching-sooner Task 4): the pen bill and the breed lines, shown with a home and no situation event.
+const PEN_BILL: PenBill = { size: 5, fences: 12, gates: 1, carriedFences: 0, carriedGates: 0, largest: null };
+const COW_BREED: BreedFood = { animal: "cow", adults: 2, where: "pen", pen: "cow", food: "wheat", others: 0, carried: 0 };
+const SHEEP_BREED: BreedFood = { animal: "sheep", adults: 3, where: "near", pen: null, food: "wheat", others: 5, carried: 1 };
+const withPen = (input: WorkInput): WorkInput => ({ ...input, hasHome: true, penBill: PEN_BILL, breedFood: [COW_BREED, SHEEP_BREED] });
+const penText = (input: WorkInput, level: number): string => part(workParts(input), "pen").render(level);
+const BILL_TEXT = "- Pen: you have no pen; the smallest that takes animals, size 5, takes 12 fences and 1 fence gates (each of one kind of the game's fences and fence_gates); you carry 0 fences and 0 fence gates: get_items fetches the rest, then pen build.";
+const SHORT_BILL_TEXT = "- Pen: none; size 5 takes 12 fences and 1 fence gates; you carry 0 and 0.";
+const COW_TEXT = '- Breeding: 2 grown cow in your cow pen breed on wheat (you carry 0; 2 feed a pair): get_items wheat, then breed "in":"pen".';
+const SHEEP_TEXT = "- Breeding: 3 grown sheep near your pen breed on wheat or 5 other foods (you carry 1; 2 feed a pair): get_items wheat, then breed.";
+
+test("the pen part shows with a home and no situation event, and never with no home or with a situation event (plan 2026-12-20-ranching-sooner Task 4)", () => {
+  assert.notEqual(penText(withPen(workP50()), 0), "", "a home, an order: the part");
+  assert.equal(penText({ ...withPen(workP50()), hasHome: false }, 0), "", "no home: no part");
+  assert.equal(penText(withPen(workWorst()), 0), "", "a situation event: no part");
+});
+
+test("the pen part's level 0 is the bill then one breed line per kind; level 1 keeps the short bill and the first breed line", () => {
+  assert.equal(penText(withPen(workP50()), 0), [BILL_TEXT, COW_TEXT, SHEEP_TEXT].join("\n"));
+  assert.equal(penText(withPen(workP50()), 1), [SHORT_BILL_TEXT, COW_TEXT].join("\n"));
+  assert.equal(part(workParts(withPen(workP50())), "pen").maxLevel, 1);
+});
+
+test("the pen form's breed line fetches the food only when it is short: BREED_FOOD_MIN - 1 carried says get_items, BREED_FOOD_MIN and 16 say breed \"in\":\"pen\" alone", () => {
+  const cowCarrying = (carried: number): BreedFood => ({ ...COW_BREED, carried });
+  const lineWith = (carried: number): string => penText({ ...withPen(workP50()), breedFood: [cowCarrying(carried)] }, 0).split("\n").at(-1) ?? "";
+  assert.match(lineWith(BREED_FOOD_MIN - 1), /\(you carry 1; 2 feed a pair\): get_items wheat, then breed "in":"pen"\.$/u, "one short: fetch, then breed");
+  assert.match(lineWith(BREED_FOOD_MIN), /\(you carry 2; 2 feed a pair\): breed "in":"pen"\.$/u, "the feed a pair carried: no fetch");
+  assert.match(lineWith(16), /\(you carry 16; 2 feed a pair\): breed "in":"pen"\.$/u, "16 carried: no fetch");
+});
+
+test("the pen part with no bill (a pen stands, or the kinds are unread) shows the breed lines only; no breed line and no bill: no part", () => {
+  assert.equal(penText({ ...withPen(workP50()), penBill: null }, 0), [COW_TEXT, SHEEP_TEXT].join("\n"), "no bill line");
+  assert.equal(penText({ ...withPen(workP50()), breedFood: [] }, 0), BILL_TEXT, "no breed line");
+  assert.equal(penText({ ...withPen(workP50()), penBill: null, breedFood: [] }, 0), "", "nothing to say");
+});
+
+test("the farm form of the breed line: a food a crop feeds, fewer than BREED_FOOD_MIN carried, says the farm step and never get_items (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2)", () => {
+  const lastLine = (breed: BreedFood): string => penText({ ...withPen(workP50()), breedFood: [breed] }, 0).split("\n").at(-1) ?? "";
+  const WHEAT_GROWS = { crop: "wheat", seed: "wheat_seeds" };
+  assert.equal(
+    lastLine({ ...COW_BREED, grows: WHEAT_GROWS }),
+    '- Breeding: 2 grown cow in your cow pen breed on wheat (you carry 0; 2 feed a pair): wheat is farmed, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, then breed "in":"pen".',
+    "the crop is the food: farmed, in the pen",
+  );
+  assert.equal(
+    lastLine({ ...SHEEP_BREED, carried: 0, grows: { crop: "wheat", seed: "wheat_seeds" }, food: "hay_block", others: 0 }),
+    '- Breeding: 3 grown sheep near your pen breed on hay_block (you carry 0; 2 feed a pair): hay_block is crafted from farmed wheat, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, craft hay_block, then breed.',
+    "the crop is not the food, near: crafted from the crop, no in:pen",
+  );
+  assert.equal(
+    lastLine({ ...COW_BREED, food: "hay_block", grows: WHEAT_GROWS }),
+    '- Breeding: 2 grown cow in your cow pen breed on hay_block (you carry 0; 2 feed a pair): hay_block is crafted from farmed wheat, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, craft hay_block, then breed "in":"pen".',
+    "the crop is not the food, in the pen: the pen's breed in",
+  );
+  assert.doesNotMatch(lastLine({ ...COW_BREED, grows: WHEAT_GROWS }), /get_items/u, "a farm line never says get_items");
+});
+
+test("the farm form's food is kept when BREED_FOOD_MIN or more is carried: the breed line is the unchanged one (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2)", () => {
+  const fed = penText({ ...withPen(workP50()), breedFood: [{ ...COW_BREED, carried: BREED_FOOD_MIN, grows: { crop: "wheat", seed: "wheat_seeds" } }] }, 0).split("\n").at(-1) ?? "";
+  assert.equal(fed, '- Breeding: 2 grown cow in your cow pen breed on wheat (you carry 2; 2 feed a pair): breed "in":"pen".');
+  // A pen for any kind names no kind (plan 2026-12-21-several-pens Task 8, row d): today's words.
+  const anyKind = penText({ ...withPen(workP50()), breedFood: [{ ...COW_BREED, pen: null }] }, 0).split("\n").at(-1) ?? "";
+  assert.equal(anyKind, '- Breeding: 2 grown cow in your pen breed on wheat (you carry 0; 2 feed a pair): get_items wheat, then breed "in":"pen".');
+});
+
+test("the pen part sits after the animals part and the work shrink order sheds it right after paused", () => {
+  const keys = workParts(withPen(workP50())).map((candidate) => candidate.key);
+  assert.equal(keys[keys.indexOf("animals") + 1], "pen");
+});
+
+test("the animals line shows a pen clause after a use, the use first; a situation event keeps the clause out", () => {
+  const clause = "could be penned: they follow wheat";
+  const cows = [mob("cow", "animal", 3, 14.4)];
+  assert.equal(part(workParts({ ...workWithMobs(cows), animalPen: { cow: clause } }), "animals").render(0), `- Animals nearby: 3 cow 14 blocks away (${clause}).`);
+  const sheep = [mob("sheep", "animal", 3, 14.2)];
+  assert.equal(part(workParts({ ...workWithMobs(sheep), animalUses: { sheep: SHEEP_USE }, animalPen: { sheep: clause } }), "animals").render(0), `- Animals nearby: 3 sheep 14 blocks away (${SHEEP_USE}; ${clause}).`);
+  const event = { ...workWithMobs(cows), situation: workWorst().situation, animalPen: { cow: clause } };
+  assert.equal(part(workParts(event), "animals").render(0), "- Animals nearby: 3 cow 14 blocks away.", "a situation event: no clause");
+});
+
+test("a pen clause alone shows no animal rule: the rule follows the animal uses only", () => {
+  const penOnly = { animalUses: {}, animalPen: { cow: "could be penned: they follow wheat" } };
+  assert.equal(hasAnimalUses(penOnly), false, "a pen clause with no use: no rule");
+  assert.equal(hasAnimalUses({ animalUses: { cow: "hunt: 2 beef" } }), true, "a use: the rule");
+});
+
+test("the animals rule is the last rule of the work prompt, given only when the call has uses, and its words are the bench's", () => {
+  const rule = "- An animal nearby that gives what you lack may be hunted first, even when the objective is another one: animals move away, trees and stone stay. Then go on with the objective.\n";
+  const persona = workP50().persona;
+  const plain = workSystemPrompt(persona, false);
+  assert.ok(!plain.includes("may be hunted first"), "no uses: today's rules");
+  assert.equal(workSystemPrompt(persona, false, false, true, false), plain);
+  const ruled = workSystemPrompt(persona, false, false, true, true);
+  assert.ok(ruled.includes(`${rule}Reply with only one JSON object:`), "the rule stands right before the reply line");
+  assert.equal(ruled.replace(rule, ""), plain, "and changes nothing else");
 });
 
 test("the goal user message names no animals", () => {
@@ -314,19 +481,6 @@ test("a refused step stays listed at every level", () => {
   // The latest of the others stay (the list is most recent first), their details cut to 160 characters.
   assert.ok(lines(2).some((line) => line.includes("craft 3 cooked_beef")));
   assert.ok(lines(2).every((line) => line.length < 260));
-});
-
-test("areas are nearest first, the one she stands in first, 10 at most", () => {
-  const input = workP50();
-  // 30 areas along x from 5 on, the bot stands at 0 64 0; areas 17 and 31 both contain it (distance 0): ties by regionId.
-  const areas = Array.from({ length: 30 }, (_, index) => (index + 1 === 17 ? area(17, -3, 8) : area(index + 1, 5 + index * 10, 4)));
-  areas.push(area(31, -2, 6));
-  const text = part(workParts({ ...input, areas }), "areas").render(0);
-  const shown = [...text.matchAll(/#(\d+) /gu)].map((match) => Number(match[1]));
-  assert.equal(shown.length, 10);
-  assert.deepEqual(shown.slice(0, 2), [17, 31], "inside first, ties by regionId");
-  assert.deepEqual(shown.slice(2), [1, 2, 3, 4, 5, 6, 7, 8]);
-  assert.match(text, /; and 21 more, farther away\.$/u);
 });
 
 test("another bot's area names its holder without an id, and offers no release; her own area renders as before", () => {
@@ -429,7 +583,7 @@ test("lately, paused and history have their shrink levels, and the order of ever
   const paused = part(workParts(workWorst()), "paused");
   assert.match(paused.render(1), /objective c.*objective d.*and 2 more/u);
   assert.match(paused.render(2), /objective d.*and 3 more/u);
-  const tiers = { work: workParts(workWorst()), goal: goalParts(goalWorst()), chat: chatParts(chatWorst(), true), narrate: narrateParts(narrateWorst(), "n", "t"), check: orderCheckParts(orderCheckWorst()) };
+  const tiers = { work: workParts({ ...workWorst(), room: ROOM }), goal: goalParts(goalWorst()), chat: chatParts(chatWorst(), true), narrate: narrateParts(narrateWorst(), "n", "t"), check: orderCheckParts(orderCheckWorst()) };
   for (const tier of ["work", "goal", "chat", "narrate", "check"] as const) {
     for (const key of SHRINK_ORDER[tier]) assert.ok(tiers[tier].some((candidate) => candidate.key === key && candidate.maxLevel > 0), `${tier}.${key}`);
   }
@@ -607,7 +761,8 @@ test("fitPrompt reaches the event part when the deficit needs it", () => {
 });
 
 test("a near-budget prompt keeps the event part whole and cuts the earliest steps first", () => {
-  const input = workWorst();
+  // Without the room line, which is shed before the steps (llm-mind-budget.test.ts checks that).
+  const input = { ...workWorst(), room: undefined };
   const parts = workParts(input);
   const whole = fitPrompt("", parts, SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4);
   const fitted = fitPrompt("", parts, SHRINK_ORDER.work, whole.estimated - 1, 3.4);
@@ -651,6 +806,17 @@ for (const deciding of [true, false]) test(`a situation objective is an event (d
   const input = { ...workP50(), situation: nightSituation({ deciding }) };
   const text = fitPrompt("", workParts(input), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text;
   assert.match(text, /Objective \(an event\)/u);
+});
+
+// ---- the last hour's searches (spec 2026-12-16-l6-explore-enough D3) -------------------------------------------------
+
+test("neither prompt has a searches part: the last hour's searches are no prompt fact (owner bench 2026-12-19, plan explore-enough-a1 A3)", () => {
+  assert.equal(workParts(workP50()).some((p) => p.key === "searches"), false, "no work part of the key searches");
+  assert.equal(goalParts(goalP50()).some((p) => p.key === "searches"), false, "no goal part of the key searches");
+  assert.equal(unlimited(workParts(workWorst()), "work").text.includes("Searched by exploring"), false, "the work worst case carries no searches line");
+  assert.equal(unlimited(goalParts(goalWorst()), "goal").text.includes("Searched by exploring"), false, "the goal worst case carries no searches line");
+  assert.equal(unlimited(workParts(workP50()), "work").text, golden("work-p50"), "the work prompt of before, unchanged");
+  assert.equal(unlimited(goalParts(goalP50()), "goal").text, golden("goal-p50"), "the goal prompt of before, unchanged");
 });
 
 // ---- others' sign claims (plan 2026-11-25-sign-claims T5a) ----------------------------------------------------------
@@ -746,4 +912,13 @@ test("narrate news quotes the objective and the detail in every branch, so a lin
   const plain = { persona, objective: "build a hut", history: [] };
   assert.equal(narrateText({ ...plain, outcome: "failed", detail: "no wood" }).news, 'You stopped working on "build a hut": "no wood".');
   assert.equal(narrateText({ ...plain, outcome: "done", detail: "finished" }).news, 'What you were asked ("build a hut") is done: "finished".');
+});
+
+const ROOM = "room for a farm: east of your home (flat), north of your home (14 blocks to level)";
+
+test("the room part follows the places and is shed first; no room line, no part (plan 2026-12-21-land-plots-w2 Task 13)", () => {
+  const withRoom = workParts({ ...workP50(), room: ROOM });
+  assert.equal(withRoom[withRoom.findIndex((candidate) => candidate.key === "places") + 1]?.key, "room");
+  assert.equal(part(withRoom, "room").render(0), `- Room: ${ROOM}.`);
+  assert.equal(workParts(workP50()).some((candidate) => candidate.key === "room"), false, "no room line: no part");
 });

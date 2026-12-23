@@ -14,7 +14,7 @@ export interface ChatReply {
   readonly replyTokens?: number | null;
   /** The context window the model ran with: configured, or read from Ollama; null when unknown. */
   readonly contextTokens: number | null;
-  /** Milliseconds the call was held by the brain's model queue before it ran; set by the queue only. */
+  /** Milliseconds the call was held by the brain's model queue (`ModelQueue`) before it ran; set by the queue only, absent when its slots are unknown. */
   readonly waitMs?: number;
 }
 

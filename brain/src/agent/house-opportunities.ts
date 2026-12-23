@@ -1,11 +1,12 @@
 // The things a character could do now, with the facts about a house of its own that the goal tier needs to choose among them.
 import type { Activity } from "../activities.ts";
 import { MAX_LISTED_BLOCKS } from "../actions.ts";
+import { animalMobs } from "../animals-nearby.ts";
 import { shortfall } from "../building/blueprint.ts";
 import { ownSmallHouse, rolesOf, temporaryHouseLack } from "../building/house-facts.ts";
 import { cheapHouseBlocks } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
-import { HomeSurvey, type HomeSite } from "../building/site-survey.ts";
+import { HomeSurvey, type HomeSurveyRead } from "../building/site-survey.ts";
 import { classicTemplate } from "../building/templates.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
 import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources, type ChestFacts, type CraftOffer } from "../caring-finders.ts";
@@ -15,6 +16,7 @@ import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortf
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { GameFacts } from "./game-facts.ts";
+import { refreshPen } from "./pen-census.ts";
 
 /** Carried full blocks named to the goal tier as materials a house could use. */
 const MAX_CARRIED_BLOCKS = 5;
@@ -25,6 +27,8 @@ export interface OpportunitySource {
   readonly facts: GameFacts;
   readonly runtime: BotRuntime;
   readonly style: string | undefined;
+  /** The bot's own name: its home plots are its own (the survey drops a site whose home plot another's plot blocks). */
+  readonly self: string;
   readonly log: (line: string) => void;
 }
 
@@ -43,6 +47,7 @@ function surveyFor(source: OpportunitySource): HomeSurvey {
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   await memory.refreshHome(source.runtime, snapshot, monotonicNow());
+  await refreshPen(memory, source.runtime, snapshot, source.log);
   const ownHome = memory.hasOwnHome();
   const unfinished = memory.building.unfinished;
   let houseShortfallFacts: Shortfall[] = [];
@@ -50,7 +55,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   let carriedBlockFacts: OpportunityFacts["carriedBlocks"] = [];
   let cheapHouse: OpportunityFacts["cheapHouse"];
   let temporaryHouse: OpportunityFacts["temporaryHouse"] = null;
-  let homeSites: readonly HomeSite[] = [];
+  let homeRead: HomeSurveyRead = { sites: [], here: null };
   try {
     if (!ownHome && unfinished === null) {
       houseShortfallFacts = await houseShortfall(source, snapshot);
@@ -58,7 +63,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
       carriedBlockFacts = await carriedBlocks(source, snapshot);
       cheapHouse = await cheapHouseFacts(source, snapshot);
       // Read only while the home hint can fire (a house of her own or an unfinished one has none).
-      homeSites = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style));
+      homeRead = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style), source.self);
     }
     temporaryHouse = await temporaryHouseFacts(source);
   } catch (error) {
@@ -69,7 +74,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
   const bed = await bedFor(source, snapshot);
   const chest = await chestFor(source, snapshot);
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites, chest, homeLight: memory.homeLight() }, weight), houseFacts };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, homeHere: homeRead.here, chest, homeLight: memory.homeLight() }, weight), houseFacts };
 }
 
 /** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no storage container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */
@@ -107,7 +112,8 @@ type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carr
  */
 export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }, trading: Pick<OpportunityFacts, "tradeNeeds" | "heardNeeds"> = {}): Opportunity[] {
   const { memory } = source;
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), ...caring.houseFacts, ...trading }, drawn, caring.needs);
+  const pens = memory.pens;
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...caring.houseFacts, ...trading }, drawn, caring.needs);
 }
 
 /**

@@ -9,6 +9,7 @@ import type { Entity } from "prismarine-entity";
 import { isItemEntity, pickupObservedItem } from "../../../world/item-pickup.js";
 import { packKey, type BlockPosition } from "../../index.js";
 import type { BuildProgress, BuildRequest } from "./build-process.js";
+import { routeDigRecorder } from "./route-digs.js";
 
 /** How far sideways of a removed block a drop of it is looked for (the cut-off is unmeasured: the drops measured lay within about a block of their block, houses.md "Measured with the counted scaffold carried"). */
 const DROP_SPREAD = 3;
@@ -36,11 +37,13 @@ async function pickUpDrop(bot: Bot, request: BuildRequest, progress: BuildProgre
   let collected = false;
   const onCollect = (collector: Entity, item: Entity) => { if (collector.id === bot.entity.id && item.id === drop.id) collected = true; };
   const before = carriedCount(bot);
+  // What the walk digs outside the request is a route dig of the build, as its own routes' (`route-digs.ts`): the refill puts it back.
+  const onBreakConfirmed = routeDigRecorder(progress.routeDigs, request.cells);
   bot.on("playerCollect", onCollect);
   try {
     await pickupObservedItem(bot, {
       entityId: drop.id,
-      navigate: request.route,
+      navigate: (options) => request.route({ ...options, onBreakConfirmed }),
       movements,
       hasArrived: () => collected || (bot.entities[drop.id] === undefined && carriedCount(bot) > before),
       onPlacement: (placed) => void progress.scaffold.set(packKey(placed.position.x, placed.position.y, placed.position.z), placed),

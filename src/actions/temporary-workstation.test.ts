@@ -7,9 +7,21 @@ import type { NavigationRuntime } from "../navigation/index.js";
 import { craftingBot } from "../test-support/crafting.js";
 import { type FakeClock, createFakeClock } from "../test-support/fake-bot/index.js";
 import { startOwnPlacement, type OwnPlacement } from "../world/own-placement.js";
+import { plotBox } from "../world/plots.js";
 import type { WorldBlock } from "../world/placement.js";
+import { homePlotAt, type ProtectedRegion } from "../world/protected-regions.js";
+import { setHomePlot } from "../test-support/home-plot.js";
 import type { ActionResult } from "./action.js";
-import { useTemporaryWorkstation, workstationOperations, type WorkstationOperations } from "./temporary-workstation.js";
+import {
+  formatWorkstation,
+  standingStationsAtHome,
+  useTemporaryWorkstation,
+  workstationOperations,
+  type WorkstationOperations,
+} from "./temporary-workstation.js";
+
+/** A succeeded answer typed as the action's own result, so the helper's `Evidence` infers from the same type as `failure`. */
+const succeeded = (): ActionResult => ({ status: "succeeded" });
 
 /** `clock`: a mocked one the test installs, for a test whose waits for the server (world age, wall bound) run on it. */
 function fixture(clock?: FakeClock) {
@@ -32,7 +44,7 @@ function fixture(clock?: FakeClock) {
       assert.deepEqual(target, position);
       calls.push("collect");
       bot.blockAt = () => ({ name: "air", position }) as WorldBlock;
-      return { status: "succeeded" };
+      return succeeded();
     },
   };
   const failure = (error: string): ActionResult => ({ status: "failed", error });
@@ -49,7 +61,8 @@ test("temporary station cleanup runs after success and an operation failure", as
       f.operations,
       async () => {
         f.calls.push("craft batch");
-        return status === "succeeded" ? { status } : { status, error: "craft failed" };
+        const outcome: ActionResult = status === "succeeded" ? { status } : { status, error: "craft failed" };
+        return outcome;
       },
       f.failure,
     );
@@ -80,7 +93,7 @@ test("missing carried workstation refuses before placement or crafting", async (
 test("a temporary furnace without a harvest tool is refused before placement", async () => {
   const f = fixture();
   f.counts.set(f.bot.registry.itemsByName.furnace!.id, 1);
-  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, f.operations, async () => ({ status: "succeeded" }), f.failure);
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, f.operations, async () => succeeded(), f.failure);
   assert.notEqual(result.status, "succeeded");
   if (result.status === "succeeded") throw new Error("expected refusal");
   assert.match(result.error ?? "", /WORKSTATION_NO_HARVEST_TOOL/);
@@ -120,7 +133,7 @@ test("no_cell walks to open ground and places again once", async () => {
     f.operations,
     async () => {
       f.calls.push("craft batch");
-      return { status: "succeeded" };
+      return succeeded();
     },
     f.failure,
   );
@@ -200,26 +213,27 @@ test("unconfirmed placement cannot start crafting and recovers an observed place
  */
 const unrecoveredRows = [
   {
+    // The batch's goal was met: the station left standing is what came after it (plan 2026-12-20-goal-met-reads-done Task 3).
     name: "collect refuses while the batch succeeded",
     collectFails: true,
     operationFailed: false,
-    status: "partial",
-    error: [/WORKSTATION_NOT_RECOVERED.*inventory full/],
+    status: "succeeded",
+    text: [/^\[WORKSTATION_NOT_RECOVERED\].*inventory full/],
   },
   {
     name: "collect refuses after the batch failed",
     collectFails: true,
     operationFailed: true,
     status: "failed",
-    error: [/WORKSTATION_NOT_RECOVERED.*inventory full/, /craft failed/],
+    text: [/WORKSTATION_NOT_RECOVERED.*inventory full/, /craft failed/],
   },
   {
     // A matching item may be picked up from the ground; the block is still there.
     name: "collect claims success but the block remains",
     collectFails: false,
     operationFailed: false,
-    status: "partial",
-    error: [/Removal of the placed workstation was not observed/],
+    status: "succeeded",
+    text: [/Removal of the placed workstation was not observed/],
   },
 ] as const;
 
@@ -237,7 +251,8 @@ test("a workstation not observed gone is never reported recovered", async () => 
       f.failure,
     );
     assert.equal(result.status, row.status, row.name);
-    for (const pattern of row.error) assert.match(result.error ?? "", pattern, row.name);
+    const said = result.status === "succeeded" ? result.afterGoal : result.error;
+    for (const pattern of row.text) assert.match(said ?? "", pattern, row.name);
     assert.equal(result.workstation?.recovered, false, row.name);
   }
 });
@@ -254,7 +269,7 @@ test("cancellation releases ownership without moving to collect a workstation", 
       async () => {
         controller.abort(new Error("cancelled"));
         controller.signal.throwIfAborted();
-        return { status: "succeeded" };
+        return succeeded();
       },
       f.failure,
     ),
@@ -284,7 +299,7 @@ function abortingAttempt(f: ReturnType<typeof fixture>, hold: OwnPlacement) {
       async () => {
         controller.abort(new Error("reflex took the body"));
         controller.signal.throwIfAborted();
-        return { status: "succeeded" };
+        return succeeded();
       },
       f.failure,
       hold,
@@ -309,7 +324,7 @@ test("a workstation left placed by an aborted attempt is reused by the next, nev
     async (block) => {
       f.calls.push("craft batch");
       assert.equal(block, f.block);
-      return { status: "succeeded" };
+      return succeeded();
     },
     f.failure,
     hold,
@@ -328,7 +343,7 @@ function nextAttemptOnceTheServerAnswered(
   clock: FakeClock,
   f: ReturnType<typeof fixture>,
   hold: OwnPlacement,
-  execute: (block: WorldBlock) => Promise<ActionResult> = async () => ({ status: "succeeded" }),
+  execute: (block: WorldBlock) => Promise<ActionResult> = async () => succeeded(),
 ) {
   return clock.settle(useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, execute, f.failure, hold), 2_000);
 }
@@ -368,7 +383,7 @@ test("a workstation broken between attempts and not carried is the usual refusal
   assert.deepEqual(hold.cells, []);
 });
 
-test("an abort during the recovery keeps the workstation for one more attempt that collects it once", async () => {
+test("an abort during the recovery of a failed batch keeps the workstation for one more attempt that collects it once", async () => {
   const f = fixture();
   placeTableForReal(f);
   const hold = startOwnPlacement();
@@ -381,16 +396,80 @@ test("an abort during the recovery keeps the workstation for one more attempt th
   };
   await assert.rejects(
     useTemporaryWorkstation(
-      f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => ({ status: "succeeded" }), f.failure, hold,
+      f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => f.failure("craft failed"), f.failure, hold,
     ),
     /reflex during recovery/,
   );
   f.operations.collect = collect;
   const result = await useTemporaryWorkstation(
-    f.bot, "crafting_table", {}, f.operations, async () => ({ status: "succeeded" }), f.failure, hold,
+    f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure, hold,
   );
   assert.equal(result.workstation?.recovered, true);
   assert.deepEqual(f.calls, ["place", "collect aborted", "collect"]);
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 3 (e): the batch succeeded, then the abort came; the goal was met, the abort is `afterGoal`.
+test("an abort during the recovery after a succeeded batch answers succeeded, names the station left standing, and a resume collects it", async () => {
+  const f = fixture();
+  placeTableForReal(f);
+  const hold = startOwnPlacement();
+  const controller = new AbortController();
+  const collect = f.operations.collect;
+  f.operations.collect = async () => {
+    f.calls.push("collect aborted");
+    controller.abort(new Error("reflex during recovery"));
+    throw controller.signal.reason;
+  };
+  const result = await useTemporaryWorkstation(
+    f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => succeeded(), f.failure, hold,
+  );
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.workstation?.recovered, false);
+  const said = result.status === "succeeded" ? result.afterGoal : "";
+  assert.match(said ?? "", /^reflex during recovery \[WORKSTATION_NOT_RECOVERED\] crafting_table at .*reflex during recovery/u);
+  assert.deepEqual(hold.cells, [f.position], "the station still stands and is still ours: a resume finds it");
+  // Next action from that end state: a resumed attempt reuses the station and takes it back, once.
+  f.operations.collect = collect;
+  const resumed = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure, hold);
+  assert.equal(resumed.status, "succeeded");
+  assert.equal(resumed.workstation?.recovered, true);
+  assert.deepEqual(f.calls, ["place", "collect aborted", "collect"]);
+});
+
+test("an abort that ends a succeeded batch before the pickup answers succeeded and says the station was not picked up", async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  const result = await useTemporaryWorkstation(
+    f.bot, "crafting_table", { signal: controller.signal }, f.operations,
+    async () => { controller.abort(new Error("late stop")); return succeeded(); }, f.failure,
+  );
+  assert.equal(result.status, "succeeded");
+  assert.match(result.status === "succeeded" ? result.afterGoal ?? "" : "", /^late stop \[WORKSTATION_NOT_RECOVERED\] .*cut before it was picked up/u);
+  assert.deepEqual(f.calls, ["place"]);
+});
+
+test("a batch that already named the abort in its afterGoal does not say it twice, and an abort with no text still says something", async () => {
+  for (const [reason, inner, once] of [["[HUNGER] reflex took the body", "[HUNGER] reflex took the body", /^\[HUNGER\] reflex took the body \[WORKSTATION_NOT_RECOVERED\]/u], ["", "", /^The request was stopped\. \[WORKSTATION_NOT_RECOVERED\]/u]] as const) {
+    const f = fixture();
+    const controller = new AbortController();
+    const result = await useTemporaryWorkstation(
+      f.bot, "crafting_table", { signal: controller.signal }, f.operations,
+      async () => { controller.abort(new Error(reason)); return inner === "" ? succeeded() : { status: "succeeded", afterGoal: inner }; }, f.failure,
+    );
+    const said = result.status === "succeeded" ? result.afterGoal ?? "" : "";
+    assert.match(said, once, reason);
+    assert.equal(said.split(reason || "The request was stopped.").length, 2, `the cut is said once: ${said}`);
+  }
+});
+
+test("a succeeded batch that carried its own afterGoal keeps it when the station is not taken back", async () => {
+  const f = fixture();
+  f.operations.collect = async () => ({ status: "failed", error: "inventory full" });
+  const result = await useTemporaryWorkstation(
+    f.bot, "crafting_table", {}, f.operations, async () => ({ status: "succeeded", afterGoal: "[HUNGER] stopped after the last ingot" }), f.failure,
+  );
+  assert.equal(result.status, "succeeded");
+  assert.match(result.status === "succeeded" ? result.afterGoal ?? "" : "", /^\[HUNGER\] stopped after the last ingot \[WORKSTATION_NOT_RECOVERED\].*inventory full/u);
 });
 
 test("a held workstation whose chunk is not loaded is not replaced by a second one", async () => {
@@ -427,7 +506,7 @@ test("an abort after the block landed but before the placement answered: the nex
   const hold = startOwnPlacement();
   cutOffPlacement(f, controller, true);
   await assert.rejects(
-    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => ({ status: "succeeded" }), f.failure, hold),
+    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => succeeded(), f.failure, hold),
     /reflex during the placement/,
   );
   assert.deepEqual(hold.cells, [f.position], "the cell was recorded at the send, before the place call could throw");
@@ -436,7 +515,7 @@ test("an abort after the block landed but before the placement answered: the nex
     f.bot, "crafting_table", {}, f.operations, async (block) => {
       f.calls.push("craft batch");
       assert.equal(block, f.block);
-      return { status: "succeeded" };
+      return succeeded();
     }, f.failure, hold,
   );
   assert.equal(result.status, "succeeded");
@@ -452,7 +531,7 @@ test("an abort before the block landed: the next attempt finds the cell empty an
   const hold = startOwnPlacement();
   cutOffPlacement(f, controller, false);
   await assert.rejects(
-    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => ({ status: "succeeded" }), f.failure, hold),
+    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => succeeded(), f.failure, hold),
     /reflex during the placement/,
   );
   f.operations.place = async (_name, _signal, onPlacementSent) => {
@@ -479,7 +558,7 @@ test("a workstation a reflex set down in the chosen cell before the send is not 
     throw controller.signal.reason;
   };
   await assert.rejects(
-    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => ({ status: "succeeded" }), f.failure, hold),
+    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => succeeded(), f.failure, hold),
     /reflex during the equip/,
   );
   assert.deepEqual(hold.cells, [], "nothing was sent, so nothing is recorded");
@@ -487,11 +566,290 @@ test("a workstation a reflex set down in the chosen cell before the send is not 
   // A reflex puts a table in that very cell (the fixture world shows one there); the resume places its own.
   placeTableForReal(f);
   const result = await useTemporaryWorkstation(
-    f.bot, "crafting_table", {}, f.operations, async () => ({ status: "succeeded" }), f.failure, hold,
+    f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure, hold,
   );
 
   assert.equal(result.status, "succeeded");
   assert.deepEqual(f.calls, ["place", "place", "collect"], "the request's own table was placed, the reflex's was not taken for it");
+});
+
+/** A furnace window the fake bot opens: its input slot holds raw iron when `items`, nothing else is in it. */
+function furnaceHolding(items: boolean) {
+  return {
+    inputItem: () => (items ? { name: "raw_iron", count: 2 } : null),
+    fuelItem: () => null,
+    outputItem: () => null,
+    close: () => undefined,
+  };
+}
+
+/** The real standing check on the fake bot: its walk moves the bot to `arrive` (or leaves it where it is, or throws `walkError`). */
+function realStanding(f: ReturnType<typeof homeWorld>, arrive: Vec3 | null, walkError?: Error): WorkstationOperations {
+  const navigation = {
+    navigate: async () => {
+      if (walkError) throw walkError;
+      if (arrive) f.bot.entity.position = arrive;
+      return {};
+    },
+  } as unknown as NavigationRuntime;
+  return workstationOperations(f.bot, navigation);
+}
+
+const freshContext = () => ({ signal: new AbortController().signal });
+
+test("the real standing check walks the bot until a station is in sight, and answers yes", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, {});
+  const see = realStanding(f, new Vec3(3.5, 64, 0.5)).seeStanding!;
+  assert.equal(await see(f.bot.blockAt(new Vec3(4, 64, 0))!, freshContext(), true), true);
+  assert.deepEqual(f.bot.entity.position, new Vec3(3.5, 64, 0.5), "the walk took the bot there");
+});
+
+test("the real standing check answers no when the walk does not bring the station into sight, or the walk throws", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, {});
+  const block = f.bot.blockAt(new Vec3(4, 64, 0))!;
+  assert.equal(await realStanding(f, null).seeStanding!(block, freshContext(), true), false, "the walk stays short: 7.5 blocks away");
+  const thrown = homeWorld({ "4,64,0": "crafting_table" }, {});
+  const seeThrown = realStanding(thrown, null, new Error("no route")).seeStanding!;
+  assert.equal(await seeThrown(thrown.bot.blockAt(new Vec3(4, 64, 0))!, freshContext(), true), false, "a walk that throws does not bring it into sight");
+});
+
+test("an abort during the standing walk ends the call, and nothing is placed", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, { crafting_table: 1 });
+  const controller = new AbortController();
+  const navigation = {
+    navigate: async () => {
+      controller.abort(new Error("reflex took the body"));
+      throw new Error("walk stopped");
+    },
+  } as unknown as NavigationRuntime;
+  const operations = { ...f.operations, seeStanding: workstationOperations(f.bot, navigation).seeStanding! };
+  await assert.rejects(
+    useTemporaryWorkstation(f.bot, "crafting_table", { signal: controller.signal }, operations, async () => succeeded(), f.failure),
+    /reflex took the body/,
+  );
+  assert.deepEqual(f.calls, [], "a carried table is not placed by a call that was aborted");
+});
+
+test("a standing furnace holding a stranger's items is not taken for a fresh call: a carried furnace is placed as before", async () => {
+  const f = homeWorld({ "4,64,0": "furnace" }, { furnace: 1 });
+  Object.assign(f.bot, { openFurnace: async () => furnaceHolding(true) });
+  const operations = { ...f.operations, seeStanding: realStanding(f, new Vec3(3.5, 64, 0.5)).seeStanding! };
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(f.calls, ["place furnace"], "at home the placed furnace stays where it is set down");
+  assert.deepEqual(result.workstation?.position, { x: 2, y: 64, z: 2 }, "the placed one is the carried furnace");
+  assert.equal(result.workstation?.standing, undefined);
+});
+
+test("a standing furnace the bot opens empty is taken for a fresh call: nothing is placed or collected", async () => {
+  const f = homeWorld({ "4,64,0": "furnace" }, {});
+  Object.assign(f.bot, { openFurnace: async () => furnaceHolding(false) });
+  const operations = { ...f.operations, seeStanding: realStanding(f, new Vec3(3.5, 64, 0.5)).seeStanding! };
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(f.calls, []);
+  assert.equal(result.workstation?.standing, true);
+});
+
+test("an aborted call's standing furnace is walked back to before a nearer one, its items not checked on the way back", async () => {
+  // The first call takes the furnace at -2 (the nearest); its smelt leaves items in it; the bot then stands by the other one.
+  const f = homeWorld({ "-2,64,0": "furnace", "4,64,0": "furnace" }, {});
+  let leftovers = false;
+  Object.assign(f.bot, { openFurnace: async () => furnaceHolding(leftovers) });
+  const operations = { ...f.operations, seeStanding: realStanding(f, new Vec3(-3.5, 64, 0.5)).seeStanding! };
+  const hold = startOwnPlacement();
+  const controller = new AbortController();
+  await assert.rejects(
+    useTemporaryWorkstation(f.bot, "furnace", { signal: controller.signal }, operations, async () => {
+      leftovers = true;
+      controller.abort(new Error("reflex took the body"));
+      controller.signal.throwIfAborted();
+      return succeeded();
+    }, f.failure, hold),
+    /reflex took the body/,
+  );
+
+  f.bot.entity.position = new Vec3(3.5, 64, 0.5);
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, operations, async () => succeeded(), f.failure, hold);
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(result.workstation?.position, { x: -2, y: 64, z: 0 }, "the furnace of the aborted call, not the nearer one");
+  assert.equal(result.workstation?.standing, true);
+  assert.deepEqual(f.calls, [], "nothing is placed");
+});
+
+test("the standing station at home is the nearest one inside the plot: one outside it, or past its corner, is not one", () => {
+  // The plot runs x -9..11 and z -10..10 about (1, 64, 0): (12, 64, 0) is outside it, (11, 64, 10) is its far corner.
+  const outside = homeWorld({ "12,64,0": "crafting_table" }, {});
+  assert.deepEqual(standingStationsAtHome(outside.bot, "crafting_table"), []);
+  const corner = homeWorld({ "11,64,10": "crafting_table" }, {});
+  assert.deepEqual(standingStationsAtHome(corner.bot, "crafting_table").map((block) => block.position), [new Vec3(11, 64, 10)]);
+  const two = homeWorld({ "3,64,0": "crafting_table", "-2,64,0": "crafting_table" }, {});
+  assert.deepEqual(standingStationsAtHome(two.bot, "crafting_table")[0]?.position, new Vec3(-2, 64, 0), "the nearer one to the bot at (-3.5, 64, 0.5) comes first");
+});
+
+/** A home plot of the fixture's bot centred at (x, 64, 0): its box spans x-10..x+10. */
+function homeAt(f: ReturnType<typeof fixture>, x: number): void {
+  const box = plotBox("home", new Vec3(x, 64, 0));
+  const home: ProtectedRegion = {
+    regionId: 9, dimension: "overworld", owner: f.bot.username, label: "home", min: box.min, max: box.max,
+    plot: { kind: "home", centre: { x, y: 64, z: 0 } }, landId: null,
+  };
+  setProtectedRegionsProvider(f.bot, () => [home]);
+}
+
+test("a table set down at home is not picked up: success says nothing went wrong, a failure says where the table is", async () => {
+  for (const status of ["succeeded", "failed"] as const) {
+    const f = fixture();
+    homeAt(f, 0);
+    const result = await useTemporaryWorkstation(
+      f.bot,
+      "crafting_table",
+      {},
+      f.operations,
+      async () => {
+        f.calls.push("craft batch");
+        const outcome: ActionResult = status === "succeeded" ? { status } : { status, error: "craft failed." };
+        return outcome;
+      },
+      f.failure,
+    );
+
+    assert.deepEqual(f.calls, ["place", "craft batch"], "the table at home is not collected");
+    assert.deepEqual(result.workstation, { block: "crafting_table", position: { x: 1, y: 64, z: 0 }, recovered: false, keptAtHome: true });
+    if (result.status === "succeeded") assert.equal(result.afterGoal ?? "", "", "`afterGoal` reads as a fault");
+    else assert.equal(result.error, "craft failed. crafting_table left at home at 1, 64, 0 for later use.");
+  }
+});
+
+test("a table that lands just outside the home plot is picked up, though the bot stands inside it", async () => {
+  const f = fixture();
+  // The plot ends at x 0; the table lands at x 1.
+  homeAt(f, -10);
+  assert.ok(homePlotAt(f.bot, f.bot.entity.position.floored()), "the bot is at home");
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.workstation?.recovered, true);
+  assert.deepEqual(f.calls, ["place", "collect"]);
+});
+
+/**
+ * A bot standing in its own home plot (centre 1, 64, 0: x -9..11, z -10..10) on the fake world, with `cells` standing in it.
+ * `seen` is what the walk to a standing station answers; the placement and the collect write the fake world.
+ */
+function homeWorld(cells: Record<string, string>, carried: Record<string, number>, seen = true) {
+  const f = craftingBot(carried, false, [], { cells });
+  f.bot.entity.position = new Vec3(-3.5, 64, 0.5);
+  setHomePlot(f.bot, new Vec3(1, 64, 0));
+  const calls: string[] = [];
+  const operations: WorkstationOperations = {
+    place: async (name, _signal, onPlacementSent) => {
+      calls.push(`place ${name}`);
+      const position = new Vec3(2, 64, 2);
+      onPlacementSent?.([position]); // the real placement calls it right before the packet
+      f.harness.world.setCell(position, name);
+      const id = f.bot.registry.itemsByName[name]!.id;
+      f.counts.set(id, (f.counts.get(id) ?? 0) - 1);
+      return { kind: "placed", position, block: f.bot.blockAt(position)! };
+    },
+    moveToOpenGround: async () => false,
+    collect: async (name, position) => {
+      calls.push(`collect ${name}`);
+      f.harness.world.setCell(new Vec3(position.x, position.y, position.z), "air");
+      return succeeded();
+    },
+    seeStanding: async (block) => {
+      calls.push(`see ${block.name}`);
+      return seen;
+    },
+  };
+  const failure = (error: string): ActionResult => ({ status: "failed", error });
+  return { ...f, calls, operations, failure };
+}
+
+test("a table left standing at home serves a temporary call that carries none: walked into sight, none placed, left there", async () => {
+  for (const name of ["crafting_table", "furnace"] as const) {
+    const f = homeWorld({ "4,64,0": name }, {});
+    const result = await useTemporaryWorkstation(f.bot, name, {}, f.operations, async (block) => {
+      f.calls.push(`work ${block.name}`);
+      return succeeded();
+    }, f.failure);
+    assert.equal(result.status, "succeeded", name);
+    assert.deepEqual(f.calls, [`see ${name}`, `work ${name}`], `${name}: the standing one is used, nothing is placed`);
+    assert.deepEqual(result.workstation, { block: name, position: { x: 4, y: 64, z: 0 }, recovered: false, keptAtHome: true, standing: true });
+  }
+});
+
+test("a standing table the walk does not bring into sight is not used: a carried one is placed instead", async () => {
+  const f = homeWorld({ "4,64,0": "crafting_table" }, { crafting_table: 1 }, false);
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(f.calls, ["see crafting_table", "place crafting_table"]);
+  assert.deepEqual(result.workstation?.position, { x: 2, y: 64, z: 2 }, "the carried table is the one used, the walled one is not");
+});
+
+test("at home a full inventory does not refuse: the table goes under the roof and stays, nothing to pick back up", async () => {
+  const f = homeWorld({}, { crafting_table: 1 });
+  (f.bot.inventory as { emptySlotCount?: () => number }).emptySlotCount = () => 0;
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(f.calls, ["place crafting_table"]);
+  assert.equal(result.workstation?.keptAtHome, true);
+});
+
+test("at home a furnace without a harvest tool is placed and stays: no pick-up needs one", async () => {
+  const f = homeWorld({}, { furnace: 1 });
+  const result = await useTemporaryWorkstation(f.bot, "furnace", {}, f.operations, async () => succeeded(), f.failure);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(f.calls, ["place furnace"]);
+  assert.equal(result.workstation?.keptAtHome, true);
+});
+
+test("away from home a full inventory still refuses before placement, as today", async () => {
+  const f = homeWorld({}, { crafting_table: 1 });
+  f.bot.entity.position = new Vec3(60.5, 64, 0.5);
+  (f.bot.inventory as { emptySlotCount?: () => number }).emptySlotCount = () => 0;
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  if (result.status === "succeeded") throw new Error("expected refusal");
+  assert.match(result.error ?? "", /WORKSTATION_NO_ROOM/);
+  assert.deepEqual(f.calls, []);
+});
+
+test("formatWorkstation: a table left at home says so, not collected and not 'not recovered'", () => {
+  const position = { x: 1, y: 64, z: 0 };
+  assert.deepEqual(
+    formatWorkstation({ block: "crafting_table", position, recovered: false, keptAtHome: true }),
+    ["- Temporary crafting_table at 1, 64, 0: left at home for later use"],
+  );
+  assert.deepEqual(
+    formatWorkstation({ block: "crafting_table", position, recovered: true }),
+    ["- Temporary crafting_table at 1, 64, 0: collected back into inventory"],
+  );
+  assert.deepEqual(
+    formatWorkstation({ block: "crafting_table", position, recovered: false }),
+    ["- Temporary crafting_table at 1, 64, 0: not recovered"],
+  );
+});
+
+test("a call cut after its work at home still says the station was left there, not that it was not recovered", async () => {
+  const f = fixture();
+  homeAt(f, 0);
+  const cut = new AbortController();
+  const result = await useTemporaryWorkstation(
+    f.bot,
+    "crafting_table",
+    { signal: cut.signal },
+    f.operations,
+    async () => {
+      cut.abort(new Error("a reflex took the body"));
+      return succeeded();
+    },
+    f.failure,
+  );
+
+  assert.equal(result.workstation?.keptAtHome, true);
+  assert.equal(result.status, "succeeded");
+  assert.match(result.afterGoal ?? "", /a reflex took the body.*crafting_table left at home at 1, 64, 0 for later use\./);
+  assert.doesNotMatch(result.afterGoal ?? "", /WORKSTATION_NOT_RECOVERED/);
 });
 
 test("no_cell inside another player's area says whose area it is and the way out", async () => {
@@ -499,7 +857,8 @@ test("no_cell inside another player's area says whose area it is and the way out
   const wayOut = "inside Finn's protected area 'Finn_Perimeter': go 9 blocks west to its edge first";
   f.operations.place = async () => ({ kind: "no_cell", foreignArea: wayOut });
   f.operations.moveToOpenGround = async () => false;
-  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => ({ status: "succeeded" }), f.failure);
+  const result = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure);
+  if (result.status === "succeeded") throw new Error("expected refusal");
   assert.equal(result.status, "failed");
   assert.match(result.error ?? "", /WORKSTATION_PLACEMENT_FAILED.*no_cell.*inside Finn's protected area 'Finn_Perimeter': go 9 blocks west to its edge first/u);
 });

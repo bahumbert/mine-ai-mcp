@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { persistentBotData } from "../test-support/bot-data.js";
+import { persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
 import { createCheckpointRunner, startWalCheckpointer, WAL_CHECKPOINT_INTERVAL_MS, WAL_JOURNAL_SIZE_LIMIT_BYTES } from "./wal-checkpointer.js";
 
@@ -265,7 +265,7 @@ test("a checkpoint error is retried at the next interval and reported once per d
 
 test("a persistent store checkpoints through the worker", POLLING_TEST, async (t) => {
   // The store-level wiring is tested in sql-bot-data.test.ts; this keeps the helper honest on a real store file.
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const store = storage.open("checkpoint-wiring");
   const file = store.location.kind === "persistent" ? store.location.file : assert.fail("persistent expected");
   store.withWritableDatabase((database) => database.exec("CREATE TABLE replies (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT"));

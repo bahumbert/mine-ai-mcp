@@ -63,6 +63,17 @@ test("the restart settings default to the runtime's", () => {
   assert.deepEqual(parseHostOptions([]).restart, RUNTIME_RESTART);
 });
 
+test("the restart rule is the window's unless --restart-rule says delays; another word is refused", () => {
+  assert.equal(parseHostOptions([]).restartRule, "window");
+  assert.equal(parseHostOptions(["--restart-rule", "delays"]).restartRule, "delays");
+  assert.throws(() => parseHostOptions(["--restart-rule", "never"]), /--restart-rule/);
+});
+
+test("region sharing is off unless --share-regions is given", () => {
+  assert.equal(parseHostOptions([]).shareRegions, false);
+  assert.equal(parseHostOptions(["--share-regions"]).shareRegions, true);
+});
+
 test("restart flags set the delays, attempts and reset time", () => {
   const { restart } = parseHostOptions([
     "--restart-delays-ms", "0-0,1000-2000",

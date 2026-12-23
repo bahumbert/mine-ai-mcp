@@ -8,6 +8,11 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
+import { type AnimalUses, type FakeAnimalUse, installAnimalUseAnswers } from "./fake-bot-animal-use.js";
+import { type AnimalAnswerOptions, type AnimalAnswers, installAnimalAnswers, withAnimalDrops } from "./fake-bot-animals.js";
+import { type EntityCommands, installEntityCommands } from "./fake-bot-entity-commands.js";
+import { installExecuteCommands } from "./fake-command-execute.js";
+import { type TemptOptions, installTemptAnswers } from "./fake-bot-tempt.js";
 import { type FakeBreath, attachFakeBreath } from "./fake-bot-breath.js";
 import { type FakeChat, type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
 import { type FakeOtherPlayers, attachFakeOtherPlayers } from "./fake-bot-other-players.js";
@@ -20,6 +25,7 @@ import { attachFakeFindBlocks } from "./fake-bot-find-blocks.js";
 import { type FakeEntities, attachFakeItems, createFakeEntities } from "./fake-bot-items.js";
 import { attachFakeLavaFlow } from "./fake-bot-lava-flow.js";
 import { attachFakePhysics } from "./fake-bot-physics.js";
+import { installGateAnswers } from "./fake-bot-gates.js";
 import { type PlaceBlockWithOptions, attachFakePlacement } from "./fake-bot-placement.js";
 import { attachFakeBlockUse, usedKindAt } from "./fake-bot-block-use.js";
 import { type FakeSignsOptions, attachFakeSigns } from "./fake-bot-signs.js";
@@ -59,6 +65,8 @@ export interface FakeEntitySpec {
   readonly position: Point;
   /** Entities (by name) riding it from the start, seated on the server and on the client. */
   readonly passengers?: readonly string[];
+  /** `baby: true` makes it a young animal: the baby metadata the game sends (`FakeEntities.fill`). */
+  readonly baby?: boolean;
   readonly [extra: string]: unknown;
 }
 
@@ -103,8 +111,20 @@ export interface FakeBotOptions {
   readonly chat?: FakeChatOptions;
   /** Control the fake sign editor's answer. */
   readonly signs?: FakeSignsOptions;
+  /** The server never answers a use on a fence gate (`fake-bot-gates.ts`); only a test of the missing answer sets it, the fake answers by default. */
+  readonly suppressGateAnswer?: boolean;
+  /** The server never answers the entity commands (`fake-bot-entity-commands.ts`: `/summon`, `/kill`, `/tag`, NoAI); only a test of the missing answer sets it, the fake answers by default. */
+  readonly suppressEntityCommands?: boolean;
   /** Move the body by Mineflayer's own physics engine each tick (gravity, water, jumping); off by default. */
   readonly simulatePhysics?: boolean;
+  /** Test data: what an item does to an animal of a kind, instead of the measured shears on a sheep and bucket on a cow (`fake-bot-animal-use.ts`). */
+  readonly animalUses?: AnimalUses;
+  /** Test data: the foods by animal name that pull an animal, instead of its game tag `<animal>_food` (`fake-bot-tempt.ts`). */
+  readonly temptFoods?: TemptOptions["foods"];
+  /** Test data: the foods by animal name that feed an animal and breed it, instead of its game tag `<animal>_food` (`fake-bot-animals.ts`). */
+  readonly animalFoods?: AnimalAnswerOptions["foods"];
+  /** Fault injection (`fake-bot-animals.ts`): ticks from a pair's first feed to its young, or null for no young. */
+  readonly animalYoungAfterTicks?: AnimalAnswerOptions["youngAfterTicks"];
   /** Methods a test replaces (a scripted `tossStack` failure). */
   readonly overrides?: Partial<FakeBot>;
 }
@@ -122,6 +142,12 @@ export interface FakeHarness {
   readonly windows: FakeWindows;
   /** What other actors do to the bot and the creatures around her: hurt, swing, kill, health, a blast. */
   readonly combat: FakeCombat;
+  /** An item used on an animal (shears, a bucket): the server's answer, and the wool a test lets grow back. */
+  readonly animalUse: FakeAnimalUse;
+  /** The server's answers to the entity commands (`/summon`, `/kill`, `/tag`, `/data merge`): what a test reads back. */
+  readonly commands: EntityCommands;
+  /** The animals' love, breeding and the young's growth: what a test reads back (`loveTicksLeft`). */
+  readonly animals: AnimalAnswers;
   /** Lines the bot hears: a player's chat, a system line (Mineflayer's chat patterns run on them). */
   readonly chat: FakeChat;
   /** Other players: listed to the bot when they join, tracked to it (an entity with a position) by the server's range and their game mode. */
@@ -147,6 +173,7 @@ function botEntity(make: (name: string, position: Vec3, id: number) => Entity, u
     isCollidedHorizontally: false,
     isCollidedVertically: true,
     elytraFlying: false,
+    uuid: offlineUuidOf(username),
   });
 }
 
@@ -225,7 +252,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
     registry,
     _client: client,
     entity: self,
-    entities: { [BOT_ENTITY_ID]: self, ...spawnedEntities(entities.make, options.entities ?? {}) },
+    entities: { [BOT_ENTITY_ID]: self, ...spawnedEntities(entities, options.entities ?? {}) },
     players: { ...playersOf(world, entities, feet, options.players), [username]: { username, uuid: offlineUuidOf(username), ping: 0, gamemode: 0, displayName: undefined, entity: self } },
     inventory,
     blockAt: (point: Vec3) => world.blockAt(point),
@@ -234,12 +261,17 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   });
   world.getBlockStateId(feet); // the first read checks every named cell against the dimension's heights, now the bot's `game` exists
   world.forwardTo(bot);
-  server.onTimePacket(() => bot.emit("time"));
+  // The raw `update_time` packet first (the age and day time the server sends, as `time.js` reads them), then the decoded `time` event.
+  server.onTimePacket(() => {
+    client.emit("update_time", { age: server.age, time: server.dayTime });
+    bot.emit("time");
+  });
   // The server's position packet, as the protocol hands it to Mineflayer's handler (`physics.js`).
   server.onPosition(({ x, y, z }) => client.emit("position", { x, y, z, yaw: 0, pitch: 0, flags: {}, teleportId: 0 }));
   attachFakePhysics(bot, clock, options.simulatePhysics);
   attachFakeDigging(bot, clock, world);
   const serverEntities = attachFakeEntities(bot, { server, inventory, entities });
+  serverEntities.spawn = withAnimalDrops(bot, serverEntities.spawn);
   attachServerDigging(bot, server, world, serverEntities.spawn);
   attachFakeVehicle(bot, { server, seatPositionLeadTicks: options.server?.seatPositionLeadTicks ?? 0 });
   attachFakeArmour(bot, { server, inventory });
@@ -250,9 +282,14 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const opensByHand = options.opensByHand ?? (() => true);
   const takesClick = (location: Vec3) => usedKindAt({ world, inventory, windows, opensByHand }, location) !== null;
   const windows = attachFakeWindows(bot, { server, world, inventory, containers: options.containers ?? {}, spawn: serverEntities.spawn, takesClick });
-  attachFakeBlockUse(bot, { server, world, inventory, windows, opensByHand });
+  // One answer to a use on a fence gate: the block use sends it, by the gate's own rules (reach, a server that never answers).
+  const gates = installGateAnswers(bot, { server, world, suppressed: options.suppressGateAnswer });
+  attachFakeBlockUse(bot, { server, world, inventory, windows, opensByHand, gates });
   attachFakeUse(bot, { server, world, inventory, entities });
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
+  const animalUse = installAnimalUseAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { uses: options.animalUses });
+  installTemptAnswers({ bot, server, hasNoAI: (entity) => commands.noAIOf(entity) === true }, { foods: options.temptFoods });
+  const animals = installAnimalAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { foods: options.animalFoods, youngAfterTicks: options.animalYoungAfterTicks });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs, takesClick });
   const otherPlayers = attachFakeOtherPlayers(bot, { server, entities: serverEntities });
@@ -265,20 +302,19 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakePlugins(bot, client, username);
   const chat = attachFakeChat(bot, { server, ...(options.chat !== undefined && { options: options.chat }) });
   attachHeldShooterCommands(bot, server);
+  const commands = installEntityCommands({ bot, server, entities: serverEntities, suppressed: options.suppressEntityCommands });
+  installExecuteCommands({ bot, server, commands, loveTicksOf: animals.loveTicksLeft });
   attachHealCommand(bot, server, combat);
   Object.defineProperties(bot, Object.getOwnPropertyDescriptors(options.overrides ?? {}));
-  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, chat, otherPlayers, emitTags: (groups) => emitFakeTags(bot, groups) };
+  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, animalUse, commands, animals, chat, otherPlayers, emitTags: (groups) => emitFakeTags(bot, groups) };
 }
 
 /** The test's entities as Prismarine entities, sized from the version's data, keyed by id. */
-function spawnedEntities(
-  make: (name: string, position: Vec3, id: number) => Entity,
-  specs: Readonly<Record<number, FakeEntitySpec>>,
-): Record<number, Entity> {
+function spawnedEntities(entities: FakeEntities, specs: Readonly<Record<number, FakeEntitySpec>>): Record<number, Entity> {
   return Object.fromEntries(
     Object.entries(specs).map(([id, { name, position, ...extra }]) => {
-      const entity = make(name, new Vec3(position.x, position.y, position.z), Number(id));
-      return [id, Object.assign(entity, withoutPassengers(extra))];
+      const entity = entities.make(name, new Vec3(position.x, position.y, position.z), Number(id));
+      return [id, entities.fill(entity, withoutPassengers(extra))];
     }),
   );
 }

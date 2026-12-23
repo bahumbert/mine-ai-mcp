@@ -7,7 +7,8 @@ import type { LastDeath } from "../last-death.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
-import { FailedSteps } from "./failed-steps.ts";
+import { stepKey } from "../actions.ts";
+import { FailedSteps, failureWindowOf } from "./failed-steps.ts";
 import { OSKAR_DEATHS, OSKAR_TRIPS, type OskarTrip } from "./fixtures/pile-trips-r57b-oskar.ts";
 
 const DAY_TICK = 6000;
@@ -39,7 +40,7 @@ const rows: [string, (boolean | null)[], BotSnapshot, number, boolean][] = [
 for (const [name, windows, now, count, changed] of rows) {
   test(`failure windows: ${name}`, () => {
     const failed = new FailedSteps();
-    for (const window of windows) failed.remember(objective, "sleep", "sleep-key", "refused", null, HERE, window);
+    for (const window of windows) failed.remember(objective, "sleep", "sleep-key", "refused", null, HERE, { inWindow: window });
     const [entry] = failed.earlier(now);
     assert.equal(entry?.count, count);
     assert.equal(entry?.changed, changed);
@@ -257,4 +258,86 @@ test("pile trips: an unknown carried list reads 'your things' in the text", () =
   const unknown = { ...PILE, carried: null };
   tried(failed, atPile([], HERE, unknown), { status: "failed", detail: UNREACHABLE });
   assert.match(failed.pileTripRefusal(atPile([], HERE, unknown)) ?? "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile, your things at 50 64 0, from here/u);
+});
+
+// A night-answering step (`dig_shelter`) counts its failures in the shelter night (from 12 000), any other step in the bed window (from 12 542).
+const DIG_KEY = stepKey({ skill: "dig_shelter" });
+const CRAFT_KEY = stepKey({ skill: "craft_item", item: "stone_pickaxe", count: 1 });
+const DIG_STEP = "dig in and wait for the day";
+
+/** One failure of the step `key`, recorded in the window the test passes (`inWindow`, and `nightRule` as the step-runner sets it). */
+function failAt(failed: FailedSteps, key: string, window: boolean, nightRule: boolean): void {
+  failed.remember(objective, DIG_STEP, key, "refused", null, HERE, { inWindow: window, nightRule });
+}
+
+test("a night-answering step's window is the shelter night", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  failAt(failed, DIG_KEY, false, true);
+  await clock.advance(200_000);
+  failAt(failed, DIG_KEY, false, true);
+  const at11999 = failed.earlier(snapshotAt(11_999))[0];
+  assert.equal(at11999?.count, 2);
+  assert.equal(at11999?.changed, false);
+});
+
+test("a night-answering step's window boundaries: 11 999 / 12 000 and 12 541 / 12 542", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  failAt(failed, DIG_KEY, false, true);
+  await clock.advance(1_000);
+  const day = failed.earlier(snapshotAt(11_999))[0];
+  assert.deepEqual([day?.count, day?.changed], [1, false]);
+  const dusk = failed.earlier(snapshotAt(12_000))[0];
+  assert.deepEqual([dusk?.count, dusk?.changed], [0, true]);
+  const lateDusk = failed.earlier(snapshotAt(12_541))[0];
+  assert.deepEqual([lateDusk?.count, lateDusk?.changed], [0, true]);
+  // 12 542 is the night phase too (`dayPhase`): the shelter night goes on past bedtime's start, so no reset there.
+  const bedtime = failed.earlier(snapshotAt(12_542))[0];
+  assert.deepEqual([bedtime?.count, bedtime?.changed], [0, true]);
+  // No reset at 12 542: a failure of the shelter night, recorded at 12 541, is still counted at 12 542 and not changed.
+  failed.remember(objective, DIG_STEP, DIG_KEY, "refused", null, HERE, { inWindow: true, nightRule: true });
+  const noReset = failed.earlier(snapshotAt(12_542))[0];
+  assert.deepEqual([noReset?.count, noReset?.changed], [1, false]);
+});
+
+test("failureWindowOf: no snapshot is an unknown window, for both kinds of step", () => {
+  assert.equal(failureWindowOf(null, false), null);
+  assert.equal(failureWindowOf(null, true), null);
+});
+
+test("failureWindowOf: a night-answering step is in the shelter night from tick 12 000", () => {
+  assert.deepEqual([11_999, 12_000, 12_542].map((tick) => failureWindowOf(snapshotAt(tick), true)), [false, true, true]);
+});
+
+test("failureWindowOf: other steps are in the bed window from 12 542", () => {
+  assert.deepEqual([12_000, 12_541, 12_542].map((tick) => failureWindowOf(snapshotAt(tick), false)), [false, false, true]);
+});
+
+test("other steps keep the bed window: 12 100 and 12 541 are no change, 12 542 is", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const failed = new FailedSteps();
+  failAt(failed, CRAFT_KEY, false, false);
+  await clock.advance(200_000);
+  failAt(failed, CRAFT_KEY, false, false);
+  const at12100 = failed.earlier(snapshotAt(12_100))[0];
+  assert.deepEqual([at12100?.count, at12100?.changed], [2, false]);
+  const at12541 = failed.earlier(snapshotAt(12_541))[0];
+  assert.deepEqual([at12541?.count, at12541?.changed], [2, false]);
+  const at12542 = failed.earlier(snapshotAt(12_542))[0];
+  assert.deepEqual([at12542?.count, at12542?.changed], [0, true]);
+});
+
+// A success of a step takes its remembered failure back (plan 2026-12-20-ranching-r1-fixes-a3 Task a3-5).
+test("a succeeded step leaves the failure list, the others stay; its next failure counts from one", () => {
+  const failed = new FailedSteps();
+  failed.remember(objective, "A", "key-a", "refused A", null, HERE, { inWindow: false });
+  failed.remember(objective, "B", "key-b", "refused B", null, HERE, { inWindow: false });
+  failed.succeeded("key-a");
+  assert.deepEqual(failed.earlier(day).map((entry) => entry.key), ["key-b"]);
+  failed.remember(objective, "A", "key-a", "refused A", null, HERE, { inWindow: false });
+  assert.equal(failed.earlier(day).find((entry) => entry.key === "key-a")?.count, 1);
 });

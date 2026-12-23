@@ -95,14 +95,18 @@ async function dropIntoFirstCell(context: ShelterContext, act: ShelterAct, spot:
  * first cell an unseen fall is a late client (`LANDING_MS`), not a reason to leave the hole she is most likely in, so
  * the digging goes on and the roof is skipped.
  */
-export async function digIn(context: ShelterContext, act: ShelterAct, spot: ShelterSpot, startDepth: number): Promise<{ readonly depth: number; readonly landed: boolean; readonly failure?: ActOutcome } | SkillResult> {
+export async function digIn(context: ShelterContext, act: ShelterAct, spot: ShelterSpot, startDepth: number, reached?: (depth: number) => void): Promise<{ readonly depth: number; readonly landed: boolean; readonly failure?: ActOutcome } | SkillResult> {
   let landed = true;
   for (let depth = startDepth + 1; depth <= DEPTH; depth += 1) {
     if (await context.dayCame()) return { depth: depth - 1, landed };
     if (depth > spot.dug) {
       const dug = await act("raw_action", { operation: "dig", x: spot.x, y: spot.y - depth, z: spot.z });
+      // A cell that is open is a hole of this depth, whatever comes next (a fall, an order): `reached` keeps it when the digging stops.
+      if (dug.status === "succeeded") reached?.(depth);
       if (context.signal.aborted) return stopped;
       if (dug.status !== "succeeded") return { depth: depth - 1, landed, failure: dug };
+    } else {
+      reached?.(depth);
     }
     if (depth === 1) {
       const unlanded = await dropIntoFirstCell(context, act, spot);
@@ -226,19 +230,40 @@ async function waitThenRoof(context: ShelterContext, act: ShelterAct, state: She
   if (slice.outcome !== "until") return slice;
   state.roof = await roofFromFloor(context, act, state);
   if (context.signal.aborted) return { outcome: "stopped", waitedMs: slice.waitedMs };
-  if (state.roof.placed) context.onHole?.({ x: state.spot.x, y: state.spot.y, z: state.spot.z, depth: state.depth, roofed: true });
+  if (state.roof.placed) tellHole(context, state, true);
   const rest = await waitForDay(context, state.spot);
   return { ...rest, waitedMs: slice.waitedMs + rest.waitedMs };
 }
 
-/** Run the shelter stages, retaining the dug depth and interruption causes across resumes. */
+/** Tells the memory the hole at its current depth: `roofed`, or open; `reported` keeps it from a second call at that depth. */
+export function tellHole(context: ShelterContext, state: ShelterProgress, roofed: boolean): void {
+  context.onHole?.({ x: state.spot.x, y: state.spot.y, z: state.spot.z, depth: state.depth, roofed });
+  state.reported = state.depth;
+}
+
+/** A hole left open above depth 0 is told to the memory once, however the shelter ended, so a walk back finds it (`reported` marks it told). */
+export function reportOpenHole(context: ShelterContext, state: ShelterProgress): void {
+  if (state.depth > 0 && state.roof?.placed !== true && state.reported !== state.depth) tellHole(context, state, false);
+}
+
+/** Run the shelter stages, retaining the dug depth and interruption causes across resumes; the open hole is told on every exit. */
 async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, spent: ShelterSpent = { causes: [], waitedMs: 0 }): Promise<SkillResult> {
-  let spot = await findShelter(context, act);
+  const spot = await findShelter(context, act);
   if ("status" in spot) return withResumes(spot, spent.causes);
   const state: ShelterProgress = { spot, depth: 0, landed: true, roof: null, causes: [...spent.causes] };
-  let { waitedMs } = spent;
+  // The finally tells the open hole also when a step throws (N5 of plan T6 review).
+  try {
+    return await digAndShelter(context, act, rawAct, state, spent.waitedMs);
+  } finally {
+    reportOpenHole(context, state);
+  }
+}
+
+/** The dig, the roof and the wait, resumed until the shelter ends; `state` carries the hole across resumes. */
+async function digAndShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, state: ShelterProgress, startWaitedMs: number): Promise<SkillResult> {
+  let waitedMs = startWaitedMs;
   for (;;) {
-    const dug = await digIn(context, act, state.spot, state.depth);
+    const dug = await digIn(context, act, state.spot, state.depth, (depth) => { state.depth = depth; });
     if ("status" in dug) return withResumes(dug, state.causes);
     state.depth = dug.depth; state.landed = dug.landed;
     let cause = dug.failure?.error ?? (dug.failure === undefined ? undefined : dug.failure.status);
@@ -248,7 +273,7 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
     if (cause === undefined) {
       state.roof = await roofAfterReturn(context, rawAct, state);
       if (context.signal.aborted) return stopped;
-      context.onHole?.({ x: state.spot.x, y: state.spot.y, z: state.spot.z, depth: state.depth, roofed: state.roof.placed });
+      tellHole(context, state, state.roof.placed);
       const wait = state.roof.placed ? await waitForDay(context, state.spot) : await waitThenRoof(context, rawAct, state);
       waitedMs += wait.waitedMs;
       if (wait.outcome === "stopped") return stopped;
@@ -264,9 +289,10 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
       return withResumes(result, state.causes);
     }
     if (resumed === "search") {
-      spot = await findShelter(context, act);
-      if ("status" in spot) return withResumes(spot, state.causes);
-      state.spot = spot; state.depth = 0; state.landed = true; state.roof = null;
+      const found = await findShelter(context, act);
+      if ("status" in found) return withResumes(found, state.causes);
+      reportOpenHole(context, state);
+      state.spot = found; state.depth = 0; state.landed = true; state.roof = null; state.reported = undefined;
     }
   }
 }

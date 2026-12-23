@@ -14,7 +14,7 @@ export const run: MineAiScenario = async (context) => {
   bot.on("blockUpdate", blockUpdate);
   try {
     const action = runtime.actions.find((candidate) => candidate.name === COLLECT_MOB_DROP)!;
-    const accepted = runtime.asyncActions.submit(action,
+    const accepted = await runtime.asyncActions.submit(action,
       { mob_name: "zombie", drop_name: "bone", count: 1 },
       { submission_id: "physical-direct-hunt-scaffold-progress" }, 1);
     if (accepted.state !== "accepted") return { status: "failed", detail: JSON.stringify(accepted) };

@@ -16,8 +16,8 @@ Features:
   7. Share of comments and docstrings per language (heuristic).
   8. --diff [REF] / --diff-history N: git diff sizes; with --measure, an
      edit-test loop model (--loop N).
-  9. --compare REF: working tree vs a git ref (total, per folder, new big files,
-     init cost). --long-functions N lists long functions (only new/grown ones with
+  9. --compare REF: working tree vs a git ref (tokens and lines: total, per folder,
+     per file; new big files, init cost). --long-functions N lists long functions (only new/grown ones with
      --compare). --fail-over PCT / --fail-long N turn that into an exit code.
  10. --json PATH / --markdown PATH: machine-readable summary / compact PR comment.
 
@@ -1054,14 +1054,14 @@ def print_long(rows, thr, ref, top):
 # ----------------------------------------------------------------------------
 # Comparison with a git ref
 # ----------------------------------------------------------------------------
-def agg_dirs(records, depth):
+def agg_dirs(records, depth, field="tokens"):
     dirs = defaultdict(int)
     for r in records:
         parts = r["rel"].parts[:-1]
         if not parts:
-            dirs["./ (root)"] += r["tokens"]
+            dirs["./ (root)"] += r[field]
         for i in range(1, min(len(parts), depth) + 1):
-            dirs["/".join(parts[:i]) + "/"] += r["tokens"]
+            dirs["/".join(parts[:i]) + "/"] += r[field]
     return dirs
 
 
@@ -1125,61 +1125,82 @@ def compare_init(root, home, est, ref, cur_rels, ref_rels, ref_names, ignore):
             "changes": changes}
 
 
-def build_compare(ref, cur, old, depth, threshold, renames):
-    cur_tok = {r["rel"]: r["tokens"] for r in cur}
-    old_tok = {r["rel"]: r["tokens"] for r in old}
-    consumed = {o for n, o in renames.items() if n in cur_tok and o in old_tok}
-    tb, ta = sum(old_tok.values()), sum(cur_tok.values())
-    dir_b, dir_a = agg_dirs(old, depth), agg_dirs(cur, depth)
+def measure_change(cur, old, depth, renames, field):
+    """Before / after of one measure (FIELD of the records: "tokens" or "lines"): total, per folder, per file."""
+    cur_n = {r["rel"]: r[field] for r in cur}
+    old_n = {r["rel"]: r[field] for r in old}
+    consumed = {o for n, o in renames.items() if n in cur_n and o in old_n}
+    tb, ta = sum(old_n.values()), sum(cur_n.values())
+    dir_b, dir_a = agg_dirs(old, depth, field), agg_dirs(cur, depth, field)
     folders = [{"path": k, "before": dir_b.get(k, 0), "after": dir_a.get(k, 0),
                 "delta": dir_a.get(k, 0) - dir_b.get(k, 0)} for k in set(dir_a) | set(dir_b)]
     folders = sorted((f for f in folders if f["delta"]), key=lambda f: (-abs(f["delta"]), f["path"]))
+    files = []
+    for rel, n in cur_n.items():
+        prev = renames.get(rel) if renames.get(rel) in old_n else rel
+        before = old_n.get(prev)
+        if n != (before or 0):
+            files.append({"path": rel.as_posix(), "before": before or 0, "after": n, "delta": n - (before or 0),
+                          "status": "new" if before is None else ("renamed" if prev != rel else "modified")})
+    files += [{"path": rel.as_posix(), "before": n, "after": 0, "delta": -n, "status": "removed"}
+              for rel, n in old_n.items() if rel not in cur_n and rel not in consumed]
+    files.sort(key=lambda f: (-abs(f["delta"]), f["path"]))
+    return {"before": tb, "after": ta, "delta": ta - tb, "delta_pct": round(pct_of(ta - tb, tb), 2),
+            "folders": folders, "top_files": files}
+
+
+def build_compare(ref, cur, old, depth, threshold, renames):
+    tokens = measure_change(cur, old, depth, renames, "tokens")
+    cur_tok = {r["rel"]: r["tokens"] for r in cur}
+    old_tok = {r["rel"]: r["tokens"] for r in old}
+    consumed = {o for n, o in renames.items() if n in cur_tok and o in old_tok}
     ext_b, ext_a = agg_ext(old), agg_ext(cur)
     exts = [{"ext": e, "before": ext_b[e][2] if e in ext_b else 0, "after": ext_a[e][2] if e in ext_a else 0}
             for e in set(ext_a) | set(ext_b)]
     for e in exts:
         e["delta"] = e["after"] - e["before"]
     exts = sorted((e for e in exts if e["delta"]), key=lambda e: -abs(e["delta"]))
-    files, added, removed, crossed = [], 0, 0, []
+    added, crossed = 0, []
     for rel, t in cur_tok.items():
-        prev = renames.get(rel) if renames.get(rel) in old_tok else rel
-        before = old_tok.get(prev)
+        before = old_tok.get(renames.get(rel) if renames.get(rel) in old_tok else rel)
         if before is None:
             added += 1
-        if t != (before or 0):
-            files.append({"path": rel.as_posix(), "before": before or 0, "after": t, "delta": t - (before or 0),
-                          "status": "new" if before is None else ("renamed" if prev != rel else "modified")})
         if t > threshold and (before or 0) <= threshold:
             crossed.append({"path": rel.as_posix(), "before": before or 0, "after": t, "new_file": before is None})
-    for rel, t in old_tok.items():
-        if rel not in cur_tok and rel not in consumed:
-            removed += 1
-            files.append({"path": rel.as_posix(), "before": t, "after": 0, "delta": -t, "status": "removed"})
-    files.sort(key=lambda f: (-abs(f["delta"]), f["path"]))
+    removed = sum(1 for rel in old_tok if rel not in cur_tok and rel not in consumed)
     crossed.sort(key=lambda f: -f["after"])
-    return {"ref": ref, "before": {"files": len(old_tok), "tokens": tb}, "after": {"files": len(cur_tok), "tokens": ta},
-            "delta": ta - tb, "delta_pct": round(pct_of(ta - tb, tb), 2),
-            "files_added": added, "files_removed": removed, "files_changed": len(files),
-            "folders": folders, "extensions": exts, "top_files": files, "crossed_big": crossed,
-            "threshold": threshold, "init": None}
+    return {"ref": ref, "before": {"files": len(old_tok), "tokens": tokens["before"]},
+            "after": {"files": len(cur_tok), "tokens": tokens["after"]},
+            "delta": tokens["delta"], "delta_pct": tokens["delta_pct"],
+            "files_added": added, "files_removed": removed, "files_changed": len(tokens["top_files"]),
+            "folders": tokens["folders"], "extensions": exts, "top_files": tokens["top_files"], "crossed_big": crossed,
+            "threshold": threshold, "init": None, "lines": measure_change(cur, old, depth, renames, "lines")}
+
+
+def print_change(m, title, depth):
+    """The folder and file tables of one measure (`measure_change`, or a comparison: its tokens)."""
+    print(f"\n  {title}BY FOLDER (top 10 by absolute delta, depth {depth})")
+    print(f"  {'before':>10} {'after':>10} {'delta':>10}  folder")
+    for f in m["folders"][:10]:
+        print(f"  {fmt(f['before']):>10} {fmt(f['after']):>10} {sfmt(f['delta']):>10}  {f['path']}")
+    if not m["folders"]:
+        print("  (no change)")
+    print(f"\n  {title}BY FILE (top 10 by absolute delta)")
+    print(f"  {'before':>10} {'after':>10} {'delta':>10}  file")
+    for f in m["top_files"][:10]:
+        print(f"  {fmt(f['before']):>10} {fmt(f['after']):>10} {sfmt(f['delta']):>10}  {f['path']} [{f['status']}]")
 
 
 def print_compare(c, depth):
     print(f"\nCOMPARISON WITH {c['ref']}")
     print(f"  total : {fmt(c['before']['tokens'])} -> {fmt(c['after']['tokens'])} tokens "
           f"({sfmt(c['delta'])}, {c['delta_pct']:+.2f}%)")
+    ln = c["lines"]
+    print(f"  lines : {fmt(ln['before'])} -> {fmt(ln['after'])} ({sfmt(ln['delta'])}, {ln['delta_pct']:+.2f}%)")
     print(f"  files : {fmt(c['before']['files'])} -> {fmt(c['after']['files'])} "
           f"(+{c['files_added']} added, -{c['files_removed']} removed, {c['files_changed']} changed)")
-    print(f"\n  BY FOLDER (top 10 by absolute delta, depth {depth})")
-    print(f"  {'before':>10} {'after':>10} {'delta':>10}  folder")
-    for f in c["folders"][:10]:
-        print(f"  {fmt(f['before']):>10} {fmt(f['after']):>10} {sfmt(f['delta']):>10}  {f['path']}")
-    if not c["folders"]:
-        print("  (no change)")
-    print("\n  BY FILE (top 10 by absolute delta)")
-    print(f"  {'before':>10} {'after':>10} {'delta':>10}  file")
-    for f in c["top_files"][:10]:
-        print(f"  {fmt(f['before']):>10} {fmt(f['after']):>10} {sfmt(f['delta']):>10}  {f['path']} [{f['status']}]")
+    print_change(c, "", depth)
+    print_change(ln, "LINES ", depth)
     print(f"\n  FILES NEWLY ABOVE --big-threshold ({fmt(c['threshold'])} tokens)")
     if not c["crossed_big"]:
         print("  None.")
@@ -1197,6 +1218,21 @@ def print_compare(c, depth):
 # ----------------------------------------------------------------------------
 # Markdown report (PR comment)
 # ----------------------------------------------------------------------------
+def change_markdown(m, unit):
+    """The folder table and the top files of one measure (`measure_change`, or a comparison: its tokens)."""
+    L = []
+    if m["folders"]:
+        L += [f"| Folder ({unit}) | Before | After | Delta |", "|---|--:|--:|--:|"]
+        L += [f"| `{f['path']}` | {fmt(f['before'])} | {fmt(f['after'])} | {sfmt(f['delta'])} |"
+              for f in m["folders"][:5]]
+        L.append("")
+    if m["top_files"]:
+        L += [f"<details><summary>Top file changes ({unit})</summary>", ""]
+        L += [f"- `{f['path']}` {sfmt(f['delta'])} ({f['status']})" for f in m["top_files"][:8]]
+        L += ["", "</details>", ""]
+    return L
+
+
 def build_markdown(rep, args):
     L = ["<!-- tokscan -->", "### tokscan report", ""]
     t, c = rep["totals"], rep.get("comparison")
@@ -1205,18 +1241,15 @@ def build_markdown(rep, args):
                  f"({c['delta_pct']:+.2f}%), was {fmt(c['before']['tokens'])}. "
                  f"Files: {c['files_added']} added, {c['files_removed']} removed, {c['files_changed']} changed.")
     else:
-        L.append(f"**{fmt(t['tokens'])} tokens** in {fmt(t['files'])} files (estimate, {t['ratio']} chars/token).")
+        L.append(f"**{fmt(t['tokens'])} tokens**, **{fmt(t['lines'])} lines** in {fmt(t['files'])} files "
+                 f"(tokens: estimate, {t['ratio']} chars/token).")
     L.append("")
     if c:
-        if c["folders"]:
-            L += ["| Folder | Before | After | Delta |", "|---|--:|--:|--:|"]
-            L += [f"| `{f['path']}` | {fmt(f['before'])} | {fmt(f['after'])} | {sfmt(f['delta'])} |"
-                  for f in c["folders"][:5]]
-            L.append("")
-        if c["top_files"]:
-            L += ["<details><summary>Top file changes</summary>", ""]
-            L += [f"- `{f['path']}` {sfmt(f['delta'])} ({f['status']})" for f in c["top_files"][:8]]
-            L += ["", "</details>", ""]
+        ln = c["lines"]
+        L += change_markdown(c, "tokens")
+        L += [f"**{fmt(ln['after'])} lines** vs `{c['ref']}`: {sfmt(ln['delta'])} ({ln['delta_pct']:+.2f}%), "
+              f"was {fmt(ln['before'])}.", ""]
+        L += change_markdown(ln, "lines")
         i = c.get("init")
         if i and (i["changes"] or i["before"] != i["after"]):
             a, b = i["after"], i["before"]
@@ -1224,8 +1257,8 @@ def build_markdown(rep, args):
                      f"({sfmt(a['always'] - b['always'])}); on demand {fmt(b['demand'])} -> {fmt(a['demand'])}")
             L.append("")
     else:
-        L += ["| Folder | Tokens |", "|---|--:|"]
-        L += [f"| `{f['path']}` | {fmt(f['tokens'])} |" for f in rep["folders"][:6]]
+        L += ["| Folder | Tokens | Lines |", "|---|--:|--:|"]
+        L += [f"| `{f['path']}` | {fmt(f['tokens'])} | {fmt(f['lines'])} |" for f in rep["folders"][:6]]
         L.append("")
     warn = rep["warnings"]
     if warn:
@@ -1245,8 +1278,6 @@ def build_markdown(rep, args):
         L.append("No notable change.")
     while L and not L[-1]:
         L.pop()
-    if len(L) > 60:
-        L = L[:59] + ["_(truncated)_"]
     return "\n".join(L) + "\n"
 
 
@@ -1411,7 +1442,7 @@ def main():
         print_init(items, mcp, args.init_top)
         rep["init"] = {"items": items, "totals": init_totals(items), "mcp": [{"name": n, "source": s} for n, s in mcp]}
 
-    dirs = agg_dirs(records, args.depth)
+    dirs, dir_lines = agg_dirs(records, args.depth), agg_dirs(records, args.depth, "lines")
     by_ext = agg_ext(records)
 
     def table(title, rows):
@@ -1423,7 +1454,7 @@ def main():
 
     folder_rows = sorted(((t, d) for d, t in dirs.items()), reverse=True)
     table(f"BY FOLDER (cumulative, depth {args.depth})", folder_rows)
-    rep["folders"] = [{"path": d, "tokens": t} for t, d in folder_rows]
+    rep["folders"] = [{"path": d, "tokens": t, "lines": dir_lines[d]} for t, d in folder_rows]
 
     print("\nBY EXTENSION / LANGUAGE (top 8) - density = tokens per line")
     print(f"{'tokens':>10}  {'%':>6}  {'files':>8}  {'lines':>8}  {'tok/line':>9}  ext")

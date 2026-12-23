@@ -1,7 +1,7 @@
 /**
  * Where a falling body lands against the cells a step accepts as its arrival.
  *
- * `observedArrival` serves the drop and the gap jump alike. A drop or jump lists one or two valid arrivals (`validArrivals`: the landing cell and the next one along the run). The
+ * `observedArrival` serves the drop, the gap jump and the water exit alike. A drop or jump lists one or two valid arrivals (`validArrivals`: the landing cell and the next one along the run). The
  * second exists so a landing carried one cell on by its momentum is not a movement failure; held `forward` in the air
  * adds 0.02 a tick against 0.91 inertia, which carries a long fall far past it (plan 2026-12-13-l6fix-long-drop).
  */

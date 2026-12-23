@@ -101,14 +101,19 @@ const OWN_TEST = new Set([
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
   "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
+  "step-speed-trace.ts", // step-speed-trace.test.ts checks the navigate input in a lane (x 119, z 1536).
+  "farmland-landing.ts", // farmland-landing.test.ts runs it in a lane: framed field, target and planned moves (the stand-in plans no route).
+  "farm-water-exit.ts", // farm-water-exit.test.ts runs it in a lane: the water cell and the start in it (the stand-in has no water).
   "supported-staging.ts", // supported-staging.test.ts checks the framed column, crystal and staircase.
   "supported-staging-raised.ts", // supported-staging-raised.test.ts runs the actual helper, both framed requests and native-reply checks.
   "hunt-loot-terrain-policy.ts", // the lane test below checks all wall/pool coordinates and the next action.
+  "hunt-cave.ts", // hunt-cave.test.ts owns the framed input, boxes, move target and checkpoint; the stand-in answers no hunt result, so the driver's parse ends the census.
   "stance-refused-in-reach.ts", // the lane test below checks its summon coordinate.
   "requested-fight-ranged-a3.ts", // requested-fight-ranged-a3.test.ts runs the framed old-code fixture commands.
   "refused-shaft-cap-a3.ts", // refused-shaft-cap-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "spent-ranged-flight-a3.ts", // spent-ranged-flight-a3.test.ts runs the driver with a receipt observer and checks the framed shooter and both walks (the census gives no survival receipt).
   "joined-ranged-cover-a3.ts", // joined-ranged-cover-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
+  "pen-gate-shut.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its home is arenaCell params, its gate the pen note's world cell; its lane proof is the scene at --lanes 3 (plan 2026-12-14-animal-farm-pen a11) and pen-witness.test.ts holds the pure witnesses.
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).
@@ -116,10 +121,15 @@ const OWN_TEST = new Set([
   "passing-body.ts", // passing-body.test.ts runs it in a lane: framed input, body, witness, expected and next cells; the stand-in has no tagged body to hold a cell.
   "open-floor-day.ts", "open-floor-night.ts", "cave-only-way-kept.ts", "dark-cost-day.ts", "dark-cost-night.ts", "dark-cost-hunt.ts", "dark-cost-torch-placed.ts", "dark-cost-dark-start.ts",
   "house-floor-day.ts", "house-floor-closed-day.ts", "house-chest-day.ts",
+  "chest-through-door.ts", // re-exports nav-scene-run.ts like house-chest-day.ts: navSceneParams frames every coordinate, the after-call cells included; nav-scene.test.ts checks the scene's params in a lane.
+  "door-over-pit.ts", // re-exports nav-scene-run.ts like chest-through-door.ts; nav-scene.test.ts checks the scene's params in a lane.
   "walk-up-from-cave-shallow.ts", "walk-up-from-cave-deep.ts", // nav-scene-run.ts reads every cell through the arena frame; nav-scene.test.ts checks each scene's params in a lane (the stand-in has no stone to assert on).
   "bamboo-offset-stance.ts", // its cell follows the lane's absolute coordinates, so no zero run shifts into it; bamboo-offset-stance.test.ts runs it in a lane.
   "footing-cooldown-fight.ts", // takes no coordinate: the pedestal, the landing and the zombie are `~`-relative to the actor (@s) and its params hold none; the stand-in actor holds no starting weapon, which the driver asserts before its first chat.
   "evade-measure.ts", // evade-measure.test.ts runs it in a lane: framed order target and summons, with the resistance effect the stand-in cannot give.
+  "floor-drop-rescue.ts", // floor-drop-rescue.test.ts reads its params in lane (64, 1536) (arenaPoint, arenaActionInput) and refuses a typo; the stand-in cannot fall.
+  "wall-graze-jump.ts", // wall-graze-jump.test.ts reads its params in lane (64, 1536) (arenaPoint, arenaActionInput) and refuses a typo and gap 3; the stand-in cannot fall.
+  "measure-farmland.ts", // measure-farmland.test.ts runs both parts in a lane to their end on a fake clock, with a chat stand-in that answers its queries; this census stand-in answers none of the chat queries, so it cannot see them.
   "player-hit.ts", "fight-player.ts", // both need a second player's entity; player-hit.test.ts and the pvp/ scenarios run them.
   "spectator-unlisted.ts", // a physical-only driver: its second client joins the Actor's own server (the stand-in has no socket); its commands name fixed cells of an exclusive scene, never shifted to a lane.
 ]);
@@ -145,6 +155,12 @@ const CENSUS_BOUNDARIES: Readonly<Record<string, string>> = {
   "arrow-reservation.ts": "view_status", "ground-first-barter.ts": "view_status",
   "netherrack-bank.ts": "view_blocks", "level-parts.ts": "view_blocks", "preserve-storage.ts": "use_container",
   "workshop.ts": "craft_item", "lava-pool-escape.ts": "view_status", "explore-frontier.ts": "explore_frontier",
+  // The stand-in stops a driver before it answers its boundary call. cull-keeps stops at its protect_region (the hunt's input holds
+  // no coordinate). hunt-skips-pen takes the stand-in's default success for protect_region and stops at collect_mob_drop, whose evidence it cannot give.
+  "cull-keeps.ts": "protect_region", "hunt-skips-pen.ts": "collect_mob_drop",
+  // bring-across-land stops at its first protect_region (the home plot, moved into the lane): the stand-in's default answer has no
+  // region, so the driver's parse fails there; its later calls (the pen plot, the fence box, lead_animals) are not census-checked.
+  "bring-across-land.ts": "protect_region",
   // The drivers read the toss's or the build's result (`drop`, `blocks`), which the stand-in's bare success does not carry.
   "hand-over.ts": "drop_item", "hand-over-walks-off.ts": "drop_item", "toss-rest-distance.ts": "drop_item",
   "template-build.ts": "build_structure",
@@ -360,7 +376,7 @@ async function recordDriverRun(run: CensusRun, file: string, frame: ArenaFrame, 
         policy = { ...policy, effective: { ...policy.effective,
           combat: { ...policy.effective.combat, ...changes.combat } } };
       }
-      if (action === "view_status") result = { status: "succeeded", situation: observeLiveSituation(bot, data, () => ({ owner: "idle", activeAction: null })) } as ActionResult;
+      if (action === "view_status") result = { status: "succeeded", situation: await observeLiveSituation(bot, data, () => ({ owner: "idle", activeAction: null })) } as ActionResult;
       return { action, durationMs: 1, result, summary: action, ...(action === "view_status" && { survivalPolicy: policy }) };
     },
   });

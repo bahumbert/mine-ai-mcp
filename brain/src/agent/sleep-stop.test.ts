@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { shelterRuntime } from "../skills/dig-shelter.test.ts";
+import { shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 import { CARRY, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 
 type Clock = ReturnType<typeof createFakeClock>;

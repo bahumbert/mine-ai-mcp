@@ -1,8 +1,49 @@
 // Whom each player's lines named last, so a line naming nobody is shown to the models as following the one that did.
+import { monotonicNow } from "./monotonic-clock.ts";
 import type { PlayerMessage } from "./runtime-client.ts";
 
 /** How long after a line naming a character a line naming nobody is still shown as following it. */
 const TALKED_TO_MS = 60_000;
+
+/** The words of a line, lower case: a name is a word of it, never a part of one ("Tomato" is not "Tom"). */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().split(/[^\p{L}\p{N}_]+/u);
+}
+
+/**
+ * Whether a public, not addressed line names only other characters (not `own`): `others` are the agent's fellow
+ * characters, `own` the agent. The line's speaker is never one of its own namings. Reads names as words only.
+ */
+export function namesOnlyOthers(message: PlayerMessage, own: string, others: readonly string[]): boolean {
+  if (message.channel === "whisper" || message.addressed) return false;
+  const words = wordsOf(message.message);
+  const speaker = message.username.toLowerCase();
+  if (words.includes(own.toLowerCase())) return false;
+  return others.some((name) => name.toLowerCase() !== speaker && words.includes(name.toLowerCase()));
+}
+
+/**
+ * Whether a line is spoken to other characters, not to `own`: a line {@link namesOnlyOthers} takes, or a public, not
+ * addressed line naming nobody that follows its speaker's last line to another character (within 60 s). Each pushed
+ * line is noted, so the naming lines are remembered for the lines after them. `now` is the monotonic clock.
+ */
+export function spokenToOthers(own: string, others: () => readonly string[], now: () => number = monotonicNow): (message: PlayerMessage) => boolean {
+  const who = new WhoWasNamed(own, others);
+  return (message) => {
+    const followsOther = who.note(message, now()) !== undefined;
+    if (namesOnlyOthers(message, own, others())) return true;
+    return message.channel !== "whisper" && !message.addressed && followsOther;
+  };
+}
+
+/**
+ * The inbox's supersede test for one agent: a line spoken to another character does not supersede this one's pending
+ * reply (plan 2026-12-20-ranching-r1-fixes, R1).
+ */
+export function supersedesFor(own: string, others: () => readonly string[]): (message: PlayerMessage) => boolean {
+  const spokenToOther = spokenToOthers(own, others);
+  return (message) => !spokenToOther(message);
+}
 
 /** The character a player was lately talking to, as the chat tier gets it (`ChatInput.talkedTo`). */
 export interface TalkedTo {
@@ -49,7 +90,8 @@ export class WhoWasNamed {
   /** The characters (this one and the other agents) the line names as words, not its speaker. */
   private charactersNamed(message: PlayerMessage): string[] {
     const speaker = message.username.toLowerCase();
-    return [this.own, ...this.otherAgents()].filter((name) => name.toLowerCase() !== speaker && message.message.toLowerCase().split(/[^\p{L}\p{N}_]+/u).includes(name.toLowerCase()));
+    const words = wordsOf(message.message);
+    return [this.own, ...this.otherAgents()].filter((name) => name.toLowerCase() !== speaker && words.includes(name.toLowerCase()));
   }
 
   /** The character the line names first (to be recorded), or who its speaker was lately talking to when it names nobody. */

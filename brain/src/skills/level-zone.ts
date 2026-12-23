@@ -5,6 +5,7 @@ import { SUPPORT_REACH, levelBox, levelPlan, partPlanFor, type LevelOptions, typ
 import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building/tool-loss.ts";
 import type { Stacks } from "../gathering/stacks.ts";
 import { carriesFamily } from "../inventory-room.ts";
+import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
 import { heldCounts, spareCounter } from "../relations/items.ts";
 import { areaKey, errorCode, type BotRuntime, type ItemCount, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -38,7 +39,14 @@ export interface LevelCounts {
  * `done` (a tile that moved nothing is level: plan 2026-11-29-build-scale); `part`: over the `budget`, level a part of
  * the zone that fits it instead of refusing (plan 2026-11-29-build-scale-a1; only `level_area` asks).
  */
-type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void; readonly part?: boolean };
+type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void; readonly part?: boolean; readonly onGroundRefused?: () => void; readonly progressName?: string };
+
+/**
+ * How a zone is levelled; `onGroundRefused` is told when the failure is the ground's own, not a tool or a block not got. `progressName` is the
+ * zone's name in the progress lines (the bot's own voice, which may be told to a player) when it differs from the one the answers use.
+ * One type with {@link LevelZoneOptions}: a land's level and a `level_area` step go through the same `levelZone`.
+ */
+export type ZoneOptions = LevelZoneOptions;
 
 /**
  * Makes `zone` flat with its walking level at `level` (feet height), the way a player would: carries the right tool
@@ -49,7 +57,10 @@ type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly cl
 export async function levelZone(context: SkillContext, zone: Zone, level: number, what: string, options: LevelZoneOptions = {}, reserved: readonly { readonly item: string; readonly count: number }[] = [], ownRegions: readonly number[] = []): Promise<SkillResult> {
   const { min, max } = levelBox(zone, level);
   const blocked = await levelBlockers(context, zone, level, what, options, ownRegions);
-  if (blocked !== null) return blocked;
+  if (blocked !== null) {
+    options.onGroundRefused?.();
+    return blocked;
+  }
   // Her own region while she works, with a margin: fill is dug a safe distance away, never at the zone's edge or
   // under it (owner, 2026-10-02: she dug right below the zone she was leveling). A house site gets it too.
   const margin = await context.runtime.protectRegion({
@@ -68,8 +79,8 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
 }
 
 /**
- * What keeps `zone` from being leveled: the areas over it (hers, except `ownRegions`, and the other bots') and the
- * claims of `options.claims`; the failure that says so, or null. Her stale leveling areas over it are released first,
+ * What keeps `zone` from being leveled: the areas over it (hers, except `ownRegions` and her own plots, and the other
+ * bots') and the claims of `options.claims`; the failure that says so, or null. Her stale leveling areas over it are released first,
  * except those in `ownRegions` (a zone held while its tiles are leveled, plan 2026-11-29-build-scale).
  */
 export async function levelBlockers(context: SkillContext, zone: Zone, level: number, what: string, options: Pick<LevelZoneOptions, "claims">, ownRegions: readonly number[] = []): Promise<SkillResult | null> {
@@ -81,7 +92,8 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
   // Her own leveling margins an earlier leveling left over the zone (its release in `finally` throws with a body that is down: run 17b) go first.
   const stale = ownLevelingOver(context, regions, { min, max }).filter((area) => !ownRegions.includes(area.regionId));
   for (const area of stale) await releaseArea(context, area.regionId);
-  const overlapping = overlapsOf(regions, { min, max }, ownRegions);
+  // Her own plots are her land to level (ADR-035): the boxes built on them still refuse.
+  const overlapping = withoutOwnPlots(overlapsOf(regions, { min, max }, ownRegions), context.self);
   const claimed = claimsOver(options.claims ?? [], { min, max });
   if (overlapping.length === 0 && claimed.length === 0) return null;
   const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
@@ -92,11 +104,18 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */
 async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelZoneOptions, reserved: Reserved, box: LevelBox): Promise<SkillResult> {
+  // The progress wording of the level (the bot's own voice); `what` stays in the answers.
+  const progressName = options.progressName ?? what;
+  // A refusal that is the ground's own (a platform in the air, a level over its budget) is told as such.
+  const groundRefused = (refusal: SkillResult): SkillResult => {
+    options.onGroundRefused?.();
+    return refusal;
+  };
   let inventory = (await context.runtime.status()).inventory;
   const keep = new Set(options.keep);
   const planOf = (target: Zone, area: LevelArea) => planWithFill(target, level, area, { ...options, keep }, spareOf(context, inventory, reserved));
-  const whole = await grounded(context, box, await readLevelArea(context, box.min, box.max, 0), (read) => chooseGo(zone, read, undefined, planOf));
-  if (whole.plan.floating) return floatingRefusal(what);
+  const whole = await grounded(context, box, await readLevelArea(context.runtime, box.min, box.max, 0), (read) => chooseGo(zone, read, undefined, planOf));
+  if (whole.plan.floating) return groundRefused(floatingRefusal(what));
   if (whole.plan.batches.length === 0) {
     options.report?.({ moved: 0, left: 0 });
     return { status: "done", detail: `${what} is already level` };
@@ -111,11 +130,12 @@ async function levelInside(context: SkillContext, zone: Zone, level: number, wha
   // One go, but for a part of which she may not dig a single cell: the next one then, in the same step.
   for (;;) {
     const go = await grounded(context, box, area, (read) => chooseGo(zone, read, options.part ? options.budget : undefined, planOf));
-    if (go.plan.floating) return floatingRefusal(what);
-    const named = go.part === undefined ? what : `${what}, part x ${go.part.zone.minX}..${go.part.zone.maxX} z ${go.part.zone.minZ}..${go.part.zone.maxZ}`;
+    if (go.plan.floating) return groundRefused(floatingRefusal(what));
+    const part = go.part === undefined ? "" : `, part x ${go.part.zone.minX}..${go.part.zone.maxX} z ${go.part.zone.minZ}..${go.part.zone.maxZ}`;
+    const named = `${what}${part}`;
     const moves = go.plan.dug + go.plan.filled;
-    if (options.budget !== undefined && moves > options.budget) return overBudget(named, go.plan, pitNote, moves, options.budget);
-    const levelRun: LevelRun = { context, what: named, plan: go.plan, area: go.area, reserved, toolLosses, counts: { left: 0, done: 0 }, remadeNotes };
+    if (options.budget !== undefined && moves > options.budget) return groundRefused(overBudget(named, go.plan, pitNote, moves, options.budget));
+    const levelRun: LevelRun = { context, what: named, progressName: `${progressName}${part}`, plan: go.plan, area: go.area, reserved, onGroundRefused: options.onGroundRefused, toolLosses, counts: { left: 0, done: 0 }, remadeNotes };
     const ended = await runLevelPlan(levelRun, inventory, options.fillWith);
     if (ended !== null) return ended;
     const { left } = levelRun.counts;
@@ -160,7 +180,7 @@ function chooseGo(zone: Zone, area: LevelArea, partBudget: number | undefined, p
 /** `choose` from `area`; when its plan floats, again from a deeper read: the ground its support column stands on is further down. */
 async function grounded(context: SkillContext, { min, max }: LevelBox, area: LevelArea, choose: (area: LevelArea) => LevelGo): Promise<LevelGo> {
   const go = choose(area);
-  return go.plan.floating ? choose(await readLevelArea(context, min, max, SUPPORT_REACH)) : go;
+  return go.plan.floating ? choose(await readLevelArea(context.runtime, min, max, SUPPORT_REACH)) : go;
 }
 
 /** `target` planned with the fill the stacks allow ({@link fillBlockFor}). */
@@ -181,23 +201,23 @@ function floatingRefusal(what: string): SkillResult {
  * player would level around them (live 2026-10-02: one table on a treetop stopped a whole site).
  */
 async function runLevelPlan(levelRun: LevelRun, inventory: Stacks, fillWith: string | undefined): Promise<SkillResult | null> {
-  const { context, what, plan, reserved } = levelRun;
+  const { context, what, progressName, plan, reserved } = levelRun;
   const spare = spareOf(context, inventory, reserved);
   const needs = toolsMissing(context, plan, inventory, reserved);
   const first = cellCount(plan.phases.fillFirst);
   const firstFill = plan.phases.fillFirst[0]?.[0]?.block;
   if (firstFill !== undefined && spare(firstFill) < first) needs.push({ item: firstFill, count: first - Math.max(0, spare(firstFill)) });
   if (needs.length > 0) {
-    const got = await getItems(context, needs, { purpose: `the tools${firstFill === undefined ? "" : " and fill"} to level ${what}`, means: true });
+    const got = await getItems(context, needs, { purpose: `the tools${firstFill === undefined ? "" : " and fill"} to level ${progressName}`, means: true });
     if (got.status !== "done") return got;
   }
   const run = (batches: Batches) => buildLevelBatches(levelRun, batches);
-  context.progress?.(`leveling ${what}: ${plan.dug > 0 ? "digging what stands above it" : "filling it"}`);
+  context.progress?.(`leveling ${progressName}: ${plan.dug > 0 ? "digging what stands above it" : "filling it"}`);
   const dug = await run([...plan.phases.fillFirst, ...plan.phases.dig]);
   if (dug !== null) return dug;
   const holes = cellCount(plan.phases.fillAfter);
   if (holes === 0) return null;
-  return fillHoles(context, what, plan.phases.fillAfter, holes, (stacks) => spareOf(context, stacks, reserved), (count, has) => fillBlockFor(count, has, fillWith), run);
+  return fillHoles(context, { what, progressName }, plan.phases.fillAfter, holes, (stacks) => spareOf(context, stacks, reserved), (count, has) => fillBlockFor(count, has, fillWith), run);
 }
 
 type LevelPlan = ReturnType<typeof levelPlan>;
@@ -207,11 +227,11 @@ type Reserved = readonly { readonly item: string; readonly count: number }[];
 type Batches = readonly (readonly TerrainCell[])[];
 
 /** The zone's box read from the runtime, with the game's tags on every kind of block. */
-async function readLevelArea(context: SkillContext, min: LevelBox["min"], max: LevelBox["max"], below: number) {
+async function readLevelArea(runtime: BotRuntime, min: LevelBox["min"], max: LevelBox["max"], below: number) {
   // One column past the zone on every side: what a layer can be placed against, and the ground around it (a pit's walls).
-  const area = await context.runtime.blocksIn({ x: min.x - 1, y: min.y - below, z: min.z - 1 }, { x: max.x + 1, y: max.y, z: max.z + 1 });
+  const area = await runtime.blocksIn({ x: min.x - 1, y: min.y - below, z: min.z - 1 }, { x: max.x + 1, y: max.y, z: max.z + 1 });
   // A box read names no block tags; the game's tags tell a tree (a pit wall stops at it) from planks or a chest. A lookup that fails leaves them untagged.
-  const tagged = await context.runtime.blockKinds(Object.keys(area.kinds)).catch(() => ({}) as Awaited<ReturnType<BotRuntime["blockKinds"]>>);
+  const tagged = await runtime.blockKinds(Object.keys(area.kinds)).catch(() => ({}) as Awaited<ReturnType<BotRuntime["blockKinds"]>>);
   return { ...area, kinds: Object.fromEntries(Object.entries(area.kinds).map(([name, kind]) => [name, { ...kind, tags: tagged[name]?.tags ?? [] }])) };
 }
 
@@ -250,9 +270,12 @@ function toolsDug(area: LevelArea, batches: Batches): Set<string | null | undefi
 interface LevelRun {
   readonly context: SkillContext;
   readonly what: string;
+  /** The name the progress lines and the fetches' purposes use (the bot's own voice). */
+  readonly progressName: string;
   readonly plan: LevelPlan;
   readonly area: LevelArea;
   readonly reserved: Reserved;
+  readonly onGroundRefused: (() => void) | undefined;
   readonly toolLosses: ToolLosses;
   /** The cells left undug because they may not be touched, and the batches sent so far. */
   readonly counts: { left: number; done: number };
@@ -285,7 +308,8 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
     // 2026-10-02: a worn stone axe, then the shovel, each ended the whole job).
     // Only for the digging still to do (this batch is done again): a tool that breaks with none left is not made again.
     const digging = toolsDug(area, batches.slice(index));
-    const lost = await levelingToolLoss(context, toolLosses, outcome.error, { what, reserved, digging });
+    // The fetch's purpose is in the bot's own voice (`progressName`).
+    const lost = await levelingToolLoss(context, toolLosses, outcome.error, { what: levelRun.progressName, reserved, digging });
     if (lost.status === "stopped" || context.signal.aborted) return { status: "stopped" };
     if (lost.status === "remade" || lost.status === "unneeded") {
       if (lost.status === "remade") context.toolsLost?.delete(lostToolClass(outcome.error)!);
@@ -300,6 +324,8 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
       continue;
     }
     const why = lost.status === "refused" || lost.status === "failed" ? `; ${lost.note}` : "";
+    // A worn tool not replaced is no fault of the ground.
+    if (why === "") levelRun.onGroundRefused?.();
     return { status: "failed", detail: `leveling stopped at ${counts.done}/${plan.batches.length}: ${outcome.error ?? outcome.status}${auditSuffix(outcome.error, outcome.result)}${why}${remadeClause(remadeNotes)}` };
   }
   return null;
@@ -308,7 +334,7 @@ async function buildLevelBatches(levelRun: LevelRun, batches: Batches): Promise<
 /** The holes, with what the dig brought; only the rest is fetched. Null when they are filled. */
 async function fillHoles(
   context: SkillContext,
-  what: string,
+  { what, progressName }: { readonly what: string; readonly progressName: string },
   batches: readonly (readonly TerrainCell[])[],
   holes: number,
   spareIn: (stacks: readonly { readonly name: string; readonly count: number }[]) => (item: string) => number,
@@ -318,10 +344,10 @@ async function fillHoles(
   const has = spareIn((await context.runtime.status()).inventory);
   const fill = fillFor(holes, has);
   if (has(fill) < holes) {
-    const got = await getItems(context, [{ item: fill, count: holes - Math.max(0, has(fill)) }], { purpose: `filling the holes of ${what}`, means: true });
+    const got = await getItems(context, [{ item: fill, count: holes - Math.max(0, has(fill)) }], { purpose: `filling the holes of ${progressName}`, means: true });
     if (got.status !== "done") return got;
   }
-  context.progress?.(`filling the ${holes} holes of ${what} with ${fill}`);
+  context.progress?.(`filling the ${holes} holes of ${progressName} with ${fill}`);
   return run(batches.map((batch) => batch.map((cell) => ({ ...cell, block: fill }))));
 }
 
@@ -331,4 +357,22 @@ function overBudget(what: string, plan: ReturnType<typeof levelPlan>, pitNote: s
   for (const cell of plan.phases.dig.flat()) perColumn.set(`${cell.x},${cell.z}`, (perColumn.get(`${cell.x},${cell.z}`) ?? 0) + 1);
   const deepest = Math.max(0, ...perColumn.values());
   return { status: "failed", detail: `leveling ${what} means moving ${moved} blocks (${plan.dug} to dig, ${plan.filled} to fill), up to ${deepest} deep${pitNote}; at most ${budget} blocks are moved at a time: ask for a smaller area or a nearer height` };
+}
+
+/**
+ * The plan `levelZone` runs for `zone` at `level`, read the way it reads (the zone and its ring, and the re-read when the
+ * plan floats), so the survey counts the work the skill does (w2 Task 4b-1). `fillFor` names the fill from the count of
+ * the first fill; by default it is `options.fillWith`, or "" when that is unset. The first pass only counts that fill, so
+ * it names none: its cells are not kept.
+ */
+export async function planLevelFor(runtime: BotRuntime, zone: Zone, level: number, options: LevelOptions & { readonly fillWith?: string }, fillFor: (firstFill: number) => string = () => options.fillWith ?? ""): Promise<{ readonly plan: LevelPlan; readonly area: LevelArea; readonly floating: boolean }> {
+  const { min, max } = levelBox(zone, level);
+  const planWith = (area: LevelArea) => levelPlan(zone, level, area, fillFor(cellCount(levelPlan(zone, level, area, "", options).phases.fillFirst)), options);
+  let area = await readLevelArea(runtime, min, max, 0);
+  let plan = planWith(area);
+  if (!plan.floating) return { plan, area, floating: false };
+  // A platform in the air: the ground to build its support column from is further down than the zone's own layers.
+  area = await readLevelArea(runtime, min, max, SUPPORT_REACH);
+  plan = planWith(area);
+  return { plan, area, floating: plan.floating };
 }

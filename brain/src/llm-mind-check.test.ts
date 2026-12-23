@@ -27,7 +27,7 @@ test("a finished reply is the answer and a goes-on reply is not; the request is 
   check.reply({ finished: true });
   assert.equal(mind.checksOrders, true);
   assert.deepEqual(await mind.checkOrder({ persona, objective, steps }, signal), { finished: true, summary: "collect 2 dirt" });
-  const system = orderCheckSystemPrompt(personaPrompt(persona));
+  const system = orderCheckSystemPrompt(personaPrompt(persona, true, false));
   const user = fitPrompt(system, orderCheckParts({ objective, steps }), SHRINK_ORDER.check, PROMPT_BUDGET.check, 3.4).text;
   assert.deepEqual(check.requests[0], [{ role: "system", content: system }, { role: "user", content: user }]);
   assert.equal(calls[0]?.tier, "check");

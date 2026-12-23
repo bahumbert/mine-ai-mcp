@@ -7,7 +7,9 @@ import { recordChunk, temporaryBotData } from "../../test-support/bot-data.js";
 import { formatViewBlockDropsResult, parseViewBlockDropsRequest, viewBlockDrops as readDrops } from "./index.js";
 import { nearestExploredBiome } from "./explored-biome.js";
 import { createMinecraftRuntime } from "../../runtime/minecraft-runtime.js";
+import { foodsOfAnimal, tagsOfItemFor, temptsOfAnimal } from "../../world/animal-food.js";
 import { mobSightingsOf } from "../../world/mob-sightings.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 
 async function viewBlockDrops(bot: Parameters<typeof readDrops>[0], request: Parameters<typeof readDrops>[1], context: Parameters<typeof readDrops>[2]) {
   const data = temporaryBotData();
@@ -108,6 +110,40 @@ test("items also list the mobs that drop them, hostile ones marked", async () =>
   assert.match(formatViewBlockDropsResult(result), /white_wool: from white_wool; hunted from sheep/u);
 });
 
+test("a mobs lookup lists what the mob drops with each food's points; an items lookup's mob entries carry no drops", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["beef"], mobs: ["sheep", "armor_stand"] }), {});
+  const sheep = result.drops.mobs.find((source) => source.mob === "sheep")!;
+  assert.deepEqual(sheep.drops.find((drop) => drop.item === "mutton"), { item: "mutton", chance: 1, food: 2 });
+  assert.deepEqual(sheep.drops.find((drop) => drop.item === "white_wool"), { item: "white_wool", chance: 1, food: null });
+  assert.deepEqual(result.drops.mobs.find((source) => source.mob === "armor_stand")!.drops, []);
+  const cow = result.drops.items[0]!.mobs.find((source) => source.mob === "cow")!;
+  assert.equal("drops" in cow, false);
+});
+
+test("the text names a mob's drops food first, at most 5, then the count of the rest", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "armor_stand"] }), {});
+  const text = formatViewBlockDropsResult(result).split("\n");
+  assert.match(text.find((line) => line.startsWith("- sheep:"))!, /, drops mutton, black_wool, blue_wool, brown_wool, cyan_wool and 12 more$/u);
+  assert.doesNotMatch(text.find((line) => line.startsWith("- armor_stand:"))!, /, drops/u);
+});
+
+test("mobs says what each kind eats (its food tag) and what makes it follow when held (its tempt tag, else its food tag), null when none", async () => {
+  const subject = bot("1.21.4");
+  const result = await viewBlockDrops(subject, parseViewBlockDropsRequest({ mobs: ["sheep", "pig", "zombie", "horse"] }), {});
+  const entry = (mob: string) => result.drops.mobs.find((source) => source.mob === mob)!;
+  const items = Object.keys(subject.registry.itemsByName);
+  const tagsOf = tagsOfItemFor(subject);
+  assert.deepEqual(entry("sheep").eats, foodsOfAnimal("sheep", items, tagsOf));
+  assert.deepEqual(entry("pig").eats, foodsOfAnimal("pig", items, tagsOf));
+  assert.equal(entry("zombie").eats, null);
+  assert.deepEqual(entry("horse").eats, foodsOfAnimal("horse", items, tagsOf));
+  // The horse's tempt tag is shipped: it follows those items, a few of the many it eats; the sheep has none, so it follows its food.
+  assert.deepEqual(entry("horse").tempts, temptsOfAnimal("horse", items, tagsOf));
+  assert.ok(entry("horse").tempts!.length > 0, "the farm kind follows some items");
+  assert.deepEqual(entry("sheep").tempts, temptsOfAnimal("sheep", items, tagsOf));
+  assert.equal(entry("zombie").tempts, null);
+});
+
 test("mob sources are ordered by loaded, then spawning in the bot's dimension, with hostile from the hunt category", async () => {
   const request = parseViewBlockDropsRequest({ items: ["porkchop"] });
   const mobs = async (dimension: string, loaded: readonly string[] = []) =>
@@ -118,6 +154,42 @@ test("mob sources are ordered by loaded, then spawning in the bot's dimension, w
   assert.equal((await mobs("overworld", ["hoglin", "hoglin"]))[0]!.loaded, 2);
   const hoglin = (await mobs("overworld")).find((source) => source.mob === "hoglin")!;
   assert.deepEqual({ hostile: hoglin.hostile, spawnsInDimension: hoglin.spawnsInDimension }, { hostile: true, spawnsInDimension: false });
+});
+
+test("a sibling asks the whole-mob read for a cod that went out of sight and gets its kept place", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const codType = minecraftData("1.21.4").entitiesByName.cod!.id;
+  const h = createFakeBot({ clock, server: { startAge: 1000 }, position: new Vec3(80, 64, -40), entities: {
+    2: { name: "cod", entityType: codType, position: new Vec3(150, 64, -40) },
+  } });
+  const options = { botData: { storage: { kind: "temporary" as const }, identity: { worldId: "sightings-cod", scope: { kind: "bot" as const, botId: "bot" } } } };
+  const runtime = await createMinecraftRuntime(h.bot, options);
+  try {
+    h.entities.remove(2);
+    await h.clock.advance(60_000);
+    const result = await viewBlockDrops(h.bot, parseViewBlockDropsRequest({ mobs: ["cod"] }), {});
+    const cod = result.drops.mobs[0]!;
+    assert.equal(cod.loaded, 0);
+    assert.deepEqual(cod.sightings, [{ x: 150, y: 64, z: -40, distance: 70, minutesAgo: 1, count: 1 }]);
+  } finally { await runtime.close(); }
+});
+
+// A cow in a pen is still loaded but no hunt takes it, so it must not rank a source first (`isQuarry`): the next get_items
+// is then told of the loaded mooshroom instead of being sent to the penned cow again.
+test("a source whose loaded animals all stand inside a protected region ranks as none loaded; a hostile one there still counts", async () => {
+  const request = parseViewBlockDropsRequest({ items: ["beef", "porkchop"] });
+  const read = async (loaded: readonly string[]) => {
+    const penned = bot("1.21.4", "overworld", loaded);
+    setProtectedRegionsProvider(penned, () => [{ regionId: 1, dimension: "overworld", owner: penned.username, label: "pen", min: { x: 3, y: 64, z: 0 }, max: { x: 3, y: 64, z: 0 } }]);
+    const { items } = (await viewBlockDrops(penned, request, {})).drops;
+    return Object.fromEntries(items.map(({ item, mobs }) => [item, mobs.map(({ mob, loaded: count }) => `${mob}:${count}`)]));
+  };
+  const beef = (await read(["cow", "mooshroom"])).beef!;
+  assert.deepEqual(beef.slice(0, 2), ["mooshroom:1", "cow:0"]);
+  const porkchop = async (loaded: readonly string[]) => (await read(loaded)).porkchop!.filter((source) => /^(pig|hoglin):/u.test(source)).sort();
+  assert.deepEqual(await porkchop(["hoglin", "pig"]), ["hoglin:1", "pig:1"], "the hoglin inside the region is hostile, so still loaded quarry");
+  assert.deepEqual(await porkchop(["pig", "hoglin"]), ["hoglin:1", "pig:0"]);
 });
 
 test("at least one item or block is asked; unknown names and versions without data are reported", async () => {
@@ -145,14 +217,14 @@ test("frontier lookup chooses the nearest matching biome, resolving ties and ign
   const request = parseViewBlockDropsRequest({ items: ["beef"] });
   const explored = async () => (await readDrops(b, request, {}, data, 1.5)).drops.items[0]!.mobs.find((source) => source.mob === "mooshroom")!.explored;
   assert.equal(await explored(), null);
-  recordChunk(data, { dimension: "the_nether", chunkX: 0, chunkZ: 0, biomes: [["mushroom_fields", 1]] });
+  await recordChunk(data, { dimension: "the_nether", chunkX: 0, chunkZ: 0, biomes: [["mushroom_fields", 1]] });
   assert.equal(await explored(), null);
-  recordChunk(data, { chunkX: -1, chunkZ: 0, biomes: [["mushroom_fields", 1]] });
-  recordChunk(data, { chunkX: 1, chunkZ: 0, biomes: [["mushroom_fields", 1], ["forest", 1]] });
-  assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields"], { x: 15, z: 8 }), { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
-  assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 15, z: 8 }), { biome: "forest", x: 24, z: 8, distance: 9 });
-  assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 8, z: 8 }), { biome: "mushroom_fields", x: -8, z: 8, distance: 16 });
-  assert.equal(nearestExploredBiome(data, "the_end", ["mushroom_fields"], { x: 15, z: 8 }), null);
+  await recordChunk(data, { chunkX: -1, chunkZ: 0, biomes: [["mushroom_fields", 1]] });
+  await recordChunk(data, { chunkX: 1, chunkZ: 0, biomes: [["mushroom_fields", 1], ["forest", 1]] });
+  assert.deepEqual(await nearestExploredBiome(data, "overworld", ["mushroom_fields"], { x: 15, z: 8 }), { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
+  assert.deepEqual(await nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 15, z: 8 }), { biome: "forest", x: 24, z: 8, distance: 9 });
+  assert.deepEqual(await nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 8, z: 8 }), { biome: "mushroom_fields", x: -8, z: 8, distance: 16 });
+  assert.equal(await nearestExploredBiome(data, "the_end", ["mushroom_fields"], { x: 15, z: 8 }), null);
   const result = await readDrops(b, request, {}, data, 1.5);
   assert.deepEqual(result.drops.items[0]!.mobs.find((source) => source.mob === "mooshroom")!.explored, { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
   assert.match(formatViewBlockDropsResult(result), /explored mushroom_fields within 16 blocks of you/u);
@@ -220,13 +292,13 @@ test("formatting names each whereabouts and margin form", async () => {
 test("an unknown item that is a mob is answered with its drops", async () => {
   const unknown = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["cow", "raw_beef"] }), {});
   assert.equal(unknown.status, "failed");
-  assert.match(unknown.error ?? "", /cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\), raw_beef \(closest: beef, cooked_beef\)/u);
+  assert.match(unknown.error ?? "", /cow is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops beef, leather \(get_items beef hunts it\), raw_beef \(closest: beef, cooked_beef\)/u);
 });
 
 test("mobs lists a mob's spawn biomes, nearest explored biome and loaded count", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const b = bot("1.21.4"); b.entity.position = new Vec3(15, 64, 8);
-  recordChunk(data, { chunkX: 0, chunkZ: 0, biomes: [["plains", 1]] });
+  await recordChunk(data, { chunkX: 0, chunkZ: 0, biomes: [["plains", 1]] });
   const result = await readDrops(b, parseViewBlockDropsRequest({ mobs: ["sheep"] }), {}, data, 1.5);
   assert.equal(result.status, "succeeded");
   assert.equal(result.drops.mobs.length, 1);
@@ -314,7 +386,7 @@ test("a names-only or mobs-only call succeeds on a version with no drop data", a
 test("the text gives a mob line its colon, a name its kinds, biome or closest names", async () => {
   const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "experience_orb"], names: ["sheep", "plains", "village", "water_source"] }), {});
   const lines = formatViewBlockDropsResult(result).split("\n");
-  assert.ok(lines.some((line) => /^- sheep: \(none loaded; spawns in .+, none explored\)$/u.test(line)), "a mob line with its colon");
+  assert.ok(lines.some((line) => /^- sheep: \(none loaded; spawns in .+, none explored\)(, drops .+)?$/u.test(line)), "a mob line with its colon");
   assert.ok(lines.includes("- experience_orb: (none loaded; no biome spawner lists it: it may spawn only in structures)"));
   assert.ok(lines.includes("- sheep: mob, creature"), "a name's kinds");
   assert.ok(lines.some((line) => /^- plains: biome \(overworld, .+\)$/u.test(line)), "a biome with its dimension and category");
@@ -335,4 +407,20 @@ test("mobs and names take at most 16 names: 16 is accepted, 17 is refused, for e
     assert.equal(parseViewBlockDropsRequest({ [key]: words(16) })[key].length, 16, `${key}: 16 names`);
     assert.throws(() => parseViewBlockDropsRequest({ [key]: words(17) }), /16/u, `${key}: 17 names`);
   }
+});
+
+test("foods alone is a valid call and lists every auto-edible food, best first; other calls carry no foods", async () => {
+  const alone = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ foods: true }), {});
+  assert.equal(alone.status, "succeeded");
+  assert.ok(alone.drops.foods!.length > 0, "foods alone lists the foods (their content is in foods.test.ts)");
+  const items = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["beef"] }), {});
+  assert.equal("foods" in items.drops, false, "a call without foods: true carries none");
+  assert.throws(() => parseViewBlockDropsRequest({ foods: false }), /Give items/u, "foods: false alone is no lookup");
+});
+
+test("the text lists the foods with their points and cooked form", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ foods: true }), {});
+  const line = formatViewBlockDropsResult(result).split("\n").find((entry) => entry.startsWith("- foods"));
+  assert.ok(line?.includes("beef 3 (cooks into cooked_beef 8)"), "a food with its cooked form");
+  assert.ok(line?.includes("bread 5"), "a food that cooks into nothing");
 });

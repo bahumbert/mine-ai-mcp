@@ -2,7 +2,7 @@
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import type { CellBlock, PlotFacts, FarmBody, PlantFailure, TillFailure } from "../actions/tend-crops/tend-plot.js";
-import { cellBlockOf, isGroundCover, isTilledSoil } from "../actions/tend-crops/farm-body.js";
+import { cellBlockOf, isGroundCover, isSoilName, isTilledSoil } from "../actions/tend-crops/farm-body.js";
 import { type FakeCell, createFakeBot } from "./fake-bot/index.js";
 
 const FARM_VERSION = "1.21.4";
@@ -41,6 +41,7 @@ export const PLOT_FACTS: PlotFacts = {
   seedOf: (name) => ({ wheat: "wheat_seeds", carrots: "carrot" })[name] ?? null,
   isGroundCover: (name) => isGroundCover(name, "1.21.4"),
   isTilledSoil,
+  isSoilName: (name) => isSoilName(name, registry, FARM_VERSION),
 };
 
 
@@ -79,6 +80,16 @@ export class FakeFarm implements FarmBody {
   set(x: number, z: number, soil: string, above = "air", age?: number): void {
     this.#put({ x, y: 63, z }, soil === "farmland" ? { name: soil, properties: { moisture: 7 } } : soil);
     this.#put({ x, y: 64, z }, age === undefined ? above : { name: above, properties: { age } });
+  }
+
+  /**
+   * A cell one row under the plot's row (the water's row, 63): the soil at 62, what stands on it at 63 (open, as a
+   * walk-in cell is), and air at 64 above that.
+   */
+  setLower(x: number, z: number, soil: string, above = "air", age?: number): void {
+    this.#put({ x, y: 62, z }, soil === "farmland" ? { name: soil, properties: { moisture: 7 } } : soil);
+    this.#put({ x, y: 63, z }, age === undefined ? above : { name: above, properties: { age } });
+    this.#put({ x, y: 64, z }, "air");
   }
 
   read(x: number, y: number, z: number): CellBlock | null {

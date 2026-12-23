@@ -6,6 +6,7 @@ import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
+import { Misses } from "./searches.ts";
 import type { SituationInfo } from "./situations.ts";
 
 /** A situation event on the stack (a night, a respawn, low health): what raised it and the order that was on top when it came. */
@@ -60,6 +61,10 @@ export interface Work {
   readonly sentBackSteps: Set<string>;
   /** The items its get_items and craft_item steps went out to obtain: not junk when a full inventory is cleared. */
   readonly wanted: Set<string>;
+  /** A step of this work has made a farm, a pen or a house: the work turn no longer says the order's place. */
+  built: boolean;
+  /** The items of a refused build's or improve's bill: kept while the work goes on, cleared when a build or improve is done (a full inventory spares them). */
+  readonly billed: Set<string>;
   /** Where a level_area around each player (lower-case name) was first aimed in this objective: later steps reuse it (run 13). */
   readonly levelSites: Map<string, { readonly x: number; readonly y: number; readonly z: number }>;
   /** The tool classes whose tool broke in this objective and was not made again: the next fetch makes it first (N7). */
@@ -72,6 +77,26 @@ export interface Work {
   purpose: Activity | null;
   /** What was carried (totals per item) when its first step was chosen, null before: what is carried above it is its own work's gain. */
   startInventory: ReadonlyMap<string, number> | null;
+  /** The explores of this objective that found nothing, by target; filled for an own objective only (an order or a situation never counts one). */
+  readonly misses: Misses;
+  /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`) and the items a get_items already told (`get_items:<item>`): each is told once, a new objective tells it again. */
+  readonly toldPlaces: Set<string>;
+  /** The animal species an explore of this objective stopped for, or saw where it started: each is offered once, a new objective offers it again. */
+  readonly animalsOffered: Set<string>;
+}
+
+/**
+ * Whether the steps of this work get what the animals in sight give (`GameFacts.animalUses`: the animals line's uses and an
+ * explore's stop): an own objective, or the work of a hungry question's chosen step; never an order or another situation (spec
+ * 2026-12-16-l6-explore-enough D6, 2026-12-16-l6-food-first D5). The one place that says it.
+ */
+export function getsAnimalUses(work: Pick<Work, "objective" | "situation">): boolean {
+  return work.objective.requester === null && (work.situation === null || isHungrySituation(work));
+}
+
+/** The work of a hungry question's chosen step: its food need is open by definition. */
+export function isHungrySituation(work: Pick<Work, "situation">): boolean {
+  return work.situation?.info.kind === "hungry";
 }
 
 /** A decision to run a step. */
@@ -91,6 +116,8 @@ export interface StepRun {
   readonly stalled: string | null;
   /** Why the death watch ended the step (`you died during this step at x y z ("cause")`), or null. */
   readonly died: string | null;
+  /** The gate a step left open inside its pen, named at the end away from it (the record's last words), when one is named. */
+  readonly leftOpen?: string;
 }
 
 /** How many of each item is carried (totals per name). */
@@ -116,7 +143,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, startInventory: null };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

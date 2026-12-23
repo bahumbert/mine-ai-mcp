@@ -4,7 +4,7 @@ import type { KnownPlace } from "../mind.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { Position } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
-import { BUILD_ROLES, shortfall, type MaterialCount, type Variants } from "./blueprint.ts";
+import { BUILD_ROLES, shortfall, type BlockRole, type MaterialCount, type Variants } from "./blueprint.ts";
 import { improvement, temporaryRoles } from "./materials.ts";
 import { chooseSite, planTemplate, type HousePlan, type Materials, type Site } from "./plan.ts";
 import { classicTemplate, templateOfHouse, TEMPLATES, type Template } from "./templates.ts";
@@ -20,6 +20,8 @@ export interface UnfinishedHouseRecord {
   readonly site: Site;
   readonly materials?: Materials;
   readonly shapes?: Variants;
+  /** The roles planned as plain full blocks (a house from a list of blocks); an older note has none. */
+  readonly plainRoles?: readonly BlockRole[];
 }
 
 /**
@@ -33,13 +35,15 @@ export function unfinishedName(house: Pick<UnfinishedHouse, "kind" | "owner">, s
 }
 
 /**
- * The plan of an unfinished house as `build` plans it: its template (by `templateOfHouse`), at its site, with the materials and
- * the substitute shapes saved in its record; null for a house nobody has a template for any more. Every reader of an unfinished
- * house (its bill, its reserve, its claim, the resume box) plans it here, so none bills full blocks for cells built as stairs or slabs.
+ * The plan of an unfinished house as `build` plans it: its template (by `templateOfHouse`), at its site, with the materials,
+ * the substitute shapes and the plain roles saved in its record; null for a house nobody has a template for any more. Every
+ * reader of an unfinished house (its bill, its reserve, its claim, the resume box, the note a new or finished house leaves in
+ * the slot) plans it here, so none bills full blocks for cells built as stairs or slabs. A note of either older form is
+ * read: one with no `template` by its `kind` (a classic file's name is the old `<size> <style> house`).
  */
 export function unfinishedHousePlan(house: UnfinishedHouseRecord, templates: ReadonlyMap<string, Template> = TEMPLATES): HousePlan | null {
   const template = templateOfHouse(house, templates);
-  return template === undefined ? null : planTemplate(template, house.site, house.materials ?? {}, house.shapes ?? {});
+  return template === undefined ? null : planTemplate(template, house.site, house.materials ?? {}, house.shapes ?? {}, house.plainRoles ?? []);
 }
 
 /** The item kinds an unfinished house is built of; none for a house nobody has a template for any more (never throws: read every step). */

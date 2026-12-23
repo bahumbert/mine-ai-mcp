@@ -131,8 +131,8 @@ test("a mixed plot farms what it can and says why it left the rest", async () =>
   assert.deepEqual([evidence.tilled, evidence.planted], [1, 1]);
   // Only the stone, which a hoe was used on and did not change, is untillable; the unreachable cell is not.
   assert.deepEqual(evidence.untillable, { stone: [{ x: 0, z: 0 }] });
-  assert.deepEqual(evidence.after, { crops: { "wheat age 4": 1, "wheat age 0": 1 }, ripeAge: { wheat: 7 }, emptyFarmland: 0, dryFarmland: 0, water: 1 });
-  assert.deepEqual(evidence.before, { crops: { "wheat age 4": 1 } });
+  assert.deepEqual(evidence.after, { crops: { "wheat age 4": 1, "wheat age 0": 1 }, ripeAge: { wheat: 7 }, emptyFarmland: 0, dryFarmland: 0, water: 1, lower: 0 });
+  assert.deepEqual(evidence.before, { crops: { "wheat age 4": 1 }, untilled: 3 });
 });
 
 test("running out of seeds leaves the last farmland empty, said as such", async () => {
@@ -555,7 +555,7 @@ test("no crop standing gives an empty ripeAge", async () => {
   farm.set(1, 0, "farmland", "short_grass");
   const { evidence } = await tendPlot(plot({ till: false }), farm, realFacts(farm));
   assert.deepEqual(evidence.after.ripeAge, {});
-  assert.deepEqual(evidence.before, { crops: {} });
+  assert.deepEqual(evidence.before, { crops: {}, untilled: 0 });
 });
 
 test("before holds the crops read at the start: two ripe wheat harvested and replanted", async () => {
@@ -563,7 +563,7 @@ test("before holds the crops read at the start: two ripe wheat harvested and rep
   farm.set(0, 0, "farmland", "wheat", 7);
   farm.set(1, 0, "farmland", "wheat", 7);
   const { evidence } = await tendPlot(plot({}), farm, realFacts(farm));
-  assert.deepEqual(evidence.before, { crops: { "wheat age 7 ripe": 2 } });
+  assert.deepEqual(evidence.before, { crops: { "wheat age 7 ripe": 2 }, untilled: 0 });
   assert.deepEqual(evidence.after.crops, { "wheat age 0": 2 });
 });
 
@@ -575,7 +575,7 @@ test("a resumed attempt keeps the first before, read before the harvest of the c
   const run = beginTendPlot(plot({}), farm, realFacts(farm));
   await assert.rejects(run.attempt(farm, never), /HUNGER/);
   const { evidence } = await run.attempt(farm, never);
-  assert.deepEqual(evidence.before, { crops: { "wheat age 7 ripe": 2 } }, "the second attempt found the plot already harvested");
+  assert.deepEqual(evidence.before, { crops: { "wheat age 7 ripe": 2 }, untilled: 0 }, "the second attempt found the plot already harvested");
   assert.deepEqual(evidence.after.crops, { "wheat age 0": 2 });
 });
 
@@ -583,7 +583,7 @@ test("a plot with an unloaded cell reads its crops from the loaded ones", async 
   const farm = new FakeFarm();
   farm.set(0, 0, "farmland", "wheat", 7);
   const { evidence } = await tendPlot(plot({ x2: 1, harvest: false }), farm, realFacts(farm));
-  assert.deepEqual(evidence.before, { crops: { "wheat age 7 ripe": 1 } });
+  assert.deepEqual(evidence.before, { crops: { "wheat age 7 ripe": 1 }, untilled: 0 });
 });
 
 test("the hoe broken before the request began stays 'no hoe', not 'no hoe left', across the attempts", async () => {
@@ -596,4 +596,130 @@ test("the hoe broken before the request began stays 'no hoe', not 'no hoe left',
   await assert.rejects(run.attempt(farm, never));
   const { evidence } = await run.attempt(farm, never);
   assert.deepEqual(evidence.skipped, { "no hoe": [{ x: 0, z: 0 }] });
+});
+
+// Each column at its own soil row (amendment a2 D2, plan 2026-12-21-land-plots-w2-a2 Task F2): a cell open at the water's
+// row over soil one row under it is farmed at that row; the water's row and its side cells stay at the water's row.
+test("the water cell is kept on the request when named, and absent when not", () => {
+  assert.deepEqual(plot({ water: { x: 0, z: 0 } }).water, { x: 0, z: 0 });
+  assert.equal("water" in plot({}), false);
+});
+
+test("a cell open at the water's row over soil one row under it is tilled and planted there", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "dirt");
+  farm.inventory.set("wheat_seeds", 1);
+  const { evidence } = await tendPlot(plot({ x2: 0, plant: "wheat_seeds" }), farm, PLOT_FACTS);
+  assert.deepEqual(farm.calls, ["till 0,0", "plant wheat_seeds 0,0"]);
+  assert.equal(farm.read(0, 62, 0)?.name, "farmland");
+  assert.equal(farm.read(0, 63, 0)?.name, "wheat");
+  assert.deepEqual([evidence.tilled, evidence.planted], [1, 1]);
+  assert.deepEqual(evidence.skipped, {});
+});
+
+test("a ripe crop one row under the water's row is harvested, its drops picked up, and the cell replanted with its seed", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "farmland", "wheat", 7);
+  const { evidence } = await tendPlot(plot({ x2: 0 }), farm, PLOT_FACTS);
+  assert.deepEqual(farm.calls, ["break wheat 0,0", "collect drops", "plant wheat_seeds 0,0"]);
+  assert.equal(farm.read(0, 63, 0)?.name, "wheat");
+  assert.deepEqual([evidence.harvested, evidence.planted], [1, 1]);
+  assert.deepEqual(evidence.dropsLeft, []);
+});
+
+test("a lower dirt cell trampled back to dirt is tilled again", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "dirt");
+  await tendPlot(plot({ x2: 0 }), farm, PLOT_FACTS);
+  assert.equal(farm.read(0, 62, 0)?.name, "farmland");
+  farm.setLower(0, 0, "dirt");
+  farm.inventory.set("wheat_seeds", 1);
+  const { evidence } = await tendPlot(plot({ x2: 0, plant: "wheat_seeds" }), farm, PLOT_FACTS);
+  assert.deepEqual(farm.calls.filter((call) => call.startsWith("till")), ["till 0,0", "till 0,0"]);
+  assert.equal(farm.read(0, 63, 0)?.name, "wheat");
+  assert.equal(evidence.planted, 1);
+});
+
+test("air at the water's row over stone one row under it is not soil: left as not tillable (air)", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "stone");
+  farm.inventory.set("wheat_seeds", 1);
+  const { evidence } = await tendPlot(plot({ x2: 0, plant: "wheat_seeds" }), farm, PLOT_FACTS);
+  assert.deepEqual(evidence.skipped, { "not tillable (air)": [{ x: 0, z: 0 }] });
+  assert.equal(farm.read(0, 62, 0)?.name, "stone");
+  assert.equal(farm.carried("wheat_seeds"), 1);
+});
+
+test("the water's side cell keeps its soil at the water's row: air there over dirt one row under is judged at the water's row", async () => {
+  const farm = new FakeFarm();
+  farm.set(0, 0, "water");
+  farm.setLower(1, 0, "dirt");
+  const { evidence } = await tendPlot(plot({ x2: 1, water: { x: 0, z: 0 } }), farm, PLOT_FACTS);
+  assert.deepEqual(evidence.skipped, { water: [{ x: 0, z: 0 }], "not tillable (air)": [{ x: 1, z: 0 }] });
+  assert.equal(farm.read(1, 62, 0)?.name, "dirt");
+});
+
+test("after counts the farmland one row under the water's row as lower", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "farmland");
+  farm.setLower(1, 0, "farmland", "wheat", 3);
+  farm.set(2, 0, "farmland");
+  const { evidence } = await tendPlot(plot({ x2: 2, till: false }), farm, PLOT_FACTS);
+  assert.equal(evidence.after.lower, 2);
+  assert.equal(evidence.after.emptyFarmland, 2);
+});
+
+test("before counts the soil not yet tilled, a lower cell included, and no farmland or stone", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "dirt");
+  farm.set(1, 0, "farmland");
+  farm.set(2, 0, "stone");
+  const { evidence } = await tendPlot(plot({ x2: 2, till: false }), farm, PLOT_FACTS);
+  assert.equal(evidence.before.untilled, 1);
+});
+
+test("a resumed tend reads the lower rows again: a lower cell tilled before the cut is planted by the next attempt", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "dirt");
+  farm.setLower(1, 0, "dirt");
+  farm.inventory.set("wheat_seeds", 2);
+  cutAfter(farm, "till", 1);
+  const run = beginTendPlot(plot({ x2: 1, plant: "wheat_seeds" }), farm, PLOT_FACTS);
+  await assert.rejects(run.attempt(farm, never), /HUNGER/);
+  const { evidence } = await run.attempt(farm, never);
+  assert.deepEqual(farm.calls.filter((call) => call.startsWith("till")), ["till 0,0", "till 1,0"]);
+  assert.deepEqual(plantCalls(farm), ["plant wheat_seeds 0,0", "plant wheat_seeds 1,0"]);
+  assert.equal(evidence.planted, 2);
+});
+
+test("a crop one row under the water's row is counted before and after the tend", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "farmland", "wheat", 3);
+  const { evidence } = await tendPlot(plot({ x2: 0 }), farm, PLOT_FACTS);
+  assert.deepEqual(evidence.before.crops, { "wheat age 3": 1 });
+  assert.deepEqual(evidence.after.crops, { "wheat age 3": 1 });
+  assert.deepEqual(evidence.after.ripeAge, { wheat: 7 });
+});
+
+test("an unconfirmed planting on a lower cell counts once its crop stands", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "farmland");
+  farm.inventory.set("wheat_seeds", 1);
+  farm.plantUnconfirmed.add("0,0");
+  const { evidence } = await tendPlot(plot({ x2: 0, plant: "wheat_seeds" }), farm, PLOT_FACTS);
+  assert.equal(evidence.planted, 1);
+  assert.deepEqual(evidence.skipped, {});
+});
+
+test("a cut right after the till, then after the planting, of a lower cell still counts each", async () => {
+  const farm = new FakeFarm();
+  farm.setLower(0, 0, "dirt");
+  farm.inventory.set("wheat_seeds", 1);
+  cutAfter(farm, "till", 1);
+  cutAfter(farm, "plant", 1);
+  const run = beginTendPlot(plot({ x2: 0, plant: "wheat_seeds" }), farm, PLOT_FACTS);
+  await assert.rejects(run.attempt(farm, never), /HUNGER/);
+  await assert.rejects(run.attempt(farm, never), /HUNGER/);
+  const { evidence } = await run.attempt(farm, never);
+  assert.deepEqual([evidence.tilled, evidence.planted], [1, 1]);
 });

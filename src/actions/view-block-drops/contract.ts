@@ -8,7 +8,7 @@ import { nameFactsSchema } from "./name-facts.js";
 
 export const VIEW_BLOCK_DROPS = "view_block_drops" as const;
 export const VIEW_BLOCK_DROPS_DESCRIPTION =
-  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). mobs gives where each named mob spawns, was last seen and is loaded; names tells whether each word is a block, item, mob or biome of this version, with the closest names when it is none. Drops come from the game's own loot tables for this version; reads loaded mobs, the frontier and the bot's gear, and changes nothing.";
+  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). mobs gives where each named mob spawns, was last seen and is loaded; mobs also says what each kind eats (its food tag). names tells whether each word is a block, item, mob or biome of this version, with the closest names when it is none. Drops come from the game's own loot tables for this version; reads loaded mobs, the frontier and the bot's gear, and changes nothing.";
 
 /** How many names one call looks up, per list. */
 export const MAX_DROP_NAMES = 16;
@@ -34,6 +34,10 @@ export const viewBlockDropsInputSchema = z.strictObject({
     .max(MAX_DROP_NAMES)
     .optional()
     .describe("Any words to classify: whether each is a block, item, mob or biome of this version, with the closest names when it is none."),
+  foods: z
+    .boolean()
+    .optional()
+    .describe("true: every food the automatic eaters may choose, best first, with its food points and the cooked form it smelts into (null when none)."),
 });
 
 export interface ViewBlockDropsRequest {
@@ -41,6 +45,7 @@ export interface ViewBlockDropsRequest {
   readonly blocks: readonly string[];
   readonly mobs: readonly string[];
   readonly names: readonly string[];
+  readonly foods: boolean;
 }
 
 export function parseViewBlockDropsRequest(input: unknown): ViewBlockDropsRequest {
@@ -50,8 +55,9 @@ export function parseViewBlockDropsRequest(input: unknown): ViewBlockDropsReques
     blocks: [...new Set(value.blocks ?? [])],
     mobs: [...new Set(value.mobs ?? [])],
     names: [...new Set(value.names ?? [])],
+    foods: value.foods === true,
   };
-  if (request.items.length + request.blocks.length + request.mobs.length + request.names.length === 0) {
+  if (request.items.length + request.blocks.length + request.mobs.length + request.names.length + (request.foods ? 1 : 0) === 0) {
     throw new Error("Give items or blocks (or mobs or names) to look up.");
   }
   return request;
@@ -78,7 +84,7 @@ const mobSourceSchema = z.strictObject({
   hostile: z.boolean(),
   /** The species spawns naturally in the bot's dimension (worldgen biome spawners). */
   spawnsInDimension: z.boolean(),
-  /** How many of that species are loaded now; sources with some loaded come first. */
+  /** How many of that species are loaded now and may be hunted (animals inside another owner's region or one of the bot's own built boxes (its own plots do not count) are left out); sources with some loaded come first. */
   loaded: z.number().int().nonnegative(),
   sightings: z.array(sightingPlaceSchema).optional().describe("Places where an animal of this kind went out of the client's sight (out of tracking range), newest first; only while none is loaded."),
   spawnData: z.boolean(),
@@ -88,8 +94,19 @@ const mobSourceSchema = z.strictObject({
   fight: z.strictObject({ margin: z.number().nullable(), fightMargin: z.number(), estimate: z.literal("species") }).optional(),
 });
 
-/** A mob's whereabouts: its mob source without the drop chance (a `mobs` lookup has none). */
-const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true });
+/** A mob's whereabouts: its mob source without the drop chance (a `mobs` lookup has none), with what the mob drops. */
+const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true }).extend({
+  drops: z.array(z.strictObject({ item: z.string(), chance: z.number().positive().max(1), food: z.number().nullable() })),
+  eats: z.array(z.string()).nullable().describe("The items of the game's food tag of this kind, in registry order: what it eats to breed; null when the game has no food tag for it."),
+  tempts: z.array(z.string()).nullable().describe("The items that make this kind follow when held: the game's `<kind>_tempt_items` tag when it ships one, else its food tag; null when neither."),
+});
+
+/** A food the automatic eaters may choose: its food points and the cooked form it smelts into, null when none is worth cooking. */
+export const foodSchema = z.strictObject({
+  name: z.string(),
+  points: z.number().int().nonnegative(),
+  cooksInto: z.strictObject({ name: z.string(), points: z.number().int().nonnegative() }).nullable(),
+});
 
 export const blockDropsEvidenceSchema = z.strictObject({
   version: z.string(),
@@ -99,6 +116,8 @@ export const blockDropsEvidenceSchema = z.strictObject({
   blocks: z.array(z.strictObject({ block: z.string(), drops: z.array(dropSchema) })),
   mobs: z.array(mobWhereaboutsSchema),
   names: z.array(nameFactsSchema),
+  /** Every auto-edible food, best points first then name; present only when the request asked for `foods`. */
+  foods: z.array(foodSchema).optional(),
 });
 
 export const viewBlockDropsResultSchema = sqlActionResultSchema({

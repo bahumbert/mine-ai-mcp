@@ -4,7 +4,7 @@ import type { Step } from "./actions.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { ACTIVITIES, activityOf, SKILL_ACTIVITIES, type Activity, type ActivityFacts } from "./activities.ts";
 import { activityChances, availableActivities, DRAWABLE_ACTIVITIES, drawTwo, type FeelingMultipliers } from "./activity-draw.ts";
-import type { Preferences } from "./persona.ts";
+import { preferencesSchema, type Preferences } from "./persona.ts";
 import type { BotSnapshot, NearbyMob } from "./runtime-client.ts";
 
 const MULTIPLIERS: FeelingMultipliers = { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 };
@@ -17,13 +17,20 @@ const zombie: NearbyMob = { name: "zombie", hostile: true, count: 1, distance: 1
 
 /** Ten activities as in the spec's example: 1 loved, 1 liked, 6 neutral, 1 disliked, 1 hated. */
 const TEN: readonly Activity[] = ["building", "farming", "mining", "woodcutting", "digging", "foraging", "exploring", "crafting", "cooking", "terraforming"];
-const PREFERENCES: Preferences = { loves: "building", likes: "farming", dislikes: "mining", hates: "woodcutting" };
+const PREFERENCES: Preferences = preferencesSchema.parse({ loves: "building", likes: "farming", dislikes: "mining", hates: "woodcutting" });
 
 const share = (chances: readonly { activity: Activity; chance: number }[], activity: Activity) => chances.find((entry) => entry.activity === activity)!.chance;
 const noTime = () => 0;
 
-test("drawable activities exclude exactly the four never drawn, in activity order", () => {
-  assert.deepEqual(DRAWABLE_ACTIVITIES, ACTIVITIES.filter((activity) => !["travelling", "following", "pvp", "sheltering"].includes(activity)));
+test("drawable activities exclude the four never drawn, ranching included now that use_on does it, in activity order", () => {
+  assert.deepEqual(DRAWABLE_ACTIVITIES, ACTIVITIES.filter((activity) => !["travelling", "following", "pvp", "sheltering"].includes(activity)));});
+
+test("ranching needs an animal in sight and a skill that does it: not drawable with none near, nor with a hostile mob only (plan 2026-12-14-animal-farm-shearing f4)", () => {
+  assert.ok(!availableActivities(SKILL_NAMES, snapshot()).includes("ranching"), "nothing in sight");
+  assert.ok(!availableActivities(SKILL_NAMES, snapshot([zombie])).includes("ranching"), "a hostile mob is no animal");
+  assert.ok(availableActivities(SKILL_NAMES, snapshot([cow])).includes("ranching"));
+  assert.ok(!availableActivities(SKILL_NAMES.filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed"), snapshot([cow])).includes("ranching"), "no use_on, pen or breed skill");
+  assert.ok(availableActivities(SKILL_NAMES.filter((skill) => skill !== "use_on"), snapshot([cow])).includes("ranching"), "the pen skill is ranching too");
 });
 
 /** A small deterministic random source (mulberry32), so a draw is the same for a seed. */
@@ -53,6 +60,14 @@ test("hunting needs an animal in sight and mob combat a hostile mob, both with t
   assert.deepEqual(availableActivities(withoutHunt, snapshot([cow, zombie]), []).filter((activity) => activity === "hunting" || activity === "mob_combat"), []);
 });
 
+test("hunting is not drawn when every animal in sight is inside protected areas, ranching still is; one free animal brings hunting back", () => {
+  const penned: NearbyMob = { name: "sheep", hostile: false, count: 3, distance: 8, protected: 3 };
+  const drawn = (mobs: readonly NearbyMob[]) => availableActivities(SKILL_NAMES, snapshot(mobs)).filter((activity) => activity === "hunting" || activity === "ranching");
+  assert.deepEqual(drawn([penned]), ["ranching"]);
+  assert.deepEqual(new Set(drawn([{ ...penned, protected: 2 }])), new Set(["hunting", "ranching"]));
+  assert.deepEqual(new Set(drawn([penned, cow])), new Set(["hunting", "ranching"]));
+});
+
 test("caring needs both a need and a capable skill", () => {
   assert.ok(!availableActivities(SKILL_NAMES, snapshot(), [], 0).includes("caring"));
   assert.ok(availableActivities(SKILL_NAMES, snapshot(), [], 1).includes("caring"));
@@ -62,8 +77,8 @@ test("caring needs both a need and a capable skill", () => {
   for (const activity of ["sheltering", "travelling"] as const) assert.ok(!availableActivities(SKILL_NAMES, snapshot(), [], 1).includes(activity));
   const available = availableActivities(["eat", "explore"], snapshot(), [], 1);
   assert.ok(available.includes("caring"));
-  const loved: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "woodcutting" };
-  const hated: Preferences = { ...loved, loves: "building", hates: "caring" };
+  const loved: Preferences = preferencesSchema.parse({ loves: "caring", likes: "farming", dislikes: "mining", hates: "woodcutting" });
+  const hated: Preferences = { ...loved, loves: ["building"], hates: ["caring"] };
   for (const [preferences, minutes, expected] of [[loved, 0, 2 / 3], [hated, 0, 0.3 / 1.3], [loved, 30, 0.5]] as const) {
     assert.equal(share(activityChances(available, preferences, MULTIPLIERS, (activity) => activity === "caring" ? minutes : 0), "caring"), expected);
   }
@@ -97,6 +112,7 @@ test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the
     { skill: "build", structure: "house", size: "small" },
     { skill: "level_area", radius: 5 },
     { skill: "farm", size: 9 },
+    { skill: "use_on", animal: "sheep", item: "shears" },
     { skill: "explore", toward: "north", chunks: 4 },
     { skill: "go_to", x: 1, y: 64, z: 1 },
     { skill: "follow_player", player: "Tom", distance: 3 },
@@ -120,6 +136,8 @@ test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the
 });
 
 test("chances follow the multipliers: a neutral activity always weighs more than a disliked or hated one, whatever the number", () => {
+  const twoLoves = preferencesSchema.parse({ loves: ["building", "farming"], likes: [], dislikes: [], hates: [] });
+  assert.equal(share(activityChances(["farming", "mining"], twoLoves, MULTIPLIERS, noTime), "farming"), 2 / 3);
   const chances = activityChances(TEN, PREFERENCES, MULTIPLIERS, noTime);
   assert.ok(Math.abs(chances.reduce((sum, entry) => sum + entry.chance, 0) - 1) < 1e-9);
   const [loves, likes, neutral, dislikes, hates] = (["building", "farming", "digging", "mining", "woodcutting"] as const).map((activity) => share(chances, activity)) as [number, number, number, number, number];
@@ -134,7 +152,7 @@ test("chances follow the multipliers: a neutral activity always weighs more than
   assert.equal(chances.at(-1)!.activity, "woodcutting");
   // Even with every activity in the list a neutral one beats a hated one.
   const many = ACTIVITIES.filter((activity) => activity !== "travelling");
-  const wide = activityChances(many, { loves: many[0]!, likes: many[1]!, dislikes: many[2]!, hates: many[3]! }, MULTIPLIERS, noTime);
+  const wide = activityChances(many, { loves: [many[0]!], likes: [many[1]!], dislikes: [many[2]!], hates: [many[3]!] }, MULTIPLIERS, noTime);
   assert.ok(share(wide, many[4]!) > share(wide, many[2]!) && share(wide, many[2]!) > share(wide, many[3]!));
 });
 
@@ -153,7 +171,7 @@ test("15 minutes of the last hour spent for an activity leaves it 0.75 of its ch
 });
 
 test("when the whole hour went to the available activities, recency is dropped for that draw: the tastes alone decide", () => {
-  const all = activityChances(["mining", "building"], { loves: "building", likes: "farming", dislikes: "digging", hates: "mining" }, MULTIPLIERS, () => 60);
+  const all = activityChances(["mining", "building"], preferencesSchema.parse({ loves: "building", likes: "farming", dislikes: "digging", hates: "mining" }), MULTIPLIERS, () => 60);
   assert.ok(Math.abs(share(all, "building") - 2 / 2.3) < 1e-9);
   assert.ok(Math.abs(share(all, "mining") - 0.3 / 2.3) < 1e-9);
   const only = activityChances(["exploring"], undefined, MULTIPLIERS, () => 60);
@@ -163,7 +181,7 @@ test("when the whole hour went to the available activities, recency is dropped f
 test("a persona with no preferences feels the same about everything, and multipliers of 0 everywhere never make a NaN", () => {
   const chances = activityChances(TEN, undefined, MULTIPLIERS, noTime);
   for (const entry of chances) assert.ok(Math.abs(entry.chance - 0.1) < 1e-9);
-  const zero = activityChances(["mining", "building"], { loves: "building", likes: "farming", dislikes: "digging", hates: "mining" }, { loves: 0, likes: 0, neutral: 0, dislikes: 0, hates: 0 }, noTime);
+  const zero = activityChances(["mining", "building"], preferencesSchema.parse({ loves: "building", likes: "farming", dislikes: "digging", hates: "mining" }), { loves: 0, likes: 0, neutral: 0, dislikes: 0, hates: 0 }, noTime);
   assert.deepEqual(zero.map((entry) => entry.chance), [0.5, 0.5]);
   assert.deepEqual(activityChances([], undefined, MULTIPLIERS, noTime), []);
 });
@@ -174,7 +192,7 @@ test("only the activities given are drawn from", () => {
 });
 
 test("drawTwo picks by the chances, then another from the rest; fewer available means fewer drawn", () => {
-  const chances = activityChances(["building", "mining", "exploring"], { loves: "building", likes: "farming", dislikes: "mining", hates: "woodcutting" }, MULTIPLIERS, noTime);
+  const chances = activityChances(["building", "mining", "exploring"], PREFERENCES, MULTIPLIERS, noTime);
   // 2 : 1 : 0.6 → building 0.556, exploring 0.278, mining 0.167 (sorted).
   assert.deepEqual(chances.map((entry) => entry.activity), ["building", "exploring", "mining"]);
   assert.deepEqual(drawTwo(chances, () => 0), ["building", "exploring"]);
@@ -250,7 +268,7 @@ test("worn armour alone is nothing to trade", () => {
 });
 
 test("a persona that loves trading draws it more often than one that hates it", () => {
-  const loves = activityChances(["trading", "mining"], { loves: "trading", likes: "mining", dislikes: "farming", hates: "building" }, MULTIPLIERS, noTime);
-  const hates = activityChances(["trading", "mining"], { loves: "building", likes: "mining", dislikes: "farming", hates: "trading" }, MULTIPLIERS, noTime);
+  const loves = activityChances(["trading", "mining"], preferencesSchema.parse({ loves: "trading", likes: "mining", dislikes: "farming", hates: "building" }), MULTIPLIERS, noTime);
+  const hates = activityChances(["trading", "mining"], preferencesSchema.parse({ loves: "building", likes: "mining", dislikes: "farming", hates: "trading" }), MULTIPLIERS, noTime);
   assert.ok(share(loves, "trading") > share(hates, "trading"));
 });

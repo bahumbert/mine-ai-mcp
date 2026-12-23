@@ -7,6 +7,7 @@ import { raceSignal } from "../../utils/index.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { itemVariantKey } from "../../world/item-variant.js";
 import { bestGear, gearCandidates, gearDataFor } from "../../world/gear-rank.js";
+import { takeOffWorn } from "../../world/inventory-capacity.js";
 import {
   equipAnnotations,
   equipOutcomes,
@@ -175,6 +176,67 @@ async function equipBestCopy(
   }
 }
 
+/** A place a worn piece sits in: every destination but the hand. */
+type WornPlace = Exclude<EquipmentDestination, "hand">;
+const ARMOUR_PLACES: readonly WornPlace[] = ["head", "torso", "legs", "feet"];
+const WORN_PLACES: readonly WornPlace[] = [...ARMOUR_PLACES, "off-hand"];
+
+/** The armour place whose equipment slot is `slot`, or null when `slot` is no armour slot. */
+function armourPlaceAt(bot: Bot, slot: number): WornPlace | null {
+  return ARMOUR_PLACES.find((place) => bot.getEquipmentDestSlot(place) === slot) ?? null;
+}
+
+/** The place an item of this name is worn in (armour or the off-hand), or null when none wears it. */
+function wornPlaceOf(bot: Bot, itemName: string): WornPlace | null {
+  return WORN_PLACES.find((place) => equippedItem(bot, place)?.name === itemName) ?? null;
+}
+
+/**
+ * A worn armour piece requested to the hand: taken off into an empty inventory slot, then held. Whether the take-off
+ * is still to do is read from the slot the piece wore, so an attempt after a reflex does not take it off twice and
+ * follows the copy wherever the take-off put it (the same copy check as a swap).
+ */
+async function takeOffAndHold(
+  bot: Bot,
+  request: { readonly itemName: string; readonly sourceSlot: number; readonly wornAt: WornPlace },
+  index: number,
+  progress: EquipProgress,
+  signal: AbortSignal | undefined,
+): Promise<EquipEntry> {
+  const { itemName, sourceSlot, wornAt } = request;
+  const failed = (error: string): EquipEntry => ({ item: itemName, destination: "hand", sourceSlot, equipped: false, error });
+  const worn = bot.inventory.slots[sourceSlot];
+  if (!progress.selected.has(index)) {
+    if (worn?.name !== itemName) return failed(equipOutcomes.sourceMismatch(itemName, sourceSlot, worn?.name ?? null));
+    progress.selected.set(index, { properties: itemProperties(worn) });
+  }
+  const kept = progress.selected.get(index)!.properties;
+  if (sameCopy(worn, kept)) {
+    let taken: boolean;
+    try {
+      taken = await raceSignal(takeOffWorn(bot, wornAt), signal);
+    } catch (cause) {
+      signal?.throwIfAborted();
+      return failed(equipOutcomes.rejected(itemName, cause));
+    }
+    if (!taken) return failed(equipOutcomes.noRoom(itemName));
+  }
+  const copySlot = findSelectedSlot(bot, kept);
+  if (copySlot === -1) return failed(equipOutcomes.notCarried(itemName));
+  const selection = progress.selected.get(index)!;
+  try {
+    await raceSignal(equipFromSlot(bot, copySlot, "hand", selection), signal);
+  } catch (cause) {
+    signal?.throwIfAborted();
+    return failed(equipOutcomes.rejected(itemName, cause));
+  }
+  const held = bot.heldItem;
+  if (!held || held.name !== itemName || !isSelectedObserved(bot, copySlot, "hand", kept)) return failed(equipOutcomes.notObserved(itemName, "hand"));
+  const entry: EquipEntry = { item: itemName, destination: "hand", sourceSlot, durabilityUsed: held.durabilityUsed ?? null, equipped: true };
+  progress.swapped.set(index, entry);
+  return entry;
+}
+
 /** Equip one requested item (or find it already done) and say how it went. */
 async function equipRequested(
   bot: Bot,
@@ -198,6 +260,8 @@ async function equipRequested(
     progress.swapped.set(index, entry);
     return entry;
   }
+  const wornAt = sourceSlot !== undefined && destination === "hand" ? armourPlaceAt(bot, sourceSlot) : null;
+  if (sourceSlot !== undefined && wornAt) return takeOffAndHold(bot, { itemName, sourceSlot, wornAt }, index, progress, signal);
   const item = sourceSlot === undefined
     ? bot.inventory.items().find((candidate) => candidate.name === itemName)
     : bot.inventory.slots[sourceSlot];
@@ -205,7 +269,14 @@ async function equipRequested(
     return { item: itemName, destination, sourceSlot, equipped: false,
       error: equipOutcomes.sourceMismatch(kept ? `the selected ${itemName} copy` : itemName, sourceSlot, item?.name ?? null) };
   }
-  if (!item) return { item: itemName, destination, equipped: false, error: equipOutcomes.notCarried(itemName) };
+  if (!item) {
+    const wornIn = sourceSlot === undefined && destination === "hand" ? wornPlaceOf(bot, itemName) : null;
+    if (wornIn) {
+      return { item: itemName, destination, equipped: false,
+        error: equipOutcomes.wornNoSource(itemName, wornIn, bot.getEquipmentDestSlot(wornIn)) };
+    }
+    return { item: itemName, destination, equipped: false, error: equipOutcomes.notCarried(itemName) };
+  }
   const selectedProperties = itemProperties(item);
   const selectionProgress = selected ?? { properties: selectedProperties };
   const selection = sourceSlot === undefined ? {} : { sourceSlot, durabilityUsed: item.durabilityUsed ?? null };

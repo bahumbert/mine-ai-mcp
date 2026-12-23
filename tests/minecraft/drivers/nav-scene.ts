@@ -25,6 +25,7 @@ function sceneSchema(context: Pick<ScenarioContext, "arena">) {
   const point = arenaPoint(context.arena);
   const box = z.strictObject({ from: point, to: point }).transform(({ from, to }) => sorted(from, to));
   const light = z.strictObject({ at: point, sky: z.number().int().optional(), block: z.number().int().optional(), blockMin: z.number().int().optional() });
+  const stateRule = z.strictObject({ at: point, name: z.string(), value: z.string() });
   const call = z.strictObject({ action: z.string(), input: z.record(z.string(), z.unknown()) })
     .transform(({ action, input }) => ({ action, input: arenaActionInput(input, context.arena) }));
   const leg = z.strictObject({
@@ -41,9 +42,15 @@ function sceneSchema(context: Pick<ScenarioContext, "arena">) {
       status: z.enum(["succeeded", "failed"]).default("succeeded"),
       endY: z.number().int().optional(),
       endWithin: z.strictObject({ at: point, radius: z.number().positive() }).optional(),
+      /** The text the leg's answer must match (a regular expression source): the failure the scene asks for, e.g. `\\[NAVIGATION_SLOW\\]`. */
+      error: z.string().optional(),
       /** The one way the walk must take after the change, and the one the old code takes (the model's cheapest). */
       way: z.string().optional(),
       wayBefore: z.string().optional(),
+      /** Cells that must still be solid once the call has settled (a wall the bot must not dig). */
+      solidAfter: z.array(point).default([]),
+      /** Block states that must hold once the call has settled (a door the walk closed again: `open` false). */
+      statesAfter: z.array(stateRule).default([]),
     }),
   });
   return z.strictObject({
@@ -53,7 +60,7 @@ function sceneSchema(context: Pick<ScenarioContext, "arena">) {
     air: z.array(point).default([]),
     solid: z.array(point).default([]),
     /** The state property a block must hold (S6: a door's `open`), as the game spells its value (`"true"`). */
-    states: z.array(z.strictObject({ at: point, name: z.string(), value: z.string() })).default([]),
+    states: z.array(stateRule).default([]),
     /** A region the driver protects before the first leg (`protect_region`): the cave rule lets a house floor under a ridge stand only inside one. */
     protect: z.strictObject({ corner_a: arenaCell(context.arena), corner_b: arenaCell(context.arena), label: z.string() }).optional(),
     light: z.array(light).default([]),
@@ -89,6 +96,12 @@ export function stateProblem(properties: Readonly<Record<string, unknown>> | und
   const actual = properties?.[rule.name];
   if (actual === undefined) return `${rule.at.join(",")} has no ${rule.name} state`;
   return String(actual) === rule.value ? null : `${rule.at.join(",")} has ${rule.name}=${String(actual)}, wanted ${rule.value}`;
+}
+
+/** What is wrong with a leg's answer against the scene's `expect.error` (a regular expression source), or null when it matches or none is expected. */
+export function answerProblem(summary: string, error: string | undefined): string | null {
+  if (error === undefined || new RegExp(error, "u").test(summary)) return null;
+  return `the answer does not match /${error}/`;
 }
 
 /** A cell's light as a reader gives it: null for a layer the client holds no data for. */

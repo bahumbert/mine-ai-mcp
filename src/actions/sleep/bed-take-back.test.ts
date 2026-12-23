@@ -5,16 +5,17 @@ import { Vec3 } from "vec3";
 import { createNavigationRuntime, type NavigationRuntime } from "../../navigation/index.js";
 import type { FakeHarness } from "../../test-support/fake-bot/index.js";
 import { startOwnPlacement } from "../../world/index.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { personalRespawnObservation, retainRespawnKnowledge } from "../portal-entry/respawn-knowledge.js";
-import { BED_WAKE_OCCUPIED_TICKS, pickupTimeoutMs } from "./bed-take-back.js";
+import { BED_WAKE_OCCUPIED_TICKS, bedTakeBackOperations, finishTakeBack, pickupTimeoutMs, takeBackStateOf } from "./bed-take-back.js";
 import { SLEEP_DESCRIPTION, type SleepResult, sleepOutcomes } from "./contract.js";
 import { ownBedAt } from "./own-beds.js";
-import { executeSleep } from "./sleep.js";
+import { executeSleep, type SleepMemory } from "./sleep.js";
 import {
   AT_HEAD, BED, DAY, FOOT, HEAD, NIGHT, RATES, REGION_TEXT, SETTLE_MS, type Facing,
   assertBrokenNotTaken, assertNotBroken, assertStayed, assertTaken, bedCells, bedPocketWorld, breakBedAtWake, carried, digStarts, freeAfter,
-  holdDrop, itemsLying, leftoverCheck, names, night, oneSleep, ownBedNight, region, sentToCells, setBed, sleepOnce, watchedTakeBack,
+  holdDrop, itemsLying, leftoverCheck, names, night, oneSleep, ownBedNight, ownPlot, region, sentToCells, setBed, sleepOnce, watchedTakeBack,
 } from "./sleep-fixtures.test.js";
 import { DROP_BOUND } from "./bed-take-back-fixtures.test.js";
 
@@ -62,6 +63,20 @@ const NO_TAKE_BACK: readonly { why: string; start: (tps: number) => FakeHarness;
 ];
 
 for (const tps of RATES) {
+  // A take-back digs and uses nothing: blocks between her and the bed do not keep her from walking up to dig.
+  test(`an own bed walled in with dirt while she was moved off is still dug and taken back, at ${tps} tps`, async () => {
+    const h = ownBedNight(tps, { server: { timeOfDay: 23_300, playersSleepingPercentage: 101 } });
+    h.bot.once("entityWake", () => {
+      h.bot.entity.position = new Vec3(8.5, 64, 0.5);
+      for (const [x, y] of [[0, 64], [0, 65], [3, 64], [3, 65], [1, 65], [2, 65]] as const) h.world.setCell(new Vec3(x, y, 0), "dirt");
+      for (const x of [1, 2]) for (const y of [64, 65]) for (const z of [-1, 1]) h.world.setCell(new Vec3(x, y, z), "dirt");
+    });
+    const result = await oneSleep(h);
+    assert.equal(result.sleep?.bedTakeBack?.outcome, "taken", JSON.stringify(result));
+    assert.equal(carried(h), 1);
+    assert.deepEqual(names(h, FOOT, HEAD), ["air", "air"]);
+  });
+
   test(`a night slept to the morning in a bed sleep placed in a closed pocket takes it back, at ${tps} tps`, async () => {
     // The pocket is the one site a carried bed may take outside a safe zone (spec D4); the morning takes it back all the same.
     const h = night(tps, { carried: { [BED]: 1 } });
@@ -77,6 +92,37 @@ for (const tps of RATES) {
     assert.equal(personalRespawnObservation(h.bot), null);
     assert.equal(result.sleep?.respawnSet, false);
   });
+
+  test(`an own bed on the bot's own farm plot is taken back, not kept as in a region, at ${tps} tps`, async () => {
+    const h = ownBedNight(tps);
+    ownPlot(h, "farm");
+    assertTaken(h, await oneSleep(h), `own farm plot at ${tps} tps`);
+  });
+
+  for (const [what, block, height] of [["house wall", "oak_planks", 2], ["pen fence", "oak_fence", 1]] as const) {
+    test(`a take-back never digs the bot's own ${what} to reach its bed, at ${tps} tps`, async () => {
+      // The bot inside its own built box (x -7 to 0), its bed just outside the east wall at x 0, the box open on the west side only.
+      const wall: Record<string, string> = {};
+      const put = (x: number, z: number) => { for (let y = 64; y < 64 + height; y += 1) wall[`${x},${y},${z}`] = block; };
+      for (let z = -4; z <= 4; z += 1) { put(0, z); if (z !== 0) put(-7, z); }
+      for (let x = -6; x <= -1; x += 1) { put(x, -4); put(x, 4); }
+      const h = ownBedNight(tps, { cells: wall, position: { x: -1, y: 64, z: 0 } });
+      setProtectedRegionsProvider(h.bot, () => [{
+        regionId: 2, dimension: "overworld", owner: h.bot.username, label: "box", min: { x: -7, y: 63, z: -4 }, max: { x: 0, y: 67, z: 4 },
+        landId: null,
+      }]);
+      using _timers = h.clock.install();
+      await using navigation = createNavigationRuntime(h.bot);
+      const state = takeBackStateOf(h.bot, h.bot.blockAt(HEAD)!)!;
+      const done = await h.clock.settle(finishTakeBack(h.bot, state, bedTakeBackOperations(h.bot, navigation), {}), SETTLE_MS);
+      assert.equal(done.takeBack.outcome, "taken", JSON.stringify(done.takeBack));
+      const broken = Object.keys(wall).filter((key) => {
+        const [x, y, z] = key.split(",").map(Number);
+        return h.bot.blockAt(new Vec3(x!, y!, z!))?.name !== block;
+      });
+      assert.deepEqual(broken, [], "the own built box stands");
+    });
+  }
 
   test(`the answer is the morning sentence then the taken sentence, with no collect_block request, at ${tps} tps`, async () => {
     const h = ownBedNight(tps);
@@ -333,7 +379,7 @@ for (const tps of RATES) {
     });
   }
 
-  test(`a cancel during the drop wait rejects with its reason and leaves no listener or timer, at ${tps} tps`, async () => {
+  test(`a cancel during the drop wait answers succeeded with the bed left broken, and the next call finds no drop, at ${tps} tps`, async () => {
     const h = ownBedNight(tps);
     using _timers = h.clock.install();
     const assertNothingLeft = leftoverCheck(h);
@@ -348,15 +394,25 @@ for (const tps of RATES) {
       abortedAt = h.clock.now();
       controller.abort(new Error("cancel the take-back"));
     });
-    let rejectedAt = Number.NaN;
-    const execution = executeSleep(h.bot, navigation, {}, controller.signal, startOwnPlacement(), watched.operations)
-      .finally(() => { rejectedAt = h.clock.now(); });
-    await h.clock.settle(assert.rejects(execution, /cancel the take-back/), SETTLE_MS);
+    let answeredAt = Number.NaN;
+    const memory: SleepMemory = startOwnPlacement();
+    const execution = executeSleep(h.bot, navigation, {}, controller.signal, memory, watched.operations)
+      .then((answer) => { answeredAt = h.clock.now(); return answer; });
+    const result = await h.clock.settle(execution, SETTLE_MS);
+    assert.equal(result.status === "succeeded" ? result.afterGoal : undefined, sleepOutcomes.takeBack.brokenNotCarried(BED, "cancel the take-back"), JSON.stringify(result));
+    assert.equal(result.sleep?.bedTakeBack, undefined);
+    assert.equal(result.sleep?.respawnSet, false);
     // At once: the drop bound is over 2 000 ms of server time at either rate.
-    assert.ok(rejectedAt - abortedAt <= 1_000, `rejected ${rejectedAt - abortedAt} ms after the cancel`);
-    // A cancelled call has no resume: the broken bed is already neither ours nor the respawn.
+    assert.ok(answeredAt - abortedAt <= 1_000, `answered ${answeredAt - abortedAt} ms after the cancel`);
+    // The broken bed is already neither ours nor the respawn, whatever the answer says.
     assert.equal(ownBedAt(h.bot, HEAD, BED), null);
     assert.equal(personalRespawnObservation(h.bot), null);
+    // Next action from this end state: the owed take-back looks once its bound is past, and digs nothing.
+    const digsBefore = digStarts(h);
+    await h.clock.advance(10_000);
+    const next = await h.clock.settle(executeSleep(h.bot, navigation, {}, undefined, memory), SETTLE_MS);
+    assertBrokenNotTaken(h, next, /^no dropped red_bed is seen within 4 blocks of where the bed stood$/, "the next call");
+    assert.equal(digStarts(h), digsBefore, "the next call digs nothing");
     await assertNothingLeft(navigation);
   });
 
@@ -523,6 +579,6 @@ for (const tps of RATES) {
 
 test("the sleep description says a bed outside every protected region is taken back by day too, not that it stays", () => {
   assert.match(SLEEP_DESCRIPTION, /after a night slept to the morning, or when a later sleep call by day would use it \(it is then taken back, not used\)/);
-  assert.match(SLEEP_DESCRIPTION, /A bed inside a protected region stays\./);
+  assert.match(SLEEP_DESCRIPTION, /A bed inside a safe zone stays\./);
   assert.doesNotMatch(SLEEP_DESCRIPTION, /by day, or inside a protected region, the bed stays/);
 });

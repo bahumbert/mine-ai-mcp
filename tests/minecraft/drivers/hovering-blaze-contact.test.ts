@@ -16,19 +16,25 @@ import { run } from "./hovering-blaze-contact.ts";
 
 const yaml = await loadScenario(new URL("../scenarios/combat/hovering-blaze-contact.yaml", import.meta.url).pathname);
 const OWN = "00000000-0000-4000-8000-000000000007", FOREIGN = "00000000-0000-4000-8000-000000000008";
-type Ending = "ok" | "partial" | "absent" | "ambiguous" | "no-uuid" | "baseline-only" | "baseline" | "baseline-id-only" | "baseline-uuid-only" | "baseline-id-own" | "baseline-uuid-own" | "foreign-death" |
+type Ending = "ok" | "zero-rod" | "reflex-kill" | "reflex-zero-rod" | "succeeded-no-rod" | "succeeded-observed" | "failed-rod" | "failed-collected" | "absent" | "ambiguous" | "no-uuid" | "baseline-only" | "baseline" | "baseline-id-only" | "baseline-uuid-only" | "baseline-id-own" | "baseline-uuid-own" | "foreign-death" |
   "gone" | "appearance-death" | "appearance-gone" | "early" | "early-failure" | "refused" | "rejected" | "settled" | "wrong-owner" | "wrong-survival-owner" | "missing-owner" | "status-throws" |
   "status-failed" | "idle-active" | "idle-missing" | "idle-malformed" | "idle-reserved" | "idle-failed" | "idle-dead" | "failed-hunt" |
   "abort-appearance" | "abort-hold" | "abort-descent" | "abort-result" | "stop-appearance" | "stop-hold" | "stop-descent" | "stop-result";
 
-/** A valid hunt result; the zero-rod partial is a real permitted outcome. */
+/** A valid hunt result; the zero-rod kill is a real permitted outcome and answers `failed` (a blaze drops 0 or 1 rod). A `reflex-` ending is the
+ * hostile reflex killing the probe before the hunt engages: native runs show `attacks` 0 and `deaths` 0. `failed-hunt` is a failed `outmatched` answer with no death counted.
+ * `succeeded-no-rod`, `succeeded-observed`, `failed-rod` and `failed-collected` each break one atom of the driver's `carried` clause (T10). */
 function huntResult(ending: Ending) {
-  const status = ending === "partial" ? "partial" : ending === "failed-hunt" || ending === "early-failure" ? "failed" : "succeeded";
+  const reflex = ending.startsWith("reflex-");
+  const status = ["zero-rod", "reflex-zero-rod", "failed-hunt", "early-failure", "failed-rod", "failed-collected"].includes(ending) ? "failed" : "succeeded";
+  const gained = ending === "succeeded-no-rod" ? 0 : ending === "failed-rod" ? 1 : status === "succeeded" ? 1 : 0;
+  const termination = ending === "failed-hunt" ? "outmatched" : ending === "succeeded-observed" ? "observation_exhausted"
+    : ending === "failed-collected" || status === "succeeded" ? "quantity_collected" : "observation_exhausted";
   return { status, ...(status === "succeeded" ? {} : { error: ending === "early-failure" ? "early hunt refusal" : "no rod" }),
-    hunt: { mob: "blaze", drop: "blaze_rod", requested: 1, gained: status === "succeeded" ? 1 : 0,
-      inventoryBefore: 0, inventoryAfter: status === "succeeded" ? 1 : 0, targetsEngaged: 1, retargets: 0,
-      targetChanges: [], targetDeathsObserved: 1, attacks: 1, combatStyles: ["shielded_melee"], projectileGuards: 0,
-      otherDropsCollected: 0, targets: [], drops: [] }, termination: "observation_exhausted",
+    hunt: { mob: "blaze", drop: "blaze_rod", requested: 1, gained,
+      inventoryBefore: 0, inventoryAfter: gained, targetsEngaged: reflex || ending === "failed-hunt" ? 0 : 1, retargets: 0,
+      targetChanges: [], targetDeathsObserved: reflex || ending === "failed-hunt" ? 0 : 1, attacks: reflex || ending === "failed-hunt" ? 0 : 1, combatStyles: ["shielded_melee"], projectileGuards: 0,
+      otherDropsCollected: 0, targets: [], drops: [] }, termination,
     handoff: { kind: "safe", observedAt: 0, basis: "clear", position: { x: 0, y: -60, z: 0 } } };
 }
 
@@ -138,8 +144,8 @@ function fixture(t: TestContext, rate: number, offset: ArenaOffset, ending: Endi
 }
 
 for (const rate of [20, 10]) for (const offset of [{ x: 0, z: 0 }, { x: 64, z: 1536 }]) {
-  test(`own probe and safe partial at ${rate} tps, ${JSON.stringify(offset)}`, async t => {
-    for (const ending of ["ok", "partial", "baseline", "baseline-id-own", "baseline-uuid-own"] as const) {
+  test(`own probe and a zero-rod kill at ${rate} tps, ${JSON.stringify(offset)}`, async t => {
+    for (const ending of ["ok", "zero-rod", "reflex-kill", "reflex-zero-rod", "baseline", "baseline-id-own", "baseline-uuid-own"] as const) {
       const f = fixture(t, rate, offset, ending); using _timers = f.clock.install();
       const result = await f.clock.settle(run(f.context), 50_000);
       if (f.error()) throw f.error();
@@ -155,7 +161,8 @@ for (const rate of [20, 10]) for (const offset of [{ x: 0, z: 0 }, { x: 64, z: 1
     }
   });
   for (const ending of ["absent", "ambiguous", "no-uuid", "baseline-only", "baseline-id-only", "baseline-uuid-only", "foreign-death", "gone", "appearance-death", "appearance-gone", "early", "early-failure", "refused", "rejected", "settled",
-    "wrong-owner", "wrong-survival-owner", "missing-owner", "status-throws", "status-failed", "idle-active", "idle-missing", "idle-malformed", "idle-reserved", "idle-failed", "idle-dead", "failed-hunt"] as const) {
+    "wrong-owner", "wrong-survival-owner", "missing-owner", "status-throws", "status-failed", "idle-active", "idle-missing", "idle-malformed", "idle-reserved", "idle-failed", "idle-dead", "failed-hunt",
+    "succeeded-no-rod", "succeeded-observed", "failed-rod", "failed-collected"] as const) {
     test(`reject ${ending} at ${rate} tps, ${JSON.stringify(offset)}`, async t => {
       const f = fixture(t, rate, offset, ending); using _timers = f.clock.install();
       const result = await f.clock.settle(run(f.context), 50_000);

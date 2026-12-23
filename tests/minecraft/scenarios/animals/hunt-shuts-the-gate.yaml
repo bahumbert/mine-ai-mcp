@@ -1,0 +1,63 @@
+template: ../../templates/flat-single-action.yaml
+
+name: hunt-shuts-the-gate
+tags: [regression]
+description: >-
+  Ranching run 5, the herd (plan 2026-12-21-ranching-r3-fixes-a3 Task a3-1): the gate-left-open pen (5x5, two shut gates on
+  its west side) holds two grown cows; the bot stands 6 blocks west with a sword and hunts one cow (no region: a pen it does
+  not know). The hunt walks in through a gate and must not leave it open. Red = a gate still reads open at the end.
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  - "fill 13 -60 -1 19 -60 5 air"
+
+setup:
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "fill 19 -60 -1 19 -60 5 oak_fence"
+  - "fill 14 -60 -1 18 -60 -1 oak_fence"
+  - "fill 14 -60 5 18 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=false]"
+  - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
+
+entities:
+  - { type: cow, pos: [17.5, -60, 1.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_cow"]}' }
+  - { type: cow, pos: [17.5, -60, 3.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_cow"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [7.5, -60, 2.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+
+tick:
+  # A (lapis) latches on the first tick a gate reads open: the hunt used it.
+  - "execute if block 13 -60 2 oak_fence_gate[open=true] run setblock 8 -50 7 lapis_block"
+  - "execute if block 13 -60 3 oak_fence_gate[open=true] run setblock 8 -50 7 lapis_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: collect_mob_drop
+      input: { mob_name: cow, max_kills: 1 }
+
+# Measured in server ticks (plan 2026-12-21-ranching-r3-fixes-a3 Task a3-1; client.log "goal progress at tick" lines).
+# The final file, 15 of 15 green at each rate (load under 24 before and after): at 20 tps a run spans 183 to 200 ticks
+# (first goal progress to the last), its longest gap without goal progress 117 to 149 ticks, wall 12.2 to 13.4 s; at
+# 10 tps a run spans 140 to 157 ticks, its longest gap 94 to 135 ticks, wall 17.2 to 19.4 s. timeout 20 is game seconds,
+# 400 ticks at any rate: 2 x the longest run (200 ticks). stillTicks 300 is above 2 x the longest gap (149 ticks at 20 tps).
+goal:
+  kind: all
+  timeout: 20
+  stillTicks: 300
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [13, -60, 2], block: "oak_fence_gate[open=false]" }
+    - { kind: blockAt, who: Actor, pos: [13, -60, 3], block: "oak_fence_gate[open=false]" }
+    - { kind: completion, who: Actor }

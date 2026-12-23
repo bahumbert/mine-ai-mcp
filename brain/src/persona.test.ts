@@ -7,8 +7,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
-import { workSystemPrompt } from "./llm-mind.ts";
+import { chatSystemPrompt, describePreferences, workSystemPrompt } from "./llm-mind.ts";
 import { loadPersona, personaSchema, personaSkills, preferencesSchema } from "./persona.ts";
+
+test("personaSkills leaves out farm only when it is not offered", () => {
+  const persona = personaSchema.parse({ id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" });
+  assert.ok(personaSkills(persona).includes("farm"));
+  assert.deepEqual(personaSkills(persona, false), personaSkills(persona).filter((skill) => skill !== "farm"));
+});
 
 /** The characters are not shipped with the code (`personas/`): checked only where they are present. */
 const PERSONAS = new URL("../../personas/", import.meta.url);
@@ -20,6 +26,13 @@ test("sign line length defaults to 15", () => {
   assert.equal(personaSchema.parse(base).settings.signLineChars, 15);
   assert.equal(personaSchema.safeParse({ ...base, settings: { signLineChars: 4 } }).success, false);
   assert.equal(personaSchema.safeParse({ ...base, settings: { signLineChars: 46 } }).success, false);
+});
+
+test("fruitless explores before an objective ends default to 4 and accept whole numbers from 1 to 50", () => {
+  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  assert.equal(personaSchema.parse(base).settings.maxFruitlessExplores, 4);
+  for (const ok of [1, 50]) assert.equal(personaSchema.parse({ ...base, settings: { maxFruitlessExplores: ok } }).settings.maxFruitlessExplores, ok);
+  for (const bad of [0, 51, 2.5]) assert.equal(personaSchema.safeParse({ ...base, settings: { maxFruitlessExplores: bad } }).success, false, String(bad));
 });
 
 test("food reserve accepts whole points from 0 to 64", () => {
@@ -50,19 +63,28 @@ test("per-tier models are optional overrides", () => {
   assert.equal(personaSchema.safeParse({ ...base, models: { dialogue: "rules" } }).success, false);
 });
 
-test("preferences name four different activities: one loved, one liked, one disliked, one hated", () => {
+test("legacy preference words normalize while invalid and duplicate activities are rejected", () => {
   const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
   const preferences = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" };
-  assert.deepEqual(personaSchema.parse({ ...base, preferences }).preferences, preferences);
+  assert.deepEqual(personaSchema.parse({ ...base, preferences }).preferences, { loves: ["farming"], likes: ["building"], dislikes: ["mob_combat"], hates: ["mining"] });
   assert.equal(personaSchema.parse(base).preferences, undefined);
   assert.equal(personaSchema.safeParse({ ...base, preferences: { ...preferences, hates: "farming" } }).success, false, "the same activity twice");
   assert.equal(personaSchema.safeParse({ ...base, preferences: { loves: "farming", likes: "building", dislikes: "mob_combat" } }).success, false, "all four");
   assert.equal(personaSchema.safeParse({ ...base, preferences: { ...preferences, loves: "knitting" } }).success, false, "an activity of ours");
   assert.equal(personaSchema.safeParse({ ...base, preferences: { ...preferences, hates: "travelling" } }).success, false, "travelling is neutral");
-  assert.equal(personaSchema.parse({ ...base, preferences: { ...preferences, loves: "following" } }).preferences?.loves, "following");
+  assert.deepEqual(personaSchema.parse({ ...base, preferences: { ...preferences, loves: "following" } }).preferences?.loves, ["following"]);
+  assert.deepEqual(personaSchema.parse({ ...base, preferences: { ...preferences, loves: "ranching" } }).preferences?.loves, ["ranching"], "ranching is an activity any persona may love");
   assert.equal(personaSchema.safeParse({ ...base, aptitudes: { farmer: 0.5 } }).success, false, "aptitudes are gone");
   for (const slot of ["loves", "hates"] as const) {
-    assert.equal(personaSchema.parse({ ...base, preferences: { ...preferences, [slot]: "caring" } }).preferences?.[slot], "caring");
+    assert.deepEqual(personaSchema.parse({ ...base, preferences: { ...preferences, [slot]: "caring" } }).preferences?.[slot], ["caring"]);
+  }
+  for (const duplicate of [
+    { loves: ["farming", "farming"], likes: [], dislikes: [], hates: [] },
+    { loves: ["farming"], likes: ["farming"], dislikes: [], hates: [] },
+  ]) {
+    const result = preferencesSchema.safeParse(duplicate);
+    assert.equal(result.success, false);
+    if (!result.success) assert.ok(result.error.issues.some((issue) => issue.message === "an activity stands in one feeling only: farming"));
   }
 });
 
@@ -74,19 +96,65 @@ test("sheltering cannot be a preference", () => {
 
 test("the characters live differently: Ayla farms and builds", noPersonas, async () => {
   const load = (name: string) => loadPersona(fileURLToPath(new URL(`${name}.json`, PERSONAS)));
-  assert.deepEqual((await load("ayla")).preferences, { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" });
+  assert.deepEqual((await load("ayla")).preferences, { loves: ["farming"], likes: ["building"], dislikes: ["mob_combat"], hates: ["mining"] });
 });
 
 test("D6: three personas love caring and three hate it, one slot each; the rest of each persona is kept", noPersonas, async () => {
   const load = (name: string) => loadPersona(fileURLToPath(new URL(`${name}.json`, PERSONAS)));
-  assert.deepEqual((await load("anselm")).preferences, { loves: "caring", likes: "crafting", dislikes: "mob_combat", hates: "exploring" });
-  assert.deepEqual((await load("mira")).preferences, { loves: "caring", likes: "farming", dislikes: "mining", hates: "mob_combat" });
-  assert.deepEqual((await load("nora")).preferences, { loves: "caring", likes: "hunting", dislikes: "mining", hates: "exploring" });
-  assert.deepEqual((await load("vex")).preferences, { loves: "mining", likes: "exploring", dislikes: "building", hates: "caring" });
-  assert.deepEqual((await load("lena")).preferences, { loves: "hunting", likes: "mob_combat", dislikes: "building", hates: "caring" });
-  assert.deepEqual((await load("finn")).preferences, { loves: "mining", likes: "crafting", dislikes: "woodcutting", hates: "caring" });
+  assert.deepEqual((await load("anselm")).preferences, { loves: ["caring"], likes: ["crafting"], dislikes: ["mob_combat"], hates: ["exploring"] });
+  assert.deepEqual((await load("mira")).preferences, { loves: ["caring"], likes: ["farming", "ranching"], dislikes: ["mining"], hates: ["mob_combat"] });
+  assert.deepEqual((await load("nora")).preferences, { loves: ["caring", "ranching"], likes: ["hunting"], dislikes: ["mining"], hates: ["exploring"] });
+  assert.deepEqual((await load("vex")).preferences, { loves: ["mining"], likes: ["exploring"], dislikes: ["building"], hates: ["caring"] });
+  assert.deepEqual((await load("lena")).preferences, { loves: ["hunting"], likes: ["mob_combat"], dislikes: ["building", "ranching"], hates: ["caring"] });
+  assert.deepEqual((await load("finn")).preferences, { loves: ["mining"], likes: ["crafting"], dislikes: ["woodcutting", "ranching"], hates: ["caring"] });
   const boldness = { anselm: "cautious", mira: "cautious", nora: "cautious", vex: "bold", lena: "bold", finn: "bold" } as const;
   for (const [name, level] of Object.entries(boldness)) assert.equal((await load(name)).boldness, level, `${name} boldness is kept`);
+});
+
+test("preference lists accept three per level and eight in total", () => {
+  const eight = { loves: ["farming", "building", "mining"], likes: ["crafting", "cooking", "foraging"], dislikes: ["caring"], hates: ["hunting"] };
+  assert.deepEqual(preferencesSchema.parse(eight), eight);
+  assert.equal(preferencesSchema.safeParse({ loves: [...eight.loves, "digging"], likes: [], dislikes: [], hates: [] }).success, false);
+  const nine = preferencesSchema.safeParse({ ...eight, hates: ["hunting", "digging"] });
+  assert.equal(nine.success, false);
+  if (!nine.success) assert.ok(nine.error.issues.some((issue) => issue.message === "at most 8 activities across the four feelings"));
+});
+
+test("empty feelings are allowed and all-empty preferences become none", () => {
+  const preferences = { loves: [], likes: ["building"], dislikes: [], hates: [] };
+  assert.deepEqual(personaSchema.parse({ ...fixtureBase, preferences }).preferences, preferences);
+  const allEmpty = personaSchema.parse({ ...fixtureBase, preferences: { loves: [], likes: [], dislikes: [], hates: [] } });
+  assert.equal(allEmpty.preferences, undefined);
+  assert.equal(chatSystemPrompt(allEmpty), chatSystemPrompt(personaSchema.parse(fixtureBase)));
+  assert.equal(preferencesSchema.safeParse({ ...preferences, dislikes: ["travelling"] }).success, false);
+  assert.equal(preferencesSchema.safeParse({ ...preferences, hates: ["sheltering"] }).success, false);
+});
+
+test("prompt feelings list every activity and omit empty levels", () => {
+  const persona = personaSchema.parse({ ...fixtureBase, preferences: { loves: [], likes: ["building", "farming"], dislikes: [], hates: ["mining"] } });
+  assert.match(describePreferences(persona), /You like building and farming; you hate mining\./u);
+  assert.match(chatSystemPrompt(persona), /you like building and farming, hate mining/u);
+  assert.doesNotMatch(chatSystemPrompt(persona), /you love undefined/u);
+});
+
+test("prompt feelings join lists and leave empty clauses out", () => {
+  const cases = [
+    { preferences: { loves: ["farming", "ranching"], likes: ["building"], dislikes: [], hates: ["mining"] }, sentence: "You love farming and raising animals and like building; you hate mining.", short: "you love farming and raising animals, like building, hate mining" },
+    { preferences: { loves: ["farming", "ranching", "building"], likes: [], dislikes: ["mob_combat"], hates: [] }, sentence: "You love farming, raising animals and building; you dislike fighting monsters.", short: "you love farming, raising animals and building, dislike fighting monsters" },
+    { preferences: { loves: [], likes: [], dislikes: [], hates: ["mining"] }, sentence: "You hate mining.", short: "you hate mining" },
+    { preferences: { loves: [], likes: [], dislikes: [], hates: [] }, sentence: "", short: "" },
+  ];
+  for (const { preferences, sentence, short } of cases) {
+    const persona = personaSchema.parse({ ...fixtureBase, preferences });
+    const description = describePreferences(persona);
+    if (sentence === "") {
+      assert.equal(description, "");
+      assert.doesNotMatch(chatSystemPrompt(persona), /Your feelings show whenever work comes up/u);
+    } else {
+      assert.ok(description.startsWith(`${sentence} Your feelings show whenever work comes up:\n`), description);
+      assert.ok(chatSystemPrompt(persona).includes(`(${short})`));
+    }
+  }
 });
 
 test("a persona file that still carries the removed step time limit parses; the setting does nothing", () => {

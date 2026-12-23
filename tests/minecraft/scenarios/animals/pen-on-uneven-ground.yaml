@@ -1,0 +1,121 @@
+---
+template: ../../templates/flat-single-action.yaml
+name: pen-on-uneven-ground
+tags: [acceptance]
+description: >-
+  The real Agent builds a size 5 pen (the pen skill, asked by a scripted model) where the ground of every place the pen can
+  take is uneven by one to three blocks (bumps one and two blocks high, holes one deep), so the place has to be levelled
+  before the fences. Witnesses: A the ring built whole and shut; E one home plot and one pen plot that touch, the fence box
+  in the pen plot, both gates on the side of the home; F the pen's ground was uneven before the build and is flat after it;
+  G no block outside the pen's plot changed; H the bot stands neither in a hole nor inside the shut pen.
+  Not proven: the model's own choice to ask for a pen (it is scripted); the home is a seeded record over unbuilt
+  ground, not a built house; a ground the survey cannot judge (liquid, a floating platform).
+
+# The arena is the one of gate-shut-with-animals.yaml: 26 blocks from the door every way (x -26..26, z -24..28). The bot's
+# regions, plots and pen note are in its temporary storage: each run starts with none.
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly).
+  - "fill -26 -60 -24 26 -50 28 air"
+  - "kill @e[type=!minecraft:player]"
+
+geometry:
+  - fill: { block: grass_block, from: [-26, -61, -24], to: [26, -61, 28] }
+
+# Every 5th column, 15 and 20 blocks (on the larger axis) from the door at 0, 2, holds a bump or a hole, by turns; a bump
+# is two high on every other column of x. So a pen's ground (7 by 7 and the cells outside its gates, its middle 18 blocks
+# from the door) takes at least one of them wherever the pen goes, and the blocks its levelling covers hold a two high one.
+# The home plot's middle, where the bot starts, stays flat.
+setup:
+  - "fill -20 -60 -18 -20 -59 -18 dirt"
+  - "setblock -20 -61 -13 air"
+  - "fill -20 -60 -8 -20 -59 -8 dirt"
+  - "setblock -20 -61 -3 air"
+  - "fill -20 -60 2 -20 -59 2 dirt"
+  - "setblock -20 -61 7 air"
+  - "fill -20 -60 12 -20 -59 12 dirt"
+  - "setblock -20 -61 17 air"
+  - "fill -20 -60 22 -20 -59 22 dirt"
+  - "setblock -15 -61 -18 air"
+  - "setblock -15 -60 -13 dirt"
+  - "setblock -15 -61 -8 air"
+  - "setblock -15 -60 -3 dirt"
+  - "setblock -15 -61 2 air"
+  - "setblock -15 -60 7 dirt"
+  - "setblock -15 -61 12 air"
+  - "setblock -15 -60 17 dirt"
+  - "setblock -15 -61 22 air"
+  - "fill -10 -60 -18 -10 -59 -18 dirt"
+  - "setblock -10 -61 -13 air"
+  - "setblock -10 -61 17 air"
+  - "fill -10 -60 22 -10 -59 22 dirt"
+  - "setblock -5 -61 -18 air"
+  - "setblock -5 -60 -13 dirt"
+  - "setblock -5 -60 17 dirt"
+  - "setblock -5 -61 22 air"
+  - "fill 0 -60 -18 0 -59 -18 dirt"
+  - "setblock 0 -61 -13 air"
+  - "setblock 0 -61 17 air"
+  - "fill 0 -60 22 0 -59 22 dirt"
+  - "setblock 5 -61 -18 air"
+  - "setblock 5 -60 -13 dirt"
+  - "setblock 5 -60 17 dirt"
+  - "setblock 5 -61 22 air"
+  - "fill 10 -60 -18 10 -59 -18 dirt"
+  - "setblock 10 -61 -13 air"
+  - "setblock 10 -61 17 air"
+  - "fill 10 -60 22 10 -59 22 dirt"
+  - "setblock 15 -61 -18 air"
+  - "setblock 15 -60 -13 dirt"
+  - "setblock 15 -61 -8 air"
+  - "setblock 15 -60 -3 dirt"
+  - "setblock 15 -61 2 air"
+  - "setblock 15 -60 7 dirt"
+  - "setblock 15 -61 12 air"
+  - "setblock 15 -60 17 dirt"
+  - "setblock 15 -61 22 air"
+  - "fill 20 -60 -18 20 -59 -18 dirt"
+  - "setblock 20 -61 -13 air"
+  - "fill 20 -60 -8 20 -59 -8 dirt"
+  - "setblock 20 -61 -3 air"
+  - "fill 20 -60 2 20 -59 2 dirt"
+  - "setblock 20 -61 7 air"
+  - "fill 20 -60 12 20 -59 12 dirt"
+  - "setblock 20 -61 17 air"
+  - "fill 20 -60 22 20 -59 22 dirt"
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, -5.5]
+    inventory:
+      # The fences and gates of a size 5 pen (as gate-shut-with-animals.yaml), the dirt that fills its holes and the shovel
+      # that digs its bumps.
+      - { item: oak_fence, count: 28 }
+      - { item: oak_fence_gate, count: 2 }
+      - { item: dirt, count: 32 }
+      - { item: stone_shovel, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pen-gate-shut.ts, --without-runtime]
+
+params:
+  # Arena-local cells, as in gate-shut-with-animals.yaml. `uneven` makes the driver build only and read the ground.
+  home:
+    door: { x: 0, y: -60, z: 2 }
+    facing: north
+    min: { x: -2, y: -60, z: 2 }
+    max: { x: 2, y: -56, z: 6 }
+  uneven: true
+
+# Measured spans (server ticks, world age; 2026-12-22, shared server, 6 runs at 20 tps and 6 at 10): the longest span
+# without goal progress is 77 at 20 tps and 65 at 10, so the default stillTicks holds. A run lasts 286 to 322 ticks at
+# 20 tps and 182 to 202 at 10 (first goal progress to the last); the pen is built, levelling included, in 240 to 260
+# ticks at 20 tps, 132 to 140 at 10. timeout 33 game seconds (660 ticks) is 2 x the longest run (322 = 644) rounded up
+# to a second.
+goal:
+  kind: all
+  timeout: 33
+  goals:
+    - { kind: completion, who: Actor }

@@ -1,12 +1,20 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { actionResultSchema, type ActionOutput } from "../action.js";
+import { botDataQueryResultSchema } from "../../bot-data/query-result.js";
+
+export {
+  QUERY_BOT_DATA_MAX_RESULT_BYTES,
+  QUERY_BOT_DATA_MAX_ROWS,
+  botDataQueryResultSchema,
+  queryBotDataCellSchema,
+  type BotDataQueryResult,
+  type QueryBotDataCell,
+} from "../../bot-data/query-result.js";
 
 export const QUERY_BOT_DATA = "query_bot_data" as const;
 
 export const QUERY_BOT_DATA_MAX_SQL_BYTES = 16 * 1024;
-export const QUERY_BOT_DATA_MAX_ROWS = 100;
-export const QUERY_BOT_DATA_MAX_RESULT_BYTES = 64 * 1024;
 export const QUERY_BOT_DATA_DESCRIPTION =
   "Query the bot's read-only SQLite data for its current status, remembered Minecraft world, durable event history, and connected game version. " +
   "Use it for position and vitals; observed chunks, container contents and locations, biomes, materials, water coverage, and frontier navigation; recorded player messages; or version-correct registry facts such as blocks, items, recipes, and entity types. " +
@@ -30,34 +38,6 @@ export const queryBotDataInputSchema = z.strictObject({
 });
 
 export type QueryBotDataInput = z.output<typeof queryBotDataInputSchema>;
-
-export const queryBotDataCellSchema = z.union([z.string(), z.number(), z.null()]);
-export type QueryBotDataCell = z.output<typeof queryBotDataCellSchema>;
-
-export const botDataQueryResultSchema = z
-  .strictObject({
-    columns: z.array(z.string()),
-    rows: z.array(z.array(queryBotDataCellSchema)).max(QUERY_BOT_DATA_MAX_ROWS),
-    returnedRows: z.number().int().nonnegative().max(QUERY_BOT_DATA_MAX_ROWS),
-    truncated: z.boolean(),
-  })
-  .superRefine((result, context) => {
-    if (result.returnedRows !== result.rows.length) {
-      context.addIssue({ code: "custom", path: ["returnedRows"], message: "must equal rows.length" });
-    }
-
-    for (const [index, row] of result.rows.entries()) {
-      if (row.length !== result.columns.length) {
-        context.addIssue({
-          code: "custom",
-          path: ["rows", index],
-          message: "must contain one value for every column",
-        });
-      }
-    }
-  });
-
-export type BotDataQueryResult = z.output<typeof botDataQueryResultSchema>;
 
 export const queryBotDataResultSchema = actionResultSchema({
   query: botDataQueryResultSchema,

@@ -3,7 +3,7 @@
 Mine AI puts one or more AI players (bots) into a Minecraft Java 1.21.4 server. The installer sets up everything the
 bots need; you do not need a terminal, WSL, Git or administrator rights.
 
-See also the [code signing policy](../code-signing-policy.md) (who signs the installer, and what is signed) and the
+See also the [code signing policy](../code-signing-policy.md) (why the installer is unsigned, and what is in it) and the
 [privacy page](../privacy.md) (every network contact Mine AI makes, and who chooses it).
 
 ## Requirements
@@ -15,6 +15,20 @@ See also the [code signing policy](../code-signing-policy.md) (who signs the ins
   RAM, in `packaging/manifest.json` of the source).
 - Otherwise, a **remote endpoint**: any OpenAI-compatible service (a URL, an API key, a model name). The installer
   sends one test request before it accepts it.
+
+## The Windows warning
+
+The installer is unsigned on purpose for now ([why](../code-signing-policy.md)), so Windows usually stops it the first time
+with "Windows protected your PC". First check that the file comes from the project's
+[releases page](https://github.com/bahumbert/mine-ai-mcp/releases). Then choose **More info**, then **Run anyway**.
+
+To check that your download is the released file, run this in a Command Prompt in the folder it is in, with your file's name:
+
+```cmd
+certutil -hashfile MineAI-Setup-0.1.1.exe SHA256
+```
+
+The result must be the same as the one in the release's `.sha256` file. If it is not, delete the file and download it again.
 
 ## What the installer downloads, and from where
 
@@ -130,6 +144,25 @@ place from `data-root.txt` in the program folder, or from the `MINE_AI_DATA_ROOT
 | `bot-data\` | what the bots remember |
 | `server\` | the local Minecraft server and its world |
 | `logs\` | logs for bug reports (`mine-ai doctor` lists the last errors) |
+
+Existing persona files can use one activity string for a feeling. When editing or creating the
+`preferences` section, use an array for every feeling, including an empty array:
+
+For example, this is a `preferences` fragment:
+
+```json
+{
+  "preferences": {
+    "loves": ["farming", "building"],
+    "likes": ["cooking"],
+    "dislikes": [],
+    "hates": ["mob_combat"]
+  }
+}
+```
+
+Each activity can appear at most once across the four feelings. A feeling can hold at most 3 activities, and the
+four feelings can hold at most 8 activities in all. `travelling` and `sheltering` cannot appear in any feeling.
 
 The program itself is in the program folder (`%LOCALAPPDATA%\Programs\MineAI\` by default). Updating or removing it never
 touches your data folder. Mine AI puts a small file, `mine-ai-data.txt`, in the data folder: the uninstaller deletes the

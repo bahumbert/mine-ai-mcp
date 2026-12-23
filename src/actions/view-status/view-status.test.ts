@@ -10,14 +10,16 @@ import { recordFireContact } from "../../survival/perception/burn.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
-import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, type FakeBotOptions, type FakeInventoryOptions } from "../../test-support/fake-bot/index.js";
+import { breedRestOf } from "../breed-animals/breed-animals.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 import { recordEvent } from "../../bot-data/event-log.js";
 import { createMobSightings } from "../../world/mob-sightings.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { FoeMarks } from "../../survival/state/foe-marks.js";
 
-test("status exposes recent death ages and preserves unknown old records", (t) => {
+test("status exposes recent death ages and preserves unknown old records", async (t) => {
   const { bot } = createFakeBot();
   const data = temporaryBotData({ botId: bot.username, closeAfter: t });
   for (const payload of [
@@ -25,7 +27,7 @@ test("status exposes recent death ages and preserves unknown old records", (t) =
     { dimension: "overworld", position: { x: 2, y: 64, z: 0 }, cause: "fell", worldAge: 23_980 },
     { dimension: "overworld", position: { x: 3, y: 64, z: 0 }, cause: null, worldAge: 24_001 },
   ]) recordEvent(data, bot.username, { type: "player_death", observedAt: "now", summary: "died", payload });
-  const situation = observeLiveSituation(bot, data, idleActivity);
+  const situation = await observeLiveSituation(bot, data, idleActivity);
   const recent = Reflect.get(situation, "recentDeaths");
   assert.ok(Array.isArray(recent));
   assert.deepEqual(recent.map((death) => death.worldTicksAgo), [null, 20, null]);
@@ -39,7 +41,7 @@ test("status exposes recent death ages and preserves unknown old records", (t) =
   recordEvent(data, bot.username, { type: "player_death", observedAt: "new", summary: "died", payload: {
     dimension: "overworld", position: { x: 1.234, y: 64, z: 0 }, cause: null, worldAge: 24_000, context,
   } });
-  const current = observeLiveSituation(bot, data, idleActivity);
+  const current = await observeLiveSituation(bot, data, idleActivity);
   const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation: current });
   assert.equal(parsed.situation.lastDeath?.worldTicksAgo, 0);
   assert.equal(parsed.situation.recentDeaths?.[0]?.worldTicksAgo, 0);
@@ -62,17 +64,17 @@ test("status exposes recent death ages and preserves unknown old records", (t) =
   }
   const noTime = createFakeBot({ server: { timePacketYet: false } }).bot;
   Object.assign(noTime, { username: bot.username });
-  assert.equal(observeLiveSituation(noTime, data, idleActivity).recentDeaths?.[0]?.worldTicksAgo, null);
+  assert.equal((await observeLiveSituation(noTime, data, idleActivity)).recentDeaths?.[0]?.worldTicksAgo, null);
 });
 
-test("status death records carry pileChecked once a visit checked the pile", (t) => {
+test("status death records carry pileChecked once a visit checked the pile", async (t) => {
   const { bot } = createFakeBot();
   const data = temporaryBotData({ botId: bot.username, closeAfter: t });
   recordEvent(data, bot.username, { type: "player_death", observedAt: "died", summary: "died", payload: {
     dimension: "overworld", position: { x: 1, y: 64, z: 0 }, cause: null, worldAge: 24_000 } });
   recordEvent(data, bot.username, { type: "death_pile_checked", observedAt: "visit", summary: "looked", payload: {
     deathObservedAt: "died", outcome: "empty" } });
-  const situation = observeLiveSituation(bot, data, idleActivity);
+  const situation = await observeLiveSituation(bot, data, idleActivity);
   const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation });
   assert.equal(parsed.situation.lastDeath?.pileChecked, true);
   assert.equal(parsed.situation.recentDeaths?.[0]?.pileChecked, true);
@@ -128,7 +130,7 @@ test("status rereads a changed roof and feet without waiting for cave history", 
   assert.equal((await action.execute({}, {})).situation.inCave, true);
 });
 
-test("sightings lists the mob species with places and none loaded, never a dropped item, arrow or player", (t) => {
+test("sightings lists the mob species with places and none loaded, never a dropped item, arrow or player", async (t) => {
   const h = createFakeBot();
   const sightings = createMobSightings(h.bot);
   const registry = h.bot.registry.entitiesByName;
@@ -145,86 +147,127 @@ test("sightings lists the mob species with places and none loaded, never a dropp
   gone("arrow", 60.5);
   gone("player", 80.5);
   try {
-    const situation = observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    const situation = await observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
     assert.deepEqual(situation.sightings, [
       { species: "cow", places: [{ x: 100, y: 64, z: 0, distance: 100, minutesAgo: 0, count: 1 }] },
       { species: "sheep", places: [{ x: 105, y: 64, z: 0, distance: 105, minutesAgo: 0, count: 1 }] },
     ]);
     assert.match(formatViewStatusResult({ status: "succeeded", situation }), /^- Out of sight \(go_to X Z walks to one\): a cow went out of sight 0 minutes ago at 100 0, 100 blocks from you; a sheep went out of sight 0 minutes ago at 105 0, 105 blocks from you$/mu);
-    const empty = observeLiveSituation(createFakeBot().bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    const empty = await observeLiveSituation(createFakeBot().bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
     assert.equal("sightings" in empty, false);
     assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: empty }), /Out of sight/u);
   } finally { sightings.dispose(); }
 });
 
-test("status names unknown melee cost instead of pricing a hoglin harmless", (t) => {
+test("a water creature and a dolphin are kept in the memory and not listed", async (t) => {
+  const h = createFakeBot();
+  const sightings = createMobSightings(h.bot);
+  const registry = h.bot.registry.entitiesByName;
+  const gone = (name: string, x: number) => {
+    const entity = h.entities.spawn({ name, entityType: registry[name]!.id, position: new Vec3(x, 64, 0) });
+    h.entities.remove(entity.id);
+  };
+  gone("cow", 100.5);
+  gone("cod", 105.5);
+  gone("dolphin", 110.5);
+  try {
+    const situation = await observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    assert.deepEqual(situation.sightings, [
+      { species: "cow", places: [{ x: 100, y: 64, z: 0, distance: 100, minutesAgo: 0, count: 1 }] },
+    ]);
+    const text = formatViewStatusResult({ status: "succeeded", situation });
+    assert.match(text, /a cow went out of sight/u);
+    assert.doesNotMatch(text, /\b(cod|dolphin)\b/u);
+    assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation }).success, true);
+  } finally { sightings.dispose(); }
+});
+
+// The hunt takes no penned animal (`isQuarry`), so a species whose only loaded animals stand in a protected region has none to
+// hunt here: its kept place stays on the status as the lead (review 2026-12-14 S1).
+test("sightings keeps a place while the only loaded animals of the species are protected, and hides it once a quarry is loaded", async (t) => {
+  const h = createFakeBot();
+  const sightings = createMobSightings(h.bot);
+  const cow = h.bot.registry.entitiesByName.cow!.id;
+  const out = h.entities.spawn({ name: "cow", entityType: cow, position: new Vec3(100.5, 64, 0) });
+  h.entities.remove(out.id);
+  setProtectedRegionsProvider(h.bot, () => [{ regionId: 1, dimension: h.bot.game.dimension, owner: h.bot.username, label: "pen", min: { x: 4, y: 60, z: -2 }, max: { x: 6, y: 70, z: 2 } }]);
+  h.entities.spawn({ name: "cow", entityType: cow, position: new Vec3(5.5, 64, 0) });
+  try {
+    const species = async () => (await observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity)).sightings?.map((entry) => entry.species);
+    assert.deepEqual(await species(), ["cow"], "the penned cow is no quarry");
+    h.entities.spawn({ name: "cow", entityType: cow, position: new Vec3(8.5, 64, 0) });
+    assert.equal(await species(), undefined, "a cow outside the region is quarry");
+  } finally { sightings.dispose(); }
+});
+
+test("status names unknown melee cost instead of pricing a hoglin harmless", async (t) => {
   const { bot } = createFakeBot({ entities: { 2: { name: "hoglin", position: new Vec3(2.5, 64, 0.5) } } });
-  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   assert.equal(Reflect.get(situation.nearby.hostiles[0]!.threat, "unknownMelee"), true);
   assert.equal(situation.nearby.fight!.margin, null);
   assert.match(formatViewStatusResult({ status: "succeeded", situation }), /unknown melee.*hoglin.*keep away, or hunt_mob it to fight anyway/i);
   assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation }), /no damaging contact is priced/);
 });
 
-test("status uses observed hit damage and does not price a distant hostile", (t) => {
+test("status uses observed hit damage and does not price a distant hostile", async (t) => {
   const { bot, combat } = createFakeBot({ entities: { 2: { name: "zombie", position: new Vec3(4.5, 64, 0.5) } } });
   using perception = new CombatPerception(bot, new FoeMarks());
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
   combat.hurtBot(4, 2);
   const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes };
-  const situation = observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
+  const situation = await observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
   assert.equal(situation.nearby.hostiles[0]!.threat.damagePerHit, 4);
   bot.entities[2]!.position = new Vec3(12.5, 64, 0.5);
-  const distant = observeLiveSituation(bot, data, idleActivity);
+  const distant = await observeLiveSituation(bot, data, idleActivity);
   assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: distant }), /clearing damaging contacts/);
 });
 
-test("status assesses nearby hostiles and reports the fight estimate", (t) => {
+test("status assesses nearby hostiles and reports the fight estimate", async (t) => {
   const { bot } = createFakeBot({ entities: { 2: { name: "zombie", position: new Vec3(4.5, 64, 0.5) } } });
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  const situation = observeLiveSituation(bot, data, idleActivity);
+  const situation = await observeLiveSituation(bot, data, idleActivity);
   assert.deepEqual(situation.nearby.hostiles[0]!.threat, { damagePerHit: 3, hitsToKillYou: 7, yourHitsToKill: 22, explodes: false, unknownMelee: false });
   assert.ok(Math.abs(situation.nearby.fight!.margin! - 0.606) < 0.001);
   assert.equal(situation.nearby.fight!.fightMargin, 1.5);
   assert.equal(situation.nearby.fight!.weapon, null);
-  assert.equal(observeLiveSituation(bot, data, idleActivity, () => null, () => 2).nearby.fight!.fightMargin, 2);
+  assert.equal((await observeLiveSituation(bot, data, idleActivity, () => null, () => 2)).nearby.fight!.fightMargin, 2);
   assert.match(formatViewStatusResult({ status: "succeeded", situation }), /zombie x1: you need 22 hits each \(bare hands\), clearing damaging contacts in contact range or observed attacking costs ~33 of 20 health; margin 0\.6 < 1\.5/);
   bot.entities[2]!.position = new Vec3(40, 64, 0.5);
-  assert.equal(observeLiveSituation(bot, data, idleActivity).nearby.fight, null);
+  assert.equal((await observeLiveSituation(bot, data, idleActivity)).nearby.fight, null);
   const creeper = createFakeBot({ entities: { 3: { name: "creeper", position: new Vec3(4.5, 64, 0.5) } } }).bot;
-  const threat = observeLiveSituation(creeper, data, idleActivity).nearby.hostiles[0]!.threat;
+  const threat = (await observeLiveSituation(creeper, data, idleActivity)).nearby.hostiles[0]!.threat;
   assert.equal(threat.explodes, true);
   assert.equal(threat.damagePerHit, null);
 });
 
-test("status exposes open-sky policy and the planned or reached exit, with a null default", (t) => {
+test("status exposes open-sky policy and the planned or reached exit, with a null default", async (t) => {
   const bot = liveBot();
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  assert.deepEqual(observeLiveSituation(bot, data, idleActivity).navigation, { reportOpenSky: false, coverExit: null });
+  assert.deepEqual((await observeLiveSituation(bot, data, idleActivity)).navigation, { reportOpenSky: false, coverExit: null });
   setNavigationPolicyProvider(bot, () => ({ ...DEFAULT_NAVIGATION_POLICY, report_open_sky: true }));
   const coverExit = { at: { x: 4, y: 64, z: 0 }, plannedAt: "2026-11-09T00:00:00.000Z", reached: true };
-  const situation = observeLiveSituation(bot, data, idleActivity, () => coverExit);
+  const situation = await observeLiveSituation(bot, data, idleActivity, () => coverExit);
   assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.navigation, { reportOpenSky: true, coverExit });
 });
 
-test("status reports the burn estimate only while burning", (t) => {
+test("status reports the burn estimate only while burning", async (t) => {
   const bot = liveBot();
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
   const index = bot.registry.entitiesByName.player!.metadataKeys!.indexOf("shared_flags");
   Reflect.set(bot.entity.metadata, index, 1);
   recordFireContact(bot, "lava", bot.time.age);
-  assert.deepEqual(observeLiveSituation(bot, data, idleActivity).vitals.burn, { ticks: 300, hp: 15 });
+  assert.deepEqual((await observeLiveSituation(bot, data, idleActivity)).vitals.burn, { ticks: 300, hp: 15 });
   Reflect.set(bot.entity.metadata, index, 0);
-  assert.equal(observeLiveSituation(bot, data, idleActivity).vitals.burn, null);
+  assert.equal((await observeLiveSituation(bot, data, idleActivity)).vitals.burn, null);
 });
-test("reports the observed clock without predicting daylight outside the Overworld", (t) => {
+test("reports the observed clock without predicting daylight outside the Overworld", async (t) => {
   // Servers may supply a custom dimension beyond Mineflayer's built-in union.
   for (const dimension of ["the_nether", "the_end", "custom_dimension"]) {
     // The time of day is the server's (`bot.time` is re-read from it), so the scene starts at 11934.
     const bot = liveBot({ timeOfDay: 11934 });
     Object.assign(bot.game, { dimension });
     bot.isSleeping = false;
-    const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
     const result = viewStatusResultSchema.parse({ status: "succeeded", situation });
     assert.equal(result.situation.dimension, dimension, dimension);
     assert.deepEqual(
@@ -252,13 +295,13 @@ test("reports the observed clock without predicting daylight outside the Overwor
   }
 });
 
-test("reports vitals, the clock, position, inventory, and loaded neighbours from the live bot", (t) => {
+test("reports vitals, the clock, position, inventory, and loaded neighbours from the live bot", async (t) => {
   assert.deepEqual(parseViewStatusRequest(undefined), {});
   assert.deepEqual(parseViewStatusRequest({}), {});
   assert.throws(() => parseViewStatusRequest({ radius: 8 }), "the range is the action's, not the caller's");
 
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  const situation = observeLiveSituation(liveBot(), data, idleActivity);
+  const situation = await observeLiveSituation(liveBot(), data, idleActivity);
 
   assert.equal(situation.botId, "TestBot");
   assert.deepEqual(situation.vitals, { health: 18.1, food: 12, saturation: 0.4, airSupplyTicks: null, burning: null, burn: null, armour: null, armourToughness: null });
@@ -375,9 +418,9 @@ test("reports vitals, the clock, position, inventory, and loaded neighbours from
   });
 });
 
-test("refreshes the queryable status and inventory rows in the same read", (t) => {
+test("refreshes the queryable status and inventory rows in the same read", async (t) => {
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  observeLiveSituation(liveBot(), data, idleActivity);
+  await observeLiveSituation(liveBot(), data, idleActivity);
 
   assert.deepEqual(
     data.read(
@@ -484,14 +527,14 @@ test("public status reports own air, burning, lava, per-slot durability and live
   assert.match(rendered, /shield \(slot 45, off-hand\) 0\/336 remaining/);
 });
 
-test("missing own metadata remains unknown even with a full oxygenLevel; observed zero and false remain facts", (t) => {
+test("missing own metadata remains unknown even with a full oxygenLevel; observed zero and false remain facts", async (t) => {
   const bot = liveBot();
   bot.oxygenLevel = 20;
   // The entity as Mineflayer's login leaves it (`entities.js:100-112`), before the first physics tick writes its lava
   // test (prismarine-physics `PlayerState.apply`): no `isInLava` yet.
   Reflect.deleteProperty(bot.entity, "isInLava");
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  const unknown = observeLiveSituation(bot, data, idleActivity);
+  const unknown = await observeLiveSituation(bot, data, idleActivity);
   assert.equal(unknown.vitals.airSupplyTicks, null);
   assert.equal(unknown.vitals.burning, null);
   assert.equal(unknown.position.inLava, null);
@@ -504,13 +547,13 @@ test("missing own metadata remains unknown even with a full oxygenLevel; observe
   metadata[keys.indexOf("air_supply")] = 0;
   metadata[keys.indexOf("shared_flags")] = 0;
   Object.assign(bot.entity, { metadata, isInLava: false });
-  const observed = observeLiveSituation(bot, data, idleActivity);
+  const observed = await observeLiveSituation(bot, data, idleActivity);
   assert.equal(observed.vitals.airSupplyTicks, 0);
   assert.equal(observed.vitals.burning, false);
   assert.equal(observed.position.inLava, false);
 });
 
-test("species-age groups expose a farther adult without losing the nearest baby or species total", (t) => {
+test("species-age groups expose a farther adult without losing the nearest baby or species total", async (t) => {
   const bot = liveBot({
     entities: {
       2942: loaded("piglin", FEET.offset(1, 0, 0)),
@@ -524,7 +567,7 @@ test("species-age groups expose a farther adult without losing the nearest baby 
   Object.assign(pigs[0]!.metadata, { [babyKey]: true });
   Object.assign(pigs[2]!.metadata, { [babyKey]: false });
   Object.assign(pigs[3]!.metadata, { [babyKey]: "unsupported" });
-  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   const groups = situation.nearby.mobs.filter((mob) => mob.name === "piglin");
   assert.deepEqual(
     groups.map(({ age, count, nearest }) => ({ age, count, id: nearest.entityId })),
@@ -544,10 +587,163 @@ test("species-age groups expose a farther adult without losing the nearest baby 
   assert.match(formatViewStatusResult(result), /piglin \(hostile, adult\) x2, nearest #2941/);
 });
 
-test("status lists the players the brain marked to fight, sorted; no marks, no line", (t) => {
+// `breedable` on a grown, not hostile animal group: 2 or more of its food carried and 2 or more grown ones free to breed within
+// BREED_RANGE (a parent a done breed fed rests in `breedRestOf` until its rest ends).
+const SEEDS: NonNullable<FakeInventoryOptions["slots"]> = { 36: { name: "stone_pickaxe" }, 9: { name: "wheat_seeds", count: 2 } };
+
+test("breedable names the food, its count and the grown ones in range when 2 food and 2 free adults stand", async (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(10, 0, 0)),
+    },
+  });
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  assert.deepEqual(
+    situation.nearby.mobs.filter((mob) => mob.name === "chicken"),
+    [
+      {
+        name: "chicken",
+        kind: "animal",
+        hostile: false,
+        age: "adult",
+        count: 3,
+        nearest: { entityId: 201, distance: 5, position: { x: -4.5, y: 99, z: 18.68 } },
+        breedable: { food: "wheat_seeds", carried: 2, adults: 3 },
+      },
+    ],
+  );
+});
+
+test("breedable is absent with one food carried", async (t) => {
+  const bot = liveBot({
+    carried: { 36: { name: "stone_pickaxe" }, 9: { name: "wheat_seeds", count: 1 } },
+    entities: { 201: loaded("chicken", FEET.offset(5, 0, 0)), 202: loaded("chicken", FEET.offset(8, 0, 0)) },
+  });
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 2);
+  assert.equal(Object.hasOwn(chicken, "breedable"), false);
+});
+
+test("breedable is absent when only one grown one stands within BREED_RANGE: the other two are 20 blocks away", async (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(20, 0, 0)),
+      203: loaded("chicken", FEET.offset(20, 0, 2)),
+    },
+  });
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.equal(Object.hasOwn(chicken, "breedable"), false);
+});
+
+test("breedable is set on the grown group only: the young group of the same kind has none", async (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(6, 0, 0), { baby: true }),
+      204: loaded("chicken", FEET.offset(7, 0, 0), { baby: true }),
+      205: loaded("chicken", FEET.offset(9, 0, 0), { baby: true }),
+    },
+  });
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  assert.deepEqual(
+    situation.nearby.mobs
+      .filter((mob) => mob.name === "chicken")
+      .map(({ age, count, breedable }) => ({ age, count, breedable: breedable ?? null })),
+    [
+      { age: "adult", count: 2, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } },
+      { age: "baby", count: 3, breedable: null },
+    ],
+  );
+});
+
+test("breedable is never set on a hostile animal kind: a hoglin is registry animal and hostile, with its food carried", async (t) => {
+  const bot = liveBot({
+    carried: { 36: { name: "stone_pickaxe" }, 9: { name: "crimson_fungus", count: 2 } },
+    entities: { 201: loaded("hoglin", FEET.offset(5, 0, 0)), 202: loaded("hoglin", FEET.offset(8, 0, 0)) },
+  });
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const hoglin = situation.nearby.mobs.find((mob) => mob.name === "hoglin");
+  assert.ok(hoglin);
+  assert.deepEqual({ kind: hoglin.kind, hostile: hoglin.hostile, age: hoglin.age, count: hoglin.count }, { kind: "animal", hostile: true, age: "adult", count: 2 });
+  assert.equal(Object.hasOwn(hoglin, "breedable"), false);
+});
+
+test("breedable counts only the grown ones not resting after a breed: two rested parents leave one free", async (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(10, 0, 0)),
+    },
+  });
+  // The breed action keeps its parents' rest in `breedRestOf`, keyed by uuid; the fake gives entities none, so the two parents get one here.
+  Reflect.set(bot.entities[201]!, "uuid", "00000000-0000-4000-8000-0000000000c1");
+  Reflect.set(bot.entities[202]!, "uuid", "00000000-0000-4000-8000-0000000000c2");
+  const rest = breedRestOf(bot) as Map<string, number>;
+  rest.set("00000000-0000-4000-8000-0000000000c1", bot.time.age + 6000);
+  rest.set("00000000-0000-4000-8000-0000000000c2", bot.time.age + 6000);
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.equal(Object.hasOwn(chicken, "breedable"), false);
+});
+
+test("breedable counts an adult at exactly BREED_RANGE (16 blocks) and not one at 17", async (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(16, 0, 0)),
+      203: loaded("chicken", FEET.offset(17, 0, 0)),
+    },
+  });
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.deepEqual(chicken.breedable, { food: "wheat_seeds", carried: 2, adults: 2 });
+});
+
+test("breedable frees a parent whose rest ends at this world age and keeps one still resting one tick later", async (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(10, 0, 0)),
+    },
+  });
+  // The fake gives entities no uuid: each parent gets one here, as the breed action keys its rest by uuid.
+  Reflect.set(bot.entities[201]!, "uuid", "00000000-0000-4000-8000-0000000000d1");
+  Reflect.set(bot.entities[202]!, "uuid", "00000000-0000-4000-8000-0000000000d2");
+  const rest = breedRestOf(bot) as Map<string, number>;
+  rest.set("00000000-0000-4000-8000-0000000000d1", bot.time.age);
+  rest.set("00000000-0000-4000-8000-0000000000d2", bot.time.age + 1);
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.deepEqual(chicken.breedable, { food: "wheat_seeds", carried: 2, adults: 2 });
+});
+
+test("status lists the players the brain marked to fight, sorted; no marks, no line", async (t) => {
   const { bot } = createFakeBot({});
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  const unmarked = observeLiveSituation(bot, data, idleActivity);
+  const unmarked = await observeLiveSituation(bot, data, idleActivity);
   assert.deepEqual(unmarked.foes, []);
   assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: unmarked }), /Fighting \(marked\)/);
 
@@ -555,17 +751,17 @@ test("status lists the players the brain marked to fight, sorted; no marks, no l
   foes.mark("Steve");
   foes.mark("Kevin");
   const context = { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes };
-  const marked = observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
+  const marked = await observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
   assert.deepEqual(marked.foes, ["Kevin", "Steve"]);
   assert.match(formatViewStatusResult({ status: "succeeded", situation: marked }), /- Fighting \(marked\): Kevin, Steve/);
 });
 
-test("a carried diamond_sword reports families [sword]; item_families names shipped tags before a tags packet, the server after", (t) => {
+test("a carried diamond_sword reports families [sword]; item_families names shipped tags before a tags packet, the server after", async (t) => {
   const bot = liveBot({ carried: { 36: { name: "diamond_sword" }, 9: { name: "bread", count: 3 } } });
   watchServerTags(bot);
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
 
-  const before = observeLiveSituation(bot, data, idleActivity);
+  const before = await observeLiveSituation(bot, data, idleActivity);
   assert.deepEqual(before.inventory.stacks.find((stack) => stack.name === "diamond_sword")?.families, ["sword"]);
   assert.deepEqual(before.inventory.stacks.find((stack) => stack.name === "bread")?.families, ["food"]);
   assert.deepEqual(before.item_families, { source: "shipped", version: bot.version, overrides: ["minecraft"] });
@@ -576,19 +772,19 @@ test("a carried diamond_sword reports families [sword]; item_families names ship
 
   // A real server never sends an empty packet: one group with one measured tag (`fake-bot-tags.ts`).
   emitFakeTags(bot, [{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:swords", entries: [bot.registry.itemsByName.diamond_sword!.id] }] }]);
-  assert.equal(observeLiveSituation(bot, data, idleActivity).item_families.source, "server");
+  assert.equal((await observeLiveSituation(bot, data, idleActivity)).item_families.source, "server");
 });
 
-test("a carried raw food names its cooked form", (t) => {
+test("a carried raw food names its cooked form", async (t) => {
   const bot = liveBot({ carried: { 9: { name: "beef", count: 3 }, 10: { name: "bread", count: 2 } } });
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  const foods = observeLiveSituation(bot, data, idleActivity).inventory.foods;
+  const foods = (await observeLiveSituation(bot, data, idleActivity)).inventory.foods;
   // Most filling first: bread (5 points) before beef (3).
   assert.deepEqual(foods, [
     { name: "bread", count: 2, points: 5, saturation: 6, cooksInto: null },
     { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } },
   ]);
-  const text = formatViewStatusResult(viewStatusResultSchema.parse({ status: "succeeded", situation: observeLiveSituation(bot, data, idleActivity) }));
+  const text = formatViewStatusResult(viewStatusResultSchema.parse({ status: "succeeded", situation: await observeLiveSituation(bot, data, idleActivity) }));
   assert.match(text, /beef x3 \(3 hunger points, 1\.8 saturation each; cooks into cooked_beef, 8\)/);
   // Guard: the literals above follow the registry; a data change fails here, not silently.
   assert.equal(bot.registry.foodsByName.beef?.foodPoints, 3);
@@ -601,17 +797,17 @@ test("the raw-food rule follows policy edits and reset", async (t) => {
   const policy = new SurvivalPolicyState(never);
   await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
     changes: { food: { raw: { allow: "never" } } }, lifetime: { kind: "session" }, reason: "test" });
-  assert.deepEqual(observeLiveSituation(never, data, idleActivity).inventory.rawFood, {
+  assert.deepEqual((await observeLiveSituation(never, data, idleActivity)).inventory.rawFood, {
     allow: "never",
     hungerAtMost: 6,
     healthBelow: 10,
     regenerationHunger: 18,
   });
   await policy.reset("test reset");
-  assert.equal(observeLiveSituation(never, data, idleActivity).inventory.rawFood.allow, "emergency_only");
+  assert.equal((await observeLiveSituation(never, data, idleActivity)).inventory.rawFood.allow, "emergency_only");
 });
 
-test("hostilesNow counts around each death", (t) => {
+test("hostilesNow counts around each death", async (t) => {
   const { bot } = createFakeBot({
     position: { x: 0.5, y: 64, z: 0.5 },
     groundY: 63,
@@ -625,7 +821,7 @@ test("hostilesNow counts around each death", (t) => {
   const payload = (x: number) => ({ dimension: "overworld", position: { x, y: 64, z: 0.5 }, cause: null, worldAge: 24_000 });
   recordEvent(data, bot.username, { type: "player_death", observedAt: "unloaded", summary: "died", payload: payload(400.5) });
   recordEvent(data, bot.username, { type: "player_death", observedAt: "near", summary: "died", payload: payload(120.5) });
-  const situation = observeLiveSituation(bot, data, idleActivity);
+  const situation = await observeLiveSituation(bot, data, idleActivity);
   const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation });
   assert.deepEqual(parsed.situation.lastDeath?.hostilesNow, [{ name: "zombie", count: 1, nearest: 5 }]);
   assert.equal(parsed.situation.recentDeaths?.[1]?.hostilesNow, null);
@@ -633,7 +829,7 @@ test("hostilesNow counts around each death", (t) => {
   assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: withoutFacts }).success, true);
 });
 
-test("a death's place and hostilesNow parse when present and bad values are refused", (t) => {
+test("a death's place and hostilesNow parse when present and bad values are refused", async (t) => {
   const { bot } = createFakeBot();
   const data = temporaryBotData({ botId: bot.username, closeAfter: t });
   const context = { lastAlive: null, food: 20, held: null, armour: { head: null, chest: null, legs: null, feet: null },
@@ -641,7 +837,7 @@ test("a death's place and hostilesNow parse when present and bad values are refu
     place: { inCave: null, surfaceY: 59, hostiles: [{ name: "zombie", count: 2, nearest: 3 }] } };
   recordEvent(data, bot.username, { type: "player_death", observedAt: "died", summary: "died", payload: {
     dimension: "overworld", position: { x: 1, y: 31, z: 0 }, cause: null, worldAge: 24_000, context } });
-  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation: observeLiveSituation(bot, data, idleActivity) });
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation: await observeLiveSituation(bot, data, idleActivity) });
   assert.deepEqual(parsed.situation.lastDeath?.place, context.place);
   const badCount = { ...parsed.situation.lastDeath!, place: { inCave: true, surfaceY: 59, hostiles: [{ name: "zombie", count: 0, nearest: 3 }] } };
   assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: { ...parsed.situation, lastDeath: badCount } }).success, false);

@@ -1,0 +1,82 @@
+// The unfinished note of a house: which note a finished or a new house leaves in the one slot. Its plan is
+// `unfinishedHousePlan` (`building/house-facts.ts`) and its box `houseBox` (`building/house-site.ts`), one of each.
+import { unfinishedHousePlan } from "../building/house-facts.ts";
+import { houseBox } from "../building/house-site.ts";
+import type { Step } from "../actions.ts";
+import type { HousePlan, Materials } from "../building/plan.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { overlapsBox } from "../protected-areas.ts";
+import type { SkillContext, UnfinishedHouse } from "../skills.ts";
+
+/** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
+export function resumedClause(resumed: UnfinishedHouse, kind: string, step: Extract<Step, { skill: "build" }>): string {
+  const savedMaterials = resumed.materials ?? {};
+  const saved = Object.entries(savedMaterials).map(([role, block]) => `${role} ${block}`);
+  const withSaved = saved.length === 0 ? "" : ` with its saved materials (${saved.join(", ")})`;
+  const others = step.materials !== undefined && namesOtherMaterials(savedMaterials, step.materials);
+  return `; resumed your unfinished ${kind}${withSaved}${others ? ", not the step's materials" : ""}`;
+}
+
+/** Whether the step names a role or a listed block that the saved materials do not hold (the same ones named again name none). */
+function namesOtherMaterials(saved: Materials, listed: Materials | string[]): boolean {
+  if (Array.isArray(listed)) return listed.some((block) => !Object.values(saved).includes(block));
+  return Object.entries(listed).some(([role, block]) => saved[role as keyof Materials] !== block);
+}
+
+export { houseBox };
+
+/** A note a house keeps of the one it replaced: one level, so without its own `previous`. */
+export type PreviousNote = NonNullable<UnfinishedHouse["previous"]>;
+
+/**
+ * The note a new house keeps of the one standing, without that note's own `previous`; `previous` of the note standing
+ * when it is superseded by the new house (same dimension or none known, an overlapping box), so the note it replaced is
+ * still resumed. Null for no note.
+ */
+export function previousOfReplaced(context: SkillContext, plan: HousePlan, dimension: string | undefined, note: UnfinishedHouse | null | undefined): PreviousNote | null {
+  if (note === null || note === undefined) return null;
+  if (superseded(context, note, plan, dimension)) return note.previous ?? null;
+  const { previous: _replaced, ...kept } = note;
+  return kept;
+}
+
+/**
+ * The note that leaves the record when a new house planned at `plan` takes the slot from `note` (the other side of
+ * {@link previousOfReplaced}, which keeps one level): `note` itself when the new house supersedes it, else the
+ * `previous` it held. Null when nothing leaves: no note, or a note with no `previous` that the new house keeps.
+ * `finished`: the new house is built to its end in the step that started it, so a note it does not supersede comes back
+ * whole, with its own `previous` ({@link noteAfterFinish} on the note as it stood): nothing leaves then.
+ */
+export function droppedByReplacing(context: SkillContext, plan: HousePlan, dimension: string | undefined, note: UnfinishedHouse | null | undefined, finished = false): PreviousNote | null {
+  if (note === null || note === undefined) return null;
+  if (!superseded(context, note, plan, dimension)) return finished ? null : note.previous ?? null;
+  const { previous: _kept, ...dropped } = note;
+  return dropped;
+}
+
+/**
+ * The note a finished house leaves in the slot, given the note it replaced (`outer`, whole). That note is kept, without
+ * its own `previous` when that one is superseded by the finished house. A superseded `outer` leaves its `previous` when
+ * that one is not superseded, else null. Each level is judged apart. Null for no `outer`.
+ */
+export function noteAfterFinish(context: SkillContext, plan: HousePlan, dimension: string | undefined, outer: UnfinishedHouse | null): UnfinishedHouse | null {
+  if (outer === null) return null;
+  if (!superseded(context, outer, plan, dimension)) {
+    const { previous, ...kept } = outer;
+    return previous !== undefined && superseded(context, previous, plan, dimension) ? kept : outer;
+  }
+  const { previous } = outer;
+  return previous !== undefined && !superseded(context, previous, plan, dimension) ? previous : null;
+}
+
+/**
+ * Whether a note's house is superseded by the house planned at `plan` in `dimension`: the same dimension (or one of them
+ * unknown) and an overlapping box. A note whose template is not known (an old note whose kind names no template, a
+ * template no longer shipped) is not superseded: its plan cannot be made.
+ */
+function superseded(context: SkillContext, note: Omit<UnfinishedHouse, "previous">, plan: HousePlan, dimension: string | undefined): boolean {
+  const noted = unfinishedHousePlan(note, context.templates);
+  if (noted === null) return false;
+  if (dimension !== undefined && note.dimension !== undefined && !sameDimension(dimension, note.dimension)) return false;
+  return overlapsBox(houseBox(noted.batches.flat()), houseBox(plan.batches.flat()));
+}
