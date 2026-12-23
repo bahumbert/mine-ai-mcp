@@ -1,8 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { runWideChecks, wideLockPath, wideSchedule, type WideOptions } from "./check-wide.js";
+import { checkParts, KILLABLE_SIGNALS, killableStart, runTestParts, runWideChecks, wideLockPath, wideSchedule, type TestPartsOptions, type WideOptions } from "./check-wide.js";
 import { startToLog, type StartJob } from "./test-fast.js";
 import { slotLockPath } from "./test-fast-slot.js";
 import { until } from "./test-process-waits.js";
@@ -126,12 +126,26 @@ test("--wide: a red typecheck is red, and the test parts still run", async () =>
   expect(result.ok).toBe(false);
 });
 
-test("--wide: a part that exits 0 with no report is red", async () => {
+test("--wide: a part that exits 0 with no report is red, and its summary names the shard", async () => {
   const tests = ["./src/a.test.ts"];
   const root = wideFixture(tests);
+  const says: string[] = [];
   const silent: StartJob = async () => 0;
-  const result = await runWideChecks(wideRun(root, silent, { tests }));
+  const result = await runWideChecks(wideRun(root, silent, { tests, say: (line) => says.push(line) }));
   expect(result.ok).toBe(false);
+  expect(says.some((line) => line.startsWith("shard 0: no report"))).toBe(true);
+});
+
+test("--wide: the run's pid is written before its first typecheck starts, so pruning by another check skips it", async () => {
+  const root = wideFixture(["src/a.test.ts"]);
+  const runDir = join(root, ".tmp", "check", "run-wide");
+  let pidSeen: boolean | undefined;
+  const start: StartJob = async () => {
+    pidSeen ??= existsSync(join(runDir, "pid"));
+    return 0;
+  };
+  await runWideChecks(wideRun(root, start, { runDir, typechecks: [{ script: "typecheck", reason: "changed" }], tests: ["./src/a.test.ts"] }));
+  expect(pidSeen).toBe(true);
 });
 
 test("--wide: a red serial file is red when it is the only selected test", async () => {
@@ -313,3 +327,103 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     expect(existsSync(marker)).toBe(false);
   });
 }
+
+test("the plain check's test parts: 1 per 8 test files and per 4 cores, at most 4, at least 1", () => {
+  const cases: [files: number, cores: number, parts: number][] = [
+    [15, 24, 1],
+    [16, 24, 2],
+    [31, 24, 3],
+    [32, 24, 4],
+    [200, 24, 4],
+    [200, 8, 2],
+    [200, 4, 1],
+  ];
+  for (const [files, cores, parts] of cases) expect({ files, cores, parts: checkParts(files, cores) }).toEqual({ files, cores, parts });
+});
+
+/** A part that writes a junit report of its files, one failing case each, and exits 1. */
+function failingStart(logText: string): StartJob {
+  return async (argv, logFile) => {
+    const outfile = argv.find((arg) => arg.startsWith("--reporter-outfile="));
+    const files = argv.filter((arg) => arg.startsWith("./"));
+    const cases = files.map((file) => `<testcase name="case" file="${file}" time="0.01"><failure message="boom">boom</failure></testcase>`).join("");
+    if (outfile !== undefined) writeFileSync(outfile.slice("--reporter-outfile=".length), `<testsuites tests="${files.length}" failures="${files.length}" skipped="0"><testsuite name="x">${cases}</testsuite></testsuites>`);
+    writeFileSync(logFile, logText);
+    return 1;
+  };
+}
+
+function partsOptions(root: string, tests: readonly string[], overrides: Partial<TestPartsOptions>): TestPartsOptions {
+  return {
+    root,
+    runDir: join(root, ".tmp", "check", "run-parts"),
+    tests,
+    times: {},
+    parts: 1,
+    start: startToLog,
+    say: () => {},
+    timesPath: join(root, ".tmp", "check", "times.json"),
+    typechecksOk: true,
+    stop: { stopped: false },
+    ...overrides,
+  };
+}
+
+test("runTestParts: 16 files in 2 parts run each file in exactly one part", async () => {
+  const tests = Array.from({ length: 16 }, (_, i) => `./src/t${i}.test.ts`);
+  const root = wideFixture(tests);
+  const starts: string[][] = [];
+  const start: StartJob = async (argv, logFile, cwd) => {
+    starts.push([...argv]);
+    return startToLog(argv, logFile, cwd);
+  };
+  const result = await runTestParts(partsOptions(root, tests, { parts: checkParts(tests.length, 24), start }));
+  expect(starts.length).toBe(2);
+  const seen = starts.flatMap((argv) => argv.filter((arg) => arg.startsWith("./") && !arg.endsWith("report-anchor.test.ts")));
+  expect(seen.sort()).toEqual([...tests].sort());
+  expect(result.ok).toBe(true);
+});
+
+test("runTestParts: a failing case in one part is red, named, and its log printed", async () => {
+  const root = wideFixture(["src/a.test.ts", "src/b.test.ts"]);
+  const says: string[] = [];
+  const result = await runTestParts(partsOptions(root, ["./src/a.test.ts", "./src/b.test.ts"], { parts: 2, start: failingStart("the part's own log\n"), say: (line) => says.push(line) }));
+  expect(result.ok).toBe(false);
+  expect(says).toContain("(fail) ./src/a.test.ts > case");
+  expect(says.join("\n")).toContain("the part's own log");
+});
+
+test("runTestParts: a red run keeps a run folder whose pid is alive, beyond the newest 5", async () => {
+  const root = wideFixture(["src/a.test.ts"]);
+  const parent = join(root, ".tmp", "check");
+  const live = join(parent, "run-live");
+  mkdirSync(live, { recursive: true });
+  writeFileSync(join(live, "pid"), String(process.pid));
+  utimesSync(live, 1000, 1000);
+  for (let i = 0; i < 5; i++) {
+    const red = join(parent, `run-red${i}`);
+    mkdirSync(red, { recursive: true });
+    utimesSync(red, 2000 + i, 2000 + i);
+  }
+  const result = await runTestParts(partsOptions(root, ["./src/a.test.ts"], { start: failingStart("x\n") }));
+  expect(result.ok).toBe(false);
+  expect(existsSync(live)).toBe(true);
+  expect(existsSync(join(parent, "run-red0"))).toBe(false);
+});
+
+test("runTestParts: a run entry another check removes (a dangling link) beside a red run is skipped, not a crash", async () => {
+  const root = wideFixture(["src/a.test.ts"]);
+  const parent = join(root, ".tmp", "check");
+  mkdirSync(parent, { recursive: true });
+  symlinkSync(join(parent, "run-missing"), join(parent, "run-gone"));
+  const result = await runTestParts(partsOptions(root, ["./src/a.test.ts"], { start: failingStart("x\n") }));
+  expect(result.ok).toBe(false);
+});
+
+test("killableStart binds SIGINT, SIGTERM and SIGHUP while a run lives, and release removes exactly those", () => {
+  const before = KILLABLE_SIGNALS.map((signal) => process.listenerCount(signal));
+  const started = killableStart(() => undefined, { stopped: false });
+  for (const [index, signal] of KILLABLE_SIGNALS.entries()) expect(process.listenerCount(signal)).toBe(before[index] + 1);
+  started.release();
+  expect(KILLABLE_SIGNALS.map((signal) => process.listenerCount(signal))).toEqual(before);
+});
