@@ -1,0 +1,78 @@
+template: ../../templates/flat-single-action.yaml
+name: village-community
+tags: [acceptance]
+description: >-
+  A member's village: Dirk's house (a village home plot) with a planked wall, and beside it Dirk's village farm, a
+  5 x 5 farmland patch around a water source with eight cells of ripe wheat (age 7) and the rest young wheat (age 3).
+  The actor is not Dirk and carries a hoe and no seeds. A raw dig of the planked wall is refused, naming Dirk, and the
+  wall stands. tend_crops then harvests the eight ripe cells and replants them from the seeds it picked up: the farm
+  is open to the village, so the member tends it like its own. Without village on the farm the tend is refused too, by
+  Dirk's farm, and the eight ripe cells stay unharvested.
+
+geometry:
+  - fill: { block: grass_block, from: [-12, -61, -12], to: [26, -61, 12] }
+  # Dirk's house: its planked wall is on the ground beside the actor, inside the house plot.
+  - setblock: { block: oak_planks, at: [2, -60, -2] }
+  # The village farm: farmland around a water source, the same layout as harvest-replant, shifted east.
+  - fill: { block: "farmland[moisture=7]", from: [15, -61, -2], to: [19, -61, 2] }
+  - fill: { block: water, from: [17, -61, 0], to: [17, -61, 0] }
+  - fill: { block: "wheat[age=3]", from: [15, -60, -2], to: [19, -60, 2] }
+  - fill: { block: air, from: [17, -60, 0], to: [17, -60, 0] }
+  - fill: { block: "wheat[age=7]", from: [15, -60, -2], to: [15, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [16, -60, -2], to: [16, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [18, -60, -2], to: [18, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [19, -60, -2], to: [19, -60, -2] }
+  - fill: { block: "wheat[age=7]", from: [15, -60, 2], to: [15, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [16, -60, 2], to: [16, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [18, -60, 2], to: [18, -60, 2] }
+  - fill: { block: "wheat[age=7]", from: [19, -60, 2], to: [19, -60, 2] }
+
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: wooden_hoe, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    # Dirk's house: a village home plot, centred on its door (the block the actor stands beside).
+    - action: protect_region
+      input: { plot: { kind: home, center: { x: 0, y: -60, z: 0 } }, owner: Dirk, village: true, label: "Dirk's house", reason: "Dirk's house in the village." }
+    # Dirk's farm: a village farm plot on the water, touching the house, so it is not a plain box of Dirk's.
+    - action: protect_region
+      input: { plot: { kind: farm, center: { x: 17, y: -61, z: 0 } }, owner: Dirk, village: true, label: "Dirk's farm", reason: "The village farm, beside Dirk's house." }
+    # The planked wall is Dirk's: the dig is refused, naming him, and the wall stays.
+    - action: raw_action
+      input: { operation: dig, x: 2, y: -60, z: -2 }
+      expect: failed
+      errorContains: ["Dig cell", "Dirk"]
+    # The member tends the village farm: the ripe cells are harvested and replanted from the seeds picked up.
+    - action: tend_crops
+      input: { x1: 15, z1: -2, x2: 19, z2: 2, y: -61 }
+
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: wheat, count: 8 }
+    - kind: blocksAt
+      block: oak_planks
+      positions: [[2, -60, -2]]
+    - kind: blocksAt
+      block: farmland
+      positions: [[15, -61, -2], [15, -61, -1], [15, -61, 0], [15, -61, 1], [15, -61, 2], [16, -61, -2], [16, -61, -1], [16, -61, 0], [16, -61, 1], [16, -61, 2], [17, -61, -2], [17, -61, -1], [17, -61, 1], [17, -61, 2], [18, -61, -2], [18, -61, -1], [18, -61, 0], [18, -61, 1], [18, -61, 2], [19, -61, -2], [19, -61, -1], [19, -61, 0], [19, -61, 1], [19, -61, 2]]
+    - kind: blocksAt
+      block: "wheat[age=0]"
+      positions: [[15, -60, -2], [16, -60, -2], [18, -60, -2], [19, -60, -2], [15, -60, 2], [16, -60, 2], [18, -60, 2], [19, -60, 2]]
+    - kind: blocksAt
+      block: "wheat[age=3]"
+      positions: [[17, -60, -2], [17, -60, 2], [15, -60, -1], [15, -60, 0], [15, -60, 1], [19, -60, -1], [19, -60, 0], [19, -60, 1]]
+    - kind: blocksAt
+      block: water
+      positions: [[17, -61, 0]]
