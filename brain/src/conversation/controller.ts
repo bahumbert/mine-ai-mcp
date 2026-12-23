@@ -313,30 +313,34 @@ export class ConversationController {
     const others = (c.members.filter((name) => !same(name, self)).length > 0 ? c.members : everyone).filter((name) => !same(name, self));
     const lines = this.lines;
     this.lines = [];
-    const finish = (gist: string): void => {
+    /** Journals and remembers the talk; resolves once the memory is saved (a failed save is logged, never thrown). */
+    const finish = (gist: string): Promise<void> => {
       this.deps.log(`conversation: ended ${reason} after ${c.lines} lines`);
       this.journal("ended", c, { reason, lines: c.lines, minutes: Math.round((now - c.startedAt) / 6_000) / 10, gist });
-      this.deps.memorize({ kind: "conversation", talk: { id: c.id, members: others, topic: c.topic, gist, endedAt: new Date(endedWall).toISOString(), reason } });
+      const saved = this.deps.memorize({ kind: "conversation", talk: { id: c.id, members: others, topic: c.topic, gist, endedAt: new Date(endedWall).toISOString(), reason } });
       if (gist !== "" || c.topic !== "") this.remember({ with: others, topic: c.topic, gist, endedAt: endedWall });
+      return Promise.resolve(saved).then(() => undefined, (error: unknown) => this.deps.log(`conversation: could not save the talk: ${String(error)}`));
     };
     const fallback = fallbackGist(c.topic, lines.filter((line) => !same(line.speaker, self)), others);
-    if (c.lines === 0) {
-      finish(fallback);
-      return;
-    }
     const stop = signal ?? new AbortController().signal;
     const { relations } = this.deps;
     const sumUp = (): Promise<void> => this.deps.mind.sumUpConversation({ persona: this.deps.persona, others, topic: c.topic, lines, ...(relations !== undefined && { relations: relations.blocksFor(others) }) }, stop)
       .then(({ gist, partners }) => {
-        finish(gist === "" ? fallback : gist);
+        const saved = finish(gist === "" ? fallback : gist);
         if (partners.length > 0) relations?.ended(partners);
+        return saved;
       }, () => finish(fallback));
     let task: Promise<void>;
-    if (this.deps.modelFree()) task = sumUp();
-    else if (this.deps.waitForModel === undefined) {
-      finish(fallback);
-      return;
-    } else task = this.slotWithin(GIST_WAIT_MS, stop).then((free) => (free ? sumUp() : finish(fallback)));
+    // A talk with no line, or one ended by an aborted signal (a takeover), keeps the fallback gist: no model call.
+    if (c.lines === 0 || stop.aborted) task = finish(fallback);
+    else if (this.deps.modelFree()) task = sumUp();
+    else if (this.deps.waitForModel === undefined) task = finish(fallback);
+    else task = this.slotWithin(GIST_WAIT_MS, stop).then((free) => (free ? sumUp() : finish(fallback)));
+    this.trackPending(task);
+  }
+
+  /** Makes `finished()` wait for a conversation's last steps (its gist, its save) until they are done. */
+  private trackPending(task: Promise<void>): void {
     const tracked = task.finally(() => this.pending.delete(tracked));
     this.pending.add(tracked);
   }

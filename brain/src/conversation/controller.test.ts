@@ -9,7 +9,7 @@ import { ConversationBudget, ConversationController, maxConversations, type Cont
 const signal = new AbortController().signal;
 const OPEN = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
 
-function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; waitForModel?: ControllerDeps["waitForModel"]; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void> } = {}) {
+function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; waitForModel?: ControllerDeps["waitForModel"]; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; memorize?: ControllerDeps["memorize"] } = {}) {
   const { chat, mind: scripted } = scriptedMind();
   const mind = options.decision === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async () => options.decision as OpeningDecision });
   // `now` is the monotonic reading, the wall time is `now + wallOffset`: a test steps the wall clock by moving `wallOffset`.
@@ -24,7 +24,7 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
     self: "Ayla", persona: testPersona(), mind, budget, modelFree: options.modelFree ?? (() => true), ...(options.waitForModel !== undefined && { waitForModel: options.waitForModel }), ...(options.relations !== undefined && { relations: options.relations }), talkRange: 64, ...(options.pollMs !== undefined && { openPollMs: options.pollMs }),
     ...(options.localized !== undefined && { localized: options.localized }), random: () => draw.value, now: () => clock.now, wallNow: () => clock.now + clock.wallOffset,
     speak: async (text, to, whisperTo, shout) => { spoken.push({ text, to, whisperTo, shout }); await options.sent; },
-    journal: (event) => journal.push(event), memorize: (memory) => memories.push(memory), log: (line) => logs.push(line),
+    journal: (event) => journal.push(event), memorize: options.memorize ?? ((memory) => memories.push(memory)), log: (line) => logs.push(line),
     history: () => options.history ?? [],
   });
   const snapshotWith = (players: BotSnapshot["players"]): BotSnapshot => ({ ...new FakeRuntime().snapshot, position: { x: 0, y: 64, z: 0 }, players });
@@ -162,7 +162,20 @@ test("said with close ends the conversation as goodbye, and journals it with the
   assert.doesNotMatch(t.chat.requests[0]?.[1]?.content ?? "", /see you/u, "a member's line of the chat history is not the conversation's: only the lines heard here are");
 });
 
-test("after the cap, her next line ends it as cap", () => {
+test("a talk whose memory cannot be saved is logged, and finished() still resolves without throwing", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = setup({ memorize: () => Promise.reject(new Error("disk full")) });
+  t.chat.reply({ gist: "Talked about nothing much." });
+  t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+  t.clock.now += 5_000;
+  t.controller.said(true);
+  assert.equal(t.controller.current, null);
+  await clock.settle(t.controller.finished(), 10_000);
+  assert.ok(t.logs.some((line) => line.startsWith("conversation: could not save the talk: ") && line.includes("disk full")), t.logs.join("\n"));
+});
+
+test("after the cap, her next line ends it as cap",() => {
   const t = setup({ modelFree: () => false });
   t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
   for (let line = 0; line < 23; line += 1) t.controller.heard("Theo", "and", [], "chat");

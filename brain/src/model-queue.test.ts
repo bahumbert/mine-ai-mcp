@@ -733,3 +733,16 @@ test("no slots: a failed call has no wait", async () => {
   assert.equal(error.message, "model down");
   assert.equal(error.waitMs, undefined);
 });
+
+test("useFile sets the snapshot file of a queue made without one and writes it now; a second call is ignored", () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-queue-use-file-"));
+  const first = join(dir, "first.json");
+  const second = join(dir, "second.json");
+  const queue = new ModelQueue({ slots: 2, file: null });
+  queue.useFile(first);
+  const snapshot = JSON.parse(readFileSync(first, "utf8")) as QueueSnapshot;
+  assert.equal(snapshot.slots, 2);
+  assert.equal(snapshot.inFlight, 0);
+  queue.useFile(second);
+  assert.throws(() => readFileSync(second, "utf8"), "the file set first keeps every write");
+});

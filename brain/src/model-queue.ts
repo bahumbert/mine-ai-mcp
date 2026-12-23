@@ -65,7 +65,7 @@ export class ModelQueue {
   private readonly chatSlots: number;
   private chatCount = 0;
   private sharedCount = 0;
-  private readonly file: string | null;
+  private file: string | null;
   /** Epoch milliseconds, for the snapshot's times. */
   private readonly now: () => number;
   /** For the time a call was held: a duration, so never the wall clock. */
@@ -238,6 +238,13 @@ export class ModelQueue {
     this.starts.push({ id: agentId, at });
     this.prune(at);
     this.changed();
+  }
+
+  /** Sets the snapshot file when the queue has none (the launcher's brain learns its server folder from its first brain log), then writes it now. A second call is ignored. */
+  useFile(path: string): void {
+    if (this.file !== null) return;
+    this.file = path;
+    this.flush();
   }
 
   /** Writes the file now, whatever the interval. */

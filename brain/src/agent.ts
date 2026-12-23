@@ -49,12 +49,8 @@ import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeSte
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
 import { newWork, type Work } from "./agent/work.ts";
-
-/** How often the agent checks for new chat. */
-const DEFAULT_POLL_MS = 500;
-const STARTUP_RETRY_MS = 10_000;
-/** Chat lines kept as conversational context. */
-const HISTORY_LINES = 12;
+import { DEFAULT_POLL_MS, HISTORY_LINES, STARTUP_RETRY_MS } from "./agent/loop-limits.ts";
+import { endTalkNow } from "./agent/end-talk.ts";
 
 export type { AgentOptions };
 
@@ -237,6 +233,9 @@ export class Agent {
   get conversation(): Conversation | null {
     return this.talks?.current ?? null;
   }
+
+  /** Ends the conversation at once, as a takeover does, and resolves once its memory is saved (`end-talk.ts`). */
+  endTalk(): Promise<void> { return endTalkNow(this.talks); }
 
   get activity(): string {
     const top = this.stack.at(-1);

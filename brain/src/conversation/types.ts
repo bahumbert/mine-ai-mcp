@@ -44,7 +44,8 @@ export interface ControllerDeps {
   /** Resolves once the line is sent; rejects when it was not. */
   readonly speak: (text: string, to: readonly string[], whisperTo: string | null, shout: boolean) => Promise<void>;
   readonly journal: (event: ConversationEvent) => void;
-  readonly memorize: (memory: ConversationMemory) => void;
+  /** Saves a memory; a returned promise is awaited (the talk's end waits for it, see `ConversationController.finished`). */
+  readonly memorize: (memory: ConversationMemory) => unknown;
   readonly log: (line: string) => void;
   readonly history: () => readonly ChatLine[];
   /** Absent: the feature is off, the gist and the opening are as before. */
