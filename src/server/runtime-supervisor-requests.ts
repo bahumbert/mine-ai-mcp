@@ -1,47 +1,13 @@
 /** The supervisor's public HTTP side: it answers its own diagnostics and forwards every other call to the runtime. */
 import type { Request, Response } from "express";
-import { request as httpRequest, type ClientRequest, type ServerResponse } from "node:http";
-import { z } from "zod";
+import { request as httpRequest } from "node:http";
 import { RUNTIME_RESTART_WINDOW_MS, RUNTIME_RESTARTS_PER_WINDOW } from "./runtime-liveness.js";
 import { recentRestarts } from "./runtime-restart.js";
-import type { ObservedFailureCode, RuntimeFailure, SupervisorState } from "./runtime-supervisor.js";
+import { answerFailure } from "./runtime-supervisor-failure.js";
+import { envelopeSchema } from "./runtime-supervisor-links.js";
+import type { PendingRequest, SupervisorParts, SupervisorState } from "./runtime-supervisor-state.js";
 
-const envelopeSchema = z.object({
-  id: z.union([z.string(), z.number()]).optional(),
-  method: z.string().optional(),
-  params: z.object({ name: z.string().optional() }).optional(),
-});
-
-/** One call the supervisor forwarded and has not answered yet. */
-export interface PendingRequest {
-  readonly response: ServerResponse;
-  readonly upstream: ClientRequest;
-  readonly id: string | number | null;
-  readonly method: string | null;
-  readonly tool: string | null;
-  readonly path: string;
-  readonly httpMethod: string;
-}
-
-/** Answers one pending MCP call (or a probe) with the failure: a JSON-RPC error, or the SSE stream's last event. */
-export function answerFailure(response: ServerResponse, id: string | number | null, failure: RuntimeFailure) {
-  if (response.writableEnded || response.destroyed) return;
-  const body = JSON.stringify({
-    jsonrpc: "2.0",
-    id,
-    error: { code: -32603, message: `[${failure.code}] ${failure.message}`, data: failure },
-  });
-  if (response.headersSent) {
-    if (String(response.getHeader("content-type")).includes("text/event-stream"))
-      response.end(`\n\nevent: message\ndata: ${body}\n\n`);
-    else response.destroy(new Error(failure.message));
-    // A completed JSON-RPC exchange uses HTTP 200 even when its result is an
-    // error. HTTP 503 makes the SDK discard the structured MCP error as a
-    // transport failure. Observational HTTP requests still receive 503.
-  } else response.writeHead(id === null ? 503 : 200, { "content-type": "application/json" }).end(body);
-}
-
-/** The body of `GET /diagnostics/runtime`: the state, the heartbeat age and the restarts used. */
+/** The body of `GET /diagnostics/runtime`: the state, the heartbeat age and the restarts used (the rule `window`'s count). */
 function runtimeDiagnostics(sup: SupervisorState) {
   const windowMs = sup.options.restartWindowMs ?? RUNTIME_RESTART_WINDOW_MS;
   return {
@@ -62,13 +28,8 @@ function runtimeDiagnostics(sup: SupervisorState) {
  * One public HTTP request: the diagnostics are answered here; while the runtime is not ready the caller gets its state
  * or its failure; otherwise the request is forwarded to the runtime and `fail` is called when that transport breaks.
  */
-export function routeSupervisorRequest(
-  sup: SupervisorState,
-  pending: Set<PendingRequest>,
-  fail: (code: ObservedFailureCode, message: string) => Promise<void>,
-  request: Request,
-  response: Response,
-): void {
+export function routeSupervisorRequest(parts: SupervisorParts, request: Request, response: Response): void {
+  const { sup, pending } = parts;
   if (request.method === "GET" && request.path === "/diagnostics/runtime") {
     response.json(runtimeDiagnostics(sup));
     return;
@@ -121,7 +82,7 @@ export function routeSupervisorRequest(
     if (!pending.has(entry)) return; // A cancelled HTTP request does not mean the runtime failed.
     if (sup.runtime.kind === "failed") answerFailure(response, entry.id, sup.runtime.failure);
     else if (sup.runtime.kind !== "failing" && !sup.stopping)
-      void fail("RUNTIME_EXITED", `Runtime transport failed: ${error.message}`);
+      void parts.fail("RUNTIME_EXITED", `Runtime transport failed: ${error.message}`);
   });
   response.once("close", () => {
     pending.delete(entry);

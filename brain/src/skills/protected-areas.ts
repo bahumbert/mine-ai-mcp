@@ -1,27 +1,17 @@
-// The protected areas a skill knows and checks: which a box overlaps, the nearest clear spot, and the agent's list of them.
+// The protected areas a skill knows and checks: the nearest clear spot, how one is named, and the agent's list of them,
+// kept in place by the skills that protect or release one; the overlap tests live in `protected-areas.ts`.
 import { sameOwner } from "../../../src/world/plots.ts";
+import { SITE_SEARCH } from "../building/house-site.ts";
+import { describeOverlaps as describeAreas, LEVELING_LABEL, overlapsOf } from "../protected-areas.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 
-/** The label of the region a leveling job sets aside while it works (left behind only if the job was killed). */
-export const LEVELING_LABEL = "leveling ";
-
-/** How far around a refused house site the nearest clear one is looked for. */
-export const SITE_SEARCH = 32;
-
-/** Whether two boxes (a min and a max corner each, edges included) share a cell. */
-export function boxesOverlap(a: { readonly min: Position; readonly max: Position }, b: { readonly min: Position; readonly max: Position }): boolean {
-  return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y && a.min.z <= b.max.z && a.max.z >= b.min.z;
-}
+export { LEVELING_LABEL, overlapsOf, SITE_SEARCH };
+export { overlapsBox as boxesOverlap } from "../protected-areas.ts";
 
 /** Whether a row is a leveling job's margin: no house, land or light counts it (whose it is, the caller knows). */
 export function isLevelingMargin(area: { readonly label: string }): boolean {
   return area.label.startsWith(LEVELING_LABEL);
-}
-
-/** Protected areas a box overlaps, her leveling margins and `except` (the region of the work itself) left out. */
-export function overlapsOf(areas: readonly ProtectedArea[], box: { readonly min: Position; readonly max: Position }, except: readonly number[] = []): ProtectedArea[] {
-  return areas.filter((area) => !except.includes(area.regionId) && !isLevelingMargin(area) && boxesOverlap(area, box));
 }
 
 /** "#2 'farm' (yours)", "#1 'home' (owned by Tom)": an area named by its id, its label and whose it is (`self` is the bot's name). */
@@ -29,14 +19,11 @@ export function areaNamed(area: ProtectedArea, self: string | undefined): string
   return `#${area.regionId} '${area.label}' (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${area.owner}`})`;
 }
 
-/**
- * "overlaps protected area #4 'small medieval house' (yours: leveling would dig it up)": what each area is, so the
- * model weighs it (live 2026-10-02: told only "release it first", she released Tom's area and then her own house to
- * level around Tom, and began digging the house).
- */
+/** {@link describeAreas}, with the bot's own rows told as yours whatever the case of the owner's name. */
 export function describeOverlaps(context: SkillContext, overlapping: readonly ProtectedArea[]): string {
-  const whose = (area: ProtectedArea) => context.self !== undefined && sameOwner(area.owner, context.self) ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
-  return `overlaps protected area${overlapping.length === 1 ? "" : "s"} ${overlapping.map((area) => `#${area.regionId} '${area.label}' (${whose(area)})`).join(", ")}`;
+  const { self } = context;
+  return describeAreas(context, self === undefined ? overlapping
+    : overlapping.map((area) => area.holder === undefined && sameOwner(area.owner, self) ? { ...area, owner: self } : area));
 }
 
 /**

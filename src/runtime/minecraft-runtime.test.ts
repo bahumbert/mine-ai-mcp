@@ -12,22 +12,38 @@ import type { Worker } from "node:worker_threads";
 import { Vec3 } from "vec3";
 import { readRecentEventsResultSchema } from "../actions/read-recent-events/contract.js";
 import * as incidentLog from "../bot-data/incident-log.js";
+import { memoryIncidentWriter } from "../test-support/incident-writer.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { ActionRunner } from "../session/action-runner.js";
 import { CombatExecution, combatExecutionSnapshotSchema } from "../survival/control/combat/execution.js";
 import { engagingCombat } from "../test-support/combat.js";
+import { PEER_REGION_REFRESH_MS } from "../bot-data/peer-regions.js";
+import { ProtectedRegionStore } from "../bot-data/protected-regions.js";
+import { persistentBotData } from "../test-support/bot-data.js";
 import { type FakeHarness, type Listened, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { monotonicNow } from "../utils/index.js";
 import { createCombatController } from "../survival/index.js";
 import { serverPacedWallMs } from "../world/world-age.js";
+import { readProtectedRegions } from "../world/protected-regions.js";
+import { readSignClaims } from "../world/claim-provider.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
-import { commitGate, persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
+import { commitGate, tmpfsDirectory } from "../test-support/bot-data.js";
+import { DEFAULT_SIGN_SETTINGS } from "./sign-watch.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { SqlBotData, querySqlQuery } from "../bot-data/index.js";
 import type { SqlBotDataOpenOptions } from "../bot-data/sql-bot-data.js";
 import { ridersOf } from "../actions/navigate/vehicle-sync.js";
 import { loadOpenExecutionsOp } from "../bot-data/operations/executions.js";
-import { chunkScannedAtOperation, frontierRecheckOperation, frontierStartOperation } from "../bot-data/operations/frontier.js";
+import {
+  chunkScannedAtOperation,
+  frontierStartOperation,
+  legacyFrontierBatchOperation,
+  legacyFrontierEndOperation,
+  legacyFrontierForgetOperation,
+  legacyFrontierLeftOperation,
+  legacyFrontierUpsertOperation,
+} from "../bot-data/operations/frontier.js";
+import { dataVersionOp, readSignMemoryOp } from "../bot-data/operations/places.js";
 import { installMinecraftKnowledgeOp } from "../bot-data/minecraft-knowledge.js";
 import { unreadEventsPageQuery } from "../actions/read-recent-events/read-recent-events.js";
 import { caveReader } from "../world/cave.js";
@@ -290,7 +306,8 @@ test("no store call is awaited after the first listener, except the frontier's s
   });
   t.after(() => runtime.close());
   // Before the store's reads only what records an event the server says once is attached (before the store opens).
-  const recorders = new Set(["chat", "whisper", "death", "spawn", "health", "respawn", "forcedMove", "entityGone", "heldItemChanged"]
+  // `chat:localChat` is main's recorder of a Localized Chat line (`player-events.ts`).
+  const recorders = new Set(["chat", "chat:localChat", "whisper", "death", "spawn", "health", "respawn", "forcedMove", "entityGone", "heldItemChanged"]
     .map((event) => `listener ${event}`));
   // The first listener of anything that acts, or watches for an action.
   const firstListener = order.findIndex((entry) => entry.startsWith("listener ") && !recorders.has(entry));
@@ -300,8 +317,16 @@ test("no store call is awaited after the first listener, except the frontier's s
   assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) < firstListener, "before anything acts");
   // The frontier's start, and the chunk recorder's read of a chunk's last scan: `ChunkRecorder.remember` issues that read
   // synchronously, not awaited, both from chunk-load listeners and from the spawn-ring loop in `attachSessionFrontier`, so it
-  // is not a start-up await. Every other store call after the first listener fails this test.
-  const allowed = new Set([frontierStartOperation.name, frontierRecheckOperation.name, chunkScannedAtOperation.name]);
+  // is not a start-up await. The move of the old per-bot frontier into the world file runs in the background, and the
+  // sign watch's scan asks whether the stored signs changed without waiting: neither is a start-up await. Every other
+  // store call after the first listener fails this test. (The stored-flag recheck this list once named is gone: the
+  // world file's view computes the frontier.)
+  const allowed = new Set([
+    frontierStartOperation.name, chunkScannedAtOperation.name,
+    legacyFrontierLeftOperation.name, legacyFrontierBatchOperation.name, legacyFrontierUpsertOperation.name,
+    legacyFrontierForgetOperation.name, legacyFrontierEndOperation.name,
+    dataVersionOp.name, readSignMemoryOp.name,
+  ]);
   const lateAwaited = order.slice(firstListener).filter((entry) => entry.startsWith("store ") && !allowed.has(entry.slice("store ".length)));
   assert.deepEqual(lateAwaited, []);
 });
@@ -780,6 +805,29 @@ test("an artifact write failure remains evidence and does not turn successful ga
   assert.equal(runtime.status().incidents.writeFailures, 1);
 });
 
+test("the runtime's sign watch reads a claim sign it passes, with the settings it was given, and hands it to keep-off", async () => {
+  const half = (value: string) => ({ name: "oak_door", properties: { facing: "north", half: value, open: false, hinge: "left", powered: false } });
+  // A door in the open with Tom's sign beside it: an area of the claim radius around the sign.
+  const harness = createFakeBot({ username: "RuntimeBot", position: new Vec3(5, 1, -5), groundY: 0, cells: { "0,1,0": half("lower"), "0,2,0": half("upper"), "1,1,-1": "oak_sign" } });
+  const { bot, world, clock } = harness;
+  bot.setMaxListeners(40);
+  const sign = bot.blockAt(new Vec3(1, 1, -1))!;
+  sign.setSignText("Tom\n\n\n", "\n\n\n");
+  world.setCell(new Vec3(1, 1, -1), { name: "oak_sign", properties: {}, entity: sign.entity! });
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "runtime-test", scope: { kind: "bot", botId: "runtime-bot" } } },
+    signs: { ...DEFAULT_SIGN_SETTINGS, claim: { ...DEFAULT_SIGN_SETTINGS.claim, radius: 2 } },
+  });
+  try {
+    assert.deepEqual(readSignClaims(bot)?.others("overworld"), [], "nothing read before the first body tick");
+    await clock.advance(50);
+    assert.deepEqual(readSignClaims(bot)?.others("overworld").map(({ owner, kind, min, max }) => ({ owner, kind, min, max })),
+      [{ owner: "Tom", kind: "area", min: { x: -1, y: -1, z: -3 }, max: { x: 3, y: 3, z: 1 } }]);
+  } finally {
+    await runtime[Symbol.asyncDispose]();
+  }
+});
+
 test("the Minecraft runtime owns frontier attachment and its action catalog", async () => {
   const controlStates: boolean[] = [];
   const bot = runtimeBot(controlStates);
@@ -794,7 +842,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     createCombatController: () => combatController,
   });
 
-  assert.equal(added(bot, "chunkColumnLoad"), 2);
+  assert.equal(added(bot, "chunkColumnLoad"), 3, "the frontier owns two, the sign watch one");
   assert.equal(added(bot, "chunkColumnUnload"), 1);
   assert.equal(added(bot, "blockUpdate"), 3, "world observation, fire sensing and the driver's cleanup retry each own one listener");
   assert.equal(
@@ -804,10 +852,17 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
   );
   assert.equal(added(bot, "chat"), 1);
   assert.equal(added(bot, "whisper"), 1);
+  assert.equal(
+    added(bot, "death"),
+    14,
+    "eight owners, the server-seat watch, the vehicle watch and the ghost-block watch (they forget their seat or spot at a death too), the cave watch (it forgets its cave at a death), the body-tick pacer the reflex loop ticks through and the foe marks' death clear",
+  );
   assert.deepEqual(
     runtime.actions.map((action) => action.name),
     [
       "set_survival_policy",
+      "fight_player",
+      "call_off_fight",
       "destroy_end_crystal",
       "attack_dragon_perch",
       "shoot_dragon",
@@ -830,6 +885,8 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
       "note_save",
       "note_read",
       "note_delete",
+      "memory_save",
+      "memory_forget",
       "protect_region",
       "unprotect_region",
       "place_block",
@@ -840,6 +897,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
       "query_bot_data",
       "read_recent_events",
       "read_signs",
+      "view_protected_regions",
       "send_message",
       "sleep",
       "smelt_item",
@@ -868,7 +926,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     busy: false,
     activeAction: null,
     owner: "idle",
-    frontier: { observedChunks: 0, pendingChunks: 0, error: null, countError: null },
+    frontier: { observedChunks: 0, pendingChunks: 0, error: null, countError: null, legacyLeft: 0, legacyImportError: null },
     incidents: {
       samples: 0,
       recordingMs: 0,
@@ -1167,10 +1225,130 @@ test("with a chat command prefix the runtime keeps command lines in its ring and
   assert.deepEqual(history.events.map(({ summary }) => summary), ["Tom: hello"]);
 });
 
+const tomsPlace = (x: number) => ({
+  dimension: "overworld", min: { x, y: 63, z: 0 }, max: { x: x + 5, y: 70, z: 5 },
+  owner: "Tom", label: `Tom's ${x}`, reason: "test", createdBy: "Tom",
+});
+
+/**
+ * A runtime bot on `clock` (installed by the test), over a persistent root where bot "Tom" already holds one region.
+ * Region sharing is on (`shareRegions`, the host's `--share-regions`): off, the runtime opens no file of another bot
+ * (`peer-regions.test.ts` "the provider with region sharing on holds the other bots' regions; off, no sibling file is read").
+ */
+async function runtimeBesideTom(t: test.TestContext, clock: ReturnType<typeof createFakeClock>, storage: "persistent" | "temporary") {
+  // The runtime's own timers read the globals the test's clock installed.
+  const files = persistentBotData(t);
+  const tom = await ProtectedRegionStore.open(files.open("peer-runtime", { kind: "bot", botId: "Tom" }), "Tom");
+  await tom.protect(tomsPlace(200));
+  const { bot } = createFakeBot({ username: "RuntimeBot", position: new Vec3(0, 64, 0), loadedColumns: [], clock });
+  bot.setMaxListeners(40);
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: {
+      storage: storage === "persistent" ? { kind: "persistent", root: files.root } : { kind: "temporary" },
+      identity: { worldId: "peer-runtime", scope: { kind: "bot", botId: "RuntimeBot" } },
+    },
+    shareRegions: true,
+    createCombatController: () => combatController,
+  });
+  return { bot, runtime, tom };
+}
+
+/**
+ * The refresh reads through the runtime's store, whose answers are not on the mocked timers: one awaited read of the
+ * same store (answered after the reads queued before it) per turn, until `done` or `turns` of them.
+ */
+async function afterStoreAnswers(runtime: { notificationSummary(): Promise<unknown> }, done: () => boolean, turns = 20): Promise<void> {
+  for (let turn = 0; turn < turns && !done(); turn++) await runtime.notificationSummary();
+}
+
+test("the provider returns own and peer regions as one array, the same array until a change", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, runtime, tom } = await runtimeBesideTom(t, clock, "persistent");
+  try {
+    const first = readProtectedRegions(bot);
+    assert.deepEqual(first.map((region) => [region.heldBy, region.peer]), [["Tom", true]]);
+    assert.equal(readProtectedRegions(bot), first, "the guards read it per priced break: no new array per read");
+
+    const protect = runtime.actions.find((action) => action.name === "protect_region")!;
+    await runtime.run(protect, { corner_a: { x: 0, y: 63, z: 0 }, corner_b: { x: 3, y: 66, z: 3 }, label: "mine", reason: "test" });
+    const withOwn = readProtectedRegions(bot);
+    assert.deepEqual(withOwn.map((region) => [region.heldBy, region.peer]), [["RuntimeBot", false], ["Tom", true]], "own regions first, at once");
+    assert.equal(readProtectedRegions(bot), withOwn);
+
+    await tom.protect(tomsPlace(300));
+    assert.equal(readProtectedRegions(bot), withOwn, "a peer's new region waits for the next refresh");
+    await clock.advance(PEER_REGION_REFRESH_MS + 100);
+    await afterStoreAnswers(runtime, () => readProtectedRegions(bot) !== withOwn);
+    const refreshed = readProtectedRegions(bot);
+    assert.deepEqual(refreshed.map((region) => region.label), ["mine", "Tom's 200", "Tom's 300"]);
+    assert.equal(readProtectedRegions(bot), refreshed);
+    await clock.advance(PEER_REGION_REFRESH_MS);
+    await afterStoreAnswers(runtime, () => false, 5);
+    assert.equal(readProtectedRegions(bot), refreshed, "nothing changed, so the same array");
+  } finally {
+    await runtime.close(); // before the clock is restored: closing clears the mocked interval
+  }
+});
+
+/** The intervals of the refresh's period armed and cleared through the global timers (the fake clock's own count misses them). */
+function watchRefreshInterval() {
+  const realSet = globalThis.setInterval;
+  const realClear = globalThis.clearInterval;
+  const armed: unknown[] = [];
+  const cleared: unknown[] = [];
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+    const handle = realSet(...args);
+    if (args[1] === PEER_REGION_REFRESH_MS) armed.push(handle);
+    return handle;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((handle: Parameters<typeof clearInterval>[0]) => {
+    cleared.push(handle);
+    realClear(handle);
+  }) as typeof clearInterval;
+  return {
+    armed,
+    cleared,
+    [Symbol.dispose]() {
+      globalThis.setInterval = realSet;
+      globalThis.clearInterval = realClear;
+    },
+  };
+}
+
+test("close disposes the refresh", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  using intervals = watchRefreshInterval();
+  const { runtime } = await runtimeBesideTom(t, clock, "persistent");
+  assert.ok(intervals.armed.length > 0, "the refresh runs while the runtime is open");
+  assert.equal(intervals.cleared.length, 0, "nothing is cleared while it is open");
+  await runtime.close();
+  for (const handle of intervals.armed) assert.ok(intervals.cleared.includes(handle), "closing clears every interval of that period");
+});
+
+test("temporary storage has no peers and no refresh", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  using intervals = watchRefreshInterval();
+  const persistent = await runtimeBesideTom(t, clock, "persistent");
+  const persistentIntervals = intervals.armed.length;
+  await persistent.runtime.close();
+  const { bot, runtime } = await runtimeBesideTom(t, clock, "temporary");
+  try {
+    assert.deepEqual(readProtectedRegions(bot), []);
+    assert.equal(intervals.armed.length - persistentIntervals, persistentIntervals - 1, "the refresh is the one interval a temporary runtime lacks");
+  } finally {
+    await runtime.close();
+  }
+});
+
 for (const rate of [20, 10, "stopped"] as const)
   test(`closing the runtime during a dragon evade resolves (${rate})`, async (t) => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "close-evade-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
+    // An in-memory writer: the close's incident save touches no disk, so the settle bounds only promises (test-writing T2, T3).
+    const { write, calls } = memoryIncidentWriter();
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
     const harness = createFakeBot({
@@ -1206,7 +1384,7 @@ for (const rate of [20, 10, "stopped"] as const)
     let closed = false;
     const added = listenersAddedSince(bot);
     const runtime = await createMinecraftRuntime(bot, {
-      incidents: { directory },
+      incidents: { directory, write },
       botData: { storage: { kind: "temporary" }, identity: { worldId: "close-during-evade", scope: { kind: "bot", botId: "CloseBot" } } },
       createCombatController: (controllerBot, navigation, ...rest) => {
         const real = createCombatController(
@@ -1237,6 +1415,8 @@ for (const rate of [20, 10, "stopped"] as const)
     const closing = runtime.close();
     assert.equal(runtime.close(), closing);
     await assert.doesNotReject(closing);
+    assert.equal(calls.at(-1)?.trigger, "runtime_closed", "the close saved its incident through the injected writer");
+    assert.deepEqual(await readdir(directory), [], "no incident file touched the disk");
     closed = true;
     assert.deepEqual(stops, [true], "the hostile reflex stopped the engagement once, with the evade live");
     // Past the dragon reflex's ceiling (`dragon.ts`, 2 400 ticks): by the world age when it moves, by its wall backstop when the server is stopped.

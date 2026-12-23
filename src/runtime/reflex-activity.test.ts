@@ -229,7 +229,8 @@ for (const ticksPerSecond of [20, 10]) test(`an engagement whose last effect is 
   }) };
   const result = await clock.settle(
     scene.combat.engage(99, new AbortController().signal, "hold", { satisfied: () => reflected }), 60_000);
-  assert.equal(result.kind, "target_lost");
+  // A caller's goal met is its own result kind since main's fight_player (`engagement.ts`); it was "target_lost" before.
+  assert.equal(result.kind, "goal_met");
   assert.deepEqual(scene.phases(), ["defend"]);
   assert.deepEqual(await actionPhases(clock, scene.runner), [], "no phase stays open after the engagement");
   assert.deepEqual(scene.boundaries(), [["started", null], ["ended", null]]);

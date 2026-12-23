@@ -192,7 +192,8 @@ test("the walk back after a chest stop that left the bot 400 blocks away is one 
   const headings: ({ x: number; z: number } | null)[] = [];
   const result = await runStep(GET(20), contextFor(runtime, { heading: (target) => headings.push(target) }));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(calls(runtime, "navigate"), [{ x: 0, y: 64, z: 0, range: 1 }]);
+  // The walk back keeps the logs it fetched from being laid on the way (`keep_items`).
+  assert.deepEqual(calls(runtime, "navigate"), [{ x: 0, y: 64, z: 0, range: 1, keep_items: ["oak_log"] }]);
   assert.deepEqual(headings, [{ x: 400, z: 0 }, null, { x: 0, z: 0 }, null]);
 });
 
@@ -206,7 +207,7 @@ test("a chest stop of 5 and a gather of 15 that ends 300 blocks away: one naviga
   };
   const result = await runStep(GET(20), contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(calls(runtime, "navigate"), [{ x: 0, y: 64, z: 0, range: 1 }]);
+  assert.deepEqual(calls(runtime, "navigate"), [{ x: 0, y: 64, z: 0, range: 1, keep_items: ["oak_log"] }]);
 });
 
 /** A withdraw leg of 16 polls of 30 simulated seconds (8 minutes), the bot 50 blocks nearer its chest at each, under the no-gain watch. */
@@ -274,7 +275,7 @@ test("a gather that fails after a stop keeps what was taken and says where the b
   const result = await runStep(GET(60), contextFor(runtime));
   assert.equal(result.status, "failed");
   assert.match(detailOf(result), /^took 40 oak_log from the chest at x=900 y=64 z=0; /u);
-  assert.match(detailOf(result), /; you are 900 blocks from where the step began/u);
+  assert.match(detailOf(result), /; you are 900 blocks east from where you started fetching: \{"skill":"go_to","x":0,"y":64,"z":0\} walks back/u);
 });
 
 test("a failed withdraw far away and then a failed gather still says how far the bot stands (review: after a stop, taken or not)", async () => {
@@ -284,7 +285,7 @@ test("a failed withdraw far away and then a failed gather still says how far the
   const result = await runStep(GET(20), contextFor(runtime));
   assert.equal(result.status, "failed");
   assert.doesNotMatch(detailOf(result), /took/u);
-  assert.match(detailOf(result), /; you are 900 blocks from where the step began/u);
+  assert.match(detailOf(result), /; you are 900 blocks east from where you started fetching: \{"skill":"go_to","x":0,"y":64,"z":0\} walks back/u);
 });
 
 test("an abort during the withdraw clears the heading it set (the watch is not left pointing at the chest)", async () => {

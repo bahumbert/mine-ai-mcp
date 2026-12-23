@@ -28,8 +28,14 @@ function tmpRoot(t: { after(fn: () => void): void }): string {
   return root;
 }
 
-/** The store's checkpointer is not under test here: its stop wait (1 s) is cut through its seam (test-writing T7). */
-const quiet = { startWalCheckpointer: () => ({ [Symbol.dispose]() {} }) };
+/** The store's checkpointers (bot file and world file) are not under test here: their stop wait (1 s) is cut through their seams (test-writing T7). */
+const quiet = {
+  startWalCheckpointer: () => ({ [Symbol.dispose]() {} }),
+  startWorldWalCheckpointer: () => ({ [Symbol.dispose]() {} }),
+};
+
+/** The world file a worker opened directly (no façade) opens beside its bot file. */
+const worldUnder = (root: string) => ({ storage: { kind: "persistent" as const, root }, worldId: identity.worldId });
 
 function insert(note: string) {
   return {
@@ -364,9 +370,11 @@ test("nothing is left after close: the close wait is armed only while it waits, 
 
 test("a worker that lacks a named operation refuses the open, and its thread is stopped", async (t) => {
   let exited: Promise<unknown> | undefined;
+  const root = tmpRoot(t);
   await assert.rejects(
     BotDataWorkerClient.open({
-      file: path.join(tmpRoot(t), "bot-data.sqlite"),
+      file: path.join(root, "bot-data.sqlite"),
+      world: worldUnder(root),
       metadata: new Map(),
       closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
       replacementWaitMs: 6_000,
@@ -382,9 +390,11 @@ test("a worker that lacks a named operation refuses the open, and its thread is 
 });
 
 test("a worker whose connection cannot open refuses the open with its message", async (t) => {
+  const root = tmpRoot(t);
   await assert.rejects(
     BotDataWorkerClient.open({
-      file: tmpRoot(t), // a directory is not a database file
+      file: root, // a directory is not a database file
+      world: worldUnder(root),
       metadata: new Map(),
       closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
       replacementWaitMs: 6_000,
@@ -477,8 +487,10 @@ test("a second close waits for the first: it resolves only once the worker store
 test("a call whose message cannot be posted rejects, leaves nothing pending, and is not replayed on a replacement", async (t) => {
   const workers: Worker[] = [];
   const err = captureStderr(t);
+  const root = tmpRoot(t);
   const client = await BotDataWorkerClient.open({
-    file: path.join(tmpRoot(t), "bot-data.sqlite"),
+    file: path.join(root, "bot-data.sqlite"),
+    world: worldUnder(root),
     metadata: new Map(),
     closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
     replacementWaitMs: 6_000,

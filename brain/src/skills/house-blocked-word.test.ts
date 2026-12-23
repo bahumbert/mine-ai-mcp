@@ -9,14 +9,15 @@ import { newWork } from "../agent/work.ts";
 import { type AgentOptions } from "../agent.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import { planHouse, styleOrDefault, type HousePlan } from "../building/plan.ts";
+import { planTemplate, type HousePlan } from "../building/plan.ts";
+import { templateFor } from "../building/templates.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, scriptedMind, testPersona } from "../testing.ts";
 import { buildParts } from "./house-parts.ts";
 import { contextFor, refusedBuild } from "./skill-fixtures.test.ts";
 
 const SITE = { door: { x: 0, y: 64, z: 2 }, facing: "north" as const };
-const MEDIEVAL_SMALL = (): HousePlan => planHouse(styleOrDefault("medieval"), "small", SITE);
+const MEDIEVAL_SMALL = (): HousePlan => planTemplate(templateFor("medieval-small")!, SITE);
 const BODY = "Placement cell (1, 64, 1) overlaps player Steve at (1.5, 64, 1.5): ask Steve to step out.";
 const OWN_BODY = "Placement cell (1, 64, 1) overlaps your own body at (1.5, 64, 1.5): step out of the cell.";
 const STOPPED = `I stopped building my house: ${BODY}`;
@@ -26,8 +27,8 @@ interface Told { readonly fact: string; readonly now: true | undefined }
 /** Builds the house as `build` builds it, the progress lines it gives recorded with their `now` flag. */
 async function buildTold(runtime: FakeRuntime) {
   const told: Told[] = [];
-  const context = contextFor(runtime, { progress: (fact: string, now?: true) => { told.push({ fact, now }); } });
-  const result = await buildParts(context, MEDIEVAL_SMALL(), "my house", { reserved: [], leave: () => {}, again: "; resume here", told: "my house" });
+  const context = contextFor(runtime, { progress: (fact: string, how?: true | { readonly now?: boolean }) => { told.push({ fact, now: how === true ? true : undefined }); } });
+  const result = await buildParts(context, MEDIEVAL_SMALL(), "my house", { reserved: [], leave: () => {}, again: "; resume here", told: "my house", remadeNotes: [] });
   return { result, told };
 }
 
@@ -70,7 +71,7 @@ test("after the player steps out, the next build finishes the house", async () =
   const told: string[] = [];
   const body = new Body(runtime, () => undefined, INSTANT_TYPING);
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, body);
-  const context = contextFor(runtime, { body, style: "medieval", self: "Ayla", building: memory.building, saveUnfinished: () => memory.memorizeUnfinishedHouse(), progress: (fact: string, now?: true) => { if (now === true) told.push(fact); } });
+  const context = contextFor(runtime, { body, style: "medieval", self: "Ayla", building: memory.building, saveUnfinished: () => memory.memorizeUnfinishedHouse(), progress: (fact: string, how?: true | { readonly now?: boolean }) => { if (how === true) told.push(fact); } });
   const build = { skill: "build", structure: "house", size: "small" } as const;
   const stopped = await runStep(build, context);
   assert.equal(stopped.status, "failed");

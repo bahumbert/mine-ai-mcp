@@ -1,7 +1,8 @@
 // What explore knows about the ways around her: unseen land each way, seas already sailed, whether she is on water, and the nearest place of a block or a biome.
 import { COMPASS_HEADINGS } from "../actions.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
-import { areaKey, type BotRuntime, type FoundBlock, type Position, type SeenBlock } from "../runtime-client.ts";
+import { withPeerAreas } from "../protected-areas.ts";
+import { areaKey, type BotRuntime, type FoundBlock, type Position, type ProtectedArea, type SeenBlock } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 
 /** How far ahead unseen land is looked for, along each way. */
@@ -91,10 +92,17 @@ export interface FreeBlocks {
  * The nearest block of this name outside every protected area: one she may take (live 2026-10-04: "the nearest
  * oak_log is 22 blocks" was a wall of her own house; all 48 logs near were, and she walked to them for 40 steps).
  */
-export async function nearestFree(context: SkillContext, name: string): Promise<FreeBlocks> {
-  const areas = context.areas ?? [];
-  const inside = (block: FoundBlock) => areas.some((area) =>
+export async function nearestFree(context: SkillContext, name: string, from: Position): Promise<FreeBlocks> {
+  const own = context.areas ?? [];
+  const inside = (areas: readonly ProtectedArea[], block: FoundBlock) => areas.some((area) =>
     block.x >= area.min.x && block.x <= area.max.x && block.y >= area.min.y && block.y <= area.max.y && block.z >= area.min.z && block.z <= area.max.z);
-  const found = (await context.runtime.findBlocks(name, FREE_SCAN)).filter((block) => !inside(block));
+  // Her own areas first: the other bots' are read only when a block is left to judge, within the distance of the
+  // farthest one (plan 2026-11-28-sign-claims-a5 T19: a log in another bot's house is not "the nearest").
+  const left = (await context.runtime.findBlocks(name, FREE_SCAN)).filter((block) => !inside(own, block));
+  if (left.length === 0) return { nearest: undefined, open: undefined };
+  const at = { x: Math.floor(from.x), z: Math.floor(from.z) };
+  const radius = Math.max(1, Math.ceil(Math.max(...left.map((block) => Math.hypot(block.x - at.x, block.z - at.z)))));
+  const areas = await withPeerAreas(own, context.runtime, from, radius);
+  const found = left.filter((block) => !inside(areas, block));
   return { nearest: found[0], open: found.find((block) => block.situation === undefined) };
 }

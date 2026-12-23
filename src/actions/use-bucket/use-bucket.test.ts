@@ -7,6 +7,7 @@ import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { createFakeBot, itemOf, type FakeBotOptions, type FakeCell, type FakeClock } from "../../test-support/fake-bot/index.js";
 import { useItemAt } from "../../world/index.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
+import { protectedRegion } from "../../test-support/protected-region.js";
 import { parseUseBucketRequest, useBucketResultSchema } from "./contract.js";
 import { beginUseBucket, formatUseBucketResult, useBucket, type UseBucketDependencies } from "./use-bucket.js";
 import * as bucketHelpers from "./use-bucket.js";
@@ -402,6 +403,16 @@ for (const { name, target, player, hole } of [
   });
 }
 
+test("a lava pour whose first spread reaches a spectator is cast: the watcher has no body", async () => {
+  // Unmeasured: a spectator whose entity stays loaded (Task 1 measured it unset). Waits for Task 6's measure on Paper.
+  const { bot, dependencies, uses, drive } = poolWorld("lava_bucket", poolCells(), { Alex: { sleeping: false, gamemode: 3 } });
+  bot.entity.position.set(0.5, 64, 0.5);
+  bot.players.Alex!.entity!.position = new Vec3(3.5, 64, 0.5);
+  const result = await drive(useBucket(bot, { action: "pour", liquid: "lava", cell: new Vec3(2, 64, 0) }, {}, dependencies));
+  assert.equal(result.status, "succeeded", JSON.stringify(result));
+  assert.equal(uses.length, 1);
+});
+
 for (const liquid of ["water", "lava"] as const) {
   for (const regionX of [2, 3]) {
     test(`a ${liquid} pour with its ${regionX === 2 ? "target" : "spread"} in a foreign region is refused${regionX === 3 ? ", but its own region allows it" : ""}`, async () => {
@@ -413,10 +424,10 @@ for (const liquid of ["water", "lava"] as const) {
       const { bot, dependencies, uses, drive } = poolWorld(`${liquid}_bucket`, cells);
       bot.entity.position.set(0.5, 64, 0.5);
       let owner = "Alex";
-      setProtectedRegionsProvider(bot, () => [{
+      setProtectedRegionsProvider(bot, () => [protectedRegion({
         regionId: 7, dimension: bot.game.dimension, owner, label: "garden",
         min: { x: regionX, y: 64, z: 0 }, max: { x: regionX, y: 64, z: 0 },
-      }]);
+      })]);
       const request = { action: "pour", liquid, cell: { x: 2, y: 64, z: 0 } } as const;
       const refused = await drive(useBucket(bot, request, {}, dependencies));
       assert.equal(refused.status, "failed");

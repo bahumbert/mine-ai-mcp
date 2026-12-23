@@ -19,7 +19,7 @@ export function refusalText(code: PlotRefusal | "PLOT_OVERLAP", kind: PlotKind, 
   switch (code) {
     case "PLOT_OVERLAP":
       if (blocking === undefined) throw new Error("a plot overlap names the row that blocks it");
-      return protectRegionOutcomes.plotOverlap(kind, describeProtectedRegion({ ...blocking, dimension: blocking.dimension ?? "overworld", landId: blocking.landId ?? null }), blocking.plot !== undefined, blocking.owner);
+      return protectRegionOutcomes.plotOverlap(kind, describeProtectedRegion({ regionId: blocking.regionId, label: blocking.label, owner: blocking.owner }), blocking.plot !== undefined, blocking.owner);
     case "PLOT_NOT_TOUCHING":
       return protectRegionOutcomes.plotNotTouching(kind);
     case "LAND_LIMIT_REACHED":

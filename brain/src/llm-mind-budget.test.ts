@@ -6,7 +6,7 @@ import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, n
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
@@ -256,6 +256,21 @@ test("every model call logs its budget", async () => {
   assert.deepEqual(calls[1]?.budget?.shrunk, []);
 });
 
+test("a hit event at its worst is sent within the work budget, its facts, carry-on and fight-back options in the message", async () => {
+  // The measured floor (prompt-parts.test.ts) fits the budget, so the call's estimate stays within the table value.
+  const { action, calls, mind } = mindOver();
+  action.reply(done);
+  const input = workHitWorst();
+  await mind.next(input, signal);
+  assert.ok((calls[0]?.budget?.estimated ?? Number.POSITIVE_INFINITY) <= PROMPT_BUDGET.work, `${calls[0]?.budget?.estimated} tokens`);
+  const sent = action.requests[0]?.[1]?.content ?? "";
+  assert.ok(sent.includes("- Event: Attackerxxxxxxxx hit you."), "the event line is sent");
+  // The relation line is the last kept fact; the facts the model weighs go with it even in a prompt cut to the floor.
+  assert.ok(sent.includes(input.situation!.view.kept.at(-1)!), "the attacker's relation line is sent");
+  assert.ok(sent.includes("carry on with"), "the carry-on option is sent");
+  assert.ok(sent.includes(`fight back: {"skill":"fight_player","player":"Attackerxxxxxxxx"}`), "the fight-back option is sent");
+});
+
 test("repair rounds resend the fitted text", async () => {
   const { action, calls, mind } = mindOver();
   action.reply("not json", done);
@@ -398,9 +413,12 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // the budget stays 9378.
 // The line of the same plan's a2 (the crop alone in the template, a farm named by `"beside":"farm"`) is 9 characters shorter
 // and moved the edge down 3 tokens, from 9360 to 9357 (a scan in steps of 1 from 9000, 2026-12-22); the budget stays 9378.
-const DEATH_TRIP_FACTS_EDGE = 9357;
+// The merge of main into level 6 (main's work texts: trades, relations, fights, house templates; main's budget was 10264)
+// moved the edge up 1054 tokens, from 9357 to 10411 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the budget is
+// the edge, 10411.
+const DEATH_TRIP_FACTS_EDGE = 10411;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 9378);
+  assert.equal(PROMPT_BUDGET.work, 10411);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

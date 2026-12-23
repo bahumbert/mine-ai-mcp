@@ -9,6 +9,8 @@ export interface CellKeys {
 export interface MineflayerMovementPolicyOptions {
   readonly protectedBlockNames?: readonly string[];
   readonly protectedScaffoldNames?: readonly string[] | ReadonlySet<string>;
+  /** Item to the count the route keeps back of it: placed only while more are carried (a name in `protectedScaffoldNames` wins). */
+  readonly reservedScaffoldCounts?: ReadonlyMap<string, number>;
   readonly scaffolding?: boolean;
   /** Also bridge with a common block the bot carries when it has none of the policy's scaffold blocks (`fallbackScaffoldItem`). */
   readonly scaffoldFallback?: boolean;
@@ -30,11 +32,15 @@ export interface MineflayerMovementPolicyOptions {
   readonly breakPenalty?: number;
   /** Cells a route may never dig, as packed keys: the blocks of a structure being built. */
   readonly protectedCells?: CellKeys;
+  /** Cells a route may never place scaffold in, as packed keys: where a structure being built will hold its own blocks. */
+  readonly scaffoldRefusedCells?: ReadonlySet<number>;
   /**
    * The owner whose protected regions this caller may dig and scaffold in: a build working on its own house (ADR-012).
    * Every other region refuses both.
    */
   readonly ignoreRegionsOwnedBy?: string;
+  /** Regions (`openRegionKey`) this policy may dig and scaffold in: those shutting the bot in, for its leg out (`no-path-retries.ts`). */
+  readonly openRegions?: ReadonlySet<string>;
   /** No once-per-run reopening of the bot's own regions after a no-path search started inside one. */
   readonly ownRegionsShut?: boolean;
   readonly openOwnPlots?: boolean; // Its own plots, not the boxes on them, open from the first search (shelter climb).

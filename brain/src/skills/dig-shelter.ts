@@ -25,6 +25,7 @@ export async function digShelter(context: SkillContext, step: Extract<Step, { sk
     signal: context.signal,
     areas: withoutOwnPlots(context.areas ?? [], context.self),
     needed: context.needed?.(snapshot),
+    owed: context.owed,
     alive: context.alive,
     dayCame: async () => !(await shelterNight(context.runtime)),
     onHole: context.rememberShelter,

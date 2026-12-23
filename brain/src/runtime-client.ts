@@ -2,40 +2,64 @@ import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
+import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
+import { readBlockBox } from "./building/read-block-box.ts";
+import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
 import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
-
-export type { KnownContainer } from "./bot-data-sql.ts";
-import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
-export type { KnowledgeRead, SeenBlock } from "./runtime-query.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
-import { readEventPage } from "./event-page.ts";
-import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
-import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
-export { errorCode } from "./runtime-errors.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
-export { readStartupFights } from "./event-page.ts";
-export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
-import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
-import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
-import { foregroundState } from "./runtime-foreground.ts";
-import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
-export { parsePlaceSign, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
-import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
-import { areaKey } from "./runtime-types.ts";
-import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runtime-surface.ts";
-import { regionOutcome } from "./runtime-regions.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
-export type { MobSource } from "./gathering/mob-source.ts";
+import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
+import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
+import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
+import { foregroundState } from "./runtime-foreground.ts";
+import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
+import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
+import { callOffFightSchema, craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
+import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
+import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
+import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
+import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
+import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runtime-surface.ts";
+import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds as CoreCraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool as CoreForegroundTool, ItemCount, PlayerMessage as CorePlayerMessage, PlotRequest, Position, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
+import { areaKey } from "./runtime-types.ts";
 import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
-export type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, NearbyPlayer, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, SmeltingRecipe, WaterShare } from "./runtime-types.ts";
+export { BodyDown, type BodyRestart } from "./body-down.ts";
+export type { KnownContainer } from "./bot-data-sql.ts";
+export { readStartupFights } from "./event-page.ts";
+export type { MobSource } from "./gathering/mob-source.ts";
+export { errorCode } from "./runtime-errors.ts";
+export type { HurtBy, RuntimeEvents } from "./runtime-events.ts";
+export type { KnowledgeRead, SeenBlock } from "./runtime-query.ts";
+export type { ProtectedArea } from "./runtime-regions.ts";
+export { parsePlaceSign, viewBoxSchema, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
+export { signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
+export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
+export type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, DropSource, FoundBlock, ForegroundState, ItemCount, NearbyPlayer, PlotRequest, Position, SmeltingKnowledge, SmeltingRecipe, WaterShare } from "./runtime-types.ts";
 export { areaKey } from "./runtime-types.ts";
 export type { CarriedStack };
 
 export type { BotSnapshot } from "./runtime-status.ts";
 
 export type { BlockCell, BlockKind, ToolClass } from "./runtime-blocks.ts";
+
+export interface PlayerMessage extends CorePlayerMessage {
+  /** Blocks between the speaker and the bot, when the server's Localized Chat mod says so. */
+  readonly distance?: number;
+}
+
+/** Foreground tools the brain drives (all are body-locking tasks in the runtime). */
+export type ForegroundTool = CoreForegroundTool | "fight_player";
+
+export interface CraftingNeeds extends CoreCraftingNeeds {
+  /**
+   * What the plan takes from the inventory, intermediates included (`carriedMaterials` of the runtime's plan, which uses
+   * what is carried first: packed_mud for mud_bricks). Absent: the plan names none.
+   */
+  readonly carried?: readonly ItemCount[];
+}
 
 /** The name `view_blocks` gives a cell in a chunk that is not loaded (`src/actions/view-blocks/view-blocks.ts`). */
 const UNLOADED_CELL = "unloaded";
@@ -103,8 +127,8 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   /** Game data of these block names (`view_blocks` kinds); a name Minecraft has no block for is left out. */
   blockKinds(names: readonly string[]): Promise<Readonly<Record<string, BlockKind>>>;
   /** One public chat line; runs beside the foreground action (chat does not take the body). */
-  /** Public chat, or with `to` a whisper to that player online (`send_message`). */
-  say(message: string, to?: string): Promise<{ readonly status: ActionStatus; readonly error: string | null }>;
+  /** Public chat, or with `to` a whisper to that player online (`send_message`); `shout` reaches everyone (localized chat only). */
+  say(message: string, to?: string, shout?: boolean): Promise<{ readonly status: ActionStatus; readonly error: string | null }>;
   /**
    * Whether routes may dig the block under the bot (a survival-policy setting, merged with the others). The runtime
    * resets every override on death and dimension change, so the brain checks it again from each snapshot.
@@ -118,12 +142,18 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   /** The blocks routes may place as scaffolding (runtime survival policy `navigation.scaffold_blocks`). */
   setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean>;
   /**
+   * Drops the foe mark on a player and ends a running `fight_player` against them (`call_off_fight`, a control action
+   * that runs beside the fight, so it never waits for the body). Throws when the runtime cannot take it.
+   */
+  callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }>;
+  /**
    * The values the runtime's contract lets input `property` of `tool` take (its schema's enum: the liquids `use_bucket`
    * fills); none when the tool or property is unknown or has no enum.
    */
   toolEnum(tool: string, property: string): Promise<readonly string[]>;
   /** Incoming player messages since the last call (the runtime keeps the read cursor). */
-  readMessages(): Promise<readonly PlayerMessage[]>;
+  readEvents(): Promise<RuntimeEvents>;
+  /** The fights seen so far (from the events read and the startup load). */
   recentFights(): readonly FightRecord[];
   loadFights(username: string): Promise<void>;
 /**
@@ -145,19 +175,21 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }>;
   /** Every protected box in this bot's data, oldest first. */
   protectedRegions(): Promise<readonly ProtectedArea[]>;
-  /** Protected boxes with evidence that none were hidden by a truncated response. */
+  /** This bot's protected boxes with evidence that none were hidden by a truncated response. */
   readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>>;
+  /** The other bots' protected boxes the runtime's guards read, in this bot's dimension within `radius` horizontal blocks of `center` (`view_protected_regions`, at most 200, nearest first). */
+  peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]>;
+  /** Others' claims in `at.dimension` (never `self`'s own), nearest first, at most 200 (`signClaimsQuery`). */
+  signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]>;
   close(): Promise<void>;
 }
 
 /** `view_blocks` box limits (src/actions/view-blocks/contract.ts): 9 wide, 7 high per read. */
-const BOX_HALF_WIDTH = 4;
-const BOX_HALF_HEIGHT = 3;
+export const BOX_HALF_WIDTH = 4;
+export const BOX_HALF_HEIGHT = 3;
 
 /** The runtime contract's longest rationale (`rationaleSchema` in src/server/mcp.ts); a longer one fails the whole call. */
 const MAX_RATIONALE = 200;
-/** Largest page `read_recent_events` accepts. */
-const EVENT_PAGE = 100;
 
 /**
  * An output-schema validator that accepts every reply. The SDK client builds one AJV validator per listed tool's
@@ -199,23 +231,23 @@ export class McpBotRuntime implements BotRuntime {
   /** Called once, when a call is answered after the body was stopped. */
   onBodyBack?: () => void;
 
-  private constructor(private client: ToolClient, private readonly reopen: () => Promise<ToolClient>) {}
+  private constructor(private client: ToolClient, private readonly reopen: () => Promise<ToolClient>, private readonly username: string) {}
 
   /** The tools' input schemas, listed once per session (empty when the listing cannot be read). */
   private toolSchemas: Map<string, unknown> | null = null;
 
-  static async connect(url: string, clientName: string): Promise<McpBotRuntime> {
+  static async connect(url: string, clientName: string, username: string): Promise<McpBotRuntime> {
     const open = async (): Promise<ToolClient> => {
       const client = newToolClient(clientName);
       await client.connect(new StreamableHTTPClientTransport(new URL(url)));
       return client;
     };
-    return new McpBotRuntime(await open(), open);
+    return new McpBotRuntime(await open(), open, username);
   }
 
   /** A runtime client over a given tool client, `reopen` giving the next one after a lost session (tests). */
-  static over(client: ToolClient, reopen: () => Promise<ToolClient> = async () => client): McpBotRuntime {
-    return new McpBotRuntime(client, reopen);
+  static over(client: ToolClient, username: string, reopen: () => Promise<ToolClient> = async () => client): McpBotRuntime {
+    return new McpBotRuntime(client, reopen, username);
   }
 
   async status(): Promise<BotSnapshot> {
@@ -272,7 +304,10 @@ export class McpBotRuntime implements BotRuntime {
 
   async craftingNeeds(items: readonly ItemCount[], prefer: readonly string[] = [], avoid: readonly string[] = []): Promise<CraftingNeeds> {
     const input = { items: items.map(({ item, count }) => ({ item_name: item, count })), ...(prefer.length > 0 && { prefer: [...prefer] }), ...(avoid.length > 0 && { avoid: [...avoid] }) };
-    const { result } = craftingRequirementsSchema.parse(await this.call("view_crafting_requirements", input, "Work out what crafting these would take."));
+    const reply = await this.call("view_crafting_requirements", input, "Work out what crafting these would take.");
+    const { result } = craftingRequirementsSchema.parse(reply);
+    // `ingredients` is read by the schema of runtime-schemas.ts, `carriedMaterials` by the one of runtime-reply-schemas.ts.
+    const carried = carriedCraftingSchema.parse(reply).result.requirements?.plan?.carriedMaterials ?? [];
     // Only an item Minecraft does not have fails without a plan.
     const plan = result.requirements?.plan;
     if (plan === undefined) return { status: "unknown", missing: [], ...(result.error !== undefined && { error: result.error }) };
@@ -280,7 +315,20 @@ export class McpBotRuntime implements BotRuntime {
     const inputs = new Set([...plan.requiredMaterials, ...steps.flatMap(({ ingredients }) => ingredients ?? [])].map(({ item }) => item));
     const recipes = steps.flatMap(({ item, ingredients }) => item !== undefined && ingredients !== undefined && ingredients.every((entry) => entry.count !== undefined) ? [{ result: item, ingredients: ingredients.map(({ item: name, count }) => ({ item: name, count: count! })) }] : []);
     const complete = plan.steps !== undefined && recipes.length === steps.length && (plan.status === "ready" || plan.status === "missing_materials");
-    return { status: plan.status, missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })), inputs: [...inputs], ...(complete && { recipes }), ...(plan.ingredients !== undefined && { ingredients: plan.ingredients }) };
+    return {
+      status: plan.status,
+      missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })),
+      inputs: [...inputs],
+      carried: carried.map(({ item, count }) => ({ item, count })),
+      ...(complete && { recipes }),
+      ...(plan.ingredients !== undefined && { ingredients: plan.ingredients }),
+    };
+  }
+
+  async callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }> {
+    const { result } = callOffFightSchema.parse(await this.call("call_off_fight", { player }, `Call off the fight with ${player}.`));
+    if (result.status !== "succeeded") throw new Error(result.error ?? `call_off_fight ${result.status}`);
+    return { wasMarked: result.wasMarked, fightEnded: result.fightEnded };
   }
 
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
@@ -311,20 +359,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async blocksIn(min: Position, max: Position): Promise<BlockArea> {
-    const blocks = new Map<string, string>();
-    const kinds: Record<string, BlockKind> = {};
-    const [W, H] = [BOX_HALF_WIDTH * 2 + 1, BOX_HALF_HEIGHT * 2 + 1];
-    for (let x = min.x; x <= max.x; x += W) for (let z = min.z; z <= max.z; z += W) for (let y = min.y; y <= max.y; y += H) {
-      const box = { x: x + BOX_HALF_WIDTH, y: y + BOX_HALF_HEIGHT, z: z + BOX_HALF_WIDTH, half_width: BOX_HALF_WIDTH, half_height: BOX_HALF_HEIGHT };
-      const read = viewBoxSchema.parse(await this.call("view_blocks", { box }, "Look at the ground I am to work.")).result.blocks?.box;
-      if (read === null || read === undefined) continue;
-      Object.assign(kinds, read.kinds);
-      for (const layer of read.layers) for (const row of layer.rows) row.blocks.forEach((name, index) => {
-        const cell = { x: box.x - BOX_HALF_WIDTH + index, y: layer.y, z: row.z };
-        if (cell.x <= max.x && cell.y >= min.y && cell.y <= max.y && cell.z >= min.z && cell.z <= max.z) blocks.set(areaKey(cell.x, cell.y, cell.z), name);
-      });
-    }
-    return { blocks, kinds };
+    return readBlockBox((input) => this.call("view_blocks", input, "Look at the ground I am to work."), min, max);
   }
 
   surfaceIn(min: ColumnCorner, max: ColumnCorner): Promise<SurfaceArea> { return readSurface(min, max, (tile) => this.call("view_blocks", { surface: tile }, "Look at the ground of the area I am to work.")); }
@@ -430,8 +465,8 @@ export class McpBotRuntime implements BotRuntime {
     return kinds;
   }
 
-  async say(message: string, to?: string): Promise<{ readonly status: ActionStatus; readonly error: string | null }> {
-    const { result } = sayResultSchema.parse(await this.call("send_message", { message, ...(to !== undefined && { to }) }, "Speak in character."));
+  async say(message: string, to?: string, shout?: boolean): Promise<{ readonly status: ActionStatus; readonly error: string | null }> {
+    const { result } = sayResultSchema.parse(await this.call("send_message", { message, ...(to !== undefined && { to }), ...(shout === true && to === undefined && { shout: true }) }, "Speak in character."));
     return { status: result.status, error: result.error ?? null };
   }
 
@@ -470,17 +505,21 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>> {
-    return readProtectedRegions((sql) => this.readQueryBotData(sql));
+    return readProtectedRegions((sql) => this.readQueryBotData(sql), this.username);
   }
 
-  async readMessages(): Promise<readonly PlayerMessage[]> {
-    const messages: PlayerMessage[] = [];
-    for (;;) {
-      const page = readEventPage(await this.call("read_recent_events", { limit: EVENT_PAGE }, "Check for players talking to me."), (fight) => this.fights.recordFights([fight]));
-      messages.push(...page.messages);
-      if (page.remainingEventCount === 0) return messages;
-    }
+  async peerRegions(center: Position, radius: number): Promise<readonly ProtectedArea[]> {
+    return peerAreasOfReply(await this.call(VIEW_PROTECTED_REGIONS, peerRegionsInput(center, radius), "Read the other bots' protected areas near a site."));
   }
+
+  async signClaims(self: string, at: { readonly position: Position; readonly dimension: string }): Promise<readonly SignClaimFact[]> {
+    return (await this.queryBotData(signClaimsQuery(self, at))).map(signClaimOfRow);
+  }
+
+  async readEvents(): Promise<RuntimeEvents> {
+    return readEventPages((limit) => this.call("read_recent_events", { limit }, "Check for players talking to me or hitting me."), (fight) => this.fights.recordFights([fight]));
+  }
+
   recentFights(): readonly FightRecord[] { return this.fights.recentFights(); }
   async loadFights(username: string): Promise<void> { await this.fights.loadFights(username, (sql) => this.queryBotData(sql)); }
   async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, waitMs: number): Promise<ForegroundState> {
@@ -523,21 +562,26 @@ export class McpBotRuntime implements BotRuntime {
         this.lost = error;
         throw this.noSession(error, name);
       }
-      if (!(error instanceof LostSession)) throw error;
+      if (!(error instanceof LostSession)) throw error instanceof Error ? bodyDownIfSupervisor(error) : error;
       this.lost = error.cause;
       if (await this.reconnect()) throw restartedError(name);
       if (this.closed) throw brainClosedError(name);
-      throw this.noSession(error.cause, name);
+      // A final answer met while reopening is thrown by the next call; this one throws what cut it, or the supervisor's latest failure.
+      throw this.noSession(this.lost instanceof BodyStopped ? error.cause : this.lost, name);
     }
   }
 
   /** The error a call throws while the session is lost; a stopped body is also what `bodyStopped()` reports. */
   private noSession(error: Error, name: string): Error {
     if (error instanceof BodyStopped) this.stopped = error;
-    return isStartingRefusal(error) ? restartedError(name) : error;
+    return isStartingRefusal(error) ? restartedError(name) : bodyDownIfSupervisor(error);
   }
 
-  /** Opens a new session after a lost one (the runtime was restarted); false while it is not reachable. */
+  /**
+   * Opens a new session after a lost one (the runtime was restarted); false while it is not reachable. A refusal that
+   * is the supervisor's own failure replaces the error the brain keeps (it names the latest restart time); any other
+   * error leaves it as it was.
+   */
   private async reconnect(): Promise<boolean> {
     try {
       const fresh = await this.reopen();
@@ -555,6 +599,7 @@ export class McpBotRuntime implements BotRuntime {
       // The supervisor's final answer: the body is stopped for good; the next call reopens again and throws it while it stays so.
       const stopped = stoppedBody(error);
       if (stopped !== null) this.lost = stopped;
+      else if (error instanceof Error && supervisorFailureOf(error) !== null) this.lost = error;
       return false;
     }
   }

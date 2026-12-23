@@ -23,7 +23,7 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   if (isSelf(step.player, context.self)) return { status: "failed", detail: OWN_LAND_REFUSAL };
   const snapshot = await context.runtime.status();
   const seen = whereIs(snapshot, step.player, context.self);
-  if (seen === null) return { status: "failed", detail: `cannot see ${step.player} to protect the area around them: ${unseenPlayer(snapshot, step.player)}` };
+  if (seen === null) return { status: "failed", detail: `cannot see ${step.player} to protect the area around them: ${unseenPlayer(snapshot, step.player, context.requester)}` };
   const cell = { x: Math.floor(seen.x), y: Math.floor(seen.y), z: Math.floor(seen.z) };
   const areas = await context.runtime.protectedRegions();
   const theirs = areas.find((area) => area.plot !== undefined && sameOwner(area.owner, step.player) && sameDimension(area, snapshot.dimension) && boxesOverlap(area, { min: cell, max: cell }));

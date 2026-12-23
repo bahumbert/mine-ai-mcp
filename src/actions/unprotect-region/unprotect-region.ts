@@ -1,7 +1,8 @@
-import type { ProtectedRegionStore } from "../../bot-data/protected-regions.js";
+import type { ProtectedRegionStore, UnprotectOutcome } from "../../bot-data/protected-regions.js";
 import { StoreWriteCut, waitForStore } from "../../bot-data/store-wait.js";
 import { describeProtectedRegion } from "../../world/protected-regions.js";
 import { defineAction } from "../action.js";
+import { regionResult } from "../protect-region/contract.js";
 import {
   parseUnprotectRegionRequest,
   UNPROTECT_REGION,
@@ -33,17 +34,22 @@ export function createUnprotectRegionAction(regions: ProtectedRegionStore) {
     formatResult: formatUnprotectRegionResult,
     execute: async (request, context): Promise<UnprotectRegionResult> => {
       context.signal?.throwIfAborted();
-      let region;
+      let outcome: UnprotectOutcome;
       try {
-        region = await waitForStore(regions.unprotect(request.regionId), context.signal, "write");
+        outcome = await waitForStore(regions.unprotect(request.regionId), context.signal, "write");
       } catch (cause) {
         // The store keeps the queued removal and drops its answer: the region may be gone, so the answer says so.
         if (cause instanceof StoreWriteCut) return { status: "cancelled", region: null, error: unprotectRegionOutcomes.maybeRemoved };
         throw cause;
       }
-      return region === null
-        ? { status: "failed", error: unprotectRegionOutcomes.notFound(request.regionId), region: null }
-        : { status: "succeeded", region };
+      switch (outcome.kind) {
+        case "removed":
+          return { status: "succeeded", region: regionResult(outcome.region) };
+        case "not_held":
+          return { status: "failed", error: unprotectRegionOutcomes.notHeld(request.regionId, outcome.region.heldBy ?? outcome.region.owner), region: null };
+        case "not_found":
+          return { status: "failed", error: unprotectRegionOutcomes.notFound(request.regionId), region: null };
+      }
     },
   });
 }

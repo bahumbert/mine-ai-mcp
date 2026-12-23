@@ -136,6 +136,6 @@ test("McpBotRuntime.foods sends one view_block_drops call with foods: true", asy
     },
     close: async () => {},
   };
-  assert.deepEqual(await McpBotRuntime.over(client).foods(), [beefFood, breadFood]);
+  assert.deepEqual(await McpBotRuntime.over(client, "Ayla").foods(), [beefFood, breadFood]);
   assert.deepEqual(sent.map((args) => args.foods), [true], "one call, with foods: true");
 });

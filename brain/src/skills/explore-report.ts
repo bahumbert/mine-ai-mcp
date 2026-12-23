@@ -145,7 +145,7 @@ export async function exploreReport(context: SkillContext, step: ExploreStep, lo
   // `known`: the report names a place for the target (ExploreOutcome.known): the creature found or a kept sighting, a block place get_items is offered, a biome place.
   let known = sighted !== undefined || keepsSighting(read);
   if (creatures.size === 0 && block !== undefined) {
-    const nearest = found ?? await nearestFree(context, block);
+    const nearest = found ?? await nearestFree(context, block, here);
     const place = nearest.nearest === undefined ? knownBefore : nearest;
     const hint = place?.nearest === undefined
       ? { text: `no ${block} seen on the way`, offered: false }

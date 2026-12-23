@@ -51,6 +51,14 @@ export function minutesByActivity(records: readonly ActivityTime[], since = Numb
 }
 
 /**
+ * Like {@link minutesByActivity}, but by what the time was for: a record with no purpose counts its own activity. The
+ * share of time trading took reads it (`relations/trading.ts`); the goal draw reads {@link minutesForDraw}.
+ */
+export function minutesByPurpose(records: readonly ActivityTime[], since = Number.NEGATIVE_INFINITY): ActivityTotal[] {
+  return minutesBy(records, since, (record) => record.purpose ?? record.activity);
+}
+
+/**
  * The minutes the goal draw sees (spec 2026-12-16-l6-explore-enough D4, amending 2026-10-09-activity-draw): a minute
  * counts for the work done and for what it was for, once when they are the same. The walks and gathering of a house
  * count for building as well as for their own kind. A record with no purpose counts its activity only.

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { Step } from "../actions.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate, styleOrDefault } from "../building/plan.ts";
+import { classicTemplate } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import { houseBox } from "../skills/build-house.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
@@ -12,7 +13,7 @@ import { newWork, type StepDecision } from "./work.ts";
 
 const STYLE = styleOrDefault("medieval");
 const DOOR = { x: 0, y: 64, z: 0 };
-const SMALL_PLAN = planHouse(STYLE, "small", { door: DOOR, facing: "north" });
+const SMALL_PLAN = planTemplate(classicTemplate(STYLE.id, "small")!, { door: DOOR, facing: "north" });
 
 /** The house's bill carried without its door, and no sign: one is craftable from the planks and stick carried beside. */
 function doorAndSignShort(): FakeRuntime {

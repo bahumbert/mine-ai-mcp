@@ -1,14 +1,16 @@
-import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
-import { BotDataConnection, type BotDataCommitHold } from "./bot-data-connection.js";
+import { BotDataConnection, type BotDataCommitHold, type BotDataWorldSource } from "./bot-data-connection.js";
+import { botDataDirectoryFor, worldDataFileFor } from "./bot-data-paths.js";
 import { resolveBotDataIdentity, type BotDataIdentity, type BotDataScope } from "./bot-data-identity.js";
 import { type BotDataOperation, botDataOperationNames, rows, sqlRead } from "./bot-data-operations.js";
 import "./operations/index.js";
 import { BOT_DATA_SCHEMA } from "./bot-data-schema.js";
 import { BotDataWorkerClient } from "./bot-data-worker.js";
+import { BOT_DATA_STEPS, newestVersion } from "./migrations.js";
+import type { SqlWorldData } from "./sql-world-data.js";
 import {
   BOT_DATA_CLOSE_WAIT_MS,
   BOT_DATA_REPLACEMENT_WAIT_MS,
@@ -32,7 +34,7 @@ export { sqlWrite, type SqlWriteArgs } from "./bot-data-operations.js";
 export { nextQueueAlarm } from "./bot-data-queue-alarm.js";
 export { BOT_DATA_CLOSE_WAIT_MS } from "./bot-data-timers.js";
 export { BotDataWorkerLost } from "./bot-data-worker-lost.js";
-export const SQL_BOT_DATA_SCHEMA_VERSION = 1;
+export const SQL_BOT_DATA_SCHEMA_VERSION = newestVersion(BOT_DATA_STEPS);
 
 export type SqlBotDataRow = Record<string, SQLOutputValue>;
 
@@ -53,6 +55,8 @@ export interface SqlBotDataOptions {
   readonly identity: BotDataIdentity;
   /** Replaces the checkpoint worker, for tests that need to see it started, fall back or be disposed. */
   readonly startWalCheckpointer?: typeof startWalCheckpointer;
+  /** The same for the world file's checkpoint worker. */
+  readonly startWorldWalCheckpointer?: typeof startWalCheckpointer;
   /**
    * Test seam: before each COMMIT, stores 1 in `flag[1]` and notifies it, then waits while `flag[0]` is 1, at most
    * `maxMs` (wall clock). A releaser stores 0 in `flag[0]`, then `Atomics.notify(flag, 0)`.
@@ -81,7 +85,18 @@ type Backing =
   | { readonly kind: "inline"; readonly connection: BotDataConnection }
   | { readonly kind: "worker"; readonly remote: BotDataWorkerClient };
 
-/** Owns the SQLite representation and connection for one bot-data identity. */
+/** The two checkpoint workers of a persistent store: the bot file's and the world file's. */
+interface Checkpointers {
+  readonly bot: typeof startWalCheckpointer;
+  readonly world: typeof startWalCheckpointer;
+}
+
+/**
+ * Owns the SQLite representation and connection for one bot-data identity, and with it the world file of the
+ * identity's world (the chunk scans every bot of the world shares): the store's connection opens it on its own thread,
+ * attaches it read-only and closes it. A read of it is a store read (`world.frontier_chunks`, or the frontier views);
+ * a write of it is a `world-write` operation (`defineWorldWriteOperation`).
+ */
 export class SqlBotData {
   readonly location: SqlBotDataLocation;
 
@@ -90,19 +105,34 @@ export class SqlBotData {
   private closing: Promise<void> | null = null;
   private readonly backing: Backing;
   private walCheckpointer: Disposable | null = null;
+  private worldWalCheckpointer: Disposable | null = null;
   /** The last failure message each `post`ed operation wrote, so one failure is written once until a success. */
   private readonly postFailures = new Map<string, string>();
 
   private constructor(
     location: SqlBotDataLocation,
     backing: Backing,
-    startCheckpointer: typeof startWalCheckpointer,
+    worldFile: string | null,
+    checkpointers: Checkpointers,
   ) {
     this.location = location;
     this.backing = backing;
 
-    if (location.kind === "persistent") {
-      this.walCheckpointer = startCheckpointer(location.file, { fellBack: (cause) => this.restoreAutomaticCheckpoints(cause) });
+    try {
+      if (location.kind === "persistent") {
+        this.walCheckpointer = checkpointers.bot(location.file, { fellBack: (cause) => this.restoreAutomaticCheckpoints(cause) });
+      }
+      // A worker store's world file: its checkpoint worker starts here, beside the bot file's (an inline store's world
+      // starts its own, `worldFile` null).
+      if (worldFile !== null) {
+        this.worldWalCheckpointer = checkpointers.world(worldFile, { fellBack: (cause) => this.restoreWorldAutomaticCheckpoints(cause) });
+      }
+    } catch (error) {
+      // A checkpoint worker that does not start leaves no open file behind.
+      this.walCheckpointer?.[Symbol.dispose]();
+      if (backing.kind === "worker") void backing.remote.close();
+      else backing.connection.close();
+      throw error;
     }
     this.writeLifecycleLine("opened");
     // A replacement worker opens a connection of its own: it gets its own `opened` record.
@@ -111,9 +141,15 @@ export class SqlBotData {
 
   /** Creates the selected durable or session-only representation of one bot-data identity, on this thread. */
   static create(options: SqlBotDataOptions): SqlBotData {
-    const { metadata, location } = resolveStore(options);
-    const connection = BotDataConnection.open(location, metadata, { commitHold: options.commitHold });
-    return new SqlBotData(location, { kind: "inline", connection }, options.startWalCheckpointer ?? startWalCheckpointer);
+    const { metadata, location, world } = resolveStore(options);
+    const checkpointers = checkpointersOf(options);
+    // Inline, the world is on this thread: it starts and stops its own checkpoint worker (so a refused bot file stops it).
+    const connection = BotDataConnection.open(location, metadata, {
+      world,
+      startWorldWalCheckpointer: checkpointers.world,
+      commitHold: options.commitHold,
+    });
+    return new SqlBotData(location, { kind: "inline", connection }, null, checkpointers);
   }
 
   /**
@@ -122,11 +158,12 @@ export class SqlBotData {
    */
   static async open(options: SqlBotDataOpenOptions): Promise<SqlBotData> {
     if (options.executor === "inline" || options.storage.kind === "temporary") return SqlBotData.create(options);
-    const { metadata, location } = resolveStore(options);
+    const { metadata, location, world, worldFile } = resolveStore(options);
     if (location.kind !== "persistent") return SqlBotData.create(options);
     const remote = await BotDataWorkerClient.open({
       file: location.file,
       metadata,
+      world,
       commitHold: options.commitHold,
       closeWaitMs: options.closeWaitMs ?? BOT_DATA_CLOSE_WAIT_MS,
       replacementWaitMs: options.replacementWaitMs ?? BOT_DATA_REPLACEMENT_WAIT_MS,
@@ -136,7 +173,15 @@ export class SqlBotData {
       onWorker: options.onWorker,
       operationNames: STORE_OPERATION_NAMES,
     });
-    return new SqlBotData(location, { kind: "worker", remote }, options.startWalCheckpointer ?? startWalCheckpointer);
+    return new SqlBotData(location, { kind: "worker", remote }, worldFile, checkpointersOf(options));
+  }
+
+  /**
+   * The world file's own connection, for trusted synchronous work on the host thread (tests, test fixtures). An inline
+   * store only: a worker store's world file lives on the worker, and is written through `world-write` operations.
+   */
+  get world(): SqlWorldData {
+    return this.inlineConnection().world;
   }
 
   /**
@@ -216,7 +261,8 @@ export class SqlBotData {
 
   /**
    * Closes the store. A worker store posts its close, waits for the worker's answer for a bounded time, then stops the
-   * thread without waiting for it. The inline store's effects are immediate; its promise is already resolved.
+   * thread without waiting for it. The inline store's effects are immediate; its promise is already resolved. The
+   * connection closes the bot file, then the world file it had attached.
    */
   close(): Promise<void> {
     // A later close returns the first one's promise: it resolves only when the worker is gone, never while it still closes.
@@ -224,6 +270,8 @@ export class SqlBotData {
     this.closed = true;
     this.walCheckpointer?.[Symbol.dispose]();
     this.walCheckpointer = null;
+    this.worldWalCheckpointer?.[Symbol.dispose]();
+    this.worldWalCheckpointer = null;
     if (this.backing.kind === "worker") {
       this.closing = this.backing.remote.close().then(() => this.writeLifecycleLine("closed"));
       return this.closing;
@@ -282,6 +330,14 @@ export class SqlBotData {
     else this.backing.connection.restoreAutomaticCheckpoints(cause);
   }
 
+  /** The same for the world file's checkpoint worker: the world's own connection checkpoints inside its commits again. */
+  private restoreWorldAutomaticCheckpoints(cause: string): void {
+    if (this.closed || this.worldWalCheckpointer === null) return;
+    this.worldWalCheckpointer = null;
+    if (this.backing.kind === "worker") this.backing.remote.restoreAutomaticCheckpoints(cause, "world");
+    else this.backing.connection.restoreAutomaticCheckpoints(cause, "world");
+  }
+
   private reportPostFailure(operationName: string, error: unknown): void {
     const message = failureText(error);
     if (this.postFailures.get(operationName) !== message)
@@ -303,41 +359,38 @@ function failureText(error: unknown): string {
   return name === undefined || name === "Error" ? String(message) : `${String(name)}: ${String(message)}`;
 }
 
+function checkpointersOf(options: SqlBotDataOptions): Checkpointers {
+  return {
+    bot: options.startWalCheckpointer ?? startWalCheckpointer,
+    world: options.startWorldWalCheckpointer ?? startWalCheckpointer,
+  };
+}
+
+/**
+ * Where a store's files are and what its connection is opened with. `worldFile` is the persistent world file's path
+ * (the one `SqlWorldData.open` resolves from the same storage and world), null for temporary storage.
+ */
 function resolveStore(options: SqlBotDataOptions) {
   const identity = resolveBotDataIdentity(options.identity);
+  const world: BotDataWorldSource = { storage: options.storage, worldId: identity.worldId };
   return {
     metadata: metadataFor(identity.worldId, identity.scope),
     location: resolveSqlBotDataLocation(options.storage, identity),
+    world,
+    worldFile: options.storage.kind === "persistent" ? worldDataFileFor(options.storage.root, identity.worldId) : null,
   };
 }
 
 function resolveSqlBotDataLocation(storage: BotDataStorage, identity: BotDataIdentity): SqlBotDataLocation {
   if (storage.kind === "temporary") return Object.freeze({ kind: "temporary" });
 
-  const directory = dataDirectoryFor(path.resolve(storage.root), identity.worldId, identity.scope);
+  const directory = botDataDirectoryFor(storage.root, identity.worldId, identity.scope);
   mkdirSync(directory, { recursive: true });
   return Object.freeze({ kind: "persistent", file: path.join(directory, "bot-data.sqlite") });
 }
 
-function dataDirectoryFor(root: string, worldId: string, scope: BotDataScope): string {
-  const worldDirectory = path.join(root, identitySegment("world", worldId));
-  if (scope.kind === "shared") return path.join(worldDirectory, "shared");
-  return path.join(worldDirectory, "bots", identitySegment("bot", scope.botId));
-}
-
-function identitySegment(fallback: string, identity: string): string {
-  const readable = identity
-    .normalize("NFKC")
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  const digest = createHash("sha256").update(identity).digest("hex").slice(0, 12);
-  return `${readable || fallback}-${digest}`;
-}
-
 function metadataFor(worldId: string, scope: BotDataScope): ReadonlyMap<string, string> {
   return new Map([
-    ["schema_version", String(SQL_BOT_DATA_SCHEMA_VERSION)],
     ["world_id", worldId],
     ["scope_kind", scope.kind],
     ["bot_id", scope.kind === "bot" ? scope.botId : ""],

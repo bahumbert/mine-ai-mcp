@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../../bot-data/index.js";
-import { recordChunkOperation } from "../../bot-data/operations/frontier.js";
+import { recordSightingOperation } from "../../bot-data/operations/frontier.js";
 import { attachSessionFrontier } from "../../runtime/frontier.js";
 import { holdBotDataRuns } from "../../test-support/bot-data.js";
 import { watch } from "../../test-support/pending.js";
@@ -31,7 +31,7 @@ for (const { outcome, fail } of LOADED_CHUNK_WRITES) {
       data.close();
     });
     await frontier.idle();
-    const hold = holdBotDataRuns(data, recordChunkOperation, fail ? { fail } : {});
+    const hold = holdBotDataRuns(data, recordSightingOperation, fail ? { fail } : {});
     const { dependencies } = testDependencies(async () => {
       bot.entity.position = new Vec3(16, 64, 0);
       world.setCell(new Vec3(16, 63, 0), "stone");

@@ -23,6 +23,6 @@ test("a call that meets a restarting runtime is a body away", async (t) => {
     },
     async close() {},
   };
-  const error = await McpBotRuntime.over(client).status().then(() => null, (thrown: unknown) => thrown);
+  const error = await McpBotRuntime.over(client, "Ayla").status().then(() => null, (thrown: unknown) => thrown);
   assert.equal(bodyAway(error), true);
 });

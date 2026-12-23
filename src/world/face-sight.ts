@@ -18,7 +18,7 @@ export function faceSight(bot: Bot): FaceSight {
   const ray = worldViewRaycaster((x, y, z) => {
     const key = cellKey(new Vec3(x, y, z));
     let boxes = known.get(key);
-    if (boxes === undefined) known.set(key, (boxes = obstaclesOf(read(x, y, z))));
+    if (boxes === undefined) known.set(key, (boxes = obstaclesOf(read(x, y, z), x, z)));
     return boxes;
   });
   return (body, cell, support) => {

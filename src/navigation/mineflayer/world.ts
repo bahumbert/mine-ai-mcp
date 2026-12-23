@@ -14,6 +14,7 @@
 import type { Bot } from "mineflayer";
 import prismarineBlock from "prismarine-block";
 import { Vec3 } from "vec3";
+import { type OffsetBlocks, offsetBlocks } from "../../world/block-offset.js";
 import {
   type BlockObservation,
   type BlockTraits,
@@ -158,14 +159,19 @@ function traits(block: MineflayerBlock): BlockTraits {
   };
 }
 
-/** Describe one block state as the compact observation planning and policy read. Position-free. */
-export function observeMineflayerBlock(block: MineflayerBlock): LoadedBlock {
+/**
+ * Describe one block state as the compact observation planning and policy read. Position-free. A block read through
+ * `bot.blockAt` has its boxes placed already (`placeOffsetShapes`), so its callers pass no `horizontalOffset`; the
+ * `WorldView` describes the position-free state, so it passes the block's.
+ */
+export function observeMineflayerBlock(block: MineflayerBlock, horizontalOffset = 0): LoadedBlock {
   return loadedObservation(
     block.stateId,
     Object.freeze(
       block.shapes.map(([minX, minY, minZ, maxX, maxY, maxZ]) => Object.freeze({ minX, minY, minZ, maxX, maxY, maxZ })),
     ),
     Object.freeze(traits(block)),
+    horizontalOffset,
   );
 }
 
@@ -212,10 +218,13 @@ export function stateObservation(bot: Pick<Bot, "registry">, stateId: number): L
   return observation;
 }
 
-/** Building the class walks the whole registry, so each registry builds it once. */
+/**
+ * Building the class walks the whole registry, so each block table builds it once. Registries of one version share
+ * their block tables; a replaced table (NeoForge) gets its own class.
+ */
 const blockClasses = new WeakMap<object, ReturnType<typeof prismarineBlock>>();
 
-/** Prismarine's `Block` class bound to this bot's registry, for describing a state without a world position. */
+/** Prismarine's `Block` class bound to this bot's block table, for describing a state without a world position. */
 export function blockClass(bot: Pick<Bot, "registry">): {
   fromStateId(stateId: number, biomeId: number): MineflayerBlock;
   fromProperties(
@@ -224,10 +233,11 @@ export function blockClass(bot: Pick<Bot, "registry">): {
     biomeId: number,
   ): MineflayerBlock;
 } {
-  const cached = blockClasses.get(bot.registry);
+  const table = bot.registry.blocksByStateId;
+  const cached = blockClasses.get(table);
   if (cached) return cached;
   const built = prismarineBlock(bot.registry);
-  blockClasses.set(bot.registry, built);
+  blockClasses.set(table, built);
   return built;
 }
 
@@ -270,10 +280,13 @@ export class MineflayerWorldView implements WorldView {
   /** One shared observation per block state id, built on first sight. */
   readonly #observations: BlockObservation[] = [];
   readonly #Block: ReturnType<typeof blockClass>;
+  /** The blocks vanilla offsets per cell, by name: their position-free observations carry the offset. */
+  readonly #offsets: OffsetBlocks;
   #revision = 0;
 
   constructor(readonly bot: Bot) {
     this.#Block = blockClass(bot);
+    this.#offsets = offsetBlocks(bot.registry);
     bot.on("blockUpdate", this.#onBlockUpdate);
     bot.on("chunkColumnLoad", this.#onColumnChange);
     bot.on("chunkColumnUnload", this.#onColumnChange);
@@ -323,7 +336,9 @@ export class MineflayerWorldView implements WorldView {
   }
 
   #observation(stateId: number): BlockObservation {
-    return (this.#observations[stateId] ??= observeMineflayerBlock(this.#Block.fromStateId(stateId, 0)));
+    if (this.#observations[stateId] !== undefined) return this.#observations[stateId];
+    const block = this.#Block.fromStateId(stateId, 0);
+    return (this.#observations[stateId] = observeMineflayerBlock(block, this.#offsets.get(block.name) ?? 0));
   }
 
   #column(chunkX: number, chunkZ: number): CachedColumn | null {

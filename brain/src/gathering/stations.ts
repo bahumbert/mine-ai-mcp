@@ -4,7 +4,8 @@ import type { ActOutcome } from "../body.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
 import type { FoundBlock, ItemCount, Position, BotRuntime } from "../runtime-client.ts";
-import { act, SURVIVAL_SETBACKS } from "./gather-action.ts";
+import { NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
+import { act, keptWalk, SURVIVAL_SETBACKS } from "./gather-action.ts";
 import type { GatherContext, GatherResult, Spent } from "./gather-materials.ts";
 import { FURNACE, MAX_SMELT, readyCrafts, smeltReady, TABLE, type SmeltJob } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
@@ -35,7 +36,7 @@ async function goHome(context: GatherContext, site: Site, purpose: string, work:
     return null;
   }
   const target = { x: Math.floor(home.x), y: Math.floor(home.y), z: Math.floor(home.z), range: 1 };
-  return act(context, "navigate", target, `Go back to the site to ${work} for ${purpose}.`);
+  return keptWalk(context, target, `Go back to the site to ${work} for ${purpose}.`);
 }
 
 /** Where crafting and smelting happen: `home` at first, the dry ground she moved to when no workstation fit there. */
@@ -130,7 +131,7 @@ async function withRoomForStation(context: GatherContext, site: Site, run: () =>
   const land = await context.runtime.nearestLand(here).catch(() => null);
   if (land === null) return first;
   const why = "Step onto dry, open ground to set the workstation down.";
-  const moved = await act(context, "navigate", { x: land.x, z: land.z, near_y: Math.floor(here.y), range: 4 }, why);
+  const moved = await keptWalk(context, { x: land.x, z: land.z, near_y: Math.floor(here.y), range: 4 }, why);
   if (moved !== null) return first;
   site.home = (await context.runtime.status()).position;
   return run();
@@ -249,14 +250,17 @@ export function stationRange(inventory: Stacks, block: "crafting_table" | "furna
  * table no walk reached (`refusedTables`).
  * `observe` sees the walk's outcome and where it went.
  */
-export async function walkToStation(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear">, block: "crafting_table" | "furnace", observe?: (outcome: ActOutcome, station: Position) => void): Promise<Position | null> {
+export async function walkToStation(context: Parameters<typeof keptWalk>[0], block: "crafting_table" | "furnace", observe?: (outcome: ActOutcome, station: Position) => void): Promise<Position | null> {
   const { inventory } = await context.runtime.status();
   const found = await placedStation(context.runtime, block, stationRange(inventory, block), block === FURNACE ? context.wear?.refusedFurnaces : context.wear?.refusedTables);
   if (found === undefined) return null;
   // Coordinates only: the result is spread into `navigate` and `smelt_item` inputs, which refuse unknown keys (live
   // 2026-10-03: the block's `name` made every walk to a crafting table fail validation).
   const station = { x: found.x, y: found.y, z: found.z };
-  const refused = await act(context, "navigate", { ...station, range: 2 }, `Walk to the ${block.replaceAll("_", " ")} close by to use it.`, undefined, observe && ((outcome) => observe(outcome, station)));
+  // `keptWalk`'s reserve and relaxing, with the walk's outcome shown to `observe` (the last try's is the one that counts).
+  const why = `Walk to the ${block.replaceAll("_", " ")} close by to use it.`;
+  const walk = (keep: WalkKeep) => act(context, "navigate", { ...station, range: 2, ...walkKeepInput(keep) }, why, undefined, observe && ((outcome) => observe(outcome, station)));
+  const refused = await walkRelaxing(context, context.walkKeep ?? NO_KEEP, context.walkCounts ?? [], walk, (result) => result?.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
   return refused === null ? station : null;
 }
 

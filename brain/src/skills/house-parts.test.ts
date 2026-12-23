@@ -7,8 +7,9 @@ import { siteBreakRequest } from "../../../src/actions/build-structure/build-str
 import { createMovements, observeMineflayerBlock, packKey } from "../../../src/navigation/index.ts";
 import { createFakeBot } from "../../../src/test-support/fake-bot/index.ts";
 import { flatWorld } from "../../../src/test-support/navigation.ts";
-import { planHouse, styleOrDefault, type HousePlan } from "../building/plan.ts";
+import { planTemplate, type HousePlan, type Materials, type Site } from "../building/plan.ts";
 import { STYLES } from "../building/styles.ts";
+import { classicTemplate, templateFor, type ClassicSize } from "../building/templates.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -25,10 +26,10 @@ for (const state of ["wrong", "correct", "unloaded", "abort"] as const) test(`a 
     const read = runtime.cellsAt.bind(runtime);
     runtime.cellsAt = async (cells) => { const result = await read(cells); controller.abort(); return result; };
   }
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   let left: number | null = null;
   const context = contextFor(runtime, { signal: controller.signal });
-  const result = await buildParts(context, plan, "my house", { reserved: [], keepAlways: [support], leave: (part) => { left = part; }, again: "; resume here" });
+  const result = await buildParts(context, plan, "my house", { reserved: [], keepAlways: [support], leave: (part) => { left = part; }, again: "; resume here", remadeNotes: [] });
   if (state === "correct") {
     assert.equal(result, null);
     assert.equal(left, null);
@@ -44,8 +45,8 @@ for (const state of ["wrong", "correct", "unloaded", "abort"] as const) test(`a 
 
 test("an iron door's upper cell is built with its door: no part sends the cell above as air", async () => {
   const runtime = new FakeRuntime();
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" }, { door: "iron_door" });
-  const result = await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" }, { door: "iron_door" });
+  const result = await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", remadeNotes: [] });
   assert.equal(result, null);
   const sent = runtime.submitted.filter((call) => call.tool === "build_structure").flatMap((call) => call.input.blocks as { x: number; y: number; z: number; block_name: string }[]);
   assert.deepEqual(sent.filter((cell) => cell.x === 0 && cell.y === 65 && cell.z === 2), [], "the upper cell of the iron door is never sent as air");
@@ -62,18 +63,41 @@ test("kept supports are refused to the movement policy", () => {
   assert.equal(createMovements(bot, { ...options, protectedCells: new Set([packKey(1, 64, 2)]) }).evaluateBreak(dirt, support, flatWorld()).decision.kind, "prohibited", "production policy protects a keep cell even when its replacement is requested");
 });
 
+// A house with a region names it in every call and lists no earlier part; with none, every earlier part is listed, as before.
+for (const region of [12, undefined] as const) test(`a house ${region === undefined ? "with no region lists every earlier part in its calls, as before" : "with a region names it in every call and lists no earlier part"}`, async () => {
+  const support = { x: 1, y: 64, z: 2 };
+  const runtime = new FakeRuntime();
+  runtime.world.set("1,64,2", "oak_planks");
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const result = await buildParts(contextFor(runtime), plan, "my house", { reserved: [], keepAlways: [support], leave: () => undefined, again: "; resume here", remadeNotes: [], ...(region !== undefined && { region }) });
+  assert.equal(result, null);
+  const inputs = runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string }[]; keep?: { x: number; y: number; z: number }[]; keep_region?: number });
+  assert.ok(inputs.length > 2);
+  if (region === undefined) {
+    assert.equal(inputs.some((input) => input.keep_region !== undefined), false, "no region, no keep_region");
+    const firstPart = inputs[0]!.blocks.filter((cell) => cell.block_name !== "air").map(({ x, y, z }) => ({ x, y, z }));
+    assert.deepEqual(inputs[1]!.keep, [support, ...firstPart], "the second part keeps the claim and the first part's built cells");
+    return;
+  }
+  for (const input of inputs) {
+    assert.equal(input.keep_region, region);
+    assert.deepEqual(input.keep, [support], "only the claim cells are listed: the runtime keeps the earlier parts by the region");
+    assert.equal(parseBuildStructureRequest(input).keepRegion, region);
+  }
+});
+
 /** The cells every build_structure input of a run lists, in order, with the spare cells left out. */
 async function sentCells(spare: readonly { x: number; y: number; z: number }[]): Promise<{ x: number; y: number; z: number; block_name: string }[]> {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const runtime = new FakeRuntime();
-  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", spare });
+  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", remadeNotes: [], spare });
   return builds(runtime).flatMap((call) => call.blocks);
 }
 
 const sameAt = (left: { x: number; y: number; z: number }, right: { x: number; y: number; z: number }) => left.x === right.x && left.y === right.y && left.z === right.z;
 
 test("a spared air cell is left out of every part and the final check: a chest stands there", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const spared = plan.batches.flat().find((cell) => cell.block === "air")!;
   const unspared = await sentCells([]);
   assert.ok(unspared.some((cell) => sameAt(cell, spared)), "precondition: the cell is built without a spare");
@@ -81,7 +105,7 @@ test("a spared air cell is left out of every part and the final check: a chest s
 });
 
 test("a spare cell that is not air is still built: only air cells are spared", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const wall = plan.batches.flat().find((cell) => cell.block !== "air")!;
   assert.deepEqual(await sentCells([wall]), await sentCells([]));
 });
@@ -99,16 +123,16 @@ test("spareCells reads nothing without the bot's name or the house's dimension, 
 
 /** The cells every build_structure input lists for a house whose world holds `world` (name by `x,y,z`), with the bot's runtime as `setup` left it. */
 async function sentWith(world: Readonly<Record<string, string>>, setup: (runtime: FakeRuntime) => void = () => {}): Promise<{ x: number; y: number; z: number; block_name: string }[]> {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const runtime = new FakeRuntime();
   for (const [key, name] of Object.entries(world)) runtime.world.set(key, name);
   setup(runtime);
-  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here" });
+  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", remadeNotes: [] });
   return builds(runtime).flatMap((call) => call.blocks);
 }
 
 test("a light block in a planned air cell is left out of every part and the final check: the torch stays", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
   const unlit = await sentWith({});
   assert.ok(unlit.some((sent) => sameAt(sent, cell)), "precondition: the cell is built without a torch");
@@ -116,7 +140,7 @@ test("a light block in a planned air cell is left out of every part and the fina
 });
 
 test("a block with no light in a planned air cell is still listed: only light is kept", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
   const stone = await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "stone" });
   assert.ok(stone.some((sent) => sameAt(sent, cell)), "the cell holding stone is still listed");
@@ -124,23 +148,23 @@ test("a block with no light in a planned air cell is still listed: only light is
 });
 
 test("a failed light read sends the parts as today: the torch cell is listed", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
   const failing = (runtime: FakeRuntime) => { runtime.blocksIn = async () => { throw new Error("view_blocks failed"); }; };
   assert.deepEqual(await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "torch" }, failing), await sentWith({}));
 });
 
 test("every house part asks its build to refill the holes its routes dug", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const runtime = new FakeRuntime();
-  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here" });
+  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", remadeNotes: [] });
   const calls = runtime.submitted.filter((call) => call.tool === "build_structure");
   assert.ok(calls.length > 0, "precondition: the house sends build_structure calls");
   assert.deepEqual(calls.map((call) => call.input.refill_route_digs), calls.map(() => true), "each input carries refill_route_digs: true");
 });
 
 for (const liquidOrFire of ["lava", "fire"] as const) test(`${liquidOrFire} in a planned air cell is still listed and built over: a replaceable block is no light to keep`, async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
   const listed = await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: liquidOrFire });
   assert.ok(listed.some((sent) => sameAt(sent, cell)), "the cell is listed in the part and the final check");
@@ -148,7 +172,7 @@ for (const liquidOrFire of ["lava", "fire"] as const) test(`${liquidOrFire} in a
 });
 
 test("lava whose kind in the read carries no replaceable tag (a 1.19.4 read) is still listed and built over", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const plan = planTemplate(templateFor("medieval-small")!, { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
   const listed = await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "lava" }, (runtime) => { runtime.blockTags = { ...runtime.blockTags, lava: [] }; });
   assert.ok(listed.some((sent) => sameAt(sent, cell)), "the cell is listed although the read's lava kind has no tag");
@@ -156,7 +180,9 @@ test("lava whose kind in the read carries no replaceable tag (a 1.19.4 read) is 
 });
 
 const SITE = { door: { x: 0, y: 64, z: 2 }, facing: "north" as const };
-const MEDIEVAL_SMALL = (): HousePlan => planHouse(styleOrDefault("medieval"), "small", SITE);
+/** A style's classic house of `size`, planned from its template as `build` plans it. */
+const classicPlan = (style: string, size: ClassicSize, site: Site, materials: Materials = {}): HousePlan => planTemplate(classicTemplate(style, size)!, site, materials);
+const MEDIEVAL_SMALL = (): HousePlan => classicPlan("medieval", "small", SITE);
 
 /** The scaffold list in force when a build_structure was sent, with the progress line it was sent under. */
 interface Send { readonly part: string; readonly scaffold: readonly string[]; readonly blocks: readonly string[] }
@@ -198,7 +224,7 @@ function failingPart(runtime: FakeRuntime, part: number, result: Readonly<Record
 /** The house built as `build` builds it: the parts inside `withMaterialsKept` over its bill, given `progress`. */
 function keptBuild(runtime: FakeRuntime, plan: HousePlan, progress: (fact: string) => void, signal = new AbortController().signal) {
   const context = contextFor(runtime, { progress, signal });
-  return withMaterialsKept(runtime, plan.bill.map((entry) => entry.item), (release) => buildParts(context, plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", release }));
+  return withMaterialsKept(runtime, plan.bill.map((entry) => entry.item), (release) => buildParts(context, plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", remadeNotes: [], release }));
 }
 
 const withScaffold = (runtime: FakeRuntime, scaffoldBlocks: readonly string[], inventory: readonly { name: string; count: number }[]) => {
@@ -214,12 +240,12 @@ test("climbStock: the air is no height, and a top at y 67 (3 above the door) nee
 });
 
 test("climbStock at door y 64 is 12 for a medieval house of either size, and covers every shipped style and size: at least the count the measured houses needed (the Spec's table)", () => {
-  for (const size of ["small", "medium"] as const) assert.equal(climbStock(planHouse(styleOrDefault("medieval"), size, SITE).cells, SITE.door.y), 12, size);
+  for (const size of ["small", "medium"] as const) assert.equal(climbStock(classicPlan("medieval", size, SITE).cells, SITE.door.y), 12, size);
   // Counted by the plan's probe (the real planner on the fake world): medieval and rustic 5 small, 10 medium; japanese 1 small, 3 medium.
   const measured: Readonly<Record<string, Readonly<Record<string, number>>>> = { medieval: { small: 5, medium: 10 }, rustic: { small: 5, medium: 10 }, japanese: { small: 1, medium: 3 } };
   assert.deepEqual([...STYLES.keys()].sort(), Object.keys(measured).sort());
   for (const [style, sizes] of Object.entries(measured)) for (const [size, needed] of Object.entries(sizes)) {
-    const plan = planHouse(STYLES.get(style)!, size as Parameters<typeof planHouse>[1], SITE);
+    const plan = classicPlan(style, size as ClassicSize, SITE);
     assert.ok(climbStock(plan.cells, SITE.door.y) >= needed, `${style} ${size}: ${climbStock(plan.cells, SITE.door.y)} < ${needed}`);
   }
 });
@@ -243,7 +269,7 @@ test("what is spare is read before each part: cobblestone spent climbing at part
 });
 
 test("a dirt roof carried in its exact count is off the list while the parts that place it stand, and back on the list after the last of them", async () => {
-  const plan = planHouse(styleOrDefault("medieval"), "small", SITE, { roof: "dirt" });
+  const plan = classicPlan("medieval", "small", SITE, { roof: "dirt" });
   const placing = plan.batches.flatMap((batch, index) => batch.some((cell) => cell.block === "dirt") ? [index + 1] : []);
   const last = Math.max(...placing);
   assert.ok(last < plan.batches.length, "precondition: a later part does not place dirt");
@@ -303,7 +329,7 @@ test("a part stopped for want of a block to stand on (nothing to place against, 
   }
 });
 
-const DIRT_ROOF = planHouse(styleOrDefault("medieval"), "small", SITE, { roof: "dirt" });
+const DIRT_ROOF = classicPlan("medieval", "small", SITE, { roof: "dirt" });
 /** The dirt a dirt-roofed small house places from part 6 on. */
 const DIRT_FROM_PART_6 = DIRT_ROOF.batches.slice(5).flat().filter((cell) => cell.block === "dirt").length;
 

@@ -1,83 +1,57 @@
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { spawn, type StdioOptions } from "node:child_process";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server as HttpServer } from "node:http";
 import { Readable } from "node:stream";
-import { z } from "zod";
-import { writeIncidentArtifact, type IncidentReference, type IncidentRetention } from "../bot-data/incident-log.js";
-import {
-  INCIDENT_HISTORY_BYTES,
-  INCIDENT_HISTORY_MS,
-  IncidentRecorder,
-  type SourceIdentity,
-} from "../diagnostics/incident-recorder.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { writeIncidentArtifact } from "../bot-data/incident-log.js";
+import { INCIDENT_HISTORY_BYTES, INCIDENT_HISTORY_MS, IncidentRecorder } from "../diagnostics/incident-recorder.js";
 import { FREEZE_PIPE_FD } from "../diagnostics/freeze-record.js";
 import { afterFreezePipeDrained, readFreezePipe, type FreezePipeEvent } from "./runtime-freeze-pipe.js";
 import type { ProcessFault } from "./process-faults.js";
+import { NO_STREAK, readyAgain } from "./restart-policy.js";
 import {
   RUNTIME_HEARTBEAT_MS,
   RUNTIME_UNRESPONSIVE_MS,
-  RUNTIME_RESTART_WINDOW_MS,
-  RUNTIME_RESTARTS_PER_WINDOW,
   RUNTIME_STARTUP_MS,
   runtimeMessageSchema,
-  type RuntimeActivity,
 } from "./runtime-liveness.js";
-import { decideRestart, restartSentence } from "./runtime-restart.js";
-import { answerFailure, routeSupervisorRequest, type PendingRequest } from "./runtime-supervisor-requests.js";
+import { failRuntime } from "./runtime-supervisor-failure.js";
+import type { IpcChannel } from "./ipc-transport.js";
+import { LinkHub } from "./runtime-supervisor-links.js";
+import { routeSupervisorRequest } from "./runtime-supervisor-requests.js";
+import {
+  printSupervisorLine,
+  requestContextOf,
+  TICK_HISTORY_MS,
+  type McpSupervisorOptions,
+  type ObservedFailureCode,
+  type PendingRequest,
+  type RuntimeChild,
+  type RuntimeState,
+  type SupervisorClock,
+  type SupervisorParts,
+  type SupervisorState,
+} from "./runtime-supervisor-state.js";
 
-/** What the watchdog or the child's exit observed; a failed restart has a code of its own. */
-export type ObservedFailureCode = "RUNTIME_UNRESPONSIVE" | "RUNTIME_EXITED";
-/**
- * The supervisor's decision after one failure. A `stall` restart counts against the window (`windowMs`); a `start-up`
- * retry counts failed start-ups in a row (`windowMs` 0) and waits `delayMs` before it spawns.
- */
-export interface RestartDecision {
-  readonly next: "starting" | "none";
-  readonly after: "stall" | "start-up";
-  readonly used: number;
-  readonly budget: number;
-  readonly windowMs: number;
-  readonly delayMs: number;
-}
-export interface RuntimeFailure {
-  readonly actionId?: string;
-  readonly code: ObservedFailureCode | "RUNTIME_RESTART_FAILED";
-  readonly observedAt: string;
-  readonly message: string;
-  readonly incident: IncidentReference;
-  readonly activity: RuntimeActivity | null;
-  readonly restart: RestartDecision;
-}
-type RuntimeState =
-  | { kind: "starting" }
-  | { kind: "ready"; port: number }
-  | { kind: "failing" }
-  | { kind: "failed"; failure: RuntimeFailure };
-
-/** Monotonic watchdog time and cancellable timers, shared with the manual test clock. */
-export interface SupervisorClock {
-  now(): number;
-  every(tick: () => void, ms: number): () => void;
-  after(ms: number, fire: () => void): () => void;
-}
-
-/** Only the child-process lifecycle and IPC surface the supervisor owns. */
-export interface RuntimeChild {
-  readonly pid?: number;
-  readonly exitCode: number | null;
-  readonly signalCode: NodeJS.Signals | null;
-  on(event: "message", listener: (message: unknown) => void): this;
-  once(event: "error", listener: (error: Error) => void): this;
-  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
-  kill(signal: NodeJS.Signals): boolean;
-  /** The freeze pipe (fd 4) the runtime writes its freeze records to; null or absent when the child has none. */
-  readonly freeze?: Readable | null;
-}
+export type {
+  McpSupervisorOptions,
+  ObservedFailureCode,
+  RestartRule,
+  RuntimeChild,
+  RuntimeFailure,
+  SupervisorClock,
+  SupervisorState,
+} from "./runtime-supervisor-state.js";
+export type { RestartDecision } from "./runtime-restart.js";
 
 const realClock: SupervisorClock = {
   now: () => performance.now(),
   every: (tick, ms) => { const timer = setInterval(tick, ms); return () => clearInterval(timer); },
-  after: (ms, fire) => { const timer = setTimeout(fire, ms); return () => clearTimeout(timer); },
+  after: (ms, fire, options) => {
+    const timer = setTimeout(fire, ms);
+    if (options?.unref) timer.unref();
+    return () => clearTimeout(timer);
+  },
 };
 
 /**
@@ -93,75 +67,11 @@ const spawnRealRuntime = (executable: string, args: readonly string[], freezePip
   return Object.assign(child, { freeze: pipe instanceof Readable ? pipe : null });
 };
 
-export interface McpSupervisorOptions {
-  readonly executable: string;
-  readonly args: readonly string[];
-  readonly host: string;
-  readonly port: number;
-  readonly instanceId: string;
-  readonly source: SourceIdentity;
-  readonly incidents: { directory: string; retention: IncidentRetention };
-  readonly clock?: SupervisorClock;
-  /** Wall-clock reading of the incident ring's row times and ageing (default `Date.now`); tests pass their manual clock's `now`. */
-  readonly wallClock?: () => number;
-  /** Starts the runtime; `freezePipe` says whether it gets fd 4 for its freeze records. */
-  readonly spawnRuntime?: (executable: string, args: readonly string[], freezePipe: boolean) => RuntimeChild;
-  /** Whether the runtime gets the freeze pipe and its freeze records are read (default true). */
-  readonly freezePipe?: boolean;
-  /**
-   * Silence allowed before `ready` and after it, the watchdog's interval (default {@link RUNTIME_HEARTBEAT_MS}) and the
-   * wait between SIGTERM and SIGKILL at close (default {@link RUNTIME_UNRESPONSIVE_MS}). Tests can inject a clock and
-   * child to move these deadlines without waiting for real time.
-   */
-  readonly deadlines?: {
-    readonly startupMs: number;
-    readonly unresponsiveMs: number;
-    readonly heartbeatMs?: number;
-    readonly killGraceMs?: number;
-  };
-  /** The window of stall restarts (default {@link RUNTIME_RESTART_WINDOW_MS}); 0 never restarts. For tests. */
-  readonly restartWindowMs?: number;
-  /** Stall restarts allowed inside the window (default {@link RUNTIME_RESTARTS_PER_WINDOW}). For tests. */
-  readonly restartsPerWindow?: number;
-  /** The wait before a start-up retry (default {@link RUNTIME_START_RETRY_MS}). For tests. */
-  readonly startRetryMs?: number;
-  /** Start-ups that may fail in a row before the supervisor stays down (default {@link RUNTIME_START_RETRIES}). For tests. */
-  readonly startRetries?: number;
-  /** How far back the supervisor's incident ring keeps rows (default {@link INCIDENT_HISTORY_MS}); a test shortens it to see rows age out. */
-  readonly incidentHistoryMs?: number;
-}
-
 /** The supervisor's incident ring budget: the age from the options, else production's. */
 const incidentHistoryBudget = (options: Pick<McpSupervisorOptions, "incidentHistoryMs">) => ({
   durationMs: options.incidentHistoryMs ?? INCIDENT_HISTORY_MS,
   bytes: INCIDENT_HISTORY_BYTES,
 });
-
-type HeartbeatMessage = Extract<z.infer<typeof runtimeMessageSchema>, { kind: "heartbeat" }>;
-/** What the supervisor changes while it runs; the steps below the supervisor take it explicitly. */
-export interface SupervisorState {
-  readonly options: McpSupervisorOptions;
-  readonly clock: SupervisorClock;
-  readonly recorder: IncidentRecorder;
-  runtime: RuntimeState;
-  lastHeartbeat: number;
-  observationResumedAt: number;
-  /** When the watchdog last ran, and how late that run was past its interval (the supervisor's own blind gap). */
-  lastWatchdogTick: number;
-  watchdogDelayMs: number;
-  stopping: boolean;
-  child: RuntimeChild | null;
-  /** When each stall restart was spawned: the window counts them. */
-  restartTimes: number[];
-  /** Start-ups that failed in a row (a `ready` resets it). */
-  startFailures: number;
-  /** The cancel of a start-up retry that has not spawned yet; the watchdog waits while it is set. */
-  pendingStart: (() => void) | null;
-  activity: RuntimeActivity | null;
-  heartbeat: HeartbeatMessage | null;
-  /** The last freeze record the current child wrote; the next heartbeat or restart clears it, and a failure carries it. */
-  freeze: object | null;
-}
 
 /** The supervisor's own incident recorder: artifacts go to the options' directory, history age from {@link incidentHistoryBudget}. */
 const supervisorIncidentRecorder = (options: McpSupervisorOptions) =>
@@ -182,19 +92,19 @@ const supervisorIncidentRecorder = (options: McpSupervisorOptions) =>
     options.wallClock,
   );
 
-/** Cancels a start-up retry that has not spawned yet: a closed supervisor spawns nothing. */
-function cancelStartRetry(sup: SupervisorState): void {
-  sup.pendingStart?.();
-  sup.pendingStart = null;
-}
-
-/** The supervisor's state at start: the runtime is starting and the watchdog's clocks begin now. */
-function newSupervisorState(options: McpSupervisorOptions, clock: SupervisorClock): SupervisorState {
+/** Public HTTP stays outside the bot's event loop, including pending MCP SSE replies. */
+export async function startMcpSupervisor(options: McpSupervisorOptions) {
+  // Docker binds all container interfaces; Compose restricts the published port to host loopback.
+  if (!["127.0.0.1", "localhost", "::1", "0.0.0.0"].includes(options.host)) throw new Error("MCP must bind to loopback or 0.0.0.0 for container port forwarding.");
+  const clock = options.clock ?? realClock;
   const startedAt = clock.now();
-  return {
+  let closing: Promise<void> | null = null;
+  const pending = new Set<PendingRequest>();
+  const recorder = supervisorIncidentRecorder(options);
+  const sup: SupervisorState = {
     options,
     clock,
-    recorder: supervisorIncidentRecorder(options),
+    recorder,
     runtime: { kind: "starting" },
     lastHeartbeat: startedAt,
     observationResumedAt: startedAt,
@@ -202,95 +112,76 @@ function newSupervisorState(options: McpSupervisorOptions, clock: SupervisorCloc
     watchdogDelayMs: 0,
     stopping: false,
     child: null,
+    streak: NO_STREAK,
     restartTimes: [],
     startFailures: 0,
-    pendingStart: null,
+    restartTimer: null,
+    tickDelays: [],
     activity: null,
     heartbeat: null,
     freeze: null,
   };
-}
 
-type FailRuntime = (code: ObservedFailureCode, message: string) => Promise<void>;
-
-/**
- * The runtime failed: records the failure, kills the child, saves the incident, answers every pending call with the
- * failure, then restarts the runtime or stays failed (`startChild` spawns the restart).
- */
-async function failRuntime(
-  sup: SupervisorState,
-  pending: Set<PendingRequest>,
-  startChild: () => void,
-  code: ObservedFailureCode,
-  message: string,
-): Promise<void> {
-  // While a start-up retry waits, an exit of the killed child (its event can come late) is not a new failure.
-  if (sup.stopping || sup.runtime.kind === "failed" || sup.runtime.kind === "failing" || sup.pendingStart !== null) return;
-  const wasStarting = sup.runtime.kind === "starting";
-  sup.runtime = { kind: "failing" };
-  const observedAt = new Date().toISOString();
-  // A child that never reached `ready` counts as a failed start-up; the decision is taken before anything is recorded.
-  if (wasStarting) sup.startFailures += 1;
-  const restart = decideRestart(sup, wasStarting);
-  const { requestId, precedingRequestId } = requestContextOf(sup.activity);
-  sup.recorder.record("runtime_failure", {
-    code,
-    message,
-    pid: sup.child?.pid,
-    heartbeatAgeMs: sup.clock.now() - sup.lastHeartbeat,
-    supervisorTickDelayMs: sup.watchdogDelayMs,
-    activity: sup.activity,
-    activityAgeMs: sup.activity === null ? null : Date.now() - sup.activity.observedAt,
-    pending: [...pending].map(({ id, method, tool, path, httpMethod }) => ({ id, method, tool, path, httpMethod })),
-    restart,
-    freeze: sup.freeze,
+  const links = new LinkHub({
+    accepts: () => sup.runtime.kind === "ready",
+    log: (line) => printSupervisorLine(sup, { event: "link_problem", observedAt: new Date().toISOString(), message: line }),
   });
-  // Stop only the child we spawned. SIGKILL also covers an event loop that
-  // cannot process SIGTERM; it never asks that loop to perform its own rescue.
-  sup.child?.kill("SIGKILL");
-  const captured = await sup.recorder.capture(
-    incidentTriggerOf(code),
-    requestId,
-    precedingRequestId,
-  );
-  const incident: IncidentReference =
-    captured.kind === "completed"
-      ? captured.reference
-      : {
-          incidentId: "supervisor-write-failed",
-          trigger: incidentTriggerOf(code),
-          requestId,
-          precedingRequestId,
-          artifact: { kind: "failed", error: captured.kind === "failed" ? captured.error : "Capture was coalesced." },
-        };
-  const failure: RuntimeFailure = {
-    ...(sup.activity?.active.find((scope) => scope.owner.actionId)?.owner.actionId
-      ? { actionId: sup.activity.active.find((scope) => scope.owner.actionId)!.owner.actionId! } : {}),
-    code,
-    observedAt,
-    message: `${message} Failure observed at ${observedAt}; ${restartSentence(restart)}`,
-    incident,
-    activity: sup.activity,
-    restart,
+
+  const parts: SupervisorParts = {
+    sup,
+    pending,
+    links,
+    fail: (code, message) => failRuntime(parts, code, message),
+    startChild: () => startRuntimeChild(parts),
   };
-  for (const entry of pending) {
-    pending.delete(entry); // Its upstream error below is ours, not a second failure of the restarted runtime.
-    entry.upstream.destroy();
-    answerFailure(entry.response, entry.id, failure);
-  }
-  console.error(`[minecraft-supervisor] ${JSON.stringify(failure)}`);
-  restartOrStayFailed(sup, failure, startChild);
+
+  const app = createMcpExpressApp({ host: options.host, allowedHosts: ["127.0.0.1", "localhost", "[::1]"] });
+  app.use((request, response) => routeSupervisorRequest(parts, request, response));
+  const server = createServer(app);
+  // Actions and SSE have natural lifetimes; only lost event-loop liveness is timed.
+  server.requestTimeout = 0;
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, options.host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  parts.startChild();
+  const watchdog = startWatchdog(sup, parts.fail);
+  const close = () => (closing ??= stopSupervisor(parts, server, watchdog));
+  /** A session to the runtime over its IPC channel, for the brain's MCP client; refused while the runtime is not `ready`. */
+  const openLink = async (): Promise<Transport> => {
+    if (sup.runtime.kind !== "ready") throw new Error(linkRefusal(sup.runtime));
+    const link = links.open();
+    if (link === null) throw new Error("[RUNTIME_EXITED] the runtime's IPC channel is closed; its failure is being recorded: try again shortly.");
+    return link;
+  };
+  return {
+    server,
+    openLink,
+    get child(): RuntimeChild { return sup.child!; },
+    /** For the supervisor process's own unhandled rejections (the runtime's arrive over IPC). */
+    reportProcessFault: (fault: ProcessFault) => reportProcessFault(sup, fault, "supervisor"),
+    close,
+    [Symbol.asyncDispose]: close,
+  };
 }
 
 /** Starts the runtime child; a handler ignores any child but the current one (a killed one still exits later). */
-function spawnRuntimeChild(sup: SupervisorState, fail: FailRuntime): void {
-  const { options } = sup;
-  const freezePipe = options.freezePipe ?? true;
-  const started = (options.spawnRuntime ?? spawnRealRuntime)(options.executable, options.args, freezePipe);
+function startRuntimeChild(parts: SupervisorParts): void {
+  const { sup, links } = parts;
+  const freezePipe = sup.options.freezePipe ?? true;
+  const started = (sup.options.spawnRuntime ?? spawnRealRuntime)(sup.options.executable, sup.options.args, freezePipe);
   sup.child = started;
-  started.on("message", (raw: unknown) => handleRuntimeMessage(sup, started, raw));
+  links.attach(ipcChannelOf(started));
+  started.on("message", (raw: unknown) => {
+    // Link frames of the current, ready child go to their link; everything else is the runtime's own report.
+    if (started === sup.child && sup.runtime.kind === "ready" && links.route(raw)) return;
+    handleRuntimeMessage(sup, started, raw);
+  });
   started.once("error", (error) => {
-    if (started === sup.child) void fail("RUNTIME_EXITED", error.message);
+    if (started === sup.child) void parts.fail("RUNTIME_EXITED", error.message);
   });
   const finishFreeze = freezePipe && started.freeze
     ? readFreezePipe(started.freeze, () => started === sup.child, (event) => applyFreezeEvent(sup, event))
@@ -301,7 +192,7 @@ function spawnRuntimeChild(sup: SupervisorState, fail: FailRuntime): void {
       if (started !== sup.child) return;
       // The failure captures its rows now: a last line the kill cut short is counted before that, not after.
       finishFreeze();
-      void fail("RUNTIME_EXITED", `Runtime exited: code=${code}, signal=${signal}.`);
+      void parts.fail("RUNTIME_EXITED", `Runtime exited: code=${code}, signal=${signal}.`);
     };
     // The exit event can come before the pipe's last bytes: the failure waits for them (bounded) to carry its freeze record.
     if (freezePipe && started.freeze) afterFreezePipeDrained(started.freeze, (ms, fire) => sup.clock.after(ms, fire), failExited);
@@ -309,28 +200,41 @@ function spawnRuntimeChild(sup: SupervisorState, fail: FailRuntime): void {
   });
 }
 
-/** Binds the public server on the configured host and port. */
-async function listenOn(server: Server, options: McpSupervisorOptions): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.port, options.host, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
+/** A freeze-pipe line of the current runtime: a record is the failure's `freeze` and a row; an unreadable line is a row. */
+function applyFreezeEvent(sup: SupervisorState, event: FreezePipeEvent): void {
+  if (event.kind === "record") {
+    sup.freeze = event.record;
+    sup.recorder.record("freeze_record", { record: event.record });
+    return;
+  }
+  sup.recorder.record("freeze_record_unreadable", { reason: event.reason, text: event.text });
 }
 
-/** Closes the supervisor: stops the watchdog and the runtime (SIGTERM, then SIGKILL after the grace), then the server. */
-async function stopSupervisor(
-  sup: SupervisorState,
-  pending: Set<PendingRequest>,
-  server: Server,
-  stopWatchdog: () => void,
-): Promise<void> {
+/** The link's view of a child's channel; a child without one (a test fixture) answers every write with an error. */
+function ipcChannelOf(child: RuntimeChild): IpcChannel {
+  return {
+    get connected() {
+      return child.connected;
+    },
+    send: (message, callback) => {
+      if (child.send === undefined) {
+        callback?.(new Error("the runtime child has no IPC channel"));
+        return false;
+      }
+      return child.send(message, callback);
+    },
+    on: (event, listener) => child.on(event, listener),
+    off: (event, listener) => child.off(event, listener),
+  };
+}
+
+/** Stops the supervisor: links closed, the child asked to end (SIGKILL after the grace), calls in flight cut, HTTP closed, incidents flushed. */
+async function stopSupervisor(parts: SupervisorParts, server: HttpServer, watchdog: () => void): Promise<void> {
+  const { sup, pending, links } = parts;
   sup.stopping = true;
-  stopWatchdog();
-  // A start-up retry that has not spawned yet is cancelled: a closed supervisor spawns nothing.
-  cancelStartRetry(sup);
+  links.closeAll();
+  watchdog();
+  sup.restartTimer?.();
   if (sup.child?.pid !== undefined && sup.child.exitCode === null && sup.child.signalCode === null) {
     const stopped = new Promise<void>((resolve) => sup.child!.once("exit", () => resolve()));
     sup.child.kill("SIGTERM");
@@ -352,34 +256,6 @@ async function stopSupervisor(
   await sup.recorder.flush();
 }
 
-/** Public HTTP stays outside the bot's event loop, including pending MCP SSE replies. */
-export async function startMcpSupervisor(options: McpSupervisorOptions) {
-  // Docker binds all container interfaces; Compose restricts the published port to host loopback.
-  if (!["127.0.0.1", "localhost", "::1", "0.0.0.0"].includes(options.host)) throw new Error("MCP must bind to loopback or 0.0.0.0 for container port forwarding.");
-  const pending = new Set<PendingRequest>();
-  const sup = newSupervisorState(options, options.clock ?? realClock);
-  const startChild = () => spawnRuntimeChild(sup, fail);
-  const fail: FailRuntime = (code, message) => failRuntime(sup, pending, startChild, code, message);
-  const app = createMcpExpressApp({ host: options.host, allowedHosts: ["127.0.0.1", "localhost", "[::1]"] });
-  app.use((request, response) => routeSupervisorRequest(sup, pending, fail, request, response));
-  const server = createServer(app);
-  // Actions and SSE have natural lifetimes; only lost event-loop liveness is timed.
-  server.requestTimeout = 0;
-  await listenOn(server, options);
-  startChild();
-  const watchdog = startWatchdog(sup, fail);
-  let closing: Promise<void> | null = null;
-  const close = () => (closing ??= stopSupervisor(sup, pending, server, watchdog));
-  return {
-    server,
-    get child(): RuntimeChild { return sup.child!; },
-    /** For the supervisor process's own unhandled rejections (the runtime's arrive over IPC). */
-    reportProcessFault: (fault: ProcessFault) => reportProcessFault(sup, fault, "supervisor"),
-    close,
-    [Symbol.asyncDispose]: close,
-  };
-}
-
 /**
  * Every `heartbeatMs` (default {@link RUNTIME_HEARTBEAT_MS}), declares the runtime unresponsive once its silence passes
  * the deadline of its state (starting or ready).
@@ -391,6 +267,8 @@ function startWatchdog(sup: SupervisorState, fail: (code: ObservedFailureCode, m
     const now = sup.clock.now();
     sup.watchdogDelayMs = Math.max(0, now - sup.lastWatchdogTick - heartbeatMs);
     sup.lastWatchdogTick = now;
+    sup.tickDelays.push({ at: now, delayMs: sup.watchdogDelayMs });
+    while (sup.tickDelays[0]!.at < now - TICK_HISTORY_MS) sup.tickDelays.shift();
     // A watchdog that missed its own liveness window cannot attribute that
     // gap to the child. Resume observation before judging it; queued IPC and
     // a child recovering from the same scheduling pause get a full window.
@@ -402,8 +280,8 @@ function startWatchdog(sup: SupervisorState, fail: (code: ObservedFailureCode, m
         heartbeatAgeMs: now - sup.lastHeartbeat,
       });
     }
-    // A start-up retry waits for its spawn: the child that died has no heartbeat to judge.
-    if (sup.pendingStart !== null) return;
+    // A restart waits for its spawn: the child that died has no heartbeat to judge.
+    if (sup.restartTimer !== null) return;
     const age = now - Math.max(sup.lastHeartbeat, sup.observationResumedAt);
     if (age >= deadlineMs)
       void fail(
@@ -434,81 +312,15 @@ function handleRuntimeMessage(sup: SupervisorState, from: RuntimeChild, raw: unk
     sup.startFailures = 0;
     // Ready shows a live loop; the shorter deadline counts from here, not from the last start-up heartbeat.
     sup.lastHeartbeat = sup.clock.now();
+    sup.streak = readyAgain(sup.streak, sup.lastHeartbeat);
+    if (sup.streak.attempts > 0) printSupervisorLine(sup, { event: "runtime_ready", observedAt: new Date().toISOString(), attempt: sup.streak.attempts });
   }
 }
 
-/** A freeze-pipe line of the current runtime: a record is the failure's `freeze` and a row; an unreadable line is a row. */
-function applyFreezeEvent(sup: SupervisorState, event: FreezePipeEvent): void {
-  if (event.kind === "record") {
-    sup.freeze = event.record;
-    sup.recorder.record("freeze_record", { record: event.record });
-    return;
-  }
-  sup.recorder.record("freeze_record_unreadable", { reason: event.reason, text: event.text });
-}
-
-/** After a failure: a restart is spawned now, after its start-up delay, or the supervisor stays failed with that failure. */
-function restartOrStayFailed(sup: SupervisorState, failure: RuntimeFailure, startChild: () => void): void {
-  const { restart } = failure;
-  if (sup.stopping || restart.next === "none") {
-    sup.runtime = { kind: "failed", failure };
-    return;
-  }
-  if (restart.delayMs > 0) {
-    // The dead child stays as `sup.child` until the retry spawns; the watchdog waits (see `pendingStart`).
-    sup.runtime = { kind: "starting" };
-    sup.pendingStart = sup.clock.after(restart.delayMs, () => {
-      sup.pendingStart = null;
-      if (!sup.stopping) startAgain(sup, failure, startChild);
-    });
-    return;
-  }
-  startAgain(sup, failure, startChild);
-}
-
-/** Spawns the runtime again for a decided restart; a spawn that throws leaves the supervisor failed, not `failing`. */
-function startAgain(sup: SupervisorState, failure: RuntimeFailure, startChild: () => void): void {
-  const now = sup.clock.now();
-  if (failure.restart.after === "stall") sup.restartTimes.push(now);
-  sup.recorder.record("runtime_restarted", { after: failure.code, previousPid: sup.child?.pid, restart: failure.restart });
-  sup.runtime = { kind: "starting" };
-  sup.lastHeartbeat = now;
-  sup.observationResumedAt = now;
-  sup.heartbeat = null;
-  sup.activity = null;
-  sup.freeze = null;
-  try {
-    startChild();
-  } catch (cause) {
-    // A spawn that throws must not leave the supervisor `failing` (it would answer 503 for ever) nor reject into `fail`'s caller.
-    stayFailedAfterRestartFailed(sup, failure, cause);
-  }
-}
-
-/** The restart itself failed: the supervisor stays failed and every later call is answered with why the runtime is not back. */
-function stayFailedAfterRestartFailed(sup: SupervisorState, failure: RuntimeFailure, cause: unknown): void {
-  const observedAt = new Date().toISOString();
-  const reason = cause instanceof Error ? cause.message : String(cause);
-  const restartFailure: RuntimeFailure = {
-    ...failure,
-    code: "RUNTIME_RESTART_FAILED",
-    observedAt,
-    message: `Starting the runtime again after ${failure.code} failed: ${reason}. Failure observed at ${observedAt}; [RUNTIME_STOPPED] the runtime will not be started again. Restart the host.`,
-    restart: { ...failure.restart, next: "none" },
-  };
-  sup.recorder.record("runtime_restart_failed", { after: failure.code, reason });
-  sup.runtime = { kind: "failed", failure: restartFailure };
-  console.error(`[minecraft-supervisor] ${JSON.stringify(restartFailure)}`);
-}
-
-/** The request an incident belongs to: the one running in the runtime's last activity, else the one that just closed. */
-function requestContextOf(activity: RuntimeActivity | null): { requestId: number | null; precedingRequestId: number | null } {
-  const requestId = activity?.active.find((scope) => scope.owner.requestId != null)?.owner.requestId ?? null;
-  return { requestId, precedingRequestId: requestId === null ? (activity?.precedingRequestId ?? null) : null };
-}
-
-function incidentTriggerOf(code: ObservedFailureCode): "runtime_unresponsive" | "runtime_exited" {
-  return code === "RUNTIME_UNRESPONSIVE" ? "runtime_unresponsive" : "runtime_exited";
+/** Why a link cannot be opened now: the saved failure, or that the runtime is not up yet. */
+function linkRefusal(runtime: Exclude<RuntimeState, { kind: "ready" }>): string {
+  if (runtime.kind === "failed") return `[${runtime.failure.code}] ${runtime.failure.message}`;
+  return `[RUNTIME_STARTING] the runtime is starting${runtime.kind === "failing" ? " again after a failure it is recording" : ""}: open the link again shortly.`;
 }
 
 /**

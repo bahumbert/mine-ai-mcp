@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import { SqlBotData } from "../../bot-data/index.js";
 import { frontierStartOperation } from "../../bot-data/operations/frontier.js";
 import { attachSessionFrontier } from "../../runtime/frontier.js";
-import { holdBotDataRuns } from "../../test-support/bot-data.js";
+import { holdBotDataRuns, recordChunk } from "../../test-support/bot-data.js";
 import {
   completedNavigation,
   explorerBot,
@@ -243,15 +243,7 @@ test("explores with botData and populates nearestFrontier from frontier_navigati
   });
   t.after(() => data.close());
 
-  data.transaction((database) => {
-    database
-      .prepare(
-        `INSERT INTO frontier_chunks (
-          chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction, is_frontier
-        ) VALUES ('overworld|3|0', 'overworld', 3, 0, '2026-08-21T00:00:00.000Z', '2026-08-21T00:00:01.000Z', 0, 1)`,
-      )
-      .run();
-  });
+  await recordChunk(data, { chunkX: 3, chunkZ: 0, firstSeenAt: "2026-08-21T00:00:00.000Z", scannedAt: "2026-08-21T00:00:01.000Z" });
 
   const frontier = frontierFixture();
   const { bot } = explorerBot();

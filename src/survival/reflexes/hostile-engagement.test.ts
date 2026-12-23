@@ -24,6 +24,7 @@ import type { HostileScene } from "./hostile-scene.js";
 import { ThreatChains } from "../state/threat-chains.js";
 import { RequestStalls } from "../state/request-stall.js";
 import { CoverObligations } from "../state/cover-obligation.js";
+import { FoeMarks } from "../state/foe-marks.js";
 import {
   ARROW_DAMAGE, ARROW_FLIGHT_MS, died, encounterReceipts, evadeReceipt, hostile, landed,
   occupiedHideJourney, recordedEncounters, reflexFixture, sealedCells, seeThroughShelter, standoffScene, standoffSceneOn,
@@ -615,7 +616,7 @@ const refusals = (events: readonly NavigationEvent[]) => events.filter((event) =
 function coverSightAt(world: WorldView, cell: BlockPosition, shooter: EntityBody, size: Omit<EntityBody, "position">) {
   let loaded = [cell.y, cell.y + 1].every((y) => world.blockAt(cell.x, y, cell.z).kind === "loaded");
   const ray = worldViewRaycaster((x, y, z) => {
-    const boxes = obstaclesOf(world.blockAt(x, y, z));
+    const boxes = obstaclesOf(world.blockAt(x, y, z), x, z);
     if (boxes === null) loaded = false;
     return boxes;
   });
@@ -862,7 +863,7 @@ function goalReflex(rate: number, entities: Record<number, FakeEntitySpec>, metA
     for (;;) {
       await fixture.clock.sleep(GOAL_READ_TICKS * 1_000 / rate);
       if (signal.aborted) { end("cancelled"); return { ...died(targetId), kind: "cancelled" }; }
-      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "target_lost" }; }
+      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "goal_met" }; }
       if (fixture.bot.time.age - from >= GOAL_FIGHT_TICKS) {
         fixture.entities.remove(targetId);
         end("died");
@@ -1022,7 +1023,7 @@ function stallReflex(rate: number, target: FakeEntitySpec) {
       await fixture.clock.sleep(GOAL_READ_TICKS * 1_000 / rate);
       const elapsed = fixture.bot.time.age - from;
       if (signal.aborted) { end("cancelled"); return { ...died(targetId), kind: "cancelled" }; }
-      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "target_lost" }; }
+      if (options?.satisfied?.()) { end("target_lost"); return { ...died(targetId), kind: "goal_met" }; }
       if (elapsed >= ceiling) { fixture.entities.remove(targetId); end("died"); return died(targetId); }
       if (elapsed >= (marked + 1) * STALL_PROGRESS_EVERY_TICKS) { marked++; fixture.combat.hurt(targetId, null, 1); }
     }
@@ -1126,4 +1127,45 @@ for (const ticksPerSecond of [20, 10]) test(`a stance change cancels a live figh
   assert.equal(after.filter((receipt) => receipt.policyRevision === admitted).length, 1, "no second receipt under the admitted revision");
   for (const receipt of after.slice(1)) assert.equal(receipt.policyRevision, changed, "a later response names the revision then current");
   for (const event of ["physicsTick", "time", "entityGone"]) assert.equal(added(event), 0, event);
+});
+
+/** The reflex beside the marked player Kevin (id 7, 2 blocks off), the targets it engaged and the evidence of its claims. */
+function besideMarkedPlayer(ticksPerSecond: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const installed = clock.install();
+  const engaged: number[] = [];
+  const foes = new FoeMarks();
+  foes.mark("Kevin");
+  const fixture = reflexFixture(
+    async (targetId) => { engaged.push(targetId); return died(targetId); },
+    undefined,
+    { clock, server: { ticksPerSecond }, foes, entities: { 7: { name: "player", username: "Kevin", position: new Vec3(2, 64, 0) } } },
+  );
+  const claims: string[] = [];
+  const dangers: { id: number; confirmedAttacker: boolean }[][] = [];
+  fixture.driver.onTransition((event) => {
+    if (event.kind === "claim") claims.push(JSON.stringify(event.evidence));
+    if (event.kind === "danger") dangers.push((event.evidence as { danger: { threats?: { id: number; confirmedAttacker: boolean }[] } | null }).danger?.threats ?? []);
+  });
+  const close = async () => {
+    try { await fixture.observer[Symbol.asyncDispose](); }
+    finally { fixture.data.close(); installed[Symbol.dispose](); }
+  };
+  return { ...fixture, engaged, claims, dangers, close };
+}
+
+// The 400 silent server ticks and the answered hit are one case: a reflex that cannot sense at all would pass the silence alone.
+for (const rate of [20, 10]) test(`a marked player starts no reflex for 400 server ticks, and their hit is answered by one (${rate} tps)`, async () => {
+  const scene = besideMarkedPlayer(rate);
+  try {
+    const age = scene.bot.time.age;
+    await scene.clock.advance((400 * 1000) / rate + 50);
+    assert.ok(scene.bot.time.age - age >= 400, `${scene.bot.time.age - age} server ticks of world age`);
+    assert.deepEqual([scene.claims, scene.engaged, scene.recorded()], [[], [], []], "a mark alone starts nothing");
+    scene.combat.hurtBot(2, 7, undefined, "player_attack");
+    await scene.clock.advance(500);
+    assert.match(scene.claims[0] ?? "", /"response":"fight"/, "claimed");
+    assert.ok(scene.dangers.flat().some((threat) => threat.id === 7 && threat.confirmedAttacker), "with their entity among the threats");
+    assert.equal(scene.engaged[0], 7, "and fought back");
+  } finally { await scene.close(); }
 });

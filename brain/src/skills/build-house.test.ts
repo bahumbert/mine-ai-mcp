@@ -3,18 +3,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { describeStep, stepSchema } from "../actions.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
+import { buildStepIn } from "../carried-now-note.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
+import { houseBox } from "../building/house-site.ts";
+import { planTemplate } from "../building/plan.ts";
+import { templateFor } from "../building/templates.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { houseBox } from "./build-house.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
 import { plotBox } from "../../../src/world/plots.ts";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../../src/survival/policy/contract.ts";
 import type { KnownContainer, ProtectedArea } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from "../testing.ts";
-import { contextFor, GLASS_RECIPES, builds, refusedBuild } from "./skill-fixtures.test.ts";
+import { contextFor, GLASS_RECIPES, MEDIEVAL_SMALL_RECORD, SIGNED_TEMPLATES, STEVE_IN_OVERWORLD, builds, refusedBuild } from "./skill-fixtures.test.ts";
 
 /** A small medieval house at door 0 64 2 facing north, temporary in wall and roof, as `build` remembers it. */
 const TEMPORARY_HOUSE: KnownPlace = {
@@ -48,7 +50,7 @@ test("a roof of another wood is built with its stairs and can then be improved",
   assert.deepEqual(places.at(-1)?.house?.materials, {});
 });
 
-test("an interrupted house rechecks part 1 and keeps its saved materials and shapes despite a conflicting resume choice", async () => {
+test("an interrupted house goes on from the first part of its stage and keeps its saved materials and shapes despite a conflicting resume choice", async () => {
   for (const row of [
     { materials: {}, inventory: SMALL_MEDIEVAL, shapes: undefined, next: undefined, block: "spruce_stairs" },
     { materials: { roof: "oak_planks" }, inventory: OAK_BILL, shapes: OAK_ROOF, next: { roof: "dirt" }, block: "oak_stairs" },
@@ -67,12 +69,12 @@ test("an interrupted house rechecks part 1 and keeps its saved materials and sha
     assert.match(first.status === "failed" ? first.detail : "", /stopped at part 3\/\d+/u);
     assert.deepEqual(building.unfinished?.materials, row.materials);
     assert.deepEqual(building.unfinished?.shapes, row.shapes);
-    const firstPart = builds(runtime)[0]!.blocks;
+    const sentBefore = builds(runtime).map((call) => call.blocks);
     runtime.submitted.length = 0;
     runtime.submit = submit;
     const second = await runStep({ skill: "build", structure: "house", size: "small", materials: row.next }, context);
     assert.equal(second.status, "done", JSON.stringify(second));
-    assert.deepEqual(builds(runtime)[0]!.blocks, firstPart, "the resume rechecks part 1");
+    assert.ok(sentBefore.some((part) => JSON.stringify(part) === JSON.stringify(builds(runtime)[0]!.blocks)), "the resume goes on from the first part of its stage, a part sent before");
     const blocks = builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name));
     assert.ok(blocks.includes(row.block));
     if (row.next !== undefined) assert.ok(!blocks.includes("spruce_stairs"));
@@ -94,6 +96,8 @@ test("a pre-a3 unfinished house resumes with full blocks", async () => {
 // A resumed house says what it resumed (spec D5): the saved materials, and that the step's were not used.
 const RESUMED_SITE = { kind: "small medieval house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" as const }, part: 2, prepared: true };
 const SAVED_CLAUSE = "; resumed your unfinished small medieval house with its saved materials (foundation dirt, wall oak_log)";
+/** The small medieval house's blocks with the saved materials' too: a staged build asks each stage's blocks before it builds it. */
+const WITH_SAVED_MATERIALS = [...SMALL_MEDIEVAL.map((stack) => (stack.name === "oak_log" ? { ...stack, count: 64 } : stack)), { name: "dirt", count: 64 }];
 
 function resumingContext(runtime: FakeRuntime, materials: Record<string, string> | undefined): SkillContext {
   const building = { unfinished: { ...RESUMED_SITE, ...(materials !== undefined && { materials }) } as UnfinishedHouse };
@@ -102,7 +106,7 @@ function resumingContext(runtime: FakeRuntime, materials: Record<string, string>
 
 test("a resumed house with saved materials says so, and that the step's materials were not used", async () => {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  runtime.snapshot = { ...runtime.snapshot, inventory: WITH_SAVED_MATERIALS };
   const saved = { foundation: "dirt", wall: "oak_log" };
   const map = await runStep({ skill: "build", structure: "house", size: "small", materials: { foundation: "cobblestone" } }, resumingContext(runtime, saved));
   assert.equal(map.status, "done", JSON.stringify(map));
@@ -118,7 +122,7 @@ test("a resumed house with saved materials says so, and that the step's material
 
 test("a resumed house whose step names only its saved materials does not say they were not used", async () => {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  runtime.snapshot = { ...runtime.snapshot, inventory: WITH_SAVED_MATERIALS };
   const saved = { foundation: "dirt", wall: "oak_log" };
   const same = await runStep({ skill: "build", structure: "house", size: "small", materials: { foundation: "dirt", wall: "oak_log" } }, resumingContext(runtime, saved));
   assert.equal(same.status, "done", JSON.stringify(same));
@@ -141,7 +145,7 @@ test("a resumed house with no saved materials says it resumed, without naming ma
 
 test("a resumed house whose part fails says it resumed in the failed detail", async () => {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  runtime.snapshot = { ...runtime.snapshot, inventory: WITH_SAVED_MATERIALS };
   runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, resumingContext(runtime, { foundation: "dirt", wall: "oak_log" }));
   assert.equal(result.status, "failed", JSON.stringify(result));
@@ -155,7 +159,7 @@ test("a resumed house given coordinates whose site walk fails says it resumed in
   const step = stepSchema.parse({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 2 });
   const result = await runStep(step, resumingContext(runtime, { foundation: "dirt", wall: "oak_log" }));
   assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(failedDetail(result), /^could not reach the site of a small medieval house at x=0 y=64 z=2: \[NAVIGATION_NO_PATH\] no path to 0 64 2; resumed your unfinished/u);
+  assert.match(failedDetail(result), /^could not reach the site of a small medieval house at x=0 y=64 z=2: \[NAVIGATION_NO_PATH\] no path to 0 64 2; \{.*\} tries again; resumed your unfinished/u);
   assert.ok(failedDetail(result).endsWith(SAVED_CLAUSE), failedDetail(result));
 });
 
@@ -167,18 +171,24 @@ test("a new house says nothing about resuming", async () => {
   assert.doesNotMatch(result.detail ?? "", /resumed/u);
 });
 
-test("a build names only its missing style or substitute items and the fetch step before touching the world", async () => {
-  for (const row of [
-    { inventory: [{ name: "oak_planks", count: 30 }, { name: "cobblestone", count: 64 }], materials: undefined, missing: "42 spruce_stairs, 6 oak_planks, 24 oak_log, 7 spruce_slab, 3 glass_pane, 1 oak_door", bill: ["spruce_stairs", "oak_planks", "oak_log", "cobblestone", "spruce_slab", "glass_pane", "oak_door"] },
-    { inventory: SMALL_MEDIEVAL.filter((stack) => stack.name !== "spruce_slab"), materials: undefined, missing: "7 spruce_slab", bill: ["spruce_stairs", "oak_planks", "oak_log", "cobblestone", "spruce_slab", "glass_pane", "oak_door"] },
-    { inventory: [...SMALL_MEDIEVAL.filter((stack) => !["spruce_stairs", "spruce_slab"].includes(stack.name)), { name: "oak_planks", count: 49 }], materials: { roof: "oak_planks" }, missing: "42 oak_stairs, 7 oak_slab", bill: ["oak_stairs", "oak_planks", "oak_log", "cobblestone", "oak_slab", "glass_pane", "oak_door"] },
-  ]) {
-    const runtime = new FakeRuntime();
-    runtime.snapshot = { ...runtime.snapshot, inventory: row.inventory };
-    const result = await runStep({ skill: "build", structure: "house", size: "small", materials: row.materials }, contextFor(runtime, { style: "medieval" }));
-    assert.deepEqual(result.status === "failed" ? { ...result, bill: result.bill?.map(({ item }) => item) } : result, { status: "failed", detail: `missing ${row.missing} for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again`, bill: row.bill });
-    assert.equal(runtime.submitted.length, 0);
-  }
+test("a build refused for its first stage's blocks carries the whole house's bill, so a full inventory keeps every block of it (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval" }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.deepEqual(result.status === "failed" ? result.bill?.map(({ item }) => item) : [], ["spruce_stairs", "oak_planks", "oak_log", "cobblestone", "spruce_slab", "glass_pane", "oak_door"]);
+  assert.equal(runtime.submitted.length, 0);
+});
+
+test("a build names the substitute items a stage still misses, as the fetch step, before touching its blocks", async () => {
+  // The roof of another wood asks its own stairs and slabs (the shipped template's are spruce): named at the stage that holds them.
+  const inventory = [...SMALL_MEDIEVAL.filter((stack) => !["spruce_stairs", "spruce_slab"].includes(stack.name)), { name: "oak_planks", count: 49 }];
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory };
+  const result = await runStep({ skill: "build", structure: "house", size: "small", materials: { roof: "oak_planks" } }, contextFor(runtime, { style: "medieval" }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /the walls \(stage 2\) needs 14 oak_stairs: fetch exactly the missing items with get_items, then \{"skill":"build"/u);
+  assert.ok(builds(runtime).length > 0 && builds(runtime).length < 4, "only the first stage's parts were sent");
 });
 
 test("a house is built behind the bot in batches facing the requester, the door hung last", async () => {
@@ -190,7 +200,7 @@ test("a house is built behind the bot in batches facing the requester, the door 
     inventory: SMALL_MEDIEVAL,
     players: [{ username: "Steve", position: { x: 8, y: 64, z: 1 } }],
   };
-  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { requester: "steve", style: "unknown-style", remember: (place) => places.push(place) }));
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { requester: "steve", style: "unknown-style", templates: SIGNED_TEMPLATES, remember: (place) => places.push(place) }));
   assert.equal(result.status, "done");
   assert.equal(result.status === "done" && result.built, true, "a built house takes ground (plan 2026-12-22-one-farm-per-order a2 Task a2-4)");
   assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at x=-2 y=64 z=0 facing east; no claim sign yet:/u);
@@ -222,9 +232,10 @@ test("building again resumes an unfinished house at the same site and part, with
   runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
   const context = contextFor(runtime, { style: "medieval", building });
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+: .*; building it again resumes it there$/u);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+: .*; \{"skill":"build","template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
   // Back near the site (get_items walks back to where it started), it resumes there.
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: [{ name: "oak_door", count: 1 }] };
+  // The stage it stopped in is billed again (nothing of it stands in the fake world): the blocks are carried.
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(second.status, "done");
   const calls = builds(runtime);
@@ -239,12 +250,12 @@ test("one refused cell keeps the unfinished house and records the cell (run 13 r
   runtime.failNext.build_structure = refusedBuild([{ x: 1, y: 64, z: 1, detail: "route timed out" }]);
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building }));
   const detail = first.status === "failed" ? first.detail : "";
-  assert.match(detail, /resumes it there$/u);
+  assert.match(detail, /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
   assert.doesNotMatch(detail, /build somewhere else/u);
   assert.ok(building.unfinished !== null, "the house is kept");
   assert.deepEqual(building.unfinished.refused, [{ x: 1, y: 64, z: 1 }], "with the cell that was refused");
-  // Resumed, the cell is built this time: the house is done.
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  // Resumed, the cell is built this time: the house is done (the stage it stopped in is billed again: its blocks are carried).
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
   assert.equal((await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building }))).status, "done");
   assert.equal(building.unfinished, null);
 });
@@ -261,7 +272,7 @@ test("a cell refused again on the resume gives the house up (live 2026-10-14: Os
   runtime.failNext.build_structure = refusal;
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   const detail = second.status === "failed" ? second.detail : "";
-  assert.doesNotMatch(detail, /resumes it there/u);
+  assert.doesNotMatch(detail, /\} resumes it$/u);
   assert.match(detail, /would be refused at the same cell: build somewhere else/u);
   assert.equal(building.unfinished, null, "the site is given up, so the next build picks another");
 });
@@ -288,7 +299,7 @@ test("an entity standing in the cell does not give the house up", async () => {
     result: refusedBuild([{ x: 1, y: 64, z: 1, detail: "cow stands in the cell", cause: "entity" }]).result,
   };
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.match(first.status === "failed" ? first.detail : "", /resumes it there$/u);
+  assert.match(first.status === "failed" ? first.detail : "", /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u);
   assert.ok(building.unfinished !== null);
   // The bot itself in the cell is not a refusal at all.
   runtime.failNext.build_structure = {
@@ -305,12 +316,12 @@ test("the same entity in the cell twice keeps the house; the same policy refusal
   const building = { unfinished: null as UnfinishedHouse | null };
   const context = contextFor(runtime, { style: "medieval", building });
   const cow = refusedBuild([{ x: 1, y: 64, z: 1, detail: "cow stands in the cell", cause: "entity" }]);
-  for (const _ of [1, 2]) {
+  // The first step's own house is named in its step (no record yet when it started); the resumed one reads its record.
+  // The second build resumes the house, so its detail ends with the resumed clause (spec D5).
+  for (const step of [/"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+,"own":true\} resumes it$/u, /"template":"medieval-small","x":-?\d+,"y":64,"z":-?\d+\} resumes it; resumed your unfinished small medieval house$/u]) {
     runtime.failNext.build_structure = cow;
     const detail = await runStep({ skill: "build", structure: "house", size: "small" }, context).then((result) => (result.status === "failed" ? result.detail : ""));
-    // The first build starts the house (no resumed clause); the second resumes it, so its detail ends with the clause (spec D5).
-    const tail = _ === 1 ? "" : "; resumed your unfinished small medieval house";
-    assert.ok(detail.endsWith(`resumes it there${tail}`), detail);
+    assert.match(detail, step);
     assert.ok(building.unfinished !== null, "kept after the entity refusal");
   }
   for (const cause of ["route", "placement"]) {
@@ -579,7 +590,7 @@ function improveHomeContext(runtime: FakeRuntime, extra: Partial<SkillContext> =
   return contextFor(runtime, { style: "medieval", self: "Ayla", ownHouse: () => memory.houseToImprove(), remember: (place) => memory.learnPlace(place), home: () => memory.home, setHome: (home) => memory.setHome(home), ...extra });
 }
 
-const MEDIEVAL_BOX = houseBox(planHouse(styleOrDefault("medieval"), "small", RESUMED_SITE.site, {}, {}, []).batches.flat());
+const MEDIEVAL_BOX = houseBox(planTemplate(templateFor("medieval-small")!, RESUMED_SITE.site).batches.flat());
 
 // The stop table (B3): a new house and a resumed one, each stopped while preparing, at the claim sign and after part 1.
 // Each leaves the plot and box it should, and the next build of the same house works from there.
@@ -721,7 +732,7 @@ test("a throw when the finished house is remembered keeps its plot and box", asy
 test("a stop on the last part records a part fewer than the house has, so a resume checks the last part again", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
-  const parts = planHouse(styleOrDefault("medieval"), "small", RESUMED_SITE.site, {}, {}, []).batches.length;
+  const parts = planTemplate(templateFor("medieval-small")!, RESUMED_SITE.site).batches.length;
   const controller = new AbortController();
   let placed = 0;
   runtime.succeedEffects.build_structure = () => {
@@ -802,13 +813,13 @@ test("a house levels its site first, keeps what earlier parts built, and checks 
   runtime.world.set("-4,64,0", "grass_block");
   runtime.world.set("-5,63,1", "air");
   const facts: string[] = [];
-  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { requester: "steve", style: "medieval", progress: (fact) => facts.push(fact) }));
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { requester: "steve", style: "medieval", templates: SIGNED_TEMPLATES, progress: (fact) => facts.push(fact) }));
   assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
   // What it starts doing and why, at each phase change, for the character to say.
   assert.equal(facts[0], "leveling the site of a small medieval house: digging what stands above it");
   assert.match(facts[1] ?? "", /^building a small medieval house, part 1\/\d+$/u);
   assert.ok(facts.includes("checking every block of a small medieval house is right"));
-  const calls = builds(runtime) as { blocks: { x: number; y: number; z: number; block_name: string }[]; keep?: { x: number; y: number; z: number }[] }[];
+  const calls = builds(runtime) as { blocks: { x: number; y: number; z: number; block_name: string }[]; keep?: { x: number; y: number; z: number }[]; keep_region?: number }[];
   // The bump is dug before any block of the house; the hole is left to the floor that goes there.
   assert.deepEqual(calls[0]!.blocks, [{ x: -4, y: 64, z: 0, block_name: "air" }]);
   assert.ok(!calls.flatMap((call) => call.blocks).some((cell) => cell.block_name === "dirt"));
@@ -816,9 +827,11 @@ test("a house levels its site first, keeps what earlier parts built, and checks 
   const half = house.length / 2;
   assert.equal(house.length % 2, 0);
   const claimCells = [{ x: -1, y: 64, z: 1 }, { x: -1, y: 63, z: 1 }];
+  // Every house call names the house's protected region: the runtime keeps the earlier parts by its bounds, so no call lists them.
+  const houseRegion = runtime.areas.find((area) => area.owner === "self")!.regionId;
+  assert.ok(house.every((call) => call.keep_region === houseRegion), "every house call names the house's region");
   assert.deepEqual(house[0]!.keep, claimCells, "the first part keeps the claim cells");
-  const firstPart = house[0]!.blocks.filter((cell) => cell.block_name !== "air").map(({ x, y, z }) => ({ x, y, z }));
-  assert.deepEqual(house[1]!.keep, [...claimCells, ...firstPart], "the second part keeps the claim and first part");
+  assert.deepEqual(house[1]!.keep, claimCells, "the second part keeps the claim cells: the region keeps the first part");
   assert.ok(house.slice(half).every((call) => JSON.stringify(call.keep) === JSON.stringify(claimCells)), "the final check keeps the claim cells");
   assert.deepEqual(house.slice(half).map((call) => call.blocks), house.slice(0, half).map((call) => call.blocks));
 });
@@ -859,7 +872,7 @@ test("a site that could not be leveled is leveled again by the next build, befor
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(first.status, "failed");
   assert.match(first.status === "failed" ? first.detail : "", /^could not prepare the site of a small medieval house: leveling stopped at 1\/1: \[BUILD_STOPPED\]/u);
-  assert.deepEqual(building.unfinished, { kind: "small medieval house", site: { door: { x: -2, y: 64, z: 0 }, facing: "east" }, part: 0, prepared: false, materials: {}, owner: "steve", dimension: "minecraft:overworld" });
+  assert.deepEqual(building.unfinished, { ...MEDIEVAL_SMALL_RECORD, site: { door: { x: -2, y: 64, z: 0 }, facing: "east" }, part: 0, prepared: false, materials: {}, ...STEVE_IN_OVERWORLD });
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(second.status, "done");
   assert.deepEqual(builds(runtime)[1]!.blocks, [{ x: -4, y: 64, z: 0, block_name: "air" }], "the site is leveled again first");
@@ -874,7 +887,34 @@ test("a house at given coordinates has its door there and is built from in front
   assert.equal(result.status, "done");
   assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at x=20 y=64 z=4 facing south/u);
   // In front of the door (south of it, toward Steve), clear of the house.
-  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 20, y: 64, z: 6, range: 1 });
+  const { keep_items: kept, ...walk } = runtime.submitted.find((call) => call.tool === "navigate")!.input;
+  assert.deepEqual(walk, { x: 20, y: 64, z: 6, range: 1 });
+  assert.deepEqual([...(kept as string[])].sort(), SMALL_MEDIEVAL.map((stack) => stack.name).sort(), "the walk keeps the house's bill");
+});
+
+// T7 (plan 2026-11-29-build-engine-stages-order-registry-a1): the step chooses its facing.
+test("a house with a facing is built facing it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 30.5, y: 64, z: 30.5 }, inventory: SMALL_MEDIEVAL, players: [{ username: "Steve", position: { x: 40, y: 64, z: 4 } }] };
+  const building = { unfinished: null };
+  const result = await runStep(stepSchema.parse({ skill: "build", x: 20, y: 64, z: 4, facing: "west" }), contextFor(runtime, { requester: "steve", style: "medieval", building }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^built a small medieval house, door at x=20 y=64 z=4 facing west/u, "Steve stands east, the step says west: the step wins");
+  // The door faces the opposite way of the site (the door looks out of the house), as the house with the site facing east has it.
+  const door = builds(runtime).flatMap((call) => call.blocks).find((cell) => cell.block_name === "oak_door" && cell.y === 64);
+  assert.equal(door?.facing, "east", "the door cell faces east");
+  const { keep_items: _kept, ...walk } = runtime.submitted.find((call) => call.tool === "navigate")!.input;
+  assert.deepEqual(walk, { x: 18, y: 64, z: 4, range: 1 }, "the builder starts west of the door, in front of it");
+});
+
+test("the repeat of a house refused for blocks keeps its facing", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [] };
+  const result = await runStep(stepSchema.parse({ skill: "build", facing: "west" }), contextFor(runtime, { style: "medieval", building: { unfinished: null } }));
+  assert.equal(result.status, "failed");
+  const step = stepSchema.parse(JSON.parse(buildStepIn(result.status === "failed" ? result.detail : "") ?? "null"));
+  assert.equal(step.skill === "build" ? step.facing : undefined, "west");
 });
 
 test("sent to a remote known site that the walk cannot reach, build fails with the site's coordinates, leaves nothing behind, and the next build there is not stuck", async () => {
@@ -888,7 +928,7 @@ test("sent to a remote known site that the walk cannot reach, build fails with t
   runtime.failNext.navigate = { error: "[NAVIGATION_NO_PATH] no path to 258 64 7" };
   const stranded = await clock.settle(runStep(step, context), 10_000);
   assert.equal(stranded.status, "failed");
-  assert.match(stranded.status === "failed" ? stranded.detail : "", /^could not reach the site of a small medieval house at x=258 y=64 z=5: \[NAVIGATION_NO_PATH\] no path to 258 64 7$/u);
+  assert.match(stranded.status === "failed" ? stranded.detail : "", /^could not reach the site of a small medieval house at x=258 y=64 z=5: \[NAVIGATION_NO_PATH\] no path to 258 64 7; \{.*\} tries again$/u);
   assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "protect_region" || tool === "build_structure"), [], "no area protected and no block placed before the walk");
   // The next build at the same coordinates starts from the same state: the walk is asked again and the house is built.
   runtime.walkOnNavigate = true;
@@ -923,7 +963,7 @@ test("a new house over a protected area is refused before anything is protected,
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /^the site of a small medieval house \(door at x=-?\d+ y=64 z=-?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door \d+ blocks [a-z-]+, at x=(-?\d+) y=64 z=(-?\d+): build there with those coordinates/u);
+  assert.match(detail, /^the site of a small medieval house \(door at x=-?\d+ y=64 z=-?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door \d+ blocks [a-z-]+ of this one's door, at x=(-?\d+) y=64 z=(-?\d+): build there with those coordinates/u);
   assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
   assert.deepEqual(runtime.areas, [old]);
 
@@ -952,6 +992,38 @@ test("a new house whose site cannot be prepared does not keep its site protected
   assert.match(result.status === "failed" ? result.detail : "", /^could not prepare the site of a small medieval house.*that unfinished house is given up/u);
   assert.deepEqual(runtime.areas.map((area) => area.label), ["Tom's garden"], "the house's own box released");
   // Live 2026-10-07: an unfinished house over another protected area was offered again and again.
+  assert.equal(building.unfinished, null);
+});
+
+// Plan 2026-11-29-build-engine-stages-order-registry-a3 T19: the wall texts of the build step (build-house.ts :78 and :309).
+const WALL_STEP = stepSchema.parse({ skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" });
+
+test("a wall short of its blocks, with an unfinished house elsewhere, says this would be a new wall here", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  const house: UnfinishedHouse = { kind: "small medieval house", template: "medieval-small", structure: "house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" }, part: 1, prepared: true, materials: {}, owner: "Ayla", dimension: "minecraft:overworld" };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: house };
+  const result = await runStep(WALL_STEP, contextFor(runtime, { building, requester: "Steve" }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /; this would be a new wall here: your unfinished small medieval house for Ayla is /u, detail);
+  assert.match(detail, /a new wall here leaves it untracked/u, detail);
+});
+
+test("a new wall whose site cannot be prepared is given up in a wall's words, and its record is forgotten", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 41 }] };
+  // Tom's garden is protected over the wall's site once the wall's own area is: preparing the site then fails as an overlap.
+  const protect = runtime.protectRegion.bind(runtime);
+  runtime.protectRegion = async (request) => {
+    const outcome = await protect(request);
+    if (outcome.status === "succeeded" && !request.label.startsWith("leveling")) runtime.areas.push({ ...outcome.area, regionId: 99, label: "Tom's garden", owner: "Tom" });
+    return outcome;
+  };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const result = await runStep(WALL_STEP, contextFor(runtime, { building }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /^could not prepare the site of a stone wall.*that unfinished wall is given up/u);
   assert.equal(building.unfinished, null);
 });
 
@@ -990,9 +1062,16 @@ test("a house ordered for yourself is your own house: remembered as own, with no
 
 test('{"skill":"build","own":true} parses and is described as for yourself', () => {
   const step = stepSchema.parse({ skill: "build", own: true });
-  assert.deepEqual(step, { skill: "build", structure: "house", size: "small", own: true });
+  assert.deepEqual(step, { skill: "build", structure: "house", own: true });
   assert.match(describeStep(step), /^build a small house for yourself$/u);
   assert.doesNotMatch(describeStep(stepSchema.parse({ skill: "build" })), /yourself/u);
+});
+
+// Its usage line: actions.test.ts "the build line lists the own family's house ids...".
+test("build accepts ignore_claims, a boolean, absent by default", () => {
+  assert.equal("ignore_claims" in stepSchema.parse({ skill: "build" }), false);
+  assert.equal((stepSchema.parse({ skill: "build", ignore_claims: true }) as { ignore_claims?: boolean }).ignore_claims, true);
+  assert.equal(stepSchema.safeParse({ skill: "build", ignore_claims: "yes" }).success, false);
 });
 
 test("materials the game refuses are named before anything is protected or sent", async () => {
@@ -1002,9 +1081,9 @@ test("materials the game refuses are named before anything is protected or sent"
   const result = await runStep({ skill: "build", structure: "house", size: "small", materials: { wall: "stone_blok", roof: "oak_stairs", door: "dirt" } }, contextFor(runtime, { style: "medieval" }));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /wall: stone_blok is no block id \(your style uses oak_planks\)/u);
-  assert.match(detail, /roof: oak_stairs is not a full block \(your style uses spruce_planks\)/u);
-  assert.match(detail, /door: dirt is not a door \(your style uses oak_door\)/u);
+  assert.match(detail, /wall: stone_blok is no block id \(this house uses oak_planks\)/u);
+  assert.match(detail, /roof: oak_stairs is not a full block \(this house uses spruce_planks\)/u);
+  assert.match(detail, /door: dirt is not a door \(this house uses oak_door\)/u);
   assert.equal(runtime.submitted.length, 0);
 });
 
@@ -1027,6 +1106,25 @@ test("improving a house not carried the blocks for names only what is missing", 
   assert.equal(runtime.submitted.length, 0);
 });
 
+test("a house whose region the runtime refuses is kept, and its next build names the region protected again (plan 2026-11-29-build-scale T3 next action)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  const building = { unfinished: null as UnfinishedHouse | null };
+  runtime.failNext.build_structure = { error: "[BUILD_KEEP_REGION] There is no protected region #1 of this bot in this dimension; protect the site first or leave keep_region out." };
+  const first = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building }));
+  assert.equal(first.status, "failed");
+  assert.match(first.status === "failed" ? first.detail : "", /\[BUILD_KEEP_REGION\]/u);
+  assert.ok(building.unfinished !== null, "the house is kept to be resumed");
+  runtime.submitted.length = 0;
+  const second = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building }));
+  assert.equal(second.status, "done", second.status === "failed" ? second.detail : "");
+  // The house box, not the home plot that holds it (level 6 reserves the plot first).
+  const region = runtime.areas.find((area) => area.owner === "self" && area.plot === undefined)!.regionId;
+  const calls = builds(runtime) as { keep_region?: number }[];
+  assert.ok(calls.length > 0 && calls.every((call) => call.keep_region === region), "every call of the next build names the region protected again");
+  assert.equal(building.unfinished, null);
+});
+
 test("improving the walls sends the style's blocks for them, remembers the roof as still temporary, then the roof finishes it", async () => {
   const places: KnownPlace[] = [];
   const runtime = new FakeRuntime();
@@ -1037,6 +1135,8 @@ test("improving the walls sends the style's blocks for them, remembers the roof 
   assert.deepEqual(walls, { status: "done", detail: "improved your small medieval house: wall now oak_planks; still temporary: roof dirt" });
   const sent = builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name));
   assert.ok(sent.includes("oak_planks") && sent.includes("dirt") && !sent.includes("spruce_stairs"), "the roof is still dirt");
+  const wallsRegion = runtime.areas.find((area) => area.owner === "self")!.regionId;
+  assert.ok((builds(runtime) as { keep_region?: number }[]).every((call) => call.keep_region === wallsRegion), "every improve call names the region improve_house protected");
   assert.deepEqual(places.at(-1)!.house?.materials, { roof: "dirt" });
   assert.equal(places.at(-1)!.name, TEMPORARY_HOUSE.name);
   runtime.submitted.length = 0;
@@ -1061,6 +1161,24 @@ test("resuming a house after a restart is not refused over her own earlier box: 
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, { ...contextFor(runtime, { style: "medieval", building: restarted }), self: "self" });
   assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
+});
+
+test("an unfinished house whose site another bot's area now overlaps is given up at leveling (plan 2026-11-25-sign-claims-a3 T14)", async () => {
+  // Live 2026-11-26 (Ayla 127-139, Bruno 380-392): the runtime's leveling refusal kept the house, and it was resumed again and again.
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building, self: "Bruno" }));
+  const house = building.unfinished!;
+  runtime.areas = [];
+  runtime.peers = [{ regionId: -1, holder: "Ayla", owner: "Ayla", label: "small rustic house", min: { x: house.site.door.x - 2, y: 60, z: house.site.door.z - 2 }, max: { x: house.site.door.x + 2, y: 80, z: house.site.door.z + 2 } }];
+  const restarted = { unfinished: { ...house, part: 0, prepared: false } };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: restarted, self: "Bruno" }));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /overlaps protected area "small rustic house" of another bot \(held by "Ayla", owner "Ayla"\)/u);
+  assert.match(detail, /that unfinished house is given up/u);
+  assert.equal(restarted.unfinished, null, "the next build picks a new site (new-site.test.ts: a site inside another bot's area names the nearest clear one)");
 });
 
 test("the house's materials are not scaffolding while it is built, and the list is put back after, also when the build stops", async () => {
@@ -1098,7 +1216,7 @@ test("Ayla's case: her small medieval house with parts 1 to 5 standing and what 
   const site = { door, facing: "north" as const };
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: -531.5, y: 73, z: 178.5 }, inventory: AYLA_AT_THE_STOP, policy: { revision: "r1", digStraightDown: false, scaffoldBlocks: DEFAULT_SCAFFOLD_BLOCKS } };
-  const { batches } = planHouse(styleOrDefault("medieval"), "small", site);
+  const { batches } = planTemplate(templateFor("medieval-small")!, site);
   const key = (cell: { x: number; y: number; z: number }) => `${cell.x},${cell.y},${cell.z}`;
   const later = new Set(batches.slice(5).flat().map(key));
   for (const cell of batches.slice(0, 5).flat()) if (!later.has(key(cell))) runtime.world.set(key(cell), cell.block);
@@ -1121,7 +1239,10 @@ test("Ayla's case: her small medieval house with parts 1 to 5 standing and what 
     assert.ok(found !== undefined, `precondition: ${label} is sent`);
     return found.scaffold;
   };
-  assert.ok(!listedAt("part 1/9").includes("cobblestone"), "the check of part 1 is sent with cobblestone off the list: 16 carried, the house places 16");
+  // A resumed house goes on at the first part of the stage that was cut (main's stages: part 5 opens the roof), so part 1,
+  // whose check level 6 sent with cobblestone off the list (16 carried, 16 to place), is no longer sent.
+  assert.ok(sent.every((send) => !/part [1-4]\/9$/u.test(send.part)), "no part of a stage that stands is sent again");
+  assert.deepEqual(listedAt("part 5/9"), DEFAULT_SCAFFOLD_BLOCKS, "the first part sent is sent with the whole list: one cobblestone is still to place of 16 carried");
   assert.deepEqual(listedAt("part 6/9"), DEFAULT_SCAFFOLD_BLOCKS, "part 6 is sent with the whole list: one cobblestone is still to place of 16 carried");
   assert.deepEqual(runtime.snapshot.policy?.scaffoldBlocks, DEFAULT_SCAFFOLD_BLOCKS);
   assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "cobblestone")?.count, 15, "the doorstep took the one");
@@ -1144,7 +1265,7 @@ test("a house stopped at part 6 with too few spare blocks to climb with names th
   const context = contextFor(runtime, { style: "medieval", building, progress });
   const stopped = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(stopped.status, "failed", JSON.stringify(stopped));
-  assert.match(stopped.detail, /stopped at part 6\/9.*; you carry too few spare blocks to climb with: get_items 12 dirt; building it again resumes it there$/u);
+  assert.match(stopped.detail, /stopped at part 6\/9.*; you carry too few spare blocks to climb with: get_items 12 dirt; \{"skill":"build".*\} resumes it$/u);
   runtime.addItem("dirt", 12);
   const done = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(done.status, "done", JSON.stringify(done));
@@ -1227,7 +1348,10 @@ test("a list of blocks builds a temporary house of full blocks", async () => {
 
 test("a listed door is not needed: the style's door goes in the bill, a carried one is hung", async () => {
   const missing = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"] }, contextFor(listRuntime([{ name: "cobblestone", count: 140 }]), { style: "medieval" }));
-  assert.deepEqual(missing, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again", bill: [{ item: "cobblestone", count: 125 }, { item: "oak_door", count: 1 }] });
+  // The door is a cell of the last stage: the stages before it are built, and the finish asks for the style's door (staged build).
+  assert.equal(missing.status, "done", JSON.stringify(missing));
+  assert.match(missing.status === "done" ? missing.detail : "", /^stages 1-3 of 4 of the small medieval house are built \(door at 0 64 2\): the finish \(stage 4\) needs 1 oak_door: fetch exactly the missing items with get_items, then /u);
+  assert.equal(missing.status === "done" ? missing.goesOn : undefined, "stage 3");
   const spruce = listRuntime([{ name: "cobblestone", count: 140 }, { name: "spruce_door", count: 1 }]);
   const places: KnownPlace[] = [];
   const done = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"], own: true }, contextFor(spruce, { style: "medieval", remember: (next) => places.push(next) }));
@@ -1241,8 +1365,10 @@ test("a carried iron door is no door of the house: the style's door is asked for
   // The game tags the iron door `doors` but not `mob_interactable_doors`: nothing but redstone opens it.
   runtime.blockTags = { ...runtime.blockTags, iron_door: ["doors"] };
   const result = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"] }, contextFor(runtime, { style: "medieval" }));
-  assert.deepEqual(result, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again", bill: [{ item: "cobblestone", count: 125 }, { item: "oak_door", count: 1 }] });
-  assert.equal(runtime.submitted.length, 0, "nothing is placed");
+  // The door is a cell of the last stage: the finish asks for the style's oak door, and the iron door is never placed.
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /the finish \(stage 4\) needs 1 oak_door: fetch exactly the missing items with get_items, then /u);
+  assert.ok(!builds(runtime).flatMap((call) => call.blocks).some((cell) => cell.block_name === "iron_door"), "the iron door is not hung");
 });
 
 test("a listed falling or non-full block is refused", async () => {
@@ -1272,12 +1398,18 @@ test("a resumed list house keeps its plain roles", async () => {
   const first = await runStep({ skill: "build", structure: "house", size: "small", materials: ["oak_planks"] }, context);
   assert.match(first.status === "failed" ? first.detail : "", /stopped at part 3\/\d+/u);
   assert.deepEqual(building.unfinished?.plainRoles, STRUCTURAL_ROLES, "the style's own blocks are plain too");
-  const firstPart = builds(runtime)[0]!.blocks;
+  // The part the resume must start at: the first part of the stage the record names, read from the staged plan the record was made from.
+  const stopped = building.unfinished!;
+  const plan = planTemplate(templateFor(stopped.template!)!, stopped.site, stopped.materials, stopped.shapes, stopped.plainRoles);
+  const stageFirst = plan.stages[stopped.stage!]!.first;
+  assert.ok(stageFirst < stopped.part, "the first run stopped past the first part of its stage, so a restart at the stopped part or at part 1 would differ");
+  const partsBefore = builds(runtime).map((call) => JSON.stringify(call.blocks));
   runtime.submitted.length = 0;
   runtime.submit = submit;
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.equal(second.status, "done", JSON.stringify(second));
-  assert.deepEqual(builds(runtime)[0]!.blocks, firstPart, "the resume rechecks part 1 with the same full blocks");
+  assert.equal(JSON.stringify(builds(runtime)[0]!.blocks), partsBefore[stageFirst], "the resume goes on from the first part of its stage with the same full blocks");
+  assert.notEqual(partsBefore[stageFirst], partsBefore[0], "that part is not part 1");
   const names = new Set(builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name)));
   assert.deepEqual([...names].sort(), ["air", "oak_door", "oak_planks"], "no stairs, slabs or logs on the way");
   assert.equal(building.unfinished, null);
@@ -1286,9 +1418,12 @@ test("a resumed list house keeps its plain roles", async () => {
 /** The shipped wording of the ready step in a refusal (bench `.agent/bench/replay-l6fix.ts` arm `house ready`, 13 of 42 calls built from a list against 0 of 42). */
 const READY_LEAD = "; or now, a temporary house from the full blocks you carry: ";
 const READY_TRAIL = " (improve_house swaps in your style's blocks later)";
-const REFUSAL_TAIL = "(the rest is carried): fetch exactly the missing items with get_items, then build again";
-/** What a small medieval house still lacks with 200 cobblestone and `planks` oak planks carried (the foundation's 16 are covered). */
-const medievalMissing = (planks: number) => `42 spruce_stairs, ${planks} oak_planks, 24 oak_log, 7 spruce_slab, 3 glass_pane`;
+/**
+ * The refusal of the first stage of a small own house of `style` (the build is staged: only what stage 1, the floor, takes is asked for)
+ * with `missing` lacking, the step to repeat at `where` (its door, `x y z`); the ready step and `it also takes` come after it.
+ */
+const stageOneRefusal = (missing: string, style = "medieval", where = { x: 0, y: 64, z: 2 }) =>
+  `missing ${missing} for stage 1 of 4 (floor) of a small ${style} house (the rest is carried): fetch exactly the missing items with get_items, then ${JSON.stringify({ skill: "build", template: `${style}-small`, ...where, own: true })} again; or build that stage from blocks you carry with "materials", or choose another house`;
 
 /** The game's sign recipe, as `claim-sign.test.ts` and `claim-visit.test.ts` fake it: 6 planks and a stick make 3 signs. */
 const SIGN_INPUTS = [{ name: "oak_planks", count: 6 }, { name: "stick", count: 1 }];
@@ -1313,7 +1448,7 @@ const AYLA = { self: "Ayla" };
 test("a refusal for a small own house names the temporary house the carried blocks build, and what it also takes", async () => {
   const runtime = readyRuntime(SIGN_INPUTS);
   const refused = await runStep(OWN_SMALL, contextFor(runtime, { style: "medieval", ...AYLA }));
-  assert.equal(failedDetail(refused), `missing ${medievalMissing(30)}, 1 oak_door, 1 oak_sign for a small medieval house ${REFUSAL_TAIL}${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}; it also takes 1 oak_door, 1 oak_sign`);
+  assert.equal(failedDetail(refused), `${stageOneRefusal("3 oak_planks, 1 oak_sign")}${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}; it also takes 1 oak_door, 1 oak_sign`);
   assert.equal(runtime.submitted.length, 0, "nothing is placed");
   // The refusal's bill names the sign it asks for, so a full inventory keeps that sign (plan 2026-12-22-house-climb-and-bill Task 1).
   assert.ok(refused.status === "failed" && refused.bill?.some(({ item, count }) => item === "oak_sign" && count === 1), `the bill lists the sign: ${JSON.stringify(refused)}`);
@@ -1326,13 +1461,14 @@ test("the ready step names no door or sign the persona carries, and no door when
   const oakDoor = { name: "oak_door", count: 1 };
   for (const row of [
     // A japanese persona carrying an oak door: its own spruce door is still in the bill, the clause names no door to fetch.
-    { style: "japanese", carry: [oakDoor, ...SIGN_INPUTS], takes: "; it also takes 1 oak_sign", billHas: "1 spruce_door" },
+    // (The door is a cell of the last stage: the refusal names the first stage's planks, the clause alone names the door.)
+    { style: "japanese", carry: [oakDoor, ...SIGN_INPUTS], takes: "; it also takes 1 oak_sign", billHas: "9 spruce_planks, 1 oak_sign for" },
     // The style's door and a sign carried: nothing else to fetch.
-    { style: "medieval", carry: [oakDoor, SIGN], takes: "", billHas: `${medievalMissing(36)} for` },
+    { style: "medieval", carry: [oakDoor, SIGN], takes: "", billHas: "missing 9 oak_planks for" },
     // The sign alone is carried: only the door.
-    { style: "medieval", carry: [SIGN], takes: "; it also takes 1 oak_door", billHas: `${medievalMissing(36)}, 1 oak_door for` },
+    { style: "medieval", carry: [SIGN], takes: "; it also takes 1 oak_door", billHas: "missing 9 oak_planks for" },
     // No sign carried and none craftable (the sign family is empty): the door only, no sign named.
-    { style: "medieval", carry: [oakDoor], takes: "", billHas: `${medievalMissing(36)} for`, noSignFamily: true },
+    { style: "medieval", carry: [oakDoor], takes: "", billHas: "missing 9 oak_planks for", noSignFamily: true },
   ]) {
     const runtime = readyRuntime(row.carry);
     if (row.noSignFamily) runtime.itemFamilies = {};
@@ -1346,23 +1482,23 @@ test("a failed read of the sign or of the block kinds never blocks the refusal: 
   const signless = readyRuntime();
   signless.itemFamily = async () => { throw new Error("the item registry is unreachable"); };
   const noSign = failedDetail(await runStep(OWN_SMALL, contextFor(signless, { style: "medieval", ...AYLA })));
-  assert.equal(noSign, `missing ${medievalMissing(36)}, 1 oak_door for a small medieval house ${REFUSAL_TAIL}${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}; it also takes 1 oak_door`);
+  assert.equal(noSign, `${stageOneRefusal("9 oak_planks")}${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}; it also takes 1 oak_door`);
   const kindless = readyRuntime(SIGN_INPUTS);
   kindless.blockKinds = async () => { throw new Error("the block kinds are unreachable"); };
   const today = failedDetail(await runStep(OWN_SMALL, contextFor(kindless, { style: "medieval", ...AYLA })));
-  assert.equal(today, `missing ${medievalMissing(30)}, 1 oak_door, 1 oak_sign for a small medieval house ${REFUSAL_TAIL}`);
+  assert.equal(today, stageOneRefusal("3 oak_planks, 1 oak_sign"));
 });
 
 test("a refusal short only of the door and the sign, of a medium house, of a requester's house, or with no covering blocks is today's text", async () => {
   // A list step short only of the door and the sign: no ready clause.
   const listed = failedDetail(await runStep({ ...OWN_SMALL, materials: ["cobblestone"] }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA })));
-  assert.equal(listed, `missing 1 oak_door, 1 oak_sign for a small medieval house ${REFUSAL_TAIL}`);
+  assert.ok(listed.startsWith("missing 1 oak_sign for stage 1 of 4 (floor) of a small medieval house (the rest is carried)") && !listed.includes("temporary house") && !listed.includes("it also takes"), listed);
   // A medium house: the bench measured the small one only.
   const medium = failedDetail(await runStep({ ...OWN_SMALL, size: "medium" }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA })));
   assert.ok(medium.startsWith("missing ") && !medium.includes("temporary house") && !medium.includes("it also takes"), medium);
   // A house ordered by a player is theirs, not a temporary house of the bot's own.
   const ordered = failedDetail(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA, requester: "steve" })));
-  assert.ok(ordered.startsWith(`missing ${medievalMissing(30)}`) && !ordered.includes("temporary house"), ordered);
+  assert.ok(ordered.startsWith("missing 3 oak_planks, 1 oak_sign for stage 1 of 4 (floor)") && !ordered.includes("temporary house"), ordered);
   // The boundary of the bill: 124 of the 125 cells still refuse, 125 covers (5 take the same branch, `materials.test.ts` asserts them).
   for (const [count, offered] of [[124, false], [125, true]] as const) {
     const runtime = readyRuntime([SIGN]);
@@ -1471,7 +1607,7 @@ test("the answer on her own house is today's text for every other overlap", asyn
   assert.ok(today(await askOverArea([{ ...area, owner: "Tom" }], [place]), "owned by Tom"));
   // Her house's area and another one over the same site.
   const both = await askOverArea([area, { ...area, regionId: 13, label: "Tom's garden", owner: "Tom" }], [place]);
-  assert.ok(both.includes("#12 'small medieval house' (yours: leveling would dig it up), #13 'Tom's garden' (owned by Tom)") && both.includes("; the nearest site clear of them"), both);
+  assert.ok(both.includes("#12 'small medieval house' (yours: leveling would dig it up); protected area #13 'Tom's garden' (owned by Tom)") && both.includes("; the nearest site clear of them"), both);
   // A house asked by a player is not her house to keep.
   assert.ok(today(await askOverArea([area], [place], { skill: "build", structure: "house", size: "small" }, { requester: "steve" }), "yours: leveling would dig it up"));
 });
@@ -1633,9 +1769,10 @@ test("a build keeps a chest of hers inside the house, a resumed build too", asyn
   const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
   assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+/u);
   // Back near the site (get_items walks back to where it started), it resumes there.
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: [{ name: "oak_door", count: 1 }] };
+  // The stage it stopped in is billed again (nothing of it stands in the fake world): the blocks are carried.
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
   const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
-  assert.equal(second.status, "done");
+  assert.equal(second.status, "done", JSON.stringify(second));
   assert.ok(builds(runtime).length > 2);
   assert.deepEqual(builds(runtime).flatMap((call) => call.blocks).filter((cell) => sameAt(cell, inside)), []);
 });

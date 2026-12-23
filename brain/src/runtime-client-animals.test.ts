@@ -20,7 +20,7 @@ function replying(data: Record<string, unknown>, seen: { name?: string; argument
 test("viewAnimals sends the box and margin, and keeps the groups and loaded flag", async () => {
   const seen: { name?: string; arguments?: Record<string, unknown> } = {};
   const groups = [{ name: "cow", age: "adult", inside: 2, near: 0 }, { name: "cow", age: "young", inside: 1, near: 1 }];
-  const read = await McpBotRuntime.over(replying({ status: "succeeded", loaded: false, groups }, seen)).viewAnimals(min, max, 1);
+  const read = await McpBotRuntime.over(replying({ status: "succeeded", loaded: false, groups }, seen), "Ayla").viewAnimals(min, max, 1);
   assert.deepEqual(read, { loaded: false, groups });
   assert.equal(seen.name, "view_animals");
   assert.deepEqual(seen.arguments?.min, min);
@@ -31,11 +31,11 @@ test("viewAnimals sends the box and margin, and keeps the groups and loaded flag
 test("viewAnimals throws a read that did not finish, with the runtime's words", async () => {
   for (const status of ["failed", "partial", "cancelled"]) {
     const client = replying({ status, error: "[VIEW_ANIMALS_TOO_LARGE] The box is too big." }, {});
-    await assert.rejects(McpBotRuntime.over(client).viewAnimals(min, max, 0), /VIEW_ANIMALS_TOO_LARGE/u);
+    await assert.rejects(McpBotRuntime.over(client, "Ayla").viewAnimals(min, max, 0), /VIEW_ANIMALS_TOO_LARGE/u);
   }
 });
 
 test("viewAnimals refuses a succeeded read with an unknown age", async () => {
   const client = replying({ status: "succeeded", loaded: true, groups: [{ name: "cow", age: "grown", inside: 1, near: 0 }] }, {});
-  await assert.rejects(McpBotRuntime.over(client).viewAnimals(min, max, 0));
+  await assert.rejects(McpBotRuntime.over(client, "Ayla").viewAnimals(min, max, 0));
 });

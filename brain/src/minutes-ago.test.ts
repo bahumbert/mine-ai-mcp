@@ -20,3 +20,12 @@ test("minutesAgo says just now under a minute (and for a record from the future)
   ];
   assert.deepEqual(said.map(([record]) => minutesAgo(record)), said.map(([, expected]) => expected));
 });
+
+const before = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+test("minutesAgo says just now, minutes, then hours, and tolerates a bad date", () => {
+  assert.equal(minutesAgo(before(0)), "just now");
+  assert.equal(minutesAgo(before(14)), "14 min ago");
+  assert.equal(minutesAgo(before(180)), "3 h ago");
+  assert.equal(minutesAgo("not a date"), "some time ago");
+});

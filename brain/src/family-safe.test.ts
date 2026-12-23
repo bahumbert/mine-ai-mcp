@@ -57,11 +57,12 @@ test("the request clause is one short line: the file's text, trimmed, with no li
   assert.equal(FAMILY_SAFE_REQUEST_CLAUSE, readFileSync(REQUEST_FILE, "utf8").trim());
 });
 
-test("on: only the chat prompts carry the request clause, once, right after `otherwise \"\".`", () => {
+test("on: only the chat prompts carry the request clause, once, at the end of the request bullet", () => {
   const persona = withSafety(true);
   for (const prompt of [chatSystemPrompt(persona, true), chatSystemPrompt(persona, false)]) {
     assert.equal(prompt.split(FAMILY_SAFE_REQUEST_CLAUSE).length, 2, "the chat prompt carries the clause once");
-    assert.ok(prompt.includes(`otherwise "". ${FAMILY_SAFE_REQUEST_CLAUSE}`), "the clause follows the request bullet's last line");
+    // The request bullet now ends with main's sentence on "stop" (it ended at `otherwise "".` in level 6).
+    assert.ok(prompt.includes(`"" when it asks only to stop. ${FAMILY_SAFE_REQUEST_CLAUSE}\n- "say":`), "the clause follows the request bullet's last line");
   }
   assert.equal(narrateSystemPrompt(persona).includes(FAMILY_SAFE_REQUEST_CLAUSE), false, "narrate has no request field");
   assert.equal(signLinesSystemPrompt(persona).includes(FAMILY_SAFE_REQUEST_CLAUSE), false, "sign has no request field");

@@ -2,22 +2,23 @@
 // one at a time. The main thread's client (`bot-data-worker.ts`) starts this file as the worker's script and keeps the
 // call queue, the death and replacement rules and close. The message shapes are shared, so they live here.
 import { type MessagePort, parentPort, workerData } from "node:worker_threads";
-import { BotDataConnection, type BotDataCommitHold } from "./bot-data-connection.js";
+import { BotDataConnection, type BotDataCommitHold, type BotDataWorldSource, type CheckpointedFile } from "./bot-data-connection.js";
 import { botDataOperationNames } from "./bot-data-operations.js";
 import { BotDataLockError, type StorageConnection, type StorageLockFailure } from "./storage-diagnostics.js";
 
-/** What a worker is started with: the file and metadata of its connection, and the commit hold seam. */
+/** What a worker is started with: the file and metadata of its connection, the world file it opens beside it, and the commit hold seam. */
 export interface BotDataWorkerData {
   readonly botDataWorker: true;
   readonly file: string;
   readonly metadata: ReadonlyMap<string, string>;
+  readonly world: BotDataWorldSource;
   readonly commitHold?: BotDataCommitHold;
 }
 
 export type WorkerInbound =
   | { readonly kind: "run"; readonly id: number; readonly op: string; readonly args: unknown }
   | { readonly kind: "close"; readonly id: number }
-  | { readonly kind: "restore-autocheckpoint"; readonly cause: string };
+  | { readonly kind: "restore-autocheckpoint"; readonly cause: string; readonly file: CheckpointedFile };
 
 export type WorkerOutbound =
   | { readonly kind: "ready"; readonly info: StorageConnection; readonly names: string[] }
@@ -41,6 +42,7 @@ function serve(port: MessagePort, data: BotDataWorkerData): void {
   let connection: BotDataConnection;
   try {
     connection = BotDataConnection.open({ kind: "persistent", file: data.file }, data.metadata, {
+      world: data.world,
       commitHold: data.commitHold,
     });
   } catch (error) {
@@ -63,7 +65,7 @@ function serve(port: MessagePort, data: BotDataWorkerData): void {
         } satisfies WorkerOutbound);
       }
     } else if (message.kind === "restore-autocheckpoint") {
-      connection.restoreAutomaticCheckpoints(message.cause);
+      connection.restoreAutomaticCheckpoints(message.cause, message.file);
     } else {
       connection.close();
       port.postMessage({ kind: "closed", id: message.id } satisfies WorkerOutbound);

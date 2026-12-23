@@ -11,6 +11,7 @@ import {
   protectRegionInputSchema,
   protectRegionOutcomes,
   protectRegionResultSchema,
+  regionResult,
   type ProtectRegionResult,
 } from "./contract.js";
 
@@ -33,7 +34,7 @@ function boxResult(outcome: ProtectOutcome): ProtectRegionResult {
   switch (outcome.kind) {
     case "created":
     case "existing":
-      return { status: "succeeded", region: outcome.region, created: outcome.kind === "created" };
+      return { status: "succeeded", region: regionResult(outcome.region), created: outcome.kind === "created" };
     case "too_large":
       return refused(protectRegionOutcomes.tooLarge(outcome.side));
     case "limit_reached":
@@ -49,7 +50,7 @@ function plotResult(outcome: PlotOutcome, plotKind: "home" | "farm" | "pen"): Pr
   switch (outcome.kind) {
     case "created":
     case "existing":
-      return { status: "succeeded", region: outcome.region, created: outcome.kind === "created" };
+      return { status: "succeeded", region: regionResult(outcome.region), created: outcome.kind === "created" };
     case "plot_overlap":
       return refused(protectRegionOutcomes.plotOverlap(
         plotKind,

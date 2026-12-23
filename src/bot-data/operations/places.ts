@@ -1,5 +1,6 @@
 // Bot-data operations for the places group: live bot status, observed signs and containers, and stronghold throws.
 // Registered by ./index.ts. Each body runs on the store's connection; its args are structured-clone data.
+import type { DatabaseSync } from "node:sqlite";
 import { defineBotDataOperation, rows } from "../bot-data-operations.js";
 import type { BotStatusSnapshot } from "../bot-status.js";
 import type { ContainerObservation } from "../container-observations.js";
@@ -84,7 +85,37 @@ export const updateBotStatusOp = defineBotDataOperation<BotStatusSnapshot, void>
   }
 });
 
+/** A claim as the sign watch computed it (`SignClaim`, world/sign-claim.ts): plain data. */
+export interface SignClaimArgs {
+  readonly owner: string;
+  readonly kind: "structure" | "area";
+  readonly pending: boolean;
+  readonly min: PlainPosition;
+  readonly max: PlainPosition;
+  readonly door: PlainPosition | null;
+}
+
+export interface SignAndClaimArgs extends SignWriteArgs {
+  /** The sign's claim, or null: the claim's removal. */
+  readonly claim: SignClaimArgs | null;
+}
+
+/** The rows a sign memory keeps, read in one operation, with the connection's `PRAGMA data_version`. */
+export interface SignMemoryRows {
+  readonly signs: SqlBotDataRow[];
+  readonly claims: SqlBotDataRow[];
+  readonly dataVersion: number;
+}
+
 export const writeSignOp = defineBotDataOperation<SignWriteArgs, void>("writeSign", (database, args) => {
+  writeSignRow(database, args);
+});
+
+/**
+ * Save an observation inside the caller's transaction, retaining attribution only for an identical observation. The
+ * lines were checked before the call (`sign-observations.ts`), so a bad side leaves the row as it was.
+ */
+function writeSignRow(database: DatabaseSync, args: SignWriteArgs): void {
   const { sign } = args;
   database.prepare(`
       INSERT INTO observed_signs (sign_key, dimension, block_x, block_y, block_z, block_name,
@@ -98,11 +129,92 @@ export const writeSignOp = defineBotDataOperation<SignWriteArgs, void>("writeSig
         observed_at = excluded.observed_at
     `).run(args.key, sign.dimension, sign.position.x, sign.position.y, sign.position.z,
       sign.block, args.frontJson, args.backJson, args.placer, args.observedAt);
+}
+
+function writeClaimRow(database: DatabaseSync, args: SignAndClaimArgs): void {
+  const { key, sign, claim, observedAt } = args;
+  if (claim === null) {
+    database.prepare("DELETE FROM observed_claims WHERE sign_key = ?").run(key);
+    return;
+  }
+  // A recomputed claim keeps when it was first seen; a new owner line is a new claim.
+  database.prepare(`
+    INSERT INTO observed_claims (sign_key, dimension, owner, kind, pending, min_x, min_y, min_z, max_x, max_y, max_z,
+      door_x, door_y, door_z, claimed_at, checked_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (sign_key) DO UPDATE SET
+      claimed_at = CASE WHEN owner = excluded.owner THEN claimed_at ELSE excluded.claimed_at END,
+      dimension = excluded.dimension, owner = excluded.owner, kind = excluded.kind, pending = excluded.pending,
+      min_x = excluded.min_x, min_y = excluded.min_y, min_z = excluded.min_z,
+      max_x = excluded.max_x, max_y = excluded.max_y, max_z = excluded.max_z,
+      door_x = excluded.door_x, door_y = excluded.door_y, door_z = excluded.door_z, checked_at = excluded.checked_at
+  `).run(key, sign.dimension, claim.owner, claim.kind, claim.pending ? 1 : 0,
+    claim.min.x, claim.min.y, claim.min.z, claim.max.x, claim.max.y, claim.max.z,
+    claim.door?.x ?? null, claim.door?.y ?? null, claim.door?.z ?? null, observedAt, observedAt);
+}
+
+/**
+ * Write a seen sign and its claim (or the claim's removal, `claim` null) in one transaction, so a crash leaves both
+ * or neither. The sign row is written as `writeSign` writes it.
+ */
+export const recordSignAndClaimOp = defineBotDataOperation<SignAndClaimArgs, void>("recordSignAndClaim", (database, args) => {
+  writeSignRow(database, args);
+  writeClaimRow(database, args);
 });
 
+/** Forget a sign and the claim it made. */
 export const forgetSignOp = defineBotDataOperation<{ readonly key: string }, void>("forgetSign", (database, args) => {
+  database.prepare("DELETE FROM observed_claims WHERE sign_key = ?").run(args.key);
   database.prepare("DELETE FROM observed_signs WHERE sign_key = ?").run(args.key);
 });
+
+const CLAIM_ROWS = `
+    SELECT claim.dimension, claim.owner, claim.kind, claim.pending, claim.min_x, claim.min_y, claim.min_z,
+      claim.max_x, claim.max_y, claim.max_z, claim.door_x, claim.door_y, claim.door_z, claim.claimed_at,
+      claim.checked_at, sign.block_x, sign.block_y, sign.block_z, sign.placed_by_bot_id
+    FROM observed_claims AS claim JOIN observed_signs AS sign USING (sign_key)
+    ORDER BY claim.sign_key
+  `;
+
+/** Every stored claim with its sign's cell and placer, in sign key order. */
+export const listClaimsOp = defineBotDataOperation<void, SqlBotDataRow[]>(
+  "listClaims",
+  (database) => rows(database, CLAIM_ROWS, []),
+  { kind: "read" },
+);
+
+/**
+ * The connection's `PRAGMA data_version`: it moves only when another connection commits to the bot file (hosts sharing
+ * one file, `--bot-data-scope shared`).
+ */
+export const dataVersionOp = defineBotDataOperation<void, number>(
+  "dataVersion",
+  (database) => readDataVersion(database),
+  { kind: "read" },
+);
+
+/** Every stored sign and claim, in sign key order. The data version is read first, so a write landing after it is seen at the next check. */
+export const readSignMemoryOp = defineBotDataOperation<void, SignMemoryRows>(
+  "readSignMemory",
+  (database) => {
+    const dataVersion = readDataVersion(database);
+    const signs = rows(
+      database,
+      `
+    SELECT sign_key, dimension, block_x, block_y, block_z, block_name, front_json, back_json, placed_by_bot_id,
+      observed_at
+    FROM observed_signs ORDER BY sign_key
+  `,
+      [],
+    );
+    return { signs, claims: rows(database, CLAIM_ROWS, []), dataVersion };
+  },
+  { kind: "read" },
+);
+
+function readDataVersion(database: DatabaseSync): number {
+  return Number(database.prepare("PRAGMA data_version").get()?.data_version);
+}
 
 export const recordContainerOp = defineBotDataOperation<
   { readonly key: string; readonly observation: ContainerObservation },

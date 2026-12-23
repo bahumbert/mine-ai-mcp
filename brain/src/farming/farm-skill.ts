@@ -1,3 +1,5 @@
+import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import { askerWay } from "../asker-words.ts";
 import { z } from "zod";
 import { blocksPlot, insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import { FARM_RANGE, type Step } from "../actions.ts";
@@ -5,19 +7,20 @@ import { describeMaterials } from "../building/blueprint.ts";
 import { tookGround } from "../chat-place.ts";
 import { levelBox, LIQUIDS } from "../building/terrain.ts";
 import { buildLevel, farmSoilTest } from "../land/build-level.ts";
-import { findPlot, plotName, type PlotWish } from "../land/places.ts";
+import { findPlot, noRoomWhy, plotName, type PlotWish } from "../land/places.ts";
 import { horizontal, ownPlots, ruleRow, sameCentre, sameDimension as inDimension, spotKey, type Plot } from "../land/plots.ts";
 import { protectBuilt, protectPlot, releasePlot } from "../land/reserve.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import type { FarmState, KnownFarm } from "../memory.ts";
-import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { BodyStopped } from "../runtime-stopped.ts";
 import { firstOfOwnSeed } from "../gathering/how-to-get.ts";
+import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, withPeerAreas } from "../protected-areas.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone, planLevelFor } from "../skills/level-zone.ts";
-import { navigateInput } from "../skills/positions.ts";
 import { answered } from "../skills/step-outcome.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
+import { houseReserve, walkKeeping } from "../walks.ts";
 import { growFarm, growthNote, whenFull } from "./farm-growth.ts";
 import { farmsIn, isPosition, keptFarmsText, NEEDS_CROP, newFarmRefusal, positionClause, takeUpFarm, tendHow, tendNamed, WALK_RANGE, type MadePlot } from "./farm-take-up.ts";
 import { cropStage, describeStage } from "./growth.ts";
@@ -158,34 +161,36 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
     if (known !== undefined) return tendKnown(context, snapshot, known, step);
   }
   const wish: PlotWish = { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) };
-  return newFarm(context, snapshot, step.crop, wish, step.size);
+  return newFarm(context, snapshot, step.crop, wish, step.size, false, step.ignore_claims);
 }
 
 /**
  * A new farm of `crop` on a new plot beside the land, at `wish` (empty: a farm plot with no note is taken up first, else the place of least work): reserved, then made.
  * The farm step makes one when it knows no farm here, and a full farm with seeds left does (`whenFull`).
+ * Others' sign claims are kept off unless `ignoreClaims` (the step's `ignore_claims`, spec 2026-11-25-sign-claims D6).
  */
-export async function newFarm(context: SkillContext, snapshot: BotSnapshot, crop: string | undefined, wish: PlotWish, asked: FarmSize | undefined, short = false): Promise<SkillResult> {
+export async function newFarm(context: SkillContext, snapshot: BotSnapshot, crop: string | undefined, wish: PlotWish, asked: FarmSize | undefined, short = false, ignoreClaims?: boolean): Promise<SkillResult> {
   // A position named as "beside" is no plot's name: a failed answer says what a new farm's place takes, and the farms of this
   // dimension, except when the farms kept are the refusal, which names them already (plan 2026-12-22-one-farm-per-order Task 1).
   const clause = wish.beside !== undefined && isPosition(wish.beside) ? positionClause(farmsIn(context.farms ?? [], snapshot.dimension)) : "";
   const refused = await newFarmRefusal(context, snapshot);
   if (refused !== null) return { status: "failed", detail: refused.farmsKept ? refused.detail : clause + refused.detail };
-  const made = await placeFarm(context, snapshot, crop, wish, asked, short);
+  const made = await placeFarm(context, snapshot, crop, wish, asked, short, ignoreClaims);
   return made.status === "failed" ? { ...made, detail: clause + made.detail } : made;
 }
 
 /** The new farm once it is not refused: its crop checked, its plot found and reserved, then made (or its own plot taken up). */
-async function placeFarm(context: SkillContext, snapshot: BotSnapshot, crop: string | undefined, wish: PlotWish, asked: FarmSize | undefined, short: boolean): Promise<SkillResult> {
+async function placeFarm(context: SkillContext, snapshot: BotSnapshot, crop: string | undefined, wish: PlotWish, asked: FarmSize | undefined, short: boolean, ignoreClaims: boolean | undefined): Promise<SkillResult> {
   if (crop === undefined) return { status: "failed", detail: NEEDS_CROP };
   // A new farm starts at the smallest size unless the step gives one (spec D2; growing it is a later step).
   const size = asked ?? FARM_SIZES[0];
-  const found = await findPlot(context, "farm", wish, (spots, land) => chooseSpot(context, spots, size, snapshot.dimension, land), short);
+  const claims = claimsToKeepOff(context, ignoreClaims);
+  const found = await findPlot(context, "farm", wish, (spots, land) => chooseSpot(context, spots, size, snapshot.dimension, land, claims), short, (inTheWay) => noRoomWhy(context.self, inTheWay, claims));
   if (context.signal.aborted) return { status: "stopped" };
   if ("refused" in found) return { status: "failed", detail: found.refused };
   // An own farm plot chosen here has no note (`findPlot` offers it first): its farm is taken up, never made over.
   const own = found.land.find((plot) => plot.kind === "farm" && sameCentre(plot.centre, found.centre));
-  return own === undefined ? makeFarm(context, snapshot, farmPlot(found.centre, size), crop, found.land) : takeUpFarm(context, own, crop, found.land, size);
+  return own === undefined ? makeFarm(context, snapshot, farmPlot(found.centre, size), crop, found.land, ignoreClaims) : takeUpFarm(context, own, crop, found.land, size);
 }
 
 /**
@@ -205,30 +210,40 @@ async function soilRowAt(runtime: SkillContext["runtime"], spot: Position): Prom
  * Any other spot gets the ground check of `chooseSite`, from its soil row, which moves the farm only to another spot of
  * the list.
  */
-async function chooseSpot(context: SkillContext, spots: readonly Position[], size: FarmSize, dimension: string, land: readonly Plot[]): Promise<{ readonly centre: Position } | { readonly refused: string }> {
+async function chooseSpot(context: SkillContext, spots: readonly Position[], size: FarmSize, dimension: string, land: readonly Plot[], claims: readonly SignClaimFact[]): Promise<{ readonly centre: Position } | { readonly refused: string }> {
   // `findPlot` offers at least one spot.
   const first = spots[0]!;
   const self = context.self ?? "";
   const areas = await context.runtime.protectedRegions();
   const ownPlot = ownPlots(areas, self, dimension).some((plot) => plot.kind === "farm" && sameCentre(plot.centre, first));
-  if (ownPlot || context.landSurvey?.judged("farm", first) === true) return { centre: first };
+  // The other bots' areas near the spot are kept clear of as her own store's rows are (plan 2026-11-25-sign-claims-a3
+  // T14); none is read while the runtime's setting for sibling files is off, and a failed read leaves the check to her own.
+  const peers = await withPeerAreas([], context.runtime, first);
+  // A counted spot another's sign claims, or another bot's area holds, is judged again, by the ground check below.
+  const firstBox = farmBox(farmPlot(first, size));
+  const counted = context.landSurvey?.judged("farm", first) === true && claimsOver(claims, firstBox).length === 0 && overlapsOf(peers, firstBox).length === 0;
+  if (ownPlot || counted) return { centre: first };
   // A held spot is not moved to: the offered ones are the spots not held, unless the first is held (then all, as before).
   const survey = context.landSurvey;
   const firstHeld = survey !== undefined && survey.heldSpot("farm", land, first);
   const offered = new Set(spots.filter((spot) => firstHeld || survey === undefined || !survey.heldSpot("farm", land, spot)).map(spotKey));
-  const blocking = areas.filter((area) => inDimension(area, dimension) && blocksPlot(ruleRow(area, dimension), self));
+  const blocking = [...areas.filter((area) => inDimension(area, dimension) && blocksPlot(ruleRow(area, dimension), self)), ...peers];
   const asked = farmPlot({ ...first, y: await soilRowAt(context.runtime, first) }, size);
   const site = await chooseSite(context.runtime, asked, context.soil, blocking, {
     // A farm box is as wide on each side of its water: its middle is the farm's.
     holds: (box) => offered.has(spotKey({ x: (box.min.x + box.max.x) / 2, y: box.min.y, z: (box.min.z + box.max.z) / 2 })),
     refusal: `no ground to farm on a place touching your land within ${SITE_RADIUS} blocks of ${first.x} ${asked.water.y + 1} ${first.z}: name another place with "beside" and "side"`,
     advice: (learned) => `name another place with "beside" and "side", on ${learned ? "ground a hoe tills" : "grass or dirt"} under the open sky`,
-  });
-  return "refusal" in site ? { refused: site.refusal } : { centre: site.plot.water };
+  }, claims);
+  if (!("refusal" in site)) return { centre: site.plot.water };
+  // Claims alone in the way are a default the step may override; with no clear plot, an order's asker hears why (T5a).
+  const claimsOnly = site.claimed !== undefined && site.overlaps === undefined;
+  const asker = context.requester && (site.claimed ?? site.overlaps) !== undefined ? `; ${askerWay(context.requester)}` : "";
+  return { refused: `${site.refusal}${claimsOnly ? ignoreClaimsClause("farm here") : ""}${asker}` };
 }
 
 /** The farm of `plot`: its items checked, the walk there, then its plot reserved and the farm made (`plot.keep`: a dry one again). */
-export async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: MadePlot, asked: string, land: readonly Plot[]): Promise<SkillResult> {
+export async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plot: MadePlot, asked: string, land: readonly Plot[], ignoreClaims?: boolean): Promise<SkillResult> {
   const planting = await plantingItem(context.runtime, asked);
   if ("failure" in planting) return { status: "failed", detail: planting.failure };
   const crop = planting.item;
@@ -255,10 +270,15 @@ export async function makeFarm(context: SkillContext, snapshot: BotSnapshot, plo
 
   if (horizontal(snapshot.position, water) > WALK_RANGE) {
     context.progress?.(`walking to the site of ${what} at ${water.x} ${water.y} ${water.z}`);
-    const there = await context.body.act("navigate", navigateInput({ x: water.x, y: water.y + 1, z: water.z }, 3), `Walk to the site of ${what}.`, { signal: context.signal });
+    // An unfinished house's blocks are kept on the way: the walk may lay a spare, never what its walls and roof still take.
+    const { keep, bill } = await houseReserve(context);
+    const there = await walkKeeping(context, { x: water.x, y: water.y + 1, z: water.z }, `Walk to the site of ${what}.`, keep, bill, 3);
     if (context.signal.aborted) return { status: "stopped" };
     if (there.status !== "succeeded") return { status: "failed", detail: `could not reach the site of ${what}: ${there.error ?? there.status}` };
   }
+  // A new farm keeps off others' claims before anything is protected or dug; one that stood before is made again.
+  const claimed = standing ? [] : claimsOver(claimsToKeepOff(context, ignoreClaims), farmBox(plot));
+  if (claimed.length > 0) return { status: "failed", detail: `the site of ${what} (middle at ${water.x} ${water.y + 1} ${water.z}) overlaps ${claimed.map(describeClaimBlocker).join("; ")}; name another place with "beside" and "side"${ignoreClaimsClause("farm here")}` };
   return withNote(await reserveAndMake(context, plot, crop, what, land, standing), planting.note);
 }
 
@@ -328,7 +348,7 @@ async function prepareAndPlant(context: SkillContext, plot: MadePlot, crop: stri
     if (middle !== undefined && middle !== "air") {
       // An air cell of build_structure, which works inside her own farm region (live 2026-10-03: collect_block refused
       // the hole there, the farm being protected before it is dug).
-      const hole = { blocks: [{ x: water.x, y: water.y, z: water.z, block_name: "air" }], remove_wrong_blocks: true };
+      const hole = { blocks: [{ x: water.x, y: water.y, z: water.z, block_name: DIG_CLEAR_BLOCK }], remove_wrong_blocks: true };
       const dug = await context.body.act("build_structure", hole, `Dig the hole for the water of ${what}.`, { signal: context.signal });
       if (context.signal.aborted) return { status: "stopped" };
       if (dug.status !== "succeeded") return { status: "failed", detail: `could not dig the water hole of ${what}: ${dug.error ?? dug.status}` };
@@ -531,13 +551,17 @@ export async function tendPlot(context: SkillContext, plot: FarmPlot, crop: stri
   // Why farmland stays empty, as the step that fixes it (live 2026-10-03: told only "4 farmland empty", the model
   // tended the farm three more times).
   const seeds = carried(snapshot, crop);
-  const empty = state.empty > 0 && seeds === 0
+  // The farm is only part planted: the same step plants the rest once the seeds are carried.
+  const more = state.empty > 0 && seeds === 0;
+  const empty = more
     ? `${state.empty} farmland empty because you carry no ${crop}: get_items ${crop} ${state.empty}, then ${tendHow(plot.water)} to plant them`
     : `${state.empty} farmland empty`;
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
   const known = made.previous !== undefined || made.standing === true;
-  return { result: stepResult({ outcome, tended, plot, crop, doneDetail, summary, known }), grown, state: after === undefined ? null : state };
+  const told = stepResult({ outcome, tended, plot, crop, doneDetail, summary, known });
+  const result = more && told.status === "done" ? { ...told, goesOn: `empty ${state.empty}` } : told;
+  return { result, grown, state: after === undefined ? null : state };
 }
 
 /** What the step result of a tend that answered is made of. */

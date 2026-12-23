@@ -9,7 +9,7 @@ export const HUNT_AGAIN_STEP = " Hunt somewhere else, or wait and hunt again.";
 /** The stop a fight that ended without a verdict on the target owes the caller. */
 export function fightStop(
   mob: string,
-  outcome: Exclude<CombatOutcome, { kind: "died" | "target_lost" }>,
+  outcome: Exclude<CombatOutcome, { kind: "died" | "target_lost" | "goal_met" }>,
   signal?: AbortSignal,
 ): string {
   switch (outcome.kind) {
@@ -26,6 +26,7 @@ export function fightStop(
     case "bot_died":
       return huntMobOutcomes.botDied(mob);
     case "cancelled":
+    case "called_off":
       signal?.throwIfAborted();
       return huntMobOutcomes.combatStopped(mob);
   }

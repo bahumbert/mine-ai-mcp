@@ -26,7 +26,7 @@ export function seesBlockFrom(
   const block = read(target.x, target.y, target.z);
   if (block.kind !== "loaded" || block.collisionShapes.length === 0) return false;
   const eye = { x: position.x, y: position.y + eyeHeight, z: position.z };
-  const ray = worldViewRaycaster((x, y, z) => obstaclesOf(read(x, y, z)));
+  const ray = worldViewRaycaster((x, y, z) => obstaclesOf(read(x, y, z), x, z));
   return visibleBlockAim(ray, eye, target, reach, block.collisionShapes) !== null;
 }
 

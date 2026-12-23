@@ -4,7 +4,7 @@
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import type { BotDataCommitHold } from "./bot-data-connection.js";
+import type { BotDataCommitHold, BotDataWorldSource, CheckpointedFile } from "./bot-data-connection.js";
 import type { BotDataWorkerData, WorkerInbound, WorkerOutbound } from "./bot-data-worker-thread.js";
 import { BotDataLockError, type StorageConnection, type StorageLockFailure } from "./storage-diagnostics.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
@@ -17,6 +17,8 @@ import { BotDataWorkerLost, lostCall, stoppedStore } from "./bot-data-worker-los
 export interface BotDataWorkerOptions {
   readonly file: string;
   readonly metadata: ReadonlyMap<string, string>;
+  /** The world file the worker opens beside the bot file, on its own thread. */
+  readonly world: BotDataWorldSource;
   readonly commitHold?: BotDataCommitHold;
   readonly closeWaitMs: number;
   readonly replacementWaitMs: number;
@@ -63,8 +65,11 @@ export class BotDataWorkerClient extends EventEmitter {
   private openWait: { resolve: () => void; reject: (error: Error) => void } | null = null;
   /** The bound of a first open or of a replacement's open: armed while the worker is not ready, cleared by every exit of that. */
   private boundTimer: unknown = null;
-  /** Why the checkpoint worker fell back, once it has: every worker, a replacement too, restores SQLite's checkpoints. */
-  private restoreCause: string | null = null;
+  /**
+   * Why a checkpoint worker fell back, once it has, per file (the bot file's, the world file's): every worker, a
+   * replacement too, restores SQLite's checkpoints of that file.
+   */
+  private readonly restoreCauses = new Map<CheckpointedFile, string>();
   private closeSettle: (() => void) | null = null;
   private closing: Promise<void> | null = null;
   /** The `replayOnReopen` calls in their first order, each with its latest args: a replacement runs them before any call. */
@@ -131,10 +136,10 @@ export class BotDataWorkerClient extends EventEmitter {
   }
 
   /** The checkpoint worker is gone: the worker restores SQLite's own checkpoints, and so does every replacement. */
-  restoreAutomaticCheckpoints(cause: string): void {
-    this.restoreCause = cause;
+  restoreAutomaticCheckpoints(cause: string, file: CheckpointedFile = "bot"): void {
+    this.restoreCauses.set(file, cause);
     if (this.phase === "running" || this.phase === "restarting") {
-      this.worker?.postMessage({ kind: "restore-autocheckpoint", cause } satisfies WorkerInbound);
+      this.worker?.postMessage({ kind: "restore-autocheckpoint", cause, file } satisfies WorkerInbound);
     }
   }
 
@@ -190,8 +195,8 @@ export class BotDataWorkerClient extends EventEmitter {
   }
 
   private spawn(): Worker {
-    const { file, metadata, commitHold } = this.options;
-    const worker = new Worker(botDataWorkerPath(), { workerData: { botDataWorker: true, file, metadata, commitHold } satisfies BotDataWorkerData });
+    const { file, metadata, world, commitHold } = this.options;
+    const worker = new Worker(botDataWorkerPath(), { workerData: { botDataWorker: true, file, metadata, world, commitHold } satisfies BotDataWorkerData });
     this.options.onWorker?.(worker);
     const handlers = {
       message: (message: WorkerOutbound) => this.receive(worker, message),
@@ -205,7 +210,9 @@ export class BotDataWorkerClient extends EventEmitter {
     this.worker = worker;
     // A replacement runs the replayed calls first: its messages are handled in order, so queued calls come after them.
     for (const [name, args] of this.replays) this.postReplay(worker, name, args);
-    if (this.restoreCause !== null) worker.postMessage({ kind: "restore-autocheckpoint", cause: this.restoreCause });
+    for (const [restored, cause] of this.restoreCauses) {
+      worker.postMessage({ kind: "restore-autocheckpoint", cause, file: restored } satisfies WorkerInbound);
+    }
     return worker;
   }
 

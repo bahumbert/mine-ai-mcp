@@ -104,7 +104,9 @@ for (const row of LEVELS) {
     context.building!.unfinished = row.outer;
     assert.equal((await runStep(BUILD, context)).status, "done");
     assert.deepEqual(context.building!.unfinished, row.kept);
-    assert.deepEqual(await recalledUnfinished(runtime), row.kept);
+    // The next brain recalls the note, except one of a house no template builds: main's recall drops that one (memory.ts
+    // `recall`, said once as no longer known); level 6 recalled it too.
+    assert.deepEqual(await recalledUnfinished(runtime), row.kept === UNKNOWN_SIZE ? null : row.kept);
   });
 }
 

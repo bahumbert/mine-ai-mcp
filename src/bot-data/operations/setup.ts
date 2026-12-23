@@ -8,7 +8,7 @@ import type { PlotRegionRequest, RegionRequest } from "../protected-regions.js";
 import type { SqlBotDataRow } from "../sql-bot-data.js";
 
 /** The columns every region read returns, in the order `protected-regions.ts` parses them. */
-const REGION_COLUMNS = "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, plot_kind, centre_x, centre_y, centre_z, land_id";
+const REGION_COLUMNS = "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, plot_kind, centre_x, centre_y, centre_z, land_id, created_by_bot_id";
 
 export interface ProtectRegionArgs {
   readonly request: RegionRequest;

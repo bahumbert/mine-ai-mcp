@@ -22,6 +22,7 @@ import { personalRespawnObservation } from "../../../actions/portal-entry/respaw
 import { caveReader } from "../../../world/cave.js";
 import { PHYSICS_TICK_WALL_MS } from "../../../utils/physics-ticks.js";
 import { huntEvidenceSchema } from "../../../actions/hunt-mob/contract.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 /**
  * How far the clock runs after the runtime closed (plan 2026-12-06-survival-test-speed T3, measured with planted faults
  * at this size and at the old 120 s): a runtime left open, or its resources left undisposed, turns the same 58 cases red
@@ -303,7 +304,7 @@ for (const terrain of ["open", "sealed", "unsupported", "missing"] as const) tes
   const h = alcove(20);
   using _timers = h.clock.install();
   const navigation = createNavigationRuntime(h.bot);
-  using perception = new CombatPerception(h.bot);
+  using perception = new CombatPerception(h.bot, new FoeMarks());
   const policy = new SurvivalPolicyState(h.bot);
   const answered = new Answered();
   const target = h.entities.spawn({ name: "enderman", position: NORTH_POSE.clone() });

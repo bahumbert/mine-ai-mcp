@@ -1,6 +1,7 @@
 // The named bot-data operation registry: each operation is defined once, runs on the store's connection and is looked up by name.
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { SqlBotDataRow } from "./sql-bot-data.js";
+import type { WorldWrite } from "./sql-world-data.js";
 
 /**
  * A named body of bot-data work. It runs on one connection inside a transaction (`write`), a read-only boundary
@@ -14,10 +15,14 @@ export interface BotDataOperation<A, R> {
   readonly body: (database: DatabaseSync, args: A) => R;
 }
 
-export type BotDataOperationKind = "write" | "read" | "setup";
+/**
+ * `world-write`: the body runs in one write transaction on the world file's own connection (the file every bot of the
+ * world shares), never on the bot file's. See `defineWorldWriteOperation`.
+ */
+export type BotDataOperationKind = "write" | "read" | "setup" | "world-write";
 
 export interface BotDataOperationOptions {
-  readonly kind?: BotDataOperationKind;
+  readonly kind?: Exclude<BotDataOperationKind, "world-write">;
   /** A store worker that starts again runs this operation once more (the action catalog, for one). */
   readonly replayOnReopen?: boolean;
 }
@@ -41,6 +46,23 @@ export function defineBotDataOperation<A, R>(
   });
   operations.set(name, operation as unknown as AnyBotDataOperation);
   return operation;
+}
+
+/**
+ * Register one named write of the world file. Its body gets the world file's connection and runs in one transaction
+ * there. The operation answers a `WorldWrite`: `written` with the body's value, or `busy` when another connection held
+ * the file (up to twenty runtimes write one world file): nothing was written, the store's thread did not wait, and the
+ * caller tries again after `worldWriteRetryDelayMs`.
+ */
+export function defineWorldWriteOperation<A, T>(
+  name: string,
+  body: (world: DatabaseSync, args: A) => T,
+): BotDataOperation<A, WorldWrite<T>> {
+  if (operations.has(name)) throw new TypeError(`bot-data operation ${name} is defined twice`);
+  // The stored body returns the bare value: the connection wraps it (`BotDataConnection.worldWrite`).
+  const operation = Object.freeze({ name, kind: "world-write" as const, replayOnReopen: false, body });
+  operations.set(name, operation as unknown as AnyBotDataOperation);
+  return operation as unknown as BotDataOperation<A, WorldWrite<T>>;
 }
 
 export function findBotDataOperation(name: string): AnyBotDataOperation | undefined {

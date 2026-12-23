@@ -47,7 +47,8 @@ function watchCell(h: FakeHarness, cell = GATE) {
 for (const [name, open] of [["a gate opens", true], ["a gate shuts", false]] as const) {
   for (const ticksPerSecond of RATES) {
     test(`${name} at ${ticksPerSecond} tps, 0 or 1 tick after the use, keeping its other properties`, async () => {
-      const from = { name: "oak_fence_gate", properties: { facing: "west", open: !open, powered: true, in_wall: true } };
+      // Facing east, the way the player looks: a gate facing the player's side turns when it opens (contract check `door-hinge-and-use` V6).
+      const from = { name: "oak_fence_gate", properties: { facing: "east", open: !open, powered: true, in_wall: true } };
       const h = gateYard({ cells: { "2,-60,0": from }, server: { ticksPerSecond } });
       const heard = watchCell(h);
       await use(h);
@@ -69,13 +70,8 @@ test("a fence does not open", async () => {
   assert.deepEqual(heard.updatesAt, []);
 });
 
-test("a door is left as the fake found it: only a gate was measured", async () => {
-  const h = gateYard({ cells: { "2,-60,0": { name: "oak_door", properties: { half: "lower", open: false } } } });
-  const heard = watchCell(h);
-  await use(h);
-  assert.equal(stateOf(h).open, false);
-  assert.deepEqual(heard.updatesAt, []);
-});
+// The test "a door is left as the fake found it: only a gate was measured" is not kept: the door's use was measured since
+// (contract check `door-hinge-and-use` V1) and the block use answers it (`fake-bot-block-use.test.ts`).
 
 for (const ticksPerSecond of RATES) {
   test(`the answer comes after the packet that asked, at ${ticksPerSecond} tps`, async () => {
@@ -88,7 +84,8 @@ for (const ticksPerSecond of RATES) {
       return write.apply(h.bot._client, args);
     };
     await use(h);
-    assert.deepEqual(order, ["use", "update"]);
+    // The block use sends the gate's cell twice (the packets contract check `door-hinge-and-use` measured), both after the use.
+    assert.deepEqual(order, ["use", "update", "update"]);
   });
 }
 

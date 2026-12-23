@@ -1,77 +1,62 @@
 import { sleepMs } from "./wall-timers.ts";
-import { offeredActivity } from "./activities.ts";
-import { Body, HUMAN_TYPING, type TypingPace } from "./body.ts";
+import { describeStep, type Step } from "./actions.ts";
+import { Body, HUMAN_TYPING } from "./body.ts";
+import { BodyDown, bodyDownState, bodyDownWait } from "./body-down.ts";
 import { ModelUnavailable } from "./chat-model.ts";
-import { Inbox, type Heard } from "./inbox.ts";
-import type { BrainEvent } from "./brain-log.ts";
-import { describeStep } from "./actions.ts";
 import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
-import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
-import { monotonicNow } from "./monotonic-clock.ts";
-import { sameWords, type ChatLine, type Mind, type Objective, type ObjectiveEnd, type WorkDecision } from "./mind.ts";
-import { offersPen } from "./prompt-parts.ts";
-import { journalPreferences, personaSkills, type Persona } from "./persona.ts";
-import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
-import { BodyStopped } from "./runtime-stopped.ts";
-import { bodyAway } from "./runtime-errors.ts";
-import { BodyWait } from "./agent/body-wait.ts";
-import { summariseFights } from "./fight-record.ts";
+import { ConversationController } from "./conversation/controller.ts";
+import type { Conversation } from "./conversation/state.ts";
 import { TillFacts } from "./farming/site.ts";
 import { keptFarmsText } from "./farming/farm-take-up.ts";
+import { summariseFights } from "./fight-record.ts";
+import { Inbox, burstLimitsOf, type Heard } from "./inbox.ts";
 import { offersOf, RoomSurvey } from "./land/room-survey.ts";
+import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
+import { monotonicNow } from "./monotonic-clock.ts";
+import type { ChatLine, Objective, ObjectiveEnd, WorkInput } from "./mind.ts";
+import { trustedNames } from "./order-consent.ts";
+import { journalPreferences, personaSkills } from "./persona.ts";
+import { offersPen } from "./prompt-parts.ts";
+import { bodyAway } from "./runtime-errors.ts";
+import { BodyStopped } from "./runtime-stopped.ts";
+import { AgentRelations } from "./relations/agent-relations.ts";
+import { itemsYieldedBy } from "./relations/chat-trade.ts";
+import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
+import { OwnWork } from "./relations/own-work.ts";
+import { TradeAsks } from "./relations/trading.ts";
+import { readStartupFights, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
-import { ChatPoll } from "./agent/chat-poll.ts";
-import { chatPenLine, decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
+import type { AgentOptions } from "./agent/agent-options.ts";
+import { BodyWait } from "./agent/body-wait.ts";
+import { handleLine, type HandleHost } from "./agent/chat-orders.ts";
+import { chatPenLine, takeMessage, type TalkState } from "./agent/chat-routing.ts";
+import { ConversationLook } from "./agent/conversation-look.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { madeSoFar, madeText, observe } from "./agent/made-so-far.ts";
 import { AgentNarration } from "./agent/narration.ts";
 import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
-import { StepGuards } from "./agent/step-guards.ts";
-import { WorkCalls } from "./agent/work-call.ts";
-import { StepRunner } from "./agent/step-runner.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
-import { neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
-import { newWork, stageWorkValidation, type Work } from "./agent/work.ts";
+import { fightsEndedBy, neededWork, pushAbove, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
+import { StepGuards } from "./agent/step-guards.ts";
+import { StepRunner } from "./agent/step-runner.ts";
+import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
+import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
+import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
+import { WorkCalls } from "./agent/work-call.ts";
+import { newWork, type Work } from "./agent/work.ts";
+
 /** How often the agent checks for new chat. */
 const DEFAULT_POLL_MS = 500;
 const STARTUP_RETRY_MS = 10_000;
 /** Chat lines kept as conversational context. */
 const HISTORY_LINES = 12;
-/** Unusable model replies in a row before an objective is dropped. */
-const MAX_BAD_REPLIES = 2;
-/** Decisions in a row that a content check kept sending back (not a format failure: those are bad replies). */
-const MAX_SENT_BACKS = 4;
-export interface AgentOptions {
-  readonly persona: Persona;
-  readonly runtime: BotRuntime;
-  readonly mind: Mind;
-  /**
-   * Usernames of the other agents. Never answered in Phase 1, so two bots cannot talk each other into an endless
-   * loop; real bot-to-bot conversation (with explicit start/end) is Phase 5. `OtherAgents` (fixed names, and the
-   * launcher's file when there is one) is asked on every line: a bot started from game chat joins the list while this
-   * one runs.
-   */
-  readonly otherAgents: { names(): readonly string[] };
-  readonly log: (line: string) => void;
-  /** The block names a till failed on, shared by the agents of one process (each agent has its own when none is given). */
-  readonly soil?: TillFacts;
-  readonly pollMs?: number;
-  /** Chat typing pace; tests use instant typing. */
-  readonly typing?: TypingPace;
-  /** Told what the character takes on, does and reports (the brain log, read by the monitor). */
-  readonly journal?: (event: BrainEvent) => void;
-  /** Where the activity draw gets its chance, a number in [0, 1); tests inject a seeded one. Default `Math.random`. */
-  readonly random?: () => number;
-  /** People talked to who are not players here (e.g. the controller): a message opening with their name, then a comma, calls them. Default none. */
-  readonly knownNames?: readonly string[];
-  /** Minutes without any target item gained before a step is stopped, and how often the inventory is looked at; tests shorten them. */
-  readonly noGain?: { readonly minutes: number; readonly sampleMs: number };
-}
+
+export type { AgentOptions };
 
 /**
  * One character (ADR-008, ADR-011). Every message it hears goes to the chat tier, which answers in character and
@@ -98,8 +83,12 @@ export class Agent {
   /** Its last own objective, when it failed (the goal tier sends it back once if chosen again as it was). */
   private lastFailed: { readonly objective: string; readonly reason: string } | null = null;
   private readonly failedSteps = new FailedSteps();
-  /** What the chat routing reads from this agent. */
-  private readonly chatHost: ChatRoutingHost;
+  /** What the chat routing and the handling of a line read from this agent. */
+  private readonly chatHost: HandleHost;
+  /** What the talking and trading work reads from this agent. */
+  private readonly tradeHost: TradeWorkHost;
+  /** What the work tier's decision reads from this agent. */
+  private readonly decideHost: DecideStepHost;
   /** Runs the step the model chose and keeps what it did. */
   private readonly runner: StepRunner;
   /** The survey's wiring for the work prompt: step ends, judges started beside the land, the room text (land/room-survey.ts). */
@@ -115,11 +104,30 @@ export class Agent {
   private restUntil = 0;
   private wake: (() => void) | null = null;
   private runSignal: AbortSignal = new AbortController().signal;
+  /** The work loop showed "my body is down…" and no call has gone through since (see {@link workLoop}). */
+  private bodyDownShown = false;
   private readonly workCalls = new WorkCalls(); // the work-tier call in flight, stopped by a night or bedtime question (`situation-host.ts` `raise`)
+  /** Calls of any tier in a row that found the model server away (reset by any answer): sets how long the next wait is. */
   private readonly modelFailures: ModelFailures;
-  private readonly chatPoll: ChatPoll;
+  /** Wakes the chat loop when a line arrives (it sleeps until the burst window of the last one ends). */
+  private wakeChat: (() => void) | null = null;
   /** The wait while the body is stopped (logged once, a minute per try, said back once it answers). */
   private readonly bodyWait: BodyWait;
+
+  /** Its conversations; null when the brain runs without them. */
+  private readonly talks: ConversationController | null;
+  /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
+  private readonly relations: AgentRelations | null;
+  /** What the steps and hand-offs explain in the bag: their yields and own-work flag, for the relations tick and one more (relations/own-work.ts). */
+  private readonly own = new OwnWork();
+  /** What an own objective could not get and who refused to trade it, for ten minutes (relations/trading.ts). */
+  private readonly asks = new TradeAsks();
+  /** When this agent started (wall clock): the window of trading's share of the time begins here, so a restart starts it again. */
+  private readonly startedAt = Date.now();
+  /** Who is online, where players stood at the last look, who was a member before their line. */
+  private readonly state: TalkState = { onlineNames: [], lastLook: null, noPositionSince: new Map(), memberBeforeLine: new Map() };
+  /** The background look that keeps conversations going. */
+  private readonly conversationLook: ConversationLook;
 
   constructor(private readonly options: AgentOptions) {
     this.bodyWait = new BodyWait(options.log, (step) => this.journalState(step), (ms) => this.idle(ms));
@@ -133,8 +141,8 @@ export class Agent {
       journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
-    this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), farmOffered: () => this.memory.farmOffered(), areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
+    this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => void this.speak(line, undefined, undefined, whisperTo) });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), farmOffered: () => this.memory.farmOffered(), claims: () => this.memory.claims, areas: () => this.memory.areas, relationLine: (partner) => this.relations?.lineOf(partner) ?? null, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -143,22 +151,51 @@ export class Agent {
       idle: (ms) => this.idle(ms),
       interrupted: () => this.stack.at(-1)?.situation != null,
     });
-    this.inbox = new Inbox(options.persona.settings.chatBurstMs, monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
-    this.chatPoll = new ChatPoll({ runtime: options.runtime, log: options.log, pollMs: options.pollMs ?? DEFAULT_POLL_MS, inbox: this.inbox, lastHeard: this.lastHeard, handle: (message, heard) => this.handle(message, heard) });
+    this.inbox = new Inbox(options.persona.settings.chatBurstMs, burstLimitsOf(options.persona.settings.chat), monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
+    const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout), memorize: (memory) => this.memory.memorize(memory) };
+    this.relations = createRelations(setup);
+    this.talks = createTalks(setup, this.relations);
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
+    this.conversationLook = new ConversationLook({ options, talks: this.talks, state: this.state, memory: this.memory, stack: this.stack, lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal });
     this.chatHost = {
       options,
       history: this.history,
       inbox: this.inbox,
-      areas: this.memory.areas,
+      areasToShow: (snapshot) => this.memory.areasToShow(snapshot),
+      refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
+      talks: this.talks,
+      relations: this.relations,
+      state: this.state,
+      whoWasNamed: this.whoWasNamed,
+      lastHeard: this.lastHeard,
+      stack: this.stack,
+      asks: this.asks,
       activity: () => this.activity,
       knownPlaces: () => this.memory.knownPlaces(), home: () => this.memory.home,
+      penLine: (snapshot, signal) => chatPenLine(this.memory, options, snapshot, signal),
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
-      modelFailed: (error) => this.modelFailures.failed(error),
-      resetModelFailures: () => this.modelFailures.reset(),
-      runSignal: () => this.runSignal, penLine: (snapshot, signal) => chatPenLine(this.memory, options, snapshot, signal),
+      openOrdersOf: (name) => this.openOrdersOf(name),
+      stopAndRest: (speaker) => this.stopAndRest(speaker),
+      fightsEndedBy: (speaker) => fightsEndedBy(this.stack, speaker),
+      modelFailed: (error) => this.modelFailures.failed(error), resetModelFailures: () => this.modelFailures.reset(),
+      runSignal: () => this.runSignal,
+      remember: (speaker, text) => this.remember(speaker, text),
+      annotate: (line, to) => this.annotate(line, to),
+      speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout),
+      take: (objective, whisperTo, duringTrade) => this.take(objective, whisperTo, duringTrade),
+      queue: (objective, whisperTo, duringTrade) => this.queue(objective, whisperTo, duringTrade),
       combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
+    this.tradeHost = {
+      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, own: this.own, asks: this.asks,
+      startedAt: () => this.startedAt, lastHeard: this.lastHeard, state: this.state,
+      lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal,
+      journalState: (step) => this.journalState(step),
+      // A routine ends its own objective: the same as the model's own end.
+      finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),
+    };
+    this.decideHost = { options, stack: this.stack, memory: this.memory, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
+      workExtras: (work, snapshot) => this.workExtras(work, snapshot), bodyAwayError: (error) => this.bodyAwayError(error) };
     this.runner = new StepRunner({
       options,
       body: this.body,
@@ -167,11 +204,14 @@ export class Agent {
       failedSteps: this.failedSteps,
       soil: this.soil,
       lastHeard: this.lastHeard,
+      relations: this.relations,
       progress: (work, fact, now) => this.narration.progress(work, fact, now),
       journalState: (step) => this.journalState(step),
       runSignal: () => this.runSignal,
       neededWork: (work) => neededWork(this.stack, work),
       observe: (snapshot) => this.situations.observe(snapshot),
+      startStep: (work, controller, step) => this.startStep(work, controller, step),
+      endStep: (work, controller) => this.endStep(work, controller),
       combatStance: this.stanceKeeper,
     });
     this.rooms = new RoomSurvey({ survey: this.runner.landSurvey, runtime: options.runtime, self: options.persona.username, soil: this.soil, signal: () => this.runSignal, log: (line) => options.log(line) });
@@ -188,7 +228,14 @@ export class Agent {
       resetModelFailures: () => this.modelFailures.reset(),
       journalState: (step) => this.journalState(step),
       keepSettings: (snapshot) => this.keepSettings(snapshot),
+      draw: (snapshot, caringNeeds) => drawGoal(this.tradeHost, snapshot, caringNeeds),
+      relationsInput: () => this.relations === null ? {} : { relations: this.relations.lines(partners(this.tradeHost)) },
     };
+  }
+
+  /** The conversation it is in now, if any. */
+  get conversation(): Conversation | null {
+    return this.talks?.current ?? null;
   }
 
   get activity(): string {
@@ -203,10 +250,14 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness, chatSafety: persona.settings.chatSafety });
-    // The runtime keeps chat from before this brain started; answering it now would be confusing.
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness, chatSafety: persona.settings.chatSafety, trusted: persona.settings.safety.trusted ?? trustedNames(persona, this.options.otherAgents.names()) });
+    // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing (its fights are loaded).
     await readStartupFights(this.options.runtime, persona.username, this.options.log);
-    await this.memory.recallMemory();
+    const recalled = await this.memory.recallMemory();
+    if (recalled !== null) {
+      this.talks?.recalled(recalled.conversations);
+      this.relations?.load(recalled);
+    }
     if (this.memory.combatStance !== null && !this.stanceKeeper.setStart(this.memory.combatStance)) this.options.log(`remembered combat stance ${JSON.stringify(this.memory.combatStance)} is not one of its stances; starts with ${this.stanceKeeper.chosen}`);
     await this.memory.rotateActivityNotes();
     await this.memory.recallAreas();
@@ -232,20 +283,63 @@ export class Agent {
     }
     this.options.log(`listening as ${this.options.persona.username} (${this.options.persona.stance})`);
     const working = this.workLoop(signal);
-    const chatting = this.chatPoll.loop(signal);
+    const chatting = this.chatLoop(signal);
     // Logged once while the runtime stays down, and again only after a read worked (review R17).
     let unreadable = false;
     try {
       while (!signal.aborted) {
-        unreadable = await this.chatPoll.read(unreadable);
+        unreadable = await this.readChat(unreadable);
+        this.conversationLook.lookAtConversations();
+        tickRelations(this.tradeHost, signal);
         void this.situations.poll().catch(() => undefined);
         await sleepMs(this.options.pollMs ?? DEFAULT_POLL_MS, signal).catch(() => undefined);
       }
     } finally {
       this.stopAll();
-      this.chatPoll.wake();
+      this.wakeChat?.();
       await working;
       await chatting;
+    }
+  }
+
+  /**
+   * One poll of the chat. Reading never waits for the chat tier: lines that come while it thinks are heard at once (and
+   * may supersede its reply), so a "stop" is not stuck behind a queue of calls. A runtime restarting under a poll fails
+   * the read: the next poll tries again (review B5). `unreadable`: the last poll failed; returns whether this one did.
+   */
+  private async readChat(unreadable: boolean): Promise<boolean> {
+    try {
+      const { messages, hurts } = await this.options.runtime.readEvents();
+      // The hits are scored first, so a raised hit's relation line already shows them. A failed status read loses that read's hits (logged, not retried).
+      const scored = Promise.all(hurts.map((hurt) => this.relations?.hurt(hurt)));
+      void this.situations.raiseHits(hurts, scored).catch((error: unknown) => this.options.log(`could not raise the hits of this read (not retried): ${String(error)}`));
+      for (const message of messages) if (takeMessage(this.chatHost, message)) this.wakeChat?.();
+      return false;
+    } catch (error) {
+      if (!unreadable) this.options.log(`chat unreadable, retrying at the next poll (not logged again until a read works): ${String(error)}`);
+      return true;
+    }
+  }
+
+  /** The chat loop: one message at a time to the chat tier, once its speaker has paused for the burst window. */
+  private async chatLoop(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      const { speakerBudget } = this.options;
+      const heard = this.inbox.next((speaker) => speakerBudget?.tryTake(speaker) ?? true);
+      if (heard === null) {
+        const wait = Math.min(this.options.pollMs ?? DEFAULT_POLL_MS, this.inbox.readyIn((speaker) => speakerBudget?.waitMs(speaker) ?? 0) ?? Number.POSITIVE_INFINITY);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, wait);
+          function done() {
+            clearTimeout(timer);
+            resolve();
+          }
+          this.wakeChat = done;
+        });
+        this.wakeChat = null;
+        continue;
+      }
+      await this.handle(heard.message, heard).catch((error: unknown) => this.options.log(`could not handle "${heard.message.message}": ${String(error)}`));
     }
   }
 
@@ -255,89 +349,61 @@ export class Agent {
    * (a "stop" still stops: only its line is dropped).
    */
   async handle(message: PlayerMessage, heard?: Heard): Promise<void> {
-    const heardAt = monotonicNow();
-    this.lastHeard.set(message.username.toLowerCase(), heardAt);
-    const { persona, log } = this.options;
-    const line = this.remember(message.username, message.message);
-    const talkedTo = this.whoWasNamed.note(message, heardAt);
-    if (!listensTo(this.chatHost, message.username)) return;
-    const decision = await decideChat(this.chatHost, message, heard, heardAt, talkedTo);
-    if (decision === null) return;
-    const { route } = decision;
-    const request = route === "act" || route === "later" ? ` ${JSON.stringify(decision.request)}` : "";
-    log(`${message.username}: ${JSON.stringify(message.message)} -> ${route}${request}, say ${JSON.stringify(decision.say)}`);
-    // Whom it read the line as spoken to stays with the line: a follow-up is read in that light (live 2026-10-04:
-    // "fix it now" after "Opus, Vex is going through the ocean" was taken by Vex).
-    if (decision.to !== undefined) this.annotate(line, decision.to);
-    // Its speaker went on while the model thought: this reply answers a state that is gone. The newest lines are read
-    // next, with this one in the history (spec 2026-10-09-chat-handling, A).
-    const superseded = heard !== undefined && this.inbox.superseded(message.username, heard.seq);
-    this.options.journal?.({ kind: "chat", speaker: message.username, text: message.message, channel: message.channel, lines: heard?.lines ?? 1, route, say: decision.say, superseded, ...(decision.to !== undefined && { to: decision.to }), ...(decision.place !== undefined && { place: decision.place }), ...(decision.startsNow !== undefined && { startsNow: decision.startsNow }) });
-    if (superseded) {
-      // The line answers a state that is gone and is dropped, but a stop is not: it was meant, and the newer line
-      // (read next) does not take it back.
-      if (route === "stop") {
-        log("  superseded: its speaker said something since; the line is dropped but the stop is kept");
-        this.stopAndRest(message.username);
-      } else {
-        log("  superseded: its speaker said something since, the reply is dropped");
-      }
-      return;
-    }
-    // A line naming nobody, soon after its speaker named another character, is that character's unless the model read
-    // it as spoken to her or to everyone (owner, 2026-10-11, L6: Ayla answered "thanks, no rush" meant for Vex although
-    // the fact was in her input).
-    if (talkedTo !== undefined && (decision.to ?? []).every((name) => name.toLowerCase() !== persona.username.toLowerCase() && name.toLowerCase() !== "everyone")) {
-      log(`  ignored: ${message.username} was talking to ${talkedTo.name} ${talkedTo.secondsAgo} s ago, the line names nobody and is not read as spoken to ${persona.username} or everyone`);
-      return;
-    }
-    // A "stop" that carries a request stops what runs (if anything), then the request is the order (live 2026-10-11, L7:
-    // "release that area" routed stop while idle, and the area stayed; a busy agent dropped it the same way).
-    const carriesRequest = decision.route === "stop" && decision.request.trim() !== "";
-    const routed = carriesRequest ? "act" : decision.route;
-    if (routed === "ignore") return;
-    // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.
-    const whisperTo = message.channel === "whisper" ? message.username : null;
-    this.speak(decision.say, heardAt, [message.username], whisperTo);
-    // A stop ends the speaker's work and the character's own goals only, the other players' queued orders stay, with or
-    // without a request (owner, 2026-10-16, review R18, SF4: "a stop ends only the speaker's work").
-    if (routed === "stop" || (carriesRequest && this.stack.length > 0)) this.stopAndRest(message.username);
-    // A request already on her stack is not taken again (live 2026-10-04: "thanks, no rush" while she fetched for
-    // Opus's house came back as "later" with the same request, and a second house order was queued under the first).
-    // The speaker is the requester: their authority is the order's.
-    const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }) };
-    if ((routed === "act" || routed === "later") && this.stack.some(({ objective }) => objective.requester === asked.requester && sameWords(objective.text, asked.text))) {
-      log(`already on "${asked.text}" for ${asked.requester}`);
-      return;
-    }
-    if (routed === "act") this.take(asked, whisperTo);
-    if (routed === "later") {
-      // Owner rule (2026-10-01): a player's request always comes before the character's own goal. The prompt says so,
-      // but qwen3 still answered "later" to a plain request while on its own goal, so the stack enforces it: "later"
-      // only waits behind work done for someone.
-      const top = topWork(this.stack);
-      const objective = asked;
-      if (top === undefined || top.objective.requester === null) this.take(objective, whisperTo);
-      else this.queue(objective, whisperTo);
-    }
+    return handleLine(this.chatHost, message, heard);
+  }
+
+  /** The requests on the stack asked by `name` (any case); hand-offs and the character's own goals have no requester and never count. */
+  private openOrdersOf(name: string): number {
+    return this.stack.filter(({ objective }) => objective.requester?.toLowerCase() === name.toLowerCase()).length;
   }
 
   /** Puts something the character took on above what it was doing, which is set aside (its step stopped) and resumes later. */
-  private take(objective: Objective, whisperTo: string | null = null): void {
+  private take(objective: Objective, whisperTo: string | null = null, duringTrade?: string): void {
+    // A member's request is worked on while the conversation goes on, as a chance conversation does; anything else takes the body.
+    if (objective.requester === null || this.state.memberBeforeLine.get(objective.requester.toLowerCase()) !== true) this.talks?.end("taken_over", this.runSignal);
     this.situations.dropWaitingChoice("an order");
+    const current = this.stack.at(-1);
+    current?.step?.abort();
+    pushAbove(this.stack, newWork(objective, whisperTo));
+    this.journalObjective("taken", objective, duringTrade);
+    this.wake?.();
+  }
+
+  /** A trade's hand-off goes on top of what it does, like an order that takes the body; its own decision, so no authority is asked. A player's running order is not interrupted: the hand-off waits just below it, except the give for that player's own trade, which goes on top of the order it let through (the order's step is set aside and resumes). */
+  private takeHandoff(h: Handoff): void {
+    const objective = { text: describeHandoff(h), requester: null, purpose: null, handoff: h };
+    const running = topWork(this.stack)?.objective.requester ?? null;
+    if (running !== null && !isGiveTo(h, running)) return this.queue(objective);
     this.stack.at(-1)?.step?.abort();
-    this.stack.push(newWork(objective, whisperTo));
+    pushAbove(this.stack, newWork(objective));
     this.journalObjective("taken", objective);
     this.wake?.();
   }
 
+  /** The step of a hand-off objective: the routine in relations/handoff.ts; a stop or a shelter drops it and the trade stays due. */
+  private handoffStep(work: Work, h: Handoff): Promise<void> {
+    return handoffStep(this.tradeHost, work, h);
+  }
+
+  /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
+  private startStep(work: Work, controller: AbortController, step: Step): void {
+    work.step = controller;
+    this.own.startStep(itemsYieldedBy(step));
+  }
+
+  /** The step's yields wait for the ticks that see the inventory after the step (and one more); cleared only while the step is still this one's. */
+  private endStep(work: Work, controller?: AbortController): void {
+    if (controller === undefined || work.step === controller) work.step = null;
+    this.own.endStep();
+  }
+
   /** Takes something on for when the current objective ends: it goes just below it on the stack. */
-  private queue(objective: Objective, whisperTo: string | null = null): void {
+  private queue(objective: Objective, whisperTo: string | null = null, duringTrade?: string): void {
     const work = newWork(objective, whisperTo);
     const top = topWork(this.stack);
-    if (top === undefined) this.stack.push(work);
+    if (top === undefined) pushAbove(this.stack, work);
     else this.stack.splice(this.stack.indexOf(top), 0, work);
-    this.journalObjective("queued", objective);
+    this.journalObjective("queued", objective, duringTrade);
     this.wake?.();
   }
 
@@ -349,9 +415,10 @@ export class Agent {
     while (!signal.aborted) {
       const work = this.stack.at(-1);
       try {
-        if (work !== undefined) await this.advance(work);
+        if (work !== undefined) await (work.objective.handoff === undefined ? this.advance(work) : this.handoffStep(work, work.objective.handoff));
         else if (!(await pickOwnObjective(this.ownObjective))) await this.idle(this.options.pollMs ?? DEFAULT_POLL_MS);
         repeated = { error: "", count: 0 };
+        this.clearBodyDown();
       } catch (error) {
         if (signal.aborted) break;
         if (error instanceof BodyStopped) {
@@ -366,9 +433,31 @@ export class Agent {
         repeated = text === repeated.error ? { error: text, count: repeated.count + 1 } : { error: text, count: 1 };
         if (Number.isInteger(Math.log10(repeated.count))) this.options.log(`work loop error${repeated.count > 1 ? ` (${repeated.count} times)` : ""}: ${text}`);
         const poll = this.options.pollMs ?? DEFAULT_POLL_MS;
-        await this.idle(Math.min(poll * 2 ** (repeated.count - 1), Math.max(poll, MAX_ERROR_WAIT_MS)));
+        const usual = Math.min(poll * 2 ** (repeated.count - 1), Math.max(poll, MAX_ERROR_WAIT_MS));
+        // Only a call that went through ends "my body is down": a 503 while it starts leaves the state.
+        if (error instanceof BodyDown) {
+          this.showBodyDown(error);
+          await this.idle(bodyDownWait(usual, error.restart, poll, Date.now()));
+          continue;
+        }
+        if (text.includes("[BODY_RESTARTED]")) this.clearBodyDown();
+        await this.idle(usual);
       }
     }
+  }
+
+  /** The supervisor keeps the body down: the monitor shows when it starts again. */
+  private showBodyDown(error: BodyDown): void {
+    this.bodyDownShown = true;
+    this.journalState(bodyDownState(error.restart, Date.now()));
+  }
+
+  /** A call went through, or the body restarted under it: "my body is down…" is no longer true. */
+  private clearBodyDown(): void {
+    if (!this.bodyDownShown) return;
+    this.bodyDownShown = false;
+    this.journalState(null);
+    this.memory.unfinishedSaver.request(); // a house recorded while the body was down could not be saved
   }
 
   /**
@@ -389,6 +478,8 @@ export class Agent {
     const { persona, runtime } = this.options;
     if (work.situation === null && work.objective.requester === null && !(await this.guards.waitForGoalBudget())) return;
     if (this.stack.at(-1) !== work) return;
+    if (work.situation === null && work.objective.requester === null && work.objective.purpose === "socialising") return socialiseStep(this.tradeHost, work);
+    if (work.situation === null && work.objective.requester === null && work.objective.purpose === "trading") return tradeStep(this.tradeHost, work);
     let snapshot = await runtime.status();
     this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.situations.observe(snapshot);
@@ -397,7 +488,7 @@ export class Agent {
     if (this.runSignal.aborted || this.stack.at(-1) !== work) return;
     observe(work, snapshot, monotonicNow());
     // A planned step (a situation's, decided when it was raised) runs without a model call, once.
-    const decision = work.planned ?? (await this.decideStep(work, snapshot));
+    const decision = work.planned ?? (await decideStep(this.decideHost, work, snapshot));
     await this.situations.settled();
     // Set aside or stopped while it was thinking: it thinks again once the objective is back on top.
     if (decision === null || this.stack.at(-1) !== work) return;
@@ -415,65 +506,39 @@ export class Agent {
     const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
     if (verdict !== null) this.finish(work, "failed", verdict.text, verdict.ended);
   }
+
   /**
-   * The model's decision for the next step of `work`. Null when none came: an unusable reply is counted against the objective (two in a row, or too many
-   * send-backs, end it); also the agent stopping, a night or bedtime question open (no call made), or one that stopped the call (nothing counted).
+   * What the work prompt reads of the land, the animals and the farms (`decide-step.ts` adds it to the work call's
+   * input), and the site judges it starts.
    */
-  private async decideStep(work: Work, snapshot: BotSnapshot): Promise<WorkDecision | null> {
-    const { persona, mind, log } = this.options;
-    if (this.situations.questionOpen()) return null; // its answer decides first: the loop waits at `settled()` and asks again
-    const validation = stageWorkValidation(work);
-    const call = this.workCalls.begin();
-    try {
-      const paused = this.stack.slice(0, -1).map((below) => below.objective);
-      // A situation work turns the pen line off (offersPen), as the prompt's own rule does; its question (laterInput) is built last, after this call's reads.
-      const farmOffered = this.memory.farmOffered();
-      const skills = personaSkills(persona, farmOffered);
-      // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
-      // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
-      const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime: this.options.runtime, soil: this.soil, self: persona.username, farms: this.memory.farms }, this.memory.areas, snapshot).catch(() => null) : null;
-      const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
-        farm: skills.includes("farm") && farmsKept === null,
-        pen: offersPen({ hasHome: this.memory.home !== null, situation: work.situation ?? undefined }) && skills.includes("pen"),
-      });
-      this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);
-      const room = this.rooms.room(offers, this.memory.areas, snapshot.dimension, snapshot.position);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(), animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }), steps: [...work.steps], built: work.built, paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, farmOffered, canBreed: this.facts.breedableNear(snapshot), refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
-      await this.situations.settled();
-      if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
-      validation.commit();
-      work.badReplies = 0;
-      work.sentBacks = 0;
-      this.modelFailures.reset();
-      return decision;
-    } catch (error) {
-      // Stopped while it thought (an order stopped or the agent shutting down): nothing it did is counted or told.
-      await this.situations.settled();
-      if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
-      // A night or bedtime question stopped this call: no bad reply, no send-back, nothing told; the work asks again.
-      if (call.signal.aborted) return null;
-      validation.commit();
-      // The model server is away: no reply was given, so none is bad. The work loop waits and asks again.
-      if (error instanceof ModelUnavailable) throw error;
-      // The body was stopped, lost or restarted while it thought (a call threw it): no reply was given, so none is bad; the work loop asks again after its wait.
-      const stopped = error instanceof BodyStopped ? error : this.options.runtime.bodyStopped();
-      if (stopped !== null || bodyAway(error)) throw stopped ?? error;
-      const sentBack = String(error).includes("[LLM_SENT_BACK]");
-      if (sentBack) work.sentBacks += 1;
-      else work.badReplies += 1;
-      log(`work tier failed on ${JSON.stringify(work.objective.text)}: ${String(error)}`);
-      if (work.badReplies >= MAX_BAD_REPLIES || work.sentBacks >= MAX_SENT_BACKS) {
-        // What the last step ran into is the cause the players hear; without it the narration made one up (live
-        // 2026-10-03: "how do I build a house exactly around you without stepping on your feet?" when the logs she
-        // needed were all inside her own protected houses).
-        const last = work.steps.at(-1);
-        this.finish(work, "failed", last === undefined || last.outcome === "done"
-          ? "could not work out what to do next"
-          : `could not work out what to do next after this: ${last.step} ${last.outcome}: ${last.detail}`, "bad-replies");
-      }
-      return null;
-    } finally { call.end(); }
+  private async workExtras(work: Work, snapshot: BotSnapshot): Promise<Partial<WorkInput>> {
+    const { persona, runtime } = this.options;
+    // A situation work turns the pen line off (offersPen), as the prompt's own rule does; its question (laterInput) is built last, after this call's reads.
+    const farmOffered = this.memory.farmOffered();
+    const skills = personaSkills(persona, farmOffered);
+    // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
+    // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
+    const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime, soil: this.soil, self: persona.username, farms: this.memory.farms }, this.memory.areas, snapshot).catch(() => null) : null;
+    const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
+      farm: skills.includes("farm") && farmsKept === null,
+      pen: offersPen({ hasHome: this.memory.home !== null, situation: work.situation ?? undefined }) && skills.includes("pen"),
+    });
+    this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);
+    const room = this.rooms.room(offers, this.memory.areas, snapshot.dimension, snapshot.position);
+    return {
+      animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(),
+      animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot),
+      farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }),
+      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot),
+    };
   }
+
+  /** The error to hand the work loop when the body was stopped, lost or restarted while the model thought: no reply was given, so none is bad. Null otherwise. */
+  private bodyAwayError(error: unknown): unknown {
+    const stopped = error instanceof BodyStopped ? error : this.options.runtime.bodyStopped();
+    return stopped ?? (bodyAway(error) ? error : null);
+  }
+
   /** Ends an objective: an order is reported in character; its own objectives are remembered for the goal tier. */
   private finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void {
     // An objective no longer on the stack was stopped: a late result of its step or its model call says nothing (BRN-08).
@@ -492,6 +557,8 @@ export class Agent {
     if (objective.requester === null) {
       const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;
       this.lastFailed = recorded !== "done" ? { objective: objective.text, reason } : null;
+      // A trading objective's own failure is not a new need: the ask would never time out.
+      if (outcome === "failed" && objective.purpose !== "trading") this.asks.failed(work.wanted, this.state.lastLook?.inventory ?? [], monotonicNow());
       this.memory.rememberOwnOutcome(outcomeLine);
       this.memory.memorize({ kind: "own_objective", outcome: outcomeLine });
       return;
@@ -537,8 +604,8 @@ export class Agent {
     } catch (error) { this.options.log(`combat stance state unreadable: ${String(error)}; refreshed before the next step`); }
   }
 
-  private journalObjective(event: "taken" | "queued" | "own", objective: Objective): void {
-    this.options.journal?.({ kind: "objective", event, text: objective.text, requester: objective.requester, purpose: objective.purpose });
+  private journalObjective(event: "taken" | "queued" | "own", objective: Objective, duringTrade?: string): void {
+    this.options.journal?.({ kind: "objective", event, text: objective.text, requester: objective.requester, purpose: objective.purpose, ...(duringTrade !== undefined && { duringTrade }) });
     this.journalState(null);
   }
 
@@ -572,17 +639,20 @@ export class Agent {
    * of its own starts for the persona's rest time.
    */
   private stopAndRest(speaker?: string): void {
+    this.talks?.end("taken_over", this.runSignal);
     if (speaker === undefined) this.stopAll();
     else this.stopWorkOf(speaker);
     this.restUntil = monotonicNow() + this.options.persona.settings.restAfterStopSeconds * 1_000;
   }
 
-  /** `since`: when the message being answered was heard (thinking time counts as typing time). */
-  private speak(text: string, since = monotonicNow(), to?: readonly string[], whisperTo: string | null = null): void {
-    if (text.trim() === "") return;
+  /** `since`: when the message being answered was heard (thinking time counts as typing time). Resolves once the line is sent; rejects (after logging) when the runtime threw. A refusal the runtime reports without throwing still resolves (`Body.say` only logs it). */
+  private speak(text: string, since = monotonicNow(), to?: readonly string[], whisperTo: string | null = null, shout = false): Promise<void> {
+    if (text.trim() === "") return Promise.resolve();
     const said = this.remember(this.options.persona.username, text);
     if (to !== undefined) this.annotate(said, to);
-    this.body.say(text, since, whisperTo ?? undefined).catch((error: unknown) => this.options.log(`say failed: ${String(error)}`));
+    const sent = this.body.say(text, since, whisperTo ?? undefined, shout);
+    sent.catch((error: unknown) => this.options.log(`say failed: ${String(error)}`));
+    return sent;
   }
 
   private remember(speaker: string, text: string): ChatLine {

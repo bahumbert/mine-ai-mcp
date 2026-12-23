@@ -3,15 +3,17 @@ import { request as httpRequest } from "node:http";
 import test, { type TestContext } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { RUNTIME_RESTART_WINDOW_MS } from "./runtime-liveness.js";
+import { RUNTIME_RESTART_WINDOW_MS, type RestartSettings } from "./runtime-liveness.js";
 import { INCIDENT_HISTORY_MS } from "../diagnostics/incident-recorder.js";
 import { createFakeRuntimeChild } from "../test-support/fake-runtime-child.js";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
 import {
   errorMessageOf,
+  eventsOf,
   executable,
   fakeSupervised,
   fastDeadlines,
+  fastRestart,
   hangNewest,
   mcpCall,
   stateOf,
@@ -223,7 +225,8 @@ test("a long operation with a live event loop is not timed out", async (t) => {
   assert.ok(supervisor.child.exitCode !== null || supervisor.child.signalCode !== null, "close must reap its runtime.");
 });
 
-test("a runtime launch failure stays observable and can be closed", { timeout: 5000 }, async (t) => {
+// limit: 49 ms measured n=10 at load 25-26, 2026-11-22
+test("a runtime launch failure stays observable and can be closed", { timeout: 1_000 }, async (t) => {
   // A window of 0 restarts nothing, a start-up included: the launch failure is final at once.
   const { supervisor, url } = await supervised(
     t,
@@ -294,7 +297,7 @@ test("a ready runtime's heartbeat deadline counts from ready, not from the silen
 test("a heartbeat at 900 ms resets the window", async (t) => {
   const clock = createFakeClock({ mode: "manual" });
   const fake = createFakeRuntimeChild();
-  const { url } = await supervised(t, "fake-beat", undefined, fastDeadlines, 0, undefined, { clock, spawnRuntime: () => fake });
+  const { url } = await supervised(t, "fake-beat", undefined, fastDeadlines, null, undefined, { clock, spawnRuntime: () => fake });
   t.after(() => fake.close());
   await fake.ready();
   await clock.advance(900);
@@ -303,13 +306,8 @@ test("a heartbeat at 900 ms resets the window", async (t) => {
   assert.equal(await stateOf(url), "ready");
 });
 
-test("a runtime killed as unresponsive is started again and answers", { timeout: 25_000 }, async (t) => {
-  const { url } = await supervised(t, "restart", undefined, fastDeadlines, RUNTIME_RESTART_WINDOW_MS);
-  await whenHealthy(url);
-  assert.match(await (await mcpCall(url, 90, "hang")).text(), /RUNTIME_UNRESPONSIVE/, "the call that met the hang is answered with the failure");
-  while ((await fetch(`${url}/health`)).status !== 200) await nextTurn();
-  assert.equal(await stateOf(url), "ready");
-});
+/** The restart waits of `fastRestart` and `waiting` below end within this much clock (their longest is 2 000 ms): a restart that is going to happen has happened by then. */
+const PAST_ANY_RESTART_WAIT_MS = 10_000;
 
 const mcpListCall = (url: string, id: number) =>
   fetch(`${url}/mcp`, {
@@ -319,6 +317,91 @@ const mcpListCall = (url: string, id: number) =>
   });
 const whenState = async (url: string, state: string) => { while ((await stateOf(url)) !== state) await nextTurn(); };
 const restartsOf = async (url: string) => (await (await fetch(`${url}/diagnostics/runtime`)).json()).restarts;
+/** The restart decision of the rule `window` for the failure `/health` shows: the `restart` of its `runtime_failure` incident row. */
+async function decisionOf(status: { runtime: { failure: { incident: { artifact: { path: string } } } } }): Promise<unknown> {
+  const records = (await readFile(status.runtime.failure.incident.artifact.path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  return records.filter((row) => row.kind === "runtime_failure").at(-1).restart;
+}
+
+/** The latest runtime child gets a call that never returns: after the silence deadline and a watchdog tick (1 250 ms of the clock) the supervisor declares it unresponsive and answers the call with the failure. */
+async function hangLatest(runtime: Awaited<ReturnType<typeof fakeSupervised>>, id: number): Promise<string> {
+  const { url, clock, children } = runtime;
+  const request = mcpCall(url, id, "hang");
+  await children.at(-1)!.arrived("/hang");
+  await clock.advance(1_250);
+  return (await request).text();
+}
+
+/** After a failure: the clock runs through the restart wait until the `count`-th runtime child is the one answering as ready. */
+async function untilRestarted(runtime: Awaited<ReturnType<typeof fakeSupervised>>, count: number): Promise<void> {
+  const { url, clock, children } = runtime;
+  while (children.length < count || (await stateOf(url)) !== "ready") await clock.advance(250);
+}
+
+// limit: 2 936 ms measured n=10 at load 25-26, 2026-11-22
+test("a runtime killed as unresponsive is started again; a second failure inside healthyMs restarts it again and answers", { timeout: 6_000 }, async (t) => {
+  const { supervisor, url, lines } = await supervised(t, "restart-twice", undefined, fastDeadlines, fastRestart);
+  await whenHealthy(url);
+  const firstPid = supervisor.child.pid;
+  assert.match(await (await mcpCall(url, 91, "hang")).text(), /RUNTIME_UNRESPONSIVE/, "the call that met the hang is answered with the failure");
+  await whenHealthy(url);
+  assert.notEqual(supervisor.child.pid, firstPid, "the restarted child is a new process");
+  const reply = await (await mcpCall(url, 92, "hang")).text();
+  // Read from the reply, not from /health: the wait is 100-200 ms. The first child's exit, seen while the supervisor
+  // was failed, did not count as a failure: this one is attempt 2, not a give-up.
+  assert.match(reply, /starts again at .* \(restart 2 of 2\)/);
+  const { data } = JSON.parse(reply).error;
+  assert.equal(data.restart.attempt, 2);
+  // server-metrics.py parses `"code":"RUNTIME_UNRESPONSIVE","observedAt"` from the printed failure.
+  const keys = Object.keys(data);
+  assert.deepEqual(keys[0] === "actionId" ? keys.slice(1, 3) : keys.slice(0, 2), ["code", "observedAt"]);
+  assert.equal(keys.at(-1), "restart", "restart is the last field");
+
+  await whenHealthy(url);
+  assert.equal(await stateOf(url), "ready");
+  const events = eventsOf(lines);
+  assert.deepEqual(
+    events.map((row) => `${row.event}:${row.attempt}`),
+    ["restart_scheduled:1", "runtime_ready:1", "restart_scheduled:2", "runtime_ready:2"],
+  );
+  const [scheduled] = events;
+  assert.deepEqual(Object.keys(scheduled!), [
+    "instanceId", "event", "observedAt", "attempt", "of", "delayMs", "supervisorTickDelayMs", "maxTickDelayMs", "loadavg", "hostFreeMemMB",
+  ]);
+  assert.deepEqual(Object.keys(events[1]!), ["instanceId", "event", "observedAt", "attempt"]);
+  assert.equal(scheduled!.instanceId, "restart-twice", "a line names its host: with the brain owning the hosts there is no host log per bot (spec D2)");
+  assert.equal(scheduled!.of, 2);
+  assert.equal((scheduled!.loadavg as number[]).length, 3);
+  assert.ok((scheduled!.hostFreeMemMB as number) > 0);
+  assert.ok(Number.isFinite(Date.parse(scheduled!.observedAt as string)));
+});
+
+test("a failure past the attempts stays down and says so", async (t) => {
+  const runtime = await fakeSupervised(t, "restart-given-up", { deadlines: fastDeadlines, restart: fastRestart, historyMs: 120_000 });
+  const { url, clock, children } = runtime;
+  await whenHealthy(url);
+  await hangLatest(runtime, 94);
+  await untilRestarted(runtime, 2);
+  await hangLatest(runtime, 95);
+  await untilRestarted(runtime, 3);
+  const reply = JSON.parse(await hangLatest(runtime, 96));
+  assert.match(reply.error.message, /stays down after 2 restarts in a row without 1 min of play: restart the host/);
+  assert.equal(reply.error.data.restart, null);
+
+  await whenFailed(url);
+  await clock.advance(PAST_ANY_RESTART_WAIT_MS);
+  assert.equal(children.length, 3, "no runtime was started after the give-up");
+  const status = await (await fetch(`${url}/health`)).json();
+  assert.equal(status.runtime.state, "failed");
+  const records = (await readFile(status.runtime.failure.incident.artifact.path, "utf8"))
+    .trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(records.filter((row) => row.kind === "runtime_restarted").length, 2);
+  // The next call is answered with the failure, not hung.
+  const afterwards = await mcpListCall(url, 93);
+  assert.match(await afterwards.text(), /stays down after 2 restarts/);
+  // The brain reads the mark: a body that stays down for good is stopped under either rule.
+  assert.match(reply.error.message, /\[RUNTIME_STOPPED\]/);
+});
 
 test("failures 2 and 3 inside the window are restarted; the fourth stays down with [RUNTIME_STOPPED]", async (t) => {
   const runtime = await fakeSupervised(t, "restart-budget", { restartWindowMs: RUNTIME_RESTART_WINDOW_MS });
@@ -335,10 +418,10 @@ test("failures 2 and 3 inside the window are restarted; the fourth stays down wi
   const { httpStatus, status } = await whenFailed(url);
   assert.equal(httpStatus, 503);
   assert.equal(status.runtime.state, "failed");
-  assert.deepEqual(status.runtime.failure.restart, { next: "none", after: "stall", used: 3, budget: 3, windowMs: 600_000, delayMs: 0 });
+  // The failure's `restart` says when the runtime starts again (null: it stays down); the rule's decision is in the incident row.
+  assert.equal(status.runtime.failure.restart, null);
   assert.match(await errorMessageOf(await mcpListCall(url, 95)), /\[RUNTIME_STOPPED\] the runtime will not be started again: 3 restarts/);
-  const records = (await readFile(status.runtime.failure.incident.artifact.path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(records.filter((row) => row.kind === "runtime_failure").at(-1).restart, status.runtime.failure.restart);
+  assert.deepEqual(await decisionOf(status), { next: "none", after: "stall", used: 3, budget: 3, windowMs: 600_000, delayMs: 0 });
 });
 
 /** A supervisor allowing one stall restart per 10 s window; its child beats on the clock, so only the hangs fail. */
@@ -398,7 +481,8 @@ test("a window of 0 restarts no start-up either: the first failed start-up is fi
   const { url, clock, children } = runtime;
   await clock.advance(2_000);
   const { status } = await whenFailed(url);
-  assert.deepEqual(status.runtime.failure.restart, { next: "none", after: "start-up", used: 1, budget: 3, windowMs: 0, delayMs: 30_000 });
+  assert.equal(status.runtime.failure.restart, null);
+  assert.deepEqual(await decisionOf(status), { next: "none", after: "start-up", used: 1, budget: 3, windowMs: 0, delayMs: 30_000 });
   assert.match(JSON.stringify(status), /\[RUNTIME_STOPPED\]/);
   await clock.advance(60_000);
   assert.equal(children.length, 1, "no spawn: a window of 0 never restarts");
@@ -483,16 +567,48 @@ test("/diagnostics/runtime reports the restarts", async (t) => {
   assert.deepEqual(await restartsOf(runtime.url), { used: 1, budget: 3, windowMs: 600_000, startRetries: 0 });
 });
 
+test("no restart option never restarts", async (t) => {
+  // `restart: null` is the rule `delays` without settings; the helper's default is the rule `window` with a window of 0.
+  const runtime = await fakeSupervised(t, "restart-null", { deadlines: fastDeadlines, restart: null });
+  const { url, clock, children, lines } = runtime;
+  await whenHealthy(url);
+  const reply = JSON.parse(await hangLatest(runtime, 97));
+  assert.match(reply.error.message, /runtime has been stopped and requires a restart\./);
+  assert.equal(reply.error.data.restart, null);
+  await whenFailed(url);
+  await clock.advance(PAST_ANY_RESTART_WAIT_MS);
+  assert.equal(await stateOf(url), "failed");
+  assert.equal(children.length, 1, "no runtime was started after the failure");
+  assert.deepEqual(eventsOf(lines), []);
+});
+
+test("a supervisor closed while a restart waits spawns nothing", async (t) => {
+  const longWait = 2_000;
+  const waiting: RestartSettings = { ...fastRestart, delays: [{ minMs: 0, maxMs: 0 }, { minMs: longWait, maxMs: longWait }] };
+  const runtime = await fakeSupervised(t, "restart-close-waiting", { deadlines: fastDeadlines, restart: waiting });
+  const { supervisor, clock, children } = runtime;
+  await whenHealthy(runtime.url);
+  await hangLatest(runtime, 101);
+  await untilRestarted(runtime, 2);
+  assert.match(await hangLatest(runtime, 102), /\(restart 2 of 2\)/);
+  const killed = supervisor.child;
+  await supervisor.close();
+  await clock.advance(longWait + 500);
+  assert.equal(supervisor.child, killed, "no child was spawned after close");
+  assert.equal(children.length, 2, "the restart wait ended with no start");
+});
+
 /** A runtime that reports ready on a port nobody serves and then ignores SIGTERM, as a runtime whose own close hangs. */
 const sigtermIgnoringRuntime = (): { executable: string; args: string[] } => ({
   executable,
   args: ["-e", 'process.on("SIGTERM", () => {}); process.once("disconnect", () => process.exit(0)); process.send({ kind: "ready", port: 1 }); setInterval(() => {}, 1_000);'],
 });
 
-test("a runtime that ignores SIGTERM is killed once the kill grace has passed", { timeout: 8_000 }, async (t) => {
+// limit: 270 ms measured n=10 at load 25-26, 2026-11-22
+test("a runtime that ignores SIGTERM is killed once the kill grace has passed", { timeout: 1_000 }, async (t) => {
   const { supervisor, url } = await supervised(t, "kill-grace", sigtermIgnoringRuntime, { startupMs: 60_000, unresponsiveMs: 60_000, killGraceMs: 200 });
   while ((await stateOf(url)) !== "ready") await nextTurn();
-  // The 200 ms kill grace of a real process is the subject: `close` returns only once it was killed, so the test's own limit is its bound.
+  // The 200 ms kill grace of a real process is the subject: `close` returns only once it was killed, so the test's own limit above is its bound.
   await supervisor.close();
   assert.ok(supervisor.child.exitCode !== null || supervisor.child.signalCode !== null, "close must reap the runtime that ignored SIGTERM");
 });
@@ -513,8 +629,9 @@ test("the watchdog judges the runtime only on its own ticks, every heartbeatMs",
   assert.ok(declaredAfterMs >= 2_950, `the hang was declared ${Math.round(declaredAfterMs)} ms after start, before the first 3 s tick`);
 });
 
-test("a supervisor stopped during a restart leaves no runtime behind", { timeout: 25_000 }, async (t) => {
-  const { supervisor, url } = await supervised(t, "restart-stop", undefined, fastDeadlines, RUNTIME_RESTART_WINDOW_MS);
+// limit: 1 333 ms measured n=10 at load 25-26, 2026-11-22
+test("a supervisor stopped during a restart leaves no runtime behind", { timeout: 3_000 }, async (t) => {
+  const { supervisor, url } = await supervised(t, "restart-stop", undefined, fastDeadlines, fastRestart);
   await whenHealthy(url);
   await mcpCall(url, 95, "hang");
   // Right after the hang reply `supervisor.child` is still the killed one: close only once the restarted child spawned.
@@ -522,6 +639,24 @@ test("a supervisor stopped during a restart leaves no runtime behind", { timeout
   const restarted = supervisor.child;
   await supervisor.close();
   assert.ok(restarted.exitCode !== null || restarted.signalCode !== null, "close must reap the restarted runtime");
+});
+
+test("a restarted runtime that misses its start-up deadline is restarted again", async (t) => {
+  // Run 34 (Tom, Vex): the restarted runtime was silent 30073 / 30022 ms, the start-up deadline, and stayed down.
+  // Start 2 (the first restart) never reports ready; start 3 does.
+  const { url, clock, children, lines } = await fakeSupervised(t, "restart-startup-miss", {
+    deadlines: { startupMs: 6_000, unresponsiveMs: 1_000 },
+    restart: { ...fastRestart, attempts: 4 },
+    silentStart: (start) => start === 2,
+  });
+  await whenHealthy(url);
+  const request = mcpCall(url, 103, "hang");
+  await children[0]!.arrived("/hang");
+  await clock.advance(1_250);
+  await request;
+  while (children.length < 3 || (await stateOf(url)) !== "ready") await clock.advance(500);
+  assert.equal(children.length, 3);
+  assert.ok(eventsOf(lines).some((row) => row.event === "restart_scheduled" && row.attempt === 2), "the start-up miss was attempt 2");
 });
 
 const aFault = (message: string) => ({ kind: "unhandled_rejection" as const, message, stack: null, observedAt: new Date().toISOString(), repeats: 0 });
@@ -608,16 +743,22 @@ test("a fault reported after the supervisor closed writes no new incident", asyn
   assert.equal((await readdir(directory).catch(() => [] as string[])).length, before);
 });
 
-test("a restart whose spawn throws leaves the supervisor failed with RUNTIME_RESTART_FAILED, not failing", async (t) => {
+/** Each restart rule with the restart sentence its first hang is answered with. */
+const SPAWN_THROWS_CASES = [
+  { rule: "window", restart: RUNTIME_RESTART_WINDOW_MS, sentence: /being started again \(restart 1 of 3/ },
+  { rule: "delays", restart: fastRestart, sentence: /RUNTIME_UNRESPONSIVE.*starts again at .* \(restart 1 of 2\)/ },
+] as const;
+
+for (const { rule, restart, sentence } of SPAWN_THROWS_CASES) test(`a restart whose spawn throws leaves the supervisor failed with RUNTIME_RESTART_FAILED, not failing (rule ${rule})`, async (t) => {
   let starts = 0;
   const clock = createFakeClock({ mode: "manual" });
   const fake = createFakeRuntimeChild();
   const { url } = await supervised(
     t,
-    "restart-spawn-throws",
+    `restart-spawn-throws-${rule}`,
     undefined,
     fastDeadlines,
-    RUNTIME_RESTART_WINDOW_MS,
+    restart,
     undefined,
     { clock, spawnRuntime: () => {
       if (starts++ > 0) throw new TypeError("runtime spawn failed");
@@ -631,13 +772,14 @@ test("a restart whose spawn throws leaves the supervisor failed with RUNTIME_RES
   await fake.arrived("/hang");
   await clock.advance(1_250);
   await whenFailed(url);
-  assert.match(await (await request).text(), /being started again \(restart 1 of 3/, "the call that met the hang is answered with the restart decision");
+  assert.match(await (await request).text(), sentence, "the call that met the hang is answered with the failure and the restart decision");
 
+  // Rule `delays`: the first `failed` is the scheduled wait; the spawn that throws comes after it.
   let body: string;
   do {
-    await nextTurn();
+    await clock.advance(250);
     body = await (await fetch(`${url}/health`)).text();
-  } while (body.includes('"state":"failing"') || body.includes('"state":"starting"'));
+  } while (!body.includes("RUNTIME_RESTART_FAILED"));
   assert.match(body, /"state":"failed"/);
   assert.match(body, /\[RUNTIME_RESTART_FAILED\].*\[RUNTIME_STOPPED\]/);
   const afterwards = await fetch(`${url}/mcp`, {

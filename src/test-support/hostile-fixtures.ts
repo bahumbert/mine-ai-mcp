@@ -8,6 +8,7 @@ import { type FakeBot, type FakeBotOptions, type FakeCell, type FakeEntitySpec, 
 import { MineflayerWorldView } from "../navigation/mineflayer/world.js";
 import type { NavigationRuntime } from "../navigation/index.js";
 import { CombatPerception } from "../survival/perception/combat/observations.js";
+import { FoeMarks } from "../survival/state/foe-marks.js";
 import { executeHostileResponse } from "../survival/control/combat/respond.js";
 import { completeResponse, encounterReceipt } from "../survival/control/combat/settlement.js";
 import type { CombatController, CombatOutcome } from "../survival/control/combat/contract.js";
@@ -94,6 +95,8 @@ export interface FixtureOptions extends Pick<FakeBotOptions, "clock" | "entities
   readonly stand?: { readonly position: Vec3; readonly groundY: number };
   /** The navigation the reflex and the runner use, made on the fixture's bot; a double that only answers `navigate` when omitted. */
   readonly navigationOn?: (bot: FakeBot) => NavigationRuntime;
+  /** The marks the perception reads; none marked when omitted. */
+  readonly foes?: FoeMarks;
 }
 
 /** The recorded encounter receipts, oldest first. */
@@ -156,7 +159,7 @@ export function reflexFixture(engage: CombatController["engage"], navigate: Navi
   } as unknown as NavigationRuntime;
   const controller = engagingCombat(bot, engage);
   const driver = new ReflexDriver(bot, runner, { now: clock.now });
-  const perception = new CombatPerception(bot);
+  const perception = new CombatPerception(bot, options.foes ?? new FoeMarks());
   if (options.onHeldEnded) watchHeldEnded(driver, options.onHeldEnded);
   const attached = attachHostileReflex(bot, driver, navigation, controller, perception);
   const status = new SurvivalObserver(bot, runner, driver, controller);

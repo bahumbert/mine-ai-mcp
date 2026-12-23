@@ -200,10 +200,14 @@ function recordingTimers() {
   return { armed, armedEver, timers };
 }
 
-/** Open options for a worker thread on `file`, with no operations and no metadata: it opens an empty store. */
-function firstOpenOptions(file: string, replacementTimers: BotDataTimers, onWorker: (worker: Worker) => void): BotDataWorkerOptions {
+/**
+ * Open options for a worker thread on `file`, with no operations and no metadata: it opens an empty store, and its
+ * world file under `root`.
+ */
+function firstOpenOptions(root: string, file: string, replacementTimers: BotDataTimers, onWorker: (worker: Worker) => void): BotDataWorkerOptions {
   return {
     file,
+    world: { storage: { kind: "persistent", root }, worldId: "first-open-world" },
     metadata: new Map(),
     closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
     replacementWaitMs: 6_000,
@@ -219,7 +223,7 @@ test("a first open not ready within 60 s rejects with that text, and its thread 
   const workers: Worker[] = [];
   const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const opening = BotDataWorkerClient.open(
-    firstOpenOptions(path.join(storage.root, "bot-data.sqlite"), timers, (worker) => workers.push(worker)),
+    firstOpenOptions(storage.root, path.join(storage.root, "bot-data.sqlite"), timers, (worker) => workers.push(worker)),
   );
   const exited = once(workers[0]!, "exit");
   assert.deepEqual(armedEver, [STORE_CALL_LIMIT_MS], "the open arms one bound of 60 s while the worker starts");
@@ -250,7 +254,7 @@ for (const [name, target, exit] of firstOpenExits) {
     const { armed, armedEver, timers } = recordingTimers();
     const workers: Worker[] = [];
     const storage = persistentBotData(t, { directory: tmpfsDirectory() });
-    const opening = BotDataWorkerClient.open(firstOpenOptions(target(storage.root), timers, (worker) => workers.push(worker)));
+    const opening = BotDataWorkerClient.open(firstOpenOptions(storage.root, target(storage.root), timers, (worker) => workers.push(worker)));
     const client = await exit(opening, workers[0]!);
     try {
       // Asserted before close(): close() clears the bound itself and would hide a missing clear.

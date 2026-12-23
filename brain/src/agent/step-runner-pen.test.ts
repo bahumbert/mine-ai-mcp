@@ -10,6 +10,7 @@ import { areaKey, type BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { FENCED, PEN_PLAN, SECOND_PEN, SECOND_PLAN, cowsRead, fencedRuntime, withSecondRing } from "./pen-census-fixtures.test.ts";
+import { TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -29,7 +30,7 @@ function penRunner(runtime: FakeRuntime, lines: string[], runSignal: AbortSignal
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: (line: string) => { lines.push(line); } };
   const body = new Body(runtime, options.log, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => runSignal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => runSignal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   return { runner, memory, body };
 }
 

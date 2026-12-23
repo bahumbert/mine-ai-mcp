@@ -1,4 +1,4 @@
-/** `14 min ago` (or `just now`) from an ISO time, for the situation the models read. */
+/** How long ago an ISO time was, in words for the situation the models read (`14 min ago`, `just now`, `3 h ago`). */
 export function minutesAgo(iso: string): string {
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
   if (!Number.isFinite(minutes)) return "some time ago";

@@ -26,8 +26,9 @@ export function frontierFixture(initialBoundary = 0): TestFrontier {
   const listeners = new Set<(chunk: FrontierChunk) => void>();
   const close = () => listeners.clear();
   return {
-    status: () => ({ observedChunks, pendingChunks: 0, error, countError: null }),
+    status: () => ({ observedChunks, pendingChunks: 0, error, countError: null, legacyLeft: 0, legacyImportError: null }),
     started: async () => {},
+    whenLegacyImported: async () => {},
     idle: async () => {
       await idleGate;
     },

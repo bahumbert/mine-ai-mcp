@@ -17,6 +17,7 @@ import { CombatPerception } from "../../survival/perception/combat/observations.
 import { recordEvent } from "../../bot-data/event-log.js";
 import { createMobSightings } from "../../world/mob-sightings.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { FoeMarks } from "../../survival/state/foe-marks.js";
 
 test("status exposes recent death ages and preserves unknown old records", async (t) => {
   const { bot } = createFakeBot();
@@ -210,10 +211,10 @@ test("status names unknown melee cost instead of pricing a hoglin harmless", asy
 
 test("status uses observed hit damage and does not price a distant hostile", async (t) => {
   const { bot, combat } = createFakeBot({ entities: { 2: { name: "zombie", position: new Vec3(4.5, 64, 0.5) } } });
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
   combat.hurtBot(4, 2);
-  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds };
+  const context = { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds, foes: perception.foes };
   const situation = await observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
   assert.equal(situation.nearby.hostiles[0]!.threat.damagePerHit, 4);
   bot.entities[2]!.position = new Vec3(12.5, 64, 0.5);
@@ -739,6 +740,22 @@ test("breedable frees a parent whose rest ends at this world age and keeps one s
   assert.deepEqual(chicken.breedable, { food: "wheat_seeds", carried: 2, adults: 2 });
 });
 
+test("status lists the players the brain marked to fight, sorted; no marks, no line", async (t) => {
+  const { bot } = createFakeBot({});
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const unmarked = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(unmarked.foes, []);
+  assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: unmarked }), /Fighting \(marked\)/);
+
+  const foes = new FoeMarks();
+  foes.mark("Steve");
+  foes.mark("Kevin");
+  const context = { resolvedIds: new Set<number>(), attackerIds: new Set<number>(), foes };
+  const marked = await observeLiveSituation(bot, data, idleActivity, () => null, () => 1.5, context);
+  assert.deepEqual(marked.foes, ["Kevin", "Steve"]);
+  assert.match(formatViewStatusResult({ status: "succeeded", situation: marked }), /- Fighting \(marked\): Kevin, Steve/);
+});
+
 test("a carried diamond_sword reports families [sword]; item_families names shipped tags before a tags packet, the server after", async (t) => {
   const bot = liveBot({ carried: { 36: { name: "diamond_sword" }, 9: { name: "bread", count: 3 } } });
   watchServerTags(bot);
@@ -824,4 +841,26 @@ test("a death's place and hostilesNow parse when present and bad values are refu
   assert.deepEqual(parsed.situation.lastDeath?.place, context.place);
   const badCount = { ...parsed.situation.lastDeath!, place: { inCave: true, surfaceY: 59, hostiles: [{ name: "zombie", count: 0, nearest: 3 }] } };
   assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: { ...parsed.situation, lastDeath: badCount } }).success, false);
+});
+
+test("a player in spectator mode is left out of the nearby players, and listed again in survival", async (t) => {
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  // Camera stands two blocks from the bot. Only its game mode says it watches and is no body.
+  const bot = liveBot({ entities: { 13: loaded("player", new Vec3(-7.5, 99, 18.68)) } });
+  bot.players.Camera = { ...bot.players.Scout!, username: "Camera", gamemode: 3, entity: bot.entities[13]! };
+
+  // Measured (plan 2026-12-22-spectators-ignored Task 1): a spectator's entity is unset at once, its mode stays 3.
+  Object.assign(bot.players.Camera, { entity: null });
+  const unseen = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(unseen.nearby.players.map((player) => player.username), ["Faraway", "Scout"]);
+
+  // Unmeasured: a spectator whose entity stays loaded. Waits for Task 6's measure on Paper (same plan).
+  bot.players.Camera.entity = bot.entities[13]!;
+  const spectating = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(spectating.nearby.players.map((player) => player.username), ["Faraway", "Scout"]);
+
+  bot.players.Camera.gamemode = 0;
+  const surviving = await observeLiveSituation(bot, data, idleActivity);
+  assert.deepEqual(surviving.nearby.players[0], { username: "Camera", distance: 2, position: { x: -7.5, y: 99, z: 18.68 } });
+  assert.deepEqual(surviving.nearby.players.map((player) => player.username), ["Camera", "Faraway", "Scout"]);
 });

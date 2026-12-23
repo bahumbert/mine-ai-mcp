@@ -22,9 +22,9 @@ import {
   type BuildProgress,
   type BuildRequest,
   type BuildResult,
-  type PlacedScaffold,
 } from "./build-process.js";
 import type { RouteDig } from "./route-digs.js";
+import { takeScaffoldDown } from "./scaffold-takedown.js";
 
 /** Why a route dig was left unfilled. */
 export const HOLE_LEFT_REASONS = [
@@ -45,41 +45,6 @@ interface RefillSelection {
   /** Digs already holding the block the pass gave them, on an earlier attempt. */
   readonly filled: number;
   readonly left: readonly { readonly position: BlockPosition; readonly reason: HoleLeft }[];
-}
-
-/** The game's name of the empty block (state 0), the name the build's cells use for air. */
-const airName = (bot: Bot): string => bot.registry.blocksByStateId[0]!.name;
-
-/** Whether the scaffold block placed at a cell still stands there. */
-const standsStill = (bot: Bot, placed: PlacedScaffold): boolean => bot.blockAt(asVec3(placed.position))?.stateId === placed.stateId;
-
-/**
- * Takes the scaffold down after a complete build: every block the routes placed (in any attempt) that is no cell of
- * the structure and still stands, highest first, through the build's own loop with those cells as air (the
- * structure's cells stay as they are, so they stay protected). One pass: scaffold this pass places itself, or cannot
- * reach, stays and is reported; scaffold already gone (taken down by an earlier attempt, a reflex or another bot) is
- * skipped and counts as removed. A failure here never fails the build, except an abort, which a resume runs again.
- */
-async function takeScaffoldDown(
-  bot: Bot,
-  request: BuildRequest,
-  built: BuildResult,
-  scaffold: ReadonlyMap<number, PlacedScaffold>,
-): Promise<BuildResult> {
-  if (scaffold.size === 0) return built;
-  const structure = new Set(request.cells.map((cell) => keyOf(cell.position)));
-  const temporary = [...scaffold.entries()].filter(([key]) => !structure.has(key)).map(([, placed]) => placed);
-  const standing = temporary.filter((placed) => standsStill(bot, placed)).sort((a, b) => b.position.y - a.position.y);
-  if (standing.length > 0) {
-    try {
-      await build(bot, { ...request, removeWrongBlocks: true, cells: [...request.cells, ...standing.map(({ position }) => ({ position, blockName: airName(bot) }))] }, true);
-    } catch (error) {
-      request.signal?.throwIfAborted();
-      void error;
-    }
-  }
-  const left = standing.filter((placed) => standsStill(bot, placed)).map(({ position }) => position);
-  return { ...built, scaffold: { placed: scaffold.size, removed: temporary.length - left.length, left } };
 }
 
 /** Why a route dig cannot be refilled, else null: its state, its place, what stands there, its owner. */
@@ -164,7 +129,7 @@ function selectRefill(bot: Bot, request: BuildRequest, progress: BuildProgress):
  * their reason and the cells the pass did not fill (`not_filled`).
  */
 export async function finishBuild(bot: Bot, request: BuildRequest, built: BuildResult, progress: BuildProgress): Promise<BuildResult> {
-  const scaffolded = built.status === "complete" ? await takeScaffoldDown(bot, request, built, progress.scaffold) : built;
+  const scaffolded = built.status === "complete" ? await takeScaffoldDown(bot, request, built, progress) : built;
   const refillMovements = request.refillMovements;
   if (refillMovements === undefined) return scaffolded;
 
@@ -189,7 +154,7 @@ export async function finishBuild(bot: Bot, request: BuildRequest, built: BuildR
       await build(bot, pass, "refill", progress.refill);
       // The take-down rebuilds the cells it is given: only the digs the pass filled, never one it left unfilled (the refill never digs).
       const filled = selection.cells.filter(holding);
-      await takeScaffoldDown(bot, { ...pass, cells: [...correct, ...filled], movements: request.movements, routeMovements: request.routeMovements }, scaffolded, progress.refill.scaffold);
+      await takeScaffoldDown(bot, { ...pass, cells: [...correct, ...filled], movements: request.movements, routeMovements: request.routeMovements }, scaffolded, progress.refill);
     } catch (error) {
       request.signal?.throwIfAborted();
       void error;

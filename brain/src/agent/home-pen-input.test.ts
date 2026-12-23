@@ -4,7 +4,8 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { HomeRecord } from "../mind.ts";
 import { offeredLines } from "../prompt-parts.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate, styleOrDefault } from "../building/plan.ts";
+import { classicTemplate } from "../building/templates.ts";
 import { houseBox } from "../skills/build-house.ts";
 import { HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 
@@ -12,7 +13,7 @@ import { HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 function farHome(): HomeRecord {
   const style = styleOrDefault("medieval");
   const door = { x: 795, y: 64, z: 0 };
-  const { min, max } = houseBox(planHouse(style, "small", { door, facing: "north" }).batches.flat());
+  const { min, max } = houseBox(planTemplate(classicTemplate(style.id, "small")!, { door, facing: "north" }).batches.flat());
   return { name: "your home", door, facing: "north", dimension: "overworld", min, max, house: { size: "small", style: style.id, door, facing: "north", materials: {} } };
 }
 

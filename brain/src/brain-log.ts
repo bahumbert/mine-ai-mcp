@@ -3,8 +3,10 @@ import { dirname } from "node:path";
 import type { Activity } from "./activities.ts";
 import type { ActivityChance, FeelingMultipliers } from "./activity-draw.ts";
 import type { ChatTurn } from "./chat-model.ts";
-import type { FinishedMade, ObjectiveEnd, Place, Route } from "./mind.ts";
+import type { ConversationKind, EndReason, PlannedLength } from "./conversation/state.ts";
+import type { FinishedMade, MessageType, ObjectiveEnd, Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
+import type { RelationEvent, TradeEvent } from "./relations/types.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { SituationKind } from "./agent/situations.ts";
 import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
@@ -24,7 +26,7 @@ export const PREVIOUS_BRAIN_LOG_FILE = "brain.prev.jsonl";
 const MAX_BYTES = 20 * 1024 * 1024;
 
 /** Which part of the mind a model call was for. */
-export type MindTier = "chat" | "work" | "goal" | "narrate" | "sign";
+export type MindTier = "chat" | "work" | "goal" | "narrate" | "conversation" | "sign" | "check";
 
 /** What the budget did to one prompt: the tokens allowed, the first turn's estimate, the parts shown shorter, still over. */
 export interface PromptBudgetUse {
@@ -37,7 +39,10 @@ export interface PromptBudgetUse {
 export interface ModelCall {
   readonly tier: MindTier;
   readonly model: string;
+  /** The whole call, the time held by the brain's model queue included. */
   readonly ms: number;
+  /** Of `ms`, the time the attempts waited for a model slot (`ModelQueue`, spec 2026-10-19), the rounds' waits summed; absent when the queue holds nothing or the slots are unknown. */
+  readonly waitMs?: number;
   /** The turns sent, repair round included. */
   readonly turns: readonly ChatTurn[];
   /** The raw replies, one per attempt. */
@@ -52,8 +57,6 @@ export interface ModelCall {
   readonly budget?: PromptBudgetUse;
   /** The first turn's condition line; absent for narrate calls and older logs. */
   readonly condition?: string;
-  /** Milliseconds the call waited for a model slot, the rounds' waits summed; absent when the slots are unknown. */
-  readonly waitMs?: number;
   /** The situation event the call decides, when a work call is raised by one; absent otherwise. */
   readonly event?: string;
   /** The repair and send-back rounds of the call, with each send-back's reason id, in round order; absent when there were none. */
@@ -82,6 +85,8 @@ export type BrainEvent =
     readonly ended?: ObjectiveEnd;
     readonly made?: FinishedMade | null;
     readonly detail?: string;
+    /** For an order taken during a trade (spec 2026-11-08-trading-p2-fixes D3b): the trade's id, or `came to nothing` when the line's propose or accept was refused. */
+    readonly duringTrade?: string;
     /** For its own objectives: the opportunities and the last hour's time the goal tier saw when it chose this one. */
     readonly opportunities?: readonly Opportunity[];
     readonly time?: readonly ActivityTotal[];
@@ -107,6 +112,8 @@ export type BrainEvent =
     readonly partly?: true;
     /** A `done` step that only answered (`SkillResult` `told`): no step done. A get_items fetched nothing; an explore named a kept place without walking, or stopped on its way for an animal. */
     readonly told?: true;
+    /** The part a done result did when the job goes on (a stage, a tile, a farm left empty); absent otherwise (plan 2026-12-10-order-completion-a1 T6c). */
+    readonly goesOn?: string;
     readonly ms: number;
     readonly caves?: StepCaves;
     /** What a `light_zone` step found after its call (spec 2026-12-11-l6-light-at-home D4); absent for any other step and for a refusal before the read. */
@@ -131,6 +138,10 @@ export type BrainEvent =
     readonly text: string;
     readonly channel: "chat" | "whisper";
     readonly lines: number;
+    /** Older lines of the speaker left out to keep the message within its caps (absent: none; spec 2026-11-18-chat-flood-bounds D1). */
+    readonly dropped?: number;
+    /** Milliseconds the message was ready and skipped for lack of a speaker token (present from 1 000; D3). */
+    readonly heldMs?: number;
     readonly route: Route;
     readonly say: string;
     readonly superseded: boolean;
@@ -138,7 +149,34 @@ export type BrainEvent =
     /** What the chat tier read besides the route: where the request happens, whether the line starts it now. */
     readonly place?: Place;
     readonly startsNow?: boolean;
+    /** What the chat tier read the message as (request, question, complaint, remark); absent in older journals (spec 2026-11-18-complaint-not-order). */
+    readonly type?: MessageType;
+    /** The conversation (id) the line belongs to, when it is in one. */
+    readonly conversation?: string;
   }
+  /** A line that was only a stop word acted in the poll that read it, before the chat tier (spec 2026-11-18-model-call-lanes D3); the same line's `chat` event follows when the chat tier answers. */
+  | { readonly kind: "stop"; readonly speaker: string; readonly text: string; readonly channel: "chat" | "whisper" }
+  /** A request not taken because its speaker already holds the most open requests (spec 2026-11-18-chat-flood-bounds D4). */
+  | { readonly kind: "order_refused"; readonly speaker: string; readonly text: string; readonly reason: "open_orders"; readonly open: number; readonly max: number }
+  /** A conversation (spec 2026-10-18-conversations-design): opened, a member joined or left, ended. */
+  | {
+    readonly kind: "conversation";
+    readonly event: "opened" | "joined" | "left" | "ended";
+    readonly id: string;
+    readonly members: readonly string[];
+    readonly conversationKind?: ConversationKind;
+    readonly topic?: string;
+    readonly planned?: PlannedLength | null;
+    readonly member?: string;
+    readonly why?: string;
+    readonly reason?: EndReason;
+    readonly lines?: number;
+    readonly minutes?: number;
+    readonly gist?: string;
+  }
+  /** A step of a trade, and a feeling the model set (spec 2026-10-19-relations-trading-design). */
+  | TradeEvent
+  | RelationEvent
   /** What it is doing now: the stack (top last), the step running, if any. */
   | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null; readonly combatStance?: Pick<CombatStanceView, "name" | "inForce" | "refused"> }
   /** Written once when the brain starts: who the character is (the monitor's character card; the session starts here). */
@@ -151,6 +189,8 @@ export type BrainEvent =
     readonly stance: string;
     readonly goal: string | null;
     readonly preferences: Readonly<Partial<Record<"loves" | "likes" | "dislikes" | "hates", readonly Activity[]>>> | null;
+    /** Whose word may make it give away most of what it carries, release an area or give up its house (`*`: anybody's). */
+    readonly trusted: readonly string[];
   };
 
 /** The situation variant of `BrainEvent`, named for the situation host's journal fields. */

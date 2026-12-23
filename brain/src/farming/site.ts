@@ -1,7 +1,8 @@
 import { soilRowOf, type SoilRowBlock } from "../../../src/world/farm-soil-row.ts";
 import { isGroundCoverTags } from "../../../src/world/ground-cover.ts";
 import { EMPTY, LIQUIDS, lowerColumns } from "../building/terrain.ts";
-import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
+import { claimsOver, describeClaimBlocker, peerAreaWords } from "../protected-areas.ts";
+import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { isFree } from "../building/pen-site.ts";
@@ -196,9 +197,6 @@ function soilNames(area: BlockArea, plot: FarmPlot): string[] {
   return names.filter((name) => name !== undefined);
 }
 
-/** A site found, or why none is. */
-export type SiteChoice = { readonly plot: FarmPlot } | { readonly refusal: string };
-
 /**
  * A rule on where a new farm may go: `holds` is whether a farm box is allowed, `refusal` the text when ground to farm is
  * near but on no allowed plot. `advice`, when given, ends the refusal of ground that cannot be farmed in place of the
@@ -211,23 +209,32 @@ export interface SiteRule {
 }
 
 /**
+ * A site found, or why none is; `overlaps` lists the protected areas and `claimed` others' sign claims the asked plot
+ * overlaps when they are a reason.
+ */
+export type SiteChoice = { readonly plot: FarmPlot } | { readonly refusal: string; readonly overlaps?: readonly ProtectedArea[]; readonly claimed?: readonly SignClaimFact[] };
+
+/**
  * Where a new farm of this size can go: the asked plot when its ground is tillable under the open sky, else the
  * nearest plot within {@link SITE_RADIUS} that is, each at its own column's ground height (a slope is not "no
  * ground"); otherwise why none is. A block name `facts` knows a till failed on is not soil. The asked plot is one small read; the wide box is read once, only when that fails.
  * A cell not loaded is unknown, never air or soil: a plot with one is not chosen.
  * A plot whose {@link farmBox} (ring included) overlaps a protected area in `areas`, anyone's, is not chosen either
- * (live 2026-10-10: a farm protected over her own house); the refusal then names the areas the asked plot overlaps.
+ * (live 2026-10-10: a farm protected over her own house), nor one overlapping another's sign claim in `claims` (empty
+ * when the step ignores them: spec 2026-11-25-sign-claims D6); the refusal then carries what the asked plot overlaps.
  * With a `rule` a plot is chosen only where its box is held by it (`holds`); an asked plot that is not held
  * moves to the nearest held one. When none is chosen, the refusal is `rule.refusal` if the asked plot is not held,
- * or if it is held, overlaps nothing and a clear plot the rule does not hold was seen; otherwise the usual refusal.
+ * or if it is held, is kept off by nothing and a clear plot the rule does not hold was seen; otherwise the usual refusal.
  */
-export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: TillFacts, areas: readonly ProtectedArea[] = [], rule?: SiteRule): Promise<SiteChoice> {
+export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: TillFacts, areas: readonly ProtectedArea[] = [], rule?: SiteRule, claims: readonly SignClaimFact[] = []): Promise<SiteChoice> {
   const held = (candidate: FarmPlot) => rule?.holds(farmBox(candidate)) ?? true;
   const near = plotBox(plot, 0, -1, SKY_HEIGHT);
   const nearArea = await runtime.blocksIn(near.min, near.max);
   const asked = problems(plot, nearArea, await tagsOf(runtime, soilNames(nearArea, plot)), true, facts);
   const overlaps = overlapsOf(areas, farmBox(plot));
-  if (fit(asked) && overlaps.length === 0 && held(plot)) return { plot };
+  const claimed = claimsOver(claims, farmBox(plot));
+  const clear = (candidate: FarmPlot) => overlapsOf(areas, farmBox(candidate)).length === 0 && claimsOver(claims, farmBox(candidate)).length === 0;
+  if (fit(asked) && clear(plot) && held(plot)) return { plot };
 
   const wide = plotBox(plot, SITE_RADIUS, -SITE_RISE - 1, SITE_RISE + SKY_HEIGHT);
   const area = await runtime.blocksIn(wide.min, wide.max);
@@ -246,19 +253,29 @@ export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: Ti
     const ground = grounds.get(`${x},${z}`);
     if (ground === undefined || ground === null || ground === "unknown") continue;
     const moved = farmPlot({ x, y: ground.y, z }, plot.size);
-    if (overlapsOf(areas, farmBox(moved)).length !== 0 || !fit(problems(moved, area, tags, true, facts))) continue;
+    if (!clear(moved) || !fit(problems(moved, area, tags, true, facts))) continue;
     if (held(moved)) best = { plot: moved, distance };
     else clearOutside = true;
   }
   if (best !== null) return { plot: best.plot };
-  if (rule !== undefined && (!held(plot) || (overlaps.length === 0 && clearOutside))) return { refusal: rule.refusal };
+  if (rule !== undefined && (!held(plot) || (overlaps.length === 0 && claimed.length === 0 && clearOutside))) return { refusal: rule.refusal };
+  if (overlaps.length > 0 || claimed.length > 0) return keptOffRefusal(plot, overlaps, claimed);
   const why = [...asked.wrong, ...(asked.unknown > 0 ? [`${asked.unknown} not loaded`] : [])];
-  if (overlaps.length > 0) {
-    const named = overlaps.map((overlapping) => `#${overlapping.regionId} '${overlapping.label}'`).join(", ");
-    return { refusal: `no plot within ${SITE_RADIUS} blocks around y ${plot.water.y} is clear of protected area${overlaps.length === 1 ? "" : "s"} ${named} and on ground to farm` };
-  }
   const next = rule?.advice?.(asked.learned) ?? `walk to ${asked.learned ? "ground a hoe tills" : "grass or dirt"} under the open sky and farm there`;
   return { refusal: `no ground to farm within ${SITE_RADIUS} blocks around y ${plot.water.y}: the plot there is ${why.join(", ")}; ${next}` };
+}
+
+/** No plot near is clear of the areas and others' claims the asked plot overlaps: named, and handed back for the farm skill. */
+function keptOffRefusal(plot: FarmPlot, overlaps: readonly ProtectedArea[], claimed: readonly SignClaimFact[]): SiteChoice {
+  const named = [
+    ...(overlaps.length === 0 ? [] : [`protected area${overlaps.length === 1 ? "" : "s"} ${overlaps.map((overlapping) => peerAreaWords(overlapping) ?? `#${overlapping.regionId} '${overlapping.label}'`).join(", ")}`]),
+    ...claimed.map(describeClaimBlocker),
+  ].join(" and ");
+  return {
+    refusal: `no plot within ${SITE_RADIUS} blocks around y ${plot.water.y} is clear of ${named} and on ground to farm`,
+    ...(overlaps.length > 0 && { overlaps }),
+    ...(claimed.length > 0 && { claimed }),
+  };
 }
 
 /**

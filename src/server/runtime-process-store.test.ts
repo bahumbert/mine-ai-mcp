@@ -22,6 +22,7 @@ async function runUntilStoreStops(t: TestContext, how: "deaths" | "silence") {
     configuration: parseHostOptions(["--data-root", root]),
     freezeDirectory: path.join(root, "incidents"),
     freezePipe: false,
+    embedded: false,
   });
   const file = (name: string) => fileURLToPath(new URL(name, import.meta.url));
   const child = spawn(

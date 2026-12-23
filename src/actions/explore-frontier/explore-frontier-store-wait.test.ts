@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../../bot-data/index.js";
-import { chunkScannedAtOperation, recordChunkOperation } from "../../bot-data/operations/frontier.js";
+import { chunkScannedAtOperation, recordSightingOperation, recordWorldScanOperation } from "../../bot-data/operations/frontier.js";
 import { attachSessionFrontier } from "../../runtime/frontier.js";
 import { holdBotDataRuns } from "../../test-support/bot-data.js";
 import { createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
@@ -126,7 +126,9 @@ test("a cancel while the frontier is idle after a leg answers at once, keeps the
 // A cut ends the run before the store has taken the leg's chunks. The recorder still writes them, and tells each once.
 const HELD_CHUNK_STEPS = [
   { step: "the check of when it was last scanned", operation: chunkScannedAtOperation },
-  { step: "the write", operation: recordChunkOperation },
+  // The write is two since the scan moved to the world file (main): the scan there, then this bot's sighting.
+  { step: "the write of the scan", operation: recordWorldScanOperation },
+  { step: "the write", operation: recordSightingOperation },
 ];
 
 for (const { step, operation } of HELD_CHUNK_STEPS) {
@@ -143,7 +145,7 @@ for (const { step, operation } of HELD_CHUNK_STEPS) {
         data.close();
       });
       await frontier.idle();
-      const hold = holdBotDataRuns(data, operation as typeof recordChunkOperation);
+      const hold = holdBotDataRuns(data, operation as typeof recordSightingOperation);
       const load = (chunkX: number, chunkZ: number) => {
         world.setCell(new Vec3(chunkX * 16, 63, chunkZ * 16), "stone");
         bot.emit("chunkColumnLoad", new Vec3(chunkX * 16, 0, chunkZ * 16));

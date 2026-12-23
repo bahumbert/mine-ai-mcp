@@ -236,7 +236,7 @@ class CullCollection {
     this.attacks += outcome.attacks;
     this.projectileGuards += outcome.projectileGuards;
     for (const style of outcome.stylesUsed) this.combatStyles.add(style);
-    if (outcome.kind === "target_lost") return { kind: "target_lost" };
+    if (outcome.kind === "target_lost" || outcome.kind === "goal_met") return { kind: "target_lost" };
     if (outcome.kind === "unreachable") return { kind: "unreachable", reason: outcome.observation, ...(pursuit.expired && { waterStop: true as const }) };
     if (outcome.kind !== "died") {
       this.stopTermination = outcome.kind === "capability_blocked" ? "capability_blocked" : "execution_failed";

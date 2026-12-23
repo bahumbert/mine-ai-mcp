@@ -9,7 +9,7 @@ import { placeBlock, findPlacementSupport, type WorldBlock } from "./placement.j
 import { chestOpeningObstruction, coversChestOrBed } from "./chest-clearance.js";
 import { faceSight, type FaceSight } from "./face-sight.js";
 import { hasItemFamily } from "./item-families.js";
-import { anyRegionAt, foreignRegionAt, homePlotAt, regionHolds, type ProtectedRegion } from "./protected-regions.js";
+import { anyRegionAt, foreignRegionAt, homePlotAt, protectedRegionAt, readProtectedRegions, regionHolds, type ProtectedRegion } from "./protected-regions.js";
 import { CRAFTING_STATION } from "./workstations.js";
 
 /** Vanilla block-interaction reach, measured from the bot's feet cell like every other placement here. */
@@ -22,7 +22,8 @@ const SEARCH_HEIGHTS = [0, -1, 1] as const;
 export type NearbyPlacement =
   | { readonly kind: "placed"; readonly position: Vec3; readonly block: WorldBlock }
   | { readonly kind: "no_item" }
-  | { readonly kind: "no_cell" }
+  /** `foreignArea`: set when cells were free only inside an area another player owns (every placement refuses it, ADR-012): where it is and the way out. */
+  | { readonly kind: "no_cell"; readonly foreignArea?: string }
   | { readonly kind: "failed"; readonly position: Vec3; readonly error: string };
 
 interface PlacementCell {
@@ -252,7 +253,7 @@ function chooseCell(
   itemName: string,
   maxRadius: number,
   { rank, sees }: CellRule,
-  from: Standing,
+  from: Standing = { feet: bot.entity.position.floored(), body: bot.entity.position },
 ): ChosenCell | null {
   const { feet, body } = from;
   let chosen: { readonly cell: ChosenCell; readonly distance: number; readonly onFloor: boolean } | null = null;
@@ -436,8 +437,9 @@ function nearestPlacingSpot(bot: Bot, maxRadius: number, itemName: string, withi
 
 /**
  * The nearest cell (straight-line, no path asked) where a player can stand and from which a block of this kind can
- * be placed the way `placeCarriedBlockNearby` does, or null when there is none within `maxRadius` blocks across and
- * three up or down. At home a spot that sees a roofed cell comes before any nearer one. Loaded blocks only.
+ * be placed the way `placeCarriedBlockNearby` does (the same rule about other players' areas, ADR-012), or null when
+ * there is none within `maxRadius` blocks across and three up or down. At home a spot that sees a roofed cell comes
+ * before any nearer one. Loaded blocks only.
  *
  * Live 2026-10-02: a bot logged in standing in water, and a bot leveling inside its own cut had no free cell either;
  * a player takes a few steps to open dry ground first. The caller walks there and places again.
@@ -510,7 +512,7 @@ export async function placeCarriedBlockNearby(
   const item = carried();
   if (!item) return { kind: "no_item" };
   const cell = nearbyCellChooser(bot, itemName)(radius);
-  if (!cell) return { kind: "no_cell" };
+  if (!cell) return noCell(bot, itemName, radius);
   const result = await placeBlock(bot, {
     item,
     support: cell.support,
@@ -522,4 +524,33 @@ export async function placeCarriedBlockNearby(
   });
   if (result.kind === "placed") return { kind: "placed", position: cell.position, block: result.block };
   return { kind: "failed", position: cell.position, error: result.error };
+}
+
+/** No cell: says when the only free cells lie in another player's area (refused for every placement, ADR-012), and the way to its nearest edge. */
+function noCell(bot: Bot, itemName: string, radius: number): NearbyPlacement {
+  // Every free cell counts, whatever region holds it: only to tell that the free cells are all in another's area.
+  const foreign = chooseCell(bot, itemName, radius, { rank: () => 0 });
+  if (!foreign) return { kind: "no_cell" };
+  const { x, y, z } = foreign.position;
+  const area = protectedRegionAt(readProtectedRegions(bot), bot.game.dimension, x, y, z, bot.username);
+  return area ? { kind: "no_cell", foreignArea: describeWayOut(bot, area) } : { kind: "no_cell" };
+}
+
+/**
+ * "inside Finn's protected area 'name': go 6 blocks west to its edge first" (horizontal, nearest side) for a bot standing
+ * in the area; a bot beside it (the free cells within reach are in it) has no edge to walk to.
+ */
+function describeWayOut(bot: Bot, area: ProtectedRegion): string {
+  const feet = bot.entity.position.floored();
+  const standsIn =
+    feet.x >= area.min.x && feet.x <= area.max.x && feet.z >= area.min.z && feet.z <= area.max.z && feet.y >= area.min.y && feet.y <= area.max.y;
+  if (!standsIn) return `inside ${area.owner}'s protected area '${area.label}' (you stand outside it): look for open ground elsewhere`;
+  const ways = [
+    { blocks: feet.x - area.min.x + 1, direction: "west" },
+    { blocks: area.max.x - feet.x + 1, direction: "east" },
+    { blocks: feet.z - area.min.z + 1, direction: "north" },
+    { blocks: area.max.z - feet.z + 1, direction: "south" },
+  ].sort((left, right) => left.blocks - right.blocks);
+  const nearest = ways[0]!;
+  return `inside ${area.owner}'s protected area '${area.label}': go ${nearest.blocks} blocks ${nearest.direction} to its edge first`;
 }

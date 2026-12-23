@@ -7,19 +7,13 @@
  * evidence measures the resources left behind.
  */
 import { CHANGE_COUNTER, type Counters } from "./run-counters.js";
-import { executeWorldEffect } from "../execution/world-effect.js";
-import { pinReleaseTicks } from "../execution/confirmation-deadline.js";
 import { OpenedPassages } from "../execution/opened-passages.js";
 import { RouteExecutor, type StepDecision } from "../execution/route-executor.js";
 import type { PlanningNode } from "../goals/goal.js";
-import { priceExcavation } from "../movements/excavation.js";
-
 import {
-  airMatcher,
   type PlannedStep,
   type PredictedWorldEffect,
   type RoutePlan,
-  stateMatcher,
 } from "../movements/movement.js";
 import { ESCAPE_RELAXED_RULES, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
 
@@ -31,7 +25,10 @@ import { startsDiving } from "../search/start-water.js";
 import type { DarkStepPrice, StepField } from "../step-field.js";
 import { forRun, type RunTelemetry } from "../telemetry/index.js";
 import { navigationFeet } from "../world/block-geometry.js";
+import { partialCellAt } from "../world/body-clearance.js";
 import { overheadPinningCell } from "../world/overhead-pin.js";
+import { breakHeldCell } from "./held-cell-break.js";
+import { type PartialCellRun, type PartialCellState, leavePartialCell } from "./partial-cell-dig-out.js";
 import { isSurfaceBobbing } from "./surface-bobbing.js";
 import { ArrivalRepeat } from "./arrival-repeat.js";
 import { describeAbort } from "./describe-abort.js";
@@ -46,6 +43,7 @@ import {
   samePosition,
   type BlockPosition,
   type NavigationObservation,
+  type Position3,
   type WorldChange,
 } from "../world/world.js";
 import type { NavigationRequest } from "./navigator.js";
@@ -155,6 +153,8 @@ export class NavigationRun {
   readonly #searchIdentities = new Set<string>();
   readonly #planningStall: PlanningStall;
   readonly #arrivalRepeat: ArrivalRepeat;
+  /** Whether the run already stepped out of a partial cell, and dug out of one; see `#leavePartialCell`. */
+  readonly #partialCell: PartialCellState = { leftPartialCell: false, partialCellDug: false };
   readonly #movementFailures = new Set<string>();
   #pinReleases = 0;
   /** The movement failure being replanned around, until a new route commits. */
@@ -288,9 +288,9 @@ export class NavigationRun {
     const scaffold = this.#policy.scaffold;
     return {
       feet,
-      // The observation counts every stack; which of them are scaffold blocks
-      // depends on the item this route's policy places.
-      remainingScaffolds: scaffold ? (observation.inventory.get(scaffold.itemType) ?? 0) : 0,
+      // The observation counts every stack of the item this route's policy places;
+      // the caller's reserve is kept back, only the count above it may be placed.
+      remainingScaffolds: scaffold ? Math.max(0, (observation.inventory.get(scaffold.itemType) ?? 0) - scaffold.reserve) : 0,
       overlayId: EMPTY_OVERLAY_IDENTITY,
     };
   }
@@ -449,6 +449,12 @@ export class NavigationRun {
           });
         continue;
       }
+      const partial = observation.stance === "supported" ? partialCellAt(this.context.world, observation.position) : null;
+      if (partial !== null) {
+        const left = await this.#leavePartialCell(partial, observation.position);
+        if (left === "left") continue;
+        return left;
+      }
       const stalled = this.#judgeProgress(goal, node);
       if (stalled) return stalled;
       // Plan: reuse the segment searched while walking, if the bot ended where
@@ -475,6 +481,21 @@ export class NavigationRun {
       if (execution.kind === "outcome") return execution.outcome;
       searchReason = execution.reason;
     }
+  }
+  /**
+   * Leave a blocked cell the body stands in beside a box (a bamboo stalk, which stands off centre): search never plans
+   * from such a cell and the straight first step can cross the box. Step out to a free side when there is one; with none
+   * (or the step out already spent) and a policy that allows digging, dig out: break the blocks that hold the body
+   * (`partial-cell-dig-out.ts`). Each once per run, so a second partial cell is a failure and never a loop. "left":
+   * observe again.
+   */
+  #leavePartialCell(cell: BlockPosition, position: Position3): Promise<"left" | NavigationOutcome> {
+    const run: PartialCellRun = {
+      context: this.context, policy: this.#policy, state: this.#partialCell, status: this.status,
+      openOwnRegions: (inside) => this.#openOwnRegionsAt(inside), countBreak: (dug, stateId) => { this.#counters.breaks += 1; if (stateId !== null) this.#noteBreakConfirmed(dug, stateId); },
+      stopped: () => this.#stopped(), failed: (failure) => this.#failed(failure),
+    };
+    return leavePartialCell(run, cell, position);
   }
   /**
    * Whether the run is being moved back between routes; see `STALLED_ROUTES`.
@@ -883,6 +904,7 @@ export class NavigationRun {
           this.request.onPlacement?.({ position: operation.placement.position, stateId: operation.placement.stateId });
         } else this.#counters.activations += 1;
       },
+      placementCutAfterClick: ({ placement }) => this.request.onPlacement?.({ position: placement.position, stateId: placement.stateId }),
       stepCompleted: (step, arrival) => this.#onStepCompleted(goal, plan, step, arrival),
     });
   }
@@ -962,47 +984,28 @@ export class NavigationRun {
     const { bot, world, signal } = this.context;
     const cell = overheadPinningCell(world, bot.observe().position);
     if (cell === null) return null;
-    const block = world.blockAt(cell.x, cell.y, cell.z);
     const label = blockLabel(cell);
     const held = (why: string): ExecutionResult => {
       const observation = `The body is held under ${label}, ${why}.`;
       this.#events.emit({ kind: "pinned_body", cell, released: false, observation });
       return { kind: "outcome", outcome: this.#failed({ kind: "no_progress", reason: "pinned_body", observation }) };
     };
-    if (block.kind !== "loaded") return held("which is not loaded");
-    if (!this.#policy.allowDigging) return held("which this route may not dig");
-    if (!block.traits.safeToBreak) return held("which is not safe to break");
-    if (this.#pinReleases >= PIN_RELEASE_LIMIT) return held("which has come back each time it was broken");
-    const observation = bot.observe();
-    const excavation = priceExcavation({
-      world, policy: this.#policy, position: cell,
-      digContext: {
-        submergedAtEyes: observation.stance === "swimming",
-        onGround: observation.stance === "supported",
-        aquaAffinity: observation.player.aquaAffinity,
-        effects: observation.player.effects,
+    // Read before the break: the state a confirmed break removed (an unloaded cell is never broken).
+    const ceiling = world.blockAt(cell.x, cell.y, cell.z);
+    const broken = await breakHeldCell({
+      context: this.context,
+      policy: this.#policy,
+      cell,
+      admit: () => {
+        if (this.#pinReleases >= PIN_RELEASE_LIMIT) return "which has come back each time it was broken";
+        this.#pinReleases += 1;
+        return { runId: this.context.runId, planId: plan.id, stepId: "overhead_pin", attempt: this.#pinReleases };
       },
     });
-    if (excavation.kind === "unavailable") return held(excavation.reason);
-    // A collapsing column needs its own reachable excavation. Do not release
-    // a ceiling into falling blocks while the body has nowhere to move.
-    if (excavation.digs.length !== 1) return held("which supports a falling column");
-    const dig = excavation.digs[0]!;
-    this.#pinReleases += 1;
-    const token = { runId: this.context.runId, planId: plan.id, stepId: "overhead_pin", attempt: this.#pinReleases };
-    bot.clearOwnedControls();
-    const { result } = await executeWorldEffect({
-      ...this.context,
-      token,
-      operation: { kind: "break", position: cell, expectedStateId: dig.stateId, toolType: dig.toolType, brings: [] },
-      targets: [{ position: cell, before: stateMatcher(dig.stateId), after: airMatcher }],
-      deadlineTicks: pinReleaseTicks(dig.expectedTicks),
-    });
-    if (signal.aborted) return { kind: "outcome", outcome: this.#stopped() };
-    if (result.kind !== "confirmed")
-      return held(result.kind === "effect_failed" ? result.observation : `whose break was ${result.kind}`);
+    if (broken === "stopped") return { kind: "outcome", outcome: this.#stopped() };
+    if (broken !== "confirmed") return held(broken.refused);
     this.#counters.breaks += 1;
-    this.#noteBreakConfirmed(cell, dig.stateId);
+    if (ceiling.kind === "loaded") this.#noteBreakConfirmed(cell, ceiling.stateId);
     const released = await awaitPinRelease(bot, world, signal);
     if (signal.aborted) return { kind: "outcome", outcome: this.#stopped() };
     if (!released) return held("which did not release the body");
@@ -1042,13 +1045,7 @@ export class NavigationRun {
     }
     // Shut in by blocks inside a region of its own (live 2026-10-11, Theo in his house's scaffold): one more search
     // with the bot's own regions open, once per run. Other owners' regions stay forbidden.
-    const escape = this.#policy.ownRegionEscape;
-    if (failure.kind === "no_path" && !this.#ownRegionsOpened && escape?.inside(feet.x, feet.y, feet.z)) {
-      this.#ownRegionsOpened = true;
-      escape.open();
-      this.#events.emit({ kind: "own_regions_opened", start: { x: feet.x, y: feet.y, z: feet.z } });
-      return { kind: "retry", reason: "calculation_failure" };
-    }
+    if (failure.kind === "no_path" && this.#openOwnRegionsAt(feet)) return { kind: "retry", reason: "calculation_failure" };
     if (failure.kind === "no_path" && this.#relaxedRules.length === 0 && isShutInByEscapableRefusals(failure, this.context.world, this.#policy, feet)) {
       this.#relaxStyleRules();
       return { kind: "retry", reason: "calculation_failure" };
@@ -1064,6 +1061,18 @@ export class NavigationRun {
     return result.kind === "continue"
       ? { kind: "retry", reason: "calculation_failure" }
       : { kind: "outcome", outcome: { kind: "completed", evidence: this.#evidence() } };
+  }
+  /**
+   * Open the bot's own protected regions to this run, once, when `at` lies in one. True when it did now: the caller
+   * asks its question again. They close with the run (`#navigateWithResources`).
+   */
+  #openOwnRegionsAt(at: BlockPosition): boolean {
+    const escape = this.#policy.ownRegionEscape;
+    if (this.#ownRegionsOpened || !escape?.inside(at.x, at.y, at.z)) return false;
+    this.#ownRegionsOpened = true;
+    escape.open();
+    this.#events.emit({ kind: "own_regions_opened", start: { x: at.x, y: at.y, z: at.z } });
+    return true;
   }
   /** Arm once from an unchanged physical segment, after ordinary policy and process alternatives have ended. */
   #retryHurtingDrop(failure: NavigationCalculationFailure, observation: NavigationObservation): PlanningResult {

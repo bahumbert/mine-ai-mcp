@@ -10,7 +10,9 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { KnownPlace } from "../mind.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { planTemplate } from "../building/plan.ts";
+import { classicTemplate } from "../building/templates.ts";
+import { TRADE_STEP_HOOKS } from "../agent/agent-fixtures.test.ts";
 import { runStep, type SkillContext, type SkillResult, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { houseBox } from "./build-house.ts";
@@ -81,7 +83,7 @@ const NOTED_KEEPING_EARLIER: UnfinishedHouse = { ...noted(40), previous: noted(8
 // another dimension) keeps the plot.
 const GIVEN_UP = [
   { name: "a house noted far off: its note is back, no plot", extra: {}, before: noted(40), plots: 0 },
-  { name: "another unfinished house's door in the plot: the plot is kept", extra: {}, before: noted(5, "large"), plots: 1 },
+  { name: "another unfinished house's door in the plot: the plot is kept", extra: {}, before: noted(5, "medium"), plots: 1 },
   { name: "a known house's door in the plot: the plot is kept", extra: { ownHouses: () => [knownHouse("overworld")] }, before: noted(40), plots: 1 },
   { name: "a known house of another dimension: the plot goes", extra: { ownHouses: () => [knownHouse("the_nether")] }, before: noted(40), plots: 0 },
   { name: "a noted house that keeps an earlier one: both are back", extra: {}, before: NOTED_KEEPING_EARLIER, plots: 0 },
@@ -272,7 +274,7 @@ test("a build step the agent runs saves the unfinished note before the first blo
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => undefined };
   const body = new Body(runtime, () => undefined, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => undefined, journalState: () => undefined, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => undefined, journalState: () => undefined, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const killed = killAt(runtime, nthBuild(1));
   void runner.runChosenStep(newWork({ text: "build a house", requester: null, purpose: "building" }), { kind: "step", thought: "", step: BUILD }, await runtime.status());
   await clock.settle(killed, 1_000);
@@ -292,7 +294,7 @@ test("a finished house keeps its plot when a later build elsewhere is given up",
 });
 
 /** A house's box as a build takes it: its door at `x` (`DOOR.z`), facing north, medieval. */
-const boxAt = (size: "small" | "medium", x: number) => houseBox(planHouse(styleOrDefault("medieval"), size, { door: { ...DOOR, x }, facing: "north" }, {}, {}, []).batches.flat());
+const boxAt = (size: "small" | "medium", x: number) => houseBox(planTemplate(classicTemplate("medieval", size)!, { door: { ...DOOR, x }, facing: "north" }, {}, {}, []).batches.flat());
 
 test("a house finished elsewhere leaves the first house's note, and the next build there resumes it", async () => {
   const runtime = builder();

@@ -8,6 +8,7 @@ import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { ProtectedAttackProgress } from "../../control/combat/attack-progress.js";
 import { EndermanProgress } from "../../control/combat/enderman-progress.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
+import { FoeMarks } from "../../state/foe-marks.js";
 import { survivalResources } from "../../state/resources.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { FootingRecovery } from "../footing.js";
@@ -37,7 +38,7 @@ test(`the ${route} to a ${quarry}${threatens ? " that threatens may" : " that do
   using _timers = clock.install();
   using _pace = serverTickPace(bot);
   await using runtime = createNavigationRuntime(bot);
-  using perception = new CombatPerception(bot);
+  using perception = new CombatPerception(bot, new FoeMarks());
   using footingRecovery = new FootingRecovery(bot, runtime.world);
   const survival = survivalResources(), policy = new SurvivalPolicyState(bot);
   const target = bot.entities[7]!;

@@ -36,20 +36,27 @@ function carryingGlass(): FakeRuntime {
 
 // Red before a3-6 (old code): the restock of the used glass walks to x 900 for the sand that makes it again; the old code
 // also fails the step for the codes that are not NO_TARGET_IN_RANGE (NO_REACHABLE and TARGETS_UNDER_WATER).
+// Joined with main's rule (plan 2026-11-12-house-build-fixes Task 4: a kept item is replaced before the craft uses it, and
+// the craft is not run when none can be got): the replacement is asked near only, as a3-6 asks, and its miss ends the
+// fetch with the kept glass still carried and the craft named for the model to choose. Level 6 alone crafted the panes
+// and answered done with "used 6 glass of what you carried (none near to replace it)".
+const KEPT_GLASS_STOP = /^glass_pane would be crafted from 6 of the glass you carry, and no more glass could be got \(.*\): get_items keeps what you carried; \{"skill":"craft_item","item":"glass_pane","count":16\} crafts it from them$/u;
+const glassCarried = (runtime: FakeRuntime) => runtime.snapshot.inventory.find((stack) => stack.name === "glass")?.count;
 const NEAR_REFUSALS = [
-  { code: "NO_TARGET_IN_RANGE", error: NONE_NEAR_SAND, detail: /used 6 glass of what you carried \(none near to replace it\)/u },
-  { code: "NO_LOADED_MATCHING_TARGETS", error: "[NO_LOADED_MATCHING_TARGETS] Every loaded sand block is out of reach.", detail: /used 6 glass of what you carried/u },
-  { code: "NO_REACHABLE_MATCHING_TARGETS", error: "[NO_REACHABLE_MATCHING_TARGETS] Every loaded sand block is out of reach.", detail: /used 6 glass of what you carried/u },
-  { code: "TARGETS_UNDER_WATER", error: "[TARGETS_UNDER_WATER] Every loaded sand block is out of reach.", detail: /used 6 glass of what you carried/u },
+  { code: "NO_TARGET_IN_RANGE", error: NONE_NEAR_SAND },
+  { code: "NO_LOADED_MATCHING_TARGETS", error: "[NO_LOADED_MATCHING_TARGETS] Every loaded sand block is out of reach." },
+  { code: "NO_REACHABLE_MATCHING_TARGETS", error: "[NO_REACHABLE_MATCHING_TARGETS] Every loaded sand block is out of reach." },
+  { code: "TARGETS_UNDER_WATER", error: "[TARGETS_UNDER_WATER] Every loaded sand block is out of reach." },
 ];
-for (const { code, error, detail } of NEAR_REFUSALS) {
-  test(`a restock whose near sand is refused with ${code} ends the restock: no walk far, the used glass is named`, async () => {
+for (const { code, error } of NEAR_REFUSALS) {
+  test(`a restock whose near sand is refused with ${code} ends the restock: no walk far, the kept glass and its craft are named`, async () => {
     const runtime = carryingGlass();
     runtime.failures.collect_block = error;
     const result = await runStep({ skill: "get_items", items: [{ item: "glass_pane", count: 16 }] }, contextFor(runtime));
-    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal(result.status, "failed", JSON.stringify(result));
     assert.deepEqual(farWalks(runtime), [], "no walk to the far sand");
-    assert.match(result.detail, detail);
+    assert.match(result.status === "failed" ? result.detail : "", KEPT_GLASS_STOP);
+    assert.equal(glassCarried(runtime), 6, "the kept glass is still carried");
   });
 }
 
@@ -60,9 +67,11 @@ test("a restock whose near sand is walled in ends the restock, not the fetch", a
   runtime.failures.collect_block = refused.error;
   runtime.failureResults.collect_block = refused.result;
   const result = await runStep({ skill: "get_items", items: [{ item: "glass_pane", count: 16 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
+  // As the rows above: the kept glass is not used, the stop names its craft (level 6 alone answered done, the glass used).
+  assert.equal(result.status, "failed", JSON.stringify(result));
   assert.deepEqual(farWalks(runtime), []);
-  assert.match(result.detail, /used 6 glass of what you carried \(none near to replace it\)/u);
+  assert.match(result.status === "failed" ? result.detail : "", KEPT_GLASS_STOP);
+  assert.equal(glassCarried(runtime), 6, "the kept glass is still carried");
 });
 
 // Plan case (c), as far as the fake allows: ungated collects run before any craft, so the asked birch_log is the first

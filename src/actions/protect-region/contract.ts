@@ -2,7 +2,7 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { MAX_REGION_SIDE } from "../../bot-data/protected-regions.js";
 import { MAX_LANDS, PLOT_CONTACT, plotBox, type PlotKind } from "../../world/plots.js";
-import type { BlockCorner } from "../../world/protected-regions.js";
+import type { BlockCorner, ProtectedRegion } from "../../world/protected-regions.js";
 import { actionResultSchema } from "../action.js";
 
 export const PROTECT_REGION = "protect_region" as const;
@@ -127,6 +127,16 @@ export const protectedRegionSchema = z.strictObject({
   /** The land's id (the region id of its first plot); null when the region is its own land. */
   landId: z.number().int().positive().nullish(),
 });
+
+/** A stored region as a tool result: the box, its owner and its land, without any holder bookkeeping (`heldBy`, `peer`). */
+export function regionResult(region: ProtectedRegion): z.input<typeof protectedRegionSchema> {
+  const { regionId, dimension, min, max, owner, label, plot, landId } = region;
+  return {
+    regionId, dimension, min, max, owner, label,
+    ...(plot === undefined ? {} : { plot }),
+    ...(landId === undefined ? {} : { landId }),
+  };
+}
 
 export const protectRegionResultSchema = actionResultSchema({
   region: protectedRegionSchema.nullable(),

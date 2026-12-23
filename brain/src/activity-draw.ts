@@ -16,7 +16,7 @@ export type FeelingMultipliers = Persona["settings"]["feelingMultipliers"];
 
 /**
  * Never drawn: getting there is never a purpose (spec 2026-10-04), following and fighting players need someone and come
- * from requests. The activities no skill does yet (trading, guarding) are out by having no skill; storing is out the same
+ * from requests. The activities no skill does yet (guarding) are out by having no skill; storing is out the same
  * way: `store_items` is an errand with no activity.
  */
 const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "sheltering", "following", "pvp"]);
@@ -27,9 +27,10 @@ export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activ
 /**
  * The activities a character can take on now: one a skill of its own does ({@link SKILL_ACTIVITIES}), judged from what
  * is in sight where it needs a target (ranching an animal that is not hostile, hunting one of them outside protected areas,
- * mob combat a hostile mob). Caring also needs a current need (spec 2026-11-08-p4-10 D1). In {@link ACTIVITIES} order.
+ * mob combat a hostile mob, socialising someone to talk with: `partners`, trading someone and something to give).
+ * Caring also needs a current need (spec 2026-11-08-p4-10 D1). In {@link ACTIVITIES} order.
  */
-export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, caringNeeds?: number): Activity[] {
+export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, partners: readonly string[] = [], caringNeeds?: number): Activity[] {
   const can = new Set<Activity>(skills.flatMap((skill) => SKILL_ACTIVITIES[skill]));
   const animals = snapshot.mobs.filter((mob) => !mob.hostile);
   const quarry = animals.some((mob) => freeAnimals(mob) !== null);
@@ -40,8 +41,16 @@ export function availableActivities(skills: readonly SkillName[], snapshot: BotS
     if (activity === "hunting") return quarry;
     if (activity === "ranching") return animals.length > 0;
     if (activity === "mob_combat") return monsters;
+    if (activity === "socialising") return partners.length > 0;
+    if (activity === "trading") return partners.length > 0 && hasStackToGive(snapshot);
     return true;
   });
+}
+
+/** Something to offer: any carried stack, but a single worn armour piece is not a stack she can give. */
+function hasStackToGive(snapshot: BotSnapshot): boolean {
+  const worn = new Set((snapshot.gear?.armour ?? []).flatMap((piece) => (piece.item === null ? [] : [piece.item])));
+  return snapshot.inventory.some((stack) => stack.count > (worn.has(stack.name) ? 1 : 0));
 }
 
 /** The preference a persona has for an activity, neutral when unnamed. */

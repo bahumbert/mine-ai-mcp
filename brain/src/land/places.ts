@@ -1,7 +1,9 @@
 // Where a new farm or pen plot goes: the places beside each plot of a land, their judged work and the room line, and `findPlot`,
 // which picks the spot a wish names. The plot rows and lands are `plots.ts`; the reservation is `reserve.ts`.
-import { PLOT_CONTACT, plotBox, plotHalf, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
+import { PLOT_CONTACT, plotBox, plotHalf, sameOwner, sharedSide, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { claimsOver, describeClaimBlocker } from "../protected-areas.ts";
+import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { areaNamed } from "../skills/protected-areas.ts";
 import type { SkillContext } from "../skills.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { homeWayOut } from "./way-out.ts";
@@ -99,6 +101,42 @@ export function plotPlaces(kind: PlotKind, land: readonly Plot[], areas: readonl
     }
   }
   return places;
+}
+
+/** What leaves a land no place for a plot of `kind`: the rows of others that block a centre touching it, and the boxes of those centres. */
+export interface RoomBlockers {
+  readonly areas: readonly ProtectedArea[];
+  readonly boxes: readonly PlotBox[];
+}
+
+/** {@link RoomBlockers} of a land, read as {@link plotPlaces} reads its places: an own row in the way is the bot's to move, and is not named. */
+export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: readonly ProtectedArea[], standing: Position, self: string): RoomBlockers {
+  const anchor = nearestPlot(land, standing);
+  const found = new Map<number, ProtectedArea>();
+  const boxes: PlotBox[] = [];
+  if (anchor === undefined) return { areas: [], boxes };
+  for (const plot of land) {
+    for (const { x, z } of faceCentres(plot, plotHalf(kind))) {
+      const box = plotBox(kind, { x, y: anchor.centre.y, z });
+      if (sharedSide(box, plot) < PLOT_CONTACT) continue;
+      const others = areas.filter((area) => !sameOwner(area.owner, self) && blocked([area], self, box));
+      if (others.length > 0) boxes.push(box);
+      for (const area of others) found.set(area.regionId, area);
+    }
+  }
+  return { areas: [...found.values()].sort((left, right) => left.regionId - right.regionId), boxes };
+}
+
+/**
+ * What is in the way of a land with no place for a plot, as the refusal's last words: the areas of others over the places
+ * touching it, and the sign claims over those same places (main's farm refusal named both; a claim alone leaves the places,
+ * and the ground check names it). No `ignore_claims` is offered: it would not lift the area.
+ */
+export function noRoomWhy(self: string | undefined, inTheWay: RoomBlockers, claims: readonly SignClaimFact[]): string {
+  if (inTheWay.areas.length === 0) return "";
+  const claimed = claims.filter((claim) => inTheWay.boxes.some((box) => claimsOver([claim], box).length > 0));
+  const named = [`protected area${inTheWay.areas.length === 1 ? "" : "s"} ${inTheWay.areas.map((area) => areaNamed(area, self)).join(", ")}`, ...claimed.map(describeClaimBlocker)];
+  return `; in the way beside your land: ${named.join(" and ")}`;
 }
 
 /** The order places are named and taken in: least work first, ties in the list's order, unread last. */
@@ -233,7 +271,8 @@ async function judgedPlaces(
  * wished place (none there: refused with the room line, no other place taken), or of every place, in the order of the
  * room line (nearest first without a survey). With no wish, an own farm plot with no farm note is offered first. An old
  * home with no plot gets its plot on its door first. `choose` judges the ground of the list; its refusal holds the place
- * of the first spot it passed. `short`: the no-room refusal names no step (a caller whose text ends a success).
+ * of the first spot it passed. `short`: the no-room refusal names no step (a caller whose text ends a success). `noRoom`:
+ * the last words of a refusal for a land with no place at all, from what is in the way (not with `short`).
  */
 export async function findPlot(
   context: SkillContext,
@@ -241,6 +280,7 @@ export async function findPlot(
   wish: PlotWish,
   choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string }>,
   short = false,
+  noRoom?: (inTheWay: RoomBlockers) => string,
 ): Promise<{ readonly centre: Position; readonly land: readonly Plot[] } | { readonly refused: string }> {
   const status = await context.runtime.status();
   const self = context.self ?? "";
@@ -275,7 +315,7 @@ export async function findPlot(
   }
   const wished = spotsOf(kind, places, land, wish, judged.order, judged.work(), short);
   // No free spot: the unnoted farm plot is still offered.
-  if ("refused" in wished && offered.length === 0) return wished;
+  if ("refused" in wished && offered.length === 0) return places.length > 0 || short || noRoom === undefined ? wished : { refused: `${wished.refused}${noRoom(roomBlockers(kind, land, here, status.position, self))}` };
   const spots = "refused" in wished ? [] : wished.spots;
   const chosen = await choose([...offered, ...spots], land);
   if ("refused" in chosen) {

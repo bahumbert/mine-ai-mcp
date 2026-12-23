@@ -2,7 +2,7 @@
 import type { Bot } from "mineflayer";
 import type { OwnRegionEscape, PolicyDecision } from "../movements/policy.js";
 import { sameOwner } from "../../world/plots.js";
-import { protectedRegionAt, readProtectedRegions, regionRefusalText, routeRefusingRegion } from "../../world/protected-regions.js";
+import { protectedRegionAt, readProtectedRegions, regionRefusalText, regionsLeftShut, routeRefusingRegion } from "../../world/protected-regions.js";
 import type { MineflayerMovementPolicyOptions } from "./movement-policy-options.js";
 
 /** Whether a route refuses the cell: its decision when a protected region owns it, else null. Not refused: rows of `ignoreRegionsOwnedBy`, the bot's own while the escape has them open, and with `openOwnPlots` its own plots (not the boxes on them). */
@@ -14,7 +14,7 @@ export type RegionRefusal = (x: number, y: number, z: number) => PolicyDecision 
  */
 export function createRegionRefusal(
   bot: Bot,
-  options: Pick<MineflayerMovementPolicyOptions, "ignoreRegionsOwnedBy" | "ownRegionsShut" | "openOwnPlots">,
+  options: Pick<MineflayerMovementPolicyOptions, "ignoreRegionsOwnedBy" | "ownRegionsShut" | "openOwnPlots" | "openRegions">,
 ): { ownRegionEscape: OwnRegionEscape | undefined; regionRefusal: RegionRefusal } {
   // Read at each check rather than when the policy is made, like the navigation policy: a region protected while a
   // long action runs applies to its next search.
@@ -22,13 +22,14 @@ export function createRegionRefusal(
   const ownRegionEscape: OwnRegionEscape | undefined = options.ignoreRegionsOwnedBy === undefined && options.ownRegionsShut !== true
     ? {
         inside: (x, y, z) => readProtectedRegions(bot).some((region) =>
-          sameOwner(region.owner, bot.username) && protectedRegionAt([region], bot.game.dimension, x, y, z) !== null),
+          !region.peer && sameOwner(region.owner, bot.username) && protectedRegionAt([region], bot.game.dimension, x, y, z) !== null),
         open: () => { ownRegionsOpen = true; },
         close: () => { ownRegionsOpen = false; },
       }
     : undefined;
+  const leftShut = options.openRegions === undefined ? null : regionsLeftShut(options.openRegions);
   const regionRefusal = (x: number, y: number, z: number): PolicyDecision | null => {
-    const regions = readProtectedRegions(bot);
+    const regions = leftShut === null ? readProtectedRegions(bot) : leftShut(readProtectedRegions(bot));
     if (regions.length === 0) return null;
     const region = routeRefusingRegion(bot, regions, { x, y, z }, options.ignoreRegionsOwnedBy ?? (ownRegionsOpen ? bot.username : undefined), options.openOwnPlots);
     return region === null ? null : { kind: "prohibited", reason: regionRefusalText(region) };

@@ -1,29 +1,73 @@
-// Persona-bound step context and the evidence sealed for each journal entry.
+// The step runner: house claims through its persona-bound model callback, what a skill's context holds, and the evidence sealed for each journal entry.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.ts";
+import { describeStep, type Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
-import type { Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { houseBox } from "../building/house-site.ts";
+import { planTemplate, styleOrDefault } from "../building/plan.ts";
+import { classicTemplate } from "../building/templates.ts";
 import { memoryNote, type KnownHerd } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { houseBox } from "../skills/build-house.ts";
 import { TillFacts } from "../farming/site.ts";
-import { knowing, MobsLoadAt } from "../skills/skill-fixtures.test.ts";
+import { knowing, MobsLoadAt, refusedBuild } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
 import { StepRunner } from "./step-runner.ts";
-import { stepRunnerFor } from "./agent-fixtures.test.ts";
+import { stepRunnerFor, TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
 import type { ExploreOutcome, SkillContext } from "../skills.ts";
 import { neededWork, pushSituation } from "./stack.ts";
 import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
+
+const WALL = { kind: "step", thought: "", step: { skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" } } as const;
+const TESTER = { username: "Tester", position: { x: 6.46, y: 69, z: -13.49 } };
+
+/** The wall of build-occupied.test.ts sent `sends` times for an own objective, each send refused for the body in its cell. */
+async function sendRefusedWall(players: FakeRuntime["snapshot"]["players"], sends: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count: 41 }], players };
+  runtime.blockTags = { air: ["air"], ...runtime.blockTags };
+  const { runner, failedSteps } = stepRunnerFor(runtime);
+  const work = newWork({ text: "build a wall", requester: null, purpose: "building" });
+  for (let send = 0; send < sends; send += 1) {
+    runtime.failNext.build_structure = refusedBuild([{ x: 6, y: 69, z: -14, detail: "overlaps an entity", cause: "entity" }]);
+    const snapshot = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, WALL, snapshot), 1_000);
+    await clock.settle(runner.recordStep(work, WALL, run, snapshot), 1_000);
+  }
+  return { work, earlier: failedSteps.earlier(await runtime.status()) };
+}
+
+test("a build refused only for a player in its cell stays out of the failed-step memory; the objective keeps its records", async () => {
+  const { work, earlier } = await sendRefusedWall([TESTER], 3);
+  assert.deepEqual(earlier, []);
+  assert.deepEqual(work.steps.map((record) => record.outcome), ["failed", "failed", "failed"]);
+  for (const record of work.steps) assert.match(record.detail, /Tester stands in a cell of it/u);
+  assert.equal(work.steps[1]!.detail, work.steps[2]!.detail);
+});
+
+test("a build refused for a mob in its cell is remembered, each failure counted", async () => {
+  const { earlier } = await sendRefusedWall([], 2);
+  assert.deepEqual(earlier.map(({ step, count }) => ({ step, count })), [{ step: describeStep(WALL.step), count: 2 }]);
+});
+
+test("a stalled step's record is the stall's, so it is remembered whatever reason the skill gave", async () => {
+  const runtime = new FakeRuntime();
+  const { runner, failedSteps } = stepRunnerFor(runtime);
+  const snapshot = await runtime.status();
+  await runner.recordStep(newWork({ text: "build a wall", requester: null, purpose: "building" }), WALL,
+    { label: "build wall", result: { status: "failed", detail: "cancelled", reason: "player_in_cell" }, started: monotonicNow(), actions: [], phases: [], after: null, stalled: "nothing gained", died: null }, snapshot);
+  assert.deepEqual(failedSteps.earlier(snapshot).map(({ detail }) => detail), ["nothing gained"]);
+});
 
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -41,7 +85,7 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   const mind = scriptedMind().mind;
   let calls = 0;
   mind.signLines = async (input, signal) => {
-    assert.equal(input.persona, persona);
+    assert.deepEqual(input.persona, persona); // the runner's own copy (`stepRunnerFor` builds it with `testPersona`)
     assert.equal(input.occasion, "claim");
     assert.equal(input.owner, "Ayla");
     assert.equal(signal.aborted, false);
@@ -49,10 +93,7 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
     if (throws) throw new Error("model unavailable");
     return ["Welcome home"];
   };
-  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
-  const body = new Body(runtime, () => {}, INSTANT_TYPING);
-  const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const { runner, body } = stepRunnerFor(runtime, persona, mind);
   const work = newWork({ text: "build a house", requester: null, purpose: "building" });
   const run = await clock.settle(runner.runChosenStep(work, { kind: "step", thought: "", step: { skill: "build", structure: "house", size: "small" } }, await runtime.status()), 1_000);
   assert.equal(run.result.status, "done");
@@ -60,6 +101,73 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   assert.deepEqual(runtime.submitted.find(({ tool }) => tool === "place_sign")?.input.lines, throws ? ["Ayla"] : ["Ayla", "Welcome home"]);
   assert.equal(work.step, null);
   assert.equal(body.onAction, null);
+});
+
+// The skill is the step's whatever its outcome (plan a8 T39: `workGoesOn` closes a step that went on by a later one of the same skill).
+test("a step's record keeps what its result says of the job and the site, and a death, a stall or a stop keeps neither; every record keeps the skill", async () => {
+  const runtime = new FakeRuntime();
+  const { runner } = stepRunnerFor(runtime);
+  const snapshot = await runtime.status();
+  const decision = { kind: "step", thought: "", step: { skill: "build", structure: "house", size: "small" } } as const;
+  const part = { status: "done", detail: "stages 1-1 are built", goesOn: "stage 1", site: "0,64,2" } as const;
+  const kept = async (run: Partial<Parameters<StepRunner["recordStep"]>[2]>) => {
+    const record = await runner.recordStep(newWork({ text: "build a house", requester: null, purpose: "building" }), decision,
+      { label: "build house", result: part, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null, ...run }, snapshot);
+    return { goesOn: record?.goesOn, site: record?.site, skill: record?.skill };
+  };
+  const neither = { goesOn: undefined, site: undefined, skill: "build" }; // a death or a stop is interrupted, a stall failed: the skill stays
+  assert.deepEqual(await kept({}), { goesOn: "stage 1", site: "0,64,2", skill: "build" });
+  assert.deepEqual(await kept({ result: { status: "failed", detail: "missing 1 oak_sign", site: "0,64,2" } }), { goesOn: undefined, site: "0,64,2", skill: "build" });
+  assert.deepEqual(await kept({ died: "you died" }), neither);
+  assert.deepEqual(await kept({ result: { status: "failed", detail: "cancelled", site: "0,64,2" }, stalled: "nothing gained" }), neither);
+  assert.deepEqual(await kept({ result: { status: "stopped" } }), neither);
+});
+
+test("the step journal keeps the goesOn of a done result; a death, a stall or a failure journals none", async () => {
+  const entries: BrainEvent[] = [];
+  const runtime = new FakeRuntime();
+  const { runner } = stepRunnerFor(runtime, testPersona(), scriptedMind().mind, (entry) => entries.push(entry));
+  const snapshot = await runtime.status();
+  const decision = { kind: "step", thought: "", step: { skill: "build", structure: "house", size: "small" } } as const;
+  const part = { status: "done", detail: "stages 1-1 are built", goesOn: "stage 1", site: "0,64,2" } as const;
+  const recorded = async (run: Partial<Parameters<StepRunner["recordStep"]>[2]>) => {
+    entries.length = 0;
+    const record = await runner.recordStep(newWork({ text: "build a house", requester: null, purpose: "building" }), decision,
+      { label: "build house", result: part, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null, ...run }, snapshot);
+    const entry = entries.find((event) => event.kind === "step");
+    assert.ok(entry?.kind === "step", "one step entry is journaled");
+    return { record, entry };
+  };
+  // A done result that goes on: the journal keeps its goesOn, as the returned record does.
+  const done = await recorded({});
+  assert.equal(done.entry.goesOn, "stage 1");
+  // A stall does not turn a done result failed, so the journal keeps the same goesOn as the record.
+  const stalled = await recorded({ stalled: "nothing gained" });
+  assert.equal(stalled.record?.outcome, "done");
+  assert.equal(stalled.entry.goesOn, "stage 1");
+  assert.equal(stalled.entry.goesOn, stalled.record?.goesOn);
+  // A done result without goesOn journals no goesOn key at all.
+  const plain = await recorded({ result: { status: "done", detail: "built" } });
+  assert.equal("goesOn" in plain.entry, false);
+  // A death, a failure after a stall, and a stop journal no goesOn key.
+  assert.equal("goesOn" in (await recorded({ died: "you died" })).entry, false);
+  assert.equal("goesOn" in (await recorded({ result: { status: "failed", detail: "cancelled" }, stalled: "nothing gained" })).entry, false);
+  assert.equal(plain.entry.purpose, "building");
+  assert.equal(plain.entry.outcome, "done");
+});
+
+test("a skill's context carries claims", async () => {
+  const runtime = new FakeRuntime();
+  const { runner, memory } = stepRunnerFor(runtime);
+  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
+  // No skill reads claims yet (T6a will): the context is read where the runner builds it.
+  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null } }, () => undefined);
+  assert.deepEqual(context.claims, []);
+  // A claim read while the step runs (a chat line's decision) reaches the running skill: the context holds the agent's live list.
+  const { x, y, z } = runtime.snapshot.position;
+  runtime.claims = [{ owner: "Tom", kind: "structure", pending: false, dimension: runtime.snapshot.dimension, min: { x: x + 27, y, z: z - 3 }, max: { x: x + 33, y: y + 5, z: z + 3 }, sign: { x: x + 26, y: y + 1, z }, lines: ["Tom"] }];
+  await memory.refreshClaims(await runtime.status());
+  assert.deepEqual(context.claims, runtime.claims);
 });
 
 test("a failed step is recorded in the bed window it failed in", async () => {
@@ -70,7 +178,7 @@ test("a failed step is recorded in the bed window it failed in", async () => {
   const body = new Body(runtime, () => {}, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
   const failedSteps = new FailedSteps();
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: "gather wood", requester: null, purpose: null });
   const chosen = decision({ skill: "collect_block", block: "oak_log", count: 1 });
   // The bed window needs the clock's phase too (situations.ts inOverworld).
@@ -102,7 +210,7 @@ async function fullInventoryDetail(home: HomeRecord | null, containers: FakeRunt
   const memory = new AgentMemory(options, body);
   if (home !== null) memory.setHome(home);
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: "mine stone", requester: null, purpose: null });
   const chosen = decision({ skill: "collect_block", block: "stone", count: 5 });
   const before = await runtime.status();
@@ -162,7 +270,7 @@ async function barrelSpanPurposes(containers: FakeRuntime["containers"]): Promis
   const memory = new AgentMemory(options, body);
   memory.setHome(CHEST_HOME);
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: "fetch a barrel", requester: null, purpose: null });
   const chosen = decision({ skill: "get_items", items: [{ item: "barrel", count: 1 }] });
   const before = await runtime.status();
@@ -351,7 +459,7 @@ function lightRunner(inventory: { name: string; count: number }[]) {
   const memory = new AgentMemory(options, body);
   const door = { x: 0, y: 64, z: 0 };
   memory.setHome({ name: "your home", door, facing: "north", dimension: "overworld", min: { x: -4, y: 62, z: -2 }, max: { x: 4, y: 69, z: 6 }, house: { size: "small", style: "medieval", door, facing: "north", materials: {} } });
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   return { runtime, runner, events, memory };
 }
 
@@ -404,7 +512,7 @@ function tripRunner() {
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
   const body = new Body(runtime, () => {}, INSTANT_TYPING);
   const failedSteps = new FailedSteps();
-  const runner = new StepRunner({ options, body, memory: new AgentMemory(options, body), facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory: new AgentMemory(options, body), facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   // Settles when the trip's body action is sent (the step is then running); `submit` is the fake's, wrapped to tell it.
   let started!: () => void;
   const actionStarted = new Promise<void>((resolve) => { started = resolve; });
@@ -513,7 +621,7 @@ test("a light_zone step refused before any read journals no light record", async
 function nearHome(): HomeRecord {
   const style = styleOrDefault("medieval");
   const door = { x: 0, y: 64, z: 0 };
-  const { min, max } = houseBox(planHouse(style, "small", { door, facing: "north" }).batches.flat());
+  const { min, max } = houseBox(planTemplate(classicTemplate(style.id, "small")!, { door, facing: "north" }).batches.flat());
   return { name: "your home", door, facing: "north", dimension: "overworld", min, max, house: { size: "small", style: style.id, door, facing: "north", materials: {} } };
 }
 
@@ -529,7 +637,7 @@ async function lightNeedDetail(home: HomeRecord, objective: string, step: Step, 
   const memory = new AgentMemory(options, body);
   memory.setHome(home);
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: objective, requester: null, purpose: null });
   const chosen = decision(step);
   const before = await runtime.status();
@@ -564,7 +672,7 @@ test("after a store_items ended with no free cell, the next full inventory gives
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const door = { x: 0, y: 64, z: 0 };
-  const { min, max } = houseBox(planHouse(styleOrDefault(undefined), "small", { door, facing: "south" }).batches.flat());
+  const { min, max } = houseBox(planTemplate(classicTemplate(undefined, "small")!, { door, facing: "south" }).batches.flat());
   const home: HomeRecord = { name: "your home", door, facing: "south", dimension: "overworld", min, max, house: { size: "small", style: styleOrDefault(undefined).id, door, facing: "south", materials: {}, dimension: "overworld" } };
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "granite", count: 64 }, { name: "chest", count: 1, families: vanillaItemFamilies("chest") }] };
@@ -575,7 +683,7 @@ test("after a store_items ended with no free cell, the next full inventory gives
   const memory = new AgentMemory(options, body);
   memory.setHome(home);
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: "mine stone", requester: null, purpose: null });
   const play = async (step: Step) => {
     const chosen = decision(step);
@@ -732,7 +840,7 @@ test("a part-done step is recorded done with partly, journalled with partly, and
   const before = await runtime.status();
   const run: StepRun = { label: "explore north for sheep", result: { status: "done", partly: true, detail: "part done: x" }, started: monotonicNow() - 1_000, after: before, actions: [], phases: [], stalled: null, died: null };
   const record = await runner.recordStep(work, chosen, run, before);
-  assert.deepEqual(record, { step: "explore north for sheep", outcome: "done", detail: "part done: x", partly: true });
+  assert.deepEqual(record, { step: "explore north for sheep", outcome: "done", detail: "part done: x", partly: true, skill: "explore" });
   assert.equal(work.steps.at(-1)?.partly, true);
   assert.equal(events.find((event) => event.kind === "step" && event.step === "explore north for sheep" && event.outcome === "done" && "partly" in event && event.partly === true)?.kind, "step", "the journal row carries partly: true");
   assert.deepEqual(remembered, []);
@@ -763,7 +871,7 @@ test("a part-done hunt the no-gain watch stopped is a failed step with the stall
   const remembered: string[] = [];
   const failedSteps = new FailedSteps();
   failedSteps.remember = (_objective, label) => { remembered.push(label); };
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: "get ink", requester: null, purpose: null });
   const chosen = decision({ skill: "hunt", mob: "glow_squid", drop: "ink_sac", count: 8 });
   const before = await runtime.status();
@@ -848,7 +956,7 @@ test("the pen stop reaches the model through the step runner: an own objective's
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
   const body = new Body(runtime, () => {}, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log, () => ({ home, pens: [], places: [], self: "" })), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log, () => ({ home, pens: [], places: [], self: "" })), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = ownWork();
   const chosen = decision({ skill: "explore", toward: "east", chunks: 8, for: "cow" });
   const run = await clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
@@ -944,15 +1052,19 @@ function runnerNeeding(runtime: FakeRuntime, neededWork: (work: Work) => Work = 
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
   const body = new Body(runtime, () => {}, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
-  return { memory, runner: new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork }) };
+  return { memory, runner: new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork, ...TRADE_STEP_HOOKS }) };
 }
 
-/** The small house's bill carried without its door (the build is refused for the door), with 32 stone and 13 egg spare. */
-const BILL_WITHOUT_DOOR = [...SMALL_MEDIEVAL_HOUSE.filter((stack) => stack.name !== "oak_door"), { name: "stone", count: 32 }, { name: "egg", count: 13 }];
+/**
+ * The small house's bill carried without its planks (the build is refused for them), with 32 stone and 13 egg spare. The
+ * planks, not the door as before the stages of main: a house lacking only its door is built up to its last stage, and a
+ * refusal that gives the whole bill is the one of the first stage (the floor: cobblestone and planks).
+ */
+const BILL_WITHOUT_PLANKS = [...SMALL_MEDIEVAL_HOUSE.filter((stack) => stack.name !== "oak_planks"), { name: "stone", count: 32 }, { name: "egg", count: 13 }];
 
 function billRuntime(): FakeRuntime {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld", position: { x: 0.5, y: 64, z: 0.5 }, inventory: BILL_WITHOUT_DOOR };
+  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld", position: { x: 0.5, y: 64, z: 0.5 }, inventory: BILL_WITHOUT_PLANKS };
   return runtime;
 }
 
@@ -967,7 +1079,8 @@ test("a refused build's bill stays with its work: the next full inventory lists 
   const { runner } = runnerNeeding(runtime);
   const work = newWork({ text: "build a house", requester: null, purpose: "building" });
   await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
-  assert.match(work.steps.at(-1)?.detail ?? "", /oak_door/u, "refused for the door");
+  assert.equal(work.steps.at(-1)?.outcome, "failed");
+  assert.match(work.steps.at(-1)?.detail ?? "", /missing 9 oak_planks/u, "refused for the planks");
   runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
   await recordedStep(clock, runner, runtime, work, MINE_DIRT);
   const detail = work.steps.at(-1)?.detail ?? "";
@@ -1026,7 +1139,7 @@ test("a build answering done after its refusal clears the bill its work kept (pl
   const work = newWork({ text: "build a house", requester: null, purpose: "building" });
   await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
   assert.ok(work.billed.has("cobblestone"), "precondition: the refusal kept the bill");
-  runtime.addItem("oak_door", 1);
+  runtime.addItem("oak_planks", 36);
   await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
   assert.equal(work.steps.at(-1)?.outcome, "done", work.steps.at(-1)?.detail ?? "");
   assert.equal(work.billed.size, 0);

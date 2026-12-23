@@ -305,7 +305,7 @@ for (const ticksPerSecond of [20, 10]) {
       const scene: HostileScene = { ...fixture, policy, activeResponse: null, chains: new ThreatChains(), stalls: new RequestStalls(), covers: new CoverObligations(),
         encounterThreats: new Set(), transition: (pending) => { void pending; },
         context: { survival: fixture.driver, policy: policy.combat, food: policy.food, perception: fixture.perception,
-          resolvedIds: fixture.perception.resolvedIds, attackerIds: fixture.perception.attackerIds } };
+          resolvedIds: fixture.perception.resolvedIds, attackerIds: fixture.perception.attackerIds, foes: fixture.perception.foes } };
       const observed = senseHostile(scene);
       assert.equal(observed?.kind, "observed");
       assert.deepEqual(heldThreatEnded(scene, { kind: "fight", targetId: 7,

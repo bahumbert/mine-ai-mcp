@@ -1,14 +1,19 @@
 // The session frontier's counts (recorded chunks, chunks holding each material), kept in step with the bot's store,
 // also when the store's worker dies under one of the recorder's calls.
 import { BotDataWorkerLost, type SqlBotData } from "../bot-data/index.js";
-import { frontierStartOperation, recordChunkOperation } from "../bot-data/operations/frontier.js";
+import {
+  frontierStartOperation,
+  recordSightingOperation,
+  recordWorldScanOperation,
+  type SightingArgs,
+} from "../bot-data/operations/frontier.js";
 import type { ScannedChunk } from "./frontier.js";
 
 /**
  * A call that died with its store worker runs once more, on the replacement: the recorder keeps a failure until close
  * or until the same chunk loads again, and exploration refuses while it does. Only for calls whose second run does no
- * harm in the store (the recheck and the reads; a chunk write inserts nothing over a recorded chunk, and a rescan
- * replaces its rows). A stopped store refuses the second call too, and that failure is reported.
+ * harm in the store (the reads; a world scan replaces the chunk's rows with the same ones, and a sighting inserts
+ * nothing over a recorded one). A stopped store refuses the second call too, and that failure is reported.
  */
 export async function onceMoreIfLost<T>(call: () => Promise<T>, onLost: () => void = () => {}): Promise<T> {
   try {
@@ -19,6 +24,9 @@ export async function onceMoreIfLost<T>(call: () => Promise<T>, onLost: () => vo
     return call();
   }
 }
+
+/** What a chunk's record did: `busy` when another connection held the world file (nothing of this bot was written). */
+export type RecordOutcome = "busy" | "new sighting" | "known";
 
 export class FrontierCounts {
   observedChunks = 0;
@@ -40,29 +48,45 @@ export class FrontierCounts {
   }
 
   /**
-   * Writes one scanned chunk and counts it; true when it is a new chunk of the map. A write whose reply was lost may
-   * have committed, and its second run then answers for a chunk already there: the counts are read from the store.
+   * Writes one chunk and counts it: the scan into the world file when the world's own is missing or old (`scan`; null
+   * when another bot's scan is fresh), then this bot's sighting on the bot file. `busy`: the world file was held, nothing
+   * was written, and the caller tries again later with the same scan. Only a sighting this bot did not have is a new
+   * chunk. A write whose reply was lost may have committed, and its second run then answers for a chunk already there:
+   * the counts are read from the store, and `seen` (what the store said before the writes) tells a new sighting.
    */
-  async record(scanned: ScannedChunk): Promise<boolean> {
+  async record(sighting: SightingArgs, scan: ScannedChunk | null, seen: boolean): Promise<RecordOutcome> {
     let lost = false;
-    const reply = await onceMoreIfLost(() => this.data.run(recordChunkOperation, scanned), () => { lost = true; });
+    const onLost = (): void => { lost = true; };
+    let materialsBefore: string[] | null = null;
+    if (scan !== null) {
+      const written = await onceMoreIfLost(() => this.data.run(recordWorldScanOperation, scan), onLost);
+      if (written.status === "busy") return "busy";
+      materialsBefore = written.value.materialsBefore;
+    }
+    const reply = await onceMoreIfLost(() => this.data.run(recordSightingOperation, sighting), onLost);
     if (lost) {
       await this.read();
-      return !scanned.rescan;
+      return seen ? "known" : "new sighting";
     }
-    this.count(scanned, reply.materialsBefore, reply.inserted);
-    return reply.inserted;
+    // On the map before: a sighting in this file and a scan in the world (a fresh scan, or the one this one replaced).
+    const onMapBefore = reply.seenBefore && (scan === null || materialsBefore !== null);
+    this.count(sighting.dimension, onMapBefore, materialsBefore, reply.materials);
+    return reply.inserted ? "new sighting" : "known";
   }
 
-  /** Keeps the counts in step with a write: a rescan takes its old materials off, and a written chunk adds its own. */
-  private count(scanned: ScannedChunk, materialsBefore: string[] | null, inserted: boolean): void {
-    if (inserted) this.observedChunks += 1;
-    const counts = this.dimensionCounts(scanned.dimension);
-    // Never below none: after a failed start a rescan can take off a chunk this session never counted.
-    for (const material of materialsBefore ?? []) counts.set(material, Math.max(0, (counts.get(material) ?? 0) - 1));
-    if (inserted || materialsBefore !== null) {
-      for (const material of scanned.materials) counts.set(material, (counts.get(material) ?? 0) + 1);
+  /** Keeps the counts in step with a write: a chunk new on the map adds its materials, a rescan replaces its old ones. */
+  private count(dimension: string, onMapBefore: boolean, materialsBefore: string[] | null, materialsNow: readonly string[]): void {
+    const counts = this.dimensionCounts(dimension);
+    if (!onMapBefore) {
+      this.observedChunks += 1;
+    } else if (materialsBefore !== null) {
+      // Never below none: after a failed start a rescan can take off a chunk this session never counted.
+      for (const material of materialsBefore) counts.set(material, Math.max(0, (counts.get(material) ?? 0) - 1));
+    } else {
+      // Already on the map and nothing rescanned: nothing changed.
+      return;
     }
+    for (const material of materialsNow) counts.set(material, (counts.get(material) ?? 0) + 1);
   }
 
   private dimensionCounts(dimension: string): Map<string, number> {

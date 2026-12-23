@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import type { RestartSettings } from "../server/runtime-liveness.js";
 import { startMcpSupervisor, type McpSupervisorOptions } from "../server/runtime-supervisor.js";
 import { createFakeRuntimeChild } from "./fake-runtime-child.js";
 import { createFakeClock } from "./fake-bot/fake-clock.js";
@@ -16,17 +17,20 @@ export const args = [...process.execArgv, fileURLToPath(new URL("./wedged-runtim
 /**
  * A supervisor over the wedged-runtime fixture, with its own incident
  * directory, closed and removed when the test finishes. `launch` replaces the
- * child command, for the case where the runtime cannot start at all.
+ * child command, for the case where the runtime cannot start at all. `restart` chooses the restart rule: a number is
+ * the rule `window` with that window (`restartWindowMs`), settings or `null` are the rule `delays` with them.
  */
 export async function supervised(
   t: TestContext,
   instanceId: string,
   launch?: (directory: string) => { executable: string; args: string[] },
   deadlines?: McpSupervisorOptions["deadlines"],
-  restartWindowMs = 0, // The older tests look at the failed state, so they run without a restart.
+  restart: number | RestartSettings | null = 0, // The older tests look at the failed state, so they run without a restart.
   incidentHistoryMs?: number,
   seams: Partial<Pick<McpSupervisorOptions, "clock" | "spawnRuntime" | "wallClock" | "restartsPerWindow" | "startRetryMs" | "startRetries" | "freezePipe">> = {},
 ) {
+  /** Every `[minecraft-supervisor] …` line the supervisor prints: tests read the failure and the restart events from here. */
+  const lines: string[] = [];
   const directory = await mkdtemp(path.join(os.tmpdir(), `mcp-watchdog-${instanceId}-`));
   const child = launch?.(directory) ?? { executable, args };
   // The child's own property descriptors, so a launch with a getter is read again at every start, as a real option is.
@@ -38,8 +42,11 @@ export async function supervised(
       source: { kind: "unavailable", reason: "test fixture" },
       incidents: { directory, retention: { days: 1, maxBytes: 1024 * 1024 } },
       deadlines,
-      restartWindowMs,
+      ...(typeof restart === "number" ? { restartWindowMs: restart } : { restart }),
       incidentHistoryMs,
+      log: (line: string): void => {
+        lines.push(line);
+      },
       ...seams,
     },
     Object.getOwnPropertyDescriptors(child),
@@ -51,8 +58,17 @@ export async function supervised(
   });
   const address = supervisor.server.address();
   assert.ok(address && typeof address !== "string");
-  return { supervisor, url: `http://127.0.0.1:${address.port}`, directory };
+  return { supervisor, url: `http://127.0.0.1:${address.port}`, directory, lines };
 }
+
+/** Restarts in milliseconds: the first at once, the second 100-200 ms later, two in a row, a minute of play resets. */
+export const fastRestart: RestartSettings = { delays: [{ minMs: 0, maxMs: 0 }, { minMs: 100, maxMs: 200 }], attempts: 2, healthyMs: 60_000 };
+
+/** The event lines (`restart_scheduled`, `runtime_ready`) among the supervisor's lines, parsed, in order. */
+export const eventsOf = (lines: readonly string[]): Record<string, unknown>[] =>
+  lines
+    .map((line) => JSON.parse(line.slice("[minecraft-supervisor] ".length)) as Record<string, unknown>)
+    .filter((row) => "event" in row);
 
 /** Deadlines short enough for a test: a hang is declared after one second of silence instead of five. */
 export const fastDeadlines = { startupMs: 10_000, unresponsiveMs: 1_000 };
@@ -64,6 +80,10 @@ export async function fakeSupervised(
   options: {
     deadlines?: McpSupervisorOptions["deadlines"];
     restartWindowMs?: number;
+    /** The rule `delays` with these settings (`null`: never restarts); it wins over `restartWindowMs`. */
+    restart?: RestartSettings | null;
+    /** Whether the n-th start (2 = the first restart) stays silent in place of reporting `ready`. */
+    silentStart?: (start: number) => boolean;
     restartsPerWindow?: number;
     startRetryMs?: number;
     startRetries?: number;
@@ -88,11 +108,11 @@ export async function fakeSupervised(
     spawns.push(freezePipe);
     const child = createFakeRuntimeChild({ ...options, clock });
     children.push(child);
-    if (children.length > 1 && options.autoReady !== false) setImmediate(() => { void child.ready(); });
+    if (children.length > 1 && options.autoReady !== false && !options.silentStart?.(children.length)) setImmediate(() => { void child.ready(); });
     return child;
   };
   const result = await supervised(t, instanceId, undefined, options.deadlines ?? fastDeadlines,
-    options.restartWindowMs ?? 0, options.historyMs, {
+    options.restart !== undefined ? options.restart : (options.restartWindowMs ?? 0), options.historyMs, {
       clock,
       wallClock: clock.now,
       spawnRuntime,

@@ -279,6 +279,9 @@ async function besideRefilledDig(ticksPerSecond: number) {
   const harness = createFakeBot({ clock, simulatePhysics: true, server: { ticksPerSecond }, position: BESIDE_DUG, carried: { cobblestone: 4 } });
   const { bot, world } = harness;
   const timers = clock.install();
+  // The fake installs its window plugins at the first call that needs them (`fake-bot-windows.ts`), a placed block's
+  // slot change among them, and their listeners stay for the bot's life: installed here, they are part of `idle`.
+  bot.updateHeldItem();
   const idle = listenerCounts(bot);
   const navigation = createNavigationRuntime(bot);
   world.setCell(DUG, 0);

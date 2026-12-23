@@ -1,9 +1,13 @@
 import { ProtectedRegionStore } from "../bot-data/protected-regions.js";
+import { regionProviderFor } from "../bot-data/shared-regions.js";
 import { setProtectedRegionsProvider } from "../world/protected-regions.js";
+import { SignMemory } from "../bot-data/sign-claims.js";
+import { setSignClaimsProvider } from "../world/claim-provider.js";
+import { attachSignWatch, DEFAULT_SIGN_SETTINGS, type SignSettings } from "./sign-watch.js";
 import type { BlockHighlighter } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
 import type { Action, ActionOutput, ActionResult } from "../actions/index.js";
-import { actionSqlQueries, createActions, StrongholdEyeFlights } from "../actions/index.js";
+import { createActions, StrongholdEyeFlights } from "../actions/index.js";
 import { AsyncActions, ExecutionStore, openExecutionRecords, type ExecutionRecord } from "../session/async-actions.js";
 import {
   readRequestIncidents,
@@ -11,8 +15,7 @@ import {
   type IncidentRetention,
 } from "../bot-data/incident-log.js";
 import {
-  actionCatalogRows,
-  installActionQueryCatalogOp,
+  createFightEvents,
   installMinecraftKnowledge,
   readNotificationSummary,
   recordActionRequest,
@@ -25,14 +28,14 @@ import {
   type NotificationSummary,
   type SqlBotDataOptions,
 } from "../bot-data/index.js";
-import { observeIncidents } from "../diagnostics/incident-observer.js";
+import { observeIncidents, type IncidentWriter } from "../diagnostics/incident-observer.js";
 import type { IncidentProvenance } from "../diagnostics/incident-recorder.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { RouteOutcomes, type NavigationRuntime } from "../navigation/index.js";
 import { createForegroundNavigation } from "./foreground-cover.js";
-import { watchCaves } from "./cave-watch.js";
 import type { StepFieldProvider } from "../navigation/step-field.js";
 import { ActionRunner, type ActionRunnerStatus } from "../session/action-runner.js";
+import { watchConnectionEnd } from "./connection-end.js";
 import { createPinnedEscape } from "../session/pinned-escape.js";
 import { PinnedWatch } from "../session/pinned-watch.js";
 import { serverTickPace } from "../world/server-tick-pace.js";
@@ -43,18 +46,19 @@ import { attachSurvivalReceipts } from "../survival/evidence/receipts.js";
 import { SurvivalObserver } from "../survival/evidence/status.js";
 import { createCombatController, type CombatController } from "../survival/index.js";
 import { CombatPerception } from "../survival/perception/combat/observations.js";
+import { dropMarksOnDeath, FoeMarks } from "../survival/state/foe-marks.js";
 import { isInWater } from "../survival/perception/body.js";
 import { createRuntimeResources } from "./runtime-resources.js";
-import { createMobSightings } from "../world/mob-sightings.js";
 import { createFootingClaim } from "../survival/control/combat/context.js";
 import { FootingRecovery } from "../survival/responses/footing.js";
 import { attachSessionFrontier, type SessionFrontier, type SessionFrontierStatus } from "./frontier.js";
-import { observeNavigationEvents } from "./navigation-events.js";
+import { createRuntimeActions, recordCombatDecisions, recordExecutionEvents, watchDimensionChanges } from "./runtime-wiring.js";
 import { observeCombatResourceEvents } from "./combat-resource-events.js";
 import { currentVehicle, recoverPhysics } from "../actions/navigate/vehicle-sync.js";
+import { watchGhostBlocks } from "./ghost-block.js";
+import { placeOffsetShapes } from "./offset-shapes.js";
 import { watchServerSeat } from "../actions/navigate/server-seat-watch.js";
 import { observeReflexActivity } from "./reflex-activity.js";
-import { observeBotStatus } from "./bot-status.js";
 import type { ChatCommandRing } from "./chat-commands.js";
 import { openStoreListening } from "./open-store-listening.js";
 import { snapshotTools } from "../world/tool-tiers.js";
@@ -62,11 +66,9 @@ import { carriedCounts } from "../session/reflex-inventory.js";
 import { attachReflexes } from "./attach-reflexes.js";
 import {
   notifySurvivalReceipt,
+  observeBotEvents,
   openIncidents,
-  recordCombatDecisions,
-  recordExecutions,
   type BodyIncidents,
-  type Incidents,
 } from "./runtime-incidents.js";
 
 export interface MinecraftRuntimeOptions {
@@ -86,11 +88,20 @@ export interface MinecraftRuntimeOptions {
   readonly pinned?: { readonly windowMs: number };
   /** Optional field replacement for controlled navigation comparisons. */
   readonly stepFieldProvider?: StepFieldProvider;
+  /** The sign watch's scan and claim settings (host flags `--sign-*`, `--claim-*`); absent: `DEFAULT_SIGN_SETTINGS`. */
+  readonly signs?: SignSettings;
+  /**
+   * The bot also reads the protected regions the other bots of its world wrote in their own files (host flag
+   * `--share-regions`). Absent or false: no file of another bot is opened and the bot knows its own regions only.
+   */
+  readonly shareRegions?: boolean;
   /** The host supplies process/source identity; scenario callers may select their artifact directory. */
   readonly incidents?: {
     readonly directory?: string;
     readonly provenance?: IncidentProvenance;
     readonly retention?: IncidentRetention;
+    /** Replaces the artifact file write (a test passes one that touches no disk); absent: the file write. */
+    readonly write?: IncidentWriter;
   };
 }
 
@@ -333,8 +344,9 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
  * `routesAsEscape` reaches the navigation built after the runner, which needs it only once a pinned bot escapes.
  * The action runner and the body observations it reads: physics ticks (the stall watch's clock), server repositions,
  * and the seat the server keeps. A stall or a reflex limit is recorded and physics turned back on where she is (run 14b).
+ * `foes` are the players the brain chose to fight, dropped with the life.
  */
-function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack, record: BodyIncidents): { readonly runner: ActionRunner; readonly routes: RouteOutcomes } {
+function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack, record: BodyIncidents): { readonly runner: ActionRunner; readonly routes: RouteOutcomes; readonly foes: FoeMarks } {
   resources.use(serverTickPace(bot));
   resources.use(swingReadiness(bot));
   const position = () => bot.entity?.position ? {
@@ -373,11 +385,13 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
     runner.samplePosition();
   };
   const resetProgress = () => runner.samplePosition("server_reposition");
-  // A new life starts where it respawns: the old place, failures and refusal are not its.
+  const foes = new FoeMarks();
+  // A new life starts where it respawns: the old place, failures, refusal and fights (the marks drop below, spec D8) are not its.
   const died = () => {
     resetProgress();
     pinned.clear();
   };
+  resources.use(dropMarksOnDeath(bot, foes, (usernames) => record.foesDropped(usernames)));
   resources.defer(observeCombatResourceEvents(bot, runner));
   bot.on("physicsTick", sampleProgress);
   bot.on("forcedMove", resetProgress);
@@ -388,63 +402,32 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
     bot.off("death", died); bot.off("game", resetProgress);
     pinned.close();
   });
+  // The vehicle watch is not here: it listens before the store opens (`open-store-listening.ts`).
+  resources.defer(placeOffsetShapes(bot));
+  resources.defer(watchGhostBlocks(bot));
   resources.defer(watchServerSeat(bot).stop);
-  return { runner, routes };
+  return { runner, routes, foes };
 }
 
-/** Register event observers with the runtime's disposal stack, before its database closes. */
-function observeBotEvents(
-  bot: Bot,
-  botData: SqlBotData,
-  navigation: NavigationRuntime,
-  resources: AsyncDisposableStack,
-): void {
-  resources.adopt(createMobSightings(bot), (sightings) => sightings.dispose());
-  resources.adopt(watchCaves(bot, botData), (watcher) => watcher.stop());
-  const stops = [
-    observeNavigationEvents(navigation, bot.username, botData),
-    observeBotStatus(bot, botData),
-  ];
-  for (const stop of stops) resources.defer(stop);
+/**
+ * The bot's sign memory, handed to keep-off, and the watch that fills it. The memory's first load was awaited by the
+ * caller; a stored row it cannot read leaves the bot without those sign claims, logged by the store's write guard,
+ * rather than without a runtime; the watch's own errors are its own (`sign-watch.ts`).
+ */
+function attachSignClaims(bot: Bot, memory: SignMemory, settings: SignSettings, resources: AsyncDisposableStack): void {
+  setSignClaimsProvider(bot, () => memory);
+  resources.use(attachSignWatch(bot, memory, settings));
 }
 
-/** A lost connection, however it ends, is recorded once: the runner stops, combat's defaults come back, the host hears of it. */
-function watchConnection(
-  bot: Bot,
-  runner: ActionRunner,
-  combat: CombatController,
-  incidents: Incidents,
-  options: MinecraftRuntimeOptions,
-  resources: AsyncDisposableStack,
-): (reason: string) => void {
-  let disconnected = false;
-  const connectionLost = (reason: string) => {
-    if (disconnected) return;
-    disconnected = true;
-    incidents.connectionLost(reason);
-    runner.disconnect(reason);
-    void combat.policy
-      .reset("Connection ended; defaults restored.")
-      .catch((cause) => combat.policy.constrain(String(cause)));
-    options.onDisconnect?.(reason);
-  };
-  const ended = (reason: string) => connectionLost(`Minecraft connection ended: ${reason}`);
-  bot.once("end", ended);
-  resources.defer(() => { bot.off("end", ended); });
-  return connectionLost;
-}
-
-/** A change of dimension retires the old world's work once: a repeated game event in the same dimension changes nothing. */
-function watchDimension(bot: Bot, runner: ActionRunner, resources: AsyncDisposableStack): void {
-  let bodyDimension = bot.game.dimension;
-  const retireWorld = () => {
-    if (bodyDimension === bot.game.dimension) return;
-    const from = bodyDimension;
-    bodyDimension = bot.game.dimension;
-    runner.dimensionChanged(from, bodyDimension);
-  };
-  bot.on("game", retireWorld);
-  resources.defer(() => { bot.off("game", retireWorld); });
+/**
+ * What the bot learns of the world passing through it: the explored chunks (the frontier, returned) and the signs. Called
+ * after the body runner: its server tick pace owns the runtime's first physics listener (`server-tick-pace.test.ts`
+ * "failed runtime startup" rolls it back).
+ */
+function observeWorld(bot: Bot, botData: SqlBotData, signs: SignMemory, options: MinecraftRuntimeOptions, resources: AsyncDisposableStack): SessionFrontier {
+  const frontier = resources.use(attachSessionFrontier(bot, botData));
+  attachSignClaims(bot, signs, options.signs ?? DEFAULT_SIGN_SETTINGS, resources);
+  return frontier;
 }
 
 /** Own every long-lived facility attached to one connected Minecraft bot. */
@@ -456,19 +439,24 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   // Read or written before anything that acts attaches: a failed read or install leaves no timer behind, and the stack
   // removes the listeners of `openStoreListening`. The region list is one per bot: routes read it through the provider,
   // the region tools write it (ADR-012).
+  const signs = new SignMemory(botData, bot.username);
   const [openExecutions, protectedRegions] = await Promise.all([openExecutionRecords(botData, bot.username),
-    ProtectedRegionStore.open(botData), installMinecraftKnowledge(botData, bot.registry)]);
-  setProtectedRegionsProvider(bot, () => protectedRegions.list());
+    ProtectedRegionStore.open(botData, bot.username), installMinecraftKnowledge(botData, bot.registry), signs.settled()]);
+  // The other bots' regions are read only with `shareRegions` (off by default); the provider's timer is on `resources`.
+  setProtectedRegionsProvider(
+    bot,
+    await regionProviderFor(protectedRegions, botData, options.botData.identity.scope, resources, options.shareRegions ?? false),
+  );
   const strongholdEyeFlights = resources.use(new StrongholdEyeFlights(bot));
   // Set once the incident observer exists: no action, so no stall, comes before the runtime is built.
   // The incident observer is built after the runner and reads it: the runner records through this until it exists.
-  const bodyIncidents: BodyIncidents = { physicsStalled: () => {}, reflexLimit: () => {} };
-  const { runner, routes } = createBodyRunner(bot, () => navigation.routesAsEscape(), options, resources, bodyIncidents);
+  const bodyIncidents: BodyIncidents = { physicsStalled: () => {}, reflexLimit: () => {}, foesDropped: () => {} };
+  const { runner, routes, foes } = createBodyRunner(bot, () => navigation.routesAsEscape(), options, resources, bodyIncidents);
   cancelOnDeath(runner.cancelActive);
   const reflexes = resources.use(new ReflexDriver(bot, runner, { lifeSaving: { data: botData, navigate: (route) => navigation.navigate(route) } }));
   const navigation = createForegroundNavigation(bot, runner, routes, resources, () => combat.activeEngagement() !== null);
-  const frontier = resources.use(attachSessionFrontier(bot, botData));
-  const perception = resources.use(new CombatPerception(bot));
+  const frontier = observeWorld(bot, botData, signs, options, resources);
+  const perception = resources.use(new CombatPerception(bot, foes));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
   const footingClaim = createFootingClaim();
   const combat = resources.adopt((options.createCombatController ?? createCombatController)(
@@ -478,35 +466,23 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const incidents = openIncidents(bot, options, botData, resources, { navigation, perception, survival, runner, footingRecovery, combat });
   bodyIncidents.physicsStalled = incidents.physicsStalled;
   bodyIncidents.reflexLimit = incidents.reflexLimit;
+  const fightEvents = createFightEvents(botData, bot.username);
+  bodyIncidents.foesDropped = (usernames) => usernames.forEach((username) => fightEvents.foeMark(username, false, "death"));
   resources.use(
     attachSurvivalReceipts(bot, botData, runner, reflexes, combat, survival, navigation,
       (receipt) => { incidents.recorder.record("survival_receipt", { receipt }); notifySurvivalReceipt(options.onSurvivalReceipt, receipt); }),
   );
   resources.defer(observeReflexActivity(reflexes, combat, runner));
-  recordExecutions(bot, runner, incidents, resources);
+  recordExecutionEvents(bot, runner, incidents, resources);
   recordCombatDecisions(combat, runner, incidents, resources);
-  const connectionLost = watchConnection(bot, runner, combat, incidents, options, resources);
+  const connectionLost = watchConnectionEnd(bot, { runner, combat, incidents, options }, resources);
   observeBotEvents(bot, botData, navigation, resources);
-  watchDimension(bot, runner, resources);
-  const actions = createActions(
-    {
-      budgets: reflexes.budgets,
-      bot,
-      botData,
-      protectedRegions,
-      frontier,
-      navigation,
-      strongholdEyeFlights,
-      combat, combatContext: { perception, resolvedIds: perception.resolvedIds, attackerIds: perception.attackerIds },
-      cancelForegroundAction: runner.cancelActive,
-      observeStatusActivity: () => {
-        const { owner, activeAction } = runner.status();
-        return { owner, activeAction };
-      },
-    },
+  watchDimensionChanges(bot, runner, resources);
+  // The actions' SQL query catalog is installed with them (`createRuntimeActions`), as a post to the store.
+  const actions = createRuntimeActions(
+    { bot, botData, reflexes, runner, protectedRegions, frontier, navigation, strongholdEyeFlights, foes, perception, fightEvents, combat },
     { debugExecuteJavaScript: options.debugExecuteJavaScript, collectionRandom: options.collectionRandom },
   );
-  botData.post(installActionQueryCatalogOp, actionCatalogRows(actionSqlQueries(actions)));
   attachReflexes(bot, resources, { reflexes, navigation, runner, combat, perception, footingRecovery, footingClaim }, options.stepFieldProvider);
   await frontier.started();
 

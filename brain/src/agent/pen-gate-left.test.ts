@@ -10,6 +10,7 @@ import { areaKey, type Position } from "../runtime-client.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { FENCED, PenReadRuntime, SECOND_GATE, SECOND_PEN, fencedRuntime, shutAt, shutOnUse, withSecondRing } from "./pen-census-fixtures.test.ts";
+import { TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -137,7 +138,7 @@ test("a step's record names the gate its step left open, at the next step's end 
   const body = new Body(runtime, options.log, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
   memory.keepSeen(COW_PEN);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: "tend the cows", requester: null, purpose: null });
   const step: Step = { skill: "collect_block", block: "oak_log", count: 1 };
   const chosen: StepDecision = { kind: "step", thought: "", step };
@@ -308,7 +309,7 @@ function stepRig(runtime: PenReadRuntime, clock: ReturnType<typeof createFakeClo
   const body = new Body(runtime, options.log, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
   if (pen !== null) memory.keepSeen(pen);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
   const work = newWork({ text: "tend the cows", requester: null, purpose: null });
   const chosen: StepDecision = { kind: "step", thought: "", step: { skill: "collect_block", block: "oak_log", count: 1 } };
   const stepAt = async (start: Position, during?: () => void) => {

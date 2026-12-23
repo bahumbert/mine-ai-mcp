@@ -2,13 +2,15 @@ import type { Bot } from "mineflayer";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { Vec3 } from "vec3";
 import { monotonicNow } from "../utils/monotonic-clock.js";
+import { sleepMs } from "../utils/wall-timers.js";
 import { findLoadedBlockPositions } from "../world/loaded-block-scan.js";
-import { SqlBotData } from "../bot-data/index.js";
-import { chunkKey, chunkScannedAtOperation, frontierRecheckOperation } from "../bot-data/operations/frontier.js";
+import { SqlBotData, worldWriteRetryDelayMs } from "../bot-data/index.js";
+import { chunkKey, chunkScannedAtOperation, type ChunkStateReply } from "../bot-data/operations/frontier.js";
 import { FrontierCounts, onceMoreIfLost } from "./frontier-counts.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
 import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
+import { startLegacyFrontierImport, type LegacyFrontierImport } from "./legacy-frontier-import.js";
 import { stateObservation, type LoadedBlock } from "../navigation/index.js";
 import { materialSkyMarks, type SkyMark, type WindowGround } from "../world/chunk-sky.js";
 import { treePartTest } from "../world/target-situation.js";
@@ -16,13 +18,20 @@ import { treePartTest } from "../world/target-situation.js";
 export interface SessionFrontierStatus {
   observedChunks: number;
   pendingChunks: number;
-  /** What failed in recording (the spawn ring, the flags, the scans, the writes). A failed start count is `countError`. */
+  /** What failed in recording (the spawn ring, the scans, the writes). A failed start count is `countError`. */
   error: string | null;
   /**
    * Why the start did not read the material counts: they then hold only the chunks recorded since. Health reports it;
    * exploration is not refused for it, since the recording itself works.
    */
   countError: string | null;
+  /** Chunks of the old per-bot frontier not yet moved into the world file (0 when none): the map lacks them until then. */
+  legacyLeft: number;
+  /**
+   * Why the move of the old frontier stopped (the next start resumes it), or null. Not part of `error`: exploring stops
+   * on any `error`, and the chunks it records do not depend on the old ones.
+   */
+  legacyImportError: string | null;
 }
 
 export interface FrontierChunk {
@@ -36,6 +45,8 @@ export interface SessionFrontier extends Disposable {
   /** Resolves once the session's start has read the store (also when it failed, which `status` then reports). */
   started(): Promise<void>;
   idle(): Promise<void>;
+  /** Settles when the move of the old per-bot frontier into the world file ended and the counts were read again after it. */
+  whenLegacyImported(): Promise<void>;
   boundary(dimension: string, direction: { readonly x: number; readonly z: number }): Promise<number | null>;
   /**
    * How many recorded chunks of the bot's dimension hold this block. The scan leaves out the blocks found nearly
@@ -62,8 +73,23 @@ interface LoadedColumn {
 interface PendingChunk extends FrontierChunk {
   firstObservedAt: string;
   column: LoadedColumn;
-  /** Already recorded: its materials, biomes and water are scanned again and replace the old ones. */
-  rescan?: boolean;
+  /** The monotonic time before which a busy world write is not tried again; 0 for a chunk not yet tried. */
+  retryAt: number;
+  busyTries: number;
+  /** What one scan of the column found: kept across the retries of a busy world write. */
+  scan?: ScannedChunk;
+}
+
+/** A world write another connection holds is tried again at most this many times, then the chunk reports an error. */
+const WORLD_WRITE_TRIES = 20;
+
+/** Clocks and waits of the recorder; tests give their own so a retry wait costs no real time. */
+export interface FrontierTiming {
+  /** Monotonic milliseconds: deadlines and retry times. */
+  readonly now?: () => number;
+  readonly random?: () => number;
+  /** Waits `ms` and rejects when the signal aborts (the session closed). */
+  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -190,10 +216,6 @@ export function seenInWorld(
   };
 }
 
-/** Why the kept flags were not rechecked at attach: nothing retries it, so it is kept until close. */
-const RECHECK_FAILED =
-  "Frontier flags were not rechecked (a chunk flagged by an old bug clears when it is scanned again, and a restart tries the recheck again)";
-
 /**
  * The queue behind a session frontier: chunks wait here, are scanned one at a time off the packet path, and the ones
  * that commit are told to the listeners. One recorder per session.
@@ -203,7 +225,7 @@ class ChunkRecorder {
   private storageError: string | null = null;
   /** Why the start did not read the material counts: kept until close, since nothing retries it. */
   private countError: string | null = null;
-  /** Why the spawn ring was not read, or the kept flags not rechecked, at attach: kept until close. */
+  /** Why the spawn ring was not read at attach: kept until close. */
   private readonly attachErrors: string[] = [];
   private readonly pending = new Map<string, PendingChunk>();
   /** The chunks whose last scan time the store is being asked for: not asked again until its answer. */
@@ -220,23 +242,27 @@ class ChunkRecorder {
   private readonly data: SqlBotData;
   private readonly sky: SkyReaders;
   private readonly start: Promise<void>;
+  private readonly abort = new AbortController();
+  private readonly now: () => number;
+  private readonly random: () => number;
+  private readonly wait: (ms: number, signal: AbortSignal) => Promise<void>;
 
-  constructor(bot: Bot, data: SqlBotData) {
+  constructor(bot: Bot, data: SqlBotData, private readonly legacyImport: LegacyFrontierImport, timing: FrontierTiming) {
     this.bot = bot;
     this.data = data;
+    this.now = timing.now ?? monotonicNow;
+    this.random = timing.random ?? Math.random;
+    this.wait = timing.wait ?? sleepMs;
     this.counts = new FrontierCounts(data);
     this.sky = { observe: (stateId) => stateObservation(bot, stateId), isTreePart: treePartTest(bot) };
-    this.start = this.begin(data, bot.game.dimension);
+    this.start = this.begin();
   }
 
-  /** The session's start: the flag recheck, then the counts. Neither failure stops the session, and both are reported in health. */
-  private async begin(data: SqlBotData, dimension: string): Promise<void> {
-    try {
-      await onceMoreIfLost(() => data.run(frontierRecheckOperation, { dimension }));
-    } catch (cause) {
-      // The recheck is the first step of an attach: its failure is reported first, as it was before the store.
-      this.attachErrors.unshift(`${RECHECK_FAILED}: ${message(cause)}`);
-    }
+  /**
+   * The session's start: the counts. A failure does not stop the session, and is reported in health. (No flag is
+   * rechecked any more: `is_frontier` is computed at each read from this bot's sightings, frontier-views.sql.)
+   */
+  private async begin(): Promise<void> {
     try {
       await this.counts.read();
     } catch (cause) {
@@ -247,21 +273,19 @@ class ChunkRecorder {
   }
 
   /**
-   * Asks the store when the chunk was last scanned, then queues it when it is new, or recorded long enough ago to be
-   * scanned again. A chunk pending, or whose answer is awaited, is not asked again.
+   * Asks the store about the chunk, then queues it when the world has no scan of it, or one older than
+   * {@link RESCAN_AFTER_MS} (by any bot of the world), or when this bot has no sighting of it. A chunk pending, or whose
+   * answer is awaited, is not asked again. The scan and the writes run off the packet path.
    */
   remember(chunk: FrontierChunk, column: LoadedColumn | undefined): void {
     if (this.closed || !column) return;
     const key = chunkKey(chunk);
     if (this.pending.has(key) || this.checks.has(key)) return;
-    const check: Promise<void> = onceMoreIfLost(() => this.data.run(chunkScannedAtOperation, { key }))
+    const check: Promise<void> = this.chunkState(key)
       .then(
-        (scannedAt) => {
-          if (!this.closed) {
-            if (scannedAt === null) this.queue({ ...chunk, firstObservedAt: new Date().toISOString(), column });
-            else if (Date.now() - Date.parse(scannedAt) >= RESCAN_AFTER_MS) {
-              this.queue({ ...chunk, firstObservedAt: new Date().toISOString(), column, rescan: true });
-            }
+        (state) => {
+          if (!this.closed && (worldScanIsStale(state) || !state.seen)) {
+            this.queue({ ...chunk, firstObservedAt: new Date().toISOString(), column, retryAt: 0, busyTries: 0 });
           }
           this.storageError = null;
         },
@@ -271,6 +295,24 @@ class ChunkRecorder {
       )
       .finally(() => this.checks.delete(key));
     this.checks.set(key, check);
+  }
+
+  /** The world's scan time of the chunk and this bot's sighting of it, read on the store. */
+  private chunkState(key: string): Promise<ChunkStateReply> {
+    return onceMoreIfLost(() => this.data.run(chunkScannedAtOperation, { key, botId: this.bot.username }));
+  }
+
+  /**
+   * Reads the counts from the store again: the legacy import added to this bot's map after the start counted. A failure
+   * leaves the counts as they were (they hold what this session counted) and is reported as the start's would be; a failed start keeps its own reason.
+   */
+  recount(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    return this.start
+      .then(() => this.counts.read())
+      .catch((cause: unknown) => {
+        this.countError ??= `Frontier material counts were not read again after the legacy import (a restart reads them again): ${message(cause)}`;
+      });
   }
 
   /** What failed at attach, and why: kept until close, since nothing retries it. */
@@ -315,11 +357,15 @@ class ChunkRecorder {
       pendingChunks: this.pending.size,
       error: this.storageError ?? (this.attachErrors.join("; ") || null) ?? this.scanErrors.values().next().value ?? null,
       countError: this.countError,
+      legacyLeft: this.legacyImport.left(),
+      legacyImportError: this.legacyImport.error(),
     };
   }
 
   close(): void {
     this.closed = true;
+    this.abort.abort();
+    this.legacyImport.stop();
     this.pending.clear();
     this.listeners.clear();
   }
@@ -335,23 +381,84 @@ class ChunkRecorder {
     await this.start;
     await yieldToEventLoop();
     while (!this.closed && this.pending.size > 0) {
-      const [key, chunk] = this.pending.entries().next().value!;
-      this.pending.delete(key);
-      this.writing = key;
-      using execution = new ExecutionScope({ bot: this.bot.username, operation: "frontier", targetId: null });
-      try {
-        const scanned = execution.runSync(`scan:${key}`, () => scanChunk(this.bot, chunk, this.sky));
-        if (await execution.run(`write:${key}`, () => this.counts.record(scanned))) {
-          this.notifyRecorded({ dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ });
-        }
-        this.scanErrors.delete(key);
-      } catch (cause) {
-        this.scanErrors.set(key, `Chunk ${key}: ${message(cause)}`);
+      const due = this.nextDue();
+      if (due === null) {
+        await this.waitForEarliestRetry();
+        continue;
       }
-      this.writing = undefined;
+      await this.processOne(...due);
       await yieldToEventLoop();
     }
     this.processing = undefined;
+  }
+
+  /**
+   * Records one due chunk: done (told to the listeners when it is a new sighting), back in the queue when the world
+   * file was busy, or an error. While it is written the chunk is in neither `checks` nor `pending` (`writing`).
+   */
+  private async processOne(key: string, chunk: PendingChunk): Promise<void> {
+    this.pending.delete(key);
+    this.writing = key;
+    using execution = new ExecutionScope({ bot: this.bot.username, operation: "frontier", targetId: null });
+    try {
+      const outcome = await this.record(execution, key, chunk);
+      if (outcome === "busy") {
+        this.retryLater(key, chunk);
+      } else {
+        this.scanErrors.delete(key);
+        if (outcome === "new sighting") {
+          this.notifyRecorded({ dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ });
+        }
+      }
+    } catch (cause) {
+      this.scanErrors.set(key, `Chunk ${key}: ${message(cause)}`);
+    }
+    this.writing = undefined;
+  }
+
+  /**
+   * Scans the chunk into the world file unless another bot's scan is fresh (it may have landed while this waited), then
+   * records this bot's sighting. Only a sighting this bot did not have is a new chunk (a rescan is not). The scan is
+   * the CPU part, on this thread; the reads and the writes are store calls.
+   */
+  private async record(execution: ExecutionScope, key: string, chunk: PendingChunk): Promise<"busy" | "new sighting" | "known"> {
+    const state = await execution.run(`check:${key}`, () => this.chunkState(key));
+    if (this.closed) return "known";
+    if (worldScanIsStale(state)) chunk.scan ??= execution.runSync(`scan:${key}`, () => scanChunk(this.bot, chunk, this.sky));
+    const scan = worldScanIsStale(state) ? chunk.scan! : null;
+    const sighting = {
+      botId: this.bot.username, key, dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ,
+      firstSeenAt: chunk.firstObservedAt,
+    };
+    return execution.run(`write:${key}`, () => this.counts.record(sighting, scan, state.seen));
+  }
+
+  /** The first queued chunk whose retry time has come, or null when every one is waiting out a busy world write. */
+  private nextDue(): [string, PendingChunk] | null {
+    const now = this.now();
+    for (const entry of this.pending) if (entry[1].retryAt <= now) return entry;
+    return null;
+  }
+
+  private async waitForEarliestRetry(): Promise<void> {
+    const earliest = Math.min(...Array.from(this.pending.values(), (chunk) => chunk.retryAt));
+    // Closing aborts the wait: the loop then ends on `closed`.
+    await this.wait(Math.max(0, earliest - this.now()), this.abort.signal).catch(() => {});
+  }
+
+  /**
+   * A world write another connection held: the chunk goes back with a retry time, or reports the error after the last
+   * try. The wait is this thread's timer: the store's thread never waits on the world file.
+   */
+  private retryLater(key: string, chunk: PendingChunk): void {
+    chunk.busyTries += 1;
+    if (chunk.busyTries >= WORLD_WRITE_TRIES) {
+      this.scanErrors.set(key, `Chunk ${key}: world data busy for ${WORLD_WRITE_TRIES} tries`);
+      return;
+    }
+    chunk.retryAt = this.now() + worldWriteRetryDelayMs(this.random);
+    // The same chunk loaded again while this one was written is already asked for or queued: that one stands.
+    if (!this.closed && !this.pending.has(key)) this.pending.set(key, chunk);
   }
 
   /**
@@ -370,8 +477,13 @@ class ChunkRecorder {
   }
 }
 
+/** True when the world file has no scan of the chunk, or one old enough to scan again. */
+function worldScanIsStale(state: ChunkStateReply): boolean {
+  return state.scannedAt === null || Date.now() - Date.parse(state.scannedAt) >= RESCAN_AFTER_MS;
+}
+
 /** The farthest recorded chunk of `dimension` along `direction`, or null when none is recorded. */
-async function recordedBoundary(
+export async function recordedBoundary(
   data: SqlBotData,
   dimension: string,
   direction: { readonly x: number; readonly z: number },
@@ -395,8 +507,18 @@ async function recordedBoundary(
  * Records loaded chunks, useful material sets, and counted biome samples.
  * Work is queued so packet delivery never performs a scan.
  */
-export function attachSessionFrontier(bot: Bot, data: SqlBotData): SessionFrontier {
-  const recorder = new ChunkRecorder(bot, data);
+export function attachSessionFrontier(bot: Bot, data: SqlBotData, timing: FrontierTiming = {}): SessionFrontier {
+  // A bot file that still holds the frontier of the old per-bot shape moves it into the world file in the background.
+  const legacyImport = startLegacyFrontierImport(data, bot.username);
+  let recorder: ChunkRecorder;
+  try {
+    recorder = new ChunkRecorder(bot, data, legacyImport, timing);
+  } catch (error) {
+    legacyImport.stop(); // nobody owns the import yet: a failed attach must not leave it running
+    throw error;
+  }
+  // The import added to this bot's map after the start counted: the counts are read again.
+  const legacyImported = legacyImport.done.then(() => recorder.recount());
 
   const loaded = (corner: Vec3) => {
     const { chunkX, chunkZ } = chunkPosition(corner);
@@ -432,6 +554,7 @@ export function attachSessionFrontier(bot: Bot, data: SqlBotData): SessionFronti
     status: () => recorder.status(),
     started: () => recorder.started(),
     idle: () => recorder.idle(),
+    whenLegacyImported: () => legacyImported,
     chunksWithMaterial: (material) => recorder.chunksWithMaterial(material),
     boundary: (dimension, direction) => recordedBoundary(data, dimension, direction),
     onRecorded: (listener) => recorder.onRecorded(listener),
@@ -441,13 +564,15 @@ export function attachSessionFrontier(bot: Bot, data: SqlBotData): SessionFronti
   };
 }
 
-/** What one scan of a loaded chunk found: plain data, so it can be written later (`recordChunkOperation`) or sent elsewhere. */
+/**
+ * What one scan of a loaded chunk found: plain data, so it can be written later (`recordWorldScanOperation`), kept across
+ * the retries of a busy world write, or sent elsewhere.
+ */
 export interface ScannedChunk extends FrontierChunk {
   readonly key: string;
   readonly firstObservedAt: string;
-  /** Already recorded: its rows are replaced, and it is no new chunk. */
-  readonly rescan: boolean;
   readonly materials: string[];
+  /** Each material's sky mark (`open`, `under_water` or `roofed`), by material name. */
   readonly skyMarks: Array<[string, SkyMark]>;
   readonly biomes: Array<readonly [name: string, count: number]>;
   readonly ground: WindowGround | null;
@@ -464,7 +589,7 @@ function scanChunk(bot: Bot, chunk: PendingChunk, readers: SkyReaders): ScannedC
   const sky = materialSkyMarks(chunk.column.sections, blockNameFor, readers.observe, readers.isTreePart, materials, worldFloor);
   return {
     key: chunkKey(chunk), dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ,
-    firstObservedAt: chunk.firstObservedAt, rescan: chunk.rescan === true,
+    firstObservedAt: chunk.firstObservedAt,
     materials, skyMarks: [...sky.marks], ground: sky.ground,
     biomes: countNamesFromPalettes(chunk.column.biomes, 64, (biomeId) => bot.registry.biomes[biomeId]?.name),
     surfaceWaterFraction: measureSurfaceWaterFraction(chunk.column.sections, blockNameFor),

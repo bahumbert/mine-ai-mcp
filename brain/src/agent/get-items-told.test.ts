@@ -103,8 +103,10 @@ test("the rest of a refused build is fetched, never told, even after a step betw
   const { runner } = stepRunnerFor(runtime);
   const work = newWork({ text: "build a house", requester: null, purpose: "building" });
   const steps = await runStepsOf(runner, fake, runtime, work, [BUILD_OWN, { skill: "go_to", x: 0, y: 64, z: 2 }, { skill: "get_items", items: [{ item: "oak_log", count: 12 }] }]);
-  assert.equal(steps[0]?.outcome, "failed");
-  assert.match(steps[0]?.detail ?? "", /missing 12 oak_log/u);
+  // With main's stages the floor is built first (its blocks are carried) and the answer, done, names what the walls
+  // lack; level 6 alone refused the whole house ("failed", "missing 12 oak_log").
+  assert.equal(steps[0]?.outcome, "done");
+  assert.match(steps[0]?.detail ?? "", /the walls \(stage 2\) needs? 12 oak_log/u);
   assert.equal(steps[1]?.outcome, "done");
   assert.equal(steps[2]?.told, undefined, "a failed step earlier in the objective: the rest is fetched");
   assert.equal(carried(runtime.snapshot.inventory, "oak_log"), 24, "the ask ends with 24 carried, before any build");

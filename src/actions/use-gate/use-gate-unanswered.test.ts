@@ -251,7 +251,8 @@ for (const tps of RATES) {
     const result = await y.run(false);
     assert.deepEqual(receiptOf(result), { status: "succeeded", open: false, changed: true });
     // The body taken (the item let go, the sneak released), the use, the arm: the four the code before the hold sent.
-    assert.deepEqual(y.h.server.packets.map(({ name }) => name), ["block_dig", "entity_action", "block_place", "arm_animation"]);
+    // The `look` packets of the turn towards the gate are left out: main's fake sends the turn a tick at a time (`fake-bot-gates.test.ts` `USE_MS`).
+    assert.deepEqual(y.h.server.packets.map(({ name }) => name).filter((name) => name !== "look"), ["block_dig", "entity_action", "block_place", "arm_animation"]);
   });
 
   for (const asked of [false, true]) {

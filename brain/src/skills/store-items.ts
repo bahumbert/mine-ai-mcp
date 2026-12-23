@@ -4,8 +4,7 @@ import { insideHome } from "../agent/home-view.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { besideHouseSpots, chestSpots } from "../building/blueprint.ts";
-import { house, HOUSE_SIZES } from "../building/house.ts";
-import { styleOrDefault } from "../building/plan.ts";
+import { templateOfHouse } from "../building/templates.ts";
 import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -116,11 +115,12 @@ async function ownHomePlot(context: SkillContext, home: HomeRecord): Promise<Plo
  */
 async function placeContainer(context: SkillContext, home: HomeRecord, container: CarriedStack, taken: Position[], ledger: Ledger, why: string): Promise<Placement | "stopped"> {
   const area = await context.runtime.blocksIn({ x: home.min.x - 2, y: home.door.y - 1, z: home.min.z - 2 }, { x: home.max.x + 2, y: home.door.y + 1, z: home.max.z + 2 });
-  const blueprint = house({ ...HOUSE_SIZES[home.house.size], ...styleOrDefault(home.house.style).house });
+  // A home whose template is no longer known has no spot to give: the refusal below is the same as for a full room.
+  const blueprint = templateOfHouse(home.house, context.templates)?.blueprint;
   const plot = await ownHomePlot(context, home);
   let refusal: string | null = null;
   for (let attempt = 0; attempt < CHEST_PLACE_TRIES; attempt++) {
-    const spot = chestSpots(blueprint, home.door, home.facing, taken, area)[0]
+    const spot = blueprint === undefined ? undefined : chestSpots(blueprint, home.door, home.facing, taken, area)[0]
       ?? (plot === undefined ? undefined : besideHouseSpots(blueprint, home.door, home.facing, plot, taken, area)[0]);
     if (spot === undefined) break;
     const outcome = await context.body.act("place_block", { block_name: container.name, x: spot.x, y: spot.y, z: spot.z }, why, { signal: context.signal });

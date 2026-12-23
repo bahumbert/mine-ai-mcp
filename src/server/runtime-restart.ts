@@ -5,7 +5,20 @@ import {
   RUNTIME_START_RETRIES,
   RUNTIME_START_RETRY_MS,
 } from "./runtime-liveness.js";
-import type { McpSupervisorOptions, RestartDecision, SupervisorClock } from "./runtime-supervisor.js";
+import type { McpSupervisorOptions, SupervisorClock } from "./runtime-supervisor-state.js";
+
+/**
+ * The supervisor's decision after one failure, under the rule `window`. A `stall` restart counts against the window
+ * (`windowMs`); a `start-up` retry counts failed start-ups in a row (`windowMs` 0) and waits `delayMs` before it spawns.
+ */
+export interface RestartDecision {
+  readonly next: "starting" | "none";
+  readonly after: "stall" | "start-up";
+  readonly used: number;
+  readonly budget: number;
+  readonly windowMs: number;
+  readonly delayMs: number;
+}
 
 /** What a restart decision reads from the supervisor's state. */
 export interface RestartState {

@@ -18,6 +18,8 @@ export interface RuntimeBootstrap {
   readonly freezeDirectory: string;
   /** The descriptor of the freeze pipe the supervisor gave the runtime (fd 4), or null when it gave none. */
   readonly freezePipeFd: number | null;
+  /** A brain's child (`startEmbeddedHost`, T4): the runtime ignores SIGINT/SIGTERM while its parent is connected. */
+  readonly embedded: boolean;
 }
 
 /** The host gives every runtime a freeze pipe; the supervisor's `freezePipe` option is this value. */
@@ -29,6 +31,7 @@ export function runtimeBootstrap(parts: {
   readonly configuration: HostOptions;
   readonly freezeDirectory: string;
   readonly freezePipe: boolean;
+  readonly embedded: boolean;
 }): RuntimeBootstrap {
   const { freezePipe: hasPipe, ...rest } = parts;
   return { ...rest, freezePipeFd: hasPipe ? FREEZE_PIPE_FD : null };
@@ -52,7 +55,7 @@ export async function startHost(
     "host-incidents",
     encodeURIComponent(configuration.instanceId),
   );
-  const bootstrap = runtimeBootstrap({ source, configuration, freezeDirectory: incidentDirectory, freezePipe });
+  const bootstrap = runtimeBootstrap({ source, configuration, freezeDirectory: incidentDirectory, freezePipe, embedded: false });
   // Use the sibling in this installation, both from TypeScript and built JS.
   const runtimeFile = new URL(
     import.meta.url.endsWith(".ts") ? "./runtime-process.ts" : "./runtime-process.js",
@@ -70,6 +73,8 @@ export async function startHost(
       retention: configuration.incidentRetention,
     },
     freezePipe,
+    restartRule: configuration.restartRule ?? "window",
+    restart: configuration.restart,
   });
   const address = supervisor.server.address();
   if (!address || typeof address === "string") throw new Error("Minecraft MCP requires a TCP listener.");

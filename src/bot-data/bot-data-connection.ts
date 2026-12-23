@@ -3,6 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 import { inSection } from "../diagnostics/freeze-watch.js";
 import { BOT_DATA_SCHEMA } from "./bot-data-schema.js";
 import { findBotDataOperation } from "./bot-data-operations.js";
+import { installAndValidateMetadata, validateExistingMetadata } from "./file-metadata.js";
+import { BOT_DATA_STEPS, migrationContextFor, runMigrations } from "./migrations.js";
+import { SqlWorldData, type WorldWrite } from "./sql-world-data.js";
+import { FRONTIER_VIEWS } from "./world-data-schema.js";
 import {
   BotDataLockError,
   sqliteLock,
@@ -12,8 +16,8 @@ import {
   type StorageOperation,
   type StoragePhase,
 } from "./storage-diagnostics.js";
-import type { SqlBotDataLocation } from "./sql-bot-data.js";
-import { WAL_JOURNAL_SIZE_LIMIT_BYTES } from "./wal-checkpointer.js";
+import type { BotDataStorage, SqlBotDataLocation } from "./sql-bot-data.js";
+import { restoreAutomaticCheckpoints, WAL_JOURNAL_SIZE_LIMIT_BYTES, type startWalCheckpointer } from "./wal-checkpointer.js";
 import "./operations/index.js";
 
 export interface BotDataCommitHold {
@@ -21,59 +25,101 @@ export interface BotDataCommitHold {
   readonly maxMs: number;
 }
 
+/** Which world file a connection opens beside its bot file: the storage and the world of the store's identity. */
+export interface BotDataWorldSource {
+  readonly storage: BotDataStorage;
+  readonly worldId: string;
+}
+
 export interface BotDataConnectionOptions {
+  /** The world file of the store's world: opened before the bot file, attached to it read-only, closed after it. */
+  readonly world: BotDataWorldSource;
+  /**
+   * Starts the world file's checkpoint worker, which the world then owns and stops at its close (an inline store: the
+   * connection is on the façade's thread). Left out on the store worker: the façade starts that worker itself.
+   */
+  readonly startWorldWalCheckpointer?: typeof startWalCheckpointer;
   /** Test seam, see `SqlBotDataOptions.commitHold`. */
   readonly commitHold?: BotDataCommitHold;
 }
 
+/** Which of a store's two files a checkpoint worker serves. */
+export type CheckpointedFile = "bot" | "world";
+
+/**
+ * On the store worker, the world file's checkpoint worker is started by the store's façade on the main thread, beside
+ * the bot file's (`SqlBotData`), and the façade tells the connection when a checkpoint worker died.
+ */
+const CHECKPOINTED_BY_THE_STORE: Disposable = Object.freeze({ [Symbol.dispose]() {} });
+
 /**
  * One SQLite connection to a bot-data file (or to `:memory:`), with its pragmas, migrations, lock diagnostics and the
- * synchronous write, read and setup boundaries. The store façade (`SqlBotData`) decides which thread holds it.
+ * synchronous write, read and setup boundaries, and the world file of its world: opened on the same thread with its own
+ * writing connection, attached read-only to the bot connection. The store façade (`SqlBotData`) decides which thread
+ * holds it.
  */
 export class BotDataConnection {
   /** Identity of this connection in lifecycle lines and lock reports: plain data, safe to spread. */
   readonly info: StorageConnection;
+  /** The world file of this connection's world (the chunk scans every bot of the world shares); opened and closed with it. */
+  readonly world: SqlWorldData;
 
   private readonly database: DatabaseSync;
   private closed = false;
   private lockFailures = 0;
   private lastLockFailure: StorageLockFailure | null = null;
 
-  private constructor(database: DatabaseSync, info: StorageConnection, private readonly commitHold: BotDataCommitHold | undefined) {
+  private constructor(
+    database: DatabaseSync,
+    info: StorageConnection,
+    world: SqlWorldData,
+    private readonly lifetime: DatabaseLifetime,
+    private readonly commitHold: BotDataCommitHold | undefined,
+  ) {
     this.database = database;
     this.info = info;
+    this.world = world;
   }
 
-  /** Opens the file (or memory), configures it, validates its identity and migrates it. Closes it again on failure. */
+  /**
+   * Opens the world file, then the bot file (or memory): configures it, validates its identity, migrates it and attaches
+   * the world. Closes both again on failure.
+   */
   static open(
     location: SqlBotDataLocation,
     metadata: ReadonlyMap<string, string>,
-    options: BotDataConnectionOptions = {},
+    options: BotDataConnectionOptions,
   ): BotDataConnection {
     const file = location.kind === "persistent" ? location.file : ":memory:";
     const info = storageConnection(file);
-    const database = new DatabaseSync(file, {
-      allowExtension: false,
-      defensive: true,
-      enableDoubleQuotedStringLiterals: false,
+    const world = SqlWorldData.open({
+      ...options.world,
+      startWalCheckpointer: options.startWorldWalCheckpointer ?? (() => CHECKPOINTED_BY_THE_STORE),
     });
-    const connection = new BotDataConnection(database, info, options.commitHold);
+    let database: DatabaseSync;
+    try {
+      database = new DatabaseSync(file, {
+        allowExtension: false,
+        defensive: true,
+        enableDoubleQuotedStringLiterals: false,
+      });
+    } catch (error) {
+      world.close();
+      throw error;
+    }
+    const connection = new BotDataConnection(database, info, world, location.kind, options.commitHold);
 
     try {
       connection.at({ name: "open-bot-data" }, "configure", () => {
         configureDatabase(database, location.kind);
         validateExistingMetadata(database, metadata);
-        migrateEventReadState(database);
-        migrateBotStatus(database);
-        addColumnWhenMissing(database, "frontier_chunk_materials", "sky", "TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed'))");
-        addColumnWhenMissing(database, "protected_regions", "plot_kind", "TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen'))");
-        addColumnWhenMissing(database, "protected_regions", "centre_x", "INTEGER");
-        addColumnWhenMissing(database, "protected_regions", "centre_y", "INTEGER");
-        addColumnWhenMissing(database, "protected_regions", "centre_z", "INTEGER");
-        addColumnWhenMissing(database, "protected_regions", "land_id", "INTEGER");
-        migrateActionResponses(database);
+        runMigrations(database, BOT_DATA_STEPS, migrationContextFor(location.kind), info.file);
+        // Views and the data dictionary are rebuilt on every open; the steps own every table's shape.
         database.exec(BOT_DATA_SCHEMA);
         installAndValidateMetadata(database, metadata);
+        // Read-only: a plain attach would make this connection's write transactions lock the world file too (probe 2026-11-18).
+        database.prepare("ATTACH DATABASE ? AS world").run(world.readOnlyAttachUri());
+        database.exec(FRONTIER_VIEWS);
         // Startup may wait for a transient migration/journal lock. Once attached
         // to the bot, a synchronous five-second wait would starve physics and
         // trip the runtime watchdog. Report contention to the caller immediately.
@@ -81,10 +127,20 @@ export class BotDataConnection {
         database.exec("PRAGMA query_only = ON");
       });
     } catch (error) {
-      closeSqlDatabase(database);
+      closeSqlDatabase(database, location.kind);
+      // After the bot connection: it may have the world file attached.
+      world.close();
       throw error;
     }
     return connection;
+  }
+
+  /**
+   * One write transaction on the world file, on the world's own connection. Another connection holding the file answers
+   * `busy` at once (`SqlWorldData.write`): this thread never waits on it, and the caller decides when to try again.
+   */
+  worldWrite<T>(context: StorageOperation, body: (database: DatabaseSync) => T): WorldWrite<T> {
+    return inSection(`sql ${context.name}`, () => this.world.write(body, context));
   }
 
   /** Runs one trusted host write atomically. Nested and asynchronous work is rejected. */
@@ -145,7 +201,8 @@ export class BotDataConnection {
 
   /**
    * Runs a registered operation by name: a `read` operation in `readOnly`, a `write` one in `transaction`, a `setup` one
-   * in `withWritableDatabase` (no transaction, so it may ATTACH).
+   * in `withWritableDatabase` (no transaction, so it may ATTACH), a `world-write` one in `worldWrite` (its result is the
+   * `WorldWrite` of its body: `busy` when another connection held the world file).
    */
   execute(name: string, args: unknown): unknown {
     const operation = findBotDataOperation(name);
@@ -153,15 +210,18 @@ export class BotDataConnection {
     const context = { name };
     if (operation.kind === "read") return this.readOnly(context, (database) => operation.body(database, args));
     if (operation.kind === "setup") return this.withWritableDatabase(context, (database) => operation.body(database, args));
+    if (operation.kind === "world-write") return this.worldWrite(context, (database) => operation.body(database, args));
     return this.transaction(context, (database) => operation.body(database, args));
   }
 
-  /** The checkpoint worker died: SQLite checkpoints inside commits again (stalls are back, the WAL stays bounded). */
-  restoreAutomaticCheckpoints(cause: string): void {
+  /**
+   * A checkpoint worker died: SQLite checkpoints inside that file's commits again (stalls are back, the WAL stays
+   * bounded). `file` says whose worker it was: the bot file's, or the world file's.
+   */
+  restoreAutomaticCheckpoints(cause: string, file: CheckpointedFile = "bot"): void {
     if (this.closed) return;
-    this.database.exec("PRAGMA wal_autocheckpoint = 1000");
-    process.stderr.write(`[minecraft-bot-data] WAL checkpointer stopped (${cause}); automatic checkpoints restored
-`);
+    if (file === "world") this.world.restoreAutomaticCheckpoints(cause);
+    else restoreAutomaticCheckpoints(this.database, "WAL checkpointer", cause);
   }
 
   /** No SQLite reads: health stays available during contention, and retains evidence after recovery. */
@@ -171,7 +231,9 @@ export class BotDataConnection {
 
   close(): void {
     this.closed = true;
-    closeSqlDatabase(this.database);
+    closeSqlDatabase(this.database, this.lifetime);
+    // After the bot connection: it has the world file attached.
+    this.world.close();
   }
 
   /** The test seam `commitHold`: the commit waits until another thread releases the hold (or `maxMs` passes). */
@@ -218,8 +280,43 @@ export class BotDataConnection {
   }
 }
 
+export type DatabaseLifetime = "persistent" | "temporary";
+
+/** False only for a temporary database off Windows. */
+export function mustReleaseAtClose(lifetime: DatabaseLifetime, platform: NodeJS.Platform): boolean {
+  return lifetime === "persistent" || platform === "win32";
+}
+
 /**
- * Closes a connection and collects what would still hold the underlying file.
+ * Temporary closes between two collections: each leaves at most 3 descriptors; a collection costs about 110 ms in a
+ * test process.
+ */
+const TEMPORARY_CLOSES_PER_COLLECTION = 100;
+
+/**
+ * Returns a counter: each call counts one close and answers whether to collect now: at a required release, and at the
+ * `every`th close since the last collection.
+ */
+export function createCollectionSchedule(
+  every: number,
+): (lifetime: DatabaseLifetime, platform: NodeJS.Platform) => boolean {
+  let uncollected = 0;
+  return (lifetime, platform) => {
+    uncollected += 1;
+    if (!mustReleaseAtClose(lifetime, platform) && uncollected < every) return false;
+    uncollected = 0;
+    return true;
+  };
+}
+
+const countCloseAndAskCollection = createCollectionSchedule(TEMPORARY_CLOSES_PER_COLLECTION);
+
+/**
+ * Closes a connection and collects what would still hold the underlying file. A collection is forced before the call
+ * returns for a persistent database and for any database on Windows (its file is locked for other processes), and for
+ * a temporary one at every 100th close off Windows (`countCloseAndAskCollection`): Bun's own collector may not run for
+ * the whole life of a process with a large heap, and a collection per temporary store made the collector a third of
+ * the unit suite's time (2026-12-22).
  *
  * Bun's `node:sqlite` leaves a closed database's outstanding statements unfinalised, so the
  * native connection — and, on Windows, the lock on the database file — survives until the
@@ -231,74 +328,12 @@ export class BotDataConnection {
  * 2026-12-21, `knowledge/facts/bot-data-wal-and-commits.md`). Code that needs the file
  * exclusively right after a close cannot count on this.
  */
-export function closeSqlDatabase(database: DatabaseSync): void {
+export function closeSqlDatabase(database: DatabaseSync, lifetime: DatabaseLifetime = "persistent"): void {
   database.close();
-  collectOrphanedStatements?.(true);
+  if (countCloseAndAskCollection(lifetime, process.platform)) collectOrphanedStatements?.(true);
 }
 
 const collectOrphanedStatements = (globalThis as { Bun?: { gc: (synchronous: boolean) => void } }).Bun?.gc;
-
-/** Extend call statuses without rewriting any historical response payload. */
-function migrateActionResponses(database: DatabaseSync): void {
-  const row = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'action_responses'").get() as { sql: string } | undefined;
-  if (!row || row.sql.includes("'accepted'")) return;
-  database.exec(`BEGIN IMMEDIATE;
-    CREATE TABLE action_responses_async (
-      request_id INTEGER PRIMARY KEY, responded_at TEXT NOT NULL,
-      duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
-      status TEXT NOT NULL CHECK(status IN ('succeeded','partial','failed','cancelled','accepted','refused','pending','storage_failed','cancellation_requested')),
-      response_json TEXT NOT NULL CHECK(json_valid(response_json)),
-      FOREIGN KEY(request_id) REFERENCES action_requests(request_id) ON DELETE CASCADE
-    ) STRICT;
-    INSERT INTO action_responses_async SELECT * FROM action_responses;
-    DROP TABLE action_responses;
-    ALTER TABLE action_responses_async RENAME TO action_responses;
-    COMMIT;`);
-}
-
-/** Preserve the cursor created before event reading was separated from notification policy. */
-function migrateEventReadState(database: DatabaseSync): void {
-  const oldTable = database
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'notification_state'")
-    .get();
-  const currentTable = database
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'event_read_state'")
-    .get();
-  if (oldTable !== undefined && currentTable === undefined) {
-    database.exec("ALTER TABLE notification_state RENAME TO event_read_state");
-  }
-}
-
-/**
- * The live-status and inventory rows are rewritten on every refresh, so an outdated shape is dropped rather than
- * altered: bot_status without `time_of_day` or `item_families_json`, bot_inventory without `families`, bot_tools without
- * `rank` (it had `tier`, a material label read from the item name). The schema script
- * that follows re-creates them; the runtime rewrites them within a second (status heartbeat), so nothing is lost.
- */
-function migrateBotStatus(database: DatabaseSync): void {
-  dropWhenMissingColumn(database, "bot_status", "time_of_day");
-  dropWhenMissingColumn(database, "bot_status", "item_families_json");
-  dropWhenMissingColumn(database, "bot_inventory", "families");
-  dropWhenMissingColumn(database, "bot_tools", "rank");
-}
-
-function dropWhenMissingColumn(database: DatabaseSync, table: string, column: string): void {
-  if (tableMissingColumn(database, table, column)) database.exec(`DROP TABLE ${table}`);
-}
-
-/**
- * Adds a column an older database lacks, keeping every row: the column is nullable with no default, so the rows read NULL
- * ("not known") until the runtime writes them again. A fresh database has no such table yet: the schema script creates it.
- */
-function addColumnWhenMissing(database: DatabaseSync, table: string, column: string, definition: string): void {
-  if (tableMissingColumn(database, table, column)) database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-}
-
-/** Whether the table exists and lacks the column. */
-function tableMissingColumn(database: DatabaseSync, table: string, column: string): boolean {
-  const columns = database.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[];
-  return columns.length > 0 && !columns.some((existing) => existing.name === column);
-}
 
 function configureDatabase(database: DatabaseSync, location: SqlBotDataLocation["kind"]): void {
   // Journal initialization can also meet a reader's transient lock during restart.
@@ -311,49 +346,6 @@ function configureDatabase(database: DatabaseSync, location: SqlBotDataLocation[
   }
   database.exec("PRAGMA synchronous = NORMAL");
   database.exec("PRAGMA foreign_keys = ON");
-}
-
-/** Reject incompatible files before schema installation can modify them. */
-function validateExistingMetadata(database: DatabaseSync, expected: ReadonlyMap<string, string>): void {
-  const metadataTable = database
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sql_bot_data_metadata'")
-    .get();
-  if (metadataTable === undefined) return;
-
-  const find = database.prepare("SELECT value FROM sql_bot_data_metadata WHERE key = ?");
-  for (const [key, expectedValue] of expected) {
-    const existing = find.get(key) as { value: string } | undefined;
-    if (existing !== undefined && existing.value !== expectedValue) {
-      throw metadataMismatch(key, expectedValue, existing.value);
-    }
-  }
-}
-
-function installAndValidateMetadata(database: DatabaseSync, expected: ReadonlyMap<string, string>): void {
-  const find = database.prepare("SELECT value FROM sql_bot_data_metadata WHERE key = ?");
-  const insert = database.prepare("INSERT INTO sql_bot_data_metadata (key, value) VALUES (?, ?)");
-
-  database.exec("BEGIN IMMEDIATE");
-  try {
-    for (const [key, expectedValue] of expected) {
-      const existing = find.get(key) as { value: string } | undefined;
-      if (existing === undefined) {
-        insert.run(key, expectedValue);
-      } else if (existing.value !== expectedValue) {
-        throw metadataMismatch(key, expectedValue, existing.value);
-      }
-    }
-    database.exec("COMMIT");
-  } catch (error) {
-    if (database.isTransaction) database.exec("ROLLBACK");
-    throw error;
-  }
-}
-
-function metadataMismatch(key: string, expected: string, actual: string): Error {
-  return new Error(
-    `SQL bot data identity mismatch for ${key}: expected ${JSON.stringify(expected)}, found ${JSON.stringify(actual)}.`,
-  );
 }
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {

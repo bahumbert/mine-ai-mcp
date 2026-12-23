@@ -40,6 +40,7 @@ export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, serv
     cells: inLane(fixture.cells),
     carried: fixture.carried,
     containers: inLane(fixture.containers),
+    opensByHand: fixture.opensByHand,
     entities,
     lagMs,
     simulatePhysics,

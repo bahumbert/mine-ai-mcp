@@ -90,6 +90,7 @@ function duplicates(list: readonly string[]): string[] {
 const llmMind = read("llm-mind.ts");
 const modelAsk = read("model-ask.ts");
 const stepNotices = read("land/plot-step-notice.ts");
+const chatChecks = read("chat-reply-checks.ts");
 const situations = read("agent/situations.ts");
 const situationHost = read("agent/situation-host.ts");
 
@@ -97,8 +98,10 @@ const situationHost = read("agent/situation-host.ts");
 const SOURCES: string[] = [
   ...sendBackReasons(llmMind),
   ...sendBackReasons(stepNotices),
+  ...sendBackReasons(chatChecks),
   ...[...(/export type SituationKind\s*=([^;]*);/.exec(situations)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]),
-  ...[...llmMind.matchAll(/this\.ask\("([a-z_]+)"/g)].map((m) => m[1]),
+  // A tier is one source however many places ask it (the conversation tier has two).
+  ...new Set([...llmMind.matchAll(/this\.ask\("([a-z_]+)"/g)].map((m) => m[1])),
   ...["refuseWithheld", "modelRetryDelay", "stopWorkCall"].filter((name) => new RegExp(`\\b${name}\\b`).test(situationHost)),
   ...(/const REPAIR_ROUNDS\b/.test(modelAsk) ? ["REPAIR_ROUNDS"] : []),
 ];

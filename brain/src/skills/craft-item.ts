@@ -1,8 +1,10 @@
 // Crafting one item (craft_item), with the table, the room and the materials it may be short of.
+import { CRAFTING_STATION } from "#src/world/workstations.ts";
 import type { Step } from "../actions.ts";
 import { walkToStation } from "../gathering/stations.ts";
 import { consumedBy, FULL_INVENTORY } from "../inventory-room.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { houseReserve } from "../walks.ts";
 import { makeRoom } from "./drop-items.ts";
 import { getItems } from "./get-items.ts";
 import { once, wearGained } from "./single-action.ts";
@@ -14,7 +16,8 @@ import { once, wearGained } from "./single-action.ts";
  */
 export async function craftItem(context: SkillContext, step: Extract<Step, { skill: "craft_item" }>, why: string): Promise<SkillResult> {
   const before = await context.runtime.status();
-  await walkToStation(context, "crafting_table");
+  // The walk to a table keeps an unfinished house's blocks (the table may be far: it lays what it needs to cross).
+  await walkToStation({ ...context, walkKeep: (await houseReserve(context)).keep }, CRAFTING_STATION);
   const run = async () => wearGained(context, before, await once(context, "craft_item", { items: [{ item_name: step.item, count: step.count }] }, why, `crafted ${step.count} ${step.item}`));
   const first = await run();
   // A craft that stopped part way (`partial`, a full inventory after earlier crafts) is read part done: its room retry runs too.
@@ -23,7 +26,7 @@ export async function craftItem(context: SkillContext, step: Extract<Step, { ski
   if (FULL_INVENTORY.test(first.detail) && (await makeRoom(context, await consumedBy(context.runtime, "craft_item", { items: [{ item_name: step.item, count: step.count }] })))) return run();
   if (first.status === "done") return first;
   if (/WORKSTATION_NOT_CARRIED/u.test(first.detail)) {
-    const table = await getItems(context, [{ item: "crafting_table", count: 1 }], `crafting ${step.item}`);
+    const table = await getItems(context, [{ item: CRAFTING_STATION, count: 1 }], { purpose: `crafting ${step.item}`, means: true });
     if (table.status === "stopped") return table;
     return table.status === "done" ? run() : { status: "failed", detail: `${first.detail}; making a crafting table failed: ${table.detail}` };
   }
