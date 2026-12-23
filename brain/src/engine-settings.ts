@@ -72,10 +72,8 @@ export const engineSettingsSchema = z.strictObject({
     /** The most requests (orders on its stack, later ones included) it holds for one player at a time. */
     openOrdersPerRequester: z.number().int().min(1).max(20).default(3),
   }).prefault({}),
-  /** The share of each item kind that one untrusted speaker's orders may take (spec 2026-11-18-destructive-order-checks A). */
+  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`takeShare`). */
   safety: z.strictObject({
-    /** The share of each item kind it carries that one untrusted speaker's orders may take, over the window. */
-    untrustedShare: z.number().min(0).max(1).default(0.25),
     untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
   }).prefault({}),
   /** Conversations with the characters and players in talk range (spec 2026-10-18-conversations-design). */
@@ -147,7 +145,7 @@ export const engineSettingsSchema = z.strictObject({
       nudgeMax: z.number().int().min(0).max(50).default(10),
       /** Events kept in a relation's ledger. */
       ledgerSize: z.number().int().min(3).max(30).default(10),
-      /** Only words the score in prompts ("you dislike him"); no code decides by them. */
+      /** Words for the score in prompts ("you dislike him"); `dislike` and `friend` also set the trust checks (`takeShare`, `isFriend` in `score.ts`). */
       bands: z.strictObject({
         enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
         like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),

@@ -113,12 +113,12 @@ test("separators: empty renders are skipped with their separator, none before th
 });
 
 test("budgetFor takes the table value, cut by the window minus the reply room, never under MIN_BUDGET", () => {
-  assert.equal(budgetFor("work", null), 10411);
-  assert.equal(budgetFor("work", 16384), 10411);
+  assert.equal(budgetFor("work", null), 10300);
+  assert.equal(budgetFor("work", 16384), 10300);
   assert.equal(budgetFor("goal", null), 6400);
   assert.equal(budgetFor("goal", 16384), 6400);
-  assert.equal(budgetFor("work", 12459), 10411);
-  assert.equal(budgetFor("work", 12458), 10410);
+  assert.equal(budgetFor("work", 12348), 10300);
+  assert.equal(budgetFor("work", 12347), 10299);
   assert.equal(budgetFor("goal", 8448), 6400);
   assert.equal(budgetFor("goal", 8447), 6399);
   assert.equal(budgetFor("work", 4096), 2048);

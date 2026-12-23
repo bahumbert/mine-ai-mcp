@@ -279,10 +279,14 @@ export class StepRunner {
     const refused = stepGiveRefusal(this.host.relations, work.objective, step);
     if (refused !== null) return refused;
     work.startInventory ??= inventoryTotals(snapshot.inventory);
+    // The requester's rating: the relations' drifted score, or with relations off the first impression of a stranger.
+    const { requester } = work.objective;
+    const score = (requester === null ? undefined : this.host.relations?.rating(requester))
+      ?? options.persona.settings.relations.temperament.firstImpression;
     return consentRefusal({
       persona: options.persona, otherAgents: options.otherAgents.names(), objective: work.objective, step,
       inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
-      tally: this.letGo, now: monotonicNow(),
+      tally: this.letGo, now: monotonicNow(), score,
     });
   }
 

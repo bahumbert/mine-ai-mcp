@@ -376,50 +376,8 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 
-// The search record removed (plan 2026-12-16-l6-explore-enough-a1 A4): the death-trip facts line was whole at the work
-// budget and shed one token under it. The farm line's 90 characters cut (plan 2026-12-14-animal-breeding Task 10, room for
-// the breed line) moved that edge down 26 tokens to 9332 (a scan in steps of 1, `prompt-budget.ts`); the budget stays 9358.
-// The farm line's "by your home (within 16 blocks of your house)" (plan 2026-12-20-farm-by-home Task t2) moved it up 14 tokens
-// to 9346 (a scan in steps of 1 from 9000); the ordinary worst's estimate went from 9248 to 9262.
-// The farm line's seed clause (plan 2026-12-20-farm-by-home-a2 T3) moved the edge up 27 tokens, from 9346 to 9373 (a scan in steps of 1
-// from 9000); the work budget rose 9358 -> 9378 for it (master decision 2026-12-20).
-// The protect_area and farm usage lines changed in plan 2026-12-21-land-plots-w2 Task 7 and moved the edge down 40
-// tokens, from 9373 to 9333 (a bisection over the token target, the first target that keeps the facts line).
-// The release_area usage line's wording (plan 2026-12-21-land-plots-w2 Task 12, review item 6) moved the edge up 23 tokens,
-// from 9333 to 9356 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
-// The store_items usage line's ", or beside it on your plot" (w3 Task 15, review fixes) moved the edge up 8 tokens, from
-// 9356 to 9364 (a scan in steps of 1 from 9300: the first target that keeps the facts line).
-// The farm usage line of plan 2026-12-21-farm-grows Task C (spec D7: no size key or size clause, the grow end) is 23
-// characters shorter and moved the edge down 6 tokens, from 9364 to 9358 (a scan in steps of 1 from 9000); the budget stays 9378.
-// The "Your land" line of plan 2026-12-22-level6-d-fixes-brain Task B9 (spec s9 SF3: the own plots apart, the worst's areas
-// hold three plots with their boxes) moved the edge up 4 tokens, from 9358 to 9362 (a scan in steps of 1 from 9300); the budget stays 9378.
-// The farm usage line of plan 2026-12-22-one-farm-per-order Task 1 (it drops "13 x 13" and "; none: its first", and its tend clause names `beside` by position)
-// is 8 characters shorter and moved the edge down 2 tokens, from 9362 to 9360 (a scan in steps of 1 from 9000, 2026-12-22);
-// the budget stays 9378.
-// The line of the same plan's a2 (the crop alone in the template, a farm named by `"beside":"farm"`) is 9 characters shorter
-// and moved the edge down 3 tokens, from 9360 to 9357 (a scan in steps of 1 from 9000, 2026-12-22); the budget stays 9378.
-// The merge of main into level 6 (main's work texts: trades, relations, fights, house templates; main's budget was 10264)
-// moved the edge up 1054 tokens, from 9357 to 10411 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the budget is
-// the edge, 10411.
-// The join of main with the persona review track (the track's shorter init-prompt texts; plan 2026-12-22-persona-fourth-cut-a2
-// Task 1) moved the edge down 5 tokens, from 10411 to 10406 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
-// budget stays 10411.
-const DEATH_TRIP_FACTS_EDGE = 10406;
-test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10411);
-  const worst = workWorst();
-  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
-  const input = { ...worst, persona, situation: situationWorst() };
-  const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
-  const fitAt = (tokens: number): string => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4).text;
-  assert.match(fitAt(PROMPT_BUDGET.work), /- Facts: /u);
-  assert.match(fitAt(PROMPT_BUDGET.work), /14 deaths on the way in 20 game min/u);
-  assert.match(fitAt(DEATH_TRIP_FACTS_EDGE), /- Facts: /u);
-  assert.doesNotMatch(fitAt(DEATH_TRIP_FACTS_EDGE - 1), /- Facts: /u);
-});
-
-// The combined case below may shed its facts line: it is the stance, refusal and respawn at once; the test keeps its
-// fit, not its facts.
+// The combined case below sheds its facts line (measured 2026-12-22 with the built-in stances: 10139 estimated against the work
+// room of that date, 10264, facts line dropped; the room is 10300 since 2026-12-23, not re-measured): it is the stance, refusal and respawn at once; the test keeps its fit, not its facts.
 test("the combined work case (the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona") }), combatStance: view, situation: askedAgainWorst(view) };

@@ -318,7 +318,7 @@ test("safety settings: no trusted list by default, a trusted list within authori
   // bound case has no authority, so its reason is the bound itself (too_big, too_small), not the custom refusal.
   const safety = (value: Record<string, unknown>, authority?: string[]) => personaSchema.safeParse({ ...base, authority, settings: { safety: value } });
   const codes = (trusted: string[]): string[] => safety({ trusted }).error?.issues.map((issue) => issue.code) ?? [];
-  assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedShare: 0.25, untrustedWindowMinutes: 30 });
+  assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedWindowMinutes: 30 });
   const names = (count: number) => Array.from({ length: count }, (_, index) => `Player${index}`);
   assert.equal(safety({ trusted: names(16) }, names(16)).success, true);
   assert.ok(codes(names(17)).includes("too_big"));
@@ -363,7 +363,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 63);
+  assert.equal(paths.length, 62);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {

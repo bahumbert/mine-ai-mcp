@@ -8,7 +8,7 @@ test("the fixed values are the ones every character ran on", () => {
     narrateEverySeconds: 30, chatBurstMs: 1_500, goalCallsPerMinute: 6, digStraightDown: false, light: { block: "torch" },
     feelingMultipliers: { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 },
     chat:{ burstMaxLines: 8, burstMaxChars: 1_000, burstMaxSeconds: 8, openOrdersPerRequester: 3 },
-    safety: { untrustedShare: 0.25, untrustedWindowMinutes: 30 },
+    safety: { untrustedWindowMinutes: 30 },
     conversation: {
       checkEverySeconds: 30, pairCooldownMinutes: 10, maxLines: 24, maxMinutes: 6, outOfRangeSeconds: 20, silenceSeconds: 60,
       groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
@@ -79,10 +79,6 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ chat: { burstMaxLines: 0 } }), false);
   assert.equal(ok({ chat: { burstMaxChars: 10 } }), false);
   assert.equal(ok({ chat: { openOrdersPerRequester: 0 } }), false);
-  assert.equal(ok({ safety: { untrustedShare: 1 } }), true);
-  assert.equal(ok({ safety: { untrustedShare: 0 } }), true);
-  assert.equal(ok({ safety: { untrustedShare: 1.01 } }), false);
-  assert.equal(ok({ safety: { untrustedShare: -0.01 } }), false);
   assert.equal(ok({ safety: { untrustedWindowMinutes: 1 } }), true);
   assert.equal(ok({ safety: { untrustedWindowMinutes: 1440 } }), true);
   assert.equal(ok({ safety: { untrustedWindowMinutes: 0 } }), false);

@@ -100,6 +100,19 @@ export function band(score: number, bands: ScoreSettings["bands"]): Band {
   return "friend";
 }
 
+/**
+ * The share of each item kind a requester rated `score` may take from the character: 0 at the `dislike` band and below,
+ * 1 at `friend` and above, straight between (the score rounded, as the prompt shows it).
+ */
+export function takeShare(score: number, bands: ScoreSettings["bands"]): number {
+  return Math.min(1, Math.max(0, (Math.round(score) - bands.dislike) / (bands.friend - bands.dislike)));
+}
+
+/** Whether the score is in the `friend` band (the release of another's area, a house not built for them). */
+export function isFriend(score: number, bands: ScoreSettings["bands"]): boolean {
+  return band(Math.round(score), bands) === "friend";
+}
+
 /** The journal row for an event of the ledger (the last by default; null when there is none), with the score as the record holds it. */
 export function scoredRow(r: Relation, event: ScoreEvent | undefined = r.ledger.at(-1)): RelationEvent | null {
   if (event === undefined) return null;

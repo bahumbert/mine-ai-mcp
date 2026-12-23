@@ -6,6 +6,7 @@ import { carried, type Stacks } from "./gathering/stacks.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
+import { isFriend, takeShare } from "./relations/score.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
@@ -79,12 +80,15 @@ export interface ConsentInput {
   readonly tally: LetGoTally;
   /** The monotonic clock, as the tally was recorded with. */
   readonly now: number;
+  /** How the character rates the requester now (the drifted score, or the first impression of a stranger). */
+  readonly score: number;
 }
 
 /**
  * Why this step must not run on its requester's word, else null. Never checked: an own goal or a trade's hand-off (no
  * requester), a trusted requester, a step that lets nothing go. Checked: releasing an area not the requester's, giving
- * up the house, and giving or dropping more of an item kind than the untrusted share allows (`allowedToLetGo`).
+ * up a house not built for them (both only from the friend band on), and giving or dropping more of an item kind than
+ * the score's share allows (`allowedToLetGo`).
  */
 export function consentRefusal(input: ConsentInput): string | null {
   const { objective, persona } = input;
@@ -94,8 +98,11 @@ export function consentRefusal(input: ConsentInput): string | null {
   const trusted = trustedNames(persona);
   const refusal = refusalOfStep(input, requester, trusted);
   if (refusal === null) return null;
-  const bots = lowerCased(input.otherAgents);
-  const lead = bots.has(requester.toLowerCase()) ? `${requester} is another bot of this world` : `${requester} is not someone you trust with that`;
+  const rated = Math.round(input.score);
+  const bot = lowerCased(input.otherAgents).has(requester.toLowerCase());
+  const lead = bot
+    ? `${requester} is another bot of this world and you do not trust it enough (you rate it ${rated})`
+    : `you do not trust ${requester} enough for that (you rate them ${rated})`;
   return `${NOT_TRUSTED} ${lead}: ${refusal}`;
 }
 
@@ -115,16 +122,18 @@ function refusalOfStep(input: ConsentInput, requester: string, trusted: readonly
 function houseRefusal(input: ConsentInput, requester: string, trusted: readonly string[]): string | null {
   const owner = input.houseOwner;
   if (owner !== undefined && owner.toLowerCase() === requester.toLowerCase()) return null;
+  if (isFriend(input.score, input.persona.settings.relations.score.bands)) return null;
   const noun = STRUCTURE_WORDS[input.houseStructure ?? "house"].noun;
   const orTrusted = trusted.length > 0 ? ` or on the word of someone you trust (${namesWords(trusted, "or")})` : "";
   if (owner === undefined || owner.toLowerCase() === input.persona.username.toLowerCase()) return `you give up your ${noun} only for your own goal${orTrusted}`;
   return `you give up the ${noun} you build for ${owner} only on ${owner}'s word${orTrusted}`;
 }
 
-/** A release of an area the requester does not own; an unknown id is left to the skill, which fails as it always did. */
+/** A release of an area the requester does not own, from the friend band on only; an unknown id is left to the skill, which fails as it always did. */
 function areaRefusal(input: ConsentInput, requester: string, regionId: number): string | null {
   const area = input.areas.find((candidate) => candidate.regionId === regionId);
   if (area === undefined || area.owner.toLowerCase() === requester.toLowerCase()) return null;
+  if (isFriend(input.score, input.persona.settings.relations.score.bands)) return null;
   const owner = area.owner.toLowerCase() === input.persona.username.toLowerCase() ? "you" : area.owner;
   return `only ${owner} or someone you trust may have you release area #${area.regionId} '${area.label}'`;
 }
@@ -160,14 +169,16 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
 
 /**
  * How many of `item` the requester's orders may still take: what the order's own work fetched (`free`), plus the share
- * of the rest and of what went to them in the window, less what went: `free + max(0, floor(share × (own + before)) − before)`.
+ * the requester's score gives (`takeShare`) of the rest and of what went to them in the window, less what went:
+ * `free + max(0, floor(share × (own + before)) − before)`.
  */
 function allowedToLetGo(input: ConsentInput, requester: string, item: string): number {
-  const { untrustedShare, untrustedWindowMinutes } = input.persona.settings.safety;
+  const { untrustedWindowMinutes } = input.persona.settings.safety;
+  const share = takeShare(input.score, input.persona.settings.relations.score.bands);
   const held = carried(input.inventory, item);
   const free = Math.min(Math.max(0, input.gained(item)), held);
   const before = input.tally.inWindow(requester, item, input.now, untrustedWindowMinutes * MINUTE_MS);
-  return free + Math.max(0, Math.floor(untrustedShare * (held - free + before) + FLOOR_SLACK) - before);
+  return free + Math.max(0, Math.floor(share * (held - free + before) + FLOOR_SLACK) - before);
 }
 
 /**
@@ -186,18 +197,19 @@ export function letGo(step: Step, before: Stacks, after: Stacks, gained: (item: 
 
 /**
  * The prompt's line on whom the character trusts with what it has, as the guard does (`trustedNames`; none when it
- * trusts everybody).
+ * trusts everybody). The shares are words by points, each computed by `takeShare` from the bands: a share moves with
+ * every point, so a level word would disagree with the guard. The points named are the bands' and the score 0 and the
+ * like band; the line says nothing of the rest of the range.
  */
 export function describeTrust(persona: Persona): string {
   const names = trustedNames(persona);
   if (names.includes(EVERYBODY)) return "";
-  const share = persona.settings.safety.untrustedShare;
-  const who = names.length === 0 ? "You trust nobody with what you have: on anyone's word" : `You trust ${namesWords(names, "and")} with what you have: on anyone else's word`;
-  // Each clause keeps its owner, as the guard does: the model must not refuse a player their own area or house (owner Q1).
-  const never = ["release a protected area that is not theirs", "give up a house not built for them"];
-  if (share < 1) never.push(share === 0 ? "give or drop any of what you carry" : `give or drop more than ${shareWords(share)} of any item you carry`);
-  const last = never.pop();
-  return `${who} you never ${never.join(", ")}${never.length > 1 ? "," : ""} or ${last}.`;
+  const bands = persona.settings.relations.score.bands;
+  const who = names.length === 0 ? "With anyone it goes by" : `You trust ${namesWords(names, "and")} with what you have. With anyone else it goes by`;
+  const share = (score: number) => shareWords(takeShare(score, bands));
+  // The score 0 is the line's own point; the like band is its second. Each clause keeps its owner, as the guard does: the
+  // model must not refuse a player their own area or house (owner Q1).
+  return `${who} how you rate them: you give or drop none of an item at ${bands.dislike} or below, up to ${share(0)} at 0, up to ${share(bands.like)} at ${bands.like}, more the higher it is, and anything at ${bands.friend} or above; only at ${bands.friend} or above may they have you release a protected area that is not theirs or give up a house not built for them.`;
 }
 
 /** A share as the prompt says it: "a quarter", "half", else a percentage. */

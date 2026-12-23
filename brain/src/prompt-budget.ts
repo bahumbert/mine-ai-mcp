@@ -61,8 +61,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The farm line's seed clause (plan 2026-12-20-farm-by-home-a2 T3, master decision 2026-12-20): the death-trip facts line's edge moves from 9346 to 9373 (a scan in steps of 1 from 9000; 9373 is the smallest budget that keeps it whole); the ordinary work worst goes from 9222 to 9249 (3.4 characters per token). Raise 9358 -> 9378: the measured deficit 15, rounded up to the next 10 above it (9378).
   // The join of origin/main into phase5-poc (branch claude/join-main): the work-prompt text of both sides (phase5-poc's own budget went 6400 -> 6940, main's 9216) in one prompt: the death-trip facts line is red at 9216 and green at 10069, the smallest budget that keeps it whole (a bisection down to step 1, the respawn worst of the death-trip test).
   // The join of pvp-relations (branch claude/join-pvp): the two fight usage lines (fight_player, call_off_fight) in every work prompt: the death-trip facts line is red at 10069 and 10263, green at 10264 (estimate 10264, a bisection down to step 1); raise 10069 -> 10264 (owner 2026-12-20: raise as measured). The worst hit's floor is 9450.
-  // The merge of main (10264) into level 6 (9378 = 9216 + 162 of level-6 text): both sides' work texts are in one prompt: the death-trip facts line is red at every budget from 9000 to 10410 and green from 10411 (estimate 10411) to 11000 (a scan in steps of 1, 2026-12-23); 10411 is the smallest budget that keeps it whole (the sum of the two sides' raises, 10264 + 162 = 10426, was 15 over).
-  work: 10411,
+  // The trust line's new wording (plan 2026-12-23-relation-score-range Task 1 step 4, about 115 more characters in the persona prompt):
+  // the death-trip facts line is red at 10264, 10280, 10290, 10295, 10297, 10298 and 10299, green at 10300 (a bisection down to step 1); raise 10264 -> 10300.
+  work: 10300,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
@@ -76,7 +77,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // Conversation openings and gists: their parts are never shrunk (no shrink order), the budget only tells a prompt that runs over.
   conversation: 6000,
   // 3740 for the order check: its worst case measured 3736 at level 0 with the plain question's rules, rounded up to 10 (3750 for 3749 with the parts rules: plan 2026-12-10-order-completion-a4 T15; plan 2026-12-10-order-completion-a8 T36).
-  check: 3740,
+  // 3772 for the order check (plan 2026-12-23-relation-score-range Task 1, the trust line's new wording in the persona): the worst
+  // case measured 3772 at level 0 (3762 shrinks the steps), raise 3740 -> 3772 (the smallest budget with no cut, not rounded).
+  check: 3772,
 };
 
 /** Window kept for the reply, its thinking and up to six repair rounds (measured growth max 874 tokens). */

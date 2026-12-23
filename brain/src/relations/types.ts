@@ -99,7 +99,7 @@ export interface ScoreInput {
   readonly tradeId?: string;
 }
 
-/** Words for a score in prompts only; no code decides by a band (Rule #0). */
+/** Words for a score in prompts; `dislike` and `friend` also set the trust checks of `order-consent.ts` (`takeShare`, `isFriend`). */
 export type Band = "enemy" | "dislike" | "neutral" | "like" | "friend";
 
 /** Wall clock times (ms) of the scored events that halve on a repeat, newest last; only those inside the repeat window count. */

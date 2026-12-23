@@ -6,12 +6,18 @@ import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
 import { OtherAgents } from "../other-agents.ts";
 import type { Persona } from "../persona.ts";
+import { newRelation } from "../relations/record.ts";
 import { FakeRuntime, testPersona, untrustingPersona, until } from "../testing.ts";
 import type { AgentOptions } from "../agent.ts";
 import { journaledAgent, say, talkOptions } from "./agent-fixtures.test.ts";
 
 /** Server is trusted; Mia, Tom and Kev are not (no trusted list: only the names of the authority are trusted). */
 const UNTRUSTING: Persona = untrustingPersona({ authority: ["Server"] });
+/** The same untrusting persona, with the first impression of a stranger (the rating before any record) set to `firstImpression`. */
+function strangerRated(firstImpression: number, relations = true): Persona {
+  const base = testPersona({ authority: ["Server"] });
+  return untrustingPersona({ authority: ["Server"], settings: { ...base.settings, relations: { ...base.settings.relations, enabled: relations, temperament: { ...base.settings.relations.temperament, firstImpression } } } });
+}
 const NOT_TRUSTED = /^\[NOT_TRUSTED\] /u;
 const DROP_ALL = { step: { skill: "drop_item", items: [{ item: "oak_log" }] } };
 const give = (count: number, player = "Mia") => ({ step: { skill: "give_item", player, item: "oak_log", count } });
@@ -64,7 +70,7 @@ test("an untrusted order to drop everything fails [NOT_TRUSTED] without using th
   await ordered(f, "Mia", "give me your logs", DROP_ALL, give(10), { done: "Mia has 10 logs" });
   const steps = stepEvents(f.events);
   assert.equal(steps[0]?.outcome, "failed");
-  assert.match(steps[0]?.detail ?? "", /^\[NOT_TRUSTED\] Mia is not someone you trust with that: on their word you may give or drop at most 10 more oak_log/u);
+  assert.match(steps[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Mia enough for that \(you rate them 0\): on their word you may give or drop at most 10 more oak_log/u);
   assert.deepEqual(tosses(f.runtime), [], "nothing dropped");
   assert.equal(steps[1]?.outcome, "done", steps[1]?.detail);
   assert.equal(tosses(f.runtime, "Mia").length, 1);
@@ -194,7 +200,7 @@ test("release_area from the area's owner runs; from a stranger it fails", async 
   runtime.areas.push({ regionId: 4, owner: "Kev", label: "the patch", min: { x: 10, y: 60, z: 10 }, max: { x: 14, y: 70, z: 14 } });
   const f = ayla(t, runtime);
   await ordered(f, "Mia", "release the patch", { step: { skill: "release_area", area: 4 } }, { give_up: "not hers" });
-  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] Mia is not someone you trust with that: only Kev or someone you trust may have you release area #4 'the patch'/u);
+  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Mia enough for that \(you rate them 0\): only Kev or someone you trust may have you release area #4 'the patch'/u);
   assert.equal(runtime.submitted.filter((call) => call.tool === "unprotect_region").length, 0);
   await ordered(f, "Kev", "release the patch", { step: { skill: "release_area", area: 4 } }, { done: "released" });
   assert.equal(stepEvents(f.events).at(-1)?.outcome, "done");
@@ -223,7 +229,7 @@ test("abandon_house ordered by the house's owner runs", async (t) => {
 test("the bot's own house on an untrusted order is refused", async (t) => {
   const f = ayla(t, withUnfinishedHouse("Ayla"));
   await ordered(f, "Tom", "forget your house", { step: { skill: "abandon_house" } }, { give_up: "not his" });
-  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] Tom is not someone you trust with that: you give up your house only for your own goal/u);
+  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Tom enough for that \(you rate them 0\): you give up your house only for your own goal/u);
   assert.equal(f.runtime.submitted.filter((call) => call.tool === "unprotect_region").length, 0);
   assert.notEqual(unfinishedOf(f), null, "the house record kept");
 });
@@ -240,4 +246,27 @@ test("the journal's persona entry carries whom the character trusts", async (t) 
   await until(() => f.events.some((event) => event.kind === "persona"));
   const persona = f.events.find((event) => event.kind === "persona");
   assert.deepEqual(persona?.kind === "persona" ? persona.trusted : undefined, ["Server", "Kev"]);
+});
+
+// With relations on, a stranger the character first rates as a friend (60) may have all it carries dropped; with relations
+// off the first impression is still the rating.
+test("a stranger the character first rates as a friend (60) may have all it carries dropped, relations on or off", async (t) => {
+  for (const relations of [true, false]) {
+    // The obey roll is pinned: at 60 the chance of an order taken is 88 %, so an unpinned roll would flake.
+    const f = ayla(t, carrying(40), strangerRated(60, relations), { obeyRandom: () => 0 });
+    await ordered(f, "Mia", "drop all your logs", DROP_ALL, { done: "dropped" });
+    assert.equal(stepEvents(f.events)[0]?.outcome, "done", `relations ${relations}: ${stepEvents(f.events)[0]?.detail}`);
+    assert.equal(tosses(f.runtime).length, 1, `relations ${relations}`);
+  }
+});
+
+test("a stored record's score wins over the first impression: a record at -50 gives nothing, though the first impression is 60", async (t) => {
+  const runtime = carrying(40);
+  // A record's time is wall time (the book's clock): stamped now, so no drift moves the -50 before the read. At -50 the
+  // obey chance is 12 %, so the roll is pinned to take the order; at -100 the chance is 0 and the order never reaches the guard.
+  runtime.notes = [memoryNote({ kind: "relation", relation: newRelation("Mia", Date.now(), -50) })];
+  const f = ayla(t, runtime, strangerRated(60), { obeyRandom: () => 0 });
+  await ordered(f, "Mia", "drop all your logs", DROP_ALL, { give_up: "no" });
+  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Mia enough for that \(you rate them -50\): on their word you may give or drop no more oak_log/u);
+  assert.deepEqual(tosses(f.runtime), []);
 });

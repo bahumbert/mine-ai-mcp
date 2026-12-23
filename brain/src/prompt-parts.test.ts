@@ -200,7 +200,7 @@ test("the pen line follows the home alone: a home with no situation event offers
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
   // Measured at the join into phase5-poc (claude/join-pvp): the hit worst floor is 9450 estimated tokens against
-  // PROMPT_BUDGET.work 10264. At the floor the hit's facts are cut to the kept ones.
+  // PROMPT_BUDGET.work 10264 then (the room since that join; 10300 since 2026-12-23, the floor not re-measured). At the floor the hit's facts are cut to the kept ones.
   const input = workHitWorst();
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
   const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);
