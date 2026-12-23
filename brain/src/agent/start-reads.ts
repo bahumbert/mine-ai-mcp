@@ -1,6 +1,7 @@
 // The reads an agent makes once, before its first step: each waits while the body is away (run 63: a restart while the
 // brain started ended it for the whole run).
 import { BodyDown } from "../body-down.ts";
+import { readAgain } from "../read-again.ts";
 import { bodyAway } from "../runtime-errors.ts";
 import type { BotRuntime, ProtectedArea } from "../runtime-client.ts";
 import { BodyStopped } from "../runtime-stopped.ts";
@@ -42,33 +43,25 @@ export async function untilBodyAnswers<T>(what: string, read: () => Promise<T>, 
   let restarts = 0;
   let failures = 0;
   let repeated = { error: "", count: 0 };
-  while (!signal.aborted) {
-    try {
-      const value = await read();
-      if (signal.aborted) break;
-      host.clearBodyDown();
-      return { done: true, value };
-    } catch (error) {
-      if (signal.aborted) break;
-      if (error instanceof BodyStopped) {
-        restarts = 0;
-        await host.stopped(error);
-        continue;
-      }
-      const restarted = error instanceof Error && error.message.includes("[BODY_RESTARTED]");
-      restarts = restarted ? restarts + 1 : 0;
-      if (!bodyAway(error)) failures += 1;
-      if (Number.isFinite(host.tries) && (restarts > RESTARTS_IN_A_ROW || failures >= host.tries)) throw error;
-      if (error instanceof BodyDown) host.showBodyDown(error);
-      else if (restarted) host.clearBodyDown();
-      const text = String(error);
-      repeated = text === repeated.error ? { error: text, count: repeated.count + 1 } : { error: text, count: 1 };
-      if (Number.isInteger(Math.log10(repeated.count))) host.log(`${what} unreadable, retrying${repeated.count > 1 ? ` (${repeated.count} times)` : ""}: ${text}`);
-      await sleepMs(STARTUP_RETRY_MS, signal).catch(() => undefined);
+  const answer = await readAgain(read, async (error) => {
+    if (error instanceof BodyStopped) {
+      restarts = 0;
+      await host.stopped(error);
+      return;
     }
-  }
+    const restarted = error instanceof Error && error.message.includes("[BODY_RESTARTED]");
+    restarts = restarted ? restarts + 1 : 0;
+    if (!bodyAway(error)) failures += 1;
+    if (Number.isFinite(host.tries) && (restarts > RESTARTS_IN_A_ROW || failures >= host.tries)) throw error;
+    if (error instanceof BodyDown) host.showBodyDown(error);
+    else if (restarted) host.clearBodyDown();
+    const text = String(error);
+    repeated = text === repeated.error ? { error: text, count: repeated.count + 1 } : { error: text, count: 1 };
+    if (Number.isInteger(Math.log10(repeated.count))) host.log(`${what} unreadable, retrying${repeated.count > 1 ? ` (${repeated.count} times)` : ""}: ${text}`);
+    await sleepMs(STARTUP_RETRY_MS, signal).catch(() => undefined);
+  }, signal);
   host.clearBodyDown();
-  return { done: false };
+  return answer === null ? { done: false } : { done: true, value: answer.value };
 }
 
 type Rows = Awaited<ReturnType<BotRuntime["queryBotData"]>>;

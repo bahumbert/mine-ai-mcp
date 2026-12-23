@@ -1,7 +1,8 @@
 import { dirname, join } from "node:path";
 import { Agent } from "./agent.ts";
 import { chatSlotsFor, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
-import { BRAIN_LOG_FILE, BrainLog } from "./brain-log.ts";
+import { botsReached, meetBot, type FirstContact } from "./first-contact.ts";
+import type { BrainLog } from "./brain-log.ts";
 import { OpenAiCompatibleModel } from "./chat-model.ts";
 import { readLocalizedChat } from "./chat-range.ts";
 import { ConversationBudget, maxConversations } from "./conversation/controller.ts";
@@ -96,6 +97,11 @@ function readSpecs(values: readonly string[]): AgentSpec[] {
   });
 }
 
+/** One bot's lines on the brain's console: the time, then who. */
+function botLog(id: string): (line: string) => void {
+  return (line) => console.log(`${new Date().toISOString()} [${id}] ${line}`);
+}
+
 function env(name: string): string | undefined {
   const value = process.env[name];
   return value === undefined || value.trim() === "" ? undefined : value.trim();
@@ -133,17 +139,17 @@ function positiveInteger(value: string | undefined): number | null {
 }
 
 /**
- * The brain log of the bot an MCP url plays, next to its bot-data file (the host's `/health` says where), so the
- * monitor finds it beside the database it already reads; null when the host does not say (no log, the agent runs).
+ * The bots to play, each with its runtime and brain log: the first contact with a host waits for a starting body, and a
+ * bot whose body does not come up is left out.
  */
-async function openBrainLog(url: string): Promise<BrainLog | null> {
-  try {
-    const health = await (await fetch(new URL("/health", url))).json() as { minecraft?: { botData?: { file?: unknown } } };
-    const file = health.minecraft?.botData?.file;
-    return typeof file === "string" ? new BrainLog(join(dirname(file), BRAIN_LOG_FILE)) : null;
-  } catch {
-    return null;
-  }
+async function reachBots(specs: readonly AgentSpec[], personas: readonly Persona[]) {
+  const met = await botsReached(specs.map(({ url }, index) => {
+    const { id, username } = personas[index]!;
+    const log = botLog(id);
+    const connect = (contact: FirstContact) => McpBotRuntime.connect(url, `agent-${id}`, username, contact);
+    return { log, contact: meetBot(url, connect, { log }) };
+  }));
+  return met.flatMap((bot, index) => (bot === null ? [] : [{ ...bot, persona: personas[index]! }]));
 }
 
 /** One mind per persona, its three tiers counted by the brain's model queue and reported to its brain log. */
@@ -181,7 +187,8 @@ async function main(): Promise<void> {
   const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
   const usernames = personas.map((persona) => persona.username);
   const otherAgentsFile = values["other-agents-file"];
-  const brainLogs = await Promise.all(specs.map((spec) => openBrainLog(spec.url)));
+  const bots = await reachBots(specs, personas);
+  const brainLogs = bots.map((bot) => bot.brainLog);
   const slots = positiveInteger(values["model-slots"] ?? env("MODEL_SLOTS"));
   const gapMs = startGapMs(values["start-gap"]);
   const everyone = new EveryoneLines();
@@ -199,10 +206,9 @@ async function main(): Promise<void> {
   if (slots !== null) queueLog(`model slots: ${slots}, ${chatSlots} kept for chat`);
   const localizedChat = readLocalizedChat(env);
   if (localizedChat !== undefined) console.log(`localized chat: talk carries ${localizedChat.range} blocks`);
-  const minds = createMinds(personas, brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);
+  const minds = createMinds(bots.map((bot) => bot.persona), brainLogs, queue, { chat: values["chat-model"], action: values["action-model"], planner: values["planner-model"] }, localizedChat);
   // What a till failed on is learned once for every character of the process.
   const soil = new TillFacts();
-  const runtimes = await Promise.all(specs.map((spec, index) => McpBotRuntime.connect(spec.url, `agent-${personas[index]!.id}`, personas[index]!.username)));
 
   const shutdown = new AbortController();
   process.once("SIGINT", () => shutdown.abort());
@@ -210,9 +216,9 @@ async function main(): Promise<void> {
 
   const runs: Promise<void>[] = [];
   await startStaggered(
-    personas.map((persona, index) => ({ persona, index })),
-    ({ persona, index }, afterMs) => {
-      const log = (line: string) => console.log(`${new Date().toISOString()} [${persona.id}] ${line}`);
+    bots.map((bot, index) => ({ ...bot, index })),
+    ({ persona, runtime, brainLog, index }, afterMs) => {
+      const log = botLog(persona.id);
       const fixedOthers = otherAgentsFor(persona.username, usernames, values["other-agent"] ?? []);
       const otherAgents = new OtherAgents(persona.username, fixedOthers, otherAgentsFile ?? null, { log });
       // A persona file without `trusted` trusts its authority minus `*` and the bots known now, and drops the bots that join later.
@@ -220,7 +226,7 @@ async function main(): Promise<void> {
       const agent = new Agent({
         persona: trust.persona,
         trustDerived: trust.derived,
-        runtime: runtimes[index]!,
+        runtime,
         mind: minds[index]!,
         otherAgents,
         knownNames,
@@ -232,7 +238,7 @@ async function main(): Promise<void> {
         conversations: { budget, modelFree: () => queue.freeFor(persona.id), waitForModel: (ms, signal) => queue.freeWithin(persona.id, ms, AbortSignal.any([signal, shutdown.signal])) },
         ...(localizedChat !== undefined && { localizedChat }),
         log,
-        ...(brainLogs[index] !== null && { journal: (event) => brainLogs[index]?.write(event) }),
+        ...(brainLog !== null && { journal: (event) => brainLog.write(event) }),
       });
       queue.started(persona.id);
       const after = afterMs === null ? "first" : `+${(afterMs / 1000).toFixed(1)}s after the previous`;
@@ -243,7 +249,7 @@ async function main(): Promise<void> {
   );
   await Promise.all(runs);
   queue.flush();
-  await Promise.all(runtimes.map((runtime) => runtime.close()));
+  await Promise.all(bots.map((bot) => bot.runtime.close()));
 }
 
 await main();

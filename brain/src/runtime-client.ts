@@ -9,6 +9,7 @@ import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownCo
 import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
+import { untilHostStarts, type FirstContact } from "./first-contact.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
 import { isLostSession, isStartingRefusal, restartedError } from "./runtime-errors.ts";
@@ -40,7 +41,6 @@ export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 export type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, DropSource, FoundBlock, ForegroundState, ItemCount, NearbyPlayer, PlotRequest, Position, SmeltingKnowledge, SmeltingRecipe, WaterShare } from "./runtime-types.ts";
 export { areaKey } from "./runtime-types.ts";
 export type { CarriedStack };
-
 export type { BotSnapshot } from "./runtime-status.ts";
 
 export type { BlockCell, BlockKind, ToolClass } from "./runtime-blocks.ts";
@@ -236,13 +236,13 @@ export class McpBotRuntime implements BotRuntime {
   /** The tools' input schemas, listed once per session (empty when the listing cannot be read). */
   private toolSchemas: Map<string, unknown> | null = null;
 
-  static async connect(url: string, clientName: string, username: string): Promise<McpBotRuntime> {
+  static async connect(url: string, clientName: string, username: string, contact: FirstContact = {}): Promise<McpBotRuntime> {
     const open = async (): Promise<ToolClient> => {
       const client = newToolClient(clientName);
-      await client.connect(new StreamableHTTPClientTransport(new URL(url)));
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), { fetch: contact.fetch }));
       return client;
     };
-    return new McpBotRuntime(await open(), open, username);
+    return new McpBotRuntime(await untilHostStarts("the connection", open, contact), open, username);
   }
 
   /** A runtime client over a given tool client, `reopen` giving the next one after a lost session (tests). */
