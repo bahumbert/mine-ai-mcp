@@ -12,6 +12,7 @@ import {
   regionChangeRefusal,
   regionIndexSize,
   regionRefusalText,
+  routeRefusingRegion,
   safeZoneRegionAt,
   setProtectedRegionsProvider,
   withoutOwnPlots,
@@ -368,4 +369,41 @@ test("the areas that keep a bot out are all but the plots of its own land, whate
   const areas = [house, plot(2, "Ayla"), plot(3, "Tom")];
   assert.deepEqual(withoutOwnPlots(areas, "ayla").map((area) => area.regionId), [1, 3]);
   assert.deepEqual(withoutOwnPlots(areas, undefined), areas);
+});
+
+// Village rows (collaboration S1 Task 1): a village farm plot of another member is open to the bot in the three readers;
+// the other rows of a village stay refused, and the route check still refuses the farm's cells.
+const villageFarm: ProtectedRegion = {
+  regionId: 7, dimension: "overworld", min: { x: 14, y: 58, z: -6 }, max: { x: 26, y: 72, z: 6 }, owner: "Dirk", label: "Dirk's farm",
+  plot: { kind: "farm", centre: { x: 20, y: 62, z: 0 } }, landId: 1, village: true,
+};
+const farmCell = { x: 20, y: 64, z: 0 };
+
+test("a village farm plot of another member opens to the bot in the foreign, blocking and safe-zone readers; a route check still refuses it", () => {
+  const bot = botWith([villageFarm], { username: "Ayla" });
+  assert.equal(foreignRegionAt(bot, farmCell), null);
+  assert.equal(blockingRegionAt(bot, farmCell), null);
+  assert.equal(safeZoneRegionAt(bot, farmCell), null);
+  assert.equal(regionChangeRefusal(bot, farmCell, "dig"), null, "a farm cell of a village is open to dig: its crops are tended");
+  assert.equal(routeRefusingRegion(bot, [villageFarm], farmCell, undefined, true), villageFarm, "the route check still refuses it");
+});
+
+test("the village opening is the farm plot only: a village pen, home or plain box, an unflagged farm, and a box built inside the farm still refuse", () => {
+  const pen: ProtectedRegion = { ...villageFarm, regionId: 8, label: "Dirk's pen", plot: { kind: "pen", centre: { x: 20, y: 62, z: 0 } } };
+  const home: ProtectedRegion = { ...villageFarm, regionId: 9, label: "Dirk's home", plot: { kind: "home", centre: { x: 20, y: 62, z: 0 } } };
+  const plainBox: ProtectedRegion = { ...villageFarm, regionId: 10, label: "Dirk's box", plot: undefined };
+  const unflagged: ProtectedRegion = { ...villageFarm, regionId: 11, village: false };
+  for (const region of [pen, home, plainBox, unflagged]) {
+    const bot = botWith([region], { username: "Ayla" });
+    assert.equal(foreignRegionAt(bot, farmCell), region, `foreign: ${region.label}`);
+    assert.equal(blockingRegionAt(bot, farmCell), region, `blocking: ${region.label}`);
+    assert.equal(safeZoneRegionAt(bot, farmCell), region, `safe zone: ${region.label}`);
+  }
+  const builtBox: ProtectedRegion = {
+    ...villageFarm, regionId: 12, label: "Dirk's shed", min: { x: 18, y: 60, z: -2 }, max: { x: 22, y: 66, z: 2 }, plot: undefined,
+  };
+  const bot = botWith([villageFarm, builtBox], { username: "Ayla" });
+  assert.equal(foreignRegionAt(bot, farmCell), builtBox, "a box built inside a village farm is refused");
+  assert.equal(blockingRegionAt(bot, farmCell), builtBox);
+  assert.equal(safeZoneRegionAt(bot, farmCell), builtBox);
 });

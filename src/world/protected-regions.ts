@@ -36,6 +36,8 @@ export interface ProtectedRegion {
    * before lands need no edit; the store always sets it.
    */
   readonly landId?: number | null;
+  /** Set for a village row (collaboration S1): another member's village, whose farm plot is open ground to its members. Absent when not. */
+  readonly village?: boolean;
 }
 
 const providers = new WeakMap<Bot, () => readonly ProtectedRegion[]>();
@@ -56,6 +58,14 @@ export function readProtectedRegions(bot: Bot): readonly ProtectedRegion[] {
  */
 export function isOwnPlot(area: Pick<ProtectedRegion, "owner" | "plot" | "peer">, self: string | undefined): boolean {
   return area.plot !== undefined && self !== undefined && !area.peer && sameOwner(area.owner, self);
+}
+
+/**
+ * A village's farm plot (collaboration S1): open ground any member of the village may tend, so no other bot's refusal
+ * or safe zone covers it. Wave 1 opens the farm only; a village pen is refused as any other row.
+ */
+export function isCommunity(area: Pick<ProtectedRegion, "village" | "plot">): boolean {
+  return area.village === true && area.plot?.kind === "farm";
 }
 
 /** The areas that still keep the bot named `self` from levelling or digging: all but the plots of its own land. */
@@ -208,9 +218,13 @@ export function describeProtectedRegion(region: DescribedRegion): string {
     : `protected region #${region.regionId} '${region.label}' (owner ${region.owner})`;
 }
 
-/** A region of someone else holding the cell, or null; the bot's own regions never refuse. Read at each call. */
+/**
+ * A region of someone else holding the cell, or null; the bot's own regions never refuse, nor a village farm plot
+ * (`isCommunity`). Read at each call.
+ */
 export function foreignRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
-  return protectedRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z, bot.username);
+  return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
+    (region) => exempt(region, bot.username) || isCommunity(region));
 }
 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */
@@ -220,20 +234,22 @@ export function anyRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null
 
 /**
  * The first row holding the cell that is a bed's safe zone: any row but the bot's own farm and pen plots, whose open
- * ground is no shelter (review 2026-12-22 SF1). Their built boxes, the home plot and other owners' rows still count.
+ * ground is no shelter (review 2026-12-22 SF1), and a village farm plot (`isCommunity`). Their built boxes, the home
+ * plot and other owners' rows still count.
  */
 export function safeZoneRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => isOwnPlot(region, bot.username) && region.plot?.kind !== "home");
+    (region) => (isOwnPlot(region, bot.username) && region.plot?.kind !== "home") || isCommunity(region));
 }
 
 /**
- * The first row holding the cell that blocks the bot there: another owner's row of any kind, or the bot's own row with
- * no plot (a built box). The bot's own plot never blocks, so its animals and its water are free on its own land.
+ * The first row holding the cell that blocks the bot there: another owner's row of any kind except a village farm plot
+ * (`isCommunity`), or the bot's own row with no plot (a built box). The bot's own plot never blocks, so its animals and
+ * its water are free on its own land.
  */
 export function blockingRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => isOwnPlot(region, bot.username));
+    (region) => isOwnPlot(region, bot.username) || isCommunity(region));
 }
 
 /**
@@ -265,7 +281,7 @@ export function regionRefusalText(region: ProtectedRegion): string {
 
 /**
  * The refusal text for a dig or a placement at a cell inside someone else's region, or null when the cell is free to
- * change (outside every region, or in the bot's own). The one wording every world change outside navigation's routes
+ * change (outside every region, in the bot's own, or in a village farm plot). The one wording every world change outside navigation's routes
  * uses (plan 2026-11-07-p4-06a-threat T5b), so a model reads the same words wherever the change was refused.
  */
 export function regionChangeRefusal(bot: Bot, cell: BlockCorner, change: "dig" | "placement"): string | null {

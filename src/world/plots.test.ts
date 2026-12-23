@@ -208,3 +208,53 @@ test("blocksPlot: a plot blocks any owner, a box blocks another owner, an own bo
   assert.equal(blocksPlot(tomBox, "Ann"), true);
   assert.equal(blocksPlot(ownBox, "Ann"), false);
 });
+
+/** A village plot: a plot of another member's land, flagged `village` (shared with the village). */
+function villagePlotRow(regionId: number, kind: "home" | "farm" | "pen", centre: PlotCentre, owner: string, landId: number | null): LandRow {
+  return { ...plotRow(regionId, kind, centre, owner, landId), village: true };
+}
+
+test("an own ask of Dirk and a village ask of Dirk each touch his own plot and a village plot beside it", () => {
+  const dirkHome = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Dirk", null);
+  const aylaVillageHome = villagePlotRow(2, "home", { x: 40, y: 64, z: 0 }, "Ayla", null);
+  const farm = { x: 17, y: 64, z: 0 };
+  const aylaFarm = { x: 57, y: 64, z: 0 };
+  assert.deepEqual(decidePlot([dirkHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", kind: "farm", centre: farm }), {
+    kind: "create", box: plotBox("farm", farm), landId: 1,
+  }, "own ask, own plot");
+  assert.deepEqual(decidePlot([dirkHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", village: true, kind: "farm", centre: farm }), {
+    kind: "create", box: plotBox("farm", farm), landId: 1,
+  }, "village ask, own plot");
+  assert.deepEqual(decidePlot([aylaVillageHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", kind: "farm", centre: aylaFarm }), {
+    kind: "create", box: plotBox("farm", aylaFarm), landId: 2,
+  }, "own ask, village plot of another owner");
+  assert.deepEqual(decidePlot([aylaVillageHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", village: true, kind: "farm", centre: aylaFarm }), {
+    kind: "create", box: plotBox("farm", aylaFarm), landId: 2,
+  }, "village ask, village plot of another owner");
+});
+
+test("an unflagged plot of a third party is never touched, a village plot of one is, and overlap is still plot_overlap", () => {
+  const farm = { x: 17, y: 64, z: 0 };
+  const tomHome = plotRow(1, "home", { x: 0, y: 64, z: 0 }, "Tom", null);
+  assert.deepEqual(decidePlot([tomHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", village: true, kind: "farm", centre: farm }), {
+    kind: "not_touching",
+  });
+  const tomVillageHome = villagePlotRow(1, "home", { x: 0, y: 64, z: 0 }, "Tom", null);
+  assert.deepEqual(decidePlot([tomVillageHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", village: true, kind: "farm", centre: farm }), {
+    kind: "create", box: plotBox("farm", farm), landId: 1,
+  });
+  // A village ask overlapping a village plot, or another owner's box, is still plot_overlap.
+  const aylaVillageHome = villagePlotRow(1, "home", { x: 0, y: 64, z: 0 }, "Ayla", null);
+  assert.deepEqual(decidePlot([aylaVillageHome], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", village: true, kind: "farm", centre: { x: 0, y: 79, z: 0 } }), {
+    kind: "plot_overlap", row: aylaVillageHome,
+  });
+  const tomBox = boxRow(2, "Tom", { x: 10, y: 60, z: -2 }, { x: 14, y: 70, z: 2 }, null);
+  assert.deepEqual(decidePlot([tomBox], { dimension: DIMENSION, owner: "Dirk", self: "Dirk", village: true, kind: "farm", centre: farm }), {
+    kind: "plot_overlap", row: tomBox,
+  });
+  // A plain ask for another owner does not touch the storing bot's own plots (the `village` condition of isTouchablePlot).
+  const aylaHome = plotRow(3, "home", { x: 0, y: 64, z: 0 }, "Ayla", null);
+  assert.deepEqual(decidePlot([aylaHome], { dimension: DIMENSION, owner: "Dirk", self: "Ayla", kind: "farm", centre: farm }), {
+    kind: "not_touching",
+  }, "a plain ask for another owner does not touch the storing bot's plots");
+});

@@ -83,6 +83,33 @@ test("protecting stores the region for this bot by default, again returns it, an
   assert.deepEqual(regions.list(), []);
 });
 
+test("a village region of another member is stored flagged; village over the bot's own name, or with no owner, is refused", async (t) => {
+  const { bot } = createFakeBot({ username: "Ayla" });
+  const regions = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  const protect = createProtectRegionAction(bot, regions);
+  const run = (input: unknown) => protect.execute(protect.parse(input), {});
+
+  assert.equal((await run({ plot: { kind: "home", center: { x: 0, y: 64, z: 0 } }, label: "Ayla's home", reason: "mine" })).status, "succeeded");
+  const farm = { plot: { kind: "farm", center: { x: 17, y: 64, z: 0 } }, owner: "Dirk", village: true, label: "Dirk's farm", reason: "food" };
+  assert.deepEqual(await run(farm), {
+    status: "succeeded", created: true,
+    region: {
+      regionId: 2, dimension: "overworld", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, owner: "Dirk", label: "Dirk's farm",
+      plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1,
+    },
+  });
+  assert.equal(regions.list()[1]?.village, true, "the store keeps the flag");
+  const ownName = await run({ ...farm, owner: "Ayla" });
+  assert.equal(ownName.status, "failed", "village over the bot's own name is refused");
+  assert.match(ownName.status === "failed" ? ownName.error : "", /VILLAGE/);
+  const noOwner = await run({ plot: farm.plot, village: true, label: "x", reason: "y" });
+  assert.equal(noOwner.status, "failed", "village with no owner means this bot's own name, so it is refused");
+  assert.equal(regions.list().length, 2, "a refused village region is not stored");
+  const shed = { corner_a: { x: 40, y: 60, z: 40 }, corner_b: { x: 44, y: 66, z: 44 }, owner: "Dirk", village: true, label: "Dirk's shed", reason: "his" };
+  assert.equal((await run(shed)).status, "succeeded");
+  assert.equal(regions.list().find((region) => region.label === "Dirk's shed")?.village, true, "a village box is stored flagged");
+});
+
 test("a plot refusal names what blocks it and the next step, and a built box names its plot", async (t) => {
   const { bot } = createFakeBot({ username: "Ayla" });
   const regions = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));

@@ -56,6 +56,10 @@ export const protectRegionInputSchema = z.strictObject({
     .max(32)
     .optional()
     .describe("Whose build this is: a player's name. Omit it for this bot's own build."),
+  village: z
+    .literal(true)
+    .optional()
+    .describe("True for another member's village: its farm plot is open ground to the village. Give owner with it."),
   label: z.string().trim().min(1).max(80).describe("A short name, e.g. \"Tom's house\"."),
   reason: z.string().trim().min(1).max(240).describe("Why, in your own words. Stored with the region."),
 });
@@ -71,6 +75,8 @@ export interface ProtectRegionRequest {
   readonly plot?: { readonly kind: PlotKind; readonly centre: BlockCorner };
   /** Set for a built box: the region id of the plot it lies in. */
   readonly land?: number;
+  /** Set when the region is another member's village (collaboration S1); absent otherwise. */
+  readonly village?: boolean;
 }
 
 export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest {
@@ -85,7 +91,7 @@ export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest 
     const box = plotBox(kind, center);
     return {
       min: box.min, max: box.max, owner: parsed.owner ?? null, label: parsed.label, reason: parsed.reason,
-      plot: { kind, centre: center },
+      plot: { kind, centre: center }, ...(parsed.village === true ? { village: true } : {}),
     };
   }
   if (cornered === centred) throw new Error("protect_region needs either corner_a and corner_b, or center and radius.");
@@ -113,6 +119,7 @@ export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest 
     label: parsed.label,
     reason: parsed.reason,
     ...(parsed.land === undefined ? {} : { land: parsed.land }),
+    ...(parsed.village === true ? { village: true } : {}),
   };
 }
 
@@ -158,6 +165,9 @@ export const protectRegionOutcomes = {
   landLimitReached: () =>
     `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; first release an area that is no part of your own land ` +
     `(another player's, or a box on its own).`,
+  /** A village is another member's land: the bot's own name as its owner is refused (`self` is this bot's name). */
+  villageOwnName: (self: string) =>
+    `[VILLAGE_OWN_NAME] A village region is another member's land: ${self} is this bot, so give the other member's name, or leave village out.`,
   /** `blocking` names the region it overlaps (`describeProtectedRegion`); `isPlot` tells a plot from a box. */
   plotOverlap: (plotKind: PlotKind, blocking: string, isPlot: boolean, owner: string) =>
     `[PLOT_OVERLAP] The ${plotKind} plot would overlap ${blocking}: ` +

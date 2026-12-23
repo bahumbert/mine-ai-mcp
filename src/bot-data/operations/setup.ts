@@ -8,7 +8,8 @@ import type { PlotRegionRequest, RegionRequest } from "../protected-regions.js";
 import type { SqlBotDataRow } from "../sql-bot-data.js";
 
 /** The columns every region read returns, in the order `protected-regions.ts` parses them. */
-const REGION_COLUMNS = "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, plot_kind, centre_x, centre_y, centre_z, land_id, created_by_bot_id";
+const REGION_COLUMNS =
+  "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, plot_kind, centre_x, centre_y, centre_z, land_id, created_by_bot_id, village";
 
 export interface ProtectRegionArgs {
   readonly request: RegionRequest;
@@ -132,17 +133,25 @@ function decideBox(database: DatabaseSync, { request, createdAt, maxSide }: Prot
   }
   const regionId = insertRegion(database, {
     dimension: request.dimension, min: request.min, max: request.max, owner: request.owner, label: request.label,
-    reason: request.reason, createdBy: request.createdBy, createdAt, plot: undefined, landId,
+    reason: request.reason, createdBy: request.createdBy, createdAt, plot: undefined, landId, village: request.village === true,
   });
   return { kind: "created", regionId };
 }
 
 function decidePlotRow(database: DatabaseSync, { request, createdAt }: ProtectPlotArgs): ProtectPlotDecision {
+  const village = request.village === true;
   const decision = decidePlot(landRows(database), {
     dimension: request.dimension, owner: request.owner, kind: request.kind, centre: request.centre,
+    village, self: request.createdBy,
   });
   switch (decision.kind) {
     case "existing":
+      // The same plot asked again as a village plot: this bot's own stored row takes the flag (nothing else changes).
+      // Another host's row of a shared file is never flagged here: its host decides what it knows (ADR-035 point 6).
+      if (village && decision.row.village !== true) {
+        database.prepare("UPDATE protected_regions SET village = 1 WHERE region_id = ? AND created_by_bot_id = ?")
+          .run(decision.row.regionId, request.createdBy);
+      }
       return { kind: "existing", regionId: decision.row.regionId };
     case "plot_overlap":
       return { kind: "plot_overlap", regionId: decision.row.regionId };
@@ -154,7 +163,7 @@ function decidePlotRow(database: DatabaseSync, { request, createdAt }: ProtectPl
       const regionId = insertRegion(database, {
         dimension: request.dimension, min: decision.box.min, max: decision.box.max, owner: request.owner,
         label: request.label, reason: request.reason, createdBy: request.createdBy, createdAt,
-        plot: { kind: request.kind, centre: request.centre }, landId: decision.landId,
+        plot: { kind: request.kind, centre: request.centre }, landId: decision.landId, village,
       });
       return { kind: "created", regionId };
     }
@@ -172,6 +181,7 @@ interface NewRegion {
   readonly createdAt: string;
   readonly plot: { readonly kind: PlotKind; readonly centre: { readonly x: number; readonly y: number; readonly z: number } } | undefined;
   readonly landId: number | null;
+  readonly village: boolean;
 }
 
 /** Writes one row and returns its id. A plot's centre columns are set exactly when its kind is. */
@@ -179,8 +189,8 @@ function insertRegion(database: DatabaseSync, region: NewRegion): number {
   const row = database.prepare(`
         INSERT INTO protected_regions
           (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at,
-           plot_kind, centre_x, centre_y, centre_z, land_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           plot_kind, centre_x, centre_y, centre_z, land_id, village)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING region_id
       `).get(
     region.dimension,
@@ -188,7 +198,7 @@ function insertRegion(database: DatabaseSync, region: NewRegion): number {
     region.max.x, region.max.y, region.max.z,
     region.owner, region.label, region.reason, region.createdBy, region.createdAt,
     region.plot?.kind ?? null, region.plot?.centre.x ?? null, region.plot?.centre.y ?? null, region.plot?.centre.z ?? null,
-    region.landId,
+    region.landId, region.village ? 1 : 0,
   );
   if (!row) throw new Error("Protected region insert returned no stored row.");
   return Number(row.region_id);
@@ -207,6 +217,7 @@ function landRows(database: DatabaseSync): LandRow[] {
       centre: { x: Number(row.centre_x), y: Number(row.centre_y), z: Number(row.centre_z) },
     },
     landId: row.land_id === null ? null : Number(row.land_id),
+    village: Number(row.village) === 1,
   }));
 }
 

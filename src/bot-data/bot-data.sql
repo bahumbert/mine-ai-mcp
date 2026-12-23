@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS protected_regions (
   centre_y INTEGER,
   centre_z INTEGER,
   land_id INTEGER,
+  village INTEGER NOT NULL DEFAULT 0 CHECK (village IN (0, 1)),
   CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
 ) STRICT;
 
@@ -371,6 +372,7 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'protected_regions', 'centre_y', 'Centre block Y of the plot (set exactly when plot_kind is set).'),
   ('main', 'protected_regions', 'centre_z', 'Centre block Z of the plot (set exactly when plot_kind is set).'),
   ('main', 'protected_regions', 'land_id', 'region_id of the land''s first plot; NULL when the row is its own land (a first plot or a plain box).'),
+  ('main', 'protected_regions', 'village', '1 when the region is a village region of another member (only a village farm opens to other bots in wave 1); 0 otherwise.'),
   ('main', 'stronghold_throws', NULL, 'Durable Eye of Ender measurements, scoped to a named search, bot and dimension in this world. Reused after cancellation or restart.'),
   ('main', 'stronghold_throws', 'throw_id', 'Unique throw attempt identifier, written before using an eye.'),
   ('main', 'stronghold_throws', 'bot_id', 'Bot that attempted this throw.'),

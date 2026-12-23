@@ -183,6 +183,55 @@ test("a farm or pen plot must share PLOT_CONTACT blocks of a side with its land"
   assert.equal((await store.protectPlot({ ...homePlot, kind: "pen", centre: { x: 18, y: 64, z: 0 }, label: "pen" })).kind, "created", "a pen beside the home's east side, sharing 15 blocks of it");
 });
 
+test("a village plot is stored flagged, and the same call on an existing unflagged plot of the same centre sets the flag", async (t) => {
+  const store = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  const dirkHome: PlotRegionRequest = { ...homePlot, owner: "Dirk", label: "Dirk's home", reason: "My own home.", createdBy: "Dirk" };
+  const dirkFarm: PlotRegionRequest = {
+    dimension: "overworld", kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", label: "Dirk's farm", reason: "food", createdBy: "Dirk",
+  };
+  await store.protectPlot(dirkHome);
+  assert.equal((await store.protectPlot(dirkFarm)).kind, "created");
+  assert.deepEqual(store.list().map((region) => region.village === true), [false, false]);
+  assert.equal((await store.protectPlot({ ...dirkFarm, village: true })).kind, "existing");
+  assert.deepEqual(store.list().map((region) => region.village === true), [false, true]);
+  assert.equal(store.list()[1]?.plot?.kind, "farm", "the flag is set on the same plot, not a new one");
+});
+
+test("the host's store takes a village farm of Dirk that touches only its own home, on that home's land", async (t) => {
+  // Ayla's store: her home is her own row; Dirk's farm arrives as a village plot, owner Dirk, created by Ayla.
+  const store = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  await store.protectPlot(homePlot);
+  const outcome = await store.protectPlot({
+    dimension: "overworld", kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", label: "Dirk's farm", reason: "food",
+    createdBy: "Ayla", village: true,
+  });
+  assert.equal(outcome.kind, "created");
+  assert.deepEqual(store.list()[1], {
+    regionId: 2, dimension: "overworld", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, owner: "Dirk", label: "Dirk's farm",
+    plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1, heldBy: "Ayla", peer: false, village: true,
+  });
+});
+
+test("shared scope: a village ask never flags a plot another host stored, and a peer's row is never village", async (t) => {
+  // tmpfs (test-writing T3): the subject is what two hosts of one file see, not durability
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
+  using aylaData = storage.open("shared-village");
+  using dirkData = storage.open("shared-village");
+  const ayla = await ProtectedRegionStore.open(aylaData, "Ayla");
+  const dirk = await ProtectedRegionStore.open(dirkData, "Dirk");
+  await dirk.protectPlot({ ...homePlot, owner: "Dirk", label: "Dirk's home", createdBy: "Dirk" });
+  await ayla.refresh();
+  assert.equal((await ayla.protectPlot({ ...homePlot, owner: "Dirk", village: true })).kind, "existing");
+  await dirk.refresh();
+  assert.equal(dirk.list()[0]?.village, undefined, "Dirk's own row is not rewritten by Ayla's village ask");
+  await ayla.protectPlot({ ...homePlot, centre: { x: 100, y: 64, z: 0 } });
+  assert.equal((await ayla.protectPlot({
+    ...homePlot, kind: "farm", centre: { x: 117, y: 64, z: 0 }, owner: "Tom", label: "Tom's farm", village: true,
+  })).kind, "created");
+  await dirk.refresh();
+  assert.equal(dirk.list().find((region) => region.owner === "Tom")?.village, undefined, "a peer's row is never village");
+});
+
 test("reload reads the regions another store on the same file wrote", async (t) => {
   // tmpfs (test-writing T3): the subject is what a second connection sees, not durability
   const storage = persistentBotData(t, { directory: tmpfsDirectory() });

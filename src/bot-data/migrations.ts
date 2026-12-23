@@ -208,7 +208,22 @@ const landPlotsStep: MigrationStep = {
   },
 };
 
-export const BOT_DATA_STEPS: readonly MigrationStep[] = [baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep, landPlotsStep];
+/**
+ * The village column of `protected_regions` (collaboration S1): a village row is another member's village, its farm plot
+ * open to the village. A file of the land-plot line (`user_version` 5) lacks it: its rows read as not a village (0), so
+ * nothing opens that was closed before.
+ */
+const villageStep: MigrationStep = {
+  version: 6,
+  name: "village",
+  up(database) {
+    addColumnWhenMissing(database, "protected_regions", "village", "INTEGER NOT NULL DEFAULT 0 CHECK (village IN (0, 1))");
+  },
+};
+
+export const BOT_DATA_STEPS: readonly MigrationStep[] = [
+  baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep, landPlotsStep, villageStep,
+];
 
 /** Whether the table exists and lacks the column. */
 function tableMissingColumn(database: DatabaseSync, table: string, column: string): boolean {

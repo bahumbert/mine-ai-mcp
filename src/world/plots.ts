@@ -36,6 +36,8 @@ export interface LandRow {
   readonly max: PlotCentre;
   readonly plot?: { readonly kind: PlotKind; readonly centre: PlotCentre };
   readonly landId: number | null;
+  /** A village row (collaboration S1): its plots are touchable by any owner's ask. Absent or false: an ordinary row. */
+  readonly village?: boolean;
 }
 
 export interface PlotAsk {
@@ -43,6 +45,10 @@ export interface PlotAsk {
   readonly owner: string;
   readonly kind: PlotKind;
   readonly centre: PlotCentre;
+  /** The ask is a village plot (collaboration S1): it may also touch the plots of `self`, the bot that stores it. */
+  readonly village?: boolean;
+  /** The bot that stores the plot (its own name); a village ask may touch that bot's plots. */
+  readonly self?: string;
 }
 
 export type PlotDecision =
@@ -131,9 +137,15 @@ function isSamePlot(row: LandRow, ask: PlotAsk): boolean {
   );
 }
 
-/** A plot of the asking bot in the same dimension: the plots a new plot may touch. Not `isOwnPlot` (protected-regions.ts), which ignores the dimension. */
+/**
+ * A plot a new plot may touch, in the same dimension: a plot of the asking owner, a village plot (any owner's), and for a
+ * village ask the plots of `self`, the bot that stores it. An unflagged plot of a third party is never touchable. Not
+ * `isOwnPlot` (protected-regions.ts), which ignores the dimension.
+ */
 function isTouchablePlot(row: LandRow, ask: PlotAsk): boolean {
-  return row.plot !== undefined && sameOwner(row.owner, ask.owner) && row.dimension === ask.dimension;
+  if (row.plot === undefined || row.dimension !== ask.dimension) return false;
+  if (sameOwner(row.owner, ask.owner) || row.village === true) return true;
+  return ask.village === true && ask.self !== undefined && sameOwner(row.owner, ask.self);
 }
 
 /** The store's rule, shared by the store and the brain's fake (one source): existing, overlap, contact, land, limit. */

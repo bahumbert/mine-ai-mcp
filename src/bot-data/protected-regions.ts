@@ -20,9 +20,14 @@ export interface RegionRequest {
   readonly reason: string;
   readonly createdBy: string;
   readonly land?: number;
+  /** A village region (collaboration S1): stored flagged; absent or false is an ordinary region. */
+  readonly village?: boolean;
 }
 
-/** A plot (ADR-035): its kind and centre; its box follows from them (`plotBox`, world/plots.ts). */
+/**
+ * A plot (ADR-035): its kind and centre; its box follows from them (`plotBox`, world/plots.ts). `village`: a village
+ * plot (collaboration S1). `createdBy` is the storing bot's name, which a village ask may also touch the plots of.
+ */
 export interface PlotRegionRequest {
   readonly dimension: string;
   readonly kind: PlotKind;
@@ -31,6 +36,7 @@ export interface PlotRegionRequest {
   readonly label: string;
   readonly reason: string;
   readonly createdBy: string;
+  readonly village?: boolean;
 }
 
 export type ProtectOutcome =
@@ -69,6 +75,7 @@ const rowSchema = z.object({
   centre_z: z.number().int().nullable(),
   land_id: z.number().int().positive().nullable(),
   created_by_bot_id: z.string().min(1),
+  village: z.number().int().min(0).max(1),
 });
 
 /**
@@ -78,6 +85,7 @@ const rowSchema = z.object({
  */
 function parseRegion(row: SqlBotDataRow, ownBotId: string | null): ProtectedRegion {
   const parsed = rowSchema.parse(row);
+  const peer = ownBotId !== null && parsed.created_by_bot_id !== ownBotId;
   const base = {
     regionId: parsed.region_id,
     dimension: parsed.dimension,
@@ -87,7 +95,10 @@ function parseRegion(row: SqlBotDataRow, ownBotId: string | null): ProtectedRegi
     label: parsed.label,
     landId: parsed.land_id,
     heldBy: parsed.created_by_bot_id,
-    peer: ownBotId !== null && parsed.created_by_bot_id !== ownBotId,
+    peer,
+    // Only this bot's own village row carries the flag: an ordinary row reads with no `village` key, as before the
+    // column, and a peer's flag is its host's knowledge, never read here (ADR-035 point 6).
+    ...(parsed.village === 1 && !peer ? { village: true } : {}),
   };
   if (parsed.plot_kind === null) return Object.freeze(base);
   if (parsed.centre_x === null || parsed.centre_y === null || parsed.centre_z === null) {
@@ -234,7 +245,7 @@ export class ProtectedRegionStore {
  */
 export const PROTECTED_REGION_COLUMNS =
   "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, created_by_bot_id, " +
-  "NULL AS plot_kind, NULL AS centre_x, NULL AS centre_y, NULL AS centre_z, NULL AS land_id";
+  "NULL AS plot_kind, NULL AS centre_x, NULL AS centre_y, NULL AS centre_z, NULL AS land_id, 0 AS village";
 
 /** A row of another bot's file as a region: always a `peer`'s. */
 export function parsePeerRegion(row: SqlBotDataRow): ProtectedRegion {
