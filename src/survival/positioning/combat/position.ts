@@ -5,7 +5,6 @@ import { Vec3 } from "vec3";
 import type { SupportedPositionHold } from "../../../navigation/index.js";
 import {
   centerOnCell,
-  createMovements,
   exactBlockGoal,
   steeringPortFor,
   type Goal,
@@ -23,6 +22,7 @@ import { MELEE_RANGE } from "../../weapons/equipment.js";
 import { extinguishFireAt } from "../fire-clearance.js";
 import { buildProtection, canPlaceProtection, fullProtectionBlock } from "./build-protection.js";
 import { positionExposed, type PositionThreat } from "./exposure.js";
+import { fightMovements } from "./fight-movements.js";
 import { geometryAnswer } from "./geometry-answer.js";
 import { positionWorld, standingBody, standingCell, type CombatPositionPlan } from "./geometry.js";
 import { countCapBlocks } from "./hide-blocks.js";
@@ -316,7 +316,7 @@ export class CombatPosition {
           };
         },
       },
-      createMovements(this.bot, {
+      fightMovements(this, {
         // Contact interrupts terrain work through the fight's route watcher.
         // A sheltered attacker behind a wall does not forbid opening an exit.
         allowDigging: this.policy().terrain.dig,
@@ -479,7 +479,7 @@ export class CombatPosition {
             };
           },
         },
-        createMovements(this.bot, {
+        fightMovements(this, {
           allowDigging: false,
           scaffolding: false,
           allowSprinting: false,
@@ -565,8 +565,8 @@ export class CombatPosition {
     if (this.at(cell)) return null;
     await footing.stop();
     try {
-      const result = await this.navigation.navigate({
-        movements: createMovements(this.bot, {
+      const result = await this.navigation.navigate({ closeLeftOpen: false,
+        movements: fightMovements(this, {
           allowDigging: false,
           scaffolding: false,
           allowSprinting: false,
@@ -620,7 +620,7 @@ export class CombatPosition {
         goal,
         signal,
         stopSignal,
-        stepField: null, darkCost: false,
+        stepField: null, darkCost: false, closeLeftOpen: false,
         searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
       });
       signal.throwIfAborted();

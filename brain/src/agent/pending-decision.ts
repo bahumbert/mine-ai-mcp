@@ -13,6 +13,7 @@ export interface DecisionsHost {
   readonly options: AgentOptions;
   readonly stack: Work[];
   places(): readonly KnownPlace[];
+  farmOffered(): boolean;
   /** Others' sign claims at the last read (a situation is raised at once, so it reads none of its own). */
   claims(): readonly SignClaimFact[];
   /** The protected areas the shelter search keeps out of (the same the dig flow reads). */
@@ -43,6 +44,8 @@ export interface PendingDecision {
   /** The menu as built, before any ground check: every request checks it again, so a retry reads the ground anew. */
   offered: SituationView;
   readonly controller: AbortController;
+  /** Aborted when another decision is raised behind this one: a hungry question's food read gives way to it. */
+  readonly yielding: AbortController;
   told: boolean;
 }
 

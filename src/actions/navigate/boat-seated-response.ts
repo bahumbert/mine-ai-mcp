@@ -11,6 +11,7 @@ import { DEFAULT_COMBAT_POLICY, type CombatPolicy } from "../../survival/policy/
 import { BoatRide } from "./boat-crossing.js";
 import { atSeaFrom } from "./boat-at-sea.js";
 import { isBoatEntity } from "./boat-entities.js";
+import { getOff } from "./boat-get-off.js";
 import { currentVehicle } from "./vehicle-sync.js";
 import { raceSignal, sleepMs } from "../../utils/index.js";
 import { swingReadiness } from "../../survival/weapons/swing-readiness.js";
@@ -69,8 +70,10 @@ export async function rowBoat(bot: Bot, away: { readonly x: number; readonly z: 
     try {
       if (!ride.waterAheadOpen()) continue;
       const stoppedBy = await ride.row(blocks);
-      // A boat she left in her death is nobody's to stop.
-      if (!ride.died) await ride.end();
+      // A boat she left in her death is nobody's to stop, nor one the server moved her out of: she gets off where she is
+      // (the get-off forgets the seat, and the response loop then reads "unseated").
+      if (!ride.died && !ride.movedOff) await ride.end();
+      if (ride.movedOff) await getOff(bot);
       return { rowed: ride.ridden, stoppedBy };
     } finally {
       ride.close();

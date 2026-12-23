@@ -1,12 +1,52 @@
 import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Vec3 } from "vec3";
 import { recordContainerObservation, recordPlacedContainer } from "../../bot-data/index.js";
+import { recordContainerOp } from "../../bot-data/operations/places.js";
+import type { Goal } from "../../navigation/index.js";
+import { holdBotDataRuns } from "../../test-support/bot-data.js";
 import { type ContainerStack, stackText } from "../../test-support/fake-bot/index.js";
+import { observation } from "../../test-support/navigation.js";
+import { captureStderr } from "../../test-support/stderr.js";
 import { CELL, scene } from "../../test-support/use-container-scene.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { parseUseContainerRequest } from "./contract.js";
-import { formatUseContainerResult } from "./use-container.js";
+import { type UseContainerDependencies, formatUseContainerResult } from "./use-container.js";
+
+/** A chest 10 blocks off, beyond the near walk's range: the tests of a far container put theirs here. */
+const FAR_CHEST: Readonly<Record<string, string>> = { "10,64,0": "chest" };
+
+/** Plank walls across the room at `z`, from x 0 to 2, at y 64 and 65: the chest at CELL is not seen through them. */
+function wallAtZ(z: number): Readonly<Record<string, string>> {
+  return Object.fromEntries([0, 1, 2].flatMap((x) => [64, 65].map((y) => [`${x},${y},${z}`, "oak_planks"])));
+}
+
+/** The revision a walk's goal answers to: a static goal's name, a block goal's `block-in-sight:x,y,z:reach`. */
+function revisionOf(goal: Goal): string {
+  const resolved = goal.resolve(observation());
+  return resolved.kind === "active" ? resolved.revision : resolved.kind;
+}
+
+type Navigate = UseContainerDependencies["navigate"];
+type Walked = Awaited<ReturnType<Navigate>>;
+
+/** A navigate stand-in that records each walk's goal revision in `walks` and answers as `answer` says (a walk that completes, by default). */
+function recordingNavigate(walks: string[], answer: () => Walked = () => ({ status: "completed", elapsedMs: 0 })): Navigate {
+  return async ({ goal }) => {
+    walks.push(revisionOf(goal));
+    return answer();
+  };
+}
+
+/** Planks on every free side of the chest at CELL and above it: no standing place has a clear line to it. */
+const BOXED_IN_CHEST: Readonly<Record<string, string>> = {
+  "0,64,1": "oak_planks",
+  "2,64,1": "oak_planks",
+  "1,64,0": "oak_planks",
+  "1,64,2": "oak_planks",
+  "1,65,1": "oak_planks",
+};
 
 test("parses bulk transfers and item ordering into an exhaustive domain union", () => {
   assert.deepEqual(parseUseContainerRequest({ x: 1, y: 64, z: 2 }), {
@@ -105,7 +145,7 @@ test("cancellation propagates from navigation, and from observation with the ope
   );
   assert.equal(observing.container.closed, true, "an opened container must not be left open");
 
-  const routing = scene(t);
+  const routing = scene(t, { cells: FAR_CHEST });
   const routeStop = new AbortController();
   await assert.rejects(
     routing.use(
@@ -124,7 +164,7 @@ test("cancellation propagates from navigation, and from observation with the ope
 });
 
 test("a stop before the container is opened is reported as what was actually observed", async (t) => {
-  const stopping = scene(t);
+  const stopping = scene(t, { cells: FAR_CHEST });
   const stopped = await stopping.use(
     { operation: "inspect", x: 10, y: 64, z: 0 },
     {},
@@ -172,6 +212,78 @@ const depositRows = [
     stored: [{ item_name: "cobblestone", item_count: 2 }],
   },
 ] as const;
+
+test("a chest within 4.5 blocks behind a wall is not opened from outside: the bot walks in first", async (t) => {
+  const walking = scene(t, { cells: wallAtZ(0), position: new Vec3(1.5, 64, -1.5) });
+  const walks: string[] = [];
+  const movementOptions: unknown[] = [];
+  const result = await walking.use(
+    { operation: "inspect", x: 1, y: 64, z: 1 },
+    {},
+    {
+      ...walking.dependencies,
+      createMovements: (bot, options) => {
+        movementOptions.push(options);
+        return walking.dependencies.createMovements(bot, options);
+      },
+      navigate: recordingNavigate(walks, () => {
+        walking.bot.entity.position = new Vec3(1.5, 64, 2.5);
+        return { status: "completed", elapsedMs: 0 };
+      }),
+    },
+  );
+  assert.deepEqual(walks, ["block-in-sight:1,64,1:4.5"], "the walk goes to a place that sees the chest, through the room");
+  assert.deepEqual(movementOptions, [{ allowDigging: false }], "the sight walk never digs: a wall is walked around, not cut");
+  assert.equal(result.status, "succeeded");
+  assert.equal(walking.container.opened, true, "the window is opened once the chest is in sight");
+});
+
+test("a sight walk that ends without sight is refused CONTAINER_NOT_IN_SIGHT, nothing is opened, and the next call after it succeeds", async (t) => {
+  const stuck = scene(t, { cells: wallAtZ(0), position: new Vec3(1.5, 64, -1.5) });
+  const walks: string[] = [];
+  const stopped = await stuck.use(
+    { operation: "inspect", x: 1, y: 64, z: 1 },
+    {},
+    { ...stuck.dependencies, navigate: recordingNavigate(walks, () => ({ status: "stopped", reason: "no path", elapsedMs: 12 })) },
+  );
+  assert.equal(stopped.status, "failed");
+  assert.match(stopped.error, /^\[CONTAINER_NOT_IN_SIGHT\] A place that sees the container at 1 64 1 exists, but the walk there, from 1 64 -2, ended without sight:/);
+  assert.match(stopped.error, /no path/);
+  assert.equal(stuck.container.opened, false, "a refused container is never opened");
+  assert.deepEqual(walks, ["block-in-sight:1,64,1:4.5"]);
+
+  const opened = await stuck.use(
+    { operation: "inspect", x: 1, y: 64, z: 1 },
+    {},
+    {
+      ...stuck.dependencies,
+      navigate: recordingNavigate(walks, () => {
+        stuck.bot.entity.position = new Vec3(1.5, 64, 2.5);
+        return { status: "completed", elapsedMs: 0 };
+      }),
+    },
+  );
+  assert.equal(opened.status, "succeeded");
+  assert.equal(walks.length, 2, "the second call walks again, to the same sight goal");
+});
+
+test("a boxed-in chest is refused, nothing is opened, and the next call after opening the cell above succeeds", async (t) => {
+  const boxed = scene(t, { cells: BOXED_IN_CHEST });
+  const walks: string[] = [];
+  const recording = { ...boxed.dependencies, navigate: recordingNavigate(walks) };
+  const refused = await boxed.use({ operation: "inspect", x: 1, y: 64, z: 1 }, {}, recording);
+  assert.equal(refused.status, "failed");
+  assert.match(refused.error, /^\[CONTAINER_NOT_IN_SIGHT\] No place/);
+  assert.equal(boxed.container.opened, false, "a refused container is never opened");
+  assert.deepEqual(walks, [], "no standing place sees the chest: no walk");
+  assert.ok(boxed.bot.entity.position.equals(new Vec3(0, 64, 0)), "the bot stands where it was");
+
+  boxed.harness.world.setCell(new Vec3(1, 65, 1), "air");
+  const opened = await boxed.use({ operation: "inspect", x: 1, y: 64, z: 1 }, {}, recording);
+  assert.equal(opened.status, "succeeded");
+  assert.equal(boxed.container.opened, true);
+  assert.deepEqual(walks, [], "the chest is in sight from where the bot stands: no walk");
+});
 
 test("bulk deposit reports the transfer observed for each requested item", async (t) => {
   for (const row of depositRows) {
@@ -424,25 +536,45 @@ test("organize rejects an order that does not name the observed items exactly on
   assert.equal(container.moves, 0);
 });
 
-test("a loaded non-container removes stale memory for that exact location", async (t) => {
-  const { data, use } = scene(t, { block: "stone" });
-  recordContainerObservation(data, {
-    dimension: "overworld",
-    x: 1,
-    y: 64,
-    z: 1,
-    blockName: "chest",
-    slotCount: 27,
-    contents: [{ slot: 0, item: "cobblestone", count: 4 }],
-    observedByBotId: "StorageBot",
-    observedAt: "2026-08-24T00:00:00.000Z",
-  });
-  const result = await use({ operation: "inspect", x: 1, y: 64, z: 1 });
+test("a deposit still reports what the game did when the store refuses the container's memory, and the refusal is logged once", async (t) => {
+  const lines = captureStderr(t);
+  const { data, container, use } = scene(t, { contents: [{ slot: 0, name: "cobblestone", count: 5 }], carried: { cobblestone: 3 } });
+  holdBotDataRuns(data, recordContainerOp, { fail: new Error("disk full") }).release();
 
-  assert.equal(result.status, "failed");
-  assert.match(result.error, /CONTAINER_NOT_PRESENT/);
-  assert.equal(data.read("SELECT COUNT(*) AS count FROM observed_containers")[0]?.count, 0);
+  const result = await use({ operation: "deposit", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 3 }] });
+
+  assert.equal(result.status, "succeeded");
+  if (result.container.operation !== "deposit") assert.fail("expected deposit evidence");
+  assert.deepEqual(result.container.transfers.map(({ status, transferred }) => ({ status, transferred })), [{ status: "succeeded", transferred: 3 }]);
+  assert.equal(container.contents.find((stack) => stack.name === "cobblestone")?.count, 8, "the chest holds what the game moved into it");
+  assert.equal(data.read("SELECT COUNT(*) AS count FROM observed_containers")[0]?.count, 0, "the memory write was lost");
+  assert.deepEqual(lines.filter((line) => line.includes("recordContainer")), ["[minecraft-bot-data] recordContainer failed: disk full\n"]);
 });
+
+for (const block of ["stone", "air"]) {
+  test(`a loaded ${block} where a chest was remembered: CONTAINER_NOT_PRESENT, the memory row removed for that exact location, no walk, nothing opened`, async (t) => {
+    const { data, use, dependencies, container } = scene(t, { block });
+    recordContainerObservation(data, {
+      dimension: "overworld",
+      x: 1,
+      y: 64,
+      z: 1,
+      blockName: "chest",
+      slotCount: 27,
+      contents: [{ slot: 0, item: "cobblestone", count: 4 }],
+      observedByBotId: "StorageBot",
+      observedAt: "2026-08-24T00:00:00.000Z",
+    });
+    const walks: string[] = [];
+    const result = await use({ operation: "inspect", x: 1, y: 64, z: 1 }, {}, { ...dependencies, navigate: recordingNavigate(walks) });
+
+    assert.equal(result.status, "failed");
+    assert.match(result.error, /CONTAINER_NOT_PRESENT/);
+    assert.deepEqual(walks, [], "a block that is not a container has nothing to walk to");
+    assert.equal(container.opened, false);
+    assert.equal(data.read("SELECT COUNT(*) AS count FROM observed_containers")[0]?.count, 0);
+  });
+}
 
 test("a chest the bot placed and found gone is forgotten as a placed container too", async (t) => {
   const { data, bot, use } = scene(t, { block: "stone" });

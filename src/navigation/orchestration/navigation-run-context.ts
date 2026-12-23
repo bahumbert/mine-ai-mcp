@@ -1,4 +1,5 @@
 /** The immutable dependencies of one navigation run. */
+import type { OpenedPassages } from "../execution/opened-passages.js";
 import type { RouteContext } from "../execution/route-execution-contract.js";
 import type { MovementCatalogue } from "../movements/catalogue.js";
 import type { RouteAdmission } from "../route-admission.js";
@@ -36,6 +37,8 @@ export interface RunContext extends RouteContext {
   readonly isRevoked?: () => boolean;
   /** The monotonic clock (ms) the run's no-progress windows read; `performance.now` when absent, moved by tests. */
   readonly now?: () => number;
+  /** This run's registry of the doors it opened, which the navigator also holds to hand its open gates to the next run. */
+  readonly passages?: OpenedPassages;
 }
 
 export interface NavigationRunDependencies {

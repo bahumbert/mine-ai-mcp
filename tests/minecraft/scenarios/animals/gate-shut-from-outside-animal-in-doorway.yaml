@@ -1,0 +1,76 @@
+template: ../../templates/flat-single-action.yaml
+
+name: gate-shut-from-outside-animal-in-doorway
+tags: [regression]
+description: >-
+  Regression for the run 4 gate left open (2026-12-21, plan ranching-r3-fixes-a2 Task a2-3): a gate of a pen is left open by a walk out that
+  arrived but failed "unrestored doorway" because a NoAI cow stood in the gate cell. The bot is outside, and a use_gate from outside shuts the
+  gate with the cow still in its cell. Witnesses: A (gate 1 reads open: the walk out opened it), W (the gate reads open with the
+  cow in its cell, the bot west of x 12), S (the gate reads shut with the cow in its cell: the shut was made with the animal in the doorway, not
+  by a push). Not proven: the animal's place after the shut, the brain's choice to shut the gate (the step-end watch of tasks a2-1 and a2-2).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  # The pen's ring and floor row are built by setup: this clears the row a previous run left (y -60).
+  - "fill 13 -60 -1 19 -60 5 air"
+
+setup:
+  # The pen of lead-into-pen: inside x 14-18, z 0-4 at y -60; ring one cell out (x 13 and 19, z -1 and 5); two shut gates on its
+  # west side at z 2 and 3. Gate 1 (13, -60, 2) is the one the cow stands in.
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "fill 19 -60 -1 19 -60 5 oak_fence"
+  - "fill 14 -60 -1 18 -60 -1 oak_fence"
+  - "fill 14 -60 5 18 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=false]"
+  - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
+
+entities:
+  # NoAI: the cow does not walk; it is put into gate 1's cell by the tick command below once the gate reads open.
+  - { type: cow, pos: [5.5, -60, 1.5], nbt: '{PersistenceRequired:1b,NoAI:1b,Tags:["cow_a"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [16.5, -60, 2.5]
+
+tick:
+  # A (lapis): the gate reads open. W (gold): after A, the bot is west of x 12 and the cow is in gate 1's cell (once).
+  - "execute unless block 8 -50 7 lapis_block if block 13 -60 2 oak_fence_gate[open=true] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block unless block 8 -50 8 gold_block if block 13 -60 2 oak_fence_gate[open=true] if entity @a[name=Actor,x=-100,y=-70,z=-30,dx=112,dy=30,dz=60] run tp @e[type=cow,tag=cow_a,x=-30,y=-70,z=-30,dx=80,dy=30,dz=60] 13.5 -60 2.5"
+  - "execute if block 8 -50 7 lapis_block unless block 8 -50 8 gold_block if block 13 -60 2 oak_fence_gate[open=true] if entity @e[type=cow,x=13,y=-60,z=2,dx=0,dy=0,dz=0] if entity @a[name=Actor,x=-100,y=-70,z=-30,dx=112,dy=30,dz=60] run setblock 8 -50 8 gold_block"
+  # S (emerald): after W, gate 1 reads shut while the cow is still in its cell: the use shut it with the animal in the doorway.
+  - "execute if block 8 -50 8 gold_block unless block 8 -50 9 emerald_block if block 13 -60 2 oak_fence_gate[open=false] if entity @e[type=cow,x=13,y=-60,z=2,dx=0,dy=0,dz=0] run setblock 8 -50 9 emerald_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    # The walk out: it arrives at the cell behind gate 1, but the cow in the gate cell makes it "unrestored doorway" (the failure of run 4).
+    - action: navigate
+      input: { x: 11, y: -60, z: 2, range: 0 }
+      expect: failed
+      errorContains: ["unrestored doorway"]
+    # The next action: the use from outside shuts the gate with the cow still in its cell (the mechanism of the fix; probe b2, 4 of 4).
+    - action: use_gate
+      input: { x: 13, y: -60, z: 2, open: false }
+
+# Measured on the shared daemon (world age ticks, 15 runs at 20 tps and 15 at 10 tps, all passed): the longest gap without goal progress
+# ("goal still spans") 27 ticks at 20 tps and 13 at 10 tps (the maximum of 15 runs each); the longest run from its first to its last goal
+# progress 60 ticks at 20 tps and 31 ticks at 10 tps (a game second is 20 ticks: 3.0 and 1.55 game seconds). stillTicks 60 is 2 x the longest
+# gap (54) rounded up to 20; timeout 6 game seconds is 2 x the longest run (3.0 game s = 6.0) rounded up to a second.
+goal:
+  kind: all
+  timeout: 6
+  stillTicks: 60
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: emerald_block }
+    - { kind: blockAt, who: Actor, pos: [13, -60, 2], block: "oak_fence_gate[open=false]" }
+    - { kind: completion, who: Actor }

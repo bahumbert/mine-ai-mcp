@@ -7,12 +7,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
-import { type FakeBotOptions, type FakeHarness, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { type FakeBotOptions, type FakeHarness } from "../../test-support/fake-bot/index.js";
 import { ticksUntilDay } from "../../world/daylight.js";
 import { SERVER_ANSWER_TICKS } from "../../world/world-age.js";
 import { sleepOutcomes } from "./contract.js";
 import { beginSleep, executeSleep } from "./sleep.js";
-import { DAY, NIGHT, bedCells, fakeNavigation, sleeper } from "./sleep-fixtures.test.js";
+import { DAY, NIGHT, at, beforeAction, bedCells, fakeNavigation, leftNothing, sleeper } from "./sleep-fixtures.test.js";
 
 const RATES = [20, 10] as const;
 const BED_FOOT = new Vec3(2, 64, 0);
@@ -23,9 +23,6 @@ const DAWN = 23_500;
 function nightRoom(timeOfDay: number, ticksPerSecond: number, extra: FakeBotOptions = {}): FakeHarness {
   return sleeper({ cells: bedCells("red_bed", BED_FOOT), ...extra, server: { timeOfDay, ticksPerSecond, playersSleepingPercentage: 101, ...extra.server } });
 }
-
-/** Where a case stands, for its failure message: the fake clock, the world age the client knows, and its time of day. */
-const at = (h: FakeHarness, what: string): string => `${what}: clock ${h.clock.now()} ms, world age ${h.bot.time.age}, time of day ${h.bot.time.timeOfDay}`;
 
 /** Whether `promise` has settled yet, readable between clock steps. */
 function watch(promise: Promise<unknown>): { readonly settled: boolean } {
@@ -60,19 +57,6 @@ function holdDayTime(h: FakeHarness, timeOfDay: number): { set(next: number): vo
   });
   h.server.setDayTime(held);
   return { set: (next) => { held = next; h.server.setDayTime(next); } };
-}
-
-/** After an exit, no listener stays on the bot or its connection and no wall timer is left (T6). */
-function leftNothing(h: FakeHarness, started: { added: (event: string) => number; clientAdded: (event: string) => number; timers: number }, why: string): void {
-  // `bed.js` keeps its own `spawnReset` listener for as long as she is in bed (it is not ours: she leaves the bed, it goes).
-  for (const event of h.bot.eventNames()) if (event !== "spawnReset") assert.equal(started.added(String(event)), 0, `${why}: bot listeners on ${String(event)}`);
-  for (const event of h.bot._client.eventNames()) assert.equal(started.clientAdded(String(event)), 0, `${why}: client listeners on ${String(event)}`);
-  assert.equal(h.clock.pendingGlobalTimers(), started.timers, `${why}: wall timers`);
-}
-
-/** What an exit is compared with: the listeners and timers there were before the action began. */
-function beforeAction(h: FakeHarness) {
-  return { added: listenersAddedSince(h.bot), clientAdded: listenersAddedSince(h.bot._client), timers: h.clock.pendingGlobalTimers() };
 }
 
 test("a night sleep at 14000 is still not answered after 40 s with the night kept, and answers succeeded with the morning once the dawn wakes her (a)", async () => {

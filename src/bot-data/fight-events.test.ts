@@ -39,13 +39,16 @@ test("an outcome or a why the vocabulary lacks is refused by the event schema", 
   assert.equal(botEventInputSchema.safeParse({ ...base, type: "fight_ended", payload: { target: "A", outcome: "won", met: null, hitsLanded: 0, hitsTaken: 0, swings: 0, marked: false } }).success, false);
 });
 
-test("a row the store cannot write is lost, logged once on stderr, and never thrown into the fight", (t) => {
+test("a row the store cannot write is lost, logged once on stderr, and never thrown into the fight", async (t) => {
   const lines = captureStderr(t);
   const data = temporaryBotData();
   data.close();
   const events = createFightEvents(data, "Bot");
   events.foeMark("Rival", true, "fight_player");
   events.foeMark("Rival", true, "fight_player");
+  // The row is posted to the store (`SqlBotData.post`): the store writes the failure itself, once per message, when
+  // the post settles.
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /^\[fight-events\] /);
+  assert.match(lines[0]!, /^\[minecraft-bot-data\] recordEvent failed: /);
 });

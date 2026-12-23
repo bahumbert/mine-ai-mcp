@@ -1,14 +1,21 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { cellIntersectsPlayerBody } from "../utils/index.js";
-import { isDryPlacementSite, isLiquid, supportsFlatPlacement } from "./block-classification.js";
+import { isPassable, observeMineflayerBlock } from "../navigation/index.js";
+import { cellIntersectsPlayerBody, cellKey } from "../utils/index.js";
+import { isAir, isDryPlacementSite, isLiquid, supportsFlatPlacement } from "./block-classification.js";
+import { tagsOf } from "./block-tags.js";
+import { coverOver } from "./cover.js";
 import { placeBlock, findPlacementSupport, type WorldBlock } from "./placement.js";
-import { chestOpeningObstruction } from "./chest-clearance.js";
-import { anyRegionAt, foreignRegionAt, protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "./protected-regions.js";
+import { chestOpeningObstruction, coversChestOrBed } from "./chest-clearance.js";
+import { faceSight, type FaceSight } from "./face-sight.js";
+import { hasItemFamily } from "./item-families.js";
+import { anyRegionAt, foreignRegionAt, homePlotAt, protectedRegionAt, readProtectedRegions, regionHolds, type ProtectedRegion } from "./protected-regions.js";
 import { CRAFTING_STATION } from "./workstations.js";
 
 /** Vanilla block-interaction reach, measured from the bot's feet cell like every other placement here. */
 const NEARBY_PLACEMENT_REACH = 4;
+/** The cells searched around the bot on x and z, unless a caller says otherwise. */
+const NEARBY_SEARCH_RADIUS = 3;
 /** Feet level first, then the step down and the step up; a cell two up is over the bot's head. */
 const SEARCH_HEIGHTS = [0, -1, 1] as const;
 
@@ -19,12 +26,6 @@ export type NearbyPlacement =
   | { readonly kind: "no_cell"; readonly foreignArea?: string }
   | { readonly kind: "failed"; readonly position: Vec3; readonly error: string };
 
-/**
- * Which protected regions a cell may lie in: none ("outside_all"), the bot's own ("own_ok": another owner's never, the
- * placement core refuses it, ADR-012), or any ("any": only to tell that the free cells are all in another's area).
- */
-type RegionRule = "outside_all" | "own_ok" | "any";
-
 interface PlacementCell {
   readonly position: Vec3;
   readonly support: NonNullable<ReturnType<Bot["blockAt"]>>;
@@ -32,10 +33,215 @@ interface PlacementCell {
   readonly face: Vec3;
 }
 
+/** A cell's rank: lower is tried first; null refuses the cell. */
+type CellRank = (cell: Vec3) => number | null;
+
+/** How cells are judged: their rank, and at home the sight asked of the face a block is set against. */
+interface CellRule {
+  readonly rank: CellRank;
+  readonly sees?: FaceSight;
+}
+
+/** Where the bot stands, or would stand: its feet cell and its body position. */
+interface Standing {
+  readonly feet: Vec3;
+  readonly body: Vec3;
+}
+
+/**
+ * A home plot the bot stands in, read for one synchronous choice of a cell: its door (the plot's centre cell), which of
+ * its cells are under a roof, the walk over the door's row and what is in sight there.
+ */
+export interface HomeGround {
+  readonly region: ProtectedRegion;
+  readonly door: Vec3;
+  readonly underRoof: (cell: Vec3) => boolean;
+  /** Whether the cell is walled in at its height: the plot's passable cells reachable from it stay inside its box. */
+  readonly enclosed: (cell: Vec3) => boolean;
+  readonly doorRow: DoorRow;
+  readonly sees: FaceSight;
+}
+
+/**
+ * The plot's columns on the door's row, numbered along x first: where the walk starts (the door's column and its four
+ * sides: a shut door is solid, the cells beside it are still the way in) and which columns it reaches (1).
+ */
+interface DoorRow {
+  readonly width: number;
+  readonly starts: readonly number[];
+  readonly reached: Uint8Array;
+  readonly count: number;
+}
+
+function columnOf(region: ProtectedRegion, x: number, z: number): number {
+  return x - region.min.x + (z - region.min.z) * (region.max.x - region.min.x + 1);
+}
+
+/** The columns side steps from `starts` reach over the open ones, in rows of `width` columns. */
+function walkColumns(width: number, size: number, starts: readonly number[], isOpen: (column: number) => boolean): { reached: Uint8Array; count: number } {
+  const reached = new Uint8Array(size);
+  const next: number[] = [];
+  let count = 0;
+  const enter = (column: number) => {
+    if (reached[column] !== 0 || !isOpen(column)) return;
+    reached[column] = 1;
+    count += 1;
+    next.push(column);
+  };
+  starts.forEach(enter);
+  for (let column = next.pop(); column !== undefined; column = next.pop()) {
+    if (column % width > 0) enter(column - 1);
+    if (column % width < width - 1) enter(column + 1);
+    if (column >= width) enter(column - width);
+    if (column + width < size) enter(column + width);
+  }
+  return { reached, count };
+}
+
+/** Each cell's answer is worked out once: for one synchronous choice, in which nothing changes. */
+function oncePerCell<T>(answer: (cell: Vec3) => T): (cell: Vec3) => T {
+  const known = new Map<string, T>();
+  return (cell) => {
+    const key = cellKey(cell);
+    let value = known.get(key);
+    if (value === undefined) known.set(key, (value = answer(cell)));
+    return value;
+  };
+}
+
+type LoadedOrUnloaded = ReturnType<Bot["blockAt"]>;
+
+/**
+ * The walls of a home plot around a cell, read at the cell's height: a flood over the passable cells that reach it,
+ * a door or a fence gate counted as a wall. It is enclosed when the flood reaches no cell on the plot's edge and no
+ * unloaded one. Every cell the flood met shares the answer, since they are one component of passable cells.
+ * It is not `walkColumns`: that flood runs over a dense column array with a bool per cell, and has no edge to stop at;
+ * this one walks unbounded cells and stops at the first edge or unloaded cell it reaches.
+ */
+function enclosureOf(bot: Bot, region: ProtectedRegion, read: (cell: Vec3) => LoadedOrUnloaded): (cell: Vec3) => boolean {
+  const known = new Map<string, boolean>();
+  const passable = (block: NonNullable<LoadedOrUnloaded>) =>
+    isPassable(observeMineflayerBlock(block)) && !tagsOf(block.name, bot.version).some((tag) => tag === "doors" || tag === "fence_gates");
+  const onEdge = (cell: Vec3) => cell.x === region.min.x || cell.x === region.max.x || cell.z === region.min.z || cell.z === region.max.z;
+  return (start) => {
+    const answered = known.get(cellKey(start));
+    if (answered !== undefined) return answered;
+    const first = read(start);
+    if (first === null || !passable(first)) return false;
+    const met = new Set<string>([cellKey(start)]);
+    const stack: Vec3[] = [start];
+    let sealed = true;
+    search: for (let cell = stack.pop(); cell !== undefined; cell = stack.pop()) {
+      if (onEdge(cell)) {
+        sealed = false;
+        break;
+      }
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const next = cell.offset(dx, 0, dz);
+        const key = cellKey(next);
+        if (met.has(key)) continue;
+        const block = read(next);
+        if (block === null) {
+          sealed = false;
+          break search;
+        }
+        if (!passable(block)) continue;
+        met.add(key);
+        stack.push(next);
+      }
+    }
+    for (const key of met) known.set(key, sealed);
+    return sealed;
+  };
+}
+
+/** The home plot holding the feet cell, its door's row walked; null when the feet are not in the bot's home plot. */
+export function homeGround(bot: Bot, feet: Vec3): HomeGround | null {
+  const region = homePlotAt(bot, feet);
+  if (region?.plot === undefined) return null;
+  const door = new Vec3(region.plot.centre.x, region.plot.centre.y, region.plot.centre.z);
+  const read = oncePerCell((cell) => bot.blockAt(cell));
+  // A solid non-leaf block above the cell, inside the plot's rows (the shared rule of `cover.ts`). An unloaded block
+  // above is not read as roof: the cell then ranks as open.
+  const underRoof = oncePerCell((cell) =>
+    coverOver(
+      (x, y, z) => {
+        const block = read(new Vec3(x, y, z));
+        return block === null ? null : { solid: block.boundingBox === "block", tags: tagsOf(block.name, bot.version) };
+      },
+      cell,
+      region.max.y,
+    ));
+  const width = region.max.x - region.min.x + 1;
+  const size = width * (region.max.z - region.min.z + 1);
+  const starts = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => columnOf(region, door.x + dx!, door.z + dz!));
+  // Feet and head both air: a player walks through the column.
+  const walkable = (column: number) => {
+    const cell = new Vec3(region.min.x + (column % width), door.y, region.min.z + Math.floor(column / width));
+    return isAir(read(cell)) && isAir(read(cell.offset(0, 1, 0)));
+  };
+  return {
+    region, door, underRoof, enclosed: enclosureOf(bot, region, read),
+    doorRow: { width, starts, ...walkColumns(width, size, starts, walkable) }, sees: faceSight(bot),
+  };
+}
+
+/**
+ * Whether blocks in `cells` cut a column the door reaches now off from it: a block on the door's row, or at its head
+ * height, closes its column. Reads no block: the walk goes again over the columns already reached.
+ */
+function cutsOffFromDoor(ground: HomeGround, cells: readonly Vec3[]): boolean {
+  const { width, starts, reached, count } = ground.doorRow;
+  const closed = new Set(cells
+    .filter((cell) => cell.y === ground.door.y || cell.y === ground.door.y + 1)
+    .map((cell) => columnOf(ground.region, cell.x, cell.z)));
+  let taken = 0;
+  for (const column of closed) taken += reached[column]!;
+  if (taken === 0) return false;
+  const after = walkColumns(width, reached.length, starts, (column) => reached[column] === 1 && !closed.has(column));
+  return after.count < count - taken;
+}
+
+/**
+ * The rank of cells (one cell, or the two of a bed) for a bot in its home plot: 0 under a roof and walled in, 1 under a
+ * roof but open to the plot (eaves, a gap in a wall), 2 in the open inside the plot, 3 outside every region, 4 outside
+ * the plot in the bot's own region; null refuses them. Refused: a cell in the door's 3 x 3 columns, a foreign region's
+ * cell, and a roofed cell whose filling cuts off a column the door reached (plan 2026-12-21-land-plots-w3 Task 14a).
+ */
+export function homeRank(bot: Bot, ground: HomeGround, cells: readonly Vec3[]): number | null {
+  if (cells.some((cell) => Math.abs(cell.x - ground.door.x) <= 1 && Math.abs(cell.z - ground.door.z) <= 1)) return null;
+  // Asked inside the plot too: another owner's box may be made over it, and the placement core refuses that cell.
+  if (cells.some((cell) => foreignRegionAt(bot, cell) !== null)) return null;
+  if (!cells.every((cell) => regionHolds(ground.region, cell.x, cell.y, cell.z))) {
+    return cells.some((cell) => anyRegionAt(bot, cell) !== null) ? 4 : 3;
+  }
+  const roofed = cells.map((cell) => ground.underRoof(cell));
+  if (roofed.some(Boolean) && cutsOffFromDoor(ground, cells)) return null;
+  if (!roofed.every(Boolean)) return 2;
+  return cells.every((cell) => ground.enclosed(cell)) ? 0 : 1;
+}
+
+/** A cell a carried block may fill, wherever the bot stands: dry, and it shuts no lid, its own or the one under it. */
+function isFreeSite(bot: Bot, itemName: string, cell: Vec3): boolean {
+  return (
+    isDryPlacementSite(bot.blockAt(cell), bot.version) &&
+    !chestOpeningObstruction(bot, itemName, cell) &&
+    !coversChestOrBed(bot, itemName, cell)
+  );
+}
+
+/** The first solid face beside `cell` to set a block against; with `sees`, the first one in sight from `body`. */
+function supportFor(bot: Bot, cell: Vec3, body: Vec3, sees?: FaceSight) {
+  return findPlacementSupport(bot, cell, (block) => supportsFlatPlacement(block) && (sees === undefined || sees(body, cell, block.position)));
+}
+
+/** A chosen cell and the rank it was chosen at. */
+type ChosenCell = PlacementCell & { readonly tier: number };
+
 /**
  * The nearest clear cell around the bot with a solid neighbour to place
- * against, floor-supported cells before wall-supported ones at the same
- * distance.
+ * against, lowest rank first, then floor-supported cells before wall-supported
+ * ones at the same distance.
  *
  * The seventh playthrough carried a crafting table it could not put down
  * for three calls running while a floor cell was demanded: a tunnel face
@@ -46,40 +252,76 @@ function chooseCell(
   bot: Bot,
   itemName: string,
   maxRadius: number,
-  regionRule: RegionRule,
-  /** Where the bot stands, or would stand: its feet cell and its body position. */
-  from: { readonly feet: Vec3; readonly body: Vec3 } = { feet: bot.entity.position.floored(), body: bot.entity.position },
-): PlacementCell | null {
+  { rank, sees }: CellRule,
+  from: Standing = { feet: bot.entity.position.floored(), body: bot.entity.position },
+): ChosenCell | null {
   const { feet, body } = from;
-  let chosen: { readonly cell: PlacementCell; readonly distance: number; readonly onFloor: boolean } | null = null;
-  for (let dx = -maxRadius; dx <= maxRadius; dx += 1) {
-    for (let dz = -maxRadius; dz <= maxRadius; dz += 1) {
-      for (const dy of SEARCH_HEIGHTS) {
-        const position = feet.offset(dx, dy, dz);
-        const distance = position.distanceTo(feet);
-        if (distance > NEARBY_PLACEMENT_REACH || cellIntersectsPlayerBody(position, body)) continue;
-        if (!isDryPlacementSite(bot.blockAt(position), bot.version)) continue;
-        if (chestOpeningObstruction(bot, itemName, position)) continue;
-        if (regionRule === "outside_all" ? anyRegionAt(bot, position) !== null : regionRule === "own_ok" && foreignRegionAt(bot, position) !== null) continue;
-        const placement = findPlacementSupport(bot, position, supportsFlatPlacement);
-        if (placement) {
-          const { support, face } = placement;
-          const onFloor = face.y === 1;
-          const better =
-            chosen === null ||
-            distance < chosen.distance - 1e-9 ||
-            (Math.abs(distance - chosen.distance) < 1e-9 && onFloor && !chosen.onFloor);
-          if (better) chosen = { cell: { position, support, face }, distance, onFloor };
-        }
-      }
-    }
+  let chosen: { readonly cell: ChosenCell; readonly distance: number; readonly onFloor: boolean } | null = null;
+  for (const position of searchedCells(feet, maxRadius)) {
+    const distance = position.distanceTo(feet);
+    if (distance > NEARBY_PLACEMENT_REACH || cellIntersectsPlayerBody(position, body)) continue;
+    if (!isFreeSite(bot, itemName, position)) continue;
+    const beside = supportFor(bot, position, body);
+    if (!beside) continue;
+    const tier = rank(position);
+    if (tier === null) continue;
+    // A ray is cast only for a cell that could still be chosen.
+    if (chosen !== null && (tier > chosen.cell.tier || (tier === chosen.cell.tier && distance > chosen.distance + 1e-9))) continue;
+    const placement = sees === undefined ? beside : supportFor(bot, position, body, sees);
+    if (!placement) continue;
+    const { support, face } = placement;
+    const onFloor = face.y === 1;
+    const better =
+      chosen === null ||
+      tier < chosen.cell.tier ||
+      distance < chosen.distance - 1e-9 ||
+      (onFloor && !chosen.onFloor);
+    if (better) chosen = { cell: { position, support, face, tier }, distance, onFloor };
   }
   return chosen?.cell ?? null;
 }
 
-/** Outside every region first, then inside the bot's own: another owner's area is never a choice. */
-function chooseCellFor(bot: Bot, itemName: string, maxRadius: number, from?: { readonly feet: Vec3; readonly body: Vec3 }): PlacementCell | null {
-  return chooseCell(bot, itemName, maxRadius, "outside_all", from) ?? chooseCell(bot, itemName, maxRadius, "own_ok", from);
+/** The cells a choice looks at around `feet`, column by column, feet level first: the order breaks ties. */
+function* searchedCells(feet: Vec3, maxRadius: number): Generator<Vec3> {
+  for (let dx = -maxRadius; dx <= maxRadius; dx += 1) {
+    for (let dz = -maxRadius; dz <= maxRadius; dz += 1) {
+      for (const dy of SEARCH_HEIGHTS) yield feet.offset(dx, dy, dz);
+    }
+  }
+}
+
+/** Outside every region: the first pass of the chooser, the bot's own regions left for the second. */
+const outsideEveryRegion = (bot: Bot): CellRank => (cell) => (anyRegionAt(bot, cell) === null ? 0 : null);
+/** Anywhere but another owner's region: the second pass. */
+const notForeign = (bot: Bot): CellRank => (cell) => (foreignRegionAt(bot, cell) === null ? 0 : null);
+
+/** Furniture the bot puts down at home first: a station (crafting table, furnace) or a storage block (chest, shulker box). */
+function isHomeFurniture(bot: Bot, itemName: string): boolean {
+  return hasItemFamily(bot, itemName, "station") || hasItemFamily(bot, itemName, "storage");
+}
+
+/**
+ * The one rule for the cell a carried block goes to from a standing position. At home a table, a furnace or a chest goes
+ * walled in first, then under the roof, then in the open plot, then outside (plan 2026-12-21-land-plots-w3 Task 14a), and only against a
+ * face in sight from there (plan 2026-12-22-level6-d-fixes-runtime R10). Elsewhere: outside every protected region first,
+ * the bot's own included: a block put down there could not be taken back up (live 2026-10-02: a crafting table left in
+ * the doorway of her own house). Inside its own region only when nothing else is free; inside another owner's never (the
+ * placement core refuses it as well, ADR-012). A home plot is read once for all the positions asked.
+ */
+function nearbyCellChooser(bot: Bot, itemName: string) {
+  const furniture = isHomeFurniture(bot, itemName);
+  let home: HomeGround | null = null;
+  return (maxRadius: number, from: Standing = { feet: bot.entity.position.floored(), body: bot.entity.position }): ChosenCell | null => {
+    const plot = furniture ? homePlotAt(bot, from.feet) : null;
+    if (plot === null) {
+      return (
+        chooseCell(bot, itemName, maxRadius, { rank: outsideEveryRegion(bot) }, from) ??
+        chooseCell(bot, itemName, maxRadius, { rank: notForeign(bot) }, from)
+      );
+    }
+    const ground = home?.region.regionId === plot.regionId ? home : (home = homeGround(bot, from.feet)!);
+    return chooseCell(bot, itemName, maxRadius, { rank: (position) => homeRank(bot, ground, [position]), sees: ground.sees }, from);
+  };
 }
 
 /** How far a bot is sent for a spot where a workstation fits: a few steps, not a trek. */
@@ -95,42 +337,156 @@ function canStandAt(bot: Bot, feet: Vec3): boolean {
   return floor !== null && supportsFlatPlacement(floor) && !isLiquid(floor);
 }
 
+/** The cells `across` blocks around `origin` on x and z and `up` blocks above and below it. */
+function* cellsAround(origin: Vec3, across: number, up: number): Generator<Vec3> {
+  for (let dx = -across; dx <= across; dx += 1) {
+    for (let dz = -across; dz <= across; dz += 1) {
+      for (let dy = -up; dy <= up; dy += 1) yield origin.offset(dx, dy, dz);
+    }
+  }
+}
+
+/** The cells within `maxRadius` of the bot (three up or down) where a player can stand, nearest first. */
+function standingSpots(bot: Bot, maxRadius: number): Vec3[] {
+  const origin = bot.entity.position.floored();
+  const spots: { readonly feet: Vec3; readonly distance: number }[] = [];
+  for (const feet of cellsAround(origin, maxRadius, STANDING_SPOT_HEIGHT)) {
+    const distance = feet.distanceTo(origin);
+    if (distance <= maxRadius && canStandAt(bot, feet)) spots.push({ feet, distance });
+  }
+  return spots.sort((left, right) => left.distance - right.distance).map(({ feet }) => feet);
+}
+
+/** The body of a player standing in the middle of the cell `feet`. */
+const bodyAt = (feet: Vec3) => feet.offset(0.5, 0, 0.5);
+
+/** One place something could be put down: its cells, and whether a player standing at `body` sees where it is set. */
+export interface Footprint {
+  readonly cells: readonly [Vec3, ...Vec3[]];
+  readonly seenFrom: (body: Vec3) => boolean;
+}
+
+/**
+ * The nearest standing spot of the home plot within `maxRadius` that sees one of these footprints it `reaches`, its own
+ * body clear of it; null when none does. Straight-line, no path asked.
+ */
+export function findViewingSpot(
+  bot: Bot,
+  ground: HomeGround,
+  footprints: readonly Footprint[],
+  reaches: (feet: Vec3, cell: Vec3) => boolean,
+  maxRadius = STANDING_SPOT_RADIUS,
+): Vec3 | null {
+  if (footprints.length === 0) return null;
+  const sees = (feet: Vec3) => {
+    const body = bodyAt(feet);
+    return footprints.some(
+      ({ cells, seenFrom }) => reaches(feet, cells[0]) && !cells.some((cell) => cellIntersectsPlayerBody(cell, body)) && seenFrom(body),
+    );
+  };
+  return standingSpots(bot, maxRadius).find((feet) => regionHolds(ground.region, feet.x, feet.y, feet.z) && sees(feet)) ?? null;
+}
+
+/** Whether the search of a bot standing at `feet` reaches `cell`, as `chooseCell` searches. */
+function searchReaches(feet: Vec3, cell: Vec3): boolean {
+  const offset = cell.minus(feet);
+  return (
+    Math.max(Math.abs(offset.x), Math.abs(offset.z)) <= NEARBY_SEARCH_RADIUS &&
+    Math.abs(offset.y) <= Math.max(...SEARCH_HEIGHTS) &&
+    cell.distanceTo(feet) <= NEARBY_PLACEMENT_REACH
+  );
+}
+
+/**
+ * The roofed cells of the home plot of home rank `rank` (0 walled in, 1 open to the plot) a station or a chest could go
+ * to from some spot within `maxRadius`, seen or not.
+ */
+function roofedFootprints(bot: Bot, itemName: string, ground: HomeGround, maxRadius: number, rank: 0 | 1): Footprint[] {
+  const footprints: Footprint[] = [];
+  for (const cell of cellsAround(bot.entity.position.floored(), maxRadius + NEARBY_SEARCH_RADIUS, STANDING_SPOT_HEIGHT + 1)) {
+    // The roof is asked first: its reads are kept, and most cells of the box are under none.
+    if (!regionHolds(ground.region, cell.x, cell.y, cell.z) || !ground.underRoof(cell) || !isFreeSite(bot, itemName, cell)) continue;
+    const supports: Vec3[] = [];
+    // Every face a block could be set against is noted; none is taken here.
+    findPlacementSupport(bot, cell, (block) => {
+      if (supportsFlatPlacement(block)) supports.push(block.position);
+      return false;
+    });
+    if (supports.length > 0 && homeRank(bot, ground, [cell]) === rank) {
+      footprints.push({ cells: [cell], seenFrom: (body) => supports.some((support) => ground.sees(body, cell, support)) });
+    }
+  }
+  return footprints;
+}
+
+/** For a station or a chest of a bot at home: the nearest spot that sees a roofed cell of home rank `rank`; null when there is none. */
+function roofedViewingSpot(bot: Bot, itemName: string, maxRadius: number, rank: 0 | 1): Vec3 | null {
+  const feet = bot.entity.position.floored();
+  const ground = isHomeFurniture(bot, itemName) ? homeGround(bot, feet) : null;
+  if (ground === null) return null;
+  return findViewingSpot(bot, ground, roofedFootprints(bot, itemName, ground, maxRadius, rank), searchReaches, maxRadius);
+}
+
+/** The nearest standing spot, of those inside `within` when given, that the chooser takes any cell from. */
+function nearestPlacingSpot(bot: Bot, maxRadius: number, itemName: string, within?: ProtectedRegion): Vec3 | null {
+  const choose = nearbyCellChooser(bot, itemName);
+  const takes = (feet: Vec3) =>
+    (within === undefined || regionHolds(within, feet.x, feet.y, feet.z)) && choose(NEARBY_SEARCH_RADIUS, { feet, body: bodyAt(feet) }) !== null;
+  return standingSpots(bot, maxRadius).find(takes) ?? null;
+}
+
 /**
  * The nearest cell (straight-line, no path asked) where a player can stand and from which a block of this kind can
- * be placed the way `placeCarriedBlockNearby` does (the same rule about other players' areas, ADR-012), or null when there is none within `maxRadius` blocks across and
- * three up or down. Loaded blocks only.
+ * be placed the way `placeCarriedBlockNearby` does (the same rule about other players' areas, ADR-012), or null when
+ * there is none within `maxRadius` blocks across and three up or down. At home a spot that sees a roofed cell comes
+ * before any nearer one. Loaded blocks only.
  *
  * Live 2026-10-02: a bot logged in standing in water, and a bot leveling inside its own cut had no free cell either;
  * a player takes a few steps to open dry ground first. The caller walks there and places again.
  */
-export function findStandingSpot(
-  bot: Bot,
-  maxRadius = STANDING_SPOT_RADIUS,
-  itemName: string = CRAFTING_STATION,
-): Vec3 | null {
-  const origin = bot.entity.position.floored();
-  const spots: { readonly feet: Vec3; readonly distance: number }[] = [];
-  for (let dx = -maxRadius; dx <= maxRadius; dx += 1) {
-    for (let dz = -maxRadius; dz <= maxRadius; dz += 1) {
-      for (let dy = -STANDING_SPOT_HEIGHT; dy <= STANDING_SPOT_HEIGHT; dy += 1) {
-        const feet = origin.offset(dx, dy, dz);
-        const distance = feet.distanceTo(origin);
-        if (distance <= maxRadius && canStandAt(bot, feet)) spots.push({ feet, distance });
-      }
-    }
-  }
-  spots.sort((left, right) => left.distance - right.distance);
-  for (const { feet } of spots) {
-    const from = { feet, body: new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5) };
-    const found = chooseCellFor(bot, itemName, 3, from);
-    if (found) return feet;
-  }
-  return null;
+export function findStandingSpot(bot: Bot, maxRadius = STANDING_SPOT_RADIUS, itemName: string = CRAFTING_STATION): Vec3 | null {
+  return (
+    roofedViewingSpot(bot, itemName, maxRadius, 0) ??
+    roofedViewingSpot(bot, itemName, maxRadius, 1) ??
+    nearestPlacingSpot(bot, maxRadius, itemName)
+  );
 }
 
 /**
- * Place one carried block on the nearest clear cell around the bot, without
- * moving.
+ * The few steps before a station or a chest is put down at home: to a spot that sees a walled-in cell when none is in
+ * sight from here; then, unless a roofed cell is in sight already, to a spot that sees a roofed cell open to the plot;
+ * then, with still nothing to take, to a spot that takes any cell. Spots of the home plot only: the home rule is asked
+ * there.
+ */
+async function walkIntoSight(bot: Bot, itemName: string, maxRadius: number, walk: ViewWalk, signal?: AbortSignal): Promise<void> {
+  const home = isHomeFurniture(bot, itemName) ? homePlotAt(bot, bot.entity.position.floored()) : null;
+  if (home === null) return;
+  const here = () => nearbyCellChooser(bot, itemName)(maxRadius);
+  const roofedInSight = () => (here()?.tier ?? Infinity) <= 1;
+  if (here()?.tier === 0) return;
+  await walkToView(roofedViewingSpot(bot, itemName, STANDING_SPOT_RADIUS, 0), walk, signal);
+  if (!roofedInSight()) await walkToView(roofedViewingSpot(bot, itemName, STANDING_SPOT_RADIUS, 1), walk, signal);
+  // A roofed spot no route reaches must not hide ground the bot can walk to.
+  if (here() === null) await walkToView(nearestPlacingSpot(bot, STANDING_SPOT_RADIUS, itemName, home), walk, signal);
+}
+
+/** A walk of the caller's to a standing spot. How it ended does not matter: what the bot sees from there does. */
+export type ViewWalk = (spot: Vec3) => Promise<unknown>;
+
+/** Walk to a spot that sees where something goes. A walk that fails leaves the choice to where the bot is; an abort ends the call. */
+export async function walkToView(spot: Vec3 | null, walk: ViewWalk, signal?: AbortSignal): Promise<void> {
+  if (spot === null) return;
+  try {
+    await walk(spot);
+  } catch {
+    signal?.throwIfAborted();
+  }
+  signal?.throwIfAborted();
+}
+
+/**
+ * Place one carried block on the nearest clear cell around the bot. Without `walk` the bot does not move; with it, a
+ * station or a chest at home gets a few steps first when the cell worth taking is out of sight.
  *
  * A model underground cannot see which cells are free, and the first
  * playthrough spent a third of its calls guessing coordinates for a crafting
@@ -145,15 +501,17 @@ export async function placeCarriedBlockNearby(
     readonly signal?: AbortSignal;
     /** Told the cell right before the placement packet goes out (not at the choice): a caller cut off after it knows where its block may stand. */
     readonly onPlacementSent?: (cells: readonly Vec3[]) => void;
+    readonly walk?: ViewWalk;
   } = {},
 ): Promise<NearbyPlacement> {
-  const item = bot.inventory.items().find((candidate) => candidate.name === itemName);
+  const carried = () => bot.inventory.items().find((candidate) => candidate.name === itemName);
+  if (!carried()) return { kind: "no_item" };
+  const radius = options.maxRadius ?? NEARBY_SEARCH_RADIUS;
+  if (options.walk) await walkIntoSight(bot, itemName, radius, options.walk, options.signal);
+  // Read after the walk: the stack may have moved on the way.
+  const item = carried();
   if (!item) return { kind: "no_item" };
-  // Outside every protected region first, the bot's own included: a block put down there could not be taken back
-  // up (live 2026-10-02: a crafting table left in the doorway of her own house). Inside its own region only when
-  // nothing else is free; inside another owner's never (the placement core refuses it as well, ADR-012).
-  const radius = options.maxRadius ?? 3;
-  const cell = chooseCellFor(bot, itemName, radius);
+  const cell = nearbyCellChooser(bot, itemName)(radius);
   if (!cell) return noCell(bot, itemName, radius);
   const result = await placeBlock(bot, {
     item,
@@ -170,7 +528,8 @@ export async function placeCarriedBlockNearby(
 
 /** No cell: says when the only free cells lie in another player's area (refused for every placement, ADR-012), and the way to its nearest edge. */
 function noCell(bot: Bot, itemName: string, radius: number): NearbyPlacement {
-  const foreign = chooseCell(bot, itemName, radius, "any");
+  // Every free cell counts, whatever region holds it: only to tell that the free cells are all in another's area.
+  const foreign = chooseCell(bot, itemName, radius, { rank: () => 0 });
   if (!foreign) return { kind: "no_cell" };
   const { x, y, z } = foreign.position;
   const area = protectedRegionAt(readProtectedRegions(bot), bot.game.dimension, x, y, z, bot.username);

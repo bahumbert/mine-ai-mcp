@@ -3,26 +3,31 @@ import { forgetOldActivityNotes } from "../activity-note-rotation.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
+import { READING_GAP_MS, type Near } from "../farming/growth.ts";
 import { unfinishedName } from "../building/house-facts.ts";
 import { STRUCTURE_WORDS } from "../building/structures.ts";
 import { resumeStep, templateOfHouse } from "../building/templates.ts";
-import { describeGrowthSince, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
 import { temporaryRoles } from "../building/materials.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
+import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
+import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
-import { memoryNote, recall, recallQuery, shelterNotesQuery, staleShelterNotes, type KnownFarm, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
-import { minutesAgo } from "../minutes-ago.ts";
+import { learnedClauses } from "../animals-nearby.ts";
+import { memoryNote, recall, recallQuery, recallShelter, shelterNotesQuery, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
-import { HOME_LIGHT_RANGE, lightSpacing, type LightZone } from "../skills/light-plan.ts";
 import { readZone } from "../skills/light-zone.ts";
-import { isHomeHouse } from "../skills/set-home.ts";
+import { isHomeHouse, ownHousesOf } from "../skills/set-home.ts";
 import { lastOfPlay, type ActivityTime } from "../time-spent.ts";
 import { UnfinishedHouseSaver } from "../unfinished-house-saver.ts";
+import { dropPen, keepSeenPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
+import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
+import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
 
@@ -31,7 +36,9 @@ const KNOWN_PLACES = 8;
 /** Outcomes of its own objectives remembered for the goal tier. */
 const OWN_MEMORY = 5;
 /** Farms it remembers and every tier sees. */
-const KNOWN_FARMS = 4;
+export const KNOWN_FARMS = 4;
+/** What uses of an item on an animal gave, kept by (animal, item): the newest of each is what it knows. */
+const KNOWN_ANIMAL_USES = 8;
 /** Activity records read back at start: more than an hour of steps. */
 const ACTIVITY_MEMORY = 200;
 /** How often activity-time notes older than the last hour of play are deleted (the hour rotates). */
@@ -45,8 +52,7 @@ export const HOME_LIGHT_READ_MS = 60_000;
 /** How often the ground around the home is read for light, only while its room is lit (an estimate: a read is a few dozen box slices). */
 export const HOME_AREA_READ_MS = 300_000;
 
-/** A position reading and the per-farm intervals since its last tend; never persisted across a restart. */
-interface FarmReading { readonly position: Position; readonly dimension: string; readonly at: number }
+/** The per-farm intervals since its last tend; never persisted across a restart. */
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
 /** What the light read of the home found: the uncovered points of its room and of its area (null: not read yet), when each was read, and what the craft clause was worked out for. */
 interface LightRead {
@@ -58,7 +64,7 @@ interface LightRead {
   /** The light block carried at the last goal call. */
   carried: number;
   craft: { readonly need: number; readonly text: string } | null;
-  /** Whether the bot was in the home's dimension and within {@link HOME_LIGHT_RANGE} of the door at the last goal call. */
+  /** Whether the last goal call found the bot in the home's dimension and within {@link HOME_LIGHT_RANGE} of the door, or (room lit) of the home's land. */
   inRange: boolean;
 }
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
@@ -95,30 +101,6 @@ function countingUnreadCells(runtime: BotRuntime): { readonly runtime: BotRuntim
   return { runtime: watching, unread: () => unread };
 }
 
-/** Growth reach is horizontal from the middle of the farm's chunk, including negative coordinates (T1 facts). */
-function isNearFarm(farm: KnownFarm, reading: FarmReading): boolean {
-  const x = Math.floor(farm.centre.x / 16) * 16 + 8;
-  const z = Math.floor(farm.centre.z / 16) * 16 + 8;
-  return farm.dimension === reading.dimension && Math.hypot(reading.position.x - x, reading.position.z - z) <= GROWTH_REACH;
-}
-
-/** A known farm's observed state, growth since its tend and the action that harvests and replants it. */
-function farmPlace(farm: KnownFarm, near: Near | null, at: number, explainDry: boolean): KnownPlace {
-  const growth = describeStage(farm.state);
-  const since = Math.max(0, Math.round((at - Date.parse(farm.tendedAt)) / 60_000));
-  const dry = (farm.state.dry ?? 0) > 0 ? `; ${farm.state.dry} dry farmland${explainDry ? " (grows slower; water within 4 blocks hydrates it)" : ""}` : "";
-  const counts = `${farm.state.planted} planted, ${farm.state.ripe} ripe, ${farm.state.empty} empty`;
-  const detail = farm.state.stage === undefined
-    ? `${counts}${growth === "" ? "" : `, ${growth}`} when you last tended it, ${minutesAgo(farm.tendedAt)}`
-    : `${farm.state.planted} planted/${farm.state.ripe} ripe/${farm.state.empty} empty; ${describeGrowthSince(farm, since, near)}${dry}`;
-  // Modern farms omit the repeated action guide: the work tier's farm skill already states it (master 2026-11-09).
-  const action = farm.state.stage === undefined ? "; farming it again harvests what is ripe and replants it" : "";
-  return {
-    name: `your ${farm.crop} farm`,
-    detail: `${farm.size}x${farm.size} around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}; ${detail}${action}`,
-  };
-}
-
 /** Whether a learned place is the house of a home record (the rule of `set_home`: the same door in the same dimension, none counting as the home's). */
 function isHomePlace(place: KnownPlace, home: HomeRecord): boolean {
   return place.house !== undefined && isHomeHouse(home, place.house.door, place.house.dimension);
@@ -137,7 +119,13 @@ export class AgentMemory {
   private readonly emitLights = new Map<string, number>();
   /** Its farms, oldest first, each as it was at its last tend. */
   readonly farms: KnownFarm[] = [];
-  /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
+  /** What a use of an item on an animal gave, oldest first, one per (animal, item): what the animals line shows as learned (see {@link animalLearned}). */
+  readonly animalUses: AnimalUse[] = [];
+  /** The pens the character keeps, in the order they were kept: each as its last saved note has it, with the census's seenAt refreshed in memory by a pen read. */
+  pens: readonly KnownPen[] = [];
+  /** The pens notes being saved now (a count: one save at a time, see {@link writePens}). */
+  penSaves = 0;
+  /** The hole it last dug in (see {@link rememberShelter}); null until a dig-in, or a restart's recall of the newest shelter note. */
   shelter: ShelterHole | null = null;
   readonly lately: string[] = [];
   /** Each finished step's activity and time over the last hour of play, oldest first. */
@@ -177,7 +165,7 @@ export class AgentMemory {
     // their choice).
     // One general hydration explanation covers every farm; keep each farm's own dry count.
     const dryFarm = this.farms.find((farm) => farm.state.stage !== undefined && (farm.state.dry ?? 0) > 0);
-    const farms = this.farms.map((farm) => farmPlace(farm, this.nearMinutes(farm), Date.now(), farm === dryFarm));
+    const farms = this.farms.map((farm) => farmPlace(farm, Date.now(), farm === dryFarm));
     // The home record's house is listed once, as the home, even when a newer place is the same house or eight newer
     // places have pushed its own note out of the list.
     const record = this.home;
@@ -243,24 +231,29 @@ export class AgentMemory {
     }
   }
 
-  /** What `light_zone` is about, read for the caring hint: spec D6 (the room each {@link HOME_LIGHT_READ_MS}, the area each {@link HOME_AREA_READ_MS} once the room is lit, within {@link HOME_LIGHT_RANGE} of the door, in the home's dimension). */
+  /** What `light_zone` is about, read for the caring hint: spec D6 (the room each {@link HOME_LIGHT_READ_MS}, the area each {@link HOME_AREA_READ_MS} once the room is lit, within {@link HOME_LIGHT_RANGE} of the door or of the home's land (the area only), in the home's dimension). */
   private async readHomeLight(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {
     const { home, light } = read;
     const block = this.options.persona.settings.light.block;
     light.carried = carriedCount(snapshot.inventory, block);
+    const inDimension = sameDimension(snapshot.dimension, home.dimension);
     const away = Math.round(Math.hypot(snapshot.position.x - home.door.x, snapshot.position.z - home.door.z));
-    light.inRange = sameDimension(snapshot.dimension, home.dimension) && away <= HOME_LIGHT_RANGE;
+    const doorNear = inDimension && away <= HOME_LIGHT_RANGE;
+    // The area is read from the land's reach once the room is lit: the area step (`light_zone area`) works from there too.
+    const land = inDimension && light.interior === 0 ? homeLand(ownPlots(this.areas, this.options.persona.username, home.dimension), home.door) : [];
+    const landNear = land.length > 0 && landOutOfReach(land, snapshot, "") === null;
+    light.inRange = doorNear || landNear;
     if (!light.inRange) return;
     let readNow = false;
-    if (now - light.interiorAt >= HOME_LIGHT_READ_MS) {
+    if (doorNear && now - light.interiorAt >= HOME_LIGHT_READ_MS) {
       light.interiorAt = now;
       readNow = true;
-      await this.readLightZone(runtime, home, light, "interior");
+      await this.readLightZone(runtime, home, light, "interior", snapshot.position);
     }
     if (light.interior === 0 && now - light.areaAt >= HOME_AREA_READ_MS) {
       light.areaAt = now;
       readNow = true;
-      await this.readLightZone(runtime, home, light, "area");
+      await this.readLightZone(runtime, home, light, "area", snapshot.position);
     }
     const need = light.interior === 0 ? (light.area ?? 0) : (light.interior ?? 0);
     if (light.carried > 0 || need === 0) light.craft = null;
@@ -269,7 +262,7 @@ export class AgentMemory {
 
   /**
    * The light block the home's raised light need offers, for the needed set (`neededItems`): kept while the room, or the area
-   * once the room is lit, has an uncovered point the caring weight shows (spec D6), read at the home and within its range.
+   * once the room is lit, has an uncovered point the caring weight shows (spec D6), read at the home, within range of the door or (room lit) of the home's land.
    * Null otherwise: no home, no read there, or no need shown.
    */
   lightBlockKept(weight: number): string | null {
@@ -281,14 +274,14 @@ export class AgentMemory {
   }
 
   /** One zone's uncovered points, from the same plan `light_zone` makes; a failed read, or one with cells not loaded, keeps the last result and is logged once per streak. */
-  private async readLightZone(runtime: BotRuntime, home: HomeRecord, light: LightRead, zone: LightZone): Promise<void> {
+  private async readLightZone(runtime: BotRuntime, home: HomeRecord, light: LightRead, zone: LightZone, standing: Position): Promise<void> {
     const name = this.options.persona.settings.light.block;
     const counting = countingUnreadCells(runtime);
     try {
       const emitLight = await this.emitLightOf(runtime, name);
       const spacing = lightSpacing(emitLight);
       if (spacing < 1) throw new Error(`${name} gives light ${emitLight}: too little to light a zone`);
-      const plan = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing);
+      const plan = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing, standing);
       if (counting.unread() > 0) throw new Error(`${counting.unread()} cells of the ${zone} are not loaded`);
       if (zone === "interior") light.interior = plan.uncovered.length;
       else light.area = plan.uncovered.length;
@@ -386,6 +379,11 @@ export class AgentMemory {
     return this.home !== null || this.places.some((place) => place.own === true);
   }
 
+  /** Existing farms can be tended; a new one needs an own house. */
+  farmOffered(): boolean {
+    return ownHousesOf(this.places, this.home).length > 0 || this.farms.length > 0;
+  }
+
   /**
    * The house `improve_house` works on: the home when its house still has temporary parts, else the latest own house
    * that does ({@link temporaryHouse}).
@@ -418,7 +416,6 @@ export class AgentMemory {
     this.options.log(`farm: ${farm.crop} ${farm.size}x${farm.size} around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z} (${farm.state.planted} planted)`);
     const index = this.farms.findIndex((known) => known.centre.x === farm.centre.x && known.centre.y === farm.centre.y && known.centre.z === farm.centre.z);
     const previous = this.farms[index];
-    if (previous !== undefined && farm.pace === undefined && previous.pace !== undefined) farm = { ...farm, pace: previous.pace };
     if (previous !== undefined && farm.paceFresh === undefined && previous.paceFresh !== undefined) farm = { ...farm, paceFresh: previous.paceFresh };
     if (index >= 0) this.farms.splice(index, 1);
     this.farms.push(farm);
@@ -428,6 +425,40 @@ export class AgentMemory {
     this.farmNearTime.set(farm, tally ?? { started, reading: this.lastPosition, near: 0, unknown: 0 });
     for (const known of this.farmNearTime.keys()) if (!this.farms.includes(known)) this.farmNearTime.delete(known);
     this.memorize({ kind: "farm", farm });
+  }
+
+  /** Keeps a pen a read saw, with no note (see {@link keepSeenPen}). */
+  keepSeen(pen: KnownPen): void { keepSeenPen(this, pen); }
+
+  /** Saves the pen into the list (a pen of the same key is replaced). True when the note was seen to succeed. */
+  async savePen(pen: KnownPen): Promise<boolean> {
+    return writePens(this, this.body, this.options.log, withPen(this.pens, pen));
+  }
+
+  /** Takes a pen out of the list and saves the list (see {@link dropPen}); a pen not kept answers true with no note. */
+  dropPen(pen: KnownPen): Promise<boolean> {
+    return dropPen(this, this.body, this.options.log, pen);
+  }
+
+  saveCensus(pen: KnownPen): void { saveCensusPen(this, this.body, this.options.log, pen); }
+
+  /** A use that gave items (the skill tells only those): the newest per (animal, item) replaces the older and is saved as a note. */
+  learnAnimalUse(use: AnimalUse): void {
+    this.options.log(`animal use: ${use.item} on ${use.animal} gave ${use.gained.map(({ count, item }) => `${count} ${item}`).join(", ")}`);
+    this.keepAnimalUse(use);
+    this.memorize({ kind: "animal_use", ...use });
+  }
+
+  private keepAnimalUse(use: AnimalUse): void {
+    const index = this.animalUses.findIndex((known) => known.animal === use.animal && known.item === use.item);
+    if (index >= 0) this.animalUses.splice(index, 1);
+    this.animalUses.push(use);
+    if (this.animalUses.length > KNOWN_ANIMAL_USES) this.animalUses.splice(0, this.animalUses.length - KNOWN_ANIMAL_USES);
+  }
+
+  /** What a use gave it before, by animal, as the animals line words it (`shears gave white_wool`). */
+  animalLearned(): Record<string, string> {
+    return learnedClauses(this.animalUses);
   }
 
   /** Credits only intervals whose endpoints were sampled, short enough, in the same dimension and within reach. */
@@ -456,7 +487,7 @@ export class AgentMemory {
   }
 
   /**
-   * The hole it last dug in, for the monitor's map: a new one replaces the old, and the older notes are deleted once
+   * The hole it last dug in, for the monitor's map and the brain's walks after a restart (`recallShelter`): a new one replaces the old, and the older notes are deleted once
    * the new one is saved (one shelter note per bot). Never part of {@link knownPlaces}: the models learn of a hole from
    * the dig's own result.
    */
@@ -516,18 +547,21 @@ export class AgentMemory {
 
   /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed. */
   async recallMemory(): Promise<Recalled | null> {
-    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY };
+    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
     try {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
       const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
       this.places.push(...recalled.places);
-      this.home = recalled.home;
+      [this.home, this.pens] = [recalled.home, recalled.pens];
       this.lately.push(...recalled.lately);
       this.farms.push(...recalled.farms);
+      for (const use of recalled.animalUses) this.keepAnimalUse(use);
+      restoreHerds(this, recalled.herds);
       for (const time of recalled.times) this.spent(time, false);
       this.building.unfinished = recalled.unfinished;
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
+      this.shelter = recallShelter(await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username)));
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);
       this.lately.push(...recalled.gone); // what the model reads about its own past: a house it can no longer finish

@@ -97,6 +97,66 @@ test("release forgets the held seat once the server answered", () => {
   assert.equal(watch.heldAt(), null);
 });
 
+/** Seats her in the boat on the client (Mineflayer keeps `vehicle` on the bot and on her entity). */
+function seated(entry: ReturnType<typeof botAt>): void {
+  Object.assign(entry.raw, { vehicle: entry.boat });
+  Object.assign(entry.raw.entity, { vehicle: entry.boat });
+}
+
+test("a real server position far from her boat while she is seated, then the dismount that follows, is the server moving her: no seat is recorded", () => {
+  const entry = botAt(new Vec3(100.5, 63, 100.5));
+  const { bot, raw, client, boat } = entry;
+  const watch = watchServerSeat(bot);
+  seated(entry);
+  client.emit("position", serverPosition(-800.5, 40.5));
+  raw.emit("dismount", boat);
+  raw.entity.position = new Vec3(-800.5, 63, 200.5);
+  assert.equal(watch.heldAt(), null, "her client is 2 or more chunks from the boat, and the server did speak: not held");
+});
+
+test("a real server position at her own seat while she is seated (the mount's) leaves the next dismount recorded", () => {
+  const entry = botAt(new Vec3(100.5, 63, 100.5));
+  const { bot, raw, client, boat } = entry;
+  const watch = watchServerSeat(bot);
+  seated(entry);
+  client.emit("position", serverPosition(100.5, 101.5));
+  raw.emit("dismount", boat);
+  raw.entity.position = new Vec3(100.5, 63, 200.5);
+  assert.notEqual(watch.heldAt(), null);
+});
+
+test("the client's own physics-resuming position while she is seated is not the server moving her", () => {
+  const entry = botAt(new Vec3(100.5, 63, 100.5));
+  const { bot, raw, client, boat } = entry;
+  const watch = watchServerSeat(bot);
+  seated(entry);
+  client.emit("position", serverPosition(-800.5, 40.5, NO_TELEPORT));
+  raw.emit("dismount", boat);
+  raw.entity.position = new Vec3(100.5, 63, 200.5);
+  assert.notEqual(watch.heldAt(), null);
+});
+
+test("a new mount clears the move the server made, and the move counts for one dismount only", () => {
+  const entry = botAt(new Vec3(100.5, 63, 100.5));
+  const { bot, raw, client, boat } = entry;
+  const watch = watchServerSeat(bot);
+  seated(entry);
+  client.emit("position", serverPosition(-800.5, 40.5));
+  raw.emit("mount");
+  raw.emit("dismount", boat);
+  raw.entity.position = new Vec3(100.5, 63, 200.5);
+  assert.notEqual(watch.heldAt(), null, "the mount cleared it");
+  watch.release();
+  seated(entry);
+  client.emit("position", serverPosition(-800.5, 40.5));
+  raw.emit("dismount", boat);
+  assert.equal(watch.heldAt(), null);
+  seated(entry);
+  raw.emit("dismount", boat);
+  raw.entity.position = new Vec3(100.5, 63, 200.5);
+  assert.notEqual(watch.heldAt(), null, "the dismount after it is recorded as always");
+});
+
 test("each bot has its own watch and stop leaves no listener behind", () => {
   const first = botAt(new Vec3(0, 63, 0));
   const second = botAt(new Vec3(0, 63, 0));

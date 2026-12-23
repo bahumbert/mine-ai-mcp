@@ -1,4 +1,4 @@
-import { blockClass, isSwimWater, MineflayerWorldView, observeMineflayerBlock } from "./world.js";
+import { blockClass, isSwimWater, MineflayerWorldView, observeMineflayerBlock, opensByHand } from "./world.js";
 import { WATER_ONLY_BLOCKS } from "../world/deep-water.js";
 import { isSolid, isWater } from "../world/block-geometry.js";
 import assert from "node:assert/strict";
@@ -192,6 +192,11 @@ test("beds, signs, buttons, shulker boxes, doors and fence gates are interactive
   const iron = observeMineflayerBlock(realBlock("iron_door")).traits;
   assert.equal(iron.openable, false);
   assert.equal(iron.interactive, false);
+});
+
+test("opensByHand: a hand opens wooden doors and fence gates; iron doors, iron trapdoors and fences it does not", () => {
+  for (const name of ["oak_fence_gate", "oak_door", "spruce_fence_gate"]) assert.equal(opensByHand(name), true, name);
+  for (const name of ["iron_door", "iron_trapdoor", "oak_fence"]) assert.equal(opensByHand(name), false, name);
 });
 
 test("a bottom slab and a stair cannot be taken off from; a top or double slab and a full block can", () => {

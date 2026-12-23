@@ -130,6 +130,13 @@ export type NavigationEvent =
       readonly start: { readonly x: number; readonly y: number; readonly z: number };
     }
   | {
+      /** A search found no route and had refused a landing on farmland: the run's next search may make one. */
+      readonly kind: "farmland_landing_opened";
+      readonly runId: string;
+      readonly atMs: number;
+      readonly start: { readonly x: number; readonly y: number; readonly z: number };
+    }
+  | {
       /** A rule of the bot's own style was set aside for this run so that it can leave a pocket: only `dig_straight_down` so far. */
       readonly kind: "escape_relaxed";
       readonly runId: string;

@@ -11,6 +11,8 @@ import { GameFacts } from "./agent/game-facts.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES } from "./caring-finders.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
+import { FOOD } from "./gathering/food-source.ts";
+import { stackOf } from "./testing-foods.ts";
 
 test("the answer vocabulary reads the named families, so each family is written once", () => {
   assert.deepEqual(ANSWERED_BY.weapon, WEAPON_FAMILIES);
@@ -18,7 +20,7 @@ test("the answer vocabulary reads the named families, so each family is written 
 });
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { FakeRuntime, testPersona, vanillaItemFamilies } from "./testing.ts";
-import type { Preferences } from "./persona.ts";
+import { preferencesSchema, type PreferenceInput } from "./persona.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 test("ranged sources preserve available recipes and likely mob drops when one lookup fails", async () => {
@@ -47,9 +49,9 @@ test("an archer's bow and arrows answer the missing ranged basic, but not a mele
 });
 
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
-const preferences: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "building" };
+const preferences: PreferenceInput = { loves: "caring", likes: "farming", dislikes: "mining", hates: "building" };
 const defaultPersona = testPersona();
-const persona = (prefs: Preferences | undefined, multipliers = defaultPersona.settings.feelingMultipliers) => ({ preferences: prefs, settings: { ...defaultPersona.settings, feelingMultipliers: multipliers } });
+const persona = (prefs: PreferenceInput | undefined, multipliers = defaultPersona.settings.feelingMultipliers) => ({ preferences: prefs === undefined ? undefined : preferencesSchema.parse(prefs), settings: { ...defaultPersona.settings, feelingMultipliers: multipliers } });
 const equipped = () => ({ ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] });
 
 test("upgrade selection and gains respect other needs and home", () => {
@@ -73,7 +75,7 @@ test("upgrade selection and gains respect other needs and home", () => {
 
 test("feelings and multiplier overrides produce finite weights including zero neutral", () => {
   const base = defaultPersona.settings.feelingMultipliers;
-  for (const [prefs, expected] of [[preferences, 2], [{ ...preferences, loves: "building", likes: "caring", hates: "farming" }, 1.5], [{ ...preferences, loves: "building", dislikes: "caring", hates: "mining" }, 0.6], [{ ...preferences, loves: "building", hates: "caring" }, 0.3], [{ ...preferences, loves: "building", hates: "crafting" }, 1]] as const) {
+  for (const [prefs, expected] of [[preferences, 2], [{ loves: ["building", "caring"], likes: [], dislikes: [], hates: [] }, 2], [{ ...preferences, loves: "building", likes: "caring", hates: "farming" }, 1.5], [{ ...preferences, loves: "building", dislikes: "caring", hates: "mining" }, 0.6], [{ ...preferences, loves: "building", hates: "caring" }, 0.3], [{ ...preferences, loves: "building", hates: "crafting" }, 1]] as const) {
     assert.equal(caringWeight(persona(prefs)), expected);
   }
   for (const [prefs, multipliers, expected] of [
@@ -86,7 +88,7 @@ test("feelings and multiplier overrides produce finite weights including zero ne
 });
 
 test("tiny valid neutral multiplier keeps weights finite and urgency ordering intact", () => {
-  const parsed = { ...defaultPersona, preferences, settings: { ...defaultPersona.settings, feelingMultipliers: { ...defaultPersona.settings.feelingMultipliers, neutral: 1e-309, loves: 2 } } };
+  const parsed = { ...defaultPersona, preferences: preferencesSchema.parse(preferences), settings: { ...defaultPersona.settings, feelingMultipliers: { ...defaultPersona.settings.feelingMultipliers, neutral: 1e-309, loves: 2 } } };
   const weight = caringWeight(parsed);
   assert.ok(Number.isFinite(weight));
   const snapshot = { ...snapshotWith([]), armour: { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] } };
@@ -214,8 +216,11 @@ test("threshold includes equality and excludes values just below it", () => {
 });
 
 test("a lover sees a deferred upgrade after home", () => {
-  const snapshot = { ...equipped(), gearCraftable: [{ slot: "torso" as const, item: "iron_chestplate", table: false }] };
+  // A hand entry (not armour: spec D2 keeps it at 0.3): equipped() carries a sword, so the weapon need is not found and the entry stays.
+  const snapshot = { ...equipped(), gearCraftable: [{ slot: "hand" as const, item: "iron_sword", table: false }] };
   assert.deepEqual(caringNeeds(facts(snapshot), 2).filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["bed", 1.5], ["home", 1.5], ["gear_craftable", 0.6]]);
+  // At weight 1 the same 0.3 hint is below the threshold: the lover effect is what lifts it.
+  assert.equal(caringNeeds(facts(snapshot), 1).find((n) => n.kind === "gear_craftable")?.shown, false);
 });
 
 test("a ready upgrade before a home reaches a neutral persona's hints", () => {
@@ -272,10 +277,10 @@ test("a gained stack named in gearCraftable answers gear_craftable, an unrelated
   assert.equal(caringAnswer({ ...before, gearCraftable: undefined }, { inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, false, false, new Set(["iron_chestplate"])), false, "no gearCraftable entry");
 });
 
-test("a smelted piece is shown for a homed bot, hidden before a home at weight 1, and its gain answers the need", () => {
+test("a smelted piece is shown for a homed bot and before a home at weight 1 (spec D2), and its gain answers the need", () => {
   const snapshot = { ...equipped(), armourNext: [{ slot: "feet" as const, item: "iron_boots", table: false, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }] };
   assert.ok(caringNeeds({ ...facts(snapshot), ownHome: true }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
-  assert.ok(!caringNeeds({ ...facts(snapshot), ownHome: false }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
+  assert.ok(caringNeeds({ ...facts(snapshot), ownHome: false }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
   assert.equal(caringAnswer(snapshot, { inventory: [...snapshot.inventory, { name: "iron_boots", count: 1 }] }, false, true, new Set(["iron_boots"])), true, "the piece gained");
   assert.equal(caringAnswer(snapshot, { inventory: [...snapshot.inventory, { name: "stone_axe", count: 1, families: ["axe"] }] }, false, true, new Set(["stone_axe"])), false, "unrelated gain");
 });
@@ -373,7 +378,7 @@ test("bedSources takes the first source as from and the first huntable, non-host
 /** The goal tier's source over a runtime: the agent's memory and the game facts read the same runtime. */
 function caringSource(runtime: FakeRuntime) {
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined };
+  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "self" };
 }
 const bedRespawn = { respawn: { kind: "world_spawn" as const, position: { x: 0, y: 64, z: 0 }, distance: 912 } };
 
@@ -564,4 +569,16 @@ test("the shown house kinds form one hint: bed, chest and the inside light texts
   assert.equal(caringHints(alone).length, 1);
   assert.equal(caringHints(alone)[0]?.text, alone[0]?.text);
   assert.deepEqual(caringHints(needs).map((hint) => ({ activities: hint.activities, pressing: hint.pressing })), [{ activities: ["caring"], pressing: true }]);
+});
+
+test("a get_items food that gains a food answers the food need: the word food stands for any stack of the food family, an avoided food never answers", () => {
+  const before = { ...snapshotWith([]), food: 5, foods: [] };
+  assert.ok(caringNeeds(facts(before), 1).some((need) => need.kind === "food"), "the bot carries no food");
+  const gains = (name: string, targets: readonly string[]) => caringAnswer(before, { inventory: [stackOf(name, 3)] }, false, false, new Set(targets));
+  assert.equal(gains("cooked_beef", [FOOD]), true);
+  assert.equal(gains("bread", [FOOD]), true);
+  assert.equal(gains("cooked_beef", ["cooked_beef"]), true, "a named food answers as it did");
+  assert.equal(gains("cooked_beef", ["bread"]), false, "another item named: no answer");
+  assert.equal(gains("rotten_flesh", [FOOD]), false, "an avoided food");
+  assert.equal(gains("oak_log", [FOOD]), false, "not a food");
 });

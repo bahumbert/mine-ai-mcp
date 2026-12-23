@@ -16,7 +16,7 @@ import { rememberOwnBed } from "./own-beds.js";
 import { createSleepAction } from "./sleep.js";
 import {
   BED, FOOT, HEAD, RATES, SETTLE_MS,
-  assertStayed, assertTaken, bedPocketWorld, carried, night, oneSleep, region, setBed, sleepOnce,
+  assertStayed, assertTaken, bedPocketWorld, carried, names, night, oneSleep, region, setBed, sleepOnce,
 } from "./sleep-fixtures.test.js";
 
 /** The cell over her head, two over her feet: the one a walk back down into the shaft leaves open. */
@@ -33,11 +33,11 @@ const ROOF_UPDATE = `blockUpdate:${ROOF}`;
  * A bedrock shell around the pocket. The fake's flat world has no edge and the route search's time limits do not run on
  * the mocked clock, so a search with no way up ends only when every reachable cell is searched.
  */
-function encloseInBedrock(h: FakeHarness): void {
-  for (let x = -3; x <= 5; x += 1) {
+function encloseInBedrock(h: FakeHarness, west = -3): void {
+  for (let x = west; x <= 5; x += 1) {
     for (let z = -3; z <= 3; z += 1) {
       for (let y = 62; y <= 69; y += 1) {
-        if (x === -3 || x === 5 || z === -3 || z === 3 || y === 62 || y === 69) h.world.setCell(new Vec3(x, y, z), "bedrock");
+        if (x === west || x === 5 || z === -3 || z === 3 || y === 62 || y === 69) h.world.setCell(new Vec3(x, y, z), "bedrock");
       }
     }
   }
@@ -174,19 +174,18 @@ for (const tps of RATES) {
     });
   }
 
-  test(`the use through the wall from outside places no dirt, at ${tps} tps`, async () => {
-    // The surface walk of bed-take-back-day.test.ts: she is walked to within reach and is not beside a half.
+  test(`from outside a closed pocket the bed is not used through its wall and no dirt is placed, at ${tps} tps`, async () => {
+    // A bot that walks out leaves an opening; a teleport or a death leaves the pocket closed, as here.
     const h = openPocket(tps, { carried: { dirt: 1 } }, []);
+    // The walk to sight ends only when every reachable cell is searched: a shell keeps that a room, not the whole fake world.
+    encloseInBedrock(h, -7);
     h.bot.entity.position = new Vec3(-4.5, 64, 0.5);
-    const atSleep = { carriedDirt: -1 };
-    let clickedFrom = new Vec3(0, 0, 0);
-    h.server.onPacket("block_place", () => { clickedFrom = h.bot.entity.position.floored(); });
-    h.bot.once("sleep", () => { atSleep.carriedDirt = carried(h, "dirt"); });
     const result = await oneSleep(h);
-    assert.equal(result.status, "succeeded", JSON.stringify(result));
-    // The pocket's inside is the line x 0..2 at z 0, y 64.
-    assert.ok(clickedFrom.z !== 0 || clickedFrom.x < 0, `clicked from outside the pocket, ${clickedFrom}`);
-    assert.equal(atSleep.carriedDirt, 1, "the one dirt is still carried at the click");
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.match(result.status === "failed" ? result.error : "", /^\[BED_UNREACHABLE\]/);
+    assert.equal(h.server.packets.filter((packet) => packet.name === "block_place").length, 0, "no bed use and no placement");
+    assert.equal(carried(h, "dirt"), 1);
+    assert.deepEqual(names(h, FOOT, HEAD), [BED, BED]);
   });
 
   test(`cancel while the roof placement waits: cancelled, nothing left, at ${tps} tps`, async () => {

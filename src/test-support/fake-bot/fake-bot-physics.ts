@@ -28,13 +28,17 @@ function physicsWorld(bot: FakeBot): { getBlock(position: Vec3): ReturnType<Bot[
   };
 }
 
-/** One step of `physics.js` `tickPhysics`: the player's state simulated with its controls and written back. */
-function physicsStep(bot: FakeBot): () => void {
+/**
+ * The engine on the bot as Mineflayer keeps it, present whether or not ticks move the body: `bot.physics`
+ * (`physics.js:208`) and the fields `PlayerState` reads, `jumpQueued` and `jumpTicks` (`physics.js:26-27`) and
+ * `fireworkRocketDuration` (`entities.js:417`). Returns one step of `tickPhysics`: the player's state simulated with its
+ * controls and written back.
+ */
+function attachFakeEngine(bot: FakeBot): () => void {
   const { Physics, PlayerState } = createRequire(import.meta.url)("prismarine-physics") as PrismarinePhysics;
   const world = physicsWorld(bot);
   const engine = Physics(bot.registry, world);
-  // The fields `PlayerState` reads that Mineflayer's physics plugin keeps on the bot (`physics.js:40-45`).
-  Object.assign(bot, { jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0 });
+  Object.assign(bot, { physics: engine, jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0 });
   return () => engine.simulatePlayer(new PlayerState(bot, bot.controlState), world).apply(bot);
 }
 
@@ -160,7 +164,8 @@ export function attachFakePhysics(bot: FakeBot, clock: FakeClock, simulate = fal
   let pendingLook: (() => void) | null = null;
   const sentLook = createSentLook(bot);
   bot.physicsEnabled = true;
-  const step = simulate ? physicsStep(bot) : null;
+  const engineStep = attachFakeEngine(bot);
+  const step = simulate ? engineStep : null;
 
   const tickPhysics = () => {
     if (bot.blockAt(bot.entity.position) == null) return; // `physics.js:82`: the feet's chunk is not loaded
@@ -196,6 +201,7 @@ export function attachFakePhysics(bot: FakeBot, clock: FakeClock, simulate = fal
   // client-fed one (`resumePhysics`, `vehicle-sync.ts`) both come this way (contract boat-get-off-by-shift).
   bot._client.on("position", (packet: PositionPacket) => {
     bot.entity.position.set(packet.x, packet.y, packet.z); // in place, as `pos.set` does: holders see the move
+    bot.entity.velocity.set(0, 0, 0); // an absolute teleport stops the body (`physics.js:388-392`); no packet here is relative
     bot.entity.onGround = false;
     bot._client.write("teleport_confirm", { teleportId: packet.teleportId });
     const sinceDeathMs = diedAtMs === null ? null : clock.now() - diedAtMs;

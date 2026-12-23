@@ -3,7 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 import { type FakeBotOptions, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
-import { movementStep } from "../test-support/navigation.js";
+import { movementStep, observation } from "../test-support/navigation.js";
 import { Diving } from "./diving.js";
 import { MineflayerWorldView } from "./mineflayer/world.js";
 import { MemoryWorld } from "./world/memory-world.js";
@@ -11,7 +11,7 @@ import { createMovementPolicy } from "./movements/policy.js";
 import { exactBlockGoal } from "./goals/index.js";
 import { DIVE_BACKSTOP_TICKS, SWIM_HORIZONTAL_TICKS, admitsDive, swimAscent, swimCellsOf } from "./world/swimming.js";
 import { attachBreathReflex } from "../survival/reflexes/breath.js";
-import type { NavigateOptions, NavigationResult } from "./navigate.js";
+import { NavigationCancelledError, type NavigateOptions, type NavigationResult } from "./navigate.js";
 
 type Kind = "stone" | "air" | "water";
 
@@ -62,6 +62,62 @@ test("a dive declaration and its watcher end on success, cancellation, and excep
   assert.equal(result.status, "stopped");
   assert.equal(diving.active, false);
   assert.equal(diving.backstop(), null);
+  assert.equal(left("physicsTick"), 0);
+});
+
+const doorwayError = "fixture stopped in the doorway Doorway at 1,63,2: still open";
+
+test("a navigate cancelled by its caller in a doorway it opened rethrows the doorway error when its caller asked, not the abort reason", async () => {
+  const { world, bot, left } = fixture();
+  const diving = new Diving(bot, world);
+  const cancel = new AbortController();
+  const options = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 0, y: 61, z: 0 }) };
+  await assert.rejects(diving.run({ ...options, signal: cancel.signal, reportOpenDoorway: true }, async () => {
+    cancel.abort("fixture stopped in the doorway");
+    throw new NavigationCancelledError(doorwayError);
+  }), (error) => error instanceof NavigationCancelledError && error.message === doorwayError);
+  assert.equal(diving.owned, false);
+  assert.equal(left("physicsTick"), 0);
+});
+
+test("a cancel by its caller with no doorway asked for, or a failure other than the doorway, keeps the abort reason and stays a rejection", async () => {
+  const { world, bot, left } = fixture();
+  const diving = new Diving(bot, world);
+  const options = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 0, y: 61, z: 0 }) };
+  // b1: asked, but the route failed on its own: the abort reason is not what it threw.
+  const failedCancel = new AbortController();
+  await assert.rejects(diving.run({ ...options, signal: failedCancel.signal, reportOpenDoorway: true }, async () => {
+    failedCancel.abort("fixture stopped in the doorway");
+    throw new Error("failed physical route");
+  }), (error) => error === "fixture stopped in the doorway");
+  // b2: asked, and the callback throws the signal's own reason (no door was left open).
+  const reasonCancel = new AbortController();
+  await assert.rejects(diving.run({ ...options, signal: reasonCancel.signal, reportOpenDoorway: true }, async () => {
+    reasonCancel.abort("fixture stopped in the doorway");
+    throw reasonCancel.signal.reason;
+  }), (error) => error === "fixture stopped in the doorway");
+  // b3: not asked: the same doorway error is replaced by the abort reason, as before.
+  const notAsked = new AbortController();
+  await assert.rejects(diving.run({ ...options, signal: notAsked.signal }, async () => {
+    notAsked.abort("fixture stopped in the doorway");
+    throw new NavigationCancelledError(doorwayError);
+  }), (error) => error === "fixture stopped in the doorway");
+  assert.equal(diving.owned, false);
+  assert.equal(left("physicsTick"), 0);
+});
+
+test("a dive takeover that is not a cancel by the caller still settles as stopped with the takeover reason", async () => {
+  const { world, bot, left } = fixture();
+  const diving = new Diving(bot, world);
+  const cancel = new AbortController();
+  const options = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 0, y: 61, z: 0 }) };
+  // b4: the caller's signal is not aborted; the dive's own cancel is, so the class is not rethrown.
+  const result = await diving.run({ ...options, signal: cancel.signal, reportOpenDoorway: true }, async () => {
+    diving.cancel("takeover");
+    throw new NavigationCancelledError(doorwayError);
+  });
+  assert.deepEqual(result, { status: "stopped", reason: "takeover", elapsedMs: result.elapsedMs });
+  assert.equal(diving.owned, false);
   assert.equal(left("physicsTick"), 0);
 });
 
@@ -240,8 +296,14 @@ test("a dive that fails five blocks into a roofed tunnel swims back to the air p
     return { status: "completed", elapsedMs: 0 };
   });
   assert.equal(calls.length, 2, "one swim back");
-  const back = calls[1]!.goal as { resolve(observation: unknown): { kind: string } };
+  const back = calls[1]!.goal as ReturnType<typeof exactBlockGoal>;
   assert.ok(back !== calls[0]!.goal);
+  // The swim back goes to the air pocket's cell (feet 60, eyes in air), not the cell above it (feet 61, head in stone).
+  const resolved = back.resolve(observation());
+  const standsAt = (y: number) => resolved.kind === "active" &&
+    resolved.isSatisfied({ feet: { x: 0, y, z: 0 }, remainingScaffolds: 0, overlayId: "" }, world);
+  assert.equal(standsAt(60), true, "the goal is the air pocket's cell");
+  assert.equal(standsAt(61), false, "the cell above the pocket is not the goal");
   assert.equal(bot.entity.position.x, 0.5, "she ends in the air pocket, not inside");
   assert.deepEqual(states, ["released"]);
   assert.equal(left("physicsTick"), 0);

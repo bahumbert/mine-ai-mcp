@@ -278,7 +278,7 @@ function guardedTurn(options: {
       },
     },
     footingRecovery: { needed: false, active: false },
-    perception: { attackerIds: new Set([7]), foes: NO_FOES, read: () => Object.values(bot.entities)
+    perception: { attackerIds: new Set([7]), resolvedIds: new Set<number>(), foes: NO_FOES, read: () => Object.values(bot.entities)
       .filter(entity => entity.id !== bot.entity.id).map(entity => ({ id: entity.id, meleeImminent: true })) },
     policy: { combat: { melee: true, terrain: { dig: false, place: false } } }, settled: () => false, result: (kind: string) => ({ kind }),
     execution: { run: async (_phase: string, effect: () => Promise<void>) => effect() },

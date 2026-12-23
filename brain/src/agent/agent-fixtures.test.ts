@@ -6,7 +6,7 @@ import { ConversationBudget } from "../conversation/controller.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { Heard } from "../inbox.ts";
 import { BodyDown } from "../runtime-client.ts";
-import type { Persona } from "../persona.ts";
+import type { PersonaOverrides } from "../testing-model.ts";
 import { OtherAgents } from "../other-agents.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
@@ -92,7 +92,7 @@ export const TRADE_STEP_HOOKS = {
  * A real step runner and journal without the agent's polling or model loop, with its own body and memory; a step's
  * controller is the work's while it runs. `events` collects the brain's journal; `journal` is also called with each event when given.
  */
-export function stepRunnerFor(runtime: FakeRuntime, persona: Partial<Persona> = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void) {
+export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void) {
   const events: BrainEvent[] = [];
   const options: AgentOptions = { runtime, persona: testPersona(persona), mind,
     otherAgents: others(), log: () => {}, journal: (event) => { events.push(event); journal?.(event); } };
@@ -106,7 +106,7 @@ export function stepRunnerFor(runtime: FakeRuntime, persona: Partial<Persona> = 
 }
 
 /** A running agent (chat handling and work loop) over a fake runtime; stopped when the test ends. */
-export function agentFor(t: { after(fn: () => Promise<void>): void }, runtime: FakeRuntime, persona: Partial<Persona> = {}, options: Partial<AgentOptions> = {}) {
+export function agentFor(t: { after(fn: () => Promise<void>): void }, runtime: FakeRuntime, persona: PersonaOverrides = {}, options: Partial<AgentOptions> = {}) {
   const tiers = scriptedMind();
   const agent = new Agent({ persona: testPersona(persona), runtime, mind: tiers.mind, otherAgents: others("Vex"), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0, ...options });
   const controller = new AbortController();
@@ -124,7 +124,7 @@ export function say(username: string, message: string, addressed = true) {
 }
 
 /** A running agent that also reports its journal. */
-export function journaledAgent(t: { after(fn: () => Promise<void>): void }, runtime: FakeRuntime, persona: Partial<Persona> = {}, options: Partial<AgentOptions> = {}) {
+export function journaledAgent(t: { after(fn: () => Promise<void>): void }, runtime: FakeRuntime, persona: PersonaOverrides = {}, options: Partial<AgentOptions> = {}) {
   const events: BrainEvent[] = [];
   const tiers = scriptedMind();
   const agent = new Agent({ persona: testPersona(persona), runtime, mind: tiers.mind, otherAgents: others(), log: () => undefined, typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0, journal: (event) => events.push(event), ...options });
@@ -138,11 +138,11 @@ export function journaledAgent(t: { after(fn: () => Promise<void>): void }, runt
 }
 
 /** Drive the agent until its observable state changes. */
-export async function clockUntil(clock: FakeClock, condition: () => boolean): Promise<void> {
+export async function clockUntil(clock: FakeClock, condition: () => boolean, maxMs = 10_000): Promise<void> {
   if (condition()) return;
   let cancel = () => {};
   try {
-    await clock.settle(new Promise<void>((resolve) => { cancel = clock.every(() => { if (condition()) resolve(); }, 5); }), 10_000);
+    await clock.settle(new Promise<void>((resolve) => { cancel = clock.every(() => { if (condition()) resolve(); }, 5); }), maxMs);
   } finally { cancel(); }
 }
 
@@ -170,14 +170,14 @@ export function onClock(body: (clock: FakeClock, scope: Scope) => Promise<void>)
 }
 
 /** Run an agent on a mocked clock, stopping it before the clock is disposed. */
-export function clockedAgentFor(clock: FakeClock, runtime: FakeRuntime, persona: Partial<Persona> = {}, options: Partial<AgentOptions> = {}) {
+export function clockedAgentFor(clock: FakeClock, runtime: FakeRuntime, persona: PersonaOverrides = {}, options: Partial<AgentOptions> = {}) {
   let cleanup!: () => Promise<void>;
   const result = agentFor({ after: (fn) => { cleanup = fn; } }, runtime, persona, options);
   return { ...result, stop: () => clock.settle(cleanup(), 10_000) };
 }
 
 /** Run a journaled agent on a mocked clock, stopping it before the clock is disposed. */
-export function clockedJournaledAgent(clock: FakeClock, runtime: FakeRuntime, persona: Partial<Persona> = {}, options: Partial<AgentOptions> = {}) {
+export function clockedJournaledAgent(clock: FakeClock, runtime: FakeRuntime, persona: PersonaOverrides = {}, options: Partial<AgentOptions> = {}) {
   let cleanup!: () => Promise<void>;
   const result = journaledAgent({ after: (fn) => { cleanup = fn; } }, runtime, persona, options);
   return { ...result, stop: () => clock.settle(cleanup(), 10_000) };

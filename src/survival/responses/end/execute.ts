@@ -4,7 +4,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { eatFood } from "../../../actions/eat-food/eat-food.js";
 import {
-  createMovements,
+  createEscapeMovements,
   exactBlockGoal,
   nearXzGoal,
   type Goal,
@@ -407,7 +407,7 @@ export class EndCombat {
   /** Head approach and breath escape share observed body contact. Only a head
    * approach rejects breath cells: escape can begin inside one and must leave. */
   private movements(routeClouds: ReturnType<typeof readDragonBreathHazards> = []): MovementPolicy {
-    const base = createMovements(this.bot, {
+    const base = createEscapeMovements(this.bot, {
       allowParkour: false,
       allowSprinting: false,
       allowDigging: this.policy().combat.terrain.dig,
@@ -491,7 +491,7 @@ export class EndCombat {
         movements,
         signal,
         stopSignal: stop.signal,
-        stepField: null, darkCost: false,
+        stepField: null, darkCost: false, closeLeftOpen: false,
         ...(maximumMs !== undefined ? { timeoutMs: Math.max(1, maximumMs) } : {}),
       });
       signal.throwIfAborted();

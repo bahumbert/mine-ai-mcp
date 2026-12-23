@@ -22,7 +22,11 @@ export interface FightEvents {
   fightEnded(record: FightEndedRecord): void;
 }
 
-/** The writers of one bot's fight rows; a failed write is lost and logged once, never thrown into the fight (`observed-write.ts`). */
+/**
+ * The writers of one bot's fight rows; a failed write is lost and logged once, never thrown into the fight: a row the
+ * event schema refuses by the guard here (`observed-write.ts`), a row the store cannot write by the store's own post
+ * (`SqlBotData.post`).
+ */
 export function createFightEvents(data: SqlBotData, botName: string): FightEvents {
   const guarded = guardObservedWrite("fight-events");
   return {

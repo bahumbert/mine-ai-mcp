@@ -17,7 +17,7 @@ function playerMessage(
   };
 }
 
-test("notification policy selects only incoming messages beyond this bot's cursor", (t) => {
+test("notification policy selects only incoming messages beyond this bot's cursor", async (t) => {
   const data = temporaryBotData();
   t.after(() => data.close());
 
@@ -28,26 +28,26 @@ test("notification policy selects only incoming messages beyond this bot's curso
   recordEvent(data, "collector", playerMessage("third"));
   recordEvent(data, "collector", playerMessage("a summary long enough to require a deliberately visible truncation"));
 
-  assert.deepEqual(readNotificationSummary(data, "collector"), {
+  assert.deepEqual(await readNotificationSummary(data, "collector"), {
     unreadCount: 4,
     recentPreview: ["second", "third", "a summary long enough to require a delib..."],
     hint: "Use read_recent_events to read and advance through recent events.",
   });
-  assert.deepEqual(readNotificationSummary(data, "builder"), {
+  assert.deepEqual(await readNotificationSummary(data, "builder"), {
     unreadCount: 1,
     recentPreview: ["not for collector"],
     hint: "Use read_recent_events to read and advance through recent events.",
   });
 });
 
-test("reads all event directions oldest-first and advances the cursor atomically", (t) => {
+test("reads all event directions oldest-first and advances the cursor atomically", async (t) => {
   const data = temporaryBotData();
   t.after(() => data.close());
   recordEvent(data, "collector", playerMessage("first"));
   recordEvent(data, "collector", playerMessage("collector replied", "collector", "outgoing"));
   recordEvent(data, "collector", playerMessage("third"));
 
-  assert.deepEqual(readRecentEvents(data, "collector", 2), {
+  assert.deepEqual(await readRecentEvents(data, "collector", 2), {
     events: [
       {
         eventId: 1,
@@ -81,7 +81,7 @@ test("reads all event directions oldest-first and advances the cursor atomically
     readThroughEventId: 2,
     remainingEventCount: 1,
   });
-  assert.deepEqual(readNotificationSummary(data, "collector").recentPreview, ["third"]);
+  assert.deepEqual((await readNotificationSummary(data, "collector")).recentPreview, ["third"]);
 
   data.transaction((database) => {
     database.exec(`
@@ -92,11 +92,11 @@ test("reads all event directions oldest-first and advances the cursor atomically
       END
     `);
   });
-  assert.throws(() => readRecentEvents(data, "collector", 1), /cursor refused/);
-  assert.deepEqual(readNotificationSummary(data, "collector").recentPreview, ["third"]);
+  await assert.rejects(readRecentEvents(data, "collector", 1), /cursor refused/);
+  assert.deepEqual((await readNotificationSummary(data, "collector")).recentPreview, ["third"]);
 
   data.transaction((database) => database.exec("DROP TRIGGER refuse_event_cursor"));
-  assert.deepEqual(readRecentEvents(data, "collector", 100), {
+  assert.deepEqual(await readRecentEvents(data, "collector", 100), {
     events: [
       {
         eventId: 3,
@@ -116,29 +116,68 @@ test("reads all event directions oldest-first and advances the cursor atomically
     readThroughEventId: 3,
     remainingEventCount: 0,
   });
-  assert.deepEqual(readRecentEvents(data, "collector", 100), {
+  assert.deepEqual(await readRecentEvents(data, "collector", 100), {
     events: [],
     readThroughEventId: 3,
     remainingEventCount: 0,
   });
-  assert.deepEqual(readNotificationSummary(data, "collector"), { unreadCount: 0 });
+  assert.deepEqual(await readNotificationSummary(data, "collector"), { unreadCount: 0 });
+});
+
+test("two overlapping reads each see the events once and the cursor ends at the last id", async (t) => {
+  const data = temporaryBotData();
+  t.after(() => data.close());
+  recordEvent(data, "collector", playerMessage("first"));
+  recordEvent(data, "collector", playerMessage("second"));
+  recordEvent(data, "collector", playerMessage("third"));
+
+  const [left, right] = await Promise.all([
+    readRecentEvents(data, "collector", 100),
+    readRecentEvents(data, "collector", 100),
+  ]);
+  const seen = [...left.events, ...right.events].map((event) => event.eventId).sort((a, b) => a - b);
+
+  assert.deepEqual(seen, [1, 2, 3], "each event is returned to exactly one read");
+  assert.equal(left.readThroughEventId, 3);
+  assert.equal(right.readThroughEventId, 3);
+  assert.deepEqual(await readNotificationSummary(data, "collector"), { unreadCount: 0 });
+});
+
+test("a page that fails to parse rejects the read and moves no cursor", async (t) => {
+  const data = temporaryBotData();
+  t.after(() => data.close());
+  recordEvent(data, "collector", playerMessage("readable"));
+  data.transaction((database) =>
+    database.exec(`
+      INSERT INTO events (bot_id, event_type, observed_at, summary, payload_json)
+      VALUES ('collector', 'player_message', '2026-08-23T00:00:00.000Z', 'stored wrong', '{"unexpected":true}')
+    `),
+  );
+
+  await assert.rejects(readRecentEvents(data, "collector", 100));
+  assert.deepEqual(await data.query("SELECT read_through_event_id FROM event_read_state WHERE bot_id = 'collector'"), []);
+
+  const firstOnly = await readRecentEvents(data, "collector", 1);
+  assert.deepEqual(firstOnly.events.map((event) => event.eventId), [1], "the cursor still stood before the readable event");
+  assert.equal(firstOnly.readThroughEventId, 1);
 });
 
 /** A store on disk that this test writes, closes, and reopens under the same identity. */
 
-test("events and their cursors survive a restart, including one predating the event-reader table name", (t) => {
+test("events and their cursors survive a restart, including one predating the event-reader table name", async (t) => {
   const storage = persistentBotData(t);
   const open = () => storage.open("world");
   const first = open();
   recordEvent(first, "collector", playerMessage("persisted"));
-  readRecentEvents(first, "collector", 50);
+  await readRecentEvents(first, "collector", 50);
   first.close();
 
   const reopened = open();
-  assert.deepEqual(readNotificationSummary(reopened, "collector"), { unreadCount: 0 });
-  const next = recordEvent(reopened, "collector", playerMessage("after restart"));
-  assert.equal(next.eventId, 2, "event ids continue rather than restart");
-  assert.deepEqual(readNotificationSummary(reopened, "collector").recentPreview, ["after restart"]);
+  assert.deepEqual(await readNotificationSummary(reopened, "collector"), { unreadCount: 0 });
+  recordEvent(reopened, "collector", playerMessage("after restart"));
+  const [latest] = await reopened.query("SELECT MAX(event_id) AS id FROM events");
+  assert.equal(latest?.id, 2, "event ids continue rather than restart");
+  assert.deepEqual((await readNotificationSummary(reopened, "collector")).recentPreview, ["after restart"]);
   reopened.close();
 
   const migration = persistentBotData(t);
@@ -146,7 +185,7 @@ test("events and their cursors survive a restart, including one predating the ev
   const beforeRename = openOld();
   recordEvent(beforeRename, "collector", playerMessage("already read"));
   recordEvent(beforeRename, "collector", playerMessage("still unread"));
-  readRecentEvents(beforeRename, "collector", 1);
+  await readRecentEvents(beforeRename, "collector", 1);
   // A file of today has no user_version: version 1 (the baseline step) is what renames the table back.
   beforeRename.transaction((database) =>
     database.exec("PRAGMA user_version = 0; ALTER TABLE event_read_state RENAME TO notification_state"),
@@ -154,7 +193,7 @@ test("events and their cursors survive a restart, including one predating the ev
   beforeRename.close();
 
   const migrated = openOld();
-  assert.deepEqual(readNotificationSummary(migrated, "collector").recentPreview, ["still unread"]);
+  assert.deepEqual((await readNotificationSummary(migrated, "collector")).recentPreview, ["still unread"]);
   assert.deepEqual(
     migrated.read("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE '%read_state' ORDER BY name"),
     [{ name: "event_read_state" }],

@@ -15,6 +15,7 @@ import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { BLOCK_REACH, FACE_VECTORS, type LookMeeting, lookDirection, lookMeeting } from "./fake-bot-look.js";
 import { type FakeInventory, itemOf } from "./fake-inventory.js";
+import { replaceOneOfStack } from "./fake-inventory-replace.js";
 import type { FakeWorld } from "./fake-world.js";
 
 const WATER_BUCKET = "water_bucket";
@@ -52,24 +53,11 @@ function pour(bot: Bot, parts: BucketParts, held: Item, eye: Vec3, direction: Ve
   parts.world.setCell(cell, { name: "water", properties: { level: 0 } });
 }
 
-/** The first hotbar slot with nothing in it, then the first of the main inventory; null when the inventory is full. */
-function firstFreeSlot(inventory: FakeInventory): number | null {
-  return inventory.firstEmptyHotbarSlot() ?? inventory.firstEmptyInventorySlot();
-}
-
 /** An empty bucket used: the source the look meets is taken, and the bucket (or one of the stack) is a water bucket. */
 function fill(bot: Bot, parts: BucketParts, held: Item, meeting: LookMeeting | null): void {
   if (meeting === null || meeting.surface === null) return;
   const cell = new Vec3(Math.floor(meeting.point.x), Math.floor(meeting.point.y), Math.floor(meeting.point.z));
-  const filled = itemOf(bot.registry, WATER_BUCKET, 1);
-  if (bot.game.gameMode !== "creative") {
-    if (held.count === 1) setSlot(parts.inventory, held.slot, filled);
-    else {
-      setSlot(parts.inventory, held.slot, itemOf(bot.registry, EMPTY_BUCKET, held.count - 1));
-      const free = firstFreeSlot(parts.inventory);
-      if (free !== null) setSlot(parts.inventory, free, filled);
-    }
-  }
+  if (bot.game.gameMode !== "creative") replaceOneOfStack(bot, parts.inventory, held, itemOf(bot.registry, WATER_BUCKET, 1));
   parts.world.setCell(cell, "air");
 }
 

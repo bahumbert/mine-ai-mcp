@@ -152,7 +152,9 @@ function judgeRemembered(scan: Scan, remembered: readonly StoredSign[], judged: 
 
 /** One scan: the nearest known signs read and judged, then the remembered ones near the bot checked. */
 function scanSigns(bot: Bot, memory: SignMemory, settings: SignSettings, at: Date): SignScanReport {
-  memory.refresh();
+  // The rows another writer changed (read_signs, place_sign, another host of a shared file) are asked for on the
+  // store: this scan judges against the rows as they are, and the next one against the reloaded ones.
+  void memory.refresh();
   const dimension = bot.game.dimension;
   const claims = new Map(memory.claims().filter((claim) => claim.dimension === dimension).map((claim) => [signKey(dimension, claim.sign), claim]));
   const scan: Scan = { bot, memory, settings, dimension, at, claims, report: { read: 0, written: 0, forgotten: 0, claims: 0, ms: 0 } };

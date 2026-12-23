@@ -1,0 +1,35 @@
+template: ../../templates/flat-single-action.yaml
+name: off-a-block-in-a-field
+tags: [regression]
+description: >-
+  Review 2026-12-22 l6d s13 B2. A hay bale stands in the middle of a 9 x 9 farmland field (x -4..4, z -4..4, on the floor
+  y -61) inside another owner's region. The Actor walks onto the bale, then is asked to walk out to x 7. A step up from
+  farmland onto the bale is offered; every way down lands on farmland, which a route refuses. The walk takes one such
+  landing as its last resort, keeps the bale and says it came down on farmland. Red before the fix: the walk out is
+  refused with "no path found".
+reset:
+  - "fill -8 -61 -8 10 -55 8 air"
+setup:
+  - "difficulty peaceful"
+  - "fill -4 -61 -4 4 -61 4 farmland[moisture=7]"
+  - "setblock 0 -61 0 dirt"
+  - "setblock 0 -60 0 hay_block"
+geometry:
+  - fill: { block: stone, from: [-7, -61, -7], to: [9, -61, 7] }
+players:
+  - name: Actor
+    pos: [7.5, -60, 0.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/off-a-block-in-a-field.ts]
+params:
+  post: [0, -60, 0]
+  out: [7, -60, 0]
+  region_from: [-5, -62, -5]
+  region_to: [5, -55, 5]
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }

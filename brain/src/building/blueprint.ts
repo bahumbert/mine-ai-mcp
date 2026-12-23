@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
+import type { Plot } from "../land/plots.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { groupEntryOf, supportGroups, type SupportGroup } from "./support.ts";
 
@@ -211,6 +212,22 @@ function worldSpot(cell: Position, anchor: Position, at: Position, facing: Facin
   return { x: at.x + dx, y: at.y + cell.y - anchor.y, z: at.z + dz };
 }
 
+/** Whether the cell at `x,y,z` is read as air, with the cell above it too: a chest fits there. */
+function isOpenColumn(area: BlockArea, spot: Position): boolean {
+  return area.blocks.get(areaKey(spot.x, spot.y, spot.z)) === "air" && area.blocks.get(areaKey(spot.x, spot.y + 1, spot.z)) === "air";
+}
+
+/** Whether the cell at `x,y,z` holds a block the game data calls solid (grass, stone): a chest can stand on it. */
+function solidAt(area: BlockArea, x: number, y: number, z: number): boolean {
+  const block = area.blocks.get(areaKey(x, y, z));
+  return block !== undefined && area.kinds[block]?.solid === true;
+}
+
+/** Whether `spot` touches a `taken` cell along a side (a chest beside a chest is a double chest). */
+function isBesideTaken(spot: Position, taken: readonly Position[]): boolean {
+  return taken.some((other) => other.y === spot.y && Math.abs(other.x - spot.x) + Math.abs(other.z - spot.z) <= 1);
+}
+
 /**
  * Where a home's chest may go (spec D1a), in the world frame `placeBlueprint` uses: the blueprint's `air` cells at the
  * door's height, strictly inside its walls (never the doorstep outside), minus the cell in front of the door inside.
@@ -226,10 +243,40 @@ export function chestSpots(blueprint: Blueprint, door: Position, facing: Facing,
   const spots = inside
     .map((cell) => worldSpot(cell, anchor, door, facing))
     .filter((spot) => spot.x !== inFront.x || spot.z !== inFront.z)
-    .filter((spot) => area.blocks.get(areaKey(spot.x, spot.y, spot.z)) === "air" && area.blocks.get(areaKey(spot.x, spot.y + 1, spot.z)) === "air")
-    .filter((spot) => !taken.some((other) => other.y === spot.y && Math.abs(other.x - spot.x) + Math.abs(other.z - spot.z) <= 1));
+    .filter((spot) => isOpenColumn(area, spot))
+    .filter((spot) => !isBesideTaken(spot, taken));
   const distance = (spot: Position) => (spot.x - door.x) ** 2 + (spot.z - door.z) ** 2;
   return spots.sort((a, b) => distance(b) - distance(a) || a.x - b.x || a.z - b.z);
+}
+
+/**
+ * Where a chest may go beside the house (w3 Task 15), when the inside has none left: the cells at the door's height one
+ * cell outside the walls (the ring round the footprint), inside the home `plot`, with air at the cell and above it and
+ * ground below. Never the door's 3 x 3 columns (the three cells in front of the door, as the runtime's placing rule
+ * refuses them), nor a cell beside a `taken` chest. Nearest the door first, then x, then z.
+ */
+export function besideHouseSpots(blueprint: Blueprint, door: Position, facing: Facing, plot: Plot, taken: readonly Position[], area: BlockArea): Position[] {
+  const anchor = blueprint.cells.find((cell) => cell.role === "door");
+  if (anchor === undefined) throw new Error(`${blueprint.name} has no door`);
+  // The footprint is the walls' span on the door's row: its solid cells (the doorstep's air is no wall; the size counts the eaves too).
+  const row = blueprint.cells.filter((cell) => cell.y === anchor.y && cell.role !== "air");
+  const [x0, x1] = [Math.min(...row.map((cell) => cell.x)), Math.max(...row.map((cell) => cell.x))];
+  const [z0, z1] = [Math.min(...row.map((cell) => cell.z)), Math.max(...row.map((cell) => cell.z))];
+  const ring: Position[] = [];
+  for (let x = x0 - 1; x <= x1 + 1; x += 1) {
+    for (let z = z0 - 1; z <= z1 + 1; z += 1) {
+      const onRing = x === x0 - 1 || x === x1 + 1 || z === z0 - 1 || z === z1 + 1;
+      if (onRing) ring.push(worldSpot({ x, y: anchor.y, z }, anchor, door, facing));
+    }
+  }
+  const spots = ring
+    .filter((spot) => Math.abs(spot.x - door.x) > 1 || Math.abs(spot.z - door.z) > 1)
+    .filter((spot) => spot.x >= plot.min.x && spot.x <= plot.max.x && spot.z >= plot.min.z && spot.z <= plot.max.z)
+    .filter((spot) => isOpenColumn(area, spot))
+    .filter((spot) => solidAt(area, spot.x, spot.y - 1, spot.z))
+    .filter((spot) => !isBesideTaken(spot, taken));
+  const distance = (spot: Position) => (spot.x - door.x) ** 2 + (spot.z - door.z) ** 2;
+  return spots.sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z);
 }
 
 export interface MaterialCount {

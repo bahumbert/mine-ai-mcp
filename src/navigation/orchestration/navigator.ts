@@ -9,6 +9,8 @@ import type { SupportedWalkGuard } from "../execution/movement-controller.js";
 import { ExpectedMutationLedger } from "../execution/mutations.js";
 import type { Goal } from "../goals/goal.js";
 import { FailedEdges } from "./failed-edges.js";
+import { LeftOpenPassages } from "../execution/left-open-passages.js";
+import { OpenedPassages, leftPassage, type LeftGate } from "../execution/opened-passages.js";
 import { createMovementCatalogue, type MovementCatalogue } from "../movements/catalogue.js";
 import type { MovementPolicy } from "../movements/policy.js";
 import type { SearchLimits } from "../search/search-result.js";
@@ -56,8 +58,8 @@ export interface NavigationRequest {
    * Synchronous, with no wait, deadline or ownership: an observation, never a decision. Omitted, nothing changes.
    */
   readonly onSearchSettled?: (search: NavigationSearchSettled) => void;
-  /** Told the cell of each break the server confirmed for this run, once, including a pinned body's ceiling break. Synchronous; omitted, nothing changes. */
-  readonly onBreakConfirmed?: (cell: BlockPosition) => void;
+  /** Told the cell and the state id it had of each break the server confirmed for this run, once, including a pinned body's ceiling break. Synchronous; omitted, nothing changes. */
+  readonly onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void;
   /**
    * Starts the run as an escape: the bot's style rule against digging straight down is set aside from the first
    * search (every safety rule stays), for a caller that knows the bot is pinned. Without it, a run sets the rule aside
@@ -65,8 +67,9 @@ export interface NavigationRequest {
    */
   readonly escape?: boolean;
   /**
-   * After an escape's ordinary searches fail, admit one surviving dry fall per segment unless disabled. A function is read
-   * when the retry would arm, so a caller can decide from the state its first searches left.
+   * The run's costly last resorts: after an escape's ordinary searches fail, one surviving dry fall per segment, and beside
+   * farmland one landing on it, unless disabled. A function is read when one would arm, so a caller can decide from the
+   * state its first searches left.
    */
   readonly hurtingDropRetry?: boolean | (() => boolean);
   /** Stops the run; the abort reason becomes the stopped outcome's reason. */
@@ -94,6 +97,12 @@ export interface NavigationRequest {
   readonly darkCost?: false | undefined;
   /** Told of each block this run's route placed (scaffold) once the world confirmed it, with its block state; also of a placement whose click went out when the run was cut (the block may stand, or not: the caller digs what it finds). */
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
+  /**
+   * `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself: the run takes none
+   * of them, and still hands back the doors it opens. Absent, the run closes each one it can before its first step, and forgets
+   * the ones it cannot.
+   */
+  readonly closeLeftOpen?: false;
 }
 
 export interface NavigationHandle {
@@ -123,6 +132,15 @@ export interface Navigator {
    * ends outside navigation, and a run never learns who holds it.
    */
   setRouteAdmissionProvider(provider: RouteAdmissionProvider | null): void;
+  /**
+   * Gates opened outside navigation that the caller leaves open: the next run closes them as it closes a gate a run left open.
+   * A gate whose use has no answer yet is named `unanswered` and waited for (`leftPassage` says which are kept). Returns how many were kept.
+   */
+  keepLeftOpen(gates: readonly LeftGate[]): number;
+  /** Whether a use of the gate at `position`, in the bot's dimension, still waits for its answer, counted on the server's ticks: send no second one. */
+  awaitsUse(position: BlockPosition): boolean;
+  /** Forgets the answered uses of the gate at `position` (`OpenedPassages.settle`): called right before a new use of it goes out. */
+  settle(position: BlockPosition): void;
   readonly active: NavigationStatus | null;
   cancelActive(reason?: string): void;
   terminateActive(reason: string): void;
@@ -138,6 +156,8 @@ interface SharedRunState {
   readonly catalogue: MovementCatalogue;
   readonly ledger: ExpectedMutationLedger;
   readonly failedEdges: FailedEdges;
+  /** The doors each finished run left open, which the next run of this bot closes before its first step. */
+  readonly leftOpen: LeftOpenPassages;
   readonly telemetry: TelemetrySink;
   readonly stepFieldProvider: StepFieldProvider | null;
   /** Read through this each time: a provider registered after a run starts still reaches its next commit. */
@@ -159,9 +179,19 @@ function createRunContext(
   request: NavigationRequest,
   runId: string,
   control: AbortController,
-): { readonly context: RunContext; readonly revoke: () => void } {
+): { readonly context: RunContext; readonly revoke: () => void; readonly passages: OpenedPassages } {
   const scoped = createRunScopedBot(dependencies.bot);
+  // Built here, not by the run, so the navigator keeps the same registry to hand its open gates on when the run is abandoned.
+  // A run that asks not to close inherited gates takes none of them, but still hands back the gates it opens (a flee or a fight never stops for one).
+  const passages = new OpenedPassages(
+    dependencies.world,
+    dependencies.bot.observe().dimension,
+    shared.leftOpen,
+    request.closeLeftOpen !== false,
+    () => dependencies.bot.worldAge?.(),
+  );
   const context: RunContext = {
+    passages,
     runId,
     world: dependencies.world,
     bot: scoped.bot,
@@ -178,7 +208,44 @@ function createRunContext(
     stepField: request.stepField === null ? null : shared.stepFieldProvider,
     routeAdmission: composeRouteAdmission(shared.routeAdmission, request.routeAdmission),
   };
-  return { context, revoke: scoped.revoke };
+  return { context, revoke: scoped.revoke, passages };
+}
+
+/** The one run holding admission: it, its own stop, the withdrawal of its view of the bot, and the doors it opened. */
+type ActiveRun = {
+  readonly run: NavigationRun;
+  readonly control: AbortController;
+  readonly revoke: () => void;
+  readonly passages: OpenedPassages;
+};
+
+/** Keeps the gates a caller left open, as the navigator's own leftover doors (`leftPassage`: which of them). */
+function keepLeftOpenGates(
+  dependencies: { readonly world: WorldView; readonly bot: NavigationBot },
+  leftOpen: LeftOpenPassages,
+  gates: readonly LeftGate[],
+): number {
+  const kept = gates.flatMap((gate) => leftPassage(dependencies.world, gate, () => dependencies.bot.worldAge?.()) ?? []);
+  const dimension = dependencies.bot.observe().dimension;
+  leftOpen.keep(kept.map((entry) => ({ ...entry, dimension })));
+  return kept.length;
+}
+
+/**
+ * What a sender of a gate use outside a run asks of the navigator. Both are answered in the bot's dimension: by the run holding admission for its
+ * own gates, else by an instance that takes none from the registry.
+ */
+function outsideUses(
+  dependencies: { readonly world: WorldView; readonly bot: NavigationBot },
+  leftOpen: LeftOpenPassages,
+  running: () => OpenedPassages | undefined,
+): Pick<Navigator, "awaitsUse" | "settle"> {
+  const passages = (): OpenedPassages => {
+    const dimension = dependencies.bot.observe().dimension;
+    const own = running();
+    return own?.dimension === dimension ? own : new OpenedPassages(dependencies.world, dimension, leftOpen, false, () => dependencies.bot.worldAge?.());
+  };
+  return { awaitsUse: (position) => passages().awaitsUse(position), settle: (position) => passages().settle(position) };
 }
 
 export function createNavigator(dependencies: {
@@ -190,13 +257,15 @@ export function createNavigator(dependencies: {
   /** The monotonic clock the failed-edge memory expires by; tests move it. */
   readonly now?: () => number;
 }): Navigator {
-  /** The one run holding admission: it, its own stop, and the withdrawal of its view of the bot. */
-  let active: { readonly run: NavigationRun; readonly control: AbortController; readonly revoke: () => void } | undefined;
+  let active: ActiveRun | undefined;
   let activeStatus: NavigationStatus | null = null;
   let sequence = 0;
   const ledger = new ExpectedMutationLedger();
   // One memory per navigator, which is one per bot: what one bot's routes failed on is not another's to avoid.
   const failedEdges = new FailedEdges(dependencies.now);
+  // One set of open doors per navigator too: the gates a finished run left open are the next run's to close.
+  const leftOpen = new LeftOpenPassages();
+  const handOff = (passages: OpenedPassages) => passages.handOff(dependencies.bot.observe());
   const catalogue = dependencies.catalogue ?? createMovementCatalogue();
   const telemetry = dependencies.telemetry ?? silentTelemetry;
   const createId = dependencies.createId ?? (() => `navigation-${Date.now()}-${++sequence}`);
@@ -212,19 +281,16 @@ export function createNavigator(dependencies: {
     setRouteAdmissionProvider(provider) {
       routeAdmissionProvider = provider;
     },
+    keepLeftOpen: (gates) => keepLeftOpenGates(dependencies, leftOpen, gates),
+    ...outsideUses(dependencies, leftOpen, () => active?.passages),
     startRun(request: NavigationRequest): NavigationAdmission {
       if (active) return { kind: "busy", activeRunId: active.run.context.runId };
       const runId = createId();
       // The navigator's own stop, composed with the caller's: the run sees one
       // signal and never learns who aborted it.
       const control = new AbortController();
-      const { context, revoke } = createRunContext(
-        dependencies,
-        { catalogue, ledger, failedEdges, telemetry, stepFieldProvider, routeAdmission: () => routeAdmissionProvider?.() ?? null },
-        request,
-        runId,
-        control,
-      );
+      const shared = { catalogue, ledger, failedEdges, leftOpen, telemetry, stepFieldProvider, routeAdmission: () => routeAdmissionProvider?.() ?? null };
+      const { context, revoke, passages } = createRunContext(dependencies, shared, request, runId, control);
       const run = new NavigationRun({
         context,
         request,
@@ -235,8 +301,10 @@ export function createNavigator(dependencies: {
           if (active?.run === run) active = undefined;
         },
       });
-      active = { run, control, revoke };
+      active = { run, control, revoke, passages };
       const outcome = run.execute();
+      // Once the outcome is decided and cleanup has run, the doors it left open go to the next run of this bot.
+      void outcome.then(() => handOff(passages), () => handOff(passages));
       return { kind: "started", handle: { runId, outcome, cancel: (reason = "cancelled") => control.abort(reason) } };
     },
     cancelActive(reason = "cancelled") {
@@ -251,6 +319,7 @@ export function createNavigator(dependencies: {
       active?.run.terminate();
       try {
         // Before admission is freed: the old run's holds go and its later writes become no-ops, so the next run's body is its own.
+        if (active) handOff(active.passages);
         active?.revoke();
       } finally {
         active = undefined;

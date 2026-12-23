@@ -23,8 +23,9 @@ function horizontalBoxDistance(region: ProtectedRegion, center: BlockCorner): nu
 }
 
 /** A peer's id belongs to another bot's file, so it is listed as null: only an own id may be released here. */
-function listedRegion(region: ProtectedRegion): ListedProtectedRegion {
-  const { regionId, dimension, min, max, owner, label, heldBy, peer } = region;
+function listedRegion(region: ProtectedRegion, self: string): ListedProtectedRegion {
+  // A region with no `heldBy` or `peer` is one this bot stored (`ProtectedRegion`).
+  const { regionId, dimension, min, max, owner, label, heldBy = self, peer = false } = region;
   return { regionId: peer ? null : regionId, dimension, min: { ...min }, max: { ...max }, owner, label, heldBy, peer };
 }
 
@@ -45,7 +46,7 @@ export function viewProtectedRegions(bot: Bot, request: ViewProtectedRegionsRequ
     .sort((left, right) => left.distance - right.distance || Number(left.region.peer) - Number(right.region.peer));
   return {
     status: "succeeded",
-    regions: near.slice(0, VIEW_PROTECTED_REGIONS_LIMIT).map(({ region }) => listedRegion(region)),
+    regions: near.slice(0, VIEW_PROTECTED_REGIONS_LIMIT).map(({ region }) => listedRegion(region, bot.username)),
     truncated: near.length > VIEW_PROTECTED_REGIONS_LIMIT,
   };
 }

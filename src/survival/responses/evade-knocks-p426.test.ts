@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getEventListeners } from "node:events";
+import { Vec3 } from "vec3";
 import { ActionRunner } from "../../session/action-runner.js";
 import { engagingCombat, unexpectedEngage } from "../../test-support/combat.js";
 import { ReflexDriver } from "../control/driver.js";
@@ -16,7 +17,7 @@ import { flush } from "../../test-support/fake-bot/index.js";
 import { observation } from "../../test-support/navigation.js";
 import { FootingRecovery } from "./footing.js";
 import { evade } from "./evade.js";
-import { leavesNothing, NAVIGATION_TIMEOUT, reachFixture } from "./evade-fixture.test.js";
+import { abortedOrStopped, leavesNothing, NAVIGATION_TIMEOUT, reachFixture } from "./evade-fixture.test.js";
 
 /** Use the shared bot's real pending-impulse detector; only recovery outcomes are injected in exit tests. */
 function knockedFixture(rate = 20, shield = false, cover = false) {
@@ -208,6 +209,94 @@ test("stopped physics ends the real footing wait within its own wall bound", asy
   assert.ok(result.elapsedMs < 45_000, "the recovery's stopped-physics bound wins the evade wall");
   assert.ok(result.result.reason.includes("footing recovery failed"));
   assert.equal(f.footingClaim.owned(), false);
+  await clean();
+});
+
+const SEA = { stateId: 2, traits: { empty: true, liquid: "water", liquidSource: true, safeToBreak: false } } as const;
+
+/** A sea (water at y 64, x -40..80) beside a stone shore from z 8: the body is wet while its feet cell is water, as the physics sets it. */
+function seaBesideShore(f: ReturnType<typeof knockedFixture>) {
+  const { world } = f.navigation;
+  for (let x = -40; x <= 80; x++) for (let z = -2; z <= 12; z++) {
+    if (z >= 3) world.load({ x, y: 63, z }, { stateId: 1 });
+    world.load({ x, y: 64, z }, z >= 8 ? { stateId: 0 } : SEA);
+    world.load({ x, y: 65, z }, { stateId: 0 });
+    world.load({ x, y: 66, z }, { stateId: 0 });
+  }
+  return () => {
+    const at = f.bot.entity.position.floored();
+    const block = world.blockAt(at.x, at.y, at.z);
+    return block.kind === "loaded" && block.traits.liquid === "water";
+  };
+}
+
+for (const rate of [20, 10]) test(`a knock whose footing recovery ends with the body in water is a landing: the flight swims on to the shore at ${rate} tps`, async () => {
+  const f = knockedFixture(rate);
+  using _timers = f.clock.install();
+  using _recovery = f.footingRecovery;
+  const clean = leavesNothing(f);
+  const wet = seaBesideShore(f);
+  const recover = f.footingRecovery.recover;
+  const verdicts: ("landed" | "failed")[] = [];
+  f.footingRecovery.recover = async (signal, guard) => {
+    Object.assign(f.bot.entity, { isInWater: wet(), onGround: false });
+    verdicts.push(await recover(signal, guard));
+    return verdicts.at(-1)!;
+  };
+  let routes = 0;
+  f.navigation.navigate = async ({ stopSignal }) => {
+    if (++routes === 1) {
+      await abortedOrStopped(stopSignal);
+      return { status: "stopped", reason: "stopped", elapsedMs: 0 };
+    }
+    f.bot.entity.position = new Vec3(60.5, 64, 8.5);
+    Object.assign(f.bot.entity, { isInWater: wet(), onGround: true });
+    return { status: "completed", elapsedMs: 0 };
+  };
+  const start = f.server.gameTime;
+  let knocked = false;
+  const stop = f.server.onTick(() => {
+    if (!knocked && f.server.gameTime - start >= 100) { knocked = true; f.knock(); }
+  });
+  const result = await f.run();
+  stop();
+  assert.deepEqual(verdicts, ["failed"], "the recovery's own verdict for a body that entered fluid");
+  assert.equal(result.knocks, 1);
+  assert.equal(routes, 2, "the flight routes again from the water and ends on the shore");
+  assert.equal(Reflect.get(f.bot.entity, "isInWater"), false);
+  assert.equal(result.result.kind, "separated", result.result.kind === "exhausted" ? result.result.reason : "");
+  assert.ok(result.elapsedTicks! < 300, `the flight ended on its separation, not its clock: ${result.elapsedTicks}`);
+  assert.equal(f.footingClaim.owned(), false);
+  f.stopPursuit();
+  await clean();
+});
+
+test("a failed bucket save with the body in water is no landing: the flight ends with its footing failure", async () => {
+  const f = knockedFixture();
+  using _timers = f.clock.install();
+  using _recovery = f.footingRecovery;
+  const clean = leavesNothing(f);
+  let recoveries = 0;
+  f.footingRecovery.recover = async () => {
+    // The fake leaves its impulse pending, as an unrecovered body would: a flight that went on would only recover again.
+    if (++recoveries > 2) throw new Error("recovered again");
+    Object.assign(f.bot.entity, { isInWater: true });
+    return "failed";
+  };
+  // `#recoverWater` records its evidence; an impulse that entered fluid never does.
+  f.footingRecovery.snapshot = () => ({ phase: "failed", support: { x: 0, y: 63, z: 0 }, impulse: { x: 0, y: 0, z: 0 },
+    startedAt: 0, placement: null, water: {} as never });
+  f.navigation.navigate = async ({ stopSignal }) => {
+    await abortedOrStopped(stopSignal);
+    return { status: "stopped", reason: "stopped", elapsedMs: 0 };
+  };
+  f.clock.after(100, f.knock);
+  const result = await f.run();
+  assert.equal(result.result.kind, "exhausted");
+  assert.equal(recoveries, 1, "the failure ends the flight at once");
+  assert.ok(result.result.reason.includes("footing recovery failed"), result.result.reason);
+  assert.equal(f.footingClaim.owned(), false);
+  f.stopPursuit();
   await clean();
 });
 

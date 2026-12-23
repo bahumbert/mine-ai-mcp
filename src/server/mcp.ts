@@ -13,9 +13,10 @@ import { DEBUG_EXECUTE_JAVASCRIPT } from "../actions/debug-execute-javascript/co
 import type { Action, ActionOutput, ActionResult, RuntimeFailure } from "../actions/index.js";
 import { VIEW_STATUS } from "../actions/view-status/contract.js";
 import type { ActionRequestInput, ActionResponseInput } from "../bot-data/action-call-log.js";
+import { notStarted } from "../bot-data/bot-data-worker-lost.js";
 import { notificationSummarySchema, type NotificationSummary } from "../bot-data/event-log.js";
 import type { ActionRunner } from "../session/action-runner.js";
-import { formatNotifications } from "./notifications.js";
+import { formatNotifications, notificationsAfterCall } from "./notifications.js";
 import type { SurvivalStatus } from "../survival/evidence/contract.js";
 import { formatSurvivalStatus } from "../survival/evidence/format.js";
 import type { AsyncActions } from "../session/async-actions.js";
@@ -65,9 +66,9 @@ interface ActionRuntime {
   readonly asyncActions?: AsyncActions;
   readonly actions: readonly Action[];
   readonly run: ActionRunner["run"];
-  readonly notificationSummary: () => NotificationSummary;
-  readonly recordActionRequest: (request: ActionRequestInput) => number;
-  readonly recordActionResponse: (response: ActionResponseInput) => void;
+  readonly notificationSummary: () => Promise<NotificationSummary>;
+  readonly recordActionRequest: (request: ActionRequestInput) => Promise<number>;
+  readonly recordActionResponse: (response: ActionResponseInput) => Promise<void>;
 }
 
 function isRuntimeFailure(result: ActionResult | RuntimeFailure): result is RuntimeFailure {
@@ -132,6 +133,9 @@ function response<Name extends string, Result extends ActionResult>(
   const sections = [
     `## \`${output.action}\``,
     `**Status:** ${result.status}  `,
+    ...(!isRuntimeFailure(result) && result.status === "succeeded" && result.afterGoal
+      ? [`**After the goal:** ${result.afterGoal}`]
+      : []),
     `**Duration:** ${output.durationMs} ms`,
     ...(output.interruptions
       ? [`**Interruptions:** ${output.interruptions.map((reason) => `\`${reason}\``).join(", ")}`]
@@ -201,14 +205,14 @@ export function createMinecraftMcpServer(runtime: ActionRuntime, username: strin
         const format = parseResponseFormat(response_format);
         // Persist before admission so another connection can observe the action
         // as pending for its entire execution.
-        const requestId = runtime.recordActionRequest({
+        const requestId = await runtime.recordActionRequest({
           actionName: action.name,
           rationale: acceptedRationale,
           requestedAt,
           request: { ...input, rationale: acceptedRationale, response_format: format },
-        });
+        }).catch((failure: unknown) => { throw notStarted(action.name, failure); });
         const output = await runtime.run(action, input, extra.signal, requestId);
-        const rendered = response(action, output, format, runtime.notificationSummary());
+        const rendered = response(action, output, format, await notificationsAfterCall(() => runtime.notificationSummary()));
         const foreground = action.name === VIEW_STATUS ? runtime.asyncActions?.status() : undefined;
         const reply = (() => {
           if (!foreground) return rendered;
@@ -219,7 +223,7 @@ export function createMinecraftMcpServer(runtime: ActionRuntime, username: strin
           return { ...rendered, structuredContent: { ...rendered.structuredContent, foreground } };
         })();
         try {
-          runtime.recordActionResponse({
+          await runtime.recordActionResponse({
             requestId,
             respondedAt: new Date().toISOString(),
             durationMs: output.durationMs,

@@ -4,7 +4,9 @@ import { survivalReceiptSchema } from "../survival/evidence/contract.js";
 import { changesSchema, policyLifetimeSchema, policySnapshotSchema } from "../survival/policy/contract.js";
 import { combatPolicySchema } from "../survival/policy/combat/contract.js";
 import { FIGHT_OUTCOMES, FOE_MARK_REASONS, STOP_WHEN_FIELDS } from "./fight-vocabulary.js";
+import type { BotDataPoster } from "./held-posts.js";
 import type { SqlBotData } from "./sql-bot-data.js";
+import { readNotificationRowsOp, recordEventOp } from "./operations/calls.js";
 
 const survivalEventInputSchema = z.strictObject({
   type: z.enum(["survival_danger", "survival_decision", "survival_claim", "survival_phase", "survival_outcome"]),
@@ -483,63 +485,17 @@ export const notificationSummarySchema = z.strictObject({
 });
 export type NotificationSummary = z.output<typeof notificationSummarySchema>;
 
-/** Append one typed observation to the durable event chronology. */
-export function recordEvent(data: SqlBotData, botId: string, input: BotEventInput): BotEvent {
+/** Append one typed observation to the durable event chronology: parsed here, written by a posted operation. */
+export function recordEvent(data: BotDataPoster, botId: string, input: BotEventInput): void {
   const owner = eventBotId(botId);
   const event = botEventInputSchema.parse(input);
-  return data.transaction((database) => {
-    if (event.type === "player_death") {
-      database.prepare(
-        `INSERT OR REPLACE INTO bot_last_death (bot_id, dimension, x, y, z, observed_at, cause)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        owner,
-        event.payload.dimension,
-        event.payload.position.x,
-        event.payload.position.y,
-        event.payload.position.z,
-        event.observedAt,
-        event.payload.cause,
-      );
-    }
-    const inserted = database
-      .prepare(
-        `INSERT INTO events (bot_id, event_type, observed_at, summary, payload_json)
-         VALUES (?, ?, ?, ?, ?)
-         RETURNING event_id`,
-      )
-      .get(owner, event.type, event.observedAt, event.summary, JSON.stringify(event.payload)) as {
-      event_id: number;
-    };
-    return botEventSchema.parse({ ...event, eventId: inserted.event_id, botId: owner });
-  }, { name: "recordEvent" });
+  data.post(recordEventOp, { botId: owner, event });
 }
 
 /** Read the compact notice selected by notification policy without advancing the event cursor. */
-export function readNotificationSummary(data: SqlBotData, botId: string): NotificationSummary {
+export async function readNotificationSummary(data: SqlBotData, botId: string): Promise<NotificationSummary> {
   const owner = eventBotId(botId);
-  const unread = data.read(
-    `WITH unread AS (
-       SELECT event_id, event_type, summary
-       FROM events
-       WHERE bot_id = ?
-         AND event_id > COALESCE(
-           (SELECT read_through_event_id FROM event_read_state WHERE bot_id = ?),
-           0
-         )
-         AND (
-           event_type <> 'player_message'
-           OR json_extract(payload_json, '$.direction') = 'incoming'
-         )
-         AND event_type <> 'death_pile_checked'
-     )
-     SELECT event_id, event_type, summary, count(*) OVER () AS unread_count
-     FROM unread
-     ORDER BY event_id DESC
-     LIMIT 3`,
-    owner,
-    owner,
-  );
+  const unread = await data.run(readNotificationRowsOp, { botId: owner });
   if (unread.length === 0) return { unreadCount: 0 };
   return {
     unreadCount: Number(unread[0]?.unread_count),

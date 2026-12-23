@@ -27,8 +27,26 @@ export interface RestartSettings {
   readonly healthyMs: number;
 }
 /**
- * A killed runtime is started again after a growing, random delay, up to `attempts` times in a row. The host flags
- * `--restart-delays-ms`, `--restart-attempts` and `--restart-reset-after-ms` override these.
+ * Restart rule `window` (`runtime-restart.ts`). A stalled runtime (the watchdog killed it) is started again while fewer
+ * than {@link RUNTIME_RESTARTS_PER_WINDOW} of its restarts fall in this window; the next failure stays down with
+ * `[RUNTIME_STOPPED]`, so a crash loop is not hidden behind restarts (a frozen runtime costs its bot a few seconds out
+ * of the world, not the whole session).
+ */
+export const RUNTIME_RESTART_WINDOW_MS = 10 * 60_000;
+/** Stall restarts allowed inside {@link RUNTIME_RESTART_WINDOW_MS} (spec host-restart-window, open choice O1 a). */
+export const RUNTIME_RESTARTS_PER_WINDOW = 3;
+/**
+ * A runtime that dies before `ready` (a start-up failure, not a stall) is started again after this delay, so a
+ * crash at start does not spin the host. The delay is long enough for a failing dependency to come back.
+ */
+export const RUNTIME_START_RETRY_MS = 30_000;
+/** Start-ups that may fail in a row before the supervisor stays down; a `ready` resets the count. */
+export const RUNTIME_START_RETRIES = 3;
+
+/**
+ * Restart rule `delays` (`restart-policy.ts`). A killed runtime is started again after a growing, random delay, up to
+ * `attempts` times in a row. The host flags `--restart-delays-ms`, `--restart-attempts` and `--restart-reset-after-ms`
+ * override these.
  * - delay 1, 0-5 s: run 34 restarted 8 runtimes in the same 6 s; one runtime alone loses at most 5 s more.
  * - delay 2, 15-30 s: after the machine's 30 s start-up allowance, not into the same stall.
  * - delays 3 and 4, 1-2 min and 4-8 min: growing by four, a longer stall is waited out, not hammered.
@@ -48,6 +66,7 @@ export const RUNTIME_RESTART: RestartSettings = {
   attempts: 6,
   healthyMs: 600_000,
 };
+
 const ownerSchema = z.object({
   bot: z.string(),
   operation: z.string(),
@@ -73,6 +92,18 @@ const activitySchema = z.object({
   active: z.array(executionSchema),
   precedingRequestId: z.number().nullable(),
 });
+/**
+ * The heartbeat timer as the runtime saw it. `sinceLastFireMs`: on a heartbeat, the gap between that beat's fire and
+ * the previous fire (null before the first); on an execution message, the time since the last fire, read when the
+ * message is sent (null before the first). `lastLateMs`: how far past {@link RUNTIME_HEARTBEAT_MS} the last fire's gap
+ * ran, never negative. `skipped`: the fires dropped behind a heartbeat send still in flight, since the last beat was
+ * sent. A child whose timer is a fake may omit it (`fake-runtime-child.ts`).
+ */
+const timerSchema = z.object({
+  sinceLastFireMs: z.number().nullable(),
+  lastLateMs: z.number(),
+  skipped: z.number().int(),
+});
 export type RuntimeActivity = z.infer<typeof activitySchema>;
 export const runtimeMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ready"), port: z.number().int().positive() }),
@@ -83,15 +114,71 @@ export const runtimeMessageSchema = z.discriminatedUnion("kind", [
     omitted: z.number().int(),
     memory: z.object({ rss: z.number(), heapUsed: z.number(), heapTotal: z.number(), external: z.number() }),
     activity: activitySchema,
+    timer: timerSchema.optional(),
   }),
   z.object({
     kind: z.literal("execution"),
     event: executionSchema,
     activity: activitySchema,
+    timer: timerSchema.optional(),
   }),
   /** A promise the runtime left unhandled: the supervisor records it as a `process_fault` incident. */
   z.object({ kind: z.literal("fault"), fault: processFaultSchema }),
 ]);
+export type RuntimeMessage = z.infer<typeof runtimeMessageSchema>;
+
+/**
+ * The runtime's link to its supervisor and its clock. Production is the IPC channel, `performance.now()` and an
+ * unref'd `setInterval`; a test supplies a recording port and a manual clock.
+ */
+export interface LivenessPort {
+  send(message: RuntimeMessage, done: () => void): void;
+  connected(): boolean;
+  now(): number;
+  every(tick: () => void, ms: number): () => void;
+}
+
+const productionPort: LivenessPort = {
+  send(message, done) {
+    process.send?.(message, () => done());
+  },
+  connected: () => process.connected === true && typeof process.send === "function",
+  now: () => performance.now(),
+  every(tick, ms) {
+    const timer = setInterval(tick, ms);
+    timer.unref();
+    return () => clearInterval(timer);
+  },
+};
+
+/** The heartbeat timer's record: the last fire's time and lateness, and the fires dropped behind a held send. */
+function heartbeatTimer(port: LivenessPort) {
+  let lastFireAt: number | null = null;
+  let lastLateMs = 0;
+  let skipped = 0;
+  return {
+    /** Records a fire; returns the gap to the previous fire, null before the first. */
+    fire(): number | null {
+      const now = port.now();
+      const sinceLastFireMs = lastFireAt === null ? null : now - lastFireAt;
+      lastLateMs = sinceLastFireMs === null ? 0 : Math.max(0, sinceLastFireMs - RUNTIME_HEARTBEAT_MS);
+      lastFireAt = now;
+      return sinceLastFireMs;
+    },
+    sinceLastFire(): number | null {
+      return lastFireAt === null ? null : port.now() - lastFireAt;
+    },
+    skip() {
+      skipped++;
+    },
+    resetSkipped() {
+      skipped = 0;
+    },
+    snapshot(sinceLastFireMs: number | null): z.infer<typeof timerSchema> {
+      return { sinceLastFireMs, lastLateMs, skipped };
+    },
+  };
+}
 
 /**
  * A JSON-RPC message on the link. Only the envelope is checked here: the SDK's own `JSONRPCMessageSchema` is strict and
@@ -128,7 +215,7 @@ export type LinkMessage = z.infer<typeof linkMessageSchema>;
  * stopped supervisor cannot make execution telemetry allocate without bound.
  * Omitted transitions are counted, not silently presented as a complete trace.
  */
-export function reportRuntimeLiveness(): Disposable {
+export function reportRuntimeLiveness(port: LivenessPort = productionPort): Disposable {
   // Lifetimes, not a time window: a quiet route remains attributable after its
   // entered event leaves the incident ring. Full snapshots survive IPC coalescing.
   const active = new Map<string, ExecutionEvent>();
@@ -138,6 +225,7 @@ export function reportRuntimeLiveness(): Disposable {
     active: [...active.values()],
     precedingRequestId,
   });
+  const timer = heartbeatTimer(port);
   let writing = false;
   let pending: ExecutionEvent | null = null;
   let omitted = 0;
@@ -145,19 +233,22 @@ export function reportRuntimeLiveness(): Disposable {
   let sequence = 0;
   let heartbeatWriting = false;
   const publish = (event: ExecutionEvent) => {
-    if (!process.connected || !process.send) return;
+    if (!port.connected()) return;
     if (writing) {
       if (pending) omitted++;
       pending = event;
       return;
     }
     writing = true;
-    process.send({ kind: "execution", event, activity: activity() }, () => {
-      writing = false;
-      const latest = pending;
-      pending = null;
-      if (latest) publish(latest);
-    });
+    port.send(
+      { kind: "execution", event, activity: activity(), timer: timer.snapshot(timer.sinceLastFire()) },
+      () => {
+        writing = false;
+        const latest = pending;
+        pending = null;
+        if (latest) publish(latest);
+      },
+    );
   };
   const remove = observeExecution((event) => {
     if (event.activePhase === null) active.delete(event.scopeId);
@@ -166,10 +257,17 @@ export function reportRuntimeLiveness(): Disposable {
     executionEvents++;
     publish(event);
   });
-  const heartbeat = setInterval(() => {
-    if (!process.connected || !process.send || heartbeatWriting) return;
+  const stopTimer = port.every(() => {
+    const sinceLastFireMs = timer.fire();
+    if (!port.connected()) return;
+    if (heartbeatWriting) {
+      timer.skip();
+      return;
+    }
     heartbeatWriting = true;
-    process.send(
+    const beatTimer = timer.snapshot(sinceLastFireMs);
+    timer.resetSkipped();
+    port.send(
       {
         kind: "heartbeat",
         sequence: ++sequence,
@@ -177,16 +275,16 @@ export function reportRuntimeLiveness(): Disposable {
         omitted,
         memory: process.memoryUsage(),
         activity: activity(),
+        timer: beatTimer,
       },
       () => {
         heartbeatWriting = false;
       },
     );
   }, RUNTIME_HEARTBEAT_MS);
-  heartbeat.unref();
   return {
     [Symbol.dispose]() {
-      clearInterval(heartbeat);
+      stopTimer();
       remove();
     },
   };

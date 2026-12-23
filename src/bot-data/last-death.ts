@@ -1,5 +1,6 @@
-import type {SqlBotData} from './sql-bot-data.js';
+import type {SqlBotData, SqlBotDataRow} from './sql-bot-data.js';
 import { deathPileCheckedPayloadSchema, playerDeathPayloadSchema, type HostileGroup } from './event-log.js';
+import { readDeathRowsOp, type DeathRows } from './operations/deaths.js';
 import type { z } from 'zod';
 import type { Position3 } from '../utils/geometry.js';
 
@@ -13,10 +14,8 @@ export function sameDimension(left: string, right: string): boolean {
 
 export type RecentDeath = z.infer<typeof playerDeathPayloadSchema> & { readonly observedAt: string };
 
-/** Read the newest valid death events, including old payloads. */
-export function readRecentDeaths(data: SqlBotData, botId: string, limit = 8): RecentDeath[] {
-  if (limit <= 0) return [];
-  const rows = data.read('SELECT observed_at, payload_json FROM events WHERE bot_id = ? AND event_type = ? ORDER BY event_id DESC', botId, 'player_death');
+/** Parse the death event rows, newest first, skipping corrupt or invalid ones, up to `limit` deaths. */
+function parseRecentDeaths(rows: readonly SqlBotDataRow[], limit: number): RecentDeath[] {
   const deaths: RecentDeath[] = [];
   for (const row of rows) {
     try {
@@ -39,11 +38,20 @@ export function deathStatus(death: RecentDeath, now: number | null | undefined) 
     ...(death.context?.place !== undefined && { place: death.context.place }) };
 }
 
-/** Read the legacy last-death row and attach details only from its matching event; `hostilesNow` only when `around` is given. */
-export function readDeathStatus(data: SqlBotData, botId: string, now: number | null | undefined, around?: HostilesNow) {
-  const last = readLastDeath(data, botId);
-  const events = readRecentDeaths(data, botId);
-  const checkedDeaths = readCheckedDeathTimes(data, botId);
+/**
+ * Read the legacy last-death row and attach details only from its matching event; `hostilesNow` only when `around` is
+ * given. The three row sets come from one bot-data operation (`readDeathRowsOp`), so the read is one store round trip.
+ */
+export async function readDeathStatus(data: SqlBotData, botId: string, now: number | null | undefined, around?: HostilesNow) {
+  const rows = await data.run(readDeathRowsOp, { botId });
+  return deathStatusFromRows(rows, now, around);
+}
+
+/** Project the three row sets of a death read into the status facts; a pure function of the rows. */
+export function deathStatusFromRows(rows: DeathRows, now: number | null | undefined, around?: HostilesNow) {
+  const last = parseLastDeath(rows.last);
+  const events = parseRecentDeaths(rows.deaths, 8);
+  const checkedDeaths = parseCheckedDeathTimes(rows.checked);
   const recentDeaths = events.map((death) => withHostilesNow(withPileChecked(deathStatus(death, now), checkedDeaths), around));
   const newest = events[0];
   const matches = last && newest && last.observedAt === newest.observedAt && last.dimension === newest.dimension
@@ -63,9 +71,8 @@ function withHostilesNow<T extends { readonly dimension: string; readonly positi
 }
 
 /** The `observedAt` of each death whose site a recovery visit checked (`death_pile_checked`, spec D2). */
-function readCheckedDeathTimes(data: SqlBotData, botId: string): ReadonlySet<string> {
+function parseCheckedDeathTimes(rows: readonly SqlBotDataRow[]): ReadonlySet<string> {
   const checked = new Set<string>();
-  const rows = data.read("SELECT payload_json FROM events WHERE bot_id = ? AND event_type = ?", botId, "death_pile_checked");
   for (const row of rows) {
     try {
       const parsed = deathPileCheckedPayloadSchema.safeParse(JSON.parse(String(row.payload_json)));
@@ -91,24 +98,8 @@ export interface LastDeath {
   readonly cause: string|null;
 }
 
-export function recordLastDeath(data: SqlBotData, death: LastDeath): void {
-  data.transaction(
-      (database) => database
-                        .prepare(
-                            `INSERT OR REPLACE INTO bot_last_death (bot_id, dimension, x, y, z, observed_at, cause)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                            )
-                        .run(
-                            death.botId, death.dimension, death.position.x, death.position.y, death.position.z,
-                            death.observedAt, death.cause),
-      {name: 'record-last-death'});
-}
-
-export function readLastDeath(data: SqlBotData, botId: string): LastDeath|null {
-  const row = data.read(
-      'SELECT bot_id, dimension, x, y, z, observed_at, cause FROM bot_last_death WHERE bot_id = ?',
-      botId,
-      )[0];
+/** Parse the legacy last-death row (`bot_last_death`, read by `readDeathRowsOp`); null when there is none. */
+export function parseLastDeath(row: SqlBotDataRow | undefined): LastDeath|null {
   return row ? {
     botId: String(row.bot_id),
     dimension: String(row.dimension),

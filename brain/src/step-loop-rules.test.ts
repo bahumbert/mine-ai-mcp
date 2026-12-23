@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { StepRecord } from "./mind.ts";
+import { Misses } from "./agent/searches.ts";
+import type { ExploreOutcome } from "./skills.ts";
 import { failureClass, loopVerdict, type LoopState } from "./step-loop-rules.ts";
 
-const LIMITS = { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 };
+const LIMITS = { maxSameStepInARow: 3, maxSkillFailuresInARow: 6, maxFruitlessExplores: 4 };
 
 const failed = (step: string, detail: string): StepRecord => ({ step, outcome: "failed", detail });
 const done = (step: string, detail: string): StepRecord => ({ step, outcome: "done", detail });
@@ -14,7 +16,7 @@ function stateAfter(steps: StepRecord[], carried: (string | null)[] = steps.map(
 }
 
 function verdictOf(state: LoopState, skill = "collect_block", limits = LIMITS): string | null {
-  return loopVerdict(state, state.steps.at(-1)!, skill, limits);
+  return loopVerdict(state, state.steps.at(-1)!, skill, limits)?.text ?? null;
 }
 
 test("the same step failing the same way in a row ends the objective", () => {
@@ -124,4 +126,92 @@ test("failures of the same class with a changed inventory are not the same failu
   const second = failed("collect 4 oak_log", "missing 4 oak_log");
   const third = failed("collect 2 oak_log", "missing 2 oak_log");
   assert.equal(verdictOf(stateAfter([first, second, third], ["a:1", "a:2", "a:3"])), null);
+});
+
+const MIN = 60_000;
+const DIRECTIONS = ["north", "east", "south", "west", "north-east", "south-west"];
+const miss = (target: string, label = target): ExploreOutcome => ({ target, label, found: false, complete: true, known: false });
+
+/** The state after `times` explores in as many directions, each noted as `outcome` for `ms` as the step recorder notes it (`ms` 2 min). */
+function searchedState(times: number, outcome: ExploreOutcome = miss("sheep")): LoopState {
+  const steps = DIRECTIONS.slice(0, times).map((direction) => done(`explore ${direction} for ${outcome.label}`, `walked ${direction}, nothing`));
+  const misses = new Misses();
+  for (let i = 0; i < times; i++) misses.note(outcome, 2 * MIN);
+  return { ...stateAfter(steps), misses };
+}
+
+test("the miss limit ends an objective whose explores found nothing, with the count and the minutes, and says why", () => {
+  const state = searchedState(4);
+  const verdict = loopVerdict(state, state.steps.at(-1)!, "explore", LIMITS);
+  assert.deepEqual(verdict, { text: "explored 4 times for sheep in this objective, 8 min, and found none: reach the objective another way, or do something else", ended: "searched" });
+});
+
+test("one miss fewer than the limit ends nothing, and a limit of 2 ends at two", () => {
+  assert.equal(verdictOf(searchedState(3), "explore"), null);
+  assert.equal(verdictOf(searchedState(1), "explore", { ...LIMITS, maxFruitlessExplores: 2 }), null);
+  const two = searchedState(2);
+  assert.equal(loopVerdict(two, two.steps.at(-1)!, "explore", { ...LIMITS, maxFruitlessExplores: 2 })?.ended, "searched");
+});
+
+test("the words sent for the target are the ones named: the latest, not the first", () => {
+  const state = searchedState(3, miss("sheep", "sheep"));
+  state.misses?.note(miss("sheep", "white_wool"), 2 * MIN);
+  assert.match(loopVerdict(state, state.steps.at(-1)!, "explore", LIMITS)?.text ?? "", /^explored 4 times for white_wool in this objective, 8 min,/u);
+});
+
+test("a state with no misses record ends nothing for misses (an order's and a situation's work keep today's rules)", () => {
+  const state = stateAfter([done("explore north for sheep", "walked north, nothing")]);
+  assert.equal(verdictOf(state, "explore"), null);
+});
+
+test("the other rules still end an objective as a loop", () => {
+  const lost = failed("collect 5 birch_log", "no birch_log within 64 blocks");
+  assert.equal(loopVerdict(stateAfter([lost, lost, lost]), lost, "collect_block", LIMITS)?.ended, "loop");
+  const skillState = stateAfter([failed("a", "x1")]);
+  skillState.failing = { skill: "collect_block", count: 5 };
+  assert.equal(loopVerdict(skillState, skillState.steps.at(-1)!, "collect_block", LIMITS)?.ended, "loop");
+});
+
+test("the failure streak is updated before the misses decide, and a skill failure limit wins over the misses", () => {
+  const state = searchedState(4);
+  state.failing = { skill: "explore", count: 2 };
+  assert.equal(loopVerdict(state, state.steps.at(-1)!, "explore", LIMITS)?.ended, "searched");
+  assert.deepEqual(state.failing, { skill: "", count: 0 }, "a done explore resets the streak");
+  const four = searchedState(4);
+  const both: LoopState = { ...four, steps: [...four.steps, failed("explore west for sheep", "no path")], carried: [...four.carried, "dirt:1"] };
+  both.failing = { skill: "explore", count: 5 };
+  assert.equal(loopVerdict(both, both.steps.at(-1)!, "explore", LIMITS)?.ended, "loop");
+  assert.deepEqual(both.failing, { skill: "explore", count: 6 });
+});
+
+// A step that only told a place (`told`) is an answer, not a step done: no rule counts it (plan 2026-12-16-l6-explore-enough Task 6).
+const told = (step: string): StepRecord => ({ step, outcome: "done", detail: "not walked: a sheep went out of sight 3 minutes ago at 1 2, 5 blocks from you: go_to 1 2 first", told: true });
+
+test("a told step ends nothing and leaves the failure streak and the misses as they were", () => {
+  const state = searchedState(4);
+  state.failing = { skill: "explore", count: 2 };
+  const answer = told("explore north for sheep");
+  const withTold: LoopState = { ...state, steps: [...state.steps, answer], carried: [...state.carried, "dirt:1"] };
+  assert.equal(loopVerdict(withTold, answer, "explore", LIMITS), null, "even with the misses at the limit");
+  assert.deepEqual(withTold.failing, { skill: "explore", count: 2 }, "a done answer does not reset the streak");
+});
+
+test("a told step between two walks does not count in the same step done in a row", () => {
+  const walked = done("explore north for sheep", "explored north: no sheep seen on the way");
+  const answer = told("explore north for sheep");
+  assert.equal(verdictOf(stateAfter([walked, answer, walked], ["a:1", "a:2", "a:3"]), "explore"), null);
+  const next = done("explore north for sheep", "explored north: no sheep seen on the way, other");
+  assert.match(verdictOf(stateAfter([walked, answer, walked, next], ["a:1", "a:1", "a:2", "a:3"]), "explore") ?? "", /^the same step \(explore north for sheep\) was done 3 times in a row/u);
+});
+
+test("the minutes in the verdict are rounded to the nearest, at least 1", () => {
+  const minutesWords = (ms: number): string | null => {
+    const misses = new Misses();
+    for (let i = 0; i < 4; i++) misses.note(miss("sheep"), ms / 4);
+    const state: LoopState = { ...stateAfter([done("explore north for sheep", "walked")]), misses };
+    return loopVerdict(state, state.steps.at(-1)!, "explore", LIMITS)?.text.match(/, (\d+ min),/u)?.[1] ?? null;
+  };
+  assert.equal(minutesWords(20_000), "1 min", "under half a minute still says 1");
+  assert.equal(minutesWords(149_000), "2 min");
+  assert.equal(minutesWords(150_000), "3 min");
 });

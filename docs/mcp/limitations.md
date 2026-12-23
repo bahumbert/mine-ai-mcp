@@ -57,5 +57,5 @@ location-based container storage.
 The action runtime, HTTP transport, and build configuration live in this package.
 Runtime dependencies are installed through package.json, including the block
 highlighter and pinned upstream forks. Mine Labs is a development dependency for
-scenario execution. See the [quick start](../../README.md#quick-start-use-an-existing-minecraft-server)
-for runtime prerequisites and the current publication status.
+scenario execution. See [Run from source](../../README.md#run-from-source)
+for the prerequisites.

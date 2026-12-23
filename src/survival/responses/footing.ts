@@ -20,6 +20,7 @@ import { footprintColumns } from "../../world/player-physics.js";
 import { findPlacementSupport, occupiedCell, placeBlock, type BlockPlacementResult } from "../../world/placement.js";
 import { lowerImpulseLanding, projectedFooting } from "../positioning/footing.js";
 import type { ReflexLimits } from "../control/contract.js";
+import { SAFE_FALL, heldControls, holdsHorizontal, standsWithinReach } from "./footing-held-landing.js";
 
 /**
  * A landing may take 30 s; 5 s without landing, entering water or falling on (the base probe) ends the footing reflex,
@@ -97,14 +98,22 @@ export class FootingRecovery implements Disposable {
     return !waterLandingActive(this.bot) && (this.#state?.phase === "pending" || this.bucketNeeded);
   }
 
+  /**
+   * A water bucket save is owed now: the body's free fall is deep and the held controls do not land it. A running or
+   * pending recovery holds its own controls, so it is owed on the free fall alone.
+   */
   get bucketNeeded(): boolean {
     if (
       currentVehicle(this.bot) || waterLandingActive(this.bot) || !readNavigationPolicy(this.bot).bucket_fall_save || !bucketAvailable(this.bot) ||
       this.bot.entity.onGround || this.bot.entity.velocity.y >= -0.1 ||
       Reflect.get(this.bot.entity, "isInWater") || Reflect.get(this.bot.entity, "isInLava")
     ) return false;
+    const peak = Math.max(this.#peakY, this.bot.entity.position.y);
     const landing = predictWaterLanding(this.bot.entity.position, this.bot.entity.velocity, this.world);
-    return landing !== null && Math.max(this.#peakY, this.bot.entity.position.y) - landing.cell.y > 3;
+    if (landing === null || peak - landing.cell.y <= SAFE_FALL) return false;
+    if (this.#running || this.#state?.phase === "pending") return true;
+    const controls = heldControls(this.bot);
+    return !holdsHorizontal(controls) || !standsWithinReach(this.bot, this.world, peak, controls);
   }
 
   get active(): boolean {

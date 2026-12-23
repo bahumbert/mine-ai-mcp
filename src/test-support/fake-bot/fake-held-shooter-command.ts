@@ -108,19 +108,27 @@ function answerCommand(state: CommandState, command: string, emit: (text: string
   if (text !== undefined) emit(text);
 }
 
+/** Run `run` one server tick after the call: on the next tick when the server has ticked since, else on the tick after that. */
+export function onNextTick(server: FakeServer, run: () => void): void {
+  const sentAtTick = server.gameTime;
+  server.answer(() => {
+    if (server.gameTime > sentAtTick) return run();
+    const off = server.onTick(() => {
+      off();
+      run();
+    });
+  });
+}
+
+/** The system chat line a fake sends the bot: a `messagestr` with the text as its chat component. */
+export function systemLineEmitter(bot: FakeBot): (text: string) => void {
+  const messages = (createRequire(import.meta.url)("prismarine-chat") as (registry: Bot["registry"]) => { fromNotch(json: string): Parameters<Bot["emit"]>[1] })(bot.registry);
+  return (text: string) => { bot.emit("messagestr", text, "system", messages.fromNotch(JSON.stringify({ text })) as never); };
+}
+
 /** Answer one tick after sending, as measured by held-shooter at both mandatory rates on 1.21.4. */
 export function attachHeldShooterCommands(bot: FakeBot, server: FakeServer): void {
-  const messages = (createRequire(import.meta.url)("prismarine-chat") as (registry: Bot["registry"]) => { fromNotch(json: string): Parameters<Bot["emit"]>[1] })(bot.registry);
   const state: CommandState = { bot, held: new Set(), tags: new Map(), noAI: new Map(), killed: new Set(), storage: new Map() };
-  const emit = (text: string) => { bot.emit("messagestr", text, "system", messages.fromNotch(JSON.stringify({ text })) as never); };
-  bot.chat = command => {
-    const sentAtTick = server.gameTime;
-    server.answer(() => {
-      if (server.gameTime > sentAtTick) return answerCommand(state, command, emit);
-      const off = server.onTick(() => {
-        off();
-        answerCommand(state, command, emit);
-      });
-    });
-  };
+  const emit = systemLineEmitter(bot);
+  bot.chat = command => onNextTick(server, () => answerCommand(state, command, emit));
 }

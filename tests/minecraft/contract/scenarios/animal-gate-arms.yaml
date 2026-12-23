@@ -1,0 +1,32 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-gate-arms
+tags: [contract]
+description: Why a tempted cow stays outside an open gate; arms A to F of plan 2026-12-14-animal-farm-capture task b1c (A asserted, the rest recorded).
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: animal-gate-arms
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - item: dirt
+        count: 1
+      - item: wheat
+        count: 1
+      - item: wheat_seeds
+        count: 1
+goal:
+  kind: all
+  timeout: 450 # game seconds: the worst case of the whole assay is 4,517 ticks (`worstCaseTicks` of the check): 452 s of wall time at 10 tps, inside the wall backstop of timeout + 120 s; provisional until the 20/10 tps runs
+  stillTicks: 1160 # twice the worst planned hold in one block, 578 ticks (`plannedHolds`), rounded up to 20; provisional, replace with 2 x the longest measured span
+  goals:
+    - kind: completion
+      who: Actor

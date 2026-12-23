@@ -1087,3 +1087,111 @@ test("a seagrass shallow is waded only when swimming is allowed", () => {
   assert.equal(wadesEast(true), true);
   assert.equal(wadesEast(false), false);
 });
+
+// ── Farmland: nothing lands on it from above or by a jump (F3, plan 2026-12-21-land-plots-w2-a2) ──
+
+type Block = Parameters<MemoryWorld["load"]>[1];
+/** Farmland's top sits a sixteenth below a full block's, so its landing support is the cell it is in. */
+const FARMLAND: Block = { stateId: 5, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.9375, maxZ: 1 }] };
+/** The policy the production factory builds without `farmlandLanding: "allow"`: every farmland state refuses a landing. */
+const REFUSE_FARMLAND = { noLandingOn: new Set([FARMLAND.stateId]) };
+
+test("a drop of one or two blocks onto farmland is not offered, and the same drop onto dirt is", () => {
+  for (const depth of [1, 2]) {
+    const landing = 63 - depth;
+    const column = (soil: Block): Array<[Cell, Block]> => [...Array.from({ length: depth }, (_, down): [Cell, Block] => [{ x: 1, y: 62 - down, z: 0 }, AIR]),
+      [{ x: 1, y: landing - 1, z: 0 }, soil]];
+    const farm = flat(...column(FARMLAND));
+    assert.equal(generateFrom(farm, ORIGIN).some(to(1, landing, 0)), true, `drop ${depth}: the fixture is a landing without the refusal`);
+    assert.equal(generateFrom(farm, ORIGIN, { policy: REFUSE_FARMLAND }).some(to(1, landing, 0)), false, `drop ${depth}`);
+    assert.equal(generateFrom(flat(...column(SOLID)), ORIGIN, { policy: REFUSE_FARMLAND }).some(to(1, landing, 0)), true, `drop ${depth}: dirt is not refused`);
+  }
+});
+
+test("a descend and a dig down onto farmland are not offered", () => {
+  // The descend's tread (1, 62, 0) is stone it digs; the fall cannot reach it, since its landing is solid.
+  const descend = flat([{ x: 1, y: 61, z: 0 }, FARMLAND]);
+  assert.equal(generateFrom(descend, ORIGIN).some(to(1, 62, 0)), true, "the fixture is a landing without the refusal");
+  assert.equal(generateFrom(descend, ORIGIN, { policy: REFUSE_FARMLAND }).some(to(1, 62, 0)), false);
+  const dig = flat([{ x: 0, y: 61, z: 0 }, FARMLAND]);
+  const downward = (m: GeneratedMovement) => m.step.kind === "downward";
+  assert.equal(generateFrom(dig, ORIGIN).some(downward), true, "the fixture is a landing without the refusal");
+  assert.equal(generateFrom(dig, ORIGIN, { policy: REFUSE_FARMLAND }).some(downward), false);
+});
+
+/** The air a jump's arc needs above the flat's top (flatWorld loads y 63 to 65 only). */
+const JUMP_ROOM: Array<[Cell, Block]> = [0, 1, 2].map((x) => [{ x, y: 66, z: 0 }, AIR]);
+
+test("a two-block jump onto farmland is not offered; the same jump onto grass is, and so are a step up onto farmland and a walk across it", () => {
+  const farm = flat([{ x: 1, y: 62, z: 0 }, AIR], [{ x: 2, y: 62, z: 0 }, FARMLAND], ...JUMP_ROOM);
+  assert.equal(generateFrom(farm, ORIGIN).some(to(2, 63, 0)), true, "the fixture is a landing without the refusal");
+  assert.equal(generateFrom(farm, ORIGIN, { policy: REFUSE_FARMLAND }).some(to(2, 63, 0)), false);
+  // Stone under the far cell stands in for grass: a full block that is not farmland.
+  const grass = flat([{ x: 1, y: 62, z: 0 }, AIR], ...JUMP_ROOM);
+  assert.equal(generateFrom(grass, ORIGIN, { policy: REFUSE_FARMLAND }).some(to(2, 63, 0)), true, "grass is not refused");
+  // Farmland one block up: the bot steps onto (1, 63, 0) and walks on along the farmland at (2, 63, 0).
+  const stepped = flat([{ x: 1, y: 63, z: 0 }, FARMLAND], [{ x: 2, y: 63, z: 0 }, FARMLAND], ...JUMP_ROOM);
+  assert.equal(generateFrom(stepped, ORIGIN, { policy: REFUSE_FARMLAND }).some(to(1, 64, 0)), true, "a step up is offered");
+  assert.equal(generateFrom(stepped, { x: 1, y: 64, z: 0 }, { policy: REFUSE_FARMLAND }).some(to(2, 64, 0)), true, "a walk across is offered");
+});
+
+test("a drop or a jump that lands beside farmland does not list the farmland as a cell it may carry on to", () => {
+  const arrivalsOf = (world: MemoryWorld, landing: Cell, options: GenerateOptions = {}) =>
+    generateFrom(world, ORIGIN, options).find(to(landing.x, landing.y, landing.z))?.step.validArrivals.map((cell) => cell.x);
+  // A one-block drop onto the stone at x 1, with farmland one cell further on the same row.
+  const drop = flat([{ x: 1, y: 62, z: 0 }, AIR], [{ x: 1, y: 61, z: 0 }, SOLID], [{ x: 2, y: 62, z: 0 }, AIR],
+    [{ x: 2, y: 61, z: 0 }, FARMLAND]);
+  assert.deepEqual(arrivalsOf(drop, { x: 1, y: 62, z: 0 }), [1, 2], "the fixture carries on without the refusal");
+  assert.deepEqual(arrivalsOf(drop, { x: 1, y: 62, z: 0 }, { policy: REFUSE_FARMLAND }), [1]);
+  // A two-block jump onto the stone at x 2, with farmland at x 3.
+  const jump = flat([{ x: 1, y: 62, z: 0 }, AIR], [{ x: 3, y: 62, z: 0 }, FARMLAND], ...JUMP_ROOM,
+    [{ x: 3, y: 66, z: 0 }, AIR]);
+  assert.deepEqual(arrivalsOf(jump, { x: 2, y: 63, z: 0 }), [2, 3], "the fixture carries on without the refusal");
+  assert.deepEqual(arrivalsOf(jump, { x: 2, y: 63, z: 0 }, { policy: REFUSE_FARMLAND }), [2]);
+});
+
+test("a route to a cell on a farmland field walks around the field and enters it from the west edge, with no drop or jump onto it", () => {
+  // A 9 x 9 world: upper ground at y 62 east (x 0..4) and north and south of the field, a five-row farmland field at y 61
+  // on x -3..-1, z -2..2, and the lower ground at y 61 on the far west column (x -4). The bot stands on the east at z 0.
+  // The goal is the field's own cell (-1, 62, 0): the only way onto the field from its west edge is a walk at y 62.
+  const world = new MemoryWorld();
+  for (let x = -4; x <= 4; x += 1)
+    for (let z = -4; z <= 4; z += 1) {
+      const field = x >= -3 && x <= -1 && z >= -2 && z <= 2;
+      const top = x === -4 || field ? 61 : 62;
+      // Stone with a full collision box: shape-less stone lets the body pass through it.
+      const stone = { stateId: 1, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }] };
+      for (let y = 55; y < top; y += 1) world.load({ x, y, z }, stone);
+      world.load({ x, y: top, z }, field ? FARMLAND : stone);
+      for (let y = top + 1; y <= 66; y += 1) world.load({ x, y, z }, AIR);
+    }
+  const goal = exactBlockGoal({ x: -1, y: 62, z: 0 }).resolve(observation(3, 63, 0));
+  assert.equal(goal.kind, "active");
+  if (goal.kind !== "active") return;
+  const search = new IncrementalSearch({
+    id: "around-farmland",
+    start: planningStart({ x: 3, y: 63, z: 0 }),
+    goal,
+    now: () => 0,
+    context: {
+      world,
+      // No digging: the planner would otherwise dig through the east stone and drop onto the field's east edge.
+      policy: createMovementPolicy({ noLandingOn: new Set([FARMLAND.stateId]), allowDigging: false }),
+      player: WELL_FED,
+      catalogue: createMovementCatalogue(),
+    },
+  });
+  const result = search.advance({ maximumExpansions: 20_000 });
+  assert.equal(result.kind, "complete");
+  if (result.kind !== "complete") return;
+  const steps = result.plan.steps;
+  const last = steps.at(-1)?.to;
+  assert.deepEqual([last?.x, last?.y, last?.z], [-1, 62, 0], "the route ends on the field's goal cell");
+  const onField = (cell: Cell) => cell.y === 62 && cell.x >= -3 && cell.x <= -1 && cell.z >= -2 && cell.z <= 2;
+  const fromAbove = new Set(["drop", "downward", "jump", "sprint_jump", "parkour"]);
+  assert.equal(steps.some((step) => fromAbove.has(step.kind) && onField(step.to)), false, "no move lands on the field from above or by a jump");
+  const entry = steps.findIndex((step) => onField(step.to));
+  assert.notEqual(entry, -1, "the route enters the field");
+  const before = entry === 0 ? { x: 3, y: 63, z: 0 } : steps[entry - 1]?.to;
+  assert.deepEqual([before?.x, before?.y], [-4, 62], "it enters from the west edge, walking at y 62");
+});

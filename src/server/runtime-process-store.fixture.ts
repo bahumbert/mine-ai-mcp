@@ -1,0 +1,51 @@
+// Preloaded into the real runtime-process.ts by runtime-process-store.test.ts: the bot is the shared fake, and the
+// parent's message stops its store, by two thread deaths or by a query that never ends under a call limit moved on.
+import mineflayer from "mineflayer";
+import type { Worker } from "node:worker_threads";
+import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { SqlBotData, type SqlBotDataOpenOptions } from "../bot-data/sql-bot-data.js";
+import { sleepMs } from "../utils/wall-timers.js";
+
+const workers: Worker[] = [];
+let killing = false;
+let store: SqlBotData | undefined;
+/** The store's call limit runs on a clock that only the parent's message moves. */
+const callLimitClock = createFakeClock({ mode: "manual" });
+
+const open = SqlBotData.open;
+SqlBotData.open = async (options: SqlBotDataOpenOptions) =>
+  (store = await open.call(SqlBotData, {
+    ...options,
+    callLimitClock,
+    onWorker: (worker: Worker) => {
+      workers.push(worker);
+      if (killing) setImmediate(() => void worker.terminate());
+    },
+  }));
+
+mineflayer.createBot = () => {
+  const { bot } = createFakeBot({ loadedColumns: [] });
+  queueMicrotask(() => {
+    bot._client.emit("login", { worldState: { hashedSeed: 1n } });
+    bot.emit("spawn");
+  });
+  return bot;
+};
+
+/** A call the thread never returns from, then the limit moved past it. */
+async function silence(): Promise<void> {
+  void store!.query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c").catch(() => {});
+  // real wait: no state shows that the thread entered the query; it takes the message within milliseconds
+  await sleepMs(200);
+  await callLimitClock.advance(61_000, 1_000);
+}
+
+process.on("message", (message: { kind?: string; how?: "deaths" | "silence" }) => {
+  if (message.kind !== "stop-store") return;
+  if (message.how === "silence") {
+    void silence();
+    return;
+  }
+  killing = true;
+  void workers.at(-1)!.terminate();
+});

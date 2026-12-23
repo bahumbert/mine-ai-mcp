@@ -12,13 +12,14 @@ import { readOpenSections } from "../../diagnostics/freeze-watch-check.js";
 import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../../diagnostics/freeze-watch.js";
 import { FakeNavigationBot, flatWorld, observation, onEvent, settle } from "../../test-support/navigation.js";
 import { type FakeBot, createFakeBot } from "../../test-support/fake-bot/index.js";
-import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
+import { protectedRegionAt, setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { blockClass, observeMineflayerBlock } from "../mineflayer/world.js";
 import { createMovements } from "../runtime.js";
 import type { NavigationEvent } from "../telemetry/index.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import { Vec3 } from "vec3";
 import { walking, EARLY_COMMIT, OvershootingBot } from "./navigation-run-fixtures.test.js";
+import { plotBox } from "../../world/plots.js";
 
 test("physical search resolves its goal and root pose from one fresh observation after taking the hold", async () => {
   for (const x of [0.85, 1.85]) {
@@ -108,6 +109,62 @@ async function leaveCage(bot: FakeBot, policy = createMovements(bot)) {
     routeAfterOpening: events.slice(Math.max(0, opened)).some((event) => event.kind === "route_committed"),
   };
 }
+
+/**
+ * The first route out of a 3-deep shaft at column `x`, dug into flat dirt whose surface the bot stood on at `feet`, on
+ * its own home plot centred at row 64, with the policy the shelter's climb asks for.
+ */
+async function climbFromOwnPlot(feet: number, x: number, dirt = 16, built: readonly ProtectedRegion[] = []) {
+  const centre = { x: 0, y: 64, z: 0 };
+  const home: ProtectedRegion = { regionId: 1, dimension: "overworld", owner: "Theo", label: "home", plot: { kind: "home", centre }, ...plotBox("home", centre) };
+  const { bot } = createFakeBot({ username: "Theo", position: new Vec3(x + 0.5, feet - 3, 0.5), ...(dirt > 0 && { carried: { dirt } }) });
+  setProtectedRegionsProvider(bot, () => [home, ...built]);
+  const world = new MemoryWorld();
+  const Block = blockClass(bot);
+  for (let cx = -16; cx <= 16; cx++) for (let cz = -16; cz <= 16; cz++) for (let y = feet - 8; y <= feet + 4; y++) {
+    const name = y >= feet || (cx === x && cz === 0 && y >= feet - 3) ? "air" : "dirt";
+    const block = observeMineflayerBlock(Block.fromStateId(bot.registry.blocksByName[name]!.defaultState, 0));
+    if (block.kind !== "loaded") throw new Error(name);
+    world.load({ x: cx, y, z: cz }, { stateId: block.stateId, collisionShapes: block.collisionShapes, traits: block.traits });
+  }
+  const events: NavigationEvent[] = [];
+  const body = new FakeNavigationBot();
+  const policy = createMovements(bot, { openOwnPlots: true });
+  body.current = { ...observation(x, feet - 3, 0), inventory: new Map(policy.scaffold ? [[policy.scaffold.itemType, dirt]] : []) };
+  const navigator = createNavigator({ world, bot: body, telemetry: onEvent((event) => events.push(event)) });
+  await settle(navigator, { goal: nearGoal({ x, y: feet, z: 0 }, 1), policy });
+  const first = events.findIndex((event) => event.kind === "route_committed");
+  const committed = events[first];
+  return {
+    steps: committed?.kind === "route_committed" ? committed.plan.steps : [],
+    openedFirst: events.slice(0, first).some((event) => event.kind === "own_regions_opened"),
+  };
+}
+
+// The home plot's lowest row is 60 and its edge column 10: below row 64 or at the edge a shut plot sent the route down or out.
+for (const [feet, x] of [[64, 0], [63, 0], [62, 0], [64, 10]] as const) {
+  test(`a climb with its own plots open goes straight up its shaft: ground at row ${feet}, column ${x}`, async () => {
+    const { steps, openedFirst } = await climbFromOwnPlot(feet, x);
+    assert.equal(openedFirst, false, "its plots are open from the first search, not after one found no way");
+    assert.ok(steps.length > 0, "a route was found");
+    assert.deepEqual(steps.filter((step) => step.to.x !== x || step.to.z !== 0).map((step) => step.to), []);
+    assert.deepEqual(steps.flatMap((step) => step.operations).filter((operation) => operation.kind === "break"), []);
+  });
+}
+
+test("a climb with its own plots open and nothing to pillar with digs its way out beside its house, never into it", async () => {
+  const stairOf = ({ steps }: Awaited<ReturnType<typeof climbFromOwnPlot>>) => steps.flatMap((step) => step.operations)
+    .flatMap((operation) => (operation.kind === "break" && (operation.position.x !== 0 || operation.position.z !== 0) ? [operation.position] : []));
+  const free = stairOf(await climbFromOwnPlot(63, 0, 0));
+  assert.ok(free.length > 0, "with no house a stair is dug beside the shaft");
+  // Her house stands where that stair went.
+  const corner = (pick: (...values: number[]) => number) => ({ x: pick(...free.map((cell) => cell.x)), y: pick(...free.map((cell) => cell.y)), z: pick(...free.map((cell) => cell.z)) });
+  const house: ProtectedRegion = { regionId: 2, dimension: "overworld", owner: "Theo", label: "house", min: corner(Math.min), max: corner(Math.max) };
+  const run = await climbFromOwnPlot(63, 0, 0, [house]);
+  assert.equal(run.openedFirst, false);
+  assert.ok(stairOf(run).length > 0, "another stair is dug");
+  assert.deepEqual(stairOf(run).filter((cell) => protectedRegionAt([house], "overworld", cell.x, cell.y, cell.z) !== null), []);
+});
 
 test("a movement failure that reaches a new checkpoint stabilizes through a replacement search", async () => {
   class RecoveringBot extends FakeNavigationBot {

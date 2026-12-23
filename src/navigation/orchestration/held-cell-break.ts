@@ -86,7 +86,7 @@ export async function breakHeldCell(options: {
  * it never did or the run was aborted; the caller reads the signal to tell them apart. Listeners and timer are released
  * on every path.
  */
-export function awaitBodyClear(context: Pick<RunContext, "bot" | "signal">, clear: () => boolean): Promise<boolean> {
+export function awaitBodyClear(context: Pick<RunContext, "bot" | "signal">, clear: () => boolean, phase = "physicsTick: held cell release"): Promise<boolean> {
   const { bot, signal } = context;
   if (clear()) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -97,7 +97,7 @@ export function awaitBodyClear(context: Pick<RunContext, "bot" | "signal">, clea
     };
     let ticks = 0;
     resources.defer(bot.subscribePhysicsTick(() => {
-      markPhase("physicsTick: held cell release");
+      markPhase(phase);
       if (clear() || ++ticks >= SETTLE_TICKS) finish();
     }));
     signal.addEventListener("abort", finish, { once: true });

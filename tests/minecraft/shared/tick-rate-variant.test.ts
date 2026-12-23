@@ -25,10 +25,15 @@ test("loaded template setup survives, explicit setup follows it, and the lane ke
     assert.deepEqual(withTickRate({ ...scenario, setup: ["time set noon"] }, 5).scenario.setup, ["time set noon", "tick rate 5"]);
     for (const [input, rate, reason] of [
       [{ ...scenario, setup: ["tick rate 2"] }, 10, "sets its own tick rate"],
-      [{ ...scenario, tags: ["exclusive"] }, 10, "exclusive"],
+      [{ ...scenario, tags: ["exclusive"], setup: ["tick rate 20"] }, 10, "sets its own tick rate"],
       [scenario, 20, "already 20"],
+      [{ ...scenario, tags: ["exclusive"] }, 20, "already 20"],
     ] satisfies [Scenario, number, string][]) {
       assert.deepEqual(withTickRate(input, rate), { scenario: input, changed: false, reason });
     }
+    const exclusive = withTickRate({ ...scenario, tags: ["exclusive"] }, 10);
+    assert.equal(exclusive.changed, true);
+    assert.equal(exclusive.scenario.setup.at(-1), "tick rate 10");
+    assert.equal(settingsOf(exclusive.scenario, {}).settings.tickRate, 10);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

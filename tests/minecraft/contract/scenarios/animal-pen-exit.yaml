@@ -1,0 +1,30 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-pen-exit
+tags: [contract]
+description: Out of a pen with one or two cows, the cows brought in by paced walks and left inside by exit N; control A2 leaves by exit A; arms A2, N1, N1o, N2 and N9 of plan 2026-12-14-animal-farm-capture-a4 task d1a (asserted).
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: animal-pen-exit
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - item: dirt
+        count: 1
+      - item: wheat
+        count: 1
+goal:
+  kind: all
+  timeout: 1120 # game seconds: the worst case of the whole assay is 12,392 ticks (`worstCaseTicks` of the check): 619.6 s at 20 tps, and 1,239.2 s of wall time at 10 tps, inside the wall backstop of timeout + 120 s (0.8 s to spare); rounded up from 1,119.2 s to 10 s. Not yet measured on the real server for this schedule (plan 2026-12-14-animal-farm-capture-a4, task d1a).
+  stillTicks: 680 # twice the longest stay in one block, 337 ticks (`longestStill` of `penExitHolds`), 674, rounded up to 20; no measured run yet for this schedule.
+  goals:
+    - kind: completion
+      who: Actor

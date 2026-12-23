@@ -1,0 +1,50 @@
+template: ../../templates/flat-single-action.yaml
+
+name: gate-left-open-next-run
+tags: [regression]
+description: >-
+  Spec 2026-12-21 D4 (ranching-food-and-gates Task 6): a gate one navigate run leaves open is the next run's to close. Run 1
+  goal-ranges a cell just past a fence gate, so its route ends with the body over the gate: the run fails with "The bot
+  still occupies the doorway." and the gate stays open. Run 2 walks 6 blocks on, and closes that gate once its body has left
+  the doorway, on its way to its target (the body-in-doorway case). Witnesses: A the server reads the gate open after run 1, B it reads shut after run 2 (also the blockAt goal), C run
+  2 succeeds. Red on the code before Task 6 (witness B: the gate reads open after run 2).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # The fence line and gate of a previous run, at y -60.
+  - "fill -8 -60 -8 8 -60 8 air"
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [8, -61, 8] }
+  # A fence line across the bot's way, long enough that going round its end costs more than the gate.
+  - fill: { block: oak_fence, from: [0, -60, -8], to: [0, -60, 8] }
+  - setblock: { block: "oak_fence_gate[facing=east,open=false]", at: [0, -60, 0] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/gate-left-open-next-run.ts]
+
+params:
+  # Arena-local cells. Run 1 targets the cell just past the gate with range 1, which takes in the gate cell itself.
+  gate: { x: 0, y: -60, z: 0 }
+  firstTarget: { x: 1, y: -60, z: 0 }
+  secondTarget: { x: 6, y: -60, z: 0 }
+  range: 1
+
+# Measured 2026-12-21 from each run's client.log: at 20 tps (4 runs, all pass) the longest still span is 40-61 ticks; at
+# 10 tps (3 runs, all pass) 33-41 ticks. The scene does not wait on purpose, so the joined 520-tick guard stays (S1);
+# timeout 60 s is the wall hang detector (T7).
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 60
+  goals:
+    - { kind: blockAt, who: Actor, pos: [0, -60, 0], block: "oak_fence_gate[open=false]" }
+    - { kind: completion, who: Actor }

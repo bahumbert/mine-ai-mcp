@@ -5,13 +5,22 @@ import { registryNameSchema } from "../registry-name.js";
 
 export const COLLECT_MOB_DROP = "collect_mob_drop" as const;
 export const COLLECT_MOB_DROP_DESCRIPTION =
-  "Collect an observed inventory gain of one exact drop from loaded mobs of one exact type. Approaches the selected quarry, delegates fighting to the shared combat controller under the current combat policy, then collects observed drops. Arrow collection automatically disables bow use for the entire request, including defensive interruptions, so collected arrows are not spent. Other combat permissions are preserved. This resource objective does not grant weapon, terrain, recovery, or engagement-health permissions. Automatic defensive pursuit preferences do not remove the explicitly requested quarry. Hostile quarry is refused outright unless a shield is carried and permitted, or allow_without_shield is passed to accept unblocked hits; passive quarry is unaffected. A species that outmatches the bot (its melee margin under fight_margin, or unknown) is refused before the first step and on each later target unless allow_below_margin is passed. Completion requires the requested inventory gain and an observed safe handoff. Results separate collection termination from safe, unsafe, or interrupted handoff, and name observed mobs and item entities, positions, and pickup evidence. Item sightings alone do not identify which mob dropped them; disappearance alone does not prove pickup or destruction. Use set_survival_policy to change combat permissions.";
+  "Collect an observed inventory gain of one exact drop from loaded mobs of one exact type. Approaches the selected quarry, delegates fighting to the shared combat controller under the current combat policy, then collects observed drops. Arrow collection automatically disables bow use for the entire request, including defensive interruptions, so collected arrows are not spent. Other combat permissions are preserved. This resource objective does not grant weapon, terrain, recovery, or engagement-health permissions. Automatic defensive pursuit preferences do not remove the explicitly requested quarry. Hostile quarry is refused outright unless a shield is carried and permitted, or allow_without_shield is passed to accept unblocked hits; passive quarry is unaffected. An animal standing inside another owner's region or one of the bot's own built boxes (its own plots do not count) is never hunted without region_id (a hostile one there still is); an answer that found no other quarry counts those left alone. A species that outmatches the bot (its melee margin under fight_margin, or unknown) is refused before the first step and on each later target unless allow_below_margin is passed. Completion is the requested inventory gain: once it is carried the call answers succeeded, and what came after it (an unsafe handoff, an interruption) is reported in afterGoal, never as a failure. Results separate collection termination from safe, unsafe, or interrupted handoff, and name observed mobs and item entities, positions, and pickup evidence. Item sightings alone do not identify which mob dropped them; disappearance alone does not prove pickup or destruction. Use set_survival_policy to change combat permissions. With no drop_name the goal is kills: max_kills (1-64) ends the hunt, loose drops are picked up and listed as gained, and the result counts the kills; region_id (one of your own protected areas) makes the quarry only the grown animals of that type standing inside it (built boxes included), and keep_adults leaves that many grown ones alive there.";
 
 export const huntMobInputSchema = z
   .strictObject({
     mob_name: registryNameSchema.describe("Exact entity registry name, such as sheep, blaze, or enderman."),
-    drop_name: registryNameSchema.describe(
-      "Exact item registry name whose inventory gain is requested, such as white_wool.",
+    drop_name: registryNameSchema.optional().describe(
+      "Exact item registry name whose inventory gain is requested, such as white_wool. Leave it out for a hunt whose goal is kills (give max_kills).",
+    ),
+    max_kills: z.number().int().min(1).max(64).optional().describe(
+      "A hunt with no drop_name: it ends after this many kills of the quarry (1-64). Loose drops are picked up and listed as gained. Not with drop_name.",
+    ),
+    region_id: z.number().int().positive().safe().optional().describe(
+      "One of your own protected areas (by its id): the quarry is only the grown animals of mob_name standing inside it. Needs max_kills; refused when the id is not one of your areas.",
+    ),
+    keep_adults: z.number().int().min(0).max(64).optional().describe(
+      "With region_id: the hunt ends when this many grown animals or fewer of mob_name stand inside the area, counted again before each engagement and each attack. 0 allows emptying the grown ones; the number is yours, there is no default.",
     ),
     count: z.number().int().positive().safe().default(1).describe("How many new drop items to collect."),
     observe_for_ms: z
@@ -42,11 +51,33 @@ export const huntMobInputSchema = z
   .refine((value) => !value.camp_spawner || value.observe_for_ms > 0, {
     message: "camp_spawner requires a positive observe_for_ms to bound each absence wait.",
     path: ["observe_for_ms"],
+  })
+  .superRefine((value, context) => {
+    const refuse = (path: string, message: string) => context.addIssue({ code: "custom", message, path: [path] });
+    const goalIsKills = value.drop_name === undefined;
+    if (!goalIsKills) {
+      for (const name of ["max_kills", "region_id", "keep_adults"] as const)
+        if (value[name] !== undefined) refuse(name, `${name} belongs to a hunt whose goal is kills: leave drop_name out.`);
+      return;
+    }
+    if (value.max_kills === undefined) refuse("drop_name", "Give drop_name (the item to collect), or max_kills for a hunt whose goal is kills.");
+    if (value.keep_adults !== undefined && value.region_id === undefined) refuse("keep_adults", "keep_adults counts the grown animals of one area: give region_id too.");
+    if (value.camp_spawner || value.observe_for_ms > 0) refuse("observe_for_ms", "A hunt whose goal is kills does not wait or camp: leave observe_for_ms and camp_spawner out.");
   });
+
+/** The goal of a hunt with no drop: kills. `regionId` limits the quarry to one own region's grown animals; `keepAdults` is the floor. */
+export interface CullGoal {
+  readonly maxKills: number;
+  readonly regionId?: number;
+  readonly keepAdults?: number;
+}
 
 export interface HuntMobRequest {
   readonly mobName: string;
+  /** The requested drop; the empty string in a hunt whose goal is kills (`cull`). */
   readonly dropName: string;
+  /** Set when the goal is kills (no drop_name): `count` then holds `cull.maxKills`. */
+  readonly cull?: CullGoal;
   readonly count: number;
   readonly observeForMs: number;
   readonly campSpawner: boolean;
@@ -60,8 +91,15 @@ export function parseHuntMobRequest(input: unknown): HuntMobRequest {
   const value = huntMobInputSchema.parse(input ?? {});
   return {
     mobName: value.mob_name,
-    dropName: value.drop_name,
-    count: value.count,
+    dropName: value.drop_name ?? "",
+    ...(value.drop_name === undefined && {
+      cull: {
+        maxKills: value.max_kills!,
+        ...(value.region_id !== undefined && { regionId: value.region_id }),
+        ...(value.keep_adults !== undefined && { keepAdults: value.keep_adults }),
+      },
+    }),
+    count: value.drop_name === undefined ? value.max_kills! : value.count,
     observeForMs: value.observe_for_ms,
     campSpawner: value.camp_spawner,
     allowWithoutShield: value.allow_without_shield,
@@ -121,9 +159,28 @@ export const huntRetargetSchema = z.strictObject({
   reason: z.string(),
 });
 
+/** What a hunt whose goal is kills reports beside the common evidence (`HuntMobRequest.cull`). */
+export const cullEvidenceSchema = z.strictObject({
+  maxKills: z.number().int().positive(),
+  regionId: z.number().int().nullable(),
+  keepAdults: z.number().int().nonnegative().nullable(),
+  /** Why it ended done: the kill bound, the floor, or no room for the drops; null when it ended another way. */
+  end: z.enum(["max_kills", "keep_adults", "inventory_full"]).nullable(),
+  /** The grown animals of the quarry's kind left in the region when the hunt ended; null without a region. */
+  grownLeft: z.number().int().nonnegative().nullable(),
+  /** The inventory's net gain over the hunt, item by item: loose drops picked up, not attributed to a kill. */
+  gains: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })),
+});
+
 export const huntEvidenceSchema = z.strictObject({
   mob: z.string(),
+  /** The requested drop; empty in a hunt whose goal is kills, where `requested` is `max_kills` and `gained` the kills. */
   drop: z.string(),
+  /** Quarry that died by this bot's attacks in this hunt. */
+  kills: z.number().int().nonnegative().optional(),
+  /** Loaded animals of the quarry's kind left alone inside protected areas at the hunt's end. */
+  skippedInRegions: z.number().int().nonnegative().optional(),
+  cull: cullEvidenceSchema.optional(),
   /** The drop is in the item family `arrow`: the hunt reserved the bow for the pickup (the result text says so). */
   arrowHunt: z.boolean().optional(),
   requested: z.number().int().positive(),
@@ -142,7 +199,7 @@ export const huntEvidenceSchema = z.strictObject({
   projectileGuards: z.number().int().nonnegative(),
   /** Items other than the requested drop picked up from the kills. */
   otherDropsCollected: z.number().int().nonnegative(),
-  /** Every loaded mob the pursuit announced, nearest first. */
+  /** Every loaded mob the pursuit announced, nearest first; animals inside protected regions are not announced. */
   targets: z.array(huntTargetSightingSchema),
   /** Observed item entities, including reflex-time drops; no claim that every item came from a hunted mob. */
   drops: z.array(huntDropSightingSchema),
@@ -229,8 +286,24 @@ export const huntMobOutcomes = {
     mobAnswer !== null
       ? `[UNKNOWN_HUNT_DROP] ${mobAnswer}.`
       : `[UNKNOWN_HUNT_DROP] Minecraft has no item registry entry named ${drop}.${similar.length === 0 ? "" : ` Its closest item ids are ${similar.join(", ")}.`}`,
-  noLoadedTarget: (mob: string, drop: string, gained: number, requested: number) =>
-    `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} remained after observing ${drop} ${gained}/${requested}.`,
+  /** The code and the start `No loaded` stay for `l6fix-counts.py` and the recorded benches; the young case is the only new variant. */
+  noLoadedTarget: (mob: string, drop: string, gained: number, requested: number, onlyYoungLoaded = false) =>
+    onlyYoungLoaded
+      ? `[HUNT_TARGET_NOT_LOADED] Only young ${mob} loaded (they drop nothing) after observing ${drop} ${gained}/${requested}.`
+      : `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} remained after observing ${drop} ${gained}/${requested}.`,
+  /** Before the body: the region is not one of this bot's own in this dimension (never made, released, someone else's). */
+  regionNotOwn: (regionId: number) =>
+    `[HUNT_REGION_NOT_OWN] Region #${regionId} is not one of your protected areas here (it does not exist, was released, is in another dimension or belongs to someone else), so nothing was hunted. Use the id protect_region gave for your own area.`,
+  /** The own region was released while the hunt ran: the kills so far stand, the rest of the area is no longer the bot's to cull. */
+  regionReleased: (regionId: number, kills: number) =>
+    `[HUNT_REGION_NOT_OWN] Region #${regionId} stopped being one of your protected areas during the hunt (released), after ${kills} kills; nothing more was hunted.`,
+  /** A hunt whose goal is kills found no more quarry: the same code and start as the drop form. In an area, only its grown animals are culled. */
+  noLoadedKillTarget: (mob: string, regionId: number | undefined, kills: number, maxKills: number) =>
+    `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} remained${regionId === undefined ? "" : ` in region #${regionId}`} after ${kills} kills of ${maxKills}.` +
+    (regionId === undefined ? "" : " Only grown animals standing inside the area are culled (young ones never are): look at what is left there before asking again."),
+  /** No room for the drops: with no kill yet the hunt did nothing, with kills it ends done (see `formatHuntMobResult`). */
+  inventoryFullAfter: (kills: number) =>
+    `[INVENTORY_FULL] No free slot or matching stack space for the drops: inventory full after ${kills} kills. Make room (drop or store items), then hunt again.`,
   dropNotGiven: (mob: string, drop: string, kills: number, chance: number | null = null) =>
     `[HUNT_DROP_NOT_GIVEN] ${kills} ${mob} killed and none gave ${drop}` +
     (chance !== null && chance >= 1

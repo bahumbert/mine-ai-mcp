@@ -6,6 +6,7 @@ import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts
 import { craftItemResultSchema } from "#src/actions/craft-item/contract.ts";
 import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
 import { familyMembers, ITEM_FAMILIES } from "#src/world/item-families.ts";
+import { describeMaterials } from "../building/blueprint.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor, describeCall, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
@@ -226,16 +227,16 @@ for (const suitable of [true, false]) test(`a lower carried spare ${suitable ? "
   assert.equal(context.toolsLost?.has("pickaxe"), !suitable);
 });
 
-for (const fails of [false, true]) test(`placed replacement table: ${fails ? "failed walk starts no craft" : "walk, craft, collect"}`, async () => {
+for (const fails of [false, true]) test(`placed replacement table: ${fails ? "a failed walk to it is recorded and the tool is made at home" : "walk, craft, collect"}`, async () => {
   const runtime = replacementRuntime(); loseTool(runtime);
   runtime.world.set("44,30,-20", "crafting_table");
   if (fails) runtime.failNext.navigate = { error: "[NAVIGATION_FAILED] no route to the table" };
   const context = gathering(runtime);
   const result = await gatherMaterials(context, STONE, "supplies", HOME);
   if (fails) {
-    assert.equal(failedDetail(result), "[NAVIGATION_FAILED] no route to the table");
-    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate"]);
-    await nextEquip(context);
+    // The table no walk reached is not used: the tool is made at home, at the carried table set down there (plan 2026-12-22-live-run5-fixes Task T5).
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate", "navigate", "craft wooden_pickaxe at table", "collect stone"]);
   } else {
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate", "craft wooden_pickaxe", "collect stone"]);
@@ -353,6 +354,33 @@ test("the finishing round names why a lost tool cannot be remade", async () => {
   const detail = failedDetail(await gatherMaterials(gathering(runtime, new Set(["pickaxe"])), [{ item: "stick", count: 1 }], "supplies", HOME));
   assert.match(detail, /^could not finish replacing lost tools: wooden_pickaxe was not ready to craft when tried/u);
   assert.deepEqual(runtime.submitted.map(describeCall), []);
+});
+
+test("a finishing round that remakes a lost pickaxe names the whole ask on its craft line", async () => {
+  const runtime = replacementRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "crafting_table", count: 1 }, { name: "oak_planks", count: 3 }, { name: "stick", count: 4 },
+  ] };
+  // Nothing is missing in the first round: the sticks carried cover the ask and the pickaxe's, so its line names the whole ask.
+  const progress: string[] = [];
+  const context = { ...contextFor(runtime, { toolsLost: new Set(["pickaxe"]), progress: (text) => progress.push(text) }), hostileInterruptions: new HostileInterruptions(() => 0) };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "stick", count: 2 }] }, context)).status, "done");
+  assert.equal(runtime.submitted.map(describeCall)[0], "craft wooden_pickaxe at table");
+  assert.equal(progress[0], "crafting 1 wooden_pickaxe for getting 2 stick", progress.join(" | "));
+});
+
+test("a finishing round that remakes a lost pickaxe names the bill when nothing is missing", async () => {
+  const runtime = replacementRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "crafting_table", count: 1 }, { name: "oak_planks", count: 3 }, { name: "stick", count: 8 },
+  ] };
+  // Every wanted item is carried, so round 1 has nothing missing: its purpose is the function applied to the bill.
+  const progress: string[] = [];
+  const context = { ...contextFor(runtime, { toolsLost: new Set(["pickaxe"]), progress: (text) => progress.push(text) }), hostileInterruptions: new HostileInterruptions(() => 0) };
+  const result = await gatherMaterials(context, [{ item: "stick", count: 1 }], (missing) => `getting ${describeMaterials(missing)}`, HOME);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.submitted.map(describeCall)[0], "craft wooden_pickaxe at table");
+  assert.equal(progress[0], "crafting 1 wooden_pickaxe for getting 1 stick", progress.join(" | "));
 });
 
 for (const skipped of [false, true]) test(`an inherited class uses its first ready member${skipped ? " after an unready class" : ""}`, async () => {

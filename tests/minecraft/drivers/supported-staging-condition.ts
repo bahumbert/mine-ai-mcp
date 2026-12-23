@@ -24,12 +24,16 @@ interface Row { readonly kind: string; readonly data: unknown }
 const object = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
 
-/** A lost item is not a failed break, provided the exact cell is in the real collection receipt. */
+/**
+ * A lost item is not a failed break, provided the exact cell is in the real collection receipt, whether the answer
+ * reads `partial` or `failed` (a zero-gain break answers `failed` since the goal-met plan, Task 3). The cell is the
+ * proof, not the status: `cancelled` and receipts without the cell are not confirmed.
+ */
 export function confirmsCollection(result: unknown, cell: { x: number; y: number; z: number }): boolean {
   const data = object(result);
   if (data.status === "succeeded") return true;
   const broken = object(data.collected).brokenAt;
-  return data.status === "partial" && Array.isArray(broken) && broken.some(value => {
+  return (data.status === "partial" || data.status === "failed") && Array.isArray(broken) && broken.some(value => {
     const position = object(value);
     return position.x === cell.x && position.y === cell.y && position.z === cell.z;
   });

@@ -1,6 +1,7 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { MAX_REGION_SIDE } from "#src/bot-data/protected-regions.ts";
 import { areaKey, type BlockArea, type ToolClass } from "../runtime-client.ts";
+import { soilRowOf } from "../../../src/world/farm-soil-row.ts";
 
 /** A rectangle of columns (inclusive bounds). */
 export interface Zone {
@@ -70,6 +71,8 @@ export interface LevelPlan {
 const EMPTY = new Set(["air", "cave_air", "void_air"]);
 /** The liquid blocks of the game: they cannot be dug, only displaced by placing a block into them. */
 const LIQUIDS = new Set(["water", "lava", "bubble_column"]);
+// Also the survey's soil test after a plan (`land/spot-work.ts`) reads them.
+export { EMPTY, LIQUIDS };
 
 /** The box `levelPlan` needs read: the zone, from the deepest fill to the highest dig. */
 export function levelBox(zone: Zone, level: number): { readonly min: { x: number; y: number; z: number }; readonly max: { x: number; y: number; z: number } } {
@@ -204,6 +207,17 @@ export interface LevelOptions {
   readonly placedLater?: ReadonlySet<string>;
   /** The most blocks (dug and filled) the job may move; above it the caller refuses (none: no limit). */
   readonly budget?: number;
+  /**
+   * The farm's two rows (amendment a2 D2): a column whose soil row is one under the water's row (`soilRowOf`, the water
+   * at `level - 1`) keeps its ground there when it joins an edge a walk-in comes in at; `newCells: false` keeps only
+   * farmland lower. Without it the plan is as before.
+   */
+  readonly oneLower?: {
+    readonly water: { readonly x: number; readonly z: number };
+    readonly newCells: boolean;
+    /** The soil test: a block's name and the game's tags it carries (`BlockKind.tags`). */
+    readonly isSoil: (name: string, tags: readonly string[]) => boolean;
+  };
 }
 
 export function levelPlan(zone: Zone, level: number, area: BlockArea, fill: string, options: LevelOptions = {}): LevelPlan {
@@ -212,6 +226,7 @@ export function levelPlan(zone: Zone, level: number, area: BlockArea, fill: stri
   const placedLater = options.placedLater ?? new Set<string>();
   const at = (x: number, y: number, z: number) => area.blocks.get(areaKey(x, y, z));
   const solid = (name: string) => area.kinds[name]?.solid ?? !EMPTY.has(name);
+  const lowered = options.oneLower ? lowerColumns(zone, level, area, options.oneLower, solid) : new Set<string>();
   const fills: TerrainCell[] = [];
   const liquidFills: TerrainCell[] = [];
   const digs: TerrainCell[] = [];
@@ -221,7 +236,8 @@ export function levelPlan(zone: Zone, level: number, area: BlockArea, fill: stri
       for (let y = level - 1; y >= level - below; y -= 1) {
         const name = at(x, y, z);
         if (name === undefined || solid(name)) break;
-        if (!keep.has(areaKey(x, y, z)) && !placedLater.has(areaKey(x, y, z))) fills.push({ x, y, z, block: fill });
+        // A lowered column keeps its ground one row down: nothing is filled over it.
+        if (!lowered.has(`${x},${z}`) && !keep.has(areaKey(x, y, z)) && !placedLater.has(areaKey(x, y, z))) fills.push({ x, y, z, block: fill });
         // Water is capped, not filled: the block on top makes the ground, and filling under it would mean working
         // under water with the surface closing over her (live 2026-10-02: the breath reflex stopped every try).
         if (LIQUIDS.has(name)) break;
@@ -257,6 +273,74 @@ export function levelPlan(zone: Zone, level: number, area: BlockArea, fill: stri
     floating: filling.floating,
     tools: [...tools].sort(),
   };
+}
+
+/**
+ * The work of a plan, in blocks the skill moves: each fill counts 1; each dig counts 1 when the block it takes is solid
+ * or a liquid (a passable plant or snow layer counts 0); null when a cell the plan reads, or any cell of the area read
+ * around it (the ring outside the zone too), is unloaded.
+ */
+export function levelWork(plan: LevelPlan, area: BlockArea): number | null {
+  for (const name of area.blocks.values()) if (name === "unloaded") return null;
+  let work = 0;
+  const digs = new Set(plan.phases.dig.flat().map((cell) => areaKey(cell.x, cell.y, cell.z)));
+  for (const cell of plan.batches.flat()) {
+    const key = areaKey(cell.x, cell.y, cell.z);
+    const name = area.blocks.get(key);
+    if (name === undefined) return null;
+    if (!digs.has(key)) work += 1;
+    else if ((area.kinds[name]?.solid ?? !EMPTY.has(name)) || LIQUIDS.has(name)) work += 1;
+  }
+  return work;
+}
+
+/**
+ * The columns of a farm that keep their soil one row under the water's row (amendment a2 D2): a column whose soil row
+ * {@link soilRowOf} answers `level - 2` (with `newCells: false`, only farmland), joined through such columns to a zone
+ * edge whose outside column is a walk-in: open at `level - 1` over solid at `level - 2`, or open at `level - 2` over
+ * solid at `level - 3`. Keys are `x,z`.
+ */
+export function lowerColumns(zone: Zone, level: number, area: BlockArea, lower: NonNullable<LevelOptions["oneLower"]>, solid: (name: string) => boolean): Set<string> {
+  const water = { x: lower.water.x, y: level - 1, z: lower.water.z };
+  // "unloaded" is no block: a cell that is not read decides nothing.
+  const named = (x: number, y: number, z: number) => {
+    const name = area.blocks.get(areaKey(x, y, z));
+    return name === "unloaded" ? undefined : name;
+  };
+  // A liquid (lava, water, a fluid plant) is no walk-in: the column over it is filled, not walked into.
+  const wet = (name: string) => LIQUIDS.has(name) || area.kinds[name]?.fluid === true;
+  const open = (name: string | undefined) => name !== undefined && !wet(name) && (EMPTY.has(name) || area.kinds[name]?.solid === false);
+  const hard = (name: string | undefined) => name !== undefined && solid(name);
+  const candidate = (x: number, z: number) => {
+    const row = soilRowOf({ x, z }, water, (y) => {
+      const name = named(x, y, z);
+      if (name === undefined) return null;
+      return { name, open: open(name), liquid: LIQUIDS.has(name) || area.kinds[name]?.fluid === true };
+    }, (name) => lower.isSoil(name, area.kinds[name]?.tags ?? []));
+    return row === level - 2 && (lower.newCells || named(x, level - 2, z) === "farmland");
+  };
+  const walkIn = (x: number, z: number) =>
+    (open(named(x, level - 1, z)) && hard(named(x, level - 2, z))) || (open(named(x, level - 2, z)) && hard(named(x, level - 3, z)));
+  const inZone = (x: number, z: number) => x >= zone.minX && x <= zone.maxX && z >= zone.minZ && z <= zone.maxZ;
+  const kept = new Set<string>();
+  const queue: { readonly x: number; readonly z: number }[] = [];
+  for (let x = zone.minX; x <= zone.maxX; x += 1) {
+    for (let z = zone.minZ; z <= zone.maxZ; z += 1) {
+      if (!candidate(x, z) || !SIDES.some(([dx, dz]) => !inZone(x + dx, z + dz) && walkIn(x + dx, z + dz))) continue;
+      kept.add(`${x},${z}`);
+      queue.push({ x, z });
+    }
+  }
+  for (let head = 0; head < queue.length; head += 1) {
+    const { x, z } = queue[head]!;
+    for (const [dx, dz] of SIDES) {
+      const key = `${x + dx},${z + dz}`;
+      if (!inZone(x + dx, z + dz) || kept.has(key) || !candidate(x + dx, z + dz)) continue;
+      kept.add(key);
+      queue.push({ x: x + dx, z: z + dz });
+    }
+  }
+  return kept;
 }
 
 /** The game's block tags of a tree (overworld logs and leaves, nether stems are `logs` too); planks, a chest or a pumpkin are built or grown things. */

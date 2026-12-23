@@ -1,50 +1,47 @@
-// Protected areas as the runtime answers them: protect_region and unprotect_region, the bot's own rows of bot data, and
-// the other bots' areas through view_protected_regions (plan 2026-11-25-sign-claims-a3 T14).
+// Protected areas as the runtime answers them (ADR-012, ADR-035): the outcome of protect_region and unprotect_region
+// (the box, and the plot, land and dimension when the store sent them), the bot's own rows of bot data, and
+// view_protected_regions (plan 2026-11-25-sign-claims-a3 T14).
 import { z } from "zod";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
-import type { Position } from "./runtime-client.ts";
-import { positionSchema } from "./status-schema.ts";
+import type { PlotKind } from "../../src/world/plots.ts";
+import { regionResultSchema } from "./runtime-schemas.ts";
+import type { AreaOutcome, Position, ProtectedArea as StoredArea } from "./runtime-types.ts";
 
 /** A box this bot never digs or scaffolds in (ADR-012), as the runtime reports it. */
-export interface ProtectedArea {
-  readonly regionId: number;
-  readonly label: string;
-  readonly owner: string;
-  readonly min: Position;
-  readonly max: Position;
+export interface ProtectedArea extends StoredArea {
   /** The bot whose data holds it, set only for another bot's area; then `regionId` is -1: a peer's id belongs to another file. */
   readonly holder?: string;
 }
 
-export interface AreaRequest {
-  readonly min: Position;
-  readonly max: Position;
-  /** Omitted: the bot's own. */
-  readonly owner?: string;
-  readonly label: string;
-  readonly reason: string;
+/** A region answer as an outcome: `created` and the plot, land and dimension only when the store sent them. */
+export async function regionOutcome(answer: Promise<unknown>): Promise<AreaOutcome> {
+  const { result } = regionResultSchema.parse(await answer);
+  if (result.status !== "succeeded" || !result.region) return { status: "failed", error: result.error ?? result.status };
+  const { regionId, label, owner, min, max, dimension, plot, landId } = result.region;
+  return {
+    status: "succeeded",
+    area: {
+      regionId, label, owner, min, max,
+      ...(dimension !== undefined && { dimension }),
+      ...(plot !== undefined && { plot: { kind: plot.kind, centre: plot.centre } }),
+      ...(landId !== undefined && { landId }),
+    },
+    ...(result.created !== undefined && { created: result.created }),
+  };
 }
 
-export type AreaOutcome =
-  | { readonly status: "succeeded"; readonly area: ProtectedArea }
-  | { readonly status: "failed"; readonly error: string };
-
-const areaSchema = z.object({ regionId: z.number(), label: z.string(), owner: z.string(), min: positionSchema, max: positionSchema });
-/** What protect_region and unprotect_region answer. */
-export const regionResultSchema = z.object({
-  result: z.object({ status: z.string(), error: z.string().optional(), region: areaSchema.nullable().optional() }),
-});
-
 /**
- * Every protected box this bot created, oldest first (read through query_bot_data). The file is shared by the bots of a
- * world, so the rows are kept to `created_by_bot_id` = `self`; a name that is not a Minecraft username throws, so
- * nothing is spliced into the statement unchecked.
+ * Every protected box this bot created, oldest first (read through query_bot_data). The rows are kept to
+ * `created_by_bot_id` = `self`, so another bot's rows are never read (ADR-035 point 6); a name that is not a Minecraft
+ * username throws, so nothing is spliced into the statement unchecked. The columns after the first nine are the
+ * dimension, the plot (ADR-035) and the land.
  */
 export function ownRegionsSql(self: string): string {
   if (!/^[A-Za-z0-9_]{1,16}$/u.test(self)) throw new TypeError(`not a Minecraft username: ${JSON.stringify(self)}`);
-  return `SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z FROM protected_regions WHERE created_by_bot_id = '${self}' ORDER BY region_id`;
+  return `SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z, dimension, plot_kind, centre_x, centre_y, centre_z, land_id FROM protected_regions WHERE created_by_bot_id = '${self}' ORDER BY region_id`;
 }
 
+/** A row of {@link ownRegionsSql}; a row without the columns after the ninth (an older store) keeps its five fields and its own id as the land. */
 export function protectedAreaOfRow(row: readonly (string | number | null)[]): ProtectedArea {
   return {
     regionId: Number(row[0]),
@@ -52,6 +49,11 @@ export function protectedAreaOfRow(row: readonly (string | number | null)[]): Pr
     owner: String(row[2]),
     min: { x: Number(row[3]), y: Number(row[4]), z: Number(row[5]) },
     max: { x: Number(row[6]), y: Number(row[7]), z: Number(row[8]) },
+    ...(row[9] !== undefined && { dimension: String(row[9]) }),
+    ...(row[10] !== null && row[10] !== undefined && {
+      plot: { kind: String(row[10]) as PlotKind, centre: { x: Number(row[11]), y: Number(row[12]), z: Number(row[13]) } },
+    }),
+    ...(row[14] !== undefined && { landId: row[14] === null ? null : Number(row[14]) }),
   };
 }
 

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { cellKey } from "../../utils/index.js";
+import { plotBox } from "../../world/plots.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { protectedRegion } from "../../test-support/protected-region.js";
 import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
@@ -38,7 +40,7 @@ test("a bed is not placed in another owner's region: every footprint refused nam
   if (result.kind !== "failed") return;
   assert.equal(result.reason, "placement_failed");
   assert.ok(result.error.includes("(owner Tom)"), result.error);
-  assert.ok(result.error.endsWith("; move to another spot a bed may go (a protected region you may build in, or a closed pocket) and call sleep again."), result.error);
+  assert.ok(result.error.endsWith("; move to another spot a bed may go (a safe zone: a protected region you may build in, not your own farm or pen plot; or a closed pocket) and call sleep again."), result.error);
   assert.equal(placePackets(harness), 0);
 });
 
@@ -62,7 +64,7 @@ test("candidates and none allowed: no_safe_zone, each refused candidate counted,
   assert.equal(result.kind, "failed");
   if (result.kind !== "failed" || result.reason !== "no_safe_zone") return assert.fail(JSON.stringify(result));
   assert.equal(result.origins, 960);
-  assert.deepEqual(result.misses, { unloaded: 0, body: 4, wet: 0, blocked: 320, unsupported: 320, outside_safe_zone: 316 });
+  assert.deepEqual(result.misses, { unloaded: 0, body: 4, wet: 0, blocked: 320, unsupported: 320, outside_safe_zone: 316, home_refused: 0, out_of_sight: 0 });
   assert.match(result.error, /316 outside a safe zone/);
   assert.equal(placePackets(harness), 0);
 });
@@ -78,7 +80,7 @@ test("no footprint in a walled pit: refused with the counts and the next action;
   assert.match(first.error, /of 960 footprints within 4 blocks/);
   assert.ok(first.error.includes("960 blocked"), first.error);
   assert.ok(
-    first.error.endsWith("go_to two dry clear cells side by side on full blocks inside a protected region you may build in, and call sleep again."),
+    first.error.endsWith("go_to two dry clear cells side by side on full blocks inside a safe zone (a protected region you may build in, not your own farm or pen plot), and call sleep again."),
     first.error,
   );
   assert.equal(placePackets(harness), 0);
@@ -94,4 +96,43 @@ test("a bed is placed in the bot's own region", async () => {
   const result = await harness.clock.settle(placeCarriedBed(harness.bot), 20_000);
   assert.equal(result.kind, "placed", JSON.stringify(result));
   assert.equal(placePackets(harness), 1);
+});
+
+test("a bed at home goes under the roof, not on the nearest open ground (plan 2026-12-21-land-plots-w3 14a)", async () => {
+  // A stone floor (top y=61) with a stone roof at y=66 over x 4..8, z -3..3; the bot stands at (2, 62, 0) inside its home plot.
+  const cells: Record<string, string> = {};
+  for (let x = -6; x <= 6; x += 1) for (let z = -6; z <= 6; z += 1) for (let y = 50; y <= 61; y += 1) cells[cellKey(new Vec3(x, y, z))] = "stone";
+  for (let x = 4; x <= 8; x += 1) for (let z = -3; z <= 3; z += 1) cells[cellKey(new Vec3(x, 66, z))] = "stone";
+  const harness = createFakeBot({ cells, groundY: null, position: new Vec3(2.5, 62, 0.5), carried: { white_bed: 1 }, username: "Ayla" });
+  const box = plotBox("home", new Vec3(0, 62, 0));
+  setProtectedRegionsProvider(harness.bot, () => [{
+    regionId: 9, dimension: "overworld", owner: "Ayla", label: "Ayla's home", min: box.min, max: box.max,
+    plot: { kind: "home", centre: { x: 0, y: 62, z: 0 } }, landId: null,
+  }]);
+  const result = await harness.clock.settle(placeCarriedBed(harness.bot), 20_000);
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  if (result.kind === "placed") assert.ok(result.foot.x >= 4 && result.foot.x <= 7, `foot ${JSON.stringify(result.foot)} is not under the roof`);
+});
+
+test("a bed at home is never on the door's cells, even when they are the nearest open ground (plan 2026-12-21-land-plots-w3 14a)", async () => {
+  // Open stone floor, no roof: the home door is the plot centre (0, 62, 0); its 3x3 columns are x and z in -1..1.
+  // A stone wall at x=2 (y 62..63) closes the east side; the bot stands on the door's column at (1, 62, 0), so the
+  // nearest open ground is the door's own cells.
+  const cells: Record<string, string> = {};
+  for (let x = -6; x <= 6; x += 1) for (let z = -6; z <= 6; z += 1) for (let y = 50; y <= 61; y += 1) cells[cellKey(new Vec3(x, y, z))] = "stone";
+  for (let z = -6; z <= 6; z += 1) for (let y = 62; y <= 63; y += 1) cells[cellKey(new Vec3(2, y, z))] = "stone";
+  const harness = createFakeBot({ cells, groundY: null, position: new Vec3(1.5, 62, 0.5), carried: { white_bed: 1 }, username: "Ayla" });
+  const box = plotBox("home", new Vec3(0, 62, 0));
+  setProtectedRegionsProvider(harness.bot, () => [{
+    regionId: 10, dimension: "overworld", owner: "Ayla", label: "Ayla's home", min: box.min, max: box.max,
+    plot: { kind: "home", centre: { x: 0, y: 62, z: 0 } }, landId: null,
+  }]);
+  const result = await harness.clock.settle(placeCarriedBed(harness.bot), 20_000);
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  const bedCells: Vec3[] = [];
+  for (let x = -6; x <= 6; x += 1) {
+    for (let z = -6; z <= 6; z += 1) if (harness.bot.blockAt(new Vec3(x, 62, z))?.name === "white_bed") bedCells.push(new Vec3(x, 62, z));
+  }
+  assert.equal(bedCells.length, 2, "both halves of the bed stand");
+  for (const cell of bedCells) assert.equal(Math.abs(cell.x) <= 1 && Math.abs(cell.z) <= 1, false, `${cell} is on the door's cells`);
 });

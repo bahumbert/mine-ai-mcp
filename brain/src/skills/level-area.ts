@@ -1,4 +1,5 @@
 // Leveling a zone on request (level_area): between marker blocks, around a player, or between corners.
+import { placeText } from "#src/world/place-text.js";
 import type { Step } from "../actions.ts";
 import { LEVEL_BLOCK_BUDGET, LEVEL_LIMITS, levelBox, levelTiles, type LevelOptions, type Zone } from "../building/terrain.ts";
 import { claimsToKeepOff } from "../protected-areas.ts";
@@ -41,7 +42,7 @@ export async function levelArea(context: SkillContext, step: Extract<Step, { ski
       // Where the farther ones are, so the next step can walk there (live 2026-10-02: 66 blocks away after her own
       // goal, she went to her own position six times).
       const farther = nearest.filter((at) => distanceBetween(at, here) > MARKER_RANGE).slice(0, 2);
-      const hint = farther.length === 0 ? "" : `; the nearest farther ones are at ${farther.map((at) => `${at.x} ${at.y} ${at.z}`).join(" and ")}: go near them first`;
+      const hint = farther.length === 0 ? "" : `; the nearest farther ones are at ${farther.map(placeText).join(" and ")}: go near them first`;
       return { status: "failed", detail: `found ${found.length === 0 ? "no" : "only one"} ${step.markers} within ${MARKER_RANGE} blocks: the zone needs two corners${hint}` };
     }
     zone = { minX: Math.min(...found.map((at) => at.x)), maxX: Math.max(...found.map((at) => at.x)), minZ: Math.min(...found.map((at) => at.z)), maxZ: Math.max(...found.map((at) => at.z)) };

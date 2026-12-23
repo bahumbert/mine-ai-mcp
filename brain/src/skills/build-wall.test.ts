@@ -81,7 +81,8 @@ test("a wall stopped part-way is recorded as a wall, and the recalled record goe
   runtime.submitted.length = 0;
   const after = { unfinished: recalled };
   const second = await runStep(STEP, contextFor(runtime, { building: after }));
-  assert.deepEqual(second, { status: "done", detail: DONE, site: "10,64,3" });
+  // Level 6's resumed clause ends every resumed build's result (main's result ended at DONE).
+  assert.deepEqual(second, { status: "done", detail: `${DONE}; resumed your unfinished stone wall`, site: "10,64,3" });
   assert.equal(leveled(runtime), false, "its site is not leveled again");
   assert.deepEqual(builds(runtime)[0]!.blocks, refused, "the first call sent is part 1's");
   assert.equal(after.unfinished, null);

@@ -3,6 +3,7 @@ import type { Vec3 } from "vec3";
 import { nearGoal, type Navigate } from "../../navigation/index.js";
 import { clockStart, monotonicNow, waitForSignal, type ClockStart } from "../../utils/index.js";
 import { findLoadedBlockPositions } from "../../world/loaded-block-scan.js";
+import { HUNT_AGAIN_STEP } from "./hunt-stops.js";
 import { MS_PER_ON_TIME_TICK, serverPacedWallMs, serverTickDeadline, ticksOnTime } from "../../world/world-age.js";
 
 // Stand beside the solid spawner, leaving room for navigation to choose safe footing.
@@ -191,7 +192,7 @@ export class SpawnerCamp {
         return {
           termination: "observation_exhausted",
           reason:
-            "[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed within the requested wait at the spawner.",
+            `[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed within the requested wait at the spawner.${HUNT_AGAIN_STEP}`,
         };
       // No repeated routes while already home. Suspension and displacement do
       // not renew this deadline; a dark room is not assumed to produce a mob.

@@ -4,6 +4,7 @@ import { feelingOf } from "./activity-draw.ts";
 import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, smeltedPiece, type BedSources, type CaringFacts, type ChestFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
 import { STORAGE_FAMILY } from "./inventory-room.ts";
 import { carried } from "./gathering/stacks.ts";
+import { AVOIDED_FOOD, FOOD, isFoodStack } from "./gathering/food-source.ts";
 import { HUNT_CHANCE, huntSources } from "./gathering/how-to-get.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { Opportunity } from "./opportunities.ts";
@@ -98,12 +99,14 @@ export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inve
     ...(needs.some((need) => need.kind === "armour_unworn") ? gearBetterNames(before) : []),
     ...needs.flatMap((need) => need.kind === "tool_upgrade" && need.item !== undefined ? [need.item] : []),
   ]);
-  return after.inventory.some((stack) => targets.has(stack.name) && (answersFamily(stack, families) || gearNames.has(stack.name)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
+  // The word `food` (a `get_items food` target) names every stack of the food family; an avoided food is none (`answersFamily`).
+  const targeted = (stack: BotSnapshot["inventory"][number]) => targets.has(stack.name) || (targets.has(FOOD) && isFoodStack(stack));
+  return after.inventory.some((stack) => targeted(stack) && (answersFamily(stack, families) || gearNames.has(stack.name)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
 }
 
 /** A stack answers a family it carries; an avoided food never answers the food need. */
 function answersFamily(stack: BotSnapshot["inventory"][number], families: ReadonlySet<string>): boolean {
-  const avoided = stack.families?.includes("avoided_food") ?? false;
+  const avoided = stack.families?.includes(AVOIDED_FOOD) ?? false;
   return stack.families?.some((family) => families.has(family) && !(avoided && family === "food")) ?? false;
 }
 

@@ -6,14 +6,19 @@ import { horizontalControlsToward } from "../steering/local-steering.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { type BlockPosition, type Position3, blockPosition, samePosition } from "../world/world.js";
 import { WaterMovementController } from "./water-movement-controller.js";
+import { stepUpHasLanded, stepUpMayJump } from "./step-up-alignment.js";
+import { type MovementControlIntent, type MovementSnapshot, recenterControls, releasedControls } from "./movement-controls.js";
 
 export type MovementExecution = Readonly<{
   /** Exact underwater feet height; omitted for existing surface/shore movement. */
-  swimDepth?: number;
-  swimGrounded?: boolean;
+  swimDepth?: number; swimGrounded?: boolean;
+  farmlandLanding?: boolean; // The step up ends on farmland with no water in it: a water exit keeps its fall short.
   end: "settled" | "continuous";
-  /** Live equivalent of Baritone MovementAscend.headBonkClear(). */
+  /** Live equivalent of Baritone MovementAscend.headBonkClear(); a ceiling only beside the lane is `stepUpSideCeiling`. */
   stepUpHeadBonkClear?: boolean;
+  stepUpSideCeiling?: boolean;
+  /** A step-up chained into a same-way walk, sprint or step-up keeps its speed; a cancelled one still brakes. */
+  carry?: boolean;
   /** Earlier launch required when the run-up would put feet on a damaging gap floor. */
   gapTakeoffPosition?: number;
   /** A request-local veto, run before the actuator sends a preparation look. */
@@ -31,34 +36,8 @@ export function proposedMovementYaw(position: Position3, target?: Position3): nu
   return Math.hypot(dx, dz) <= 0.001 ? undefined : Math.atan2(-dx, -dz);
 }
 
-export interface MovementSnapshot {
-  readonly position: Position3;
-  /**
-   * Blocks travelled per tick, as the physics engine last applied it.
-   *
-   * Controllers used to derive this themselves by differencing positions
-   * across their own ticks, which works only inside one controller's lifetime.
-   * A controller constructed mid-slide measured nothing and reasoned as though
-   * the bot were standing still, so every movement began by assuming rest and
-   * the executor had to stop the bot between steps to make that true. Carrying
-   * the real figure is what lets a movement inherit the speed it was handed.
-   */
-  readonly velocity: Position3;
-  readonly onGround: boolean;
-  readonly isInWater: boolean;
-  /** The feet are in a ladder or vine, so physics is the climbable's, not free fall's. */
-  readonly climbing: boolean;
-  /**
-   * Look direction in radians, as Mineflayer holds it. A correction inside a
-   * cell is resolved against this heading into strafing inputs, so it never
-   * turns the head.
-   */
-  readonly yaw: number;
-}
-
-export type MovementControl = "forward" | "back" | "left" | "right" | "jump" | "sprint" | "sneak";
-
-export type MovementControlIntent = Readonly<Record<MovementControl, boolean>>;
+export type { MovementControl, MovementControlIntent, MovementSnapshot } from "./movement-controls.js";
+export { recenterControls, releasedControls } from "./movement-controls.js";
 
 export type MovementTick =
   | {
@@ -69,43 +48,6 @@ export type MovementTick =
     }
   | { readonly kind: "arrived"; readonly arrival: BlockPosition }
   | { readonly kind: "failed" };
-
-export const releasedControls: MovementControlIntent = {
-  forward: false,
-  back: false,
-  left: false,
-  right: false,
-  jump: false,
-  sprint: false,
-  sneak: false,
-};
-
-/**
- * Strafe toward a point inside the current cell without turning the head.
- *
- * The heading stays where the movement left it and the correction is resolved
- * against it into forward, back, left, and right, from where the body will be
- * once its momentum has coasted. Steering by yaw did this job before, and a
- * centre a few centimetres behind the body reversed the whole look direction
- * on every drop landing and overshot step-up: that was the head spin.
- */
-export function recenterControls(
-  snapshot: MovementSnapshot,
-  target: Position3,
-  tolerance: number,
-  coastTicks = COAST_TICKS,
-): MovementControlIntent {
-  const coasted = {
-    x: snapshot.position.x + snapshot.velocity.x * coastTicks,
-    y: snapshot.position.y,
-    z: snapshot.position.z + snapshot.velocity.z * coastTicks,
-  };
-  if (Math.hypot(target.x - coasted.x, target.z - coasted.z) <= tolerance) return releasedControls;
-  return {
-    ...releasedControls,
-    ...horizontalControlsToward({ position: coasted, yaw: snapshot.yaw }, target, 0.05),
-  };
-}
 
 function running(controls: MovementControlIntent, steeringTarget: Position3 | undefined): MovementTick {
   return steeringTarget ? { kind: "running", controls, steeringTarget } : { kind: "running", controls };
@@ -164,6 +106,8 @@ class PlannedMovementController implements MovementController {
   #tick = 0;
   #approachReleased = false;
   #stepUpJumpRearmed = false;
+  #groundY: number | undefined;
+  #takeoffY: number | undefined;
   #water: WaterMovementController | null = null;
 
   constructor(
@@ -258,33 +202,28 @@ class PlannedMovementController implements MovementController {
   }
 
   #stepUpControls(snapshot: MovementSnapshot): MovementControlIntent {
-    if (!this.#direction) {
-      return { ...releasedControls, jump: snapshot.position.y < this.#target.y };
-    }
+    // The floor the body last stood on, and the one it first lifted off: a knock back onto it is still a hop.
+    if (snapshot.onGround) this.#groundY = snapshot.position.y; else this.#takeoffY ??= this.#groundY;
+    if (!this.#direction) return { ...releasedControls, jump: snapshot.position.y < this.#target.y };
     const forwardSpeed = snapshot.velocity.x * this.#direction.x + snapshot.velocity.z * this.#direction.z;
     const remaining = this.#horizontalDistance - this.#projected(snapshot);
     const coast = Math.max(0, forwardSpeed) * COAST_TICKS;
-    // Airborne past the tread centre, strafe back over it before landing: a
-    // one-block shelf can have lava beyond. On the ground the arrival check
-    // decides, and a landing inside the cell needs no correction at all.
+    // Airborne past the tread centre, strafe back over it before landing (a one-block shelf can have lava beyond);
+    // on the ground the arrival check decides, and a landing inside the cell needs no correction.
     if (remaining < -0.08 && !snapshot.onGround) return recenterControls(snapshot, this.#target, 0.08);
-    const perpendicular = { x: -this.#direction.z, z: this.#direction.x };
-    const sideDistance = Math.abs(
-      (snapshot.position.x - this.#start.x) * perpendicular.x + (snapshot.position.z - this.#start.z) * perpendicular.z,
-    );
-    const lateralMotion = snapshot.velocity.x * perpendicular.x + snapshot.velocity.z * perpendicular.z;
-    const alignedForConstrainedJump = remaining <= 1.2 && sideDistance <= 0.2 && Math.abs(lateralMotion) <= 0.1;
+    const carry = this.execution.carry === true && !this.#cancelling;
+    // Release jump at the target height or once landed on a lower floor.
+    const jump = snapshot.position.y < this.#target.y && !stepUpHasLanded(snapshot, this.step.to, this.#target.y, this.#takeoffY) &&
+      stepUpMayJump(snapshot, this.#start, this.#direction, remaining, this.execution);
     return {
       ...releasedControls,
-      // The rise delays arrival after the bot has crossed the target's
-      // horizontal boundary. Spend inherited speed first instead of holding
-      // forward for that whole delay.
-      forward: remaining > Math.max(0.08, coast),
-      // Release jump once the feet reach the target height. Holding it through
-      // touchdown starts a second hop before a settled final step can stop.
-      jump:
-        snapshot.position.y < this.#target.y &&
-        (this.execution.stepUpHeadBonkClear !== false || alignedForConstrainedJump),
+      // A sprinting takeoff shoves the body 0.2 block forward into the tread's face before the rise clears it: sprint
+      // is held on the run-up and in the air, never on the jump tick.
+      sprint: carry && !(jump && snapshot.onGround),
+      // The rise delays arrival after the bot has crossed the target's horizontal boundary. Spend inherited speed
+      // first instead of holding forward for that whole delay, unless the next step wants the speed (carry).
+      forward: remaining > (carry ? 0.08 : Math.max(0.08, coast)),
+      jump,
     };
   }
 
@@ -402,7 +341,7 @@ class PlannedMovementController implements MovementController {
       this.#approachReleased &&
       this.step.kind === "drop" &&
       snapshot.onGround &&
-      position.y >= this.step.from.y - 0.05 &&
+      navigationFeet(position, true).y >= this.step.from.y &&
       horizontalMotion < 0.02 &&
       !arrival
     ) {

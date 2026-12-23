@@ -46,7 +46,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   host.situations.observe(observed);
   const snapshot = await host.keepSettings(observed);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
-  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
+  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, self: persona.username, log }, snapshot, persona, host.options.random ?? Math.random, (caringNeeds) => host.draw(snapshot, caringNeeds));
   const claims = await host.memory.refreshClaims(snapshot);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
@@ -65,7 +65,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   if (host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
   host.stack.push(newWork({ text, requester: null, purpose }));
-  host.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities: prepared.opportunities, time: prepared.time, purpose, drawn: prepared.drawn, chances: prepared.chances.slice(0, TOP_CHANCES), caring: caring.map(({ kind, weighted, shown, item }) => ({ kind, weighted: weighted > Number.MAX_VALUE / 100 ? weighted : Math.round(weighted * 100) / 100, shown, ...(item === undefined ? {} : { item }) })) });
+  host.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities: prepared.opportunities, time: prepared.time, purpose, drawn: prepared.drawn, chances: prepared.chances.slice(0, TOP_CHANCES), eligible: prepared.chances.map(({ activity }) => activity), multipliers: persona.settings.feelingMultipliers, caring: caring.map(({ kind, weighted, shown, item }) => ({ kind, weighted: weighted > Number.MAX_VALUE / 100 ? weighted : Math.round(weighted * 100) / 100, shown, ...(item === undefined ? {} : { item }) })) });
   host.journalState(null);
   return true;
 }

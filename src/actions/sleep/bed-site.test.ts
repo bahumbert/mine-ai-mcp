@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { FakeBotOptions, FakeCell, FakeHarness } from "../../test-support/fake-bot/index.js";
+import { plotBox } from "../../world/plots.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { bedSiteAllowed } from "./bed-site.js";
 import type { SleepResult } from "./contract.js";
@@ -22,6 +23,7 @@ import {
   night,
   noRouteNavigation,
   oneSleep,
+  ownPlot,
   region,
   walledCells,
 } from "./sleep-fixtures.test.js";
@@ -74,7 +76,7 @@ test("in a full safe zone, a free bed that no route reaches leaves the placement
 
 /** How the refusal ends when this call could not have slept (day, no thunderstorm). */
 const DAY_REFUSAL_END =
-  /It is day: this answer asks for no shelter, and your respawn point is unchanged\. To set it now, go into such a region and call sleep again; else call sleep again at night\.$/;
+  /It is day: this answer asks for no shelter, and your respawn point is unchanged\. To set it now, go into such a safe zone and call sleep again; else call sleep again at night\.$/;
 
 // The two weathers of the day: a thunderstorm lets the bot sleep, rain alone does not.
 test("a day thunderstorm lets the bot sleep: the refusal still names the roofed hole", async () => {
@@ -99,9 +101,9 @@ for (const tps of RATES) {
     assertNoSafeZone(h, result, "open ground");
     assert.equal(
       failure(result),
-      "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a protected region you may build in or in a closed pocket underground; " +
+      "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a safe zone (a protected region you may build in, not your own farm or pen plot) or in a closed pocket underground; " +
         "none of the 960 footprints within 4 blocks is one (320 blocked, 320 without a full block under, 316 outside a safe zone, 4 in my body). " +
-        "Go into such a region and call sleep again; or, outside another owner's region, stand in a roofed hole one block wide and two high " +
+        "Go into such a safe zone and call sleep again; or, outside another owner's region, stand in a roofed hole one block wide and two high " +
         "with a space two long and two high beside your feet, closed all round by full blocks that do not fall, and call sleep again.",
     );
   });
@@ -309,11 +311,43 @@ test("a bot in its own region with no footprint keeps BED_PLACEMENT_FAILED's no-
   assert.match(failure(result), /^\[BED_PLACEMENT_FAILED\] No nearby supported 2-block flat ground .*call sleep again\.$/);
 });
 
+test("at home with room only by the door, the refusal is a placement failure that says to step further in, not to find a safe zone", async () => {
+  // Stone all around but the 3 x 3 columns at the home plot's door, where no bed may go.
+  const cells = walledCells();
+  for (const x of [-1, 0, 1]) for (const z of [-1, 0, 1]) for (const y of [64, 65]) delete cells[`${x},${y},${z}`];
+  const h = carrier(20, { cells });
+  const box = plotBox("home", new Vec3(0, 64, 0));
+  setProtectedRegionsProvider(h.bot, () => [{
+    regionId: 6, dimension: "overworld", owner: h.bot.username, label: "home", min: box.min, max: box.max,
+    plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+  }]);
+  const result = await oneSleep(h);
+  assert.match(failure(result), /^\[BED_PLACEMENT_FAILED\] .*refused at home.*step further inside.*call sleep again\.$/);
+  assert.equal(placePackets(h), 0);
+  assert.equal(carried(h), 1);
+});
+
 test("a region one cell off the bot's own cell does not keep the placement failure: BED_NO_SAFE_ZONE", async () => {
   const h = carrier(20, { cells: walledCells() });
   region(h, new Vec3(1, 64, 0), new Vec3(1, 64, 0));
   assertNoSafeZone(h, await oneSleep(h), "walled, the region beside her");
 });
+
+for (const tps of RATES) {
+  for (const kind of ["farm", "pen"] as const) {
+    test(`an own ${kind} plot is no safe zone at ${tps} tps: the carried bed is refused with BED_NO_SAFE_ZONE and not placed`, async () => {
+      const h = carrier(tps);
+      ownPlot(h, kind);
+      assertNoSafeZone(h, await oneSleep(h), `own ${kind} plot at ${tps} tps`);
+    });
+  }
+  test(`an own home plot is a safe zone at ${tps} tps: the carried bed goes down on its open ground and she sleeps in it`, async () => {
+    const h = carrier(tps);
+    ownPlot(h, "home");
+    const result = await oneSleep(h);
+    assert.equal(result.sleep?.placedBed, true, `home plot at ${tps} tps: ${JSON.stringify(result)}`);
+  });
+}
 
 /** A free bed 15 blocks off that the gate's walk must not take: the answer is the refusal, with no walk. */
 const NOT_SHELTERED: Record<string, (h: FakeHarness, foot: Vec3, head: Vec3) => void> = {

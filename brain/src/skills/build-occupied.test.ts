@@ -47,7 +47,7 @@ function siteWith(inventory: FakeRuntime["snapshot"]["inventory"], players: read
   runtime.snapshot = { ...runtime.snapshot, inventory, players };
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   const facts: Fact[] = [];
-  const context = contextFor(runtime, { building, requester: "Steve", progress: (fact: string, how?: { readonly now?: boolean }) => facts.push({ fact, now: how?.now }) });
+  const context = contextFor(runtime, { building, requester: "Steve", progress: (fact: string, how?: true | { readonly now?: boolean }) => { facts.push({ fact, now: how === true ? undefined : how?.now }); } });
   return { runtime, building, facts, context, occupied: () => facts.filter((entry) => entry.fact.includes("stands in a cell")) };
 }
 
@@ -144,7 +144,7 @@ async function verdictsOfRefusedBuilds(xs: readonly number[], waits: boolean, ca
   const verdictOn = (record: StepRecord, skill: string, carried: string) => {
     state.steps.push(record);
     state.carried.push(carried);
-    return loopVerdict(state, record, skill, { maxSameStepInARow: 3, maxSkillFailuresInARow: 6 });
+    return loopVerdict(state, record, skill, { maxSameStepInARow: 3, maxSkillFailuresInARow: 6, maxFruitlessExplores: 4 })?.text ?? null;
   };
   const verdicts: (string | null)[] = [];
   for (const [send, x] of xs.entries()) {

@@ -33,9 +33,10 @@ test("recover_items makes one death-recovery call and preserves success counts o
     else runtime.succeedNext.pick_up_items = { result: receipt };
     const result = await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime));
     const detail = partial
-      ? "[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.; gained dirt +3; observed 2, collected 1"
+      ? "part done: [PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.; gained dirt +3; observed 2, collected 1"
       : "recovered dirt +3, iron_ingot +2; observed 2, collected 2";
-    assert.deepEqual(result, { status: partial ? "failed" : "done", detail });
+    // Plan 2026-12-20-goal-met-reads-done Task 5: a partial pickup is part done (it read failed before).
+    assert.deepEqual(result, { status: "done", ...(partial && { partly: true }), detail });
     assert.deepEqual(runtime.submitted, [{ tool: "pick_up_items", input: { recover_death_items: true } }]);
   }
 });
@@ -205,20 +206,21 @@ test("recover_items wears a picked-up piece of gear after a clean pickup and aft
     else runtime.succeedNext.pick_up_items = { result: receipt, effect: gainChestplate(runtime) };
     const result = await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime));
     assert.deepEqual(result, partial
-      ? { status: "failed", detail: `${INCOMPLETE}; gained iron_chestplate +1; observed 1, collected 0; wore iron_chestplate` }
+      ? { status: "done", partly: true, detail: `part done: ${INCOMPLETE}; gained iron_chestplate +1; observed 1, collected 0; wore iron_chestplate` }
       : { status: "done", detail: "recovered iron_chestplate +1; observed 1, collected 1; wore iron_chestplate" }, String(partial));
     assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }], String(partial));
   }
 });
 
-// Guard, green before and after the change for the abort; the next step after it is the next-action check.
-test("recover_items aborted after its pickup wears nothing, and the next step still finishes", async () => {
+// Plan 2026-12-20-goal-met-reads-done Task 5: the pickup answered before the stop, so the step is done (it read stopped before); the wear is still not sent.
+// The next step after it is the next-action check; a stop before the pickup answered stays `stopped` (single-action.test.ts).
+test("recover_items aborted after its pickup answered is done, wears nothing, and the next step still finishes", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [] };
   const controller = new AbortController();
   const gain = gainChestplate(runtime);
   runtime.succeedNext.pick_up_items = { result: chestplateReceipt(false), effect: () => { gain(); controller.abort(); } };
-  assert.deepEqual(await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { signal: controller.signal })), { status: "stopped" });
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { signal: controller.signal })), { status: "done", detail: "recovered iron_chestplate +1; observed 1, collected 1" });
   assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
   // The next action: the piece stays carried and unworn (the armour offer of T1-T3 owns wearing it); the next recover finishes.
   assert.equal((await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime))).status, "done");

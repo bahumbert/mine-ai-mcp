@@ -10,6 +10,8 @@ import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
 import { conditionLine } from "./condition.ts";
 import { everyArea } from "./protected-areas.ts";
 import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { BodyStopped } from "./runtime-stopped.ts";
+import { FakeRuntime } from "./testing.ts";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
 import { botDataQueryResultSchema } from "../../src/actions/query-bot-data/contract.js";
 
@@ -122,6 +124,25 @@ test("crafting needs forwards optional avoided materials", async () => {
     await runtime.craftingNeeds(items, [], avoid);
     assert.deepEqual(request?.arguments, { items: [{ item_name: "stone_pickaxe", count: 1 }], rationale: "Work out what crafting these would take.", response_format: "json" });
   }
+});
+
+test("crafting needs carries the ingredients a planner failure names, and none when the answer names none", async () => {
+  const plan = { status: "planner_failed", missingMaterials: [], requiredMaterials: [], carriedMaterials: [], steps: [], requiresCraftingTable: false, tree: "hay_block x1" };
+  const answers = [
+    viewCraftingRequirementsResultSchema.parse({ status: "failed", error: "[CRAFT_PLAN_UNAVAILABLE]", requirements: { items: [{ item: "hay_block", count: 1 }], plan: { ...plan, ingredients: ["wheat"] } } }),
+    viewCraftingRequirementsResultSchema.parse({ status: "succeeded", requirements: { items: [{ item: "hay_block", count: 1 }], plan: { ...plan, status: "uncraftable", tree: "hay_block x1" } } }),
+  ];
+  const replies = [...answers];
+  const client: ToolClient = { close: async () => {}, callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: replies.shift() } } } }) };
+  const runtime = runtimeOver(client);
+  const named = await runtime.craftingNeeds([{ item: "hay_block", count: 1 }]);
+  assert.equal(named.status, "planner_failed");
+  assert.deepEqual(named.ingredients, ["wheat"]);
+  assert.equal("ingredients" in (await runtime.craftingNeeds([{ item: "hay_block", count: 1 }])), false);
+  const fake = new FakeRuntime();
+  fake.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] }, wheat: { makes: 9, needs: [{ item: "hay_block", count: 1 }] } };
+  fake.unplannable = ["hay_block"];
+  assert.deepEqual((await fake.craftingNeeds([{ item: "hay_block", count: 1 }])).ingredients, ["wheat"]);
 });
 import { stanceErrorKind } from "./combat-policy.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -360,6 +381,30 @@ test("box kinds preserve new runtime facts and the exact shape of older replies"
   }
 });
 
+test("surfaceIn reads an area in tiles of at most 64 columns a side and keeps each column's answer, null when unloaded (plan 2026-12-21-land-plots-w2 Task 4b-2)", async () => {
+  const requests: { min: { x: number; z: number }; max: { x: number; z: number } }[] = [];
+  const client: ToolClient = {
+    callTool: async (request) => {
+      const surface = (request.arguments as { surface: { min: { x: number; z: number }; max: { x: number; z: number } } }).surface;
+      requests.push(surface);
+      const rows: unknown[] = [];
+      for (let z = surface.min.z; z <= surface.max.z; z += 1) {
+        const columns: unknown[] = [];
+        for (let x = surface.min.x; x <= surface.max.x; x += 1) columns.push(x === 70 && z === 0 ? null : [63, 64, 80, ["wet"]]);
+        rows.push({ z, columns });
+      }
+      // The server answers every view_blocks read with find and box present (null when not asked for).
+      return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", blocks: { find: null, box: null, surface: { min: surface.min, max: surface.max, rows } } } } } } };
+    },
+    close: async () => {},
+  };
+  const area = await runtimeOver(client).surfaceIn({ x: 0, z: 0 }, { x: 99, z: 9 });
+  assert.deepEqual(requests, [{ min: { x: 0, z: 0 }, max: { x: 63, z: 9 } }, { min: { x: 64, z: 0 }, max: { x: 99, z: 9 } }]);
+  assert.equal(area.size, 100 * 10);
+  assert.equal(area.get("70,0"), null);
+  assert.deepEqual(area.get("71,0"), { groundY: 63, surfaceY: 64, topY: 80, wet: true, lava: false, tree: false });
+});
+
 /** A client that records the `view_blocks` input and answers with `cells` (the order the runtime reads them in). */
 function cellsClient(cells: readonly Record<string, unknown>[]): ToolClient & { inputs: unknown[] } {
   const client = {
@@ -386,6 +431,24 @@ test("cellsAt reads the exact cells and says per cell whether it holds water and
     { name: "unloaded", holdsWater: false, loaded: false },
   ], "in the order asked, whatever order the runtime answers in");
   assert.match(JSON.stringify(client.inputs), /"cells":\[\{"x":0,"y":61,"z":0\},\{"x":1,"y":61,"z":0\},\{"x":2,"y":61,"z":0\}\]/u);
+});
+
+test("cellsAt keeps open: a gate says open or shut; a block with no open state, a gate from an older runtime (no key) and an unloaded cell say nothing", async () => {
+  // The game's shape for a gate is `solid` open or shut (minecraft-data 1.21.4 `boundingBox`), so the fixture does not tie `shape` to `open`.
+  const cells = await runtimeOver(cellsClient([
+    { x: 0, y: 61, z: 0, name: "oak_fence_gate", shape: "solid", open: true },
+    { x: 1, y: 61, z: 0, name: "oak_fence_gate", shape: "solid", open: false },
+    { x: 2, y: 61, z: 0, name: "dirt", shape: "solid" },
+    { x: 3, y: 61, z: 0, name: "oak_fence_gate", shape: "solid" },
+    { x: 4, y: 61, z: 0, name: "unloaded", shape: "open" },
+  ])).cellsAt([0, 1, 2, 3, 4].map((x) => ({ x, y: 61, z: 0 })));
+  assert.deepEqual(cells, [
+    { name: "oak_fence_gate", holdsWater: false, loaded: true, open: true },
+    { name: "oak_fence_gate", holdsWater: false, loaded: true, open: false },
+    { name: "dirt", holdsWater: false, loaded: true },
+    { name: "oak_fence_gate", holdsWater: false, loaded: true },
+    { name: "unloaded", holdsWater: false, loaded: false },
+  ], "a shut gate keeps open: false; the others have no open key: absent is unknown, never shut");
 });
 
 test("cellsAt: a cell the runtime does not answer is not loaded", async () => {
@@ -471,6 +534,52 @@ test("a reply that names an unresponsive or exited runtime is a lost body too", 
   await assert.rejects(runtime.blockSources(["wheat"]), /\[BODY_RESTARTED\]/u);
 });
 
+// The supervisor's final answer (src/server/runtime-supervisor.ts): a JSON-RPC error, or a reply text naming the stop.
+const STOPPED_TEXT = "[RUNTIME_UNRESPONSIVE] Runtime event-loop heartbeat absent for 5233 ms. Failure observed at 2026-12-21T05:28:30.699Z; [RUNTIME_STOPPED] the runtime will not be started again: 3 restarts in the last 600 s. Restart the host.";
+const RESTART_FAILED_TEXT = "[RUNTIME_RESTART_FAILED] Starting the runtime again after exit 1 failed: spawn EACCES. Failure observed at 2026-12-21T05:28:30.699Z; [RUNTIME_STOPPED] the runtime will not be started again. Restart the host.";
+
+test("an McpError marked [RUNTIME_STOPPED] rejects with BodyStopped and keeps the body stopped", async () => {
+  for (const text of [STOPPED_TEXT, RESTART_FAILED_TEXT]) {
+    const runtime = runtimeOver(sessionClient([() => Promise.reject(new McpError(ErrorCode.InternalError, text))]), async () => sessionClient([]));
+    await assert.rejects(runtime.blockSources(["wheat"]), (thrown: unknown) => thrown instanceof BodyStopped && thrown.message.startsWith("[RUNTIME_"));
+    assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+  }
+});
+
+test("a 503 whose text is marked [RUNTIME_STOPPED] is a stopped body, not a body away", async () => {
+  const runtime = runtimeOver(sessionClient([() => Promise.reject(new StreamableHTTPError(503, STOPPED_TEXT))]), async () => sessionClient([]));
+  await assert.rejects(runtime.blockSources(["wheat"]), (thrown: unknown) => thrown instanceof BodyStopped && thrown.message.startsWith("[RUNTIME_"));
+  assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+});
+
+test("a reply text marked [RUNTIME_STOPPED] rejects with BodyStopped", async () => {
+  const runtime = runtimeOver(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: STOPPED_TEXT }] })]), async () => sessionClient([]));
+  await assert.rejects(runtime.blockSources(["wheat"]), BodyStopped);
+  assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+});
+
+test("a client already reconnecting meets a stopped host and throws BodyStopped; the first answer after it says the body is back", async () => {
+  const old = sessionClient([() => Promise.reject(new McpError(ErrorCode.InternalError, "[RUNTIME_EXITED] Runtime exited with code 1. The runtime is being started again."))]);
+  const fresh = sessionClient([async () => dropsReply(), async () => dropsReply()]);
+  let reopenAnswer: "stopped" | "back" = "stopped";
+  const runtime = runtimeOver(old,async () => {
+    if (reopenAnswer === "stopped") throw new McpError(ErrorCode.InternalError, STOPPED_TEXT);
+    return fresh;
+  });
+  let backs = 0;
+  runtime.onBodyBack = () => { backs += 1; };
+  await assert.rejects(runtime.blockSources(["wheat"]), /\[RUNTIME_EXITED\]/u);
+  assert.equal(runtime.bodyStopped(), null, "the first failure is not the stop: the reconnect has not met it yet");
+  await assert.rejects(runtime.blockSources(["wheat"]), BodyStopped);
+  assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+  reopenAnswer = "back";
+  assert.deepEqual(await runtime.blockSources(["wheat"]), { wheat: [] });
+  assert.equal(runtime.bodyStopped(), null);
+  assert.equal(backs, 1, "the body is back once");
+  assert.deepEqual(await runtime.blockSources(["wheat"]), { wheat: [] });
+  assert.equal(backs, 1, "a call answered while the body was never stopped says nothing");
+});
+
 test("a tool failure the runtime answered never reconnects", async () => {
   let reconnects = 0;
   const runtime = runtimeOver(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: "invalid input" }] })]), async () => {
@@ -492,14 +601,150 @@ test("only a gone session, a lost connection or a killed runtime reconnects; oth
     return { message, reopened };
   };
   assert.match((await lostWith(new StreamableHTTPError(404, "session not found"))).message, /^\[BODY_RESTARTED\]/u);
+  assert.match((await lostWith(new StreamableHTTPError(503, "Minecraft runtime is starting or saving its failure."))).message, /^\[BODY_RESTARTED\]/u);
   assert.match((await lostWith(new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) }))).message, /^\[BODY_RESTARTED\]/u);
   assert.match((await lostWith(new McpError(ErrorCode.ConnectionClosed, "Connection closed"))).message, /^\[BODY_RESTARTED\]/u);
   assert.match((await lostWith(new McpError(ErrorCode.InternalError, "[RUNTIME_EXITED] Runtime exited"))).message, /^\[BODY_RESTARTED\]/u);
-  for (const error of [new McpError(ErrorCode.RequestTimeout, "Request timed out"), new McpError(ErrorCode.InvalidParams, "bad input"), new Error("boom")]) {
+  for (const error of [new McpError(ErrorCode.RequestTimeout, "Request timed out"), new McpError(ErrorCode.InvalidParams, "bad input"), new Error("boom"), new StreamableHTTPError(500, "internal failure")]) {
     const { message, reopened } = await lostWith(error);
     assert.equal(message, error.message);
     assert.equal(reopened, 0, `${error.message} must not reopen a live session`);
   }
+});
+
+test("a call the starting host refuses with 503 is a restarted body, reopen refused or not; the call after ready goes through", async () => {
+  // The host answers 503 to the call and to the reopen while it starts; the step must not see the raw 503 as a failure.
+  const starting = () => Promise.reject(new StreamableHTTPError(503, "Minecraft runtime is starting or saving its failure."));
+  const restarted = (thrown: unknown) => thrown instanceof Error && thrown.message.startsWith("[BODY_RESTARTED]");
+  let reopens = 0;
+  const runtime = runtimeOver(sessionClient([starting]), async () => {
+    reopens += 1;
+    if (reopens < 3) throw new StreamableHTTPError(503, "Minecraft runtime is starting or saving its failure.");
+    return sessionClient([async () => dropsReply()]);
+  });
+  await assert.rejects(runtime.blockSources(["wheat"]), restarted); // met in flight, reopen refused
+  await assert.rejects(runtime.blockSources(["wheat"]), restarted); // still starting: the next call reopens again
+  assert.deepEqual(await runtime.blockSources(["wheat"]), { wheat: [] });
+  assert.equal(reopens, 3);
+});
+
+// A closed brain's call (`close()`): it never reopens its session, and it says the call may or may not have been done.
+const brainClosed = (name: string) => `[BRAIN_CLOSED] the brain closed its session: ${name} may or may not have been done`;
+
+/** A session whose call waits until the session is closed, then fails as the SDK does when its connection closes. */
+function closingSession(): ToolClient {
+  let cut!: () => void;
+  const gone = new Promise<never>((_, reject) => {
+    cut = () => reject(new McpError(ErrorCode.ConnectionClosed, "Connection closed"));
+  });
+  return {
+    callTool: () => gone,
+    close: async () => {
+      cut();
+    },
+  };
+}
+
+/** Counts how many times a session's close is called. */
+function countCloses(client: ToolClient): { readonly closes: () => number } {
+  let closes = 0;
+  const close = client.close;
+  client.close = async () => {
+    closes += 1;
+    await close();
+  };
+  return { closes: () => closes };
+}
+
+test("a call cut by close() rejects as a closed brain and reopens nothing", async () => {
+  const old = closingSession();
+  let reopens = 0;
+  const runtime = runtimeOver(old,async () => {
+    reopens += 1;
+    return sessionClient([]);
+  });
+  const pending = runtime.blockSources(["wheat"]).then(() => "", (thrown: Error) => thrown.message);
+  await runtime.close();
+  assert.equal(await pending, brainClosed("view_block_drops"));
+  assert.equal(reopens, 0);
+});
+
+test("a call made after close() rejects as a closed brain and sends nothing", async () => {
+  const client = sessionClient([async () => dropsReply()]);
+  let reopens = 0;
+  const runtime = runtimeOver(client, async () => {
+    reopens += 1;
+    return sessionClient([]);
+  });
+  await runtime.close();
+  await assert.rejects(runtime.blockSources(["wheat"]), (thrown: Error) => thrown.message === brainClosed("view_block_drops"));
+  assert.equal(client.calls, 0);
+  assert.equal(reopens, 0);
+});
+
+// `close()` while a reopen is pending: the call rejects as a closed brain; a session the reopen then opens is closed once and never kept.
+const closedWhileReopening = [
+  { name: "a call that finds its session lost, reopen succeeds", primed: false, reopenFails: false },
+  { name: "a call that finds its session lost, reopen fails", primed: false, reopenFails: true },
+  { name: "a call that starts on a lost session, reopen fails", primed: true, reopenFails: true },
+] as const;
+
+for (const row of closedWhileReopening) {
+  test(`close() while a reopen is pending rejects as a closed brain: ${row.name}`, async () => {
+    let attempts = 0;
+    let reopening!: () => void;
+    const reopenStarted = new Promise<void>((resolve) => {
+      reopening = resolve;
+    });
+    let finishReopen!: (client: ToolClient) => void;
+    let failReopen!: (error: Error) => void;
+    const fresh = sessionClient([async () => dropsReply()]);
+    const freshCloses = countCloses(fresh);
+    const runtime = runtimeOver(sessionClient([lost]), () => {
+      attempts += 1;
+      if (row.primed && attempts === 1) return Promise.reject(new Error("connection refused"));
+      reopening();
+      return new Promise<ToolClient>((resolve, reject) => {
+        finishReopen = resolve;
+        failReopen = reject;
+      });
+    });
+    if (row.primed) await assert.rejects(runtime.blockSources(["wheat"]), /404 session not found/u);
+    const pending = runtime.blockSources(["wheat"]).then(() => "", (thrown: Error) => thrown.message);
+    await reopenStarted;
+    await runtime.close();
+    if (row.reopenFails) failReopen(new Error("connection refused"));
+    else finishReopen(fresh);
+    assert.equal(await pending, brainClosed("view_block_drops"));
+    assert.equal(freshCloses.closes(), row.reopenFails ? 0 : 1, "the session opened after close() is closed, once, and not kept");
+    assert.equal(fresh.calls, 0, "the closed brain sends no call on it");
+  });
+}
+
+test("close() while the old session is closing keeps no new session", async () => {
+  let release!: () => void;
+  const oldClosing = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started!: () => void;
+  const closingStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const old = sessionClient([lost]);
+  old.close = () => {
+    started();
+    return oldClosing;
+  };
+  const fresh = sessionClient([]);
+  const freshCloses = countCloses(fresh);
+  const runtime = runtimeOver(old,async () => fresh);
+  const pending = runtime.blockSources(["wheat"]).then(() => "", (thrown: Error) => thrown.message);
+  await closingStarted;
+  const closing = runtime.close();
+  release();
+  await closing;
+  assert.equal(await pending, brainClosed("view_block_drops"));
+  assert.equal(freshCloses.closes(), 1, "the session opened while the old one closed is closed, once, and not kept");
 });
 
 // Plan 2026-11-08-runtime-restart-recovery Task 3: the supervisor's saved failure rides in the JSON-RPC error's `data`.
@@ -662,6 +907,73 @@ test("sameDimensionSql strips minecraft: on both sides and refuses a value that 
   assert.equal(sameDimensionSql("dimension", "overworld"), "replace(dimension, 'minecraft:', '') = 'overworld'");
   for (const value of ["", "o'x", "a;b", "x".repeat(65), "a b", "\"x\""]) assert.equal(sameDimensionSql("dimension", value), null, JSON.stringify(value));
   assert.equal(sameDimensionSql("dimension", "custom:the_deep-1.5/x"), "replace(dimension, 'minecraft:', '') = 'custom:the_deep-1.5/x'");
+});
+
+/** A client whose `view_status` answers wait in `held` until a test settles them; `query_bot_data` answers no rows. */
+function heldStatusClient(): ToolClient & { readonly names: string[]; readonly held: { resolve(): void; reject(error: Error): void }[] } {
+  const names: string[] = [];
+  const held: { resolve(): void; reject(error: Error): void }[] = [];
+  const situation = { position: { x: 0, y: 64, z: 0 }, dimension: "the_nether", vitals: { health: 20, food: 20 }, inventory: { stacks: [] }, nearby: { players: [] } };
+  const status = { structuredContent: { response: { format: "json", data: { result: { situation } } } } };
+  const rows = { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { rows: [] } } } } } };
+  return {
+    names,
+    held,
+    callTool: async (call) => {
+      names.push(call.name);
+      if (call.name !== "view_status") return rows;
+      return await new Promise<typeof status>((resolve, reject) => held.push({ resolve: () => resolve(status), reject }));
+    },
+    close: async () => {},
+  };
+}
+
+/** One macrotask turn: every call started so far reaches the client (the fake answers on no timer). */
+const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** How many `view_status` calls the client has received. */
+const statusCount = (client: { readonly names: readonly string[] }) => client.names.filter((name) => name === "view_status").length;
+
+test("eight concurrent frontier reads send one view_status", async () => {
+  const client = heldStatusClient();
+  const runtime = runtimeOver(client);
+  const reads = Array.from({ length: 8 }, () => runtime.unseenAlong(ORIGIN, FAR));
+  await turn();
+  assert.equal(client.held.length, 1, "the eight reads wait on one status");
+  for (const answer of client.held) answer.resolve();
+  await Promise.all(reads);
+  assert.deepEqual(client.names, ["view_status", ...Array.from({ length: 8 }, () => "query_bot_data")]);
+});
+
+test("a frontier read after the shared one settled reads the dimension again", async () => {
+  const client = heldStatusClient();
+  const runtime = runtimeOver(client);
+  const first = [runtime.unseenAlong(ORIGIN, FAR), runtime.unseenAlong(ORIGIN, FAR)];
+  await turn();
+  for (const answer of client.held) answer.resolve();
+  await Promise.all(first);
+  const before = statusCount(client);
+  const second = runtime.unseenAlong(ORIGIN, FAR);
+  await turn();
+  assert.equal(statusCount(client), before + 1, "a portal may have changed the dimension: the next read asks again");
+  for (const answer of client.held) answer.resolve();
+  await second;
+});
+
+test("a failed shared status read fails each waiting read, and the next read tries again", async () => {
+  const client = heldStatusClient();
+  const runtime = runtimeOver(client);
+  const reads = Array.from({ length: 8 }, () => runtime.unseenAlong(ORIGIN, FAR));
+  await turn();
+  assert.equal(statusCount(client), 1, "the eight reads wait on one status");
+  for (const answer of client.held) answer.reject(new Error("status unavailable"));
+  const settled = await Promise.allSettled(reads);
+  assert.equal(settled.filter((outcome) => outcome.status === "rejected").length, 8, "every waiting read fails");
+  const next = runtime.unseenAlong(ORIGIN, FAR);
+  await turn();
+  assert.equal(statusCount(client), 2, "the next read sends a new view_status");
+  for (const answer of client.held) answer.resolve();
+  await next;
 });
 
 function statusClient(situation: Record<string, unknown>, survivalPolicy?: Record<string, unknown>): ToolClient {
@@ -963,16 +1275,16 @@ function botDataClient(username: string): { readonly database: DatabaseSync; rea
 
 test("protectedRegions: a client connected as Ayla reads only the boxes she created", async () => {
   const { database, runtime } = botDataClient("Ayla");
-  database.prepare("INSERT INTO protected_regions VALUES (1, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Ayla patch', 'test', 'Ayla', 'now')").run();
-  database.prepare("INSERT INTO protected_regions VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Tom patch', 'test', 'Tom', 'now')").run();
+  database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (1, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Ayla patch', 'test', 'Ayla', 'now')").run();
+  database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Tom patch', 'test', 'Tom', 'now')").run();
   const areas = await runtime.protectedRegions();
   assert.deepEqual(areas.map(({ regionId, label }) => ({ regionId, label })), [{ regionId: 1, label: "Ayla patch" }]);
 });
 
 test("a build, level or farm step's area read uses the bot's name: everyArea keeps Ayla's rows only", async () => {
   const { database, runtime } = botDataClient("Ayla");
-  database.prepare("INSERT INTO protected_regions VALUES (1, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Ayla patch', 'test', 'Ayla', 'now')").run();
-  database.prepare("INSERT INTO protected_regions VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Tom patch', 'test', 'Tom', 'now')").run();
+  database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (1, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Ayla patch', 'test', 'Ayla', 'now')").run();
+  database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Kev', 'Tom patch', 'test', 'Tom', 'now')").run();
   const areas = await everyArea(runtime, { x: 0, y: 64, z: 0 });
   assert.deepEqual(areas.map(({ regionId, label }) => ({ regionId, label })), [{ regionId: 1, label: "Ayla patch" }]);
 });
@@ -1216,4 +1528,98 @@ test("listing the tools compiles nothing", async (t) => {
   assert.deepEqual((await client.listTools()).tools.map((tool: { name: string }) => tool.name), ["probe"]);
   const withDefault = await connectedTo(t, defaultClient(), uncompilable, { content: [] });
   await assert.rejects(withDefault.listTools(), /can't resolve reference #\/nowhere/u, "AJV refuses the schema at listing, so the first half proves the switch");
+});
+
+test("protectPlot sends the plot form and reads the plot, land and created flag back (plan 2026-12-21-land-plots Task 4)", async () => {
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const region = { regionId: 5, label: "farm", owner: "Ayla", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, dimension: "overworld", plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1 };
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", created: true, region } } } } };
+  } };
+  const outcome = await runtimeOver(client).protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", reason: "Plant wheat." });
+  const sent = requests[0]!.arguments as Record<string, unknown>;
+  assert.deepEqual(sent.plot, { kind: "farm", center: { x: 17, y: 64, z: 0 } });
+  assert.equal("land" in sent, false);
+  assert.deepEqual(outcome, {
+    status: "succeeded",
+    area: { regionId: 5, label: "farm", owner: "Ayla", min: region.min, max: region.max, dimension: "overworld", plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1 },
+    created: true,
+  });
+});
+
+test("protectRegion sends the land of a built box, and a region without plot keys parses to its five fields", async () => {
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", region: { regionId: 6, label: "house", owner: "Ayla", min: { x: 0, y: 64, z: 0 }, max: { x: 3, y: 67, z: 3 } } } } } } };
+  } };
+  const min = { x: 0, y: 64, z: 0 };
+  const max = { x: 3, y: 67, z: 3 };
+  const outcome = await runtimeOver(client).protectRegion({ min, max, label: "house", reason: "Build my house.", land: 1 });
+  assert.equal((requests[0]!.arguments as Record<string, unknown>).land, 1);
+  assert.deepEqual(outcome, { status: "succeeded", area: { regionId: 6, label: "house", owner: "Ayla", min, max } });
+});
+
+test("protected rows read their dimension, plot and land; a row without them keeps its five fields", async () => {
+  const rows: (readonly (string | number | null)[])[] = [
+    [1, "farm", "Ayla", 11, 60, -6, 23, 74, 6, "overworld", "farm", 17, 64, 0, 1],
+    [2, "chest", "Ayla", 0, 64, 0, 1, 65, 1, "overworld", null, null, null, null, null],
+  ];
+  const client: ToolClient = { close: async () => {}, callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { columns: [], rows, returnedRows: rows.length, truncated: false } } } } } }) };
+  const read = await runtimeOver(client).readProtectedRegions();
+  assert.deepEqual(read.values, [
+    { regionId: 1, label: "farm", owner: "Ayla", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, dimension: "overworld", plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1 },
+    { regionId: 2, label: "chest", owner: "Ayla", min: { x: 0, y: 64, z: 0 }, max: { x: 1, y: 65, z: 1 }, dimension: "overworld", landId: null },
+  ]);
+});
+
+test("FakeRuntime.seedLand builds one land: the home first with no land id, its farm on the home's land", async () => {
+  const runtime = new FakeRuntime();
+  const plots = runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }] });
+  assert.deepEqual(runtime.areas.map((area) => [area.regionId, area.plot?.kind, area.landId ?? null]), [[1, "home", null], [2, "farm", 1]]);
+  assert.deepEqual(plots.map((plot) => plot.landId), [1, 1]);
+  const withPen = new FakeRuntime();
+  withPen.seedLand({ home: { x: 0, y: 64, z: 0 }, pens: [{ x: 0, y: 64, z: 18 }] });
+  assert.deepEqual(withPen.areas.map((area) => [area.regionId, area.plot?.kind, area.landId ?? null]), [[1, "home", null], [2, "pen", 1]]);
+});
+
+test("FakeRuntime.protectPlot gives each stored plot its own id and the land of the plot it touches; a built box on a farm plot takes that land", async () => {
+  const runtime = new FakeRuntime();
+  const home = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  const farm = await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", reason: "Plant wheat." });
+  if (home.status !== "succeeded" || farm.status !== "succeeded") assert.fail("both plots are stored");
+  assert.deepEqual([home.area.regionId, farm.area.regionId], [1, 2]);
+  assert.deepEqual([home.area.landId, farm.area.landId], [null, 1]);
+  const shed = await runtime.protectRegion({ min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 }, label: "shed", reason: "Keep my shed.", land: 2 });
+  if (shed.status !== "succeeded") assert.fail(shed.error);
+  assert.equal(shed.area.landId, 1, "a built box of the farm is on the home's land, not on a land of its own");
+});
+
+test("FakeRuntime.refuseNextPlot answers its text once, then the plot is stored", async () => {
+  const runtime = new FakeRuntime();
+  runtime.refuseNextPlot("LAND_LIMIT_REACHED");
+  const refused = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  assert.deepEqual(refused, { status: "failed", error: "[LAND_LIMIT_REACHED] 64 lands are already protected; first release an area that is no part of your own land (another player's, or a box on its own)." });
+  assert.equal(runtime.areas.length, 0);
+  const stored = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  assert.equal(stored.status, "succeeded");
+  assert.equal(runtime.areas.length, 1);
+});
+
+test("FakeRuntime.unprotectRegion re-points the land to its smallest id left when its first plot goes", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }, { x: 0, y: 64, z: 17 }] });
+  await runtime.unprotectRegion(1);
+  assert.deepEqual(runtime.areas.map((area) => [area.regionId, area.landId ?? null]), [[2, null], [3, 2]]);
+});
+
+test("FakeRuntime.unprotectRegion gives the land to a plot before a built box, as the store does", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 } });
+  const box = await runtime.protectRegion({ min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house.", land: 1 });
+  assert.equal(box.status, "succeeded");
+  await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", reason: "Plant wheat." });
+  await runtime.unprotectRegion(1);
+  assert.deepEqual(runtime.areas.map((area) => [area.regionId, area.plot?.kind ?? null, area.landId ?? null]), [[2, null, 3], [3, "farm", null]]);
 });

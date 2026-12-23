@@ -7,12 +7,19 @@
  * size: in WAL mode commits land in the `-wal` file). Nothing here can block the writer: WAL readers do not. (Opening
  * the file of a bot that has closed creates its `-wal` and `-shm` files once.) A read never throws: a file or folder
  * that cannot be read keeps the last list.
+ *
+ * A runtime reads through its store (`StorePeerRegions`, the operation `peer-regions-read`): the files are listed and
+ * opened on the store's thread, as every other read, and the event loop awaits the answer. Only a host that shares
+ * regions reads at all (`--share-regions`, off by default: `shared-regions.ts`).
  */
+import { randomUUID } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProtectedRegion } from "../world/protected-regions.js";
-import { PROTECTED_REGION_COLUMNS, parseRegion } from "./protected-regions.js";
+import { defineBotDataOperation } from "./bot-data-operations.js";
+import { PROTECTED_REGION_COLUMNS, parsePeerRegion } from "./protected-regions.js";
+import type { SqlBotData } from "./sql-bot-data.js";
 
 /** A region is made before its build starts and a build takes minutes: a few seconds of delay costs nothing. */
 export const PEER_REGION_REFRESH_MS = 5_000;
@@ -27,7 +34,7 @@ export function readPeerRegionFile(file: string): readonly ProtectedRegion[] {
   try {
     database.exec("PRAGMA busy_timeout = 0");
     const rows = database.prepare(`SELECT ${PROTECTED_REGION_COLUMNS} FROM protected_regions ORDER BY region_id`).all();
-    return rows.map((row) => parseRegion(row, null));
+    return rows.map((row) => parsePeerRegion(row));
   } finally {
     database.close();
   }
@@ -156,5 +163,79 @@ export class PeerRegionReader {
       const signature = signatureOf(file);
       return signature === null ? [] : [{ file, signature }];
     });
+  }
+}
+
+/** What the store answers to a peer read. */
+export interface PeerRegionsReply {
+  /** Names the list this answer stands for: sent back as `known` at the next read. */
+  readonly stamp: string;
+  /** The other bots' regions; null when the list is the one `known` named (nothing changed: nothing is copied). */
+  readonly regions: readonly ProtectedRegion[] | null;
+  /** What the reader logged during this read, for the caller's log. */
+  readonly lines: readonly string[];
+}
+
+interface StoreReader {
+  readonly reader: PeerRegionReader;
+  readonly lines: string[];
+  /** Made anew with each reader, so a list of a store that started over is never taken for the one before. */
+  readonly id: string;
+  version: number;
+  last: readonly ProtectedRegion[];
+}
+
+/** One reader per own file, on the store's thread: it keeps which files it has read and what it has logged. */
+const storeReaders = new Map<string, StoreReader>();
+
+/**
+ * One peer read on the store's thread (`PeerRegionReader.read()`): the sibling folders are listed and the changed files
+ * opened there, never on the event loop. `known`: the stamp of the caller's list, or null.
+ */
+export const readPeerRegionsOp = defineBotDataOperation<{ readonly ownFile: string; readonly known: string | null }, PeerRegionsReply>(
+  "peer-regions-read",
+  (_database, args) => {
+    let entry = storeReaders.get(args.ownFile);
+    if (entry === undefined) {
+      const lines: string[] = [];
+      entry = { reader: new PeerRegionReader(args.ownFile, (line) => lines.push(line)), lines, id: randomUUID(), version: 0, last: [] };
+      storeReaders.set(args.ownFile, entry);
+    }
+    const regions = entry.reader.read();
+    if (regions !== entry.last) {
+      entry.last = regions;
+      entry.version += 1;
+    }
+    const stamp = `${entry.id}:${entry.version}`;
+    return { stamp, regions: stamp === args.known ? null : regions, lines: entry.lines.splice(0) };
+  },
+  { kind: "read" },
+);
+
+const NO_PEER_REGIONS: readonly ProtectedRegion[] = Object.freeze([]);
+
+/**
+ * The other bots' regions, read through the bot's store: `read()` is awaited, and resolves with the same frozen array
+ * until a region changed, so a caller compares identity. A failed read rejects and keeps the last list.
+ */
+export class StorePeerRegions {
+  readonly #data: SqlBotData;
+  readonly #ownFile: string;
+  readonly #log: (line: string) => void;
+  #stamp: string | null = null;
+  #regions: readonly ProtectedRegion[] = NO_PEER_REGIONS;
+
+  constructor(data: SqlBotData, ownFile: string, log: (line: string) => void) {
+    this.#data = data;
+    this.#ownFile = ownFile;
+    this.#log = log;
+  }
+
+  async read(): Promise<readonly ProtectedRegion[]> {
+    const reply = await this.#data.run(readPeerRegionsOp, { ownFile: this.#ownFile, known: this.#stamp });
+    for (const line of reply.lines) this.#log(line);
+    this.#stamp = reply.stamp;
+    if (reply.regions !== null) this.#regions = Object.freeze(reply.regions.map((region) => Object.freeze(region)));
+    return this.#regions;
   }
 }

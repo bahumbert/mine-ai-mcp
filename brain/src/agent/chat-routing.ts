@@ -7,14 +7,52 @@ import { heardFarAway, lineDistance, noteNoPosition, type NoPositionSince } from
 import type { Heard, Inbox } from "../inbox.ts";
 import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
-import type { CombatStanceView } from "../combat-stances.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
-import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, KnownPlace } from "../mind.ts";
+import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, KnownPlace } from "../mind.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
+import { bodyAway } from "../runtime-errors.ts";
 import type { BotRuntime, BotSnapshot, PlayerMessage, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { isStopLine, stopLineIsMine } from "../stop-line.ts";
 import type { WhoWasNamed } from "../who-was-named.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
+import { pensLine } from "../caring-finders.ts";
+import type { AgentMemory } from "./agent-memory.ts";
+import { refreshPen } from "./pen-census.ts";
+
+/** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
+const CHAT_PEN_WAIT_MS = 2_000;
+
+/**
+ * Her pens' census line for a chat reply: the pens are read first, but no longer than CHAT_PEN_WAIT_MS for all of them, and
+ * a stop (`signal`) ends the wait at once. The read goes on in the background when it loses the race; a read that wins
+ * releases the bound's timer. Each chat read logs `chat pen read: <census|not_loaded|failed|skipped|late> <ms>`: the kind is
+ * the nearest pen's read, `skipped` when no pen was due (a stop logs nothing: it is no lost race), so a run's `brain.log`
+ * counts them. Undefined without a pen note, or when the line cannot be made.
+ */
+export async function chatPenLine(memory: AgentMemory, options: Pick<AgentOptions, "runtime" | "log">, snapshot: BotSnapshot, signal: AbortSignal): Promise<string | undefined> {
+  if (memory.pens.length === 0) return undefined;
+  const startedAt = monotonicNow();
+  const read = refreshPen(memory, options.runtime, snapshot, options.log)
+    .then((answers) => ({ kind: answers[0]?.answer.kind ?? "skipped" }) as const)
+    .catch((error: unknown) => {
+      options.log(`could not read her pen for chat: ${String(error)}`);
+      return { kind: "failed" } as const;
+    });
+  const bound = new AbortController();
+  const wait = sleepMs(CHAT_PEN_WAIT_MS, AbortSignal.any([signal, bound.signal])).then(() => ({ kind: signal.aborted ? "stopped" : "late" }) as const, () => ({ kind: "stopped" }) as const);
+  try {
+    const ended = await Promise.race([read, wait]);
+    if (ended.kind !== "stopped") options.log(`chat pen read: ${ended.kind} ${Math.round(monotonicNow() - startedAt)}`);
+  } finally {
+    bound.abort();
+  }
+  try {
+    return pensLine(memory.pens, snapshot.position, Date.now(), snapshot.dimension) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** What the talk and the chat routing remember between lines: who is online, the last look at the world, who was a member before their line. */
 export interface TalkState {
@@ -47,6 +85,8 @@ export interface ChatRoutingHost {
   readonly lastHeard: Map<string, number>;
   activity(): string;
   knownPlaces(): KnownPlace[];
+  /** The house the agent calls home (null when it has none); absent when the host does not wire one. */
+  home?(): HomeRecord | null;
   /** Whether the objective on top of the stack is an order from someone. */
   orderOnTop(): boolean;
   /** The requests on the stack asked by `name` (any case). */
@@ -60,6 +100,43 @@ export interface ChatRoutingHost {
   resetModelFailures(): void;
   runSignal(): AbortSignal;
   combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
+  /** Her pen's census line for this snapshot, undefined without a pen note (read within a bound, ended by `signal`, see Agent). */
+  penLine?(snapshot: BotSnapshot, signal: AbortSignal): Promise<string | undefined>;
+}
+
+/** Wall time between tries of a chat line while the body is away: a restart is a host process, not server-paced (restarts took 12-30 s in run 3). */
+export const CHAT_BODY_WAIT_MS = 5_000;
+
+/** Why a line that failed to be answered is dropped now (its speaker spoke since, or it is older than CHAT_RETRY_MS), else null: it is asked again. */
+function staleReason(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number): string | null {
+  if (heard !== undefined && host.inbox.superseded(message.username, heard.seq)) return "its speaker said something since";
+  return monotonicNow() - heardAt >= CHAT_RETRY_MS ? "no answer in time" : null;
+}
+
+/**
+ * Waits out one failure the chat tier asks again: a model outage (its wait is `modelFailed`'s), or a body that is away
+ * (a try each CHAT_BODY_WAIT_MS, its wait logged once per line through `bodyWait`). True to ask the line again; false
+ * when it is dropped (logged here).
+ */
+async function waitToAskAgain(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, error: unknown, bodyWait: { logged: boolean }): Promise<boolean> {
+  const reason = staleReason(host, message, heard, heardAt);
+  if (error instanceof ModelUnavailable) {
+    const delay = host.modelFailed(error);
+    if (reason !== null) {
+      host.options.log(`chat tier unavailable, "${message.message}" dropped (${reason}): ${error.message}`);
+      return false;
+    }
+    await sleepMs(delay, host.runSignal()).catch(() => undefined);
+    return !host.runSignal().aborted;
+  }
+  if (reason !== null) {
+    host.options.log(`body away, "${message.message}" dropped (${reason})`);
+    return false;
+  }
+  if (!bodyWait.logged) host.options.log(`chat line "${message.message}" waits for the body: ${String(error)}`);
+  bodyWait.logged = true;
+  await sleepMs(CHAT_BODY_WAIT_MS, host.runSignal()).catch(() => undefined);
+  return !host.runSignal().aborted;
 }
 
 /** What the chat tier decided about a line, with the snapshot and conversation it was made in (`checked`: the world its trade was last checked on, read after the model call). */
@@ -165,11 +242,14 @@ export async function decideHeard(host: ChatRoutingHost, message: PlayerMessage,
  * The chat tier's decision about `message` (a trade in it checked), with the snapshot and conversation it was made
  * in, or null when there is none to act on. A model server that does not answer is waited for and asked again while
  * the line is under {@link CHAT_RETRY_MS} old and its speaker has said nothing since (a stale reply is dropped unspoken
- * anyway); any other failure drops the line, as it always did.
+ * anyway). A body that is away (stopped, its session lost, or restarted: {@link bodyAway}) is waited for the same way,
+ * a try each {@link CHAT_BODY_WAIT_MS}, and logged once when the wait starts; a stop of the agent ends either wait at
+ * once. Any other failure drops the line, as it always did.
  */
 export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, talkedTo: { name: string; secondsAgo: number } | undefined, call: { made: boolean } = { made: false }): Promise<HeardDecision | null> {
   const { persona, mind, log, runtime } = host.options;
   const { state } = host;
+  const bodyWait = { logged: false };
   for (;;) {
     try {
       const snapshot = await runtime.status();
@@ -183,7 +263,8 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const farAway = message.channel === "chat" && heardFarAway(message, snapshot, state.noPositionSince, monotonicNow());
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
-      const input: ChatInput = {persona, message: heardMessage, ...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
+      const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
+      const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
@@ -193,17 +274,11 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }) };
     } catch (error) {
       if (host.runSignal().aborted) return null;
-      if (!(error instanceof ModelUnavailable)) {
+      if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {
         log(`chat tier failed on "${message.message}": ${String(error)}`);
         return null;
       }
-      const delay = host.modelFailed(error);
-      const superseded = heard !== undefined && host.inbox.superseded(message.username, heard.seq);
-      if (superseded || monotonicNow() - heardAt >= CHAT_RETRY_MS) {
-        log(`chat tier unavailable, "${message.message}" dropped (${superseded ? "its speaker said something since" : "no answer in time"}): ${error.message}`);
-        return null;
-      }
-      await sleepMs(delay, host.runSignal()).catch(() => undefined);
+      if (!(await waitToAskAgain(host, message, heard, heardAt, error, bodyWait))) return null;
     }
   }
 }

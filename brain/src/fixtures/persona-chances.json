@@ -1,0 +1,4682 @@
+{
+  "private/anselm.json": {
+    "chances": [
+      {
+        "activity": "caring",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 2,
+    "chat": "f14680b26b0caf00db10ed5efd11774b57480616ec741d1b3341d0348975ce89"
+  },
+  "private/ayla.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "building",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mining",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "e2c3c9354ac58e9e2d045e09551ab381faab0f0b0725966893406bfc1574d750"
+  },
+  "private/brea.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10309278350515465
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.10309278350515465
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.07731958762886598
+      },
+      {
+        "activity": "building",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "mining",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "digging",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "storing",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "trading",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "caring",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.030927835051546393
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.015463917525773196
+      }
+    ],
+    "caring": 1,
+    "chat": "3ce06519b643a6ce662d712cadae8dcb0dd439117dd08cd97429c568a81b5a6b"
+  },
+  "private/bruno.json": {
+    "chances": [
+      {
+        "activity": "digging",
+        "chance": 0.11299435028248586
+      },
+      {
+        "activity": "mining",
+        "chance": 0.08474576271186439
+      },
+      {
+        "activity": "building",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05649717514124293
+      },
+      {
+        "activity": "farming",
+        "chance": 0.033898305084745756
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.016949152542372878
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.016949152542372878
+      }
+    ],
+    "caring": 1,
+    "chat": "3331e227c348d420ced8cae7585c8105c52df687c4eb9851bddf9cb939ae74fe"
+  },
+  "private/cleo.json": {
+    "chances": [
+      {
+        "activity": "exploring",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "building",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "digging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "b04bbefedddfcfaaf0c82b3fcb540881eb2f7df63dac23776dd033d6bd50bed5"
+  },
+  "private/dara.json": {
+    "chances": [
+      {
+        "activity": "cooking",
+        "chance": 0.10582010582010583
+      },
+      {
+        "activity": "farming",
+        "chance": 0.07936507936507937
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.07936507936507937
+      },
+      {
+        "activity": "building",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "digging",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "storing",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "trading",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "caring",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "mining",
+        "chance": 0.031746031746031744
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.015873015873015872
+      }
+    ],
+    "caring": 1,
+    "chat": "bdc27d88bbe5ef380eb2e60677d988ae510a52554290123f770b44875b1b81a6"
+  },
+  "private/dirk.json": {
+    "chances": [
+      {
+        "activity": "mining",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "storing",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "building",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "70d66a5b70d4aee73ad280868957352ac222e6aaa2c3843f9123e295d6b4733c"
+  },
+  "private/egon.json": {
+    "chances": [
+      {
+        "activity": "hunting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "storing",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "6b676227e44afedee1d93ba59dfa2ed82a5b597ba07d119c6e17f4e1342ad376"
+  },
+  "private/elsa.json": {
+    "chances": [
+      {
+        "activity": "building",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "29c96e3528c6380694ad737ce76337b554b1b40c65f940ff74306126b635266e"
+  },
+  "private/finn.json": {
+    "chances": [
+      {
+        "activity": "mining",
+        "chance": 0.1111111111111111
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.08333333333333333
+      },
+      {
+        "activity": "building",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.03333333333333333
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.03333333333333333
+      },
+      {
+        "activity": "caring",
+        "chance": 0.016666666666666666
+      }
+    ],
+    "caring": 0.3,
+    "chat": "447570d5450828e5d442117ae37870614ebc35c166322828c7fb8699041cad11"
+  },
+  "private/freya.json": {
+    "chances": [
+      {
+        "activity": "terraforming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "f5c9507a24436ed25cdc67d7d30028e6bd183f353f39aa3c191ad4da92d9f700"
+  },
+  "private/gus.json": {
+    "chances": [
+      {
+        "activity": "hunting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "193da9d9e774fefefe78beb0e01fd07e0bf43f51556f5bb2472c97810d38c677"
+  },
+  "private/hana.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "digging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "fd52a4265b9c213bb8524d7b323401ba264a9148dd4ec854b165b1cd83b5b109"
+  },
+  "private/hugo.json": {
+    "chances": [
+      {
+        "activity": "building",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "5bf768cc05d5b7f2c977aada879fe924379e9ffcd92f6744a7ca078f6ebaf846"
+  },
+  "private/ines.json": {
+    "chances": [
+      {
+        "activity": "terraforming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "building",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "a778490c2c4320354957f4a7d4d4b9678a5d0de29c3e7612ba49f7d6ceeaa709"
+  },
+  "private/iris.json": {
+    "chances": [
+      {
+        "activity": "crafting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mining",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "a8a79c968ccbf0bc0864f74deb5bb0ab68b9d08a0407d5a056e70ca739662408"
+  },
+  "private/ivan.json": {
+    "chances": [
+      {
+        "activity": "building",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "storing",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "550f7d9c4c4b113d2f140b8c015cbad621bf3e639b462b8c737dcbc1b95c4552"
+  },
+  "private/jonas.json": {
+    "chances": [
+      {
+        "activity": "digging",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "mining",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "00096137d98ce1d456bde62865cb5765c06a040dfccbe92c23bc36cc4655e99d"
+  },
+  "private/karl.json": {
+    "chances": [
+      {
+        "activity": "mob_combat",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "mining",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "f1d2720c4a84a52e803a7b551564d381f3b336d6e932e80111b6677a25fef088"
+  },
+  "private/kenji.json": {
+    "chances": [
+      {
+        "activity": "exploring",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "farming",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "7543cb151e0cd097048b282bdde13301aa7a00f5218d7af51e025342ee84a93f"
+  },
+  "private/lena.json": {
+    "chances": [
+      {
+        "activity": "hunting",
+        "chance": 0.1111111111111111
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.08333333333333333
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "building",
+        "chance": 0.03333333333333333
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.03333333333333333
+      },
+      {
+        "activity": "caring",
+        "chance": 0.016666666666666666
+      }
+    ],
+    "caring": 0.3,
+    "chat": "6af962a67018a50817c68fe09378059003f77049f4173908a38f892c13948577"
+  },
+  "private/luna.json": {
+    "chances": [
+      {
+        "activity": "foraging",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "d6c97fcc661832caaddbf1e114af4f1f9aececcdfba0ec9c0dc89a3359154e69"
+  },
+  "private/mako.json": {
+    "chances": [
+      {
+        "activity": "mob_combat",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "7ee76ff06a8fe5985cf82acb21870fb6abbc5ad64d366cf7e48160d20b2fdeec"
+  },
+  "private/maya.json": {
+    "chances": [
+      {
+        "activity": "foraging",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "farming",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "digging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "1ece8302861b9c4e6dfe542671947dc7c971fd1606ce95e2cfba473a6ca243b5"
+  },
+  "private/milo.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mining",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "c41a590ff67edb962cd2f80a5ed163e8a06f82124a43316f1e97428ab03e9e95"
+  },
+  "private/mira.json": {
+    "chances": [
+      {
+        "activity": "caring",
+        "chance": 0.10582010582010583
+      },
+      {
+        "activity": "farming",
+        "chance": 0.07936507936507937
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.07936507936507937
+      },
+      {
+        "activity": "building",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "digging",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "storing",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "trading",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "mining",
+        "chance": 0.031746031746031744
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.015873015873015872
+      }
+    ],
+    "caring": 2,
+    "chat": "fb833be550a915d1d791642e66ab77f265b46b463d2e5e079a73ea2ada14c7b2"
+  },
+  "private/nia.json": {
+    "chances": [
+      {
+        "activity": "cooking",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "636382404ec7a91f2a7b8172d2c67074b73157f1687f4e9acd70d003d657b498"
+  },
+  "private/nora.json": {
+    "chances": [
+      {
+        "activity": "ranching",
+        "chance": 0.10309278350515465
+      },
+      {
+        "activity": "caring",
+        "chance": 0.10309278350515465
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.07731958762886598
+      },
+      {
+        "activity": "building",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "farming",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "digging",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "storing",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "trading",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.051546391752577324
+      },
+      {
+        "activity": "mining",
+        "chance": 0.030927835051546393
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.015463917525773196
+      }
+    ],
+    "caring": 2,
+    "chat": "5794aec45fe2a24dbbcb3e177b8f37dd232d616b5ff28de5b20dca082e279a02"
+  },
+  "private/oskar.json": {
+    "chances": [
+      {
+        "activity": "crafting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "storing",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "digging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "d3308bb746463406b10e9e414fda0249404521d3110141462f1466b72e5f9bec"
+  },
+  "private/otto.json": {
+    "chances": [
+      {
+        "activity": "woodcutting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "f5b49c45973937fa4cfb68b34218535350f45e9aa89b8655f46b5c9e08a4efb1"
+  },
+  "private/pavel.json": {
+    "chances": [
+      {
+        "activity": "crafting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "mining",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "2264d88663ecba6a35b5f2eb1e137659e8c6d3cbda756e8c2a79d43ac6fe277b"
+  },
+  "private/pia.json": {
+    "chances": [
+      {
+        "activity": "exploring",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "building",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "digging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "225c92b025161351c7db91f8ba25ade34522114aaa0a6f7d88cb917b32d6578a"
+  },
+  "private/ravi.json": {
+    "chances": [
+      {
+        "activity": "exploring",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "mining",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "farming",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "2e52c5d3d9ac505e1c10819c5b6d08f77098f949bb7b8a3c2e4e8fcd5675f62f"
+  },
+  "private/rosa.json": {
+    "chances": [
+      {
+        "activity": "foraging",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "16bf08c04105672b19eaa83f8bb5b37eb6df397b1836e1735ec3fc52d719e010"
+  },
+  "private/rurik.json": {
+    "chances": [
+      {
+        "activity": "hunting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "building",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "19ee52bc5b71301e0909dc15f1b25cbc6ad9b9672866410ee0b680d9c08536c6"
+  },
+  "private/sana.json": {
+    "chances": [
+      {
+        "activity": "woodcutting",
+        "chance": 0.1111111111111111
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.08333333333333333
+      },
+      {
+        "activity": "building",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05555555555555555
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.03333333333333333
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03333333333333333
+      },
+      {
+        "activity": "mining",
+        "chance": 0.016666666666666666
+      }
+    ],
+    "caring": 1,
+    "chat": "0fa410df11fdac6929c02fdb15f7affb1ec579d2931200d0550ff97f6cce4c1d"
+  },
+  "private/sven.json": {
+    "chances": [
+      {
+        "activity": "woodcutting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "storing",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "213c32521221ac5af340fa0114cb31a0269e8ae9fc3ec9492e82483226a3f3a4"
+  },
+  "private/tariq.json": {
+    "chances": [
+      {
+        "activity": "digging",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "building",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "fb137944e295b0d34a8d61b488fa34c72706cb2f874d2dbc917600dac10da81d"
+  },
+  "private/tess.json": {
+    "chances": [
+      {
+        "activity": "crafting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "storing",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "farming",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "2598fa679537473f88aad60c75f42a7d734e7e4c156ff833b90053ae02396207"
+  },
+  "private/theo.json": {
+    "chances": [
+      {
+        "activity": "terraforming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "building",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "4a5b906b33320b4e3606d6627ddffee53ee22c03d2b232298ce180d06d40d903"
+  },
+  "private/tom.json": {
+    "chances": [
+      {
+        "activity": "building",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "a3d5434f1b04004d897f320b33d7eb564233b916ca18fc21b39a9c5ec77baf92"
+  },
+  "private/vex.json": {
+    "chances": [
+      {
+        "activity": "mining",
+        "chance": 0.10869565217391303
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.08152173913043477
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695651
+      },
+      {
+        "activity": "building",
+        "chance": 0.032608695652173905
+      },
+      {
+        "activity": "caring",
+        "chance": 0.016304347826086953
+      }
+    ],
+    "caring": 0.3,
+    "chat": "5893b99cc2599348e852a3d1da639f00ebf7c6dfc7932afe1b6b7b295a8753a2"
+  },
+  "private/wren.json": {
+    "chances": [
+      {
+        "activity": "exploring",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "storing",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mining",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "86e088f8379f250eabb89f42df51209455e7a79add573bfb03b08b4b3a27c3a0"
+  },
+  "private/yuki.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10582010582010583
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.07936507936507937
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.07936507936507937
+      },
+      {
+        "activity": "building",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "mining",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "storing",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "trading",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "caring",
+        "chance": 0.052910052910052914
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.031746031746031744
+      },
+      {
+        "activity": "digging",
+        "chance": 0.015873015873015872
+      }
+    ],
+    "caring": 1,
+    "chat": "2bb9157cab14c286975a702664c30af3191651f4fd0534858c98da4f18c1e467"
+  },
+  "private/zora.json": {
+    "chances": [
+      {
+        "activity": "mining",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "digging",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "fc4c6ccd77dec97315b973437f13ced1289fa96eb58ee653f0b98d04dfa77d26"
+  },
+  "packaging/ayla.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "building",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mining",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "123fa2ed8120fc425f045495f4358b24387344b67c1e7a3b6c793d69d90bec4c"
+  },
+  "packaging/dirk.json": {
+    "chances": [
+      {
+        "activity": "mining",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "storing",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "building",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "edaf75f7d7714c7e3537abb8e6d5004423c211813cde969fa956f2d0a44d1e81"
+  },
+  "packaging/freya.json": {
+    "chances": [
+      {
+        "activity": "terraforming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "5010a9590820b9f44f24f6002c8ec27b7b638710db265cdc339b2238d18ad957"
+  },
+  "packaging/hugo.json": {
+    "chances": [
+      {
+        "activity": "building",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "eb846c6292e710122893952ce5528627344d0a54175767ac73fd90b548ea6e46"
+  },
+  "packaging/luna.json": {
+    "chances": [
+      {
+        "activity": "foraging",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "4ee549b3c73d2907ce6c87a07ab341220afc6137255e99575bf9f50166c84139"
+  },
+  "packaging/mako.json": {
+    "chances": [
+      {
+        "activity": "mob_combat",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "22b6b006328ed164854afb94faa6792f38a2c9e28619ee11c14edc9d280d8651"
+  },
+  "packaging/milo.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mining",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "a4fed43a76ae83ebba4031de56fa27200abbf2423c3ed63244ac7e5f1dd9bc61"
+  },
+  "packaging/nia.json": {
+    "chances": [
+      {
+        "activity": "cooking",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "4526599ff8acfdf0affafb8befd2cb31566c9e22bc8b1f56f5b6f805da117970"
+  },
+  "packaging/nora.json": {
+    "chances": [
+      {
+        "activity": "farming",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "398350981a47cca91df8bc3c532971033ed430dbcc0562ba65dcf135307b5f39"
+  },
+  "packaging/oskar.json": {
+    "chances": [
+      {
+        "activity": "crafting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "storing",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "digging",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "ae9db4d7b752d7729eeebf44e4c43cc9ba990b8da3b95f29252bd69b1d23e461"
+  },
+  "packaging/otto.json": {
+    "chances": [
+      {
+        "activity": "woodcutting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "25d75fa588afe2c107ee0db393e93bc95f2aed67b4da0aaf17e2de7fb8a5876b"
+  },
+  "packaging/sven.json": {
+    "chances": [
+      {
+        "activity": "woodcutting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "storing",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "3a12a0f00023e88a480d146a2c2984ee69ec8ade3fa01db0fb21525e0dd8eee6"
+  },
+  "packaging/tess.json": {
+    "chances": [
+      {
+        "activity": "crafting",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "storing",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "farming",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "1b4f76fe3f13281e5bd8aea412a1968c5103286b7ffe798869e16780e9aeecd5"
+  },
+  "packaging/tom.json": {
+    "chances": [
+      {
+        "activity": "building",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mining",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "digging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "4fd7bb9e9e27bd1341c4fac89828ba8719ac663f6783098b2c024b727ee124ce"
+  },
+  "packaging/zora.json": {
+    "chances": [
+      {
+        "activity": "mining",
+        "chance": 0.10869565217391305
+      },
+      {
+        "activity": "digging",
+        "chance": 0.08152173913043478
+      },
+      {
+        "activity": "building",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "terraforming",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "foraging",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "hunting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "ranching",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "mob_combat",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "exploring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "socialising",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "crafting",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "cooking",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "storing",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "trading",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "guarding",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "caring",
+        "chance": 0.05434782608695653
+      },
+      {
+        "activity": "farming",
+        "chance": 0.03260869565217391
+      },
+      {
+        "activity": "woodcutting",
+        "chance": 0.016304347826086956
+      }
+    ],
+    "caring": 1,
+    "chat": "f7bf9123c8085c261e566a1de0c0f04b5771c914b3a1e45a28d0ccedabb01798"
+  }
+}

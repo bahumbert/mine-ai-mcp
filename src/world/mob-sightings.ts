@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
+import { isProtectedAnimal } from "./protected-animals.js";
 import { HERD_RADIUS, type SightingPlace } from "./sighting-words.js";
 
 export { SIGHTING_LEAD, describePlaces, sightingPlaceSchema } from "./sighting-words.js";
@@ -14,13 +15,6 @@ export const MAX_SIGHTING_DISTANCE = 192;
 type Place = { dimension: string; x: number; y: number; z: number; worldAge: number; count: number };
 type MobSightings = ReturnType<typeof createMobSightings>;
 const observers = new WeakMap<Bot, MobSightings>();
-
-/** Valid loaded entities of `name` now, by registry type; 0 for a name the registry does not know. */
-export function loadedMobCount(bot: Bot, name: string): number {
-  const entityType = bot.registry.entitiesByName[name]?.id;
-  if (entityType === undefined) return 0;
-  return Object.values(bot.entities).filter((entity) => entity.entityType === entityType && entity.isValid).length;
-}
 
 /** Horizontal distance in blocks between two floored positions (y is not counted). */
 function horizontalBlocks(a: { x: number; z: number }, b: { x: number; z: number }): number {
@@ -51,7 +45,8 @@ export function createMobSightings(bot: Bot) {
   const entries = new Map<string, Place[]>();
   const dead = new Set<number>();
   const onDead = (entity: Entity) => { dead.add(entity.id); };
-  const isLoaded = (entity: Entity) => entity.isValid && !dead.has(entity.id);
+  // A herd is the animals a hunt may take: a protected animal is loaded but is neither counted nor keeps a place alive (review 2026-12-14 S1).
+  const isLoaded = (entity: Entity) => entity.isValid && !dead.has(entity.id) && !isProtectedAnimal(bot, entity);
 
   /** Drops this species' places of the bot's dimension that are too far, or reached and found empty. */
   const prune = (name: string) => {
@@ -63,6 +58,7 @@ export function createMobSightings(bot: Bot) {
 
   const onGone = (entity: Entity) => {
     if (dead.delete(entity.id)) return;
+    if (isProtectedAnimal(bot, entity)) return;
     const name = entity.name;
     const age = bot.time.age;
     if (!name || age == null || bot.registry.entitiesByName[name]?.id !== entity.entityType) return;

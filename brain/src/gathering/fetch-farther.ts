@@ -10,7 +10,7 @@ import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type 
 import { boatToMake } from "./boat-wood.ts";
 import { act, blocksBroken, keptWalk } from "./gather-action.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
-import { nearbyWoods, RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
+import { craftedFromCrop, nearbyWoods, newKnowledge, RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
 import { FAR_TRIES, FETCH_RANGE } from "./limits.ts";
 import { needsTable, TABLE, type CollectEntry } from "./plan-round.ts";
 
@@ -23,11 +23,17 @@ function caveInput(policy: GatherContext["cavePolicy"]): Record<string, unknown>
   return policy.caveBoldness === undefined ? { cave_caution: policy.caveCaution } : { cave_boldness: policy.caveBoldness };
 }
 
-export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map()): Promise<GatherResult> {
+/**
+ * `askedCollects` (while a restock of what a craft used up is pending, a3-6; else null): the collects the asked items need
+ * (`askedCollectsWhileRestocking`). Any other is the restock's and is near only: no walk to a far place; a near miss or a missing source
+ * comes back with `restockMiss`, whatever its words, so the gathering ends that restock and says what was used.
+ */
+export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map(), askedCollects: ReadonlySet<string> | null = null): Promise<GatherResult> {
   const done: string[] = [];
   for (const [key, target] of targets) {
     const { block, drop, count: total } = typeof target === "number" ? { block: key, drop: null, count: target } : target;
     const forItem = drop === null ? forItems.get(block) : undefined;
+    const nearOnly = askedCollects !== null && !askedCollects.has(key);
     const recipeInput = drop !== null ? { drop, allow_same_need: false } : forItem === undefined ? { allow_same_need: false } : { for_item: forItem, allow_same_need: true };
     const gained = new Map<string, number>();
     const source = drop === null ? block : `${drop} from ${block}`;
@@ -48,7 +54,8 @@ export async function collectAll(context: GatherContext, targets: readonly (read
       let step = await act(context, "collect_block", collectInput(context, block, count, breaksLeft(), recipeInput), `Gather ${count} ${source} for ${purpose}.`, knowledge, countBroken);
       if (step?.status === "failed") step = await checkToolReach(context, block, step, collection);
       const nearOutOfReach = step?.status === "failed" && step.toolOutOfReach === true;
-      if (step?.status === "failed" && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, collection);
+      if (step?.status === "failed" && nearOnly && (noneUsableNear(step) || (SOURCE_MISS_CODES.includes(failedCode(step)) && step.toolRefused !== true))) step = { ...step, restockMiss: true };
+      else if (step?.status === "failed" && !nearOnly && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, collection);
       // The blocks broken, as the runtime counts them, not the drops that came (a rare drop comes from few of them).
       if (rare !== undefined) rare.broken += broken;
       // After a near tool out of reach, a plain far miss is worded too; any other far failure keeps its own words.
@@ -109,7 +116,7 @@ export async function markToolOutOfReach(runtime: BotRuntime, knowledge: Knowled
   const name = drop ?? block;
   const sealed = [...knowledge.sealedBy.keys()];
   try {
-    const table = await needsTable(runtime, (await runtime.status()).inventory) ? [TABLE] : [];
+    const table = await needsTable(runtime, (await runtime.status()).inventory, knowledge.refusedTables) ? [TABLE] : [];
     if (await remakesLostTool(runtime, knowledge, block, table, step.sealTools!)) return step;
     const woods = await nearbyWoods(runtime, knowledge);
     // The round's own wood order and avoided names; the refused name goes last when the scan saw none.
@@ -317,8 +324,10 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     const farther = claimed !== null
       ? `the ${block} you know of farther away lies in places others claimed with a sign: add "ignore_claims":true to take it anyway, ${CLAIMED_ELSE}`
       : `you know of none farther away outside protected areas: ${CLAIMED_ELSE}`;
+    const detail = (await craftedFromCrop(context.runtime, block, newKnowledge())) ?? `no ${block} within ${FETCH_RANGE} blocks that you may take, and ${farther}${why}`;
+    // The live state is read after the reads above: exhaustedSource decides on it (a death during them must be seen).
     snapshot = await context.runtime.status();
-    return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete && claimed === null, snapshot, initial), detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and ${farther}${why}` };
+    return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete && claimed === null, snapshot, initial), detail };
   }
   let last = failed;
   let offer = claimOffer(failed, start, null);
@@ -454,6 +463,9 @@ export async function notNear(context: Pick<GatherContext, "runtime" | "claims" 
   const seen = places[0] ?? (elsewhere !== null && sameDimension(elsewhere.dimension, dimension) ? null : elsewhere);
   const near = `no ${block} within ${FETCH_RANGE} blocks`;
   if (seen === null) {
+    // A crop-crafted item is refused by its crop (spec D3): that sentence is the whole detail when it applies.
+    const cropped = await craftedFromCrop(context.runtime, block, newKnowledge());
+    if (cropped !== null) return cropped;
     // A collect_block searches only around her: the claimed place is named, for a walk there of the model's own.
     const claimed = await nearestClaimedOnly(context, block, here);
     if (claimed === null) return `${near}, and you know of none farther away: ${CLAIMED_ELSE} (${detail})`;

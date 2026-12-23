@@ -9,14 +9,13 @@ import { setCarriedCount } from "../../../test-support/carried-counts.js";
 import { createFakeClock, itemOf } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
 import { flatWorld, observation } from "../../../test-support/navigation.js";
+import { routeDigWorld } from "../../../test-support/route-dig-world.js";
+import { cells } from "../../../test-support/build-cells.js";
+import { cellIntersectsPlayerBody } from "../../../utils/index.js";
 import { described, digsClear } from "./build-cell.js";
 import { DIG_CLEAR_BLOCK } from "../../../world/dig-clear.js";
 
 const goalTestWorld = new GoalTestWorld();
-
-function cells(list: [number, number, number][], blockName = "cobblestone"): BuildCell[] {
-  return list.map(([x, y, z]) => ({ position: { x, y, z }, blockName }));
-}
 
 function kinds(result: BuildResult): string[] {
   return result.cells.map(({ state }) => state.kind);
@@ -413,6 +412,148 @@ test("the bot's own cell is judged from where it stands, not from the cell's cen
 });
 
 /**
+ * Live run 5, Ayla's house at 06:32Z: the door's cell was in reach and the bot
+ * stood 0.02 into it, so each placement was sent from there and the server
+ * refused it ("is still air"). A cell the body overlaps is placed only from a
+ * stance the body does not overlap, as `place-block.ts` does.
+ */
+test("a placement the bot's body overlaps waits for a stance clear of the body", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  const overlapping: boolean[] = [];
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  const result = await build(bot, {
+    ...physics,
+    place: async (placement) => {
+      overlapping.push(cellIntersectsPlayerBody(placement.expectedCells[0]!, bot.entity.position));
+      return physics.place(placement);
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.equal(routes.length, 1, "the body overlaps the cell where it stands: a route is asked first");
+  assert.deepEqual(placements, ["0,64,0"]);
+  assert.deepEqual(overlapping, [false], "the block is sent from a stance the body does not overlap");
+});
+
+test("a body 0.01 short of the cell places it from where it stands, with no route", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  bot.entity.position = new Vec3(0.5, 64, -0.31);
+  const result = await build(bot, { ...physics, cells: cells([[0, 64, 0]]), removeWrongBlocks: false });
+
+  assert.equal(result.status, "complete");
+  assert.deepEqual(routes, [], "the body clears the cell from here");
+  assert.deepEqual(placements, ["0,64,0"]);
+});
+
+test("a route that leaves the bot overlapping the cell ends the build within its idle passes, sending nothing", async () => {
+  const { bot, physics, placements } = structureWorld();
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  let routeCalls = 0;
+  const result = await build(bot, {
+    ...physics,
+    route: async () => {
+      routeCalls += 1;
+      bot.entity.position = new Vec3(0.52, 64, -0.28);
+      return { status: "completed", elapsedMs: 0 };
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(placements, []);
+  assert.ok(routeCalls <= 3, `bounded: ${routeCalls} routes`);
+});
+
+test("another cell in reach and clear is placed from the overlapping stance before any walk", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  const routesAtPlacement: number[] = [];
+  const result = await build(bot, {
+    ...physics,
+    place: async (placement) => {
+      routesAtPlacement.push(routes.length);
+      return physics.place(placement);
+    },
+    cells: cells([[0, 64, 0], [2, 64, -1]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.deepEqual(placements, ["2,64,-1", "0,64,0"]);
+  assert.deepEqual(routesAtPlacement, [0, 1], "the clear cell is placed before the walk that reaches the overlapped one");
+});
+
+/**
+ * The goal of a placeable cell is judged where the body really stands. On farmland
+ * (top at 63.9375) the body at y 63.9375 is in row 64 by `navigationFeet` (the floor's
+ * deficit is added): that row is the bot's own cell, so a stance there overlaps the
+ * target and is refused, one cell back works it, and the revision names the
+ * obstruction only while it holds.
+ */
+test("a farmland floor judges the bot's own cell where the body is, and the revision names an overlap", async () => {
+  const { bot, put, physics, placements } = structureWorld();
+  put(new Vec3(0, 63, -1), "farmland");
+  bot.entity.position = new Vec3(0.52, 63.9375, -0.28);
+  const result = await build(bot, {
+    ...physics,
+    route: async (request) => {
+      const resolveAt = (position: { x: number; y: number; z: number }) =>
+        request.goal.resolve({ ...observation(0, 63, -1), position });
+      const here = resolveAt({ x: 0.52, y: 63.9375, z: -0.28 });
+      const clear = resolveAt({ x: 0.5, y: 63.9375, z: -0.7 });
+      if (here.kind !== "active" || clear.kind !== "active") throw new Error("the target goal is not active");
+      const own = { feet: { x: 0, y: 64, z: -1 }, remainingScaffolds: 0, overlayId: "" };
+      assert.equal(here.isSatisfied(own, goalTestWorld), false, "the own cell overlaps the target: not a stance");
+      assert.equal(
+        here.isSatisfied({ ...own, feet: { x: 0, y: 64, z: -2 } }, goalTestWorld),
+        true,
+        "one cell back, the body is clear of the target and works it",
+      );
+      assert.ok(here.revision.includes("placement-clear:"), "an overlapped target's revision names the bot's cell");
+      assert.equal(clear.revision.includes("placement-clear:"), false, "a clear body keeps the spatial revision");
+      assert.notEqual(here.revision, clear.revision);
+      return physics.route(request);
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.deepEqual(placements, ["0,64,0"]);
+});
+
+test("a first arrival still 0.02 into the cell gets a second leg, and the clear stance places it", async () => {
+  const { bot, physics, placements, routes } = structureWorld();
+  bot.entity.position = new Vec3(0.52, 64, -0.28);
+  let legs = 0;
+  const result = await build(bot, {
+    ...physics,
+    route: async (request) => {
+      legs += 1;
+      if (legs === 1) {
+        // The first walk arrives still overlapping: its arrival places nothing and the route ends.
+        bot.entity.position = new Vec3(0.5, 64, -0.28);
+        assert.ok(request.onArrival, "the route reports its arrival");
+        assert.deepEqual(await request.onArrival({ signal: undefined } as never), { kind: "completed" });
+        assert.deepEqual(placements, [], "the overlapping arrival places nothing");
+        return { status: "completed", elapsedMs: 0 };
+      }
+      return physics.route(request);
+    },
+    cells: cells([[0, 64, 0]]),
+    removeWrongBlocks: false,
+  });
+
+  assert.equal(result.status, "complete");
+  assert.equal(legs, 2, "the overlapping arrival did not count as done");
+  assert.deepEqual(placements, ["0,64,0"]);
+  assert.equal(routes.length, 1, "the second leg is the walk the fake route answers");
+});
+
+/**
  * The live portal of 3 September had cobblestone scaffolded up through its
  * interior, which a portal cannot be lit through. A cell asked to be air is
  * dug whether or not wrong blocks may be removed elsewhere, and it is never
@@ -708,6 +849,33 @@ test("standing on farmland, the feet are the cell above it: filling the water ce
   assert.equal(result.placed, 1);
 });
 
+test("build: a roofed box with its door standing is finished from inside, then left through the door", async () => {
+  const feet = new Vec3(1, 64, 1);
+  const { bot, put, physics, placements } = structureWorld({ feet });
+  // The box stands but for one wall cell; its door is shut and stands in the door column (x 1, z 0).
+  for (const [x, y, z] of hollowBox()) {
+    if ((x === 1 && z === 0) || (x === 2 && y === 65 && z === 1)) continue;
+    put(new Vec3(x, y, z), "cobblestone");
+  }
+  put(new Vec3(1, 64, 0), "oak_door", { half: "lower", facing: "north", open: false });
+  put(new Vec3(1, 65, 0), "oak_door", { half: "upper", facing: "north", open: false });
+  const walls = cells(hollowBox().filter(([x, , z]) => !(x === 1 && z === 0)));
+  const request: BuildCell[] = [...walls, { position: { x: 1, y: 64, z: 0 }, blockName: "oak_door", facing: "north" }];
+  let exits = 0;
+  const counted = {
+    ...physics,
+    route: async (routeRequest: Parameters<typeof physics.route>[0]) => {
+      if (routeRequest.onArrival === undefined) exits += 1;
+      return physics.route(routeRequest);
+    },
+  };
+  const result = await build(bot, { ...counted, cells: request, removeWrongBlocks: false });
+  assert.equal(result.status, "complete", result.reason ?? "");
+  assert.deepEqual(placements, ["2,65,1"], "the one missing wall cell is placed from inside, the door standing as the way out");
+  assert.equal(exits, 0, "no step out through the door");
+  assert.deepEqual(bot.entity.position.floored().toArray(), [1, 64, 1], "the bot is still inside");
+});
+
 test("a step out of the structure that does not move the bot ends the run instead of spinning", async () => {
   const feet = new Vec3(1, 64, 1);
   const { bot, physics } = structureWorld({ feet });
@@ -727,6 +895,128 @@ test("a step out of the structure that does not move the bot ends the run instea
   assert.equal(result.status, "stopped");
   assert.match(result.reason ?? "", /could not step out of the structure/u);
   assert.ok(exits <= 3, `asked to step out ${exits} times`);
+});
+
+type StructureScene = ReturnType<typeof structureWorld>;
+
+/**
+ * The route of a build moved by a script (pf5 try 3: a route in and a step out that cycle). A work route (one with
+ * `onArrival`) puts the bot where `workRoute(n)` says, n counting from 1, works there once and reports it completed
+ * whatever the work answered; `null` hands that route to the fake's own. The nth exit route (from 1) puts the bot at `exitAt(n)`. The
+ * 40th call aborts the stop signal, so code that never ends the cycle ends here, with that reason.
+ */
+function scriptedRoutes(
+  scene: StructureScene,
+  script: { exitAt: (n: number) => Vec3; workRoute: (n: number) => Vec3 | null },
+) {
+  const stop = new AbortController();
+  const counts = { calls: 0, exits: 0, works: 0 };
+  const route = async (routeRequest: Parameters<StructureScene["physics"]["route"]>[0]) => {
+    counts.calls += 1;
+    if (counts.calls === 40) stop.abort("the 40th route call: the cycle never ended");
+    if (routeRequest.onArrival === undefined) {
+      counts.exits += 1;
+      scene.bot.entity.position = script.exitAt(counts.exits);
+      return { status: "completed" as const, elapsedMs: 0 };
+    }
+    counts.works += 1;
+    const at = script.workRoute(counts.works);
+    if (at === null) return scene.physics.route(routeRequest);
+    scene.bot.entity.position = at;
+    await routeRequest.onArrival({ signal: undefined } as never);
+    return { status: "completed" as const, elapsedMs: 0 };
+  };
+  return { physics: { ...scene.physics, route }, stopSignal: stop.signal, counts };
+}
+
+/** `hollowBox()` standing but for the wall cell (1,64,0) beside the interior: placing it from inside seals the bot in. */
+function boxMissingItsSideWall() {
+  const scene = structureWorld({ feet: new Vec3(1, 64, 1) });
+  for (const [x, y, z] of hollowBox()) if (!(x === 1 && y === 64 && z === 0)) scene.put(new Vec3(x, y, z), "cobblestone");
+  const inside = new Vec3(1.5, 64, 1.5);
+  const outside = new Vec3(6.5, 64, 6.5);
+  const sealed = () => scriptedRoutes(scene, { exitAt: () => outside, workRoute: () => inside });
+  return { scene, sealed, outside, cells: cells(hollowBox()) };
+}
+
+const SEALING_STOP = "stepping out and back changed nothing: 1 cell would seal the bot in from where the route stands it";
+
+test("a route in and a step out that place nothing end the run within two cycles", async () => {
+  const sealing = boxMissingItsSideWall();
+  const scripted = sealing.sealed();
+  const sealedResult = await build(sealing.scene.bot, { ...scripted.physics, stopSignal: scripted.stopSignal, cells: sealing.cells, removeWrongBlocks: false });
+  assert.equal(sealedResult.status, "stopped");
+  assert.equal(sealedResult.reason, SEALING_STOP);
+  assert.equal(sealedResult.passes, 3);
+  assert.equal(scripted.counts.calls, 3);
+  assert.equal(
+    sealedResult.cells.find(({ cell }) => cell.position.x === 1 && cell.position.y === 64 && cell.position.z === 0)?.state.kind,
+    "placeable",
+    "audited from the outside stance, as before",
+  );
+
+  // Two cells 5 away from the bot, 10 apart: the route stands it in the first, where the second is out of reach.
+  const scene = structureWorld({ feet: new Vec3(5, 64, 0) });
+  const inCell = scriptedRoutes(scene, { exitAt: () => new Vec3(5.5, 64, 0.5), workRoute: () => new Vec3(0.5, 64, 0.5) });
+  const standing = await build(scene.bot, { ...inCell.physics, stopSignal: inCell.stopSignal, cells: cells([[0, 64, 0], [10, 64, 0]]), removeWrongBlocks: false });
+  assert.equal(standing.status, "stopped");
+  assert.equal(standing.reason, "stepping out and back changed nothing: the route stands the bot in a cell the structure needs");
+  assert.equal(standing.passes, 4);
+  assert.equal(inCell.counts.calls, 4);
+});
+
+test("a step out with work between keeps going", async () => {
+  const scene = structureWorld({ feet: new Vec3(0, 64, 0) });
+  // Pass 2's route places B, pass 3's puts the bot back in A with nothing in reach; the next step out follows work.
+  const scripted = scriptedRoutes(scene, {
+    exitAt: () => new Vec3(5.5, 64, 0.5),
+    workRoute: (n) => (n === 1 ? new Vec3(8.5, 64, 0.5) : n === 2 ? new Vec3(0.5, 64, 0.5) : null),
+  });
+  const result = await build(scene.bot, { ...scripted.physics, stopSignal: scripted.stopSignal, cells: cells([[0, 64, 0], [10, 64, 0], [20, 64, 0]]), removeWrongBlocks: false });
+  assert.equal(result.status, "complete", result.reason ?? "");
+  assert.ok(result.passes <= 6, `passes: ${result.passes}`);
+  assert.equal(result.placed, 3);
+});
+
+test("a step out that leaves the bot where it stood ends the run even after work was done between", async () => {
+  const scene = structureWorld({ feet: new Vec3(0, 64, 0) });
+  // As the test above, but the second step out does not move the feet: work since the first does not make it progress.
+  const scripted = scriptedRoutes(scene, {
+    exitAt: (n) => (n === 1 ? new Vec3(5.5, 64, 0.5) : new Vec3(0.5, 64, 0.5)),
+    workRoute: (n) => (n === 1 ? new Vec3(8.5, 64, 0.5) : n === 2 ? new Vec3(0.5, 64, 0.5) : null),
+  });
+  const result = await build(scene.bot, { ...scripted.physics, stopSignal: scripted.stopSignal, cells: cells([[0, 64, 0], [10, 64, 0], [20, 64, 0]]), removeWrongBlocks: false });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.reason, "could not step out of the structure: the way out leaves it where it stands");
+  assert.equal(result.placed, 1, "B was placed between the two step outs");
+  assert.equal(scripted.counts.exits, 2);
+});
+
+test("the next build after a no-progress stop completes from outside, or fails fast with the same reason", async () => {
+  for (const row of [
+    { name: "the default route: placed from outside", scripted: false },
+    { name: "the same route as before: stopped within two cycles", scripted: true },
+  ]) {
+    const sealing = boxMissingItsSideWall();
+    const first = sealing.sealed();
+    const stopped = await build(sealing.scene.bot, { ...first.physics, stopSignal: first.stopSignal, cells: sealing.cells, removeWrongBlocks: false });
+    assert.equal(stopped.reason, SEALING_STOP, row.name);
+    assert.deepEqual(sealing.scene.bot.entity.position.floored().toArray(), [6, 64, 6], row.name);
+
+    const again = sealing.sealed();
+    const next = row.scripted
+      ? await build(sealing.scene.bot, { ...again.physics, stopSignal: again.stopSignal, cells: sealing.cells, removeWrongBlocks: false })
+      : await build(sealing.scene.bot, { ...sealing.scene.physics, cells: sealing.cells, removeWrongBlocks: false });
+    if (row.scripted) {
+      assert.equal(next.status, "stopped", row.name);
+      assert.equal(next.reason, SEALING_STOP, row.name);
+      assert.ok(again.counts.calls <= 4, `${row.name}: ${again.counts.calls} route calls`);
+    } else {
+      assert.equal(next.status, "complete", `${row.name}: ${next.reason ?? ""}`);
+      assert.ok(next.passes <= 6, `${row.name}: passes ${next.passes}`);
+      assert.equal(sealing.scene.bot.blockAt(new Vec3(1, 64, 0))?.name, "cobblestone", row.name);
+    }
+  }
 });
 
 test("a bot in the box whose navigator finds no path to a way out stops the build at the step out, and the same build completes once a route leaves", async () => {
@@ -788,7 +1078,7 @@ function cycleWorld() {
   return { world, structure: cells([[2, 64, 0], FAR_CELL]), guard: new AbortController() };
 }
 
-const CYCLE_STOP = /stepped out of the structure and the walk back to the work placed and dug nothing; last route completed/u;
+const CYCLE_STOP = /^stepping out and back changed nothing: /u;
 
 test("stepping out and walking back in without work ends the run by idle passes, not by spinning", async () => {
   const { world, structure, guard } = cycleWorld();
@@ -798,7 +1088,8 @@ test("stepping out and walking back in without work ends the run by idle passes,
   assert.match(result.reason ?? "", CYCLE_STOP);
   assert.equal(result.routeStop, undefined);
   assert.equal(result.placed, 0);
-  assert.deepEqual(counts, { exits: 2, routesIn: 2 });
+  // The second step out with nothing done between ends it (`build-step-out.ts`): no second walk back in.
+  assert.deepEqual(counts, { exits: 2, routesIn: 1 });
 });
 
 test("a step-out cycle through a cell that would seal the bot in ends the same way", async () => {
@@ -817,7 +1108,7 @@ test("a step-out cycle through a cell that would seal the bot in ends the same w
   assert.match(result.reason ?? "", CYCLE_STOP);
   assert.equal(result.routeStop, undefined);
   assert.equal(result.placed, 0);
-  assert.deepEqual(counts, { exits: 2, routesIn: 2 });
+  assert.deepEqual(counts, { exits: 2, routesIn: 1 });
 });
 
 test("one idle route after a step out does not end the build: the next route that works completes it", async () => {
@@ -902,6 +1193,33 @@ test("scaffold that cannot be reached is reported and the build is still complet
   const result = await build(bot, { ...physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false });
   assert.equal(result.status, "complete");
   assert.deepEqual(result.scaffold, { placed: 2, removed: 1, left: [{ x: 9, y: 67, z: 2 }] });
+});
+
+// Route digs (spec 2026-12-20-holes-around-homes, T1a): a break a route confirmed outside the structure is remembered,
+// so the refill pass can put back the ground the house's own routes dug (`routeDigWorld`).
+test("route digs are remembered: a cell a route dug outside the request counts once with its first state, a request cell does not", async () => {
+  const { bot, physics } = routeDigWorld([
+    { at: [9, 63, 2], stateId: 1 },
+    { at: [9, 64, 2], stateId: 1 },
+    { at: [9, 63, 2], stateId: 5 },
+    { at: [10, 64, 0], stateId: 1 },
+  ]);
+  const progress = new BuildProgress();
+  const result = await build(bot, { ...physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, false, progress);
+  assert.equal(result.status, "complete");
+  assert.equal(result.holes.dug, 2);
+  assert.deepEqual([...progress.routeDigs.keys()].sort(), [packKey(9, 63, 2), packKey(9, 64, 2)].sort());
+  assert.equal(progress.routeDigs.get(packKey(9, 63, 2))?.stateId, 1, "the repeat dig keeps the first state");
+  assert.deepEqual(progress.routeDigs.get(packKey(9, 64, 2))?.position, { x: 9, y: 64, z: 2 }, "the dug cell is kept with its position");
+});
+
+test("the scaffold take-down records no dig: a break its route reports is not a route dig of the build", async () => {
+  const world = routeDigWorld([{ at: [9, 63, 2], stateId: 1 }]);
+  const progress = new BuildProgress();
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, true, progress);
+  assert.equal(world.routed(), true, "the take-down's route ran and broke the cell, so the recording is what keeps it out");
+  assert.equal(result.holes.dug, 0);
+  assert.equal(progress.routeDigs.size, 0);
 });
 
 /**

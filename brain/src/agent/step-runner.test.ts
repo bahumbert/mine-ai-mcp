@@ -10,17 +10,21 @@ import type { BrainEvent } from "../brain-log.ts";
 import { houseBox } from "../building/house-site.ts";
 import { planTemplate, styleOrDefault } from "../building/plan.ts";
 import { classicTemplate } from "../building/templates.ts";
+import { memoryNote, type KnownHerd } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { TillFacts } from "../farming/site.ts";
-import { refusedBuild } from "../skills/skill-fixtures.test.ts";
+import { knowing, MobsLoadAt, refusedBuild } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
+import { herdsOf, learnHerd } from "./herd-store.ts";
 import { StepRunner } from "./step-runner.ts";
 import { stepRunnerFor, TRADE_STEP_HOOKS } from "./agent-fixtures.test.ts";
-import { newWork, type StepDecision } from "./work.ts";
+import type { ExploreOutcome, SkillContext } from "../skills.ts";
+import { neededWork, pushSituation } from "./stack.ts";
+import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 const WALL = { kind: "step", thought: "", step: { skill: "build", structure: "wall", template: "stone-wall", x: 10, y: 64, z: 3, facing: "east" } } as const;
 const TESTER = { username: "Tester", position: { x: 6.46, y: 69, z: -13.49 } };
@@ -157,7 +161,7 @@ test("a skill's context carries claims", async () => {
   const { runner, memory } = stepRunnerFor(runtime);
   const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
   // No skill reads claims yet (T6a will): the context is read where the runner builds it.
-  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], undefined, () => undefined);
+  const context = runner["stepContext"](newWork({ text: "build a house", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null } }, () => undefined);
   assert.deepEqual(context.claims, []);
   // A claim read while the step runs (a chat line's decision) reaches the running skill: the context holds the agent's live list.
   const { x, y, z } = runtime.snapshot.position;
@@ -310,6 +314,8 @@ for (const skill of ["collect_block", "get_items"] as const) {
       const { runner } = stepRunnerFor(runtime, { boldness });
       const work = newWork({ text: "gather wood", requester: null, purpose: null });
       for (const caves of [undefined, "avoid", "accept", undefined] as const) {
+        // An empty pack each pass: the oak_log of the pass before is carried, and a get_items for it would be told, not walked.
+        runtime.snapshot = { ...runtime.snapshot, inventory: [] };
         if (skill === "collect_block" && caves === "accept") runtime.succeedNext.collect_block = {
           result: caveResult([{ ...caveRun, mode: "numeric", boldness: undefined, caution: 0,
             effectiveCaution: 0, openInReach: false }]), effect: () => runtime.addItem("oak_log", 1),
@@ -341,8 +347,9 @@ for (const skill of ["collect_block", "get_items"] as const) {
       : { skill, items: [{ item: "oak_log", count: 2 }] });
     const result = caveResult([caveRun, { ...caveRun, exposure: 0.52, effectiveCaution: 0.68,
       brokeCave: 0, brokeOpen: 1, passedOverCave: 1 }], true);
-    runtime.failNext.collect_block = { status: "partial", error: result.status === "partial" ? result.error : "",
-      result, effect: () => work.step!.abort() };
+    // A `failed` answer, its body saying so: the stop came before any counted answer (a `partial` one is part done and read before the stop, plan 2026-12-20-goal-met-reads-done Task 5).
+    runtime.failNext.collect_block = { status: "failed", error: result.status === "partial" ? result.error : "",
+      result: { ...result, status: "failed" }, effect: () => work.step!.abort() };
     const before = await runtime.status();
     const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
     assert.equal(run.result.status, "stopped");
@@ -708,4 +715,495 @@ test("after a store_items ended with no free cell, the next full inventory gives
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
   runtime.addItem("granite", 64);
   assert.match(await full(), /keep them at home first with one store_items step/u, "after 30 minutes the carried chest is room again");
+});
+
+/** An explore step recorded with `run` over `work`; the journal events it wrote. */
+async function recordedExplore(work: Work, over: Partial<StepRun>, explored: ExploreOutcome | null = MISSED_SHEEP, status: "done" | "failed" = "done", stayed?: string[]) {
+  const runtime = new FakeRuntime();
+  const { runner, events } = stepRunnerFor(runtime);
+  // The steps the stay record was told of, when the test asks. A stopgap: the stay view shows nothing before its anchor is 5 minutes old (`StayWatch.view`), too long to build here.
+  if (stayed !== undefined) runner["host"].memory.stay.record = (kept) => { stayed.push(kept.step); };
+  const chosen = decision({ skill: "explore", toward: "north", chunks: 4, for: "sheep" });
+  const before = await runtime.status();
+  const run: StepRun = { label: "explore north for sheep", result: { status, detail: "walked north, no sheep", ...(explored !== null && { explored }) }, started: monotonicNow() - 120_000, after: before, actions: [], phases: [], stalled: null, died: null, ...over };
+  const record = await runner.recordStep(work, chosen, run, before);
+  return { record, events };
+}
+const MISSED_SHEEP: ExploreOutcome = { target: "sheep", label: "sheep", found: false, complete: true, known: false };
+const ownWork = () => newWork({ text: "find food", requester: null, purpose: "caring" });
+
+test("an own objective's complete explore that found nothing is a miss with the minutes the step took, and the journal's step event carries the outcome", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  const { events } = await recordedExplore(work, {});
+  const worst = work.misses.worst();
+  assert.equal(worst?.target, "sheep");
+  assert.equal(worst?.times, 1);
+  assert.ok(worst !== null && worst.minutes >= 2 && worst.minutes < 2.1, `the 2 minutes of the step: ${worst?.minutes}`);
+  assert.deepEqual((events.find((event) => event.kind === "step") as { explored?: ExploreOutcome } | undefined)?.explored, MISSED_SHEEP);
+});
+
+test("a step with no explore outcome adds no explored field to the journal and no miss", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  const { events } = await recordedExplore(work, {}, null);
+  assert.equal(work.misses.worst(), null);
+  assert.equal(Object.hasOwn(events.find((event) => event.kind === "step")!, "explored"), false);
+});
+
+test("a failed explore (a walk cut short) is no miss, and its outcome is in the journal", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  const cutShort = { ...MISSED_SHEEP, complete: false };
+  const { events } = await recordedExplore(work, {}, cutShort, "failed");
+  assert.equal(work.misses.worst(), null);
+  assert.deepEqual((events.find((event) => event.kind === "step") as { explored?: ExploreOutcome } | undefined)?.explored, cutShort);
+});
+
+test("an order and a situation never count a miss, though the journal still shows the outcome", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const order = newWork({ text: "find me a sheep", requester: "Ayla", purpose: null });
+  const orderRun = await recordedExplore(order, {});
+  assert.equal(order.misses.worst(), null);
+  assert.deepEqual((orderRun.events.find((event) => event.kind === "step") as { explored?: ExploreOutcome } | undefined)?.explored, MISSED_SHEEP);
+  const situation = newWork({ text: "night", requester: null, purpose: null }, null, { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState);
+  await recordedExplore(situation, {});
+  assert.equal(situation.misses.worst(), null);
+});
+
+test("an interrupted or a stalled explore is no miss", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  await recordedExplore(work, { died: "you died during this step at 1 64 2 (\"fell\")" });
+  await recordedExplore(work, { stalled: "no gain for 60 s" });
+  await recordedExplore(work, { result: { status: "stopped" } }, null);
+  assert.equal(work.misses.worst(), null);
+});
+
+test("another step done between two misses does not clear them", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  await recordedExplore(work, {});
+  await recordedExplore(work, { label: "collect 1 oak_log", result: { status: "done", detail: "collected 1 oak_log" } }, null);
+  await recordedExplore(work, {});
+  assert.equal(work.misses.worst()?.times, 2);
+});
+
+const TOLD_PLACE = "not walked: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you: go_to 1158 -2335 first; this explore sent again walks its own way";
+
+test("a told answer is kept in the objective's steps, but is no step done, no search and no miss", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  // Even a result that carried an outcome (it should not) adds nothing for a told answer.
+  const answer = await recordedExplore(work, { result: { status: "done", detail: TOLD_PLACE, told: true, explored: MISSED_SHEEP } }, null);
+  assert.equal(answer.record?.told, true);
+  assert.equal(answer.record?.outcome, "done");
+  assert.equal(work.steps.at(-1)?.told, true);
+  assert.equal(work.carried.length, work.steps.length, "the carried list keeps one entry per step");
+  assert.deepEqual([work.doneSteps, work.doneLabels], [0, []]);
+  assert.equal(work.misses.worst(), null);
+
+  // The same step with no told flag is a step done: the control that makes the lines above mean something.
+  const control = ownWork();
+  const done = await recordedExplore(control, { result: { status: "done", detail: "walked north, no sheep" } }, null);
+  assert.equal(done.record?.told, undefined);
+  assert.deepEqual([control.doneSteps, control.doneLabels], [1, ["explore north for sheep"]]);
+});
+
+test("a told answer is no step tried at this stay (its inventory never changed); the same step done is", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const stayed: string[] = [];
+  await recordedExplore(ownWork(), { result: { status: "done", detail: TOLD_PLACE, told: true } }, null, "done", stayed);
+  assert.deepEqual(stayed, []);
+  await recordedExplore(ownWork(), { result: { status: "done", detail: "walked north, no sheep" } }, null, "done", stayed);
+  assert.deepEqual(stayed, ["explore north for sheep"]);
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 5b (a): a step done part way is a done step that says so, is no failure to remember, and shows in the journal.
+test("a part-done step is recorded done with partly, journalled with partly, and never remembered as a failure", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, events } = stepRunnerFor(runtime);
+  const remembered: string[] = [];
+  runner["host"].failedSteps.remember = (_objective, label) => { remembered.push(label); };
+  const work = ownWork();
+  const chosen = decision({ skill: "explore", toward: "north", chunks: 4, for: "sheep" });
+  const before = await runtime.status();
+  const run: StepRun = { label: "explore north for sheep", result: { status: "done", partly: true, detail: "part done: x" }, started: monotonicNow() - 1_000, after: before, actions: [], phases: [], stalled: null, died: null };
+  const record = await runner.recordStep(work, chosen, run, before);
+  assert.deepEqual(record, { step: "explore north for sheep", outcome: "done", detail: "part done: x", partly: true, skill: "explore" });
+  assert.equal(work.steps.at(-1)?.partly, true);
+  assert.equal(events.find((event) => event.kind === "step" && event.step === "explore north for sheep" && event.outcome === "done" && "partly" in event && event.partly === true)?.kind, "step", "the journal row carries partly: true");
+  assert.deepEqual(remembered, []);
+  // The control: a plain done step carries no partly in its record or its row.
+  const plain = await runner.recordStep(ownWork(), chosen, { ...run, result: { status: "done", detail: "walked" } }, before);
+  assert.equal(plain?.partly, undefined);
+  assert.equal(events.filter((event) => event.kind === "step" && "partly" in event).length, 1, "only the part-done row has the field");
+});
+
+// (c): the no-gain watch stops a hunt that gained one and then nothing; the action answers what `interrupted` answers (partial, a gain): the record is the stall, failed.
+test("a part-done hunt the no-gain watch stopped is a failed step with the stall text, remembered as a failure", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.durations.collect_mob_drop = 100_000;
+  const settle = runtime["step"].bind(runtime);
+  let gained = false;
+  runtime["step"] = (actionId: string) => {
+    // The one gain, while the hunt runs (read by the watch's next sample); then nothing for the whole window.
+    if (!gained) runtime.addItem("ink_sac", 1);
+    gained = true;
+    const answer = settle(actionId);
+    return answer.state === "settled" && answer.status === "cancelled" ? { ...answer, status: "partial", error: "[HUNT_INTERRUPTED] stopped", result: { status: "partial", error: "[HUNT_INTERRUPTED] stopped" } } : answer;
+  };
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, noGain: { minutes: 5, sampleMs: 30_000 } };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const remembered: string[] = [];
+  const failedSteps = new FailedSteps();
+  failedSteps.remember = (_objective, label) => { remembered.push(label); };
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
+  const work = newWork({ text: "get ink", requester: null, purpose: null });
+  const chosen = decision({ skill: "hunt", mob: "glow_squid", drop: "ink_sac", count: 8 });
+  const before = await runtime.status();
+  // The gain is read by the first sample (30 s); 5 minutes of silence after it stop the hunt (at 6 minutes of clock at the latest).
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 7 * 60_000);
+  assert.equal(run.result.status, "done", "the hunt answered part done");
+  assert.notEqual(run.stalled, null);
+  const record = await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  assert.equal(record?.outcome, "failed");
+  assert.match(record?.detail ?? "", /nothing gained in 5 minutes: 1 of 8 ink_sac so far/u);
+  assert.equal(record?.partly, undefined);
+  assert.equal(remembered.length, 1, "a stalled part-done step counts as a failure of its step");
+  assert.equal(clock.pendingGlobalTimers(), 0, "the watch's sampling timer is gone with the step");
+});
+
+test("the step runner gives the skill the objective's told places: the first explore tells a kept sighting, the second walks, a new objective tells again", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [{ x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 1 }] } };
+  const { runner } = stepRunnerFor(runtime);
+  const chosen = decision({ skill: "explore", toward: "east", chunks: 2, for: "sheep" });
+  const play = async (work: Work) => clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
+  const navigations = () => runtime.submitted.filter((call) => call.tool === "navigate").length;
+
+  const work = ownWork();
+  const first = await play(work);
+  assert.deepEqual([first.result.status, first.result.status === "done" ? first.result.told : null, navigations()], ["done", true, 0]);
+  const second = await play(work);
+  assert.equal(second.result.status === "done" ? second.result.told : null, undefined);
+  assert.ok(navigations() > 0, "sent again, the same explore walks");
+  const other = await play(ownWork());
+  assert.equal(other.result.status === "done" ? other.result.told : null, true, "a new objective keeps no told place");
+});
+
+test("the step runner gives an own objective's explore the animals' uses: it stops once for sheep that give food, a new objective stops again, an order's and a situation's explore never does", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const sheep = { name: "sheep", kind: "animal" as const, hostile: false, count: 3, distance: 20, position: { x: 96, y: 64, z: -20 } };
+  const runtime = knowing([], new MobsLoadAt(96, [sheep]));
+  runtime.notBlocks = new Set(["cow"]);
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 3, drops: [{ item: "mutton", chance: 1, food: 2 }] } };
+  const { runner } = stepRunnerFor(runtime);
+  const chosen = decision({ skill: "explore", toward: "east", chunks: 8, for: "cow" });
+  const play = async (work: Work) => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+    const run = await clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
+    return { run, told: run.result.status === "done" ? run.result.told : null };
+  };
+
+  const work = ownWork();
+  const first = await play(work);
+  assert.equal(first.told, true);
+  assert.match(first.run.result.status === "done" ? first.run.result.detail : "", /^stopped for 3 sheep 20 blocks north, around 96 -20 \(mutton: you carry no food\): /u);
+  assert.deepEqual([...work.animalsOffered], ["sheep"]);
+  const record = await clock.settle(runner.recordStep(work, chosen, first.run, await runtime.status()), 1_000);
+  assert.equal(record?.told, true, "the stop is an answer: no step done, no search, no miss");
+  assert.equal(work.misses.worst(), null);
+  const again = await play(work);
+  assert.equal(again.told, undefined, "sent again, the same explore walks on");
+  assert.deepEqual(again.run.result.status === "stopped" ? null : again.run.result.explored, { target: "cow", label: "cow", found: false, complete: true, known: false }, "its whole way, with its outcome");
+  assert.equal((await play(ownWork())).told, true, "a new objective offers the sheep again");
+  assert.equal((await play(newWork({ text: "find me a cow", requester: "Ayla", purpose: null }))).told, undefined, "an order");
+  const night = { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState;
+  assert.equal((await play(newWork({ text: "night", requester: null, purpose: null }, null, night))).told, undefined, "a situation");
+  const hungry = { info: { kind: "hungry", cause: "You are hungry (4/20) and carry no food", raisedAt: 0, food: 4 }, order: null, told: false } satisfies SituationState;
+  assert.equal((await play(newWork({ text: "hungry", requester: null, purpose: null }, null, hungry))).told, true, "the explore a hungry question chose stops for a food animal");
+});
+
+test("the pen stop reaches the model through the step runner: an own objective's explore at a home with no pen gives its detail the pen's bill", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const sheep = { name: "sheep", kind: "animal" as const, hostile: false, count: 3, distance: 20, position: { x: 96, y: 64, z: -20 } };
+  const runtime = knowing([], new MobsLoadAt(96, [sheep]));
+  runtime.notBlocks = new Set(["cow"]);
+  // Sheep that give no need (wool only) and a food list a pen needs: a pen-only stop, with the home's pen bill and no pen.
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 3, eats: ["wheat"], drops: [{ item: "white_wool", chance: 1, food: null }] } };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, foods: [{ name: "bread", count: 20, points: 5, saturation: 1 }] };
+  const door = { x: 90, y: 64, z: 0 };
+  const home = { name: "your home", door, facing: "north", dimension: "overworld", min: { x: 86, y: 64, z: -4 }, max: { x: 94, y: 70, z: 4 }, house: { size: "small", style: "medieval", door, facing: "north", materials: {} } } as const;
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log, () => ({ home, pens: [], places: [], self: "" })), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
+  const work = ownWork();
+  const chosen = decision({ skill: "explore", toward: "east", chunks: 8, for: "cow" });
+  const run = await clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
+  assert.equal(run.result.status === "done" ? run.result.told : null, true, "the stop is an answer");
+  assert.equal(run.result.status === "done" ? run.result.detail : "", "stopped for 3 sheep 20 blocks north, around 96 -20 (could be penned: they follow wheat): a pen by your home takes 22 fences and 2 fence gates, you carry 0 and 0; this explore sent again walks on");
+});
+
+/** The breed's receipt (as `breed.test.ts` has it): two cows fed wheat at x 3.5 and 5.5, the young at x 4.5. */
+const breedReceipt = {
+  animal: "cow", food: "wheat", fed: 2, foodUnconfirmed: 0, young: { entityId: 41, position: { x: 4.5, y: 64, z: -2.5 } },
+  parents: [{ x: 3.5, y: 64, z: -2.5 }, { x: 5.5, y: 64, z: -2.5 }], dimension: "minecraft:overworld", adultsNear: 2, youngNear: 1,
+};
+
+/** The cow hunt the herd lead answers: no loaded cow remains, and only the cow drops beef. */
+function refusedCowHunt(runtime: FakeRuntime): void {
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: ["plains"], explored: null }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+}
+
+test("the step context carries the learned herds", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner } = stepRunnerFor(runtime);
+  const herd: KnownHerd = { animal: "cow", x: 3, y: 64, z: -3, dimension: "minecraft:overworld", bredAt: "2026-12-19T10:00:00.000Z", adultsNear: 2, youngNear: 1 };
+  learnHerd(runner["host"].memory, herd, () => undefined);
+  const stepContext = runner["stepContext"].bind(runner);
+  let context: SkillContext | undefined;
+  runner["stepContext"] = (...args) => (context = stepContext(...args));
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  await clock.settle(runner.runChosenStep(work, decision({ skill: "collect_block", block: "oak_log", count: 1 }), await runtime.status()), 1_000);
+  assert.deepEqual(context?.herds?.(), [herd]);
+});
+
+test("a done breed writes its herd when recorded", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.breed_animals = { result: breedReceipt };
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "breed the cows", requester: null, purpose: null });
+  const bred = decision({ skill: "breed", animal: "cow" });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, bred, before), 1_000);
+  assert.equal(run.result.status, "done");
+  await clock.settle(runner.recordStep(work, bred, run, before), 1_000);
+  assert.deepEqual(herdsOf(runner["host"].memory), [{ animal: "cow", x: 3, y: 64, z: -3, dimension: "minecraft:overworld", bredAt: new Date().toISOString(), adultsNear: 2, youngNear: 1 }]);
+});
+
+test("a breed done and a death in the same step writes none", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.breed_animals = { result: breedReceipt };
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "breed the cows", requester: null, purpose: null });
+  const bred = decision({ skill: "breed", animal: "cow" });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, bred, before), 1_000);
+  const record = await clock.settle(runner.recordStep(work, bred, { ...run, died: 'you died during this step at 0 64 0 ("fall")' }, before), 1_000);
+  assert.equal(record?.outcome, "interrupted");
+  assert.deepEqual(herdsOf(runner["host"].memory), []);
+});
+
+test("a done breed, then a refused hunt, leads with the herd", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.breed_animals = { result: breedReceipt };
+  refusedCowHunt(runtime);
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "breed, then hunt", requester: null, purpose: null });
+  const bred = decision({ skill: "breed", animal: "cow" });
+  const run = await clock.settle(runner.runChosenStep(work, bred, await runtime.status()), 1_000);
+  await clock.settle(runner.recordStep(work, bred, run, await runtime.status()), 1_000);
+  const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
+  const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
+  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 3 -3, 4 blocks away, just now; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+});
+
+// Plan 2026-12-22-house-climb-and-bill Task 1: a refused build's bill stays with its work until a build is done.
+/** One step run and recorded in `work`, as the agent runs a step: its run, then its record. */
+async function recordedStep(clock: ReturnType<typeof createFakeClock>, runner: StepRunner, runtime: FakeRuntime, work: Work, step: Step): Promise<void> {
+  const chosen = decision(step);
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+}
+
+/** A step runner, with its memory, whose objective-of-the-work lookup is `neededWork` (an order's work maps to itself). */
+function runnerNeeding(runtime: FakeRuntime, neededWork: (work: Work) => Work = (work) => work): { readonly runner: StepRunner; readonly memory: AgentMemory } {
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  return { memory, runner: new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork, ...TRADE_STEP_HOOKS }) };
+}
+
+/**
+ * The small house's bill carried without its planks (the build is refused for them), with 32 stone and 13 egg spare. The
+ * planks, not the door as before the stages of main: a house lacking only its door is built up to its last stage, and a
+ * refusal that gives the whole bill is the one of the first stage (the floor: cobblestone and planks).
+ */
+const BILL_WITHOUT_PLANKS = [...SMALL_MEDIEVAL_HOUSE.filter((stack) => stack.name !== "oak_planks"), { name: "stone", count: 32 }, { name: "egg", count: 13 }];
+
+function billRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld", position: { x: 0.5, y: 64, z: 0.5 }, inventory: BILL_WITHOUT_PLANKS };
+  return runtime;
+}
+
+const SMALL_HOUSE_BUILD: Step = { skill: "build", structure: "house", size: "small" };
+// Dirt, not stone: mining stone adds its drop (cobblestone) to the work's wanted items, which would hide the bill's cobblestone.
+const MINE_DIRT: Step = { skill: "collect_block", block: "dirt", count: 5 };
+
+test("a refused build's bill stays with its work: the next full inventory lists the stone and the egg, not the house's cobblestone (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const { runner } = runnerNeeding(runtime);
+  const work = newWork({ text: "build a house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  assert.equal(work.steps.at(-1)?.outcome, "failed");
+  assert.match(work.steps.at(-1)?.detail ?? "", /missing 9 oak_planks/u, "refused for the planks");
+  runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await recordedStep(clock, runner, runtime, work, MINE_DIRT);
+  const detail = work.steps.at(-1)?.detail ?? "";
+  assert.match(detail, /32 stone/u);
+  assert.match(detail, /13 egg/u);
+  assert.doesNotMatch(detail, /cobblestone|oak_planks/u, "the bill's blocks are needed by the work, not junk");
+
+  // The bill belongs to the work that was refused: a new work lists the cobblestone again (a control, test-writing T9).
+  const next = newWork({ text: "mine stone", requester: null, purpose: null });
+  runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await recordedStep(clock, runner, runtime, next, MINE_DIRT);
+  assert.match(next.steps.at(-1)?.detail ?? "", /cobblestone/u);
+});
+
+/** A situation's work, as `pushSituation` puts it on the stack above the own objective. */
+const nightOver = (stack: Work[]) => pushSituation(stack, { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false }, "night", decision(SMALL_HOUSE_BUILD));
+
+test("an order that interrupts a situation's work keeps its refused bill on its own work: the situation and the objective beneath keep none (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const own = newWork({ text: "build a house", requester: null, purpose: "building" });
+  const stack = [own];
+  const night = nightOver(stack);
+  const order = newWork({ text: "build a house for Bo", requester: "Bo", purpose: "building" });
+  stack.push(order);
+  const { runner } = runnerNeeding(runtime, (work) => neededWork(stack, work));
+  await recordedStep(clock, runner, runtime, order, SMALL_HOUSE_BUILD);
+  assert.equal(order.steps.at(-1)?.outcome, "failed");
+  assert.ok(order.billed.has("cobblestone"), "the order keeps its own bill");
+  assert.deepEqual([night.billed.size, own.billed.size], [0, 0], "neither work beneath it keeps any");
+});
+
+test("a situation's refused build keeps its bill on the objective beneath it, and the situation's own drop then keeps the bill's cobblestone (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const own = newWork({ text: "build a house", requester: null, purpose: "building" });
+  const stack = [own];
+  const night = nightOver(stack);
+  const { runner } = runnerNeeding(runtime, (work) => neededWork(stack, work));
+  await recordedStep(clock, runner, runtime, night, SMALL_HOUSE_BUILD);
+  assert.ok(own.billed.has("cobblestone"), "the objective beneath keeps the bill");
+  assert.equal(night.billed.size, 0);
+  await recordedStep(clock, runner, runtime, night, { skill: "drop_item", items: [{ item: "cobblestone", count: 16 }, { item: "stone", count: 32 }] });
+  assert.match(night.steps.at(-1)?.detail ?? "", /kept all 16 cobblestone: your current work needs them/u);
+  const dropped = runtime.submitted.filter((call) => call.tool === "drop_item").map((call) => JSON.stringify(call.input));
+  assert.equal(dropped.some((input) => input.includes("cobblestone")), false, dropped.join(" "));
+});
+
+test("a build answering done after its refusal clears the bill its work kept (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const { runner } = runnerNeeding(runtime);
+  const work = newWork({ text: "build a house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  assert.ok(work.billed.has("cobblestone"), "precondition: the refusal kept the bill");
+  runtime.addItem("oak_planks", 36);
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  assert.equal(work.steps.at(-1)?.outcome, "done", work.steps.at(-1)?.detail ?? "");
+  assert.equal(work.billed.size, 0);
+});
+
+test("only a done build or improve_house forgets the bill, and an order's drop obeys what was asked (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = billRuntime();
+  const { runner, memory } = runnerNeeding(runtime);
+  const work = newWork({ text: "build a house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, SMALL_HOUSE_BUILD);
+  await recordedStep(clock, runner, runtime, work, { skill: "drop_item", items: [{ item: "egg", count: 13 }] });
+  assert.equal(work.steps.at(-1)?.outcome, "done", work.steps.at(-1)?.detail ?? "");
+  assert.ok(work.billed.has("cobblestone"), "a done drop is no build: the bill stays");
+
+  // An order keeps its bill for its full-inventory hint, but its own drop_item drops what was asked.
+  const order = newWork({ text: "build a house for Bo", requester: "Bo", purpose: "building" });
+  await recordedStep(clock, runner, runtime, order, SMALL_HOUSE_BUILD);
+  await recordedStep(clock, runner, runtime, order, { skill: "drop_item", items: [{ item: "cobblestone", count: 16 }] });
+  assert.doesNotMatch(order.steps.at(-1)?.detail ?? "", /your current work needs them/u);
+  assert.ok(runtime.submitted.some((call) => call.tool === "drop_item" && JSON.stringify(call.input).includes("cobblestone")), "the order's cobblestone is dropped");
+
+  const home = nearHome();
+  memory.setHome({ ...home, house: { ...home.house!, materials: { wall: "dirt", roof: "dirt" } } });
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -4.5 }, inventory: SMALL_MEDIEVAL_HOUSE };
+  await recordedStep(clock, runner, runtime, work, { skill: "improve_house" });
+  assert.equal(work.steps.at(-1)?.outcome, "done", work.steps.at(-1)?.detail ?? "");
+  assert.equal(work.billed.size, 0, "a done improve forgets the bill");
+});
+
+test("an improve_house refused for missing items keeps its bill for the full inventory after it: no block of the improve bill is listed (plan 2026-12-22-house-climb-and-bill Task 1)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld", position: { x: 0.5, y: 64, z: -4.5 }, inventory: [{ name: "oak_planks", count: 27 }, { name: "stone", count: 32 }, { name: "egg", count: 13 }] };
+  const { runner, memory } = runnerNeeding(runtime);
+  const home = nearHome();
+  memory.setHome({ ...home, house: { ...home.house!, materials: { wall: "dirt", roof: "dirt" } } });
+  const work = newWork({ text: "improve my house", requester: null, purpose: "building" });
+  await recordedStep(clock, runner, runtime, work, { skill: "improve_house" });
+  assert.equal(work.steps.at(-1)?.outcome, "failed");
+  assert.match(work.steps.at(-1)?.detail ?? "", /missing/u, "refused for missing items");
+  runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await recordedStep(clock, runner, runtime, work, MINE_DIRT);
+  const detail = work.steps.at(-1)?.detail ?? "";
+  assert.match(detail, /32 stone/u);
+  assert.doesNotMatch(detail, /oak_planks/u, "the improve bill's oak_planks are needed, not junk");
+});
+
+test("after a restart the lead's age comes from the stored time", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  // Bred 30 minutes before the recall: a restore that stamped its own time would read "14 min ago", not "44 min ago".
+  const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 30 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
+  runtime.notes = [memoryNote({ kind: "herd", ...herd })];
+  refusedCowHunt(runtime);
+  const { runner } = stepRunnerFor(runtime);
+  await runner["host"].memory.recallMemory();
+  await clock.advance(14 * 60_000);
+  const work = newWork({ text: "hunt the cow", requester: null, purpose: null });
+  const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
+  const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
+  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 12 -16, 20 blocks away, 44 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
 });

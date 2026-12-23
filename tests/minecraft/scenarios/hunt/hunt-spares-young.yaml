@@ -1,0 +1,60 @@
+template: ../../templates/flat-single-action.yaml
+
+name: hunt-spares-young
+tags: [regression]
+description: >-
+  A young cow stands 3 blocks from the bot and a grown cow 7 blocks away, both held still (NoAI). A young animal drops
+  nothing, so collect_mob_drop for beef must engage the grown cow although the young one is nearer: on the code before
+  the quarry rule (plan 2026-12-14-animal-breeding Task 7) the nearest target, the young cow, is killed first. Witnesses
+  read on the server: the grown cow is dead (marker A), the young cow was alive at every tick up to then and after
+  (marker B stays air: a tick command latches it the first tick no young cow exists), and the bot carries beef.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated.
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+
+entities:
+  # Age -24000 is a newborn (it grows up 24000 ticks later); the tags are the server-side witnesses' selectors.
+  - { type: cow, pos: [3.5, -60, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Age:-24000,Tags:["young_cow"]}' }
+  - { type: cow, pos: [7.5, -60, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["grown_cow"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: cooked_beef, count: 8 }
+
+tick:
+  # Marker S (lapis) latches once both cows stand there: the entities are summoned after the first ticks, so without it
+  # "no such cow" would latch at once (first run, 2026-12-19: marker B set on the first tick). Marker A (gold) latches
+  # once the grown cow is gone after S; marker B (redstone) latches the first tick after S the young cow is gone, so it
+  # stays air only while the young cow lived through the whole run. All sit in air the reset clears.
+  # The boxes keep another lane's cows out of the selector (the cows stand still: NoAI): the young one at x 3.5, the grown at 7.5.
+  - "execute if entity @e[type=minecraft:cow,tag=grown_cow,x=6,y=-61,z=-1,dx=3,dy=3,dz=3] if entity @e[type=minecraft:cow,tag=young_cow,x=2,y=-61,z=-1,dx=3,dy=3,dz=3] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block unless entity @e[type=minecraft:cow,tag=grown_cow,x=6,y=-61,z=-1,dx=3,dy=3,dz=3] run setblock 8 -50 8 gold_block"
+  - "execute if block 8 -50 7 lapis_block unless entity @e[type=minecraft:cow,tag=young_cow,x=2,y=-61,z=-1,dx=3,dy=3,dz=3] run setblock 8 -50 9 redstone_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  action: collect_mob_drop
+  input:
+    mob_name: cow
+    drop_name: beef
+    count: 1
+
+# Measured 2026-12-19 (implementer, shared daemon, --repeat 3 --lanes 3): 3/3 at 20 tps and 3/3 at --tick-rate 10; the
+# runs seen took 11.2 and 11.8 s (20 tps) and 18.0 and 18.7 s (10 tps) of wall time. Red on the old rule: one run, marker
+# B set (the young cow killed first). Timeout 90 game seconds is well past the longest run; no stillTicks (the hunt moves
+# the whole time).
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: hasItem, who: Actor, item: beef, count: 1 }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: air }
+    - { kind: completion, who: Actor }

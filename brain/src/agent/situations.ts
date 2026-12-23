@@ -8,6 +8,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { Persona } from "../persona.ts";
 import { personaSkills } from "../persona.ts";
 import { hasBed } from "./bed-availability.ts";
+import { HungerWatch, hungerCause, hungerEnd, hungryAtOf } from "./hunger-watch.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { deathPlaces, DEATH_PLACE_RADIUS, RECENT_DEATH_TICKS, type DeathPlace } from "../death-places.ts";
@@ -29,7 +30,7 @@ export const TICKS_PER_MINUTE = 1200;
 export const BEDTIME_START_TICK = 12_542;
 export const BEDTIME_END_TICK = 23_458;
 
-export type SituationKind = "night" | "bedtime" | "respawn" | "low_health" | "hit";
+export type SituationKind = "night" | "bedtime" | "respawn" | "low_health" | "hungry" | "hit";
 /** One hit taken from a player (spec D7): who, how, the hostiles beside the bot, the attacker's relation line. */
 export interface HitFact {
   readonly attacker: string;
@@ -48,6 +49,8 @@ export interface SituationInfo {
   /** A respawn's arrival as it was at the raise: where and how the bot came back (kept when the cause is read again). */
   readonly arrival?: RespawnArrival;
   readonly health?: number;
+  /** A hungry question's hunger at the raise. */
+  readonly food?: number;
   /** Set for a `hit` only. */
   readonly hit?: HitFact;
 }
@@ -66,10 +69,13 @@ export interface SituationHost {
   answeringNight(): "night" | "for now" | null;
   /** Whether a `sleep` step is running; absent when the host runs no steps. */
   sleepRunning?(): boolean;
+  /** Whether the step running now already gets food (the hungry question waits for it); absent when the host runs no steps. */
+  gettingFood?(): boolean;
   /** The kinds whose question is queued or being asked, and the kind of the choice that waits to start; absent when the host queues nothing. */
   deciding?(): readonly SituationKind[];
   raise(info: SituationInfo, snapshot: BotSnapshot): void;
-  end(kind: SituationKind, detail: string, snapshot: BotSnapshot): void;
+  /** `keepRunning`: the step the situation chose is not cut at a safe point by this ending (it runs on, and the situation leaves when it returns). */
+  end(kind: SituationKind, detail: string, snapshot: BotSnapshot, keepRunning?: boolean): void;
   /** Each drained observation, fallback polls included, after its events are decided (the open-sky report follows the night). */
   observed?(snapshot: BotSnapshot): void;
 }
@@ -93,6 +99,14 @@ export function inOverworld(snapshot: BotSnapshot): boolean {
 export function bedtimeActive(snapshot: BotSnapshot): boolean {
   const time = snapshot.clock?.timeOfDay;
   return inOverworld(snapshot) && sameDimension(snapshot.dimension, "overworld") && time !== undefined && time >= BEDTIME_START_TICK && time <= BEDTIME_END_TICK;
+}
+
+/** Whether a snapshot is the shelter night: the game's night, or the evening from `DUSK_FROM_TICK` to bedtime (phase known). */
+export function shelterNightOf(snapshot: Pick<BotSnapshot, "clock">): boolean {
+  const clock = snapshot.clock;
+  // The runtime reports a phase only in the overworld (view-status.ts:75): no phase, no evening there (2026-11-16, F19).
+  const evening = clock?.phase != null && clock.timeOfDay !== undefined && clock.timeOfDay >= DUSK_FROM_TICK && clock.timeOfDay < BEDTIME_START_TICK;
+  return clock?.phase === "night" || evening;
 }
 
 /**
@@ -218,8 +232,12 @@ export class SituationWatch {
   #lastAsk: number | null = null;
   #rearmed = false;
   #previousHealth: number | null = null;
+  readonly #hunger = new HungerWatch();
 
   constructor(readonly host: SituationHost) {}
+
+  /** The hungry question got an answer (a carry on too): it is not asked again until the hunger is 3 points lower. One that ended with no answer is asked again. */
+  hungerAnswered(): void { this.#hunger.answered(); }
 
   /** Every supplied snapshot postpones the fallback poll, including samples waiting behind cover I/O. */
   observe(snapshot: BotSnapshot): Promise<void> {
@@ -303,6 +321,7 @@ export class SituationWatch {
         this.updateNight(observation.snapshot);
         const respawned = this.observeDeath(observation.snapshot, wasNight);
         this.observeHealth(observation.snapshot, respawned);
+        this.observeHunger(observation.snapshot);
         await this.observeExposure(observation);
         this.host.observed?.(observation.snapshot);
       }
@@ -361,6 +380,8 @@ export class SituationWatch {
     const busy = this.host.busy();
     if (busy.includes("respawn")) this.host.end("respawn", "died again", snapshot);
     if (busy.includes("low_health")) this.host.end("low_health", "died", snapshot);
+    if (busy.includes("hungry")) this.host.end("hungry", "died", snapshot);
+    this.#hunger.reset();
     const arrival: RespawnArrival = { respawn: snapshot.respawn, position: snapshot.position };
     this.host.raise({ kind: "respawn", cause: deathCause(death, snapshot, this.nightActive(), this.host.places?.() ?? [], arrival), raisedAt: monotonicNow(), death, arrival }, snapshot);
     return true;
@@ -375,7 +396,7 @@ export class SituationWatch {
     if (health >= threshold + LOW_HEALTH_STEP) {
       this.#lastAsk = null;
       this.#rearmed = false;
-      if (!respawned && this.host.busy().includes("low_health")) this.host.end("low_health", `health back to ${Number(health.toFixed(1))}`, snapshot);
+      if (!respawned && this.host.busy().includes("low_health")) this.host.end("low_health", `health back to ${Number(health.toFixed(1))}`, snapshot, true);
       return;
     }
     if (this.#lastAsk !== null && health >= this.#lastAsk + HEART) this.#rearmed = true;
@@ -384,6 +405,30 @@ export class SituationWatch {
     this.#lastAsk = health;
     this.#rearmed = false;
     this.host.raise({ kind: "low_health", cause: `Your health fell to ${Number(health.toFixed(1))}/20`, raisedAt: monotonicNow(), health }, snapshot);
+  }
+
+  /**
+   * The hungry question: raised for a bot at or under its bar with no food, once per fall (`HungerWatch`). It waits, due as long as the
+   * snapshots say so, while another situation is open, the night is answered or due and unasked, the bot sleeps or a step gets food.
+   * An open question ends, the step it chose left running, when food is carried again or the hunger is over.
+   */
+  private observeHunger(snapshot: BotSnapshot): void {
+    const hungryAt = hungryAtOf(this.host.persona);
+    const open = this.host.busy().includes("hungry");
+    this.#hunger.settle(snapshot, hungryAt, open);
+    if (open) {
+      const over = hungerEnd(snapshot, hungryAt);
+      if (over !== null) this.host.end("hungry", over, snapshot, true);
+      return;
+    }
+    if (!this.#hunger.due(snapshot, hungryAt) || this.hungerWaits(snapshot)) return;
+    this.#hunger.mark(snapshot.food);
+    this.host.raise({ kind: "hungry", cause: hungerCause(snapshot), raisedAt: monotonicNow(), food: snapshot.food }, snapshot);
+  }
+
+  private hungerWaits(snapshot: BotSnapshot): boolean {
+    return this.host.busy().length > 0 || this.host.answeringNight() !== null || this.host.sleepRunning?.() === true || snapshot.clock?.sleeping === true ||
+      (this.nightActive() && !this.#handled) || this.host.gettingFood?.() === true;
   }
 
   /** Eligibility is rechecked after cover I/O: a sleep or shelter can start while the read is held. */

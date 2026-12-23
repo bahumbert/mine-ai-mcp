@@ -1,7 +1,7 @@
 /** A bed used by day: what the server answers to the use (contract check `bed-day-respawn`) and what the action may conclude from it. */
 import type { Bot, BotEvents } from "mineflayer";
 import { Vec3 } from "vec3";
-import { raceSignal } from "../../utils/index.js";
+import { useBlockAt } from "../../world/item-use.js";
 import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 import type { WorldBlock } from "../../world/index.js";
 import { personalRespawnObservation, serverRespawnCells } from "../portal-entry/respawn-knowledge.js";
@@ -12,8 +12,8 @@ const DAY_BED_WAIT = { wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_S
 /** `bed.no_sleep` arrives as an action-bar line (contract check `bed-day-respawn`; the fake's `MESSAGE_NO_SLEEP`). */
 const BED_NO_SLEEP_KEY = "block.minecraft.bed.no_sleep";
 const DAY_BED_UNCONFIRMED = "Respawn point is not confirmed by the server; check that the bed is clear and in reach, then call sleep again.";
-/** An abandoned native look/use can still send and answer after the action releases the body (review R1, 2026-12-05). */
-const pendingDayBedUses = new WeakMap<Bot, { activationDone: boolean }>();
+/** A bed use that was sent and then abandoned can still answer after the action releases the body (review R1, 2026-12-05). A cancel before the send sends nothing and is not recorded. */
+const pendingDayBedUses = new WeakSet<Bot>();
 
 /**
  * Whether the respawn the bot recorded is this bed: the same bed, not the same half (the lookup returns the nearest
@@ -36,20 +36,13 @@ export async function useDayBedWithConfirmation(bot: Bot, bed: { readonly block:
   await drainPreviousDayBedUse(bot, signal);
   let confirmed = false;
   let refused = false;
-  const pending = { activationDone: false };
   const onMessage: BotEvents["message"] = (line, position) => {
     if (position === "system" && line.translate === "block.minecraft.set_spawn") confirmed = true;
     if (position === "game_info" && line.translate === BED_NO_SLEEP_KEY) refused = true;
   };
   bot.on("message", onMessage);
-  pendingDayBedUses.set(bot, pending);
   try {
-    const activation = Promise.resolve().then(() => {
-      signal?.throwIfAborted();
-      return bot.activateBlock(bed.block);
-    });
-    void activation.then(() => { pending.activationDone = true; }, () => { pending.activationDone = true; });
-    await raceSignal(activation, signal);
+    await useBlockAt(bot, bed.block, undefined, signal, () => pendingDayBedUses.add(bot));
     await waitForWorldAge(bot, SERVER_ANSWER_TICKS, {
       ...DAY_BED_WAIT, signal, until: () => confirmed || refused,
     });
@@ -64,13 +57,10 @@ export async function useDayBedWithConfirmation(bot: Bot, bed: { readonly block:
   }
 }
 
-/** Drain old native work before subscribing for another bed; cancellation retains only data, never body ownership or observers. */
+/** Drain an earlier sent bed use before subscribing for another bed; cancellation retains only data, never body ownership or observers. */
 async function drainPreviousDayBedUse(bot: Bot, signal?: AbortSignal): Promise<void> {
-  const pending = pendingDayBedUses.get(bot);
-  if (!pending) return;
-  await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { ...DAY_BED_WAIT, signal, until: () => pending.activationDone });
-  if (!pending.activationDone) throw new Error(DAY_BED_UNCONFIRMED);
-  // Start a fresh quiet window after the abandoned activation has finished: even an already-expired use may answer late (review R1).
+  if (!pendingDayBedUses.has(bot)) return;
+  // A fresh quiet window after the abandoned use was sent: even an already-expired use may answer late (review R1).
   const drained = await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { ...DAY_BED_WAIT, signal });
   if (drained !== "moved") throw new Error(DAY_BED_UNCONFIRMED);
   pendingDayBedUses.delete(bot);

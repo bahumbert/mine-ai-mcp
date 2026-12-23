@@ -459,6 +459,13 @@ test("a slot change announces a new item, never the old one changed in place", a
   assert.deepEqual(pairs, [false]);
 });
 
+test("a position packet stops the body, as Mineflayer's handler does on an absolute teleport", () => {
+  const { bot, server } = createFakeBot();
+  bot.entity.velocity.set(0.2, -0.3, 0.1);
+  server.sendPosition(new Vec3(0.5, 64, 0.5));
+  assert.deepEqual(bot.entity.velocity, new Vec3(0, 0, 0));
+});
+
 test("a position packet clears onGround and is confirmed, and right after a death physics restarts 1500 ms later", async () => {
   const { bot, clock, server } = createFakeBot();
   let ticks = 0;

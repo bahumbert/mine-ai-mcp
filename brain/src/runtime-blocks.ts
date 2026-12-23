@@ -1,4 +1,4 @@
-// The block game data a `view_blocks` reply carries (BlockKind, the tool class) and the parse that reads it; runtime-client.ts re-exports both.
+// The block game data a `view_blocks` reply carries (BlockKind, the tool class, one exact cell) and the parse that reads it; runtime-client.ts re-exports the types.
 import { z } from "zod";
 
 /** The tool class a block is mined with (game data), null when no tool helps. */
@@ -26,6 +26,15 @@ export interface BlockKind {
   readonly emitLight?: number;
   /** False for the fallback kind of a name the registry does not know (an unloaded cell). Only a box read (`blocksIn`) reports it. */
   readonly known?: boolean;
+}
+
+/** One exact cell, read by `cellsAt`: what it is, whether it holds water (liquid, a water plant, a waterlogged block) and whether its chunk was loaded. */
+export interface BlockCell {
+  readonly name: string;
+  readonly holdsWater: boolean;
+  readonly loaded: boolean;
+  /** A gate's (door's, trapdoor's) state, when the block has one. Absent = no such state, an unloaded cell or an older runtime: unknown, never shut. */
+  readonly open?: boolean;
 }
 
 export const blockKindSchema = z.object({

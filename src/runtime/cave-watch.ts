@@ -16,6 +16,8 @@ class CaveWatch {
   readonly #guard = guardObservedWrite("cave-watch");
   readonly #removers: (() => void)[] = [];
   #reader: CaveReader;
+  /** Only the feet's column is ever asked, so a column left behind is forgotten: the reader is replaced when it changes. */
+  #column: { readonly x: number; readonly z: number } | null = null;
   #last: CaveObservation | null = null;
   #dead = false;
   #awaitingArrival = false;
@@ -48,6 +50,10 @@ class CaveWatch {
   private sample(): void {
     if (this.#stopped || this.#dead || this.#awaitingArrival) return;
     const position = this.bot.entity.position.floored();
+    if (this.#column?.x !== position.x || this.#column?.z !== position.z) {
+      this.#reader = caveReader(this.bot);
+      this.#column = { x: position.x, z: position.z };
+    }
     this.#reader.beginScan();
     const inCave = this.#reader.inCave(position);
     if (inCave === null) return;
@@ -87,6 +93,10 @@ class CaveWatch {
     this.#reader = caveReader(this.bot);
   }
 
+  get columnsHeld(): number {
+    return this.#reader.columnsHeld;
+  }
+
   /** Stop before closing or detaching; finish all removers even if one fails. */
   stop(): void {
     if (this.#stopped) return;
@@ -104,6 +114,6 @@ class CaveWatch {
 }
 
 /** Observe cave transitions until the runtime closes, closing any known stay before DB disposal. */
-export function watchCaves(bot: Bot, data: SqlBotData): { stop(): void } {
+export function watchCaves(bot: Bot, data: SqlBotData): { stop(): void; readonly columnsHeld: number } {
   return new CaveWatch(bot, data);
 }

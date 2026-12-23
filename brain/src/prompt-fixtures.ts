@@ -6,6 +6,8 @@ import { caringHints, caringNeeds, chooseShown } from "./caring.ts";
 import { situationView, withoutShelter } from "./agent/situation-options.ts";
 import { describeNoSpot } from "./shelter/spot.ts";
 import { deathCause, type HitFact, type SituationInfo } from "./agent/situations.ts";
+import { hungerCause } from "./agent/hunger-watch.ts";
+import type { FoodSource } from "./gathering/food-source.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { LastDeath } from "./last-death.ts";
 import { summariseFights, type FightRecord } from "./fight-record.ts";
@@ -16,14 +18,23 @@ import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import type { OrderCheckInput } from "./order-end-check.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
-import type { Boldness } from "./persona.ts";
+import type { KnownPen } from "./memory.ts";
+import type { BreedFood } from "./agent/game-facts.ts";
+import { penBill } from "./building/pen-parts.ts";
+import { ROOM_PLACES } from "./land/places.ts";
+import type { PlaceWork, Plot } from "./land/plots.ts";
+import { roomText } from "./land/room.ts";
+import type { Boldness, PreferenceInput } from "./persona.ts";
 import { sideText } from "./relations/items.ts";
 import { describeRelation, heldWindow, newRelation, withEndedTrade, withSaid, withTrade } from "./relations/record.ts";
 import { withScoreEvent } from "./relations/score.ts";
 import { agreeTrade, endedByPartner, failTrade } from "./relations/trade.ts";
 import type { GiveProgress, Trade } from "./relations/types.ts";
-import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import { area, crowdedAreas } from "./prompt-fixtures-areas.ts";
 import { FakeRuntime, testPersona, testScoring, untrustingPersona } from "./testing.ts";
+
+export { area };
 
 /**
  * The stance of the worst cases (spec D3, D5-D7): a 24-character name and a 120-character refusal; eight fights of
@@ -71,11 +82,6 @@ export function players(count: number): BotSnapshot["players"] {
 /** `count` distinct items. */
 export function distinctItems(count: number): BotSnapshot["inventory"] {
   return Array.from({ length: count }, (_, index) => ({ name: `item_number_${index + 1}`, count: index + 1 }));
-}
-
-/** A protected area, `size` blocks wide, whose corner is `east` blocks east of the origin. */
-export function area(regionId: number, east: number, size = 8): ProtectedArea {
-  return { regionId, label: `area ${regionId}`, owner: "Steve", min: { x: east, y: 60, z: 0 }, max: { x: east + size, y: 80, z: size } };
 }
 
 /**
@@ -188,7 +194,15 @@ function bigPersona() {
   return untrustingPersona({ goal: "build yourself a base", description: filler(1900, "persona") });
 }
 
-/** Four farms through the real place and hint renderers; all six hints measure 567 chars (2026-11-09). */
+/** Eight of the longest activity descriptions within the persona preference limits. */
+export const preferencesWorst = {
+  loves: ["digging", "mob_combat"],
+  likes: ["following", "terraforming"],
+  dislikes: ["pvp", "ranching"],
+  hates: ["woodcutting", "exploring"],
+} as const satisfies PreferenceInput;
+
+/** Four farms through the real place and hint renderers, alongside a house and bed. */
 export function farmPromptFacts() {
   const runtime = new FakeRuntime();
   const log = () => undefined;
@@ -197,10 +211,10 @@ export function farmPromptFacts() {
   for (let index = 0; index < 4; index++) memory.learnFarm({
     crop: "wheat_seeds", size: 9, centre: { x: index * 30, y: 63, z: -20 }, madeAt: now,
     tendedAt: new Date(Date.parse(now) - 30 * 60_000).toISOString(), dimension: runtime.snapshot.dimension,
-    state: { planted: 80, ripe: 0, empty: 0, stage: 2, ripeAge: 7, dry: 2 }, pace: 1,
+    state: { planted: 80, ripe: 0, empty: 0, stage: 2, ripeAge: 7, dry: 2 }, firstRipeIn: 30,
   });
-  // A fixture's known 6 near-minutes of 30; production samples are covered by agent-memory.test.ts.
-  const nearMinutes = () => ({ near: 6, unknown: 0, since: 30 });
+  // Production near-time samples are covered by agent-memory.test.ts.
+  const nearMinutes = () => ({ near: 30, unknown: 0, since: 30 });
   memory.nearMinutes = nearMinutes;
   const facts = {
     now: Date.parse(now), snapshot: { ...runtime.snapshot, inventory: ["iron_sword", "iron_pickaxe", "iron_axe"].map((name) => ({ name, count: 1 })), foods: [{ name: "bread", count: 8, points: 5, saturation: 6 }] },
@@ -272,9 +286,10 @@ function crowdedSnapshotAndAreas() {
     lastDeath: { dimension: "the_nether", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: filler(120, "death"), worldTicksAgo: null, carried: null },
     recentDeaths: [0, 0, 40, 40].map((x, index) => ({ dimension: "overworld", position: { x, y: 64, z: 0 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, worldTicksAgo: 1000 + index, carried: null, cause: filler(60, `death${index}`) })),
   };
-  // Half her own areas, half other bots' (the peer read): the worst case of the list the model reads.
-  const areas = Array.from({ length: 30 }, (_, index) => (index % 2 === 0 ? area(index + 1, 30 + index * 50) : peerArea(index, 30 + index * 50)));
-  return { snapshot, areas, places: manyPlaces(), claims: fullClaims() };
+  // Her own plots and others' areas, and other bots' beside them (the peer read, the longest line an area has): the worst
+  // case of the list the model reads.
+  const peers = Array.from({ length: 15 }, (_, index) => peerArea(2 * index + 1, 80 + index * 100));
+  return { snapshot, areas: [...crowdedAreas(), ...peers], places: manyPlaces(), claims: fullClaims() };
 }
 
 /**
@@ -293,6 +308,10 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
   const species = Array.from({ length: 4 }, (_, index) => ({ name: `hostile_mob_${index}`.padEnd(30, "x"), count: 4 - index, nearest: 3 + index }));
   const crowded = crowdedSnapshotAndAreas().snapshot;
   const recentDeaths = (crowded.recentDeaths ?? []).map((death) => (death.position.x === 40 ? { ...death, place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species } : death));
+  recentDeaths.push(...Array.from({ length: 12 }, (_, index) => ({
+    dimension: "overworld", position: { x: -300, y: 59, z: -13 }, observedAt: `2026-11-07T09:59:${String(index).padStart(2, "0")}Z`,
+    minutesAgo: 1, worldTicksAgo: 2000 + index, carried: null, cause: null,
+  })));
   // No melee and no arrows: the weapon fact (spec D3) at its full length; the bow and shield ids keep their 30 characters.
   const lastDeath: LastDeath = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: null, carried: null, place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species };
   const snapshot: BotSnapshot = { ...crowded, recentDeaths, lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 } };
@@ -302,6 +321,25 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,
     deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance,
   });
+  return { info, view, objective: order, running: "get_items", deciding: true };
+}
+
+/**
+ * The hungry question's menu at its worst (plan 2026-12-16-l6-food-first Task 4): every option, a 30-character food and mob
+ * name, five-digit distances, held count and kept place, the longest home, and an order of 300 characters whose requester
+ * hears the answer.
+ */
+export function hungryWorst(): NonNullable<WorkInput["situation"]> {
+  const order: Objective = { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Requester".padEnd(16, "x"), purpose: null };
+  const home: KnownPlace = { name: filler(40, "home"), detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 99_999, y: 64, z: -99_999 }, facing: "north", materials: {} } };
+  const word = (seed: string) => filler(30, seed).replaceAll(" ", "_");
+  const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, food: 0 };
+  const foods: FoodSource[] = [
+    { kind: "stored", item: word("stored_food"), held: 99_999, mob: null, at: { x: 99_999, y: 64, z: 99_999 }, distance: 99_999 },
+    { kind: "sighting", item: word("meat"), held: null, mob: word("animal"), at: { x: -99_999, y: -64, z: -99_999 }, distance: 99_999 },
+  ];
+  const info: SituationInfo = { kind: "hungry", cause: hungerCause({ food: 0 }), raisedAt: 0, food: 0 };
+  const view = situationView({ info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order, deaths: { total: 2, atNight: 1 }, night: false, timeOfDay: 6_000, foods });
   return { info, view, objective: order, running: "get_items", deciding: true };
 }
 
@@ -324,11 +362,20 @@ function stayWorst(): NonNullable<WorkInput["stay"]> {
   })) };
 }
 
-/** Ten animal kinds from the game data (spec D2's worst case), with two-digit counts and distances; all passive. */
+/**
+ * Ten animal kinds from the game data (spec D2's worst case), with two-digit counts and distances; all passive. Each has 9
+ * young (plan 2026-12-14-animal-breeding Task 9) and is breedable with a 20-character food the bot carries.
+ */
 function animalsWorst(): BotSnapshot["mobs"] {
   return minecraftData("1.21.4").entitiesArray.filter((entity) => entity.type === "animal").slice(0, 10).map((entity, index) => ({
-    name: entity.name, kind: "animal" as const, hostile: false, count: 10 + index, distance: 10 + index * 8,
+    name: entity.name, kind: "animal" as const, hostile: false, count: 10 + index, distance: 10 + index * 8, young: 9,
+    breedable: { food: filler(20, `breed${index}`).replaceAll(" ", "_"), carried: 2, adults: 2 },
   }));
+}
+
+/** The longest kind name among the worst-case animals: the pen wording at its widest (`your <kind> pen`, `forAnimal`). */
+function longestKindName(): string {
+  return animalsWorst().map((mob) => mob.name).sort((a, b) => b.length - a.length)[0]!;
 }
 
 /**
@@ -343,6 +390,34 @@ function fullInventoryStep(): StepRecord {
   return { step: "collect 5 stone", outcome: "failed", detail: `[INVENTORY_FULL] no free inventory slot; ${hint}` };
 }
 
+/**
+ * What the animals line says of each of the ten worst-case animals (plan 2026-12-16-l6-explore-enough Task 8, D6): a
+ * 30-character food drop with the partly-carried food words, and for the first animal also a 30-character bed ingredient
+ * with a two-digit count (only an animal that drops a needed item names it, and a bed's mob-made ingredient is one
+ * species' wool; a later need adds its clause here and measures the budget again). The work worst case carries them
+ * though its objective is an order's (no uses in the real prompt): an upper bound.
+ */
+export function animalUsesWorst(): Record<string, string> {
+  const word = (seed: string) => filler(30, seed).replaceAll(" ", "_");
+  return Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `${word(`food${index}`)}: you carry little food (19 points)${index === 0 ? `; ${word("wool")}: 64 more for a bed` : ""}`]));
+}
+
+/**
+ * What a use gave the bot before, for each of the ten worst-case animals (plan 2026-12-14-animal-farm-shearing f4): the clause
+ * `<item> gave <item>` with a 30-character name on each side, the longest a real id gets. Shown only beside the `use_on` line.
+ */
+export function animalLearnedWorst(): Record<string, string> {
+  const word = (seed: string) => filler(30, seed).replaceAll(" ", "_");
+  return Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `${word(`tool${index}`)} gave ${word(`drop${index}`)}`]));
+}
+
+/** The room line at its longest (`roomText`): a farm and a pen, `ROOM_PLACES` places each beside two-digit farms, 4 digits of work. */
+function roomWorst(): string {
+  const land = Array.from({ length: 10 + ROOM_PLACES }, (_, index): Plot => { const at = { x: index * 16, y: 64, z: 0 }; return { regionId: index + 1, kind: "farm", centre: at, landId: 1, min: at, max: at }; });
+  const work = land.slice(-ROOM_PLACES).map((beside): PlaceWork => ({ beside, side: "south-east", spot: beside.centre, work: 9999 }));
+  return roomText((["farm", "pen"] as const).map((kind) => ({ kind, land, work })))!;
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
@@ -352,6 +427,17 @@ export function workWorst(): WorkInput {
     objective: { text: objective, requester: "Player4", purpose: null },
     ...crowd,
     snapshot: { ...crowd.snapshot, mobs: animalsWorst() },
+    animalUses: animalUsesWorst(),
+    animalLearned: animalLearnedWorst(),
+    // The pen clauses at their longest (`your <kind> pen` with the longest kind name, a pen holding fewer than 2 grown, a 30-character
+    // food and 5 other foods), the bill with nothing carried for the longest kind name, and two breed lines in a pen of the longest
+    // kind's name (the food made from a farmed crop, 30 characters each): the pen part's room in the ordinary worst.
+    animalPen: Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `your ${longestKindName()} pen holds 0: pen bring leads them in, ${filler(30, `penfood${index}`).replaceAll(" ", "_")} or 5 other foods held`])),
+    penBill: { ...penBill({ fence: null, gate: null }), forAnimal: longestKindName() },
+    breedFood: [
+      { animal: longestKindName(), adults: 12, where: "pen", pen: longestKindName(), food: filler(30, "breedpen").replaceAll(" ", "_"), others: 5, carried: 0, grows: { crop: filler(30, "breedcrop").replaceAll(" ", "_"), seed: filler(30, "breedseed").replaceAll(" ", "_") } },
+      { animal: animalsWorst()[1]!.name, adults: 12, where: "pen", pen: longestKindName(), food: filler(30, "breednear").replaceAll(" ", "_"), others: 5, carried: 0, grows: { crop: filler(30, "breedcrop2").replaceAll(" ", "_"), seed: filler(30, "breedseed2").replaceAll(" ", "_") } },
+    ] satisfies BreedFood[],
     steps: [...stepRecords(9, 700), fullInventoryStep()],
     made: {
       gained: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `gained${index}`).replaceAll(" ", "_"), count: 64 })),
@@ -362,6 +448,8 @@ export function workWorst(): WorkInput {
     earlierFailures: failures(8, 2, 700, objective),
     ownsTemporaryHouse: true,
     hasHome: true,
+    canBreed: true,
+    room: roomWorst(),
     situation: askedAgainWorst(),
     stay: stayWorst(),
   };
@@ -414,6 +502,45 @@ function worstCaring() {
 
 /** Four drawn activity hints of 230 characters each. */
 const farmHints = () => Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) }));
+
+/**
+ * The pen line at its longest (plan 2026-12-14-animal-farm-herd e4): four kinds of 20-character names, adults and young,
+ * the gate open, two gates and three fences missing, a previous census with fewer of each kind, and a gate 424 blocks off
+ * on the diagonal (300 on each axis: three digits of distance). Found by the real finder, so the fixture is the line the goal prompt gets.
+ */
+export function penWorst(): Opportunity[] {
+  const snapshot = goalP50().snapshot;
+  const { x, y, z } = snapshot.position;
+  return ranchingHints(snapshot, [worstPen({ x: x + 300, y, z: z + 300 })]);
+}
+
+/** The census the worst pen line is made of: four 20-character kinds, adults and young, gate open, two gates and three fences missing, one fewer per kind, seen at {@link WORST_PEN_SEEN}. */
+const WORST_PEN_SEEN = "2026-12-19T10:00:00.000Z";
+
+/** A ready pen at `gate` whose census has every clause of the pen line, for the kinds numbered `kinds` (four by default); `animal` makes it a pen for one kind. */
+function worstPen(gate: Position, animal?: string, kinds: readonly number[] = [0, 1, 2, 3]): KnownPen {
+  const animals = kinds.map((index) => ({ name: filler(20, `kind${index}`), adults: 5 - (index % 4), young: index % 4 }));
+  const census = { seenAt: WORST_PEN_SEEN, changedAt: WORST_PEN_SEEN, animals, gateOpen: true, gateMissing: 2, gone: 3 };
+  const previous = { ...census, animals: animals.map((kind) => ({ ...kind, adults: kind.adults + 1 })) };
+  return { state: "ready", box: { min: gate, max: gate }, gate, facing: "north", size: 5, dimension: "overworld", madeAt: WORST_PEN_SEEN, homeDoor: gate, gates: 2, census, previous, ...(animal !== undefined && { animal }) };
+}
+
+/** The ranching hints the real finder makes for these pens, three minutes after their census: what the goal prompt gets. */
+function ranchingHints(snapshot: GoalInput["snapshot"], pens: readonly KnownPen[]): Opportunity[] {
+  return findOpportunities({ now: Date.parse(WORST_PEN_SEEN) + 3 * 60_000, snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, penNotes: pens }, [], []).filter((hint) => hint.activities.includes("ranching"));
+}
+
+/**
+ * The several-pens line at its longest (plan 2026-12-21-several-pens Task 2): four pens, each for a kind with a
+ * 20-character name and two kinds of 20-character names (the most a part names, the next pen sharing one), with every
+ * clause, so the line has the head with four kinds summed and one more, three parts and the `1 more pen` tail, the gates
+ * 424 blocks off on the diagonal.
+ */
+export function pensWorst(): Opportunity[] {
+  const snapshot = goalP50().snapshot;
+  const { x, y, z } = snapshot.position;
+  return ranchingHints(snapshot, Array.from({ length: 4 }, (_, index) => worstPen({ x: x + 300 + index, y, z: z + 300 + index }, filler(20, `pen${index}`), [index, index + 1])));
+}
 
 /**
  * The longest relation line the store's caps give (plan 2026-12-05-pvp-by-relationship-w2-a2 T3b step 3): three lately

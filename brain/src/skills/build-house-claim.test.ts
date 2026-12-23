@@ -4,6 +4,7 @@ import test from "node:test";
 import { stepSchema, type Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { planTemplate } from "../building/plan.ts";
+import { TEMPLATES } from "../building/templates.ts";
 import { memoryNote, recall } from "../memory.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { Position, SignReading } from "../runtime-client.ts";
@@ -277,4 +278,27 @@ test("an older note without owner/dimension: no claim fields invented", async ()
   assert.equal(runtime.signReads.length, 0);
   assert.equal(runtime.submitted.some(({ tool }) => tool === "place_sign"), false);
   for (const field of ["owner", "dimension", "claim"]) assert.equal(field in places[0]!.house!, false);
+});
+
+// Found by building each shipped template on the fake runtime (merge of main into level 6, Task 8): the sign of these four
+// stands on a cell of the house itself (a porch or terrace floor in front of the door). Placed before part 1, as every
+// claim was, it kept the ground under it, and the part that builds that cell was refused on every send.
+for (const id of ["hanok", "log-cabin", "pagoda-house", "saltbox"]) test(`the ${id}'s sign stands on a cell of the house: it is placed once that cell stands, and the house is built to its end`, async () => {
+  const runtime = new FakeRuntime();
+  const plan = planTemplate(TEMPLATES.get(id)!, SITE);
+  const { support } = plan.sign!;
+  assert.ok(plan.cells.some((cell) => cell.x === support.x && cell.y === support.y && cell.z === support.z), "precondition: the sign's support is a cell of the plan");
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...plan.bill.map(({ item, count }) => ({ name: item, count })), { name: "oak_sign", count: 1 }, { name: "dirt", count: 64 }], policy: { revision: "r1", digStraightDown: false, scaffoldBlocks: ["dirt"] } };
+  runtime.walkOnNavigate = true;
+  runtime.placesBuiltBlocks();
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const context = contextFor(runtime, { self: "Ayla", building, body: new Body(runtime, () => {}, INSTANT_TYPING), signLines: async () => ["Welcome"] });
+  const result = await runStep(stepSchema.parse({ skill: "build", template: id, own: true }), context);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /claim sign placed: Ayla.*the build is complete/u);
+  const supportBuilt = runtime.submitted.findIndex(({ tool, input }) => tool === "build_structure" && (input.blocks as { x: number; y: number; z: number; block_name: string }[]).some((block) => block.x === support.x && block.y === support.y && block.z === support.z && block.block_name !== "air"));
+  const claim = runtime.submitted.findIndex(({ tool }) => tool === "place_sign");
+  assert.ok(supportBuilt >= 0 && claim > supportBuilt, `the sign (call ${claim}) comes after the part that builds its support (call ${supportBuilt})`);
+  assert.equal(runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 1);
+  assert.equal(building.unfinished, null);
 });

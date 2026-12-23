@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
+import { planLevelFor } from "./level-zone.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { LEVEL_BLOCK_BUDGET } from "../building/terrain.ts";
@@ -23,35 +24,13 @@ test("level_area inside an order names the asker as the one who hears the give-u
   assert.deepEqual(result, { status: "failed", detail: "cannot see Tom to level the ground around them: Tom is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason" });
 });
 
-test("protect_area keeps a radius around a seen player, owned by that player, and release_area gives it back", async () => {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: { x: 10.4, y: 64, z: -3.6 } }] };
-  const areas: ProtectedArea[] = [];
-  const context = contextFor(runtime, { areas });
-  const kept = await runStep(stepSchema.parse({ skill: "protect_area", player: "tom", radius: 5, label: "Tom's place" }), context);
-  assert.deepEqual(kept, { status: "done", detail: "protected area #1 'Tom's place' (11 blocks across around 10 64 -4): I will not dig or place blocks there" });
-  assert.deepEqual(areas, [{ regionId: 1, label: "Tom's place", owner: "tom", min: { x: 5, y: 59, z: -9 }, max: { x: 15, y: 69, z: 1 } }]);
-
-  assert.deepEqual(await runStep({ skill: "release_area", area: 1 }, context), { status: "done", detail: "released area #1: I may dig and place blocks there again" });
-  assert.deepEqual(areas, []);
-  assert.equal((await runStep({ skill: "release_area", area: 1 }, context)).status, "failed");
-});
-
+// The other protect_area tests are in protect-area.test.ts: the step makes a home plot for a player (plan 2026-12-21-land-plots-w2 Task 7).
 test("protect_area inside an order names the asker as the one who hears the give-up reason (plan 2026-12-10-order-completion T5b)", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
   const result = await runStep(stepSchema.parse({ skill: "protect_area", player: "Tom", label: "x" }), contextFor(runtime, { requester: "Steve" }));
   assert.deepEqual(result, { status: "failed", detail: "cannot see Tom to protect the area around them: Tom is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason" });
   assert.deepEqual(runtime.areas, [], "nothing is protected");
-});
-
-test("protect_area needs a player in sight or coordinates", async () => {
-  const runtime = new FakeRuntime();
-  const context = contextFor(runtime);
-  assert.deepEqual(await runStep(stepSchema.parse({ skill: "protect_area", player: "Tom", label: "x" }), context), { status: "failed", detail: "cannot see Tom to protect the area around them: Tom is not in the world now: offline, or only watching in spectator mode" });
-  assert.equal((await runStep(stepSchema.parse({ skill: "protect_area", x: 1, y: 64, z: 1, radius: 2, label: "spot" }), context)).status, "done");
-  assert.equal(runtime.areas[0]?.owner, "self", "coordinates alone protect the character's own area");
-  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Tom", radius: 32, label: "x" }).success, false);
 });
 
 test("level_area flattens the zone between two marker blocks at their level, keeping the markers", async () => {
@@ -206,6 +185,26 @@ test("a shovel that breaks with no digging left in the level is not made again, 
   assert.deepEqual(runtime.submitted.filter((call) => call.tool === "build_structure" || call.tool === "craft_item").map(describeCall), ["build_structure", "build_structure", "build_structure"]);
 });
 
+test("the dirt a level's holes lack is fetched with its purpose on each progress line, a string purpose kept whole", async () => {
+  const runtime = new FakeRuntime();
+  // Two grass cells dug give two dirt; three holes need three: the fill fetches the one missing (a string purpose, T5 guard).
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  runtime.simulateInventory = true;
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  runtime.world.set("4,64,3", "grass_block");
+  runtime.world.set("4,65,3", "grass_block");
+  for (const y of [63, 62, 61]) runtime.world.set(`5,${y},4`, "air");
+  const progress: string[] = [];
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], progress: (text) => progress.push(text) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const leveling = progress.find((text) => text.startsWith("leveling "))!;
+  const what = leveling.slice("leveling ".length, leveling.indexOf(": "));
+  const fetchLines = progress.slice(progress.indexOf(leveling) + 1).filter((text) => !text.startsWith("filling the "));
+  assert.ok(fetchLines.length > 0, progress.join(" | "));
+  for (const text of fetchLines) assert.ok(text.endsWith(` for filling the holes of ${what}`), `${text} | expected the holes of ${what}`);
+});
+
 test("level_area lays a one-block floor over a hole, of the block asked for", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "cobblestone", count: 4 }, { name: "dirt", count: 9 }] };
@@ -222,7 +221,7 @@ test("level_area says where markers out of range are, so the next step can walk 
   runtime.world.set("100,64,0", "gold_block");
   runtime.world.set("104,64,3", "gold_block");
   const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [] }));
-  assert.deepEqual(result, { status: "failed", detail: "found no gold_block within 91 blocks: the zone needs two corners; the nearest farther ones are at 100 64 0 and 104 64 3: go near them first" });
+  assert.deepEqual(result, { status: "failed", detail: "found no gold_block within 91 blocks: the zone needs two corners; the nearest farther ones are at x=100 y=64 z=0 and x=104 y=64 z=3: go near them first" });
 });
 
 test("level_area around a player uses their level; it refuses a zone it cannot make out", async () => {
@@ -252,6 +251,40 @@ test("level_area never levels over a protected area, her own houses included", a
   assert.deepEqual(result, {
     status: "failed",
     detail: "6x6 (x 0..5, z 0..5) at y 64 overlaps protected areas #4 'small medieval house' (yours: leveling would dig it up), #5 'Steve's garden' (owned by Steve): choose another zone clear of them",
+  });
+  assert.deepEqual(builds(runtime), []);
+});
+
+/** Her home plot (ADR-035) of 21 by 21 columns, and her house's own box inside it, as the runtime's areas. */
+const ownHomePlot = (): ProtectedArea[] => [
+  { regionId: 1, label: "home", owner: "Ayla", plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, min: { x: -10, y: 50, z: -10 }, max: { x: 10, y: 80, z: 10 } },
+  { regionId: 2, label: "house", owner: "Ayla", min: { x: 3, y: 60, z: 3 }, max: { x: 9, y: 72, z: 9 } },
+];
+
+test("levelling the yard of her home plot is done: an own plot is no protection to level in", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "dirt", count: 4 }] };
+  runtime.areas = ownHomePlot();
+  runtime.world.set("-2,63,-2", "air");
+  const context = contextFor(runtime, { self: "Ayla", areas: [] });
+  const result = await runStep(stepSchema.parse({ skill: "level_area", x1: -4, z1: -4, x2: -1, z2: -1, y: 64 }), context);
+  assert.deepEqual(result, { status: "done", detail: "leveled 4x4 (x -4..-1, z -4..-1) at y 64: dug 0, filled 1" });
+  assert.deepEqual(builds(runtime).flatMap((call) => call.blocks), [{ x: -2, y: 63, z: -2, block_name: "dirt" }]);
+});
+
+const tomsFarmPlot: ProtectedArea = { regionId: 3, label: "Tom's farm", owner: "Tom", plot: { kind: "farm", centre: { x: 26, y: 64, z: 26 } }, min: { x: 20, y: 50, z: 20 }, max: { x: 30, y: 80, z: 30 } };
+
+for (const [name, zone, area] of [
+  ["her house's own box inside her plot: the house is named, the plot is not", { x1: 3, z1: 3, x2: 5, z2: 5 }, "#2 'house' (yours: leveling would dig it up)"],
+  ["another owner's plot", { x1: 22, z1: 22, x2: 24, z2: 24 }, "#3 'Tom's farm' (owned by Tom)"],
+] as const) test(`levelling is refused over ${name}`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  runtime.areas = [...ownHomePlot(), tomsFarmPlot];
+  const result = await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), contextFor(runtime, { self: "Ayla" }));
+  assert.deepEqual(result, {
+    status: "failed",
+    detail: `3x3 (x ${zone.x1}..${zone.x2}, z ${zone.z1}..${zone.z2}) at y 64 overlaps protected area ${area}: choose another zone clear of it`,
   });
   assert.deepEqual(builds(runtime), []);
 });
@@ -350,24 +383,37 @@ test("level_area refuses a platform in the air with no ground within reach, befo
   assert.deepEqual(builds(runtime), []);
 });
 
-test("her own name in a step is where she stands: protecting the area around herself works", async () => {
+test("planLevelFor gives the plan level_area runs: the same cells in the same batches, on a hill, a pond and a ravine lip", async () => {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 10.5, y: 64, z: -3.5 } };
-  const result = await runStep({ skill: "protect_area", player: "ayla", radius: 4, label: "camp" }, contextFor(runtime, { self: "Ayla" }));
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "dirt", count: 40 }] };
+  runtime.world.set("0,64,0", "gold_block");
+  runtime.world.set("6,64,4", "gold_block");
+  // A hill of two dirt blocks over the level, a pond at the level and under it, a ravine lip (air at 63 and 62) at x 6.
+  runtime.world.set("2,64,2", "dirt");
+  runtime.world.set("2,65,2", "dirt");
+  runtime.world.set("4,64,1", "water");
+  runtime.world.set("4,63,1", "water");
+  for (let z = 0; z <= 4; z += 1) {
+    runtime.world.set(`6,63,${z}`, "air");
+    runtime.world.set(`6,62,${z}`, "air");
+  }
+  const zone = { minX: 0, maxX: 6, minZ: 0, maxZ: 4 };
+  // Read before the skill runs, so the world is the one it leveled.
+  // The options level_area gives its levelZone: its markers kept, one row of fill under the level.
+  const survey = await planLevelFor(runtime, zone, 64, { keep: new Set(["0,64,0", "6,64,4"]), below: 1 }, () => "dirt");
+  assert.equal(survey.floating, false);
+  const context = contextFor(runtime, { areas: [] });
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), context);
   assert.equal(result.status, "done");
-  assert.deepEqual(runtime.areas[0]?.min, { x: 6, y: 60, z: -8 });
-  const other = await runStep({ skill: "protect_area", player: "Bob", radius: 4, label: "camp" }, contextFor(runtime, { self: "Ayla" }));
-  assert.deepEqual(other, { status: "failed", detail: "cannot see Bob to protect the area around them: Bob is not in the world now: offline, or only watching in spectator mode" });
+  assert.deepEqual(builds(runtime).flatMap((call) => call.blocks.map(({ x, y, z }) => ({ x, y, z }))), survey.plan.batches.flat().map(({ x, y, z }) => ({ x, y, z })));
+  assert.ok(result.detail.startsWith(`leveled 7x5 (x 0..6, z 0..4) at y 64: dug ${survey.plan.dug}, filled ${survey.plan.filled}`), result.detail);
 });
 
-test("protect_area with no player and no coordinates protects around herself, owned as her own (live 2026-10-11: 'around you' came as the speaker's name)", async () => {
+test("planLevelFor with no fill argument names the fill from the options: a hole is filled with that block", async () => {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 10.5, y: 64, z: -3.5 } };
-  const bare = await runStep({ skill: "protect_area", radius: 4, label: "camp" }, contextFor(runtime, { self: "Ayla" }));
-  assert.equal(bare.status, "done");
-  assert.deepEqual(runtime.areas[0]?.min, { x: 6, y: 60, z: -8 });
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 30.5, y: 64, z: -3.5 } };
-  const named = await runStep({ skill: "protect_area", player: "ayla", radius: 4, label: "camp two" }, contextFor(runtime, { self: "Ayla" }));
-  assert.equal(named.status, "done");
-  assert.deepEqual([runtime.areas[0]?.owner, runtime.areas[1]?.owner], ["self", "self"], "her own name is no other owner");
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  runtime.world.set("1,63,1", "air");
+  const survey = await planLevelFor(runtime, { minX: 0, maxX: 2, minZ: 0, maxZ: 2 }, 64, { fillWith: "stone" });
+  const hole = survey.plan.batches.flat().filter((cell) => cell.x === 1 && cell.y === 63 && cell.z === 1);
+  assert.deepEqual(hole.map((cell) => cell.block), ["stone"]);
 });

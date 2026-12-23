@@ -40,8 +40,8 @@ function collectionFixture(clock: FakeClock, ticksPerSecond: number, block = "oa
 type Fixture = ReturnType<typeof collectionFixture>;
 
 /** Submit the production action, retaining AsyncActions' actual execution ID. */
-function submit(f: Fixture, submission: string, block = "oak_log") {
-  const accepted = f.service.submit(f.action,
+async function submit(f: Fixture, submission: string, block = "oak_log") {
+  const accepted = await f.service.submit(f.action,
     { block_name: block, count: 2, max_distance: 8, cave_boldness: "steady" }, { submission_id: submission }, 1);
   if (accepted.state !== "accepted") assert.fail(accepted.error);
   return accepted.actionId;
@@ -87,7 +87,7 @@ async function retrieve(f: Fixture, id: string) {
 /** The next real collection starts with empty counters and every retired deadline stays inert. */
 async function assertNextAndCleanup(f: Fixture) {
   assert.deepEqual(f.runner.status(), { busy: false, activeAction: null, owner: "idle" });
-  const next = await retrieve(f, submit(f, "next", "birch_log"));
+  const next = await retrieve(f, await submit(f, "next", "birch_log"));
   assert.equal(next.status, "failed");
   assert.deepEqual([next.collected.blocksBroken, next.collected.gained,
     next.collected.caves?.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown])], [0, 0, [[0, 0, 0]]]);
@@ -113,7 +113,7 @@ for (const rate of [20, 10, "stopped"] as const) {
     const f = collectionFixture(clock, rate === "stopped" ? 20 : rate, "gravel", observeMine);
     try {
       let nextBreak = new Promise<void>((resolve) => { broken = resolve; });
-      const accepted = f.service.submit(f.action,
+      const accepted = await f.service.submit(f.action,
         { block_name: "gravel", count: 2, max_distance: 8, max_breaks: 5, cave_boldness: "steady" },
         { submission_id: "refilled" }, 1);
       if (accepted.state !== "accepted") assert.fail(accepted.error);
@@ -143,7 +143,9 @@ for (const rate of [20, 10, "stopped"] as const) {
         await clock.settle(claim.outcome, 5_000);
       }
       const result = await retrieve(f, accepted.actionId);
-      assert.equal(result.status, "partial");
+      // Two blocks broken, none of the gravel counted as gained: no part of the goal, so failed (plan 2026-12-20-goal-met-reads-done D2b).
+      assert.equal(result.status, "failed");
+      assert.equal(result.collected.gained, 0);
       assert.equal(result.collected.blocksBroken, 2);
       assert.equal(result.collected.brokenAt.length, 2);
       assert.deepEqual(budgets, [5, 4, 3]);
@@ -163,13 +165,13 @@ for (const rate of [20, 10, "stopped"] as const) {
       using _timers = clock.install();
       const f = collectionFixture(clock, rate === "stopped" ? 20 : rate);
       try {
-        const id = submit(f, "first");
+        const id = await submit(f, "first");
         await untilBroken(f);
         const age = f.bot.time.age;
         assert.ok(age > 24_000, "mining ran against advancing world age");
         if (rate === "stopped") f.server.stop();
         let reflexSignal: AbortSignal | undefined;
-        if (ending === "cancel") f.service.cancel(id, "choose a different source");
+        if (ending === "cancel") await f.service.cancel(id, "choose a different source");
         else if (ending === "death") f.runner.cancelActive("bot died", { kind: "death" });
         else {
           let release!: (continuation: Continuation) => void;
@@ -183,7 +185,7 @@ for (const rate of [20, 10, "stopped"] as const) {
           // Advancing to the owner observes physical cleanup before the reflex can act.
           await untilTakeover(f);
           if (ending === "cancel-during-reflex") {
-            f.service.cancel(id, "choose a different source");
+            await f.service.cancel(id, "choose a different source");
             assert.equal(reflexSignal?.aborted, false, "cancelling the request leaves its reflex untouched");
           }
           if (ending === "resume") {

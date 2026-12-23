@@ -204,8 +204,8 @@ function walledWorld() {
 
 /** The two ways a break gets confirmed: a route's own dig through a wall, and the ceiling over a held body, outside the route. */
 const BREAK_PATHS = [
-  { path: "route", world: walledWorld, policy: () => createMovementPolicy({ evaluateBreak: ALLOW_BREAK, priceBreak: ALLOW_BREAK }) },
-  { path: "pin release", world: heldWorld, policy: () => createMovementPolicy({ evaluateBreak: ALLOW_BREAK }) },
+  { path: "route", world: walledWorld, dugState: 2, policy: () => createMovementPolicy({ evaluateBreak: ALLOW_BREAK, priceBreak: ALLOW_BREAK }) },
+  { path: "pin release", world: heldWorld, dugState: 7, policy: () => createMovementPolicy({ evaluateBreak: ALLOW_BREAK }) },
 ] as const;
 
 /** World ticks until a run gives up on digs the server never shows: two route digs of 100 ticks, one pin release of 300. */
@@ -218,7 +218,7 @@ async function breakingRun(world: ReturnType<typeof flatWorld>, policy: Movement
   const fake = createFakeBot({ clock, server: { ticksPerSecond: rate } });
   const start = { ms: clock.now(), ticks: fake.bot.time.age };
   const since = () => ({ ms: clock.now() - start.ms, ticks: fake.bot.time.age - start.ticks });
-  const reported: { cell: BlockPosition; ms: number; ticks: number }[] = [];
+  const reported: { cell: BlockPosition; stateId: number; ms: number; ticks: number }[] = [];
   const reportedBeforeAnswer: number[] = [];
   // A confirming answer shows with the server's next time packet, not with the dig.
   const bot = Object.assign(new HeldBot(world, answer, (show) => fake.bot.once("time", () => {
@@ -226,7 +226,7 @@ async function breakingRun(world: ReturnType<typeof flatWorld>, policy: Movement
     show();
   })), { worldAge: () => fake.bot.time.age });
   const admission = createNavigator({ world, bot }).startRun({ goal: exactBlockGoal({ x: 2, y: 63, z: 0 }), policy,
-    onBreakConfirmed: (cell) => reported.push({ cell, ...since() }) });
+    onBreakConfirmed: (cell, stateId) => reported.push({ cell, stateId, ...since() }) });
   if (admission.kind !== "started") assert.fail("busy");
   const outcome = await clock.settle(admission.handle.outcome, 60_000);
   const attempted = bot.breaks.flatMap((operation) => (operation.kind === "break" ? [operation.position] : []));
@@ -234,12 +234,14 @@ async function breakingRun(world: ReturnType<typeof flatWorld>, policy: Movement
 }
 
 for (const rate of [20, 10]) test(`a confirmed break, on the route or releasing a held body, is reported once and only when the server shows it, at ${rate} tps`, async () => {
-  for (const { path, world, policy } of BREAK_PATHS) {
+  for (const { path, world, dugState, policy } of BREAK_PATHS) {
     const run = await breakingRun(world(), policy(), "confirm", rate);
     assert.equal(run.outcome.kind, "completed", `${path}: ${JSON.stringify(run.outcome)}`);
     assert.ok(run.attempted.length >= 1, `${path}: a block was dug`);
     if (path === "pin release") assert.deepEqual(run.attempted, [LEAF]);
     assert.deepEqual(run.reported.map((report) => report.cell), run.attempted, path);
+    // The state id reported is the state the dug block had: the one a refill must put back.
+    assert.deepEqual(run.reported.map((report) => report.stateId), run.attempted.map(() => dugState), path);
     assert.equal(run.reportedBeforeAnswer[0], 0, `${path}: nothing reported for a dig the server had not shown`);
     // The answer is 20 world ticks on, whatever the rate: 1 s at 20 tps, 2 s at 10 tps.
     assert.deepEqual({ ms: run.reported[0]?.ms, ticks: run.reported[0]?.ticks }, { ms: 20_000 / rate, ticks: 20 }, path);

@@ -1,0 +1,89 @@
+template: ../../templates/flat-single-action.yaml
+
+name: bring-across-land
+tags: [regression]
+description: >-
+  The bot's own home plot (21 by 21) and a pen plot (15 by 15) touching it, with a fence box for the pen's inside, stand at ground level;
+  two grown cows with AI stand on the home plot 6 blocks west of the pen's gate; the bot holds 8 wheat. The cows stand on the bot's own land,
+  so no region keeps them: the step lead_animals {animal: cow, to: the inside centre, gates: both gate cells, box: the inside} -> succeeded.
+  Red on the code before the change: the cows on the home plot were protected ([LEAD_NONE_NEAR] "inside protected areas"), so the lead found
+  none. Witnesses, each latched on the one before it: A both cows stand inside the pen at some tick; C after A, the bot stands west of the
+  ring; B after C, both gates read shut; V after B, a cow is outside the pen.
+  Not proven: that a cow enters the pen by its own choice (the bot's food leads them). The lead runs to its end with the fence box in place.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 26 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  # The pen's ring and floor row are built by setup: this clears the row a previous run left (y -60).
+  - "fill 13 -60 -1 26 -60 9 air"
+
+setup:
+  # The pen's inside is x 14-18, z 0-4 at y -60 (5 by 5); its ring is one cell out (x 13 and 19, z -1 and 5). The west side holds two
+  # gates side by side at z 2 and 3, both shut. The pen plot is centred at x 18, z 2 (its box x 11-25, z -5-9): it touches the home
+  # plot (centred at 0, 0; its box x -10-10) along the shared side x 10|11, so the pen is one contact away from the land.
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "fill 19 -60 -1 19 -60 5 oak_fence"
+  - "fill 14 -60 -1 18 -60 -1 oak_fence"
+  - "fill 14 -60 5 18 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=false]"
+  - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
+
+entities:
+  - { type: cow, pos: [-3.5, -60, 1.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_a"]}' }
+  - { type: cow, pos: [-3.5, -60, 3.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_b"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [2.5, -60, 2.5]
+    inventory:
+      - { item: wheat, count: 8 }
+
+tick:
+  # The markers are those of lead-into-pen.yaml: the pen's geometry is the same, so their cells and tests are too.
+  - "execute unless block 8 -50 7 lapis_block if entity @e[type=cow,tag=cow_a,x=14,y=-61,z=0,dx=4,dy=2,dz=4] if entity @e[type=cow,tag=cow_b,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block if entity @a[name=Actor,x=6,y=-61,z=-4,dx=6.5,dy=3,dz=10] run setblock 8 -50 8 redstone_block"
+  - "execute if block 8 -50 8 redstone_block if block 13 -60 2 oak_fence_gate[open=false] if block 13 -60 3 oak_fence_gate[open=false] run setblock 8 -50 9 gold_block"
+  - "execute if block 8 -50 9 gold_block unless entity @e[type=cow,tag=cow_a,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "execute if block 8 -50 9 gold_block unless entity @e[type=cow,tag=cow_b,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bring-across-land.ts]
+
+params:
+  # Absolute world cells, moved into the lane by the driver (arenaActionInput), as the action-sequence scenes do.
+  homeCentre: { x: 0, y: -60, z: 0 }
+  penCentre: { x: 18, y: -60, z: 2 }
+  fence:
+    corner_a: { x: 14, y: -60, z: 0 }
+    corner_b: { x: 18, y: -59, z: 4 }
+  lead:
+    animal: cow
+    to: { x: 16, y: -60, z: 2 }
+    gates: [{ x: 13, y: -60, z: 2 }, { x: 13, y: -60, z: 3 }]
+    box: { min: { x: 14, y: -60, z: 0 }, max: { x: 18, y: -60, z: 4 } }
+
+# Measured (shared daemon, 3 lanes; the spans are server ticks, world age: the client log's `goal progress at tick`). Final
+# scene and driver: 15 runs at 20 tps, 14 passed, 1 failed; 15 runs at 10 tps, 15 passed. The longest gap without goal
+# progress is 206 ticks at 20 tps and 184 at 10 tps, the run length (first to last progress tick) 468 to 490 and 399 to 420.
+# stillTicks 420 is 2 x the longest gap (206 = 412) rounded up to 20; timeout 49 game seconds (980 ticks) is 2 x the longest
+# run (490). Red on the pre-change animal reader (anyRegionAt): 0 of 1, `[LEAD_NONE_NEAR]` "2 inside protected areas".
+# The known red at 20 tps: "led 1 cow into the pen (0 lost, 1 outside)", V latched. A cow walks out behind the bot through the
+# open gate (traced at x 13.9 in the gate cell, the bot 1.8 west of it) and is outside the box at the receipt. It is the lead's
+# walk out, not the plots or the fence box: `lead-into-pen`, which has neither, gave the same receipt in 1 of 15. Counted
+# 4 of 47 runs of this scene at 20 tps. The driver waits for both cows to be loaded before it leads: a lead called first found
+# "none loaded" while both cows stood 5.3 blocks off (one run).
+goal:
+  kind: all
+  timeout: 49
+  stillTicks: 420
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: redstone_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 10], block: air }
+    - { kind: completion, who: Actor }

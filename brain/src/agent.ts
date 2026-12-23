@@ -7,12 +7,18 @@ import { BUILT_IN_STANCES, type CombatStanceView } from "./combat-stances.ts";
 import { ConversationController } from "./conversation/controller.ts";
 import type { Conversation } from "./conversation/state.ts";
 import { TillFacts } from "./farming/site.ts";
+import { keptFarmsText } from "./farming/farm-take-up.ts";
 import { summariseFights } from "./fight-record.ts";
 import { Inbox, burstLimitsOf, type Heard } from "./inbox.ts";
+import { offersOf, RoomSurvey } from "./land/room-survey.ts";
 import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
-import type { ChatLine, Objective, ObjectiveEnd } from "./mind.ts";
+import type { ChatLine, Objective, ObjectiveEnd, WorkInput } from "./mind.ts";
 import { trustedNames } from "./order-consent.ts";
+import { journalPreferences, personaSkills } from "./persona.ts";
+import { offersPen } from "./prompt-parts.ts";
+import { bodyAway } from "./runtime-errors.ts";
+import { BodyStopped } from "./runtime-stopped.ts";
 import { AgentRelations } from "./relations/agent-relations.ts";
 import { itemsYieldedBy } from "./relations/chat-trade.ts";
 import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
@@ -20,11 +26,12 @@ import { OwnWork } from "./relations/own-work.ts";
 import { TradeAsks } from "./relations/trading.ts";
 import { readStartupFights, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
-import { WhoWasNamed } from "./who-was-named.ts";
+import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import type { AgentOptions } from "./agent/agent-options.ts";
+import { BodyWait } from "./agent/body-wait.ts";
 import { handleLine, type HandleHost } from "./agent/chat-orders.ts";
-import { takeMessage, type TalkState } from "./agent/chat-routing.ts";
+import { chatPenLine, takeMessage, type TalkState } from "./agent/chat-routing.ts";
 import { ConversationLook } from "./agent/conversation-look.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
@@ -84,6 +91,8 @@ export class Agent {
   private readonly decideHost: DecideStepHost;
   /** Runs the step the model chose and keeps what it did. */
   private readonly runner: StepRunner;
+  /** The survey's wiring for the work prompt: step ends, judges started beside the land, the room text (land/room-survey.ts). */
+  private readonly rooms: RoomSurvey;
   private readonly ownObjective: OwnObjectiveHost;
   /** The goal tier's pace. */
   private readonly guards: StepGuards;
@@ -102,6 +111,8 @@ export class Agent {
   private readonly modelFailures: ModelFailures;
   /** Wakes the chat loop when a line arrives (it sleeps until the burst window of the last one ends). */
   private wakeChat: (() => void) | null = null;
+  /** The wait while the body is stopped (logged once, a minute per try, said back once it answers). */
+  private readonly bodyWait: BodyWait;
 
   /** Its conversations; null when the brain runs without them. */
   private readonly talks: ConversationController | null;
@@ -119,17 +130,19 @@ export class Agent {
   private readonly conversationLook: ConversationLook;
 
   constructor(private readonly options: AgentOptions) {
+    this.bodyWait = new BodyWait(options.log, (step) => this.journalState(step), (ms) => this.idle(ms));
+    options.runtime.onBodyBack = () => this.bodyWait.back();
     this.modelFailures = new ModelFailures(options.log, options.pollMs ?? DEFAULT_POLL_MS, options.random ?? Math.random);
     this.soil = options.soil ?? new TillFacts();
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
-    this.facts = new GameFacts(options.runtime, options.log);
+    this.facts = new GameFacts(options.runtime, options.log, () => ({ home: this.memory.home, pens: this.memory.pens, places: this.memory.places, self: options.persona.username }));
     this.memory = new AgentMemory(options, this.body);
     this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: BUILT_IN_STANCES, log: options.log,
       journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => void this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), claims: () => this.memory.claims, areas: () => this.memory.areas, relationLine: (partner) => this.relations?.lineOf(partner) ?? null, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), farmOffered: () => this.memory.farmOffered(), claims: () => this.memory.claims, areas: () => this.memory.areas, relationLine: (partner) => this.relations?.lineOf(partner) ?? null, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -138,7 +151,7 @@ export class Agent {
       idle: (ms) => this.idle(ms),
       interrupted: () => this.stack.at(-1)?.situation != null,
     });
-    this.inbox = new Inbox(options.persona.settings.chatBurstMs, burstLimitsOf(options.persona.settings.chat));
+    this.inbox = new Inbox(options.persona.settings.chatBurstMs, burstLimitsOf(options.persona.settings.chat), monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
     const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout), memorize: (memory) => this.memory.memorize(memory) };
     this.relations = createRelations(setup);
     this.talks = createTalks(setup, this.relations);
@@ -158,7 +171,8 @@ export class Agent {
       stack: this.stack,
       asks: this.asks,
       activity: () => this.activity,
-      knownPlaces: () => this.memory.knownPlaces(),
+      knownPlaces: () => this.memory.knownPlaces(), home: () => this.memory.home,
+      penLine: (snapshot, signal) => chatPenLine(this.memory, options, snapshot, signal),
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
       openOrdersOf: (name) => this.openOrdersOf(name),
       stopAndRest: (speaker) => this.stopAndRest(speaker),
@@ -180,7 +194,8 @@ export class Agent {
       // A routine ends its own objective: the same as the model's own end.
       finish: (work, outcome, detail) => this.finish(work, outcome, detail, "model"),
     };
-    this.decideHost = { options, stack: this.stack, memory: this.memory, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended) };
+    this.decideHost = { options, stack: this.stack, memory: this.memory, failedSteps: this.failedSteps, settled: () => this.situations.settled(), questionOpen: () => this.situations.questionOpen(), beginCall: () => this.workCalls.begin(), laterInput: (work, snapshot) => this.situations.laterInput(work, snapshot), runSignal: () => this.runSignal, resetModelFailures: () => this.modelFailures.reset(), finish: (work, outcome, detail, ended) => this.finish(work, outcome, detail, ended),
+      workExtras: (work, snapshot) => this.workExtras(work, snapshot), bodyAwayError: (error) => this.bodyAwayError(error) };
     this.runner = new StepRunner({
       options,
       body: this.body,
@@ -199,6 +214,7 @@ export class Agent {
       endStep: (work, controller) => this.endStep(work, controller),
       combatStance: this.stanceKeeper,
     });
+    this.rooms = new RoomSurvey({ survey: this.runner.landSurvey, runtime: options.runtime, self: options.persona.username, soil: this.soil, signal: () => this.runSignal, log: (line) => options.log(line) });
     this.ownObjective = {
       options,
       memory: this.memory,
@@ -234,7 +250,7 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance ?? "", goal: persona.goal ?? null, preferences: persona.preferences ?? null, boldness: persona.boldness, trusted: trustedNames(persona) });
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance ?? "", goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness, chatSafety: persona.settings.chatSafety, trusted: trustedNames(persona) });
     // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing (its fights are loaded).
     await readStartupFights(this.options.runtime, persona.username, this.options.log);
     const recalled = await this.memory.recallMemory();
@@ -257,6 +273,10 @@ export class Agent {
         break;
       } catch (error) {
         if (signal.aborted) return;
+        if (error instanceof BodyStopped) {
+          await this.bodyWait.enter(error);
+          continue;
+        }
         this.options.log(`status unreadable, retrying: ${String(error)}`);
         await sleepMs(STARTUP_RETRY_MS, signal).catch(() => undefined);
       }
@@ -401,6 +421,10 @@ export class Agent {
         this.clearBodyDown();
       } catch (error) {
         if (signal.aborted) break;
+        if (error instanceof BodyStopped) {
+          await this.bodyWait.enter(error);
+          continue;
+        }
         if (error instanceof ModelUnavailable) {
           await this.waitForModel(error);
           continue;
@@ -473,11 +497,46 @@ export class Agent {
     if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model");
     if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap");
     work.taken += 1;
+    // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
+    const farmsBefore = [...this.memory.farms];
     const run = await this.runner.runChosenStep(work, decision, snapshot);
     const record = await this.runner.recordStep(work, decision, run, snapshot);
+    this.rooms.stepEnded(decision.step, snapshot, run.after?.position ?? snapshot.position, farmsBefore);
     if (record === null) return;
     const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
-    if (verdict !== null) this.finish(work, "failed", verdict, "loop");
+    if (verdict !== null) this.finish(work, "failed", verdict.text, verdict.ended);
+  }
+
+  /**
+   * What the work prompt reads of the land, the animals and the farms (`decide-step.ts` adds it to the work call's
+   * input), and the site judges it starts.
+   */
+  private async workExtras(work: Work, snapshot: BotSnapshot): Promise<Partial<WorkInput>> {
+    const { persona, runtime } = this.options;
+    // A situation work turns the pen line off (offersPen), as the prompt's own rule does; its question (laterInput) is built last, after this call's reads.
+    const farmOffered = this.memory.farmOffered();
+    const skills = personaSkills(persona, farmOffered);
+    // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
+    // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
+    const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime, soil: this.soil, self: persona.username, farms: this.memory.farms }, this.memory.areas, snapshot).catch(() => null) : null;
+    const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
+      farm: skills.includes("farm") && farmsKept === null,
+      pen: offersPen({ hasHome: this.memory.home !== null, situation: work.situation ?? undefined }) && skills.includes("pen"),
+    });
+    this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);
+    const room = this.rooms.room(offers, this.memory.areas, snapshot.dimension, snapshot.position);
+    return {
+      animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(),
+      animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot),
+      farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }),
+      built: work.built, farmOffered, canBreed: this.facts.breedableNear(snapshot),
+    };
+  }
+
+  /** The error to hand the work loop when the body was stopped, lost or restarted while the model thought: no reply was given, so none is bad. Null otherwise. */
+  private bodyAwayError(error: unknown): unknown {
+    const stopped = error instanceof BodyStopped ? error : this.options.runtime.bodyStopped();
+    return stopped ?? (bodyAway(error) ? error : null);
   }
 
   /** Ends an objective: an order is reported in character; its own objectives are remembered for the goal tier. */

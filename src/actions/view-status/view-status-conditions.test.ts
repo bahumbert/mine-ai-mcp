@@ -5,8 +5,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { viewStatusResultSchema } from "./contract.js";
 import { formatViewStatusResult, observeLiveSituation } from "./view-status.js";
-import { temporaryBotData } from "../../test-support/bot-data.js";
-import { recordLastDeath } from "../../bot-data/index.js";
+import { seedLastDeath, temporaryBotData } from "../../test-support/bot-data.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { idleActivity, registry, loaded, liveBot } from "./view-status-fixtures.test.js";
 import { whileTakingBackBed } from "../sleep/own-beds.js";
@@ -16,22 +15,22 @@ test("clock.takingBackBed is true while the take-back runs, absent once it settl
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
   const during = await whileTakingBackBed(bot, async () => {
     await Promise.resolve();
-    return observeLiveSituation(bot, data, idleActivity);
+    return await observeLiveSituation(bot, data, idleActivity);
   });
   assert.equal(during.clock.takingBackBed, true, "true while it runs");
   assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: during }).situation.clock.takingBackBed, true);
-  assert.equal("takingBackBed" in observeLiveSituation(bot, data, idleActivity).clock, false, "absent once it settled");
+  assert.equal("takingBackBed" in (await observeLiveSituation(bot, data, idleActivity)).clock, false, "absent once it settled");
 });
 
-test("status exposes the retained death after the live position has changed", (t) => {
+test("status exposes the retained death after the live position has changed", async (t) => {
   const bot = liveBot();
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  recordLastDeath(data, {
+  seedLastDeath(data, {
     botId: "TestBot", dimension: "overworld", position: { x: 4.5, y: 63, z: -9.5 },
     observedAt: "2026-09-13T09:00:00.000Z", cause: "fell from a high place",
   });
 
-  const situation = observeLiveSituation(bot, data, idleActivity);
+  const situation = await observeLiveSituation(bot, data, idleActivity);
 
   assert.deepEqual(situation.lastDeath, {
     dimension: "overworld", position: { x: 4.5, y: 63, z: -9.5 },
@@ -41,7 +40,7 @@ test("status exposes the retained death after the live position has changed", (t
   assert.match(formatViewStatusResult({ status: "succeeded", situation }), /Last death: `4.5, 63, -9.5`/);
 });
 
-test("End observations name dragon phases, render the estimated head, and report loaded cage evidence", (t) => {
+test("End observations name dragon phases, render the estimated head, and report loaded cage evidence", async (t) => {
   // Bars beside crystal 21, an unloaded cell beside crystal 23, air everywhere else.
   const bot = liveBot({
     entities: {
@@ -58,7 +57,7 @@ test("End observations name dragon phases, render the estimated head, and report
   // Prismarine types metadata as objects; the server sends the phase and health as numbers.
   Object.assign(dragon.metadata, { [phaseKey]: 6, [healthKey]: 150 });
 
-  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
 
   assert.deepEqual(
     situation.endFight.crystals.map(({ entityId, cage }) => ({ entityId, cage })),
@@ -79,7 +78,7 @@ test("End observations name dragon phases, render the estimated head, and report
   viewStatusResultSchema.parse({ status: "succeeded", situation });
 });
 
-test("landing head preparation is reported only from observed fountain geometry", (t) => {
+test("landing head preparation is reported only from observed fountain geometry", async (t) => {
   // The fountain: a bedrock pillar from y 60 to 63 on (0, 0) and its rim at y 60, three blocks out; air elsewhere.
   const fountain = ["0,60,0", "0,61,0", "0,62,0", "0,63,0", "3,60,0", "-3,60,0", "0,60,3", "0,60,-3"];
   const bot = liveBot({
@@ -91,7 +90,7 @@ test("landing head preparation is reported only from observed fountain geometry"
   const base = new Vec3(0, 60, 0);
   bot.findBlocks = () => [base];
 
-  const observed = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const observed = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   assert.equal(observed.endFight.dragons[0]?.phaseName, "landing_approach");
   assert.equal(observed.endFight.dragons[0]?.headEstimate, null);
   assert.deepEqual(observed.endFight.dragons[0]?.landingHeadEstimate, { x: 0.5, y: 63, z: 7 });
@@ -103,7 +102,7 @@ test("landing head preparation is reported only from observed fountain geometry"
   // The cached observation remains usable only while the actual fountain
   // blocks are loaded. A missing search result alone does not erase them.
   bot.blockAt = () => null;
-  const unknown = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const unknown = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   assert.equal(unknown.endFight.dragons[0]?.landingHeadEstimate, null);
 });
 
@@ -113,19 +112,19 @@ test("landing head preparation is reported only from observed fountain geometry"
  * one, eighty with. The report says so both ways round, and it names the
  * missing bucket rather than reporting a bare unavailable.
  */
-test("reports which movements the carried inventory unlocks, and what blocks the rest", (t) => {
+test("reports which movements the carried inventory unlocks, and what blocks the rest", async (t) => {
   const data = () => temporaryBotData({ botId: "TestBot", closeAfter: t });
-  const report = (bot: Bot) =>
-    formatViewStatusResult({ status: "succeeded", situation: observeLiveSituation(bot, data(), idleActivity) });
+  const report = async (bot: Bot) =>
+    formatViewStatusResult({ status: "succeeded", situation: await observeLiveSituation(bot, data(), idleActivity) });
 
   const empty = liveBot();
-  const dry = observeLiveSituation(empty, data(), idleActivity);
+  const dry = await observeLiveSituation(empty, data(), idleActivity);
   assert.deepEqual(dry.mobility.bucketDrop, { available: false, maximumBlocks: 0, blockedBy: ["no_water_bucket"] });
   assert.deepEqual(dry.mobility.fallSave, { available: false, blockedBy: ["no_water_bucket"] });
   assert.equal(dry.mobility.waterBuckets, 0);
   assert.deepEqual(dry.mobility.scaffold, { available: true, item: "cobblestone", blocks: 76, blockedBy: [] });
   assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: dry }).situation.mobility.maximumDrop, 3);
-  const dryMarkdown = report(empty);
+  const dryMarkdown = await report(empty);
   assert.match(
     dryMarkdown,
     /- Water buckets carried: 0; no planned bucket drops or emergency fall saves \(no water bucket carried\)/,
@@ -133,29 +132,29 @@ test("reports which movements the carried inventory unlocks, and what blocks the
   assert.match(dryMarkdown, /- Scaffold placement \(pillar up, bridge gaps\): cobblestone x76/);
 
   const carried = liveBot({ carried: { 36: { name: "water_bucket" }, 9: { name: "cobblestone", count: 64 } } });
-  const wet = observeLiveSituation(carried, data(), idleActivity);
+  const wet = await observeLiveSituation(carried, data(), idleActivity);
   assert.deepEqual(wet.mobility.bucketDrop, { available: true, maximumBlocks: 80, blockedBy: [] });
   assert.deepEqual(wet.mobility.fallSave, { available: true, blockedBy: [] });
   assert.equal(wet.mobility.waterBuckets, 1);
   // A stocked bot pays no standing text for a capability it already has.
-  assert.match(report(carried), /### Mobility\n- Water buckets carried: 1\n- Scaffold placement/);
+  assert.match(await report(carried), /### Mobility\n- Water buckets carried: 1\n- Scaffold placement/);
 
   // A full bucket is no help where the pour boils off before anything lands in it.
   Object.assign(carried.game, { dimension: "the_nether" });
-  const nether = observeLiveSituation(carried, data(), idleActivity);
+  const nether = await observeLiveSituation(carried, data(), idleActivity);
   assert.deepEqual(nether.mobility.bucketDrop.blockedBy, ["water_evaporates_here"]);
   assert.equal(nether.mobility.waterBuckets, 1);
   assert.match(
-    report(carried),
+    await report(carried),
     /- Water buckets carried: 1; no planned bucket drops or emergency fall saves \(water evaporates in this dimension\)/,
   );
 
   // Nothing admitted to place: the route keeps its drops and loses its climbs.
   const unarmed = liveBot({ carried: { 36: { name: "stone_pickaxe" } } });
-  const noScaffold = observeLiveSituation(unarmed, data(), idleActivity);
+  const noScaffold = await observeLiveSituation(unarmed, data(), idleActivity);
   assert.deepEqual(noScaffold.mobility.scaffold, { available: false, item: null, blocks: 0, blockedBy: ["no_scaffold_block"] });
   assert.match(
-    report(unarmed),
+    await report(unarmed),
     /- Scaffold placement \(pillar up, bridge gaps\): unavailable \(no admitted scaffold block carried\)/,
   );
 });
@@ -164,8 +163,8 @@ test("reports straight-down digging from the live policy, and renders only its l
   const bot = liveBot();
   const observe = () => observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   const policy = new SurvivalPolicyState(bot);
-  assert.deepEqual(observe().mobility.digStraightDown, { available: true, blockedBy: [] });
-  assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: observe() }), /straight-down/);
+  assert.deepEqual((await observe()).mobility.digStraightDown, { available: true, blockedBy: [] });
+  assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: await observe() }), /straight-down/);
 
   await policy.edit({
     operation: "set",
@@ -174,7 +173,7 @@ test("reports straight-down digging from the live policy, and renders only its l
     lifetime: { kind: "session" },
     reason: "never dig a shaft",
   });
-  const stairs = observe();
+  const stairs = await observe();
   assert.deepEqual(stairs.mobility.digStraightDown, { available: false, blockedBy: ["policy_disabled"] });
   assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: stairs }).situation.mobility.digStraightDown.available, false);
   assert.match(
@@ -187,7 +186,7 @@ test("reports straight-down digging from the live policy, and renders only its l
  * What a carried food restores is game data a model otherwise guesses at: a brain choosing between farming and
  * hunting, or counting a day's worth of food, reads it here, one line per food kind, most filling first.
  */
-test("lists each carried food once with its hunger points and saturation from game data", (t) => {
+test("lists each carried food once with its hunger points and saturation from game data", async (t) => {
   const bot = liveBot({
     carried: {
       9: { name: "bread", count: 3 },
@@ -196,7 +195,7 @@ test("lists each carried food once with its hunger points and saturation from ga
       12: { name: "bread", count: 1 },
     },
   });
-  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const situation = await observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   assert.deepEqual(situation.inventory.foods, [
     { name: "cooked_beef", count: 2, points: 8, saturation: 12.8, cooksInto: null },
     { name: "bread", count: 4, points: 5, saturation: 6, cooksInto: null },
@@ -205,15 +204,15 @@ test("lists each carried food once with its hunger points and saturation from ga
   assert.match(markdown, /- Food carried: cooked_beef x2 \(8 hunger points, 12.8 saturation each\); bread x4 \(5 hunger points, 6 saturation each\)/);
 });
 
-test("vehicle is null on foot, names the boat while mounted and is null again after the dismount", (t) => {
+test("vehicle is null on foot, names the boat while mounted and is null again after the dismount", async (t) => {
   const bot = liveBot({ entities: { 77: loaded("oak_boat", new Vec3(0, 99, 0)) } });
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
-  assert.equal(observeLiveSituation(bot, data, idleActivity).vehicle, null);
+  assert.equal((await observeLiveSituation(bot, data, idleActivity)).vehicle, null);
   const boat = bot.entities[77]!;
   Object.assign(bot.entity, { vehicle: boat });
-  const mounted = observeLiveSituation(bot, data, idleActivity);
+  const mounted = await observeLiveSituation(bot, data, idleActivity);
   assert.deepEqual(mounted.vehicle, { name: "oak_boat", id: 77 });
   assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: mounted }).success, true);
   Object.assign(bot.entity, { vehicle: null });
-  assert.equal(observeLiveSituation(bot, data, idleActivity).vehicle, null);
+  assert.equal((await observeLiveSituation(bot, data, idleActivity)).vehicle, null);
 });

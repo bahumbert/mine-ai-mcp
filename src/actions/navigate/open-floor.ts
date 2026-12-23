@@ -36,7 +36,7 @@ function openFloorsOf(bot: Bot, reader: CaveReader, column: { x: number; z: numb
 }
 
 /** The refusal of a column with no place to stand that the walk may take. */
-export const NO_STANDABLE_SURFACE = "No standable surface was observed in the destination column.";
+export const NO_STANDABLE_SURFACE = "No standable surface was observed in the destination column. Ask for a column a few blocks beside it.";
 
 /** Where a walk to an ambiguous column ends, or why it cannot: the whole of what `navigate` asks of a column it could not read by its top. */
 export function ambiguousDestination(

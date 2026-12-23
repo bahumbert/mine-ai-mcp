@@ -1,7 +1,12 @@
+// check-reads: brain/src/persona-texts/family-safe.txt
+// check-reads: brain/src/persona-texts/family-safe-request.txt
+/// <reference path="./text-import.d.ts" />
+import familySafeText from "./persona-texts/family-safe.txt" with { type: "text" };
+import familySafeRequestText from "./persona-texts/family-safe-request.txt" with { type: "text" };
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
-import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
+import { ACTIVITIES, NEUTRAL_ACTIVITIES, type Activity } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
 import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, type EngineSettings } from "./engine-settings.ts";
 import { STYLES } from "./building/styles.ts";
@@ -16,20 +21,41 @@ export type Stance = (typeof STANCES)[number];
 export const FEELINGS = ["loves", "likes", "dislikes", "hates"] as const;
 export type Feeling = (typeof FEELINGS)[number];
 
-/**
- * A specialisation is what a character prefers and avoids (ADR-015, refining ADR-005): one activity it loves, one it
- * likes, one it dislikes and one it hates, all different; every other activity is neutral. The fixed shape keeps every
- * character contrasted. They act only through the prompts, never as a switch: a character still does what it hates.
- */
-export const preferencesSchema = z.strictObject({
-  loves: z.enum(ACTIVITIES),
-  likes: z.enum(ACTIVITIES),
-  dislikes: z.enum(ACTIVITIES),
-  hates: z.enum(ACTIVITIES),
-}).refine((preferences) => new Set(FEELINGS.map((feeling) => preferences[feeling])).size === FEELINGS.length, "loves, likes, dislikes and hates name four different activities")
-  .refine((preferences) => FEELINGS.every((feeling) => !NEUTRAL_ACTIVITIES.has(preferences[feeling])), "travelling and sheltering are nobody's love or hate: name another activity");
+/** A character's feelings; old single-word values are normalized to lists. */
+const preferenceLevel = z.union([z.enum(ACTIVITIES), z.array(z.enum(ACTIVITIES)).max(3)])
+  .transform((value) => typeof value === "string" ? [value] : value);
 
-export type Preferences = z.infer<typeof preferencesSchema>;
+export const preferencesSchema = z.strictObject({
+  loves: preferenceLevel,
+  likes: preferenceLevel,
+  dislikes: preferenceLevel,
+  hates: preferenceLevel,
+}).superRefine((preferences, context) => {
+  const all = FEELINGS.flatMap((feeling) => preferences[feeling]);
+  const seen = new Set<Activity>();
+  for (const activity of all) {
+    if (seen.has(activity)) context.addIssue({ code: "custom", message: `an activity stands in one feeling only: ${activity}` });
+    seen.add(activity);
+  }
+  if (all.length > 8) context.addIssue({ code: "custom", message: "at most 8 activities across the four feelings" });
+  if (all.some((activity) => NEUTRAL_ACTIVITIES.has(activity))) context.addIssue({ code: "custom", message: "travelling and sheltering are nobody's love or hate: name another activity" });
+});
+
+export type PersonaPreferences = Readonly<Record<Feeling, readonly Activity[]>>;
+export type Preferences = PersonaPreferences;
+export type PreferenceInput = Readonly<Record<Feeling, Activity | readonly Activity[]>>;
+
+/** A persona file's `preferences`: four empty feelings are no preferences. */
+export const personaPreferencesSchema = preferencesSchema.optional().transform((preferences): PersonaPreferences | undefined =>
+  preferences !== undefined && FEELINGS.some((feeling) => preferences[feeling].length > 0) ? preferences : undefined);
+
+/** The journal keeps every non-empty feeling as a list. */
+export function journalPreferences(preferences: Preferences | undefined): Readonly<Partial<Record<Feeling, readonly Activity[]>>> | null {
+  if (preferences === undefined) return null;
+  return Object.fromEntries(FEELINGS.flatMap((feeling) =>
+    preferences[feeling].length === 0 ? [] : [[feeling, preferences[feeling]]],
+  ));
+}
 
 /** The LLM tiers of a mind (ADR-008). */
 export const TIERS = ["chat", "action", "planner"] as const;
@@ -72,6 +98,12 @@ const temperamentSchema = z.strictObject({
   /** Score points per hour the score drifts back towards the first impression. */
   forgiveness: z.number().min(0).max(50).default(5),
 });
+/** Whether the family-safe rule is on. */
+const chatSafetySchema = z.boolean();
+/** The hunger at or under which a bot that carries no food is asked what to do. */
+const hungryAtSchema = z.number().int().min(0).max(12);
+/** The fruitless explores after which an own objective ends. */
+const maxFruitlessExploresSchema = z.number().int().min(1).max(50);
 /** The list of the gone `trusted` key: still read, so that an old file parses or is told why not. */
 const trustedSchema = z.array(z.string().min(1).max(16)).max(16);
 /** Gone (owner 2026-12-22): the names in `authority` are the trusted ones; a file that names another is refused with this. */
@@ -85,6 +117,9 @@ const FLAT_PAIRS = [
   { key: "temperament", place: "settings.relations.temperament" },
   { key: "trusted", place: "settings.safety.trusted" },
   { key: "lightBlock", place: "settings.light.block" },
+  { key: "chatSafety", place: "settings.chatSafety" },
+  { key: "hungryAt", place: "settings.hungryAt" },
+  { key: "maxFruitlessExplores", place: "settings.maxFruitlessExplores" },
 ] as const;
 
 /** The value at a path of the parsed file, or undefined where the path is absent. */
@@ -117,7 +152,7 @@ export const personaSchema = z.strictObject({
   /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
   voice: z.string().trim().min(1).max(400).optional(),
   /** What it prefers and avoids doing; none: it feels the same about everything. */
-  preferences: preferencesSchema.optional(),
+  preferences: personaPreferencesSchema,
   /** A house style shipped in `brain/building-styles/` (the list is read from the files); another name is refused. */
   style: z.string().trim().refine((name) => STYLES.has(name), {
     error: (issue) => `style "${issue.input}" is not a house style (shipped: ${[...STYLES.keys()].join(", ")}): name one of them, or delete the line`,
@@ -139,7 +174,7 @@ export const personaSchema = z.strictObject({
   goal: z.string().trim().min(1).max(600).optional(),
   /** Skills this character's body can use at all; default: the whole catalog. */
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
-  // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `sociability` and `temperament` set something; `trusted` and `lightBlock` are read only so that an old file parses or is told why not.
+  // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `trusted` and `lightBlock` are read only so that an old file parses or is told why not; the others set something.
   /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
   sociability: sociabilitySchema.optional(),
   /** How this character takes what happens with someone. */
@@ -148,6 +183,15 @@ export const personaSchema = z.strictObject({
   trusted: trustedSchema.optional(),
   /** The light block is `torch` for every character (`engine-settings.ts`): a file may repeat it. */
   lightBlock: lightBlockSchema,
+  /** The family-safe rule in the init prompt of the tiers that write for players (spec 2026-12-20-family-safe-chat D1); on when absent: a user turns it off only by writing false. */
+  chatSafety: chatSafetySchema.optional(),
+  /** Hunger at or under which a bot that carries no food is asked what to do (the hungry situation; 0 asks only at food 0); `HUNGRY_AT_DEFAULT` (6) when absent. */
+  hungryAt: hungryAtSchema.optional(),
+  /**
+   * Explores for one target in one own objective that went their whole way and found nothing: at this many the objective
+   * ends as failed and the goal tier picks again (spec 2026-12-16-l6-explore-enough D2; 50 never ends one before the step cap). Default 4.
+   */
+  maxFruitlessExplores: maxFruitlessExploresSchema.optional(),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
     /** Fixed for every character (`engine-settings.ts`): the stance it starts on is `balanced`; a file that names one is refused with the reason. */
@@ -167,6 +211,8 @@ export const personaSchema = z.strictObject({
     restAfterStopSeconds: fixedNow("restAfterStopSeconds"),
     narrateEverySeconds: fixedNow("narrateEverySeconds"),
     chatBurstMs: fixedNow("chatBurstMs"),
+    /** The old place of `maxFruitlessExplores`: parses with the same meaning. */
+    maxFruitlessExplores: maxFruitlessExploresSchema.optional(),
     /**
      * Only the old place of `trusted` is left here. Whose word may make it let go of what it has is `authority` (spec 2026-11-18-destructive-order-checks A, `order-consent.ts`): on
      * anyone else's it releases no area that is not theirs, keeps its house, and gives or drops at most a share of each item.
@@ -178,10 +224,14 @@ export const personaSchema = z.strictObject({
     }).prefault({}),
     /** Fixed for every character (`engine-settings.ts`): a file may repeat `false`, not set it to `true`. */
     digStraightDown: repeatedOnly(ENGINE_SETTINGS.digStraightDown, "digStraightDown is fixed at false for every character now: delete the line"),
+    /** The old place of `chatSafety`: parses with the same meaning. */
+    chatSafety: chatSafetySchema.optional(),
     /** Ignored since P4-18 (spec D7), as `maxStepMinutes`; persona files that still carry it parse. */
     shelterAtNight: z.boolean().optional(),
     /** Removed (owner 2026-12-22): the runtime's critical health applies. Any value is refused with the reason. */
     lowHealthAt: z.never({ error: "lowHealthAt is gone: the runtime's critical health applies: delete the line" }).optional(),
+    /** The old place of `hungryAt`: parses with the same meaning. */
+    hungryAt: hungryAtSchema.optional(),
     /** Fixed for every character (`engine-settings.ts`): a file may repeat each value, another is refused with the reason. */
     feelingMultipliers: z.strictObject({
       loves: feelingFixed("loves"),
@@ -247,10 +297,11 @@ export const personaSchema = z.strictObject({
   if (shown !== undefined && (!shown.success || shown.data.trim() !== file.username)) {
     ctx.addIssue({ code: "custom", path: ["displayName"], message: `displayName is the username ("${file.username}") now: delete the line` });
   }
-}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, sociability, temperament, trusted: _trusted, lightBlock: _lightBlock, ...persona }) => {
+}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, sociability, temperament, trusted: _trusted, lightBlock: _lightBlock, chatSafety, hungryAt, maxFruitlessExplores, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
+  const hunger = hungryAt ?? settings.hungryAt;
   return {
     ...persona,
     // The file's food reserve is dropped: the parsed type keeps `foodReserve?: number` for the readers, never set by a parse.
@@ -262,6 +313,10 @@ export const personaSchema = z.strictObject({
     settings: {
       ...settings,
       ...fixed,
+      // The character's own values, from the top level or their old place.
+      chatSafety: chatSafety ?? settings.chatSafety ?? true,
+      maxFruitlessExplores: maxFruitlessExplores ?? settings.maxFruitlessExplores ?? 4,
+      ...(hunger === undefined ? {} : { hungryAt: hunger }),
       // `trusted` is gone: a parse never sets it (the names in `authority` are the trusted ones).
       safety: { ...safety, ...({} as { trusted?: string[] }) },
       conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
@@ -271,6 +326,22 @@ export const personaSchema = z.strictObject({
 });
 
 export type Persona = z.infer<typeof personaSchema>;
+
+/** The family-safe rule's text, trimmed to one line (spec 2026-12-20-family-safe-chat D2: the model reads it and decides; no word filter). */
+export const FAMILY_SAFE_RULE = familySafeText.trim();
+
+/** The rule a persona's init prompt carries: the text when `settings.chatSafety` is on, else nothing. */
+export function chatSafetyRule(persona: Pick<Persona, "settings">): string {
+  return persona.settings.chatSafety ? FAMILY_SAFE_RULE : "";
+}
+
+/** The chat tier's request line: its `request` field keeps no unfit part of the player's line (plan 2026-12-20-family-safe-chat Task 1b). */
+export const FAMILY_SAFE_REQUEST_CLAUSE = familySafeRequestText.trim();
+
+/** The request clause the chat prompt carries: the text when `settings.chatSafety` is on, else nothing. */
+export function chatSafetyRequestClause(persona: Pick<Persona, "settings">): string {
+  return persona.settings.chatSafety ? FAMILY_SAFE_REQUEST_CLAUSE : "";
+}
 
 export async function loadPersona(path: string): Promise<Persona> {
   const parsed = personaSchema.safeParse(JSON.parse(await readFile(path, "utf8")));
@@ -284,9 +355,10 @@ const HOUSE_SKILLS = ["improve_house", "abandon_house", "list_houses"] as const 
 /** The basic functions every character has, whatever its own list says: results ask for them (a player must move first). */
 const BASIC_SKILLS = ["wait"] as const satisfies readonly SkillName[];
 
-/** The skills a character may use: its own list or the whole catalog, plus the house skills when it may build, and the basic ones. */
-export function personaSkills(persona: Pick<Persona, "skills">): readonly SkillName[] {
+/** The skills a character may use: its own list or the whole catalog, plus the house skills when it may build, and the basic ones; `farm` only when it is offered. */
+export function personaSkills(persona: Pick<Persona, "skills">, farmOffered = true): readonly SkillName[] {
   const skills = persona.skills ?? SKILL_NAMES;
   const granted: readonly SkillName[] = skills.includes("build") ? [...HOUSE_SKILLS, ...BASIC_SKILLS] : BASIC_SKILLS;
-  return [...skills, ...granted.filter((skill) => !skills.includes(skill))];
+  const all = [...skills, ...granted.filter((skill) => !skills.includes(skill))];
+  return farmOffered ? all : all.filter((skill) => skill !== "farm");
 }

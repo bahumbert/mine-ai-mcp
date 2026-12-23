@@ -22,6 +22,8 @@ export interface SeaOptions {
   readonly landFromZ?: number;
   /** Dry land (stone to the water's level) up to this z (and below). */
   readonly landUntilZ?: number;
+  /** The land from `landFromZ` on rises this many blocks above the water's level: a bank a swimmer cannot climb, which the ride cuts a step into. */
+  readonly bankRise?: number;
   /** Boats carried (one stack each). */
   readonly boatsCarried?: number;
   /** Other items carried (a sword for the strike tests). */
@@ -45,6 +47,9 @@ function seaCells(options: SeaOptions): Record<string, FakeCell> {
     for (let z = SEA_START_Z; z <= SEA_START_Z + SEA_LENGTH; z += 1) {
       const land = (options.landUntilZ !== undefined && z <= options.landUntilZ) || (options.landFromZ !== undefined && z >= options.landFromZ);
       for (let y = floorTop + 1; y <= SURFACE_Y; y += 1) cells[`${x},${y},${z}`] = land ? "stone" : "water";
+      if (options.landFromZ !== undefined && z >= options.landFromZ) {
+        for (let rise = 1; rise <= (options.bankRise ?? 0); rise += 1) cells[`${x},${SURFACE_Y + rise},${z}`] = "stone";
+      }
       if (options.barrierFromZ !== undefined && z >= options.barrierFromZ) cells[`${x},${SURFACE_Y + 1},${z}`] = "barrier";
       if (options.loadedTo !== undefined && z > options.loadedTo) {
         for (let y = floorTop; y <= SURFACE_Y + 1; y += 1) cells[`${x},${y},${z}`] = "void";

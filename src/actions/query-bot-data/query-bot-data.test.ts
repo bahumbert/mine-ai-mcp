@@ -5,7 +5,7 @@ import { installMinecraftKnowledge } from "../../bot-data/minecraft-knowledge.js
 import { SqlBotData } from "../../bot-data/sql-bot-data.js";
 import { queryBotDataCellSchema } from "./contract.js";
 import { createQueryBotDataAction, formatQueryBotDataResult, queryBotData } from "./query-bot-data.js";
-import { persistentBotData, recordChunk, temporaryBotData } from "../../test-support/bot-data.js";
+import { persistentBotData, recordChunk, temporaryBotData, tmpfsDirectory } from "../../test-support/bot-data.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 
 /** The connection's registry, as the shared fake bot carries it (1.21.4): its items include oak_log, "Oak Log". */
@@ -13,11 +13,11 @@ const REGISTRY = createFakeBot().bot.registry;
 
 test("queries bot data and Minecraft knowledge on one connection", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
-  installMinecraftKnowledge(data, REGISTRY);
+  await installMinecraftKnowledge(data, REGISTRY);
 
   // The query connection is the writing connection: no snapshot sits between them.
   assert.deepEqual((await queryBotData(data, { sql: "SELECT COUNT(*) FROM frontier_chunks" })).rows, [[0]]);
-  recordOneChunk(data, "oak_log");
+  await recordOneChunk(data, "oak_log");
   assert.deepEqual((await queryBotData(data, { sql: "SELECT COUNT(*) FROM frontier_chunks" })).rows, [[1]]);
 
   const joined = await queryBotData(data, {
@@ -58,10 +58,24 @@ test("queries bot data and Minecraft knowledge on one connection", async (t) => 
   assert.deepEqual(largeInteger.rows, [["9007199254740993"]]);
 });
 
+test("a model read runs as one store operation", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  await installMinecraftKnowledge(data, REGISTRY);
+  const runs: string[] = [];
+  const run = data.run.bind(data) as SqlBotData["run"];
+  data.run = ((operation, args) => {
+    runs.push(operation.name);
+    return run(operation, args);
+  }) as SqlBotData["run"];
+
+  assert.deepEqual((await queryBotData(data, { sql: "SELECT 1 AS one" })).rows, [[1]]);
+  assert.deepEqual(runs, ["query-bot-data"]);
+});
+
 test("persistent queries use the same SqlBotData connection", async (t) => {
-  const data = persistentBotData(t).open("world");
-  installMinecraftKnowledge(data, REGISTRY);
-  recordOneChunk(data, "oak_log");
+  const data = persistentBotData(t, { directory: tmpfsDirectory() }).open("world");
+  await installMinecraftKnowledge(data, REGISTRY);
+  await recordOneChunk(data, "oak_log");
 
   assert.deepEqual((await queryBotData(data, { sql: "SELECT material FROM frontier_chunk_materials" })).rows, [
     ["oak_log"],
@@ -70,7 +84,7 @@ test("persistent queries use the same SqlBotData connection", async (t) => {
 
 test("enforces statement, result, read-only, and pre-execution cancellation boundaries", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
-  installMinecraftKnowledge(data, REGISTRY);
+  await installMinecraftKnowledge(data, REGISTRY);
 
   for (const invalidNumber of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.throws(() => queryBotDataCellSchema.parse(invalidNumber), String(invalidNumber));
@@ -114,7 +128,7 @@ test("enforces statement, result, read-only, and pre-execution cancellation boun
 
 test("queries bot_status and joins with frontier chunks to calculate distances", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
-  recordOneChunk(data, "oak_log");
+  await recordOneChunk(data, "oak_log");
   updateBotStatus(data, {
     botId: "bot1",
     dimension: "minecraft:overworld",
@@ -153,6 +167,6 @@ test("queries bot_status and joins with frontier chunks to calculate distances",
   assert.deepEqual(query.rows, [[1, 2, 35.8]]);
 });
 
-function recordOneChunk(data: SqlBotData, material: string): void {
-  recordChunk(data, { dimension: "minecraft:overworld", chunkX: 1, chunkZ: 2, materials: [material] });
+async function recordOneChunk(data: SqlBotData, material: string): Promise<void> {
+  await recordChunk(data, { dimension: "minecraft:overworld", chunkX: 1, chunkZ: 2, materials: [material] });
 }

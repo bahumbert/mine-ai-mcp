@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { STILL, facing, gapStep, movementStep, stepUpStep } from "../../test-support/navigation.js";
+import { facing, gapStep, movementStep, snap, stepUpStep } from "../../test-support/navigation.js";
 import { stoppingDistance } from "../../world/player-physics.js";
 import type { PlannedStep } from "../movements/movement.js";
 import type { Position3 } from "../world/world.js";
@@ -11,8 +11,7 @@ import {
   createMovementController,
 } from "./movement-controller.js";
 
-/** Every fixture here walks along +x unless it says otherwise. */
-const yaw = facing(1, 0);
+/** The two ways a movement ends: continuous passes through its node, settled stops on it. */
 const CONTINUOUS: MovementExecution = { end: "continuous" };
 const SETTLED: MovementExecution = { end: "settled" };
 /** The shipped water rise. Only a fixture about sinking beneath a ceiling names another. */
@@ -27,11 +26,6 @@ test("submerged arrival waits for a held depth band and seabed arrival waits for
   for (let tick = 0; tick < 3; tick++) assert.equal(controller.advance(landed).kind, "running");
   assert.equal(controller.advance(landed).kind, "arrived");
 });
-
-/** A physics snapshot. Anything unnamed is a still, dry, grounded body facing +x. */
-function snap(fields: Partial<MovementSnapshot> & { position: Position3 }): MovementSnapshot {
-  return { velocity: STILL, onGround: true, isInWater: false, climbing: false, yaw, ...fields };
-}
 
 /** Standing `projected` blocks along the run from the takeoff cell's centre, carrying `speed`. */
 function gapSnapshot(projected: number, speed: number): MovementSnapshot {
@@ -443,6 +437,63 @@ test("a continuous step-up brakes inherited speed and hands off only after landi
   assert.equal(controller.advance({ ...airborne, onGround: true }).kind, "arrived");
 });
 
+test("a chained step-up holds forward, and sprint everywhere but on its jump tick", () => {
+  const carried: MovementExecution = { end: "continuous", carry: true };
+  const controller = control(
+    stepUpStep("chained-step-up", 0, 1),
+    snap({ position: { x: 0.5, y: 63, z: 0.5 }, velocity: { x: 0.28, y: 0, z: 0 } }),
+    carried,
+  );
+
+  assert.equal(controller.initialControls.forward, true);
+  assert.equal(controller.initialControls.jump, true);
+  assert.equal(controller.initialControls.sprint, false, "a sprinting takeoff pushes the body into the tread's face");
+  const airborne = running(controller.advance(flight(1.0, 63.6, 0.28, 0.2)));
+  assert.equal(airborne.controls.sprint, true);
+  assert.equal(airborne.controls.forward, true);
+  const atCentre = running(controller.advance(flight(1.46, 64, 0.28, 0)));
+  assert.equal(atCentre.controls.forward, false, "forward is released within 0.08 of the tread centre");
+  assert.equal(atCentre.controls.sprint, true);
+});
+
+test("a constrained carried step-up jumps only once aligned", () => {
+  const step = stepUpStep("constrained-chained", 0, 1);
+  const constrained: MovementExecution = { end: "continuous", carry: true, stepUpHeadBonkClear: false };
+  const misaligned = snap({ position: { x: 0, y: 63, z: 0.8 }, velocity: { x: 0.28, y: 0, z: 0 } });
+  const controller = control(step, misaligned, constrained);
+
+  assert.equal(controller.initialControls.sprint, true);
+  assert.equal(controller.initialControls.jump, false);
+  const aligned = running(
+    controller.advance(snap({ position: { x: 0.4, y: 63, z: 0.6 }, velocity: { x: 0.28, y: 0, z: 0 } })),
+  );
+  assert.equal(aligned.controls.sprint, false, "the jump tick does not sprint");
+  assert.equal(aligned.controls.jump, true);
+});
+
+test("a cancelled carried step-up brakes instead of holding sprint", () => {
+  const start = snap({ position: { x: 0.9, y: 63.2, z: 0.5 }, velocity: { x: 0.3, y: 0.2, z: 0 }, onGround: false });
+  const controller = control(stepUpStep("cancelled-chained", 0, 1), start, { end: "continuous", carry: true });
+  assert.equal(controller.cancel(start), "settling");
+  const braking = running(controller.advance(start));
+  assert.equal(braking.controls.sprint, false);
+  assert.equal(braking.controls.forward, false);
+});
+
+test("a step-up beside a wall ceiling jumps from the cell entry while centred in its lane", () => {
+  const step = stepUpStep("wall-beside", 0, 1);
+  const beside: MovementExecution = { end: "continuous", stepUpHeadBonkClear: true, stepUpSideCeiling: true };
+  const entering = (z: number, vz = 0) =>
+    snap({ position: { x: 0.15, y: 63, z }, velocity: { x: 0.28, y: 0, z: vz } });
+
+  assert.equal(control(step, entering(0.55, 0.02), beside).initialControls.jump, true, "a run-up needs the whole cell to rise");
+  assert.equal(control(step, entering(0.8), beside).initialControls.jump, false, "off the lane the body can touch the wall");
+  assert.equal(control(step, entering(0.5, 0.12), beside).initialControls.jump, false, "drifting sideways towards it");
+  // The footprint grows 0.3 each side and the rise takes several ticks: a body 0.18 off the line, or still drifting 0.08, can reach the wall.
+  assert.equal(control(step, entering(0.68), beside).initialControls.jump, false, "near the lane's edge");
+  assert.equal(control(step, entering(0.5, 0.08), beside).initialControls.jump, false, "a drift that carries it across during the rise");
+});
+
 test("a constrained step-up waits for Baritone's alignment before jumping", () => {
   const step = stepUpStep("head-bonk-step-up", 0, 1);
   const start = snap({ position: { x: 0, y: 63, z: 0.5 }, velocity: { x: 0.2, y: 0, z: 0 } });
@@ -576,27 +627,30 @@ test("a drop with no safe runout settles before handing momentum into a turn", (
   assert.equal(controller.advance({ ...landing, velocity: { x: 0.01, y: 0, z: 0 } }).kind, "arrived");
 });
 
-test("an overshot step-up strafes back over its tread without turning its head", () => {
-  const step = stepUpStep("overshot-step-up", -1, -2);
-  const heading = facing(-1, 0);
-  const start = {
-    ...snap({ position: { x: -0.5, y: 63, z: 0.5 }, velocity: { x: -0.3, y: 0, z: 0 } }),
-    yaw: heading,
-  };
-  const controller = control(step, start, CONTINUOUS);
-  // Airborne 0.4 past the tread centre at -1.5 and still drifting away from it.
-  const overshot: MovementSnapshot = {
-    ...start,
-    position: { x: -1.9, y: 64, z: 0.5 },
-    velocity: { x: -0.1, y: 0, z: 0 },
-    onGround: false,
-  };
-  const correction = running(controller.advance(overshot));
-  assert.equal(correction.controls.back, true, "push against the held heading instead of turning to face the centre");
-  assert.equal(correction.controls.forward, false);
-  assert.equal(correction.steeringTarget, undefined, "a centre behind the body is not a heading");
-  // On the ground the cell is the arrival; there is nothing to walk back to.
-  assert.equal(controller.advance({ ...overshot, velocity: { x: -0.04, y: 0, z: 0 }, onGround: true }).kind, "arrived");
+test("an overshot step-up, carrying its sprint or not, strafes back over its tread without turning its head", () => {
+  for (const execution of [CONTINUOUS, { ...CONTINUOUS, carry: true }]) {
+    const step = stepUpStep("overshot-step-up", -1, -2);
+    const heading = facing(-1, 0);
+    const start = {
+      ...snap({ position: { x: -0.5, y: 63, z: 0.5 }, velocity: { x: -0.3, y: 0, z: 0 } }),
+      yaw: heading,
+    };
+    const controller = control(step, start, execution);
+    // Airborne 0.4 past the tread centre at -1.5 and still drifting away from it.
+    const overshot: MovementSnapshot = {
+      ...start,
+      position: { x: -1.9, y: 64, z: 0.5 },
+      velocity: { x: -0.1, y: 0, z: 0 },
+      onGround: false,
+    };
+    const correction = running(controller.advance(overshot));
+    assert.equal(correction.controls.back, true, "push against the held heading instead of turning to face the centre");
+    assert.equal(correction.controls.forward, false);
+    assert.equal(correction.controls.sprint, false, "no sprint while correcting an overshoot");
+    assert.equal(correction.steeringTarget, undefined, "a centre behind the body is not a heading");
+    // On the ground the cell is the arrival; there is nothing to walk back to.
+    assert.equal(controller.advance({ ...overshot, velocity: { x: -0.04, y: 0, z: 0 }, onGround: true }).kind, "arrived");
+  }
 });
 
 test("a grounded step-up rearms jump once before declaring a stall", () => {

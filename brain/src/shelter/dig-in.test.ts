@@ -157,7 +157,7 @@ test("dawn right after entry into an open column: she climbs out", async () => {
     r.runtime.succeedEffects.navigate = (input) => { navigate(input); if (input.range === 0) dawn = true; };
     const result = await clock.settle(digShelterFlow(r.context), 100, 20);
     assert.equal(r.calls("dig").length, 0);
-    assert.deepEqual(r.walks().at(-1), { x, y: top, z: 0, range: 1 });
+    assert.deepEqual(r.walks().at(-1), { x, y: top, z: 0, range: 1, open_own_plots: true });
     assert.match(detailOf(result), /climbed out/u);
     assert.equal(result.status, "done", detailOf(result));
   }
@@ -220,7 +220,7 @@ test("a night from tools only roofs with dug dirt, waits and climbs out", async 
   assert.deepEqual(order, ["place", "onHole"], "onHole after the roof step, never before it");
   assert.deepEqual(hole, { x: 0, y: 64, z: 0, depth: 3, roofed: true });
   assert.deepEqual(calls("dig").map((dig) => dig.y), [63, 62, 61, 63]);
-  assert.deepEqual(runtime.submitted.at(-1), { tool: "navigate", input: { x: 0, y: 64, z: 0, range: 1 } });
+  assert.deepEqual(runtime.submitted.at(-1), { tool: "navigate", input: { x: 0, y: 64, z: 0, range: 1, open_own_plots: true } });
   assert.match(detailOf(result), /roofed with dirt at 0 61 0.*climbed out/u);
   assert.equal(runtime.snapshot.position.y, 64);
   assert.equal(calls("control").length, 0, "a bot over its hole never steps in");
@@ -286,7 +286,7 @@ const SLICE_MS = 15_000;
 const DAY_AT_MS = 150_000;
 const STILL_AIR = "[RAW_ACTION_FAILED] Server processed placement, but block at 0 63 0 is still air";
 const FLOOR_WALK = { x: 0, y: 61, z: 0, range: 0 };
-const CLIMB_WALK = { x: 0, y: 64, z: 0, range: 1 };
+const CLIMB_WALK = { x: 0, y: 64, z: 0, range: 1, open_own_plots: true };
 
 interface RetryRow {
   readonly name: string;

@@ -27,7 +27,7 @@
 import type { ResolvedGoal } from "../goals/goal.js";
 import type { PlannedStep, RoutePlan } from "../movements/movement.js";
 import type { ClosestNodeEvidence, SearchLimitEvidence } from "../orchestration/outcome.js";
-import type { PartialRouteCheckpoint, SearchLimits, SearchEvidence } from "./search-result.js";
+import { type PartialRouteCheckpoint, type SearchLimits, type SearchEvidence, SearchRefusals } from "./search-result.js";
 import { lavaWatchCells, routeLavaDependencies } from "../world/lava-watch.js";
 import { blockKey, packKey, type NavigationObservation, type WorldView } from "../world/world.js";
 import { breakRemovesEdgeSupport } from "../world/body-support.js";
@@ -359,7 +359,7 @@ export class IncrementalSearch {
   #computeMs = 0;
   #outsideRadius: number | null = null;
   #cancelled = false;
-  #refusedDrop: import("../movements/catalogue.js").RefusedDrop | undefined;
+  readonly #refusals = new SearchRefusals();
   /** Set the first time a timeout finds nothing worth walking, so that checkpoint is reported once. */
   #unavailablePartialRouteReported = false;
   /** Selected nodes `attemptSegment` refused, with what selected them: the refusal is read from the node, so it stays until the search ends. */
@@ -370,7 +370,7 @@ export class IncrementalSearch {
   constructor(options: SearchOptions) {
     const region = options.observedStart && startWaterRegion(options.context.world, options.context.policy, options.start.node.feet);
     this.#context = { ...options.context, ...(region && region.size ? { startWater: region } : {}),
-      refusedDrop: (drop) => { if (!this.#refusedDrop || drop.damage < this.#refusedDrop.damage) this.#refusedDrop = drop; } };
+      refusedDrop: this.#refusals.refusedDrop, refusedFarmland: this.#refusals.refusedFarmland };
     this.#options = { ...options, context: this.#context };
     this.#now = options.now ?? performance.now.bind(performance);
     // Goals report ticks, the same unit as costs, so nothing is converted here.
@@ -653,7 +653,7 @@ export class IncrementalSearch {
     return {
       queued: this.#open.size, visited: this.#visited, farthestVisited: this.#farthestVisited, generated: this.#generated,
       slices: this.#slices, computeMs: this.#computeMs,
-      ...(this.#refusedDrop && { refusedDrop: this.#refusedDrop }),
+      ...this.#refusals.evidence(),
     };
   }
   #noteFarthest(node: number): void {

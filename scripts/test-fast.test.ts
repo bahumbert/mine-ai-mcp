@@ -225,6 +225,9 @@ test("summaryLines: two green shards are ok, with the summary line", () => {
   expect(result.lines[0]).toMatch(
     /^test:fast: \d+ tests, \d+ pass, 0 fail, \d+ skip in [\d.]+ s \(2 shards, slowest [\d.]+ s, load [\d.]+\)$/u,
   );
+  // a names argument sets the label and the unit of the parts (check --wide's summary)
+  const named = summaryLines([shard(0, 2, green)], 1000, 1, false, undefined, [], { label: "check", unit: "parts" });
+  expect(named.lines[0]).toMatch(/^check: 3 tests, 2 pass, 0 fail, 1 skip in [\d.]+ s \(1 parts, slowest [\d.]+ s, load [\d.]+\)$/u);
 });
 
 test("summaryLines: a shard that exits 1 with a failed case is not ok and names the case", () => {

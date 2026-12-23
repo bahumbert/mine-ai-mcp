@@ -1,9 +1,10 @@
 // Claims read from signs beside doors: stored with their sign, kept in memory for the bot that reads them.
-import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { sameOwner } from "../world/protected-regions.js";
+import { sameOwner } from "../world/plots.js";
 import type { SignClaim } from "../world/sign-claim.js";
-import { forgetSign, guardedSignWrite, signKey, signWriteCount, writeSignRow, type SignObservation, type SignPosition } from "./sign-observations.js";
+import { observedWriteGuardOf } from "./observed-write.js";
+import { dataVersionOp, listClaimsOp, readSignMemoryOp, recordSignAndClaimOp, type SignMemoryRows } from "./operations/places.js";
+import { forgetSign, guardedSignWrite, signWriteArgs, signWriteCount, type SignObservation, type SignPosition } from "./sign-observations.js";
 import type { SqlBotData } from "./sql-bot-data.js";
 
 export interface StoredSign {
@@ -31,36 +32,22 @@ export function isOwnClaim(claim: Pick<StoredClaim, "owner" | "placedBy">, botId
   return sameOwner(claim.owner, botId) || claim.placedBy === botId;
 }
 
-function writeClaimRow(database: DatabaseSync, sign: SignObservation, claim: SignClaim | null, at: Date): void {
-  const key = signKey(sign.dimension, sign.position);
-  if (claim === null) {
-    database.prepare("DELETE FROM observed_claims WHERE sign_key = ?").run(key);
-    return;
-  }
-  // A recomputed claim keeps when it was first seen; a new owner line is a new claim.
-  database.prepare(`
-    INSERT INTO observed_claims (sign_key, dimension, owner, kind, pending, min_x, min_y, min_z, max_x, max_y, max_z,
-      door_x, door_y, door_z, claimed_at, checked_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (sign_key) DO UPDATE SET
-      claimed_at = CASE WHEN owner = excluded.owner THEN claimed_at ELSE excluded.claimed_at END,
-      dimension = excluded.dimension, owner = excluded.owner, kind = excluded.kind, pending = excluded.pending,
-      min_x = excluded.min_x, min_y = excluded.min_y, min_z = excluded.min_z,
-      max_x = excluded.max_x, max_y = excluded.max_y, max_z = excluded.max_z,
-      door_x = excluded.door_x, door_y = excluded.door_y, door_z = excluded.door_z, checked_at = excluded.checked_at
-  `).run(key, sign.dimension, claim.owner, claim.kind, claim.pending ? 1 : 0,
-    claim.min.x, claim.min.y, claim.min.z, claim.max.x, claim.max.y, claim.max.z,
-    claim.door?.x ?? null, claim.door?.y ?? null, claim.door?.z ?? null, at.toISOString(), at.toISOString());
-}
+const corner = (cell: { readonly x: number; readonly y: number; readonly z: number }) => ({ x: cell.x, y: cell.y, z: cell.z });
 
 /**
- * Write a seen sign and its claim (or the claim's removal, `claim` null) in one transaction, so a crash leaves both
- * or neither. The sign row is written as `observeSign` writes it; failures are logged, never thrown.
+ * Write a seen sign and its claim (or the claim's removal, `claim` null) in one transaction of the store
+ * (`recordSignAndClaimOp`), so a crash leaves both or neither. The sign row is written as `observeSign` writes it. The
+ * sign is checked on this call; the write is posted, and failures are logged, never thrown.
  */
 export function recordSignAndClaim(data: SqlBotData, sign: SignObservation, claim: SignClaim | null, at: Date): void {
-  guardedSignWrite(data, "recordSignAndClaim", (database) => {
-    writeSignRow(database, sign, null, at);
-    writeClaimRow(database, sign, claim, at);
+  guardedSignWrite(data, () => {
+    const args = signWriteArgs(sign, null, at);
+    // Plain data for the store: a claim's corners may be vectors.
+    const stored = claim === null ? null : {
+      owner: claim.owner, kind: claim.kind, pending: claim.pending,
+      min: corner(claim.min), max: corner(claim.max), door: claim.door === null ? null : corner(claim.door),
+    };
+    return data.run(recordSignAndClaimOp, { ...args, claim: stored });
   });
 }
 
@@ -126,22 +113,8 @@ function parseClaim(row: Record<string, unknown>): StoredClaim {
 }
 
 /** Every stored claim with its sign's cell and placer, in sign key order. */
-export function listClaims(data: SqlBotData): StoredClaim[] {
-  return data.read(`
-    SELECT claim.dimension, claim.owner, claim.kind, claim.pending, claim.min_x, claim.min_y, claim.min_z,
-      claim.max_x, claim.max_y, claim.max_z, claim.door_x, claim.door_y, claim.door_z, claim.claimed_at,
-      claim.checked_at, sign.block_x, sign.block_y, sign.block_z, sign.placed_by_bot_id
-    FROM observed_claims AS claim JOIN observed_signs AS sign USING (sign_key)
-    ORDER BY claim.sign_key
-  `).map(parseClaim);
-}
-
-function listSigns(data: SqlBotData): StoredSign[] {
-  return data.read(`
-    SELECT sign_key, dimension, block_x, block_y, block_z, block_name, front_json, back_json, placed_by_bot_id,
-      observed_at
-    FROM observed_signs ORDER BY sign_key
-  `).map(parseSign);
+export async function listClaims(data: SqlBotData): Promise<StoredClaim[]> {
+  return (await data.run(listClaimsOp, undefined)).map(parseClaim);
 }
 
 const insideBox = (claim: StoredClaim, x: number, y: number, z: number) =>
@@ -150,8 +123,11 @@ const insideBox = (claim: StoredClaim, x: number, y: number, z: number) =>
 /**
  * One bot's signs and claims, kept in memory: the watch compares every scan against them and keep-off asks about
  * claims for each target it weighs, far too often for a query. Reloaded after its own writes, and on `refresh()` when
- * the rows may have changed: another connection committed (hosts sharing one file, `--bot-data-scope shared`), as
- * `ProtectedRegionStore`, or another sign writer of this store did (read_signs, place_sign).
+ * the rows may have changed: another connection committed (hosts sharing one file, `--bot-data-scope shared`), or
+ * another sign writer of this store did (read_signs, place_sign).
+ *
+ * The rows are read on the store (the event loop never waits on SQLite): a load is asked for, and the memory shows the
+ * rows as they were until its answer comes. `settled()` waits for the loads asked so far.
  */
 export class SignMemory {
   readonly #data: SqlBotData;
@@ -159,26 +135,49 @@ export class SignMemory {
   #signs: ReadonlyMap<string, StoredSign> = new Map();
   #claims: readonly StoredClaim[] = [];
   #others: readonly StoredClaim[] = [];
-  /** `#readVersion()` when the rows were loaded. */
-  #loadedVersion: string;
+  /** `signWriteCount` when the last load was asked: this store's sign writes the rows hold. */
+  #loadedWrites = NOT_LOADED;
+  /** `PRAGMA data_version` of the rows loaded: it moves only when another connection commits. */
+  #loadedDataVersion: number | null = null;
+  /** The last load asked for. */
+  #loads: Promise<void> = Promise.resolve();
   /** Nested `batch` calls running: their writes wait for one reload at the end. */
   #batchDepth = 0;
   #batchWrote = false;
 
-  /** `botId`: the reading bot's username, which decides which claims are its own. */
+  /** `botId`: the reading bot's username, which decides which claims are its own. The first load starts here: `settled()` waits for it. */
   constructor(data: SqlBotData, botId: string) {
     this.#data = data;
     this.#botId = botId;
-    this.#loadedVersion = this.#readVersion();
-    this.#load();
+    void this.#startLoad();
   }
 
-  /** Reloads when the rows may have changed since the last load; true when it did. */
-  refresh(): boolean {
-    const version = this.#readVersion();
-    if (version === this.#loadedVersion) return false;
-    this.#loadedVersion = version;
-    this.#load();
+  /** Resolves once every load asked for so far has answered (the first one, and the reload after each write). */
+  async settled(): Promise<void> {
+    let awaited: Promise<void>;
+    do {
+      awaited = this.#loads;
+      await awaited;
+    } while (awaited !== this.#loads);
+  }
+
+  /**
+   * Reloads when the rows may have changed since the last load; true when it did. A failed check is logged with the
+   * loads' failures and answers false: the rows stay as they were.
+   */
+  async refresh(): Promise<boolean> {
+    await this.settled();
+    let changed = signWriteCount(this.#data) !== this.#loadedWrites;
+    if (!changed) {
+      try {
+        changed = (await this.#data.run(dataVersionOp, undefined)) !== this.#loadedDataVersion;
+      } catch (error) {
+        observedWriteGuardOf(this.#data, "sign-memory")(() => { throw error; });
+        return false;
+      }
+    }
+    if (!changed) return false;
+    await this.#startLoad();
     return true;
   }
 
@@ -254,21 +253,40 @@ export class SignMemory {
       this.#batchWrote = true;
       return;
     }
-    this.#loadedVersion = this.#readVersion();
-    this.#load();
+    void this.#startLoad();
   }
 
   /**
-   * `PRAGMA data_version` moves only when another connection commits; this connection's sign writes are counted apart
-   * (`signWriteCount`). Read before each load, so a write landing between the two is seen at the next `refresh()`.
+   * Asks the store for the rows; they replace the memory's when the answer comes. The store runs its calls in order, so
+   * the answer holds every sign write posted before this call (the count is taken first), and the answers of two loads
+   * come in the order they were asked: the memory ends on the later one. A failed load is logged once per message
+   * (never thrown: it runs outside any action), the rows stay as they were, and the next `refresh()` asks again.
    */
-  #readVersion(): string {
-    return `${String(this.#data.read("PRAGMA data_version")[0]?.data_version)}|${signWriteCount(this.#data)}`;
+  #startLoad(): Promise<void> {
+    const asked = signWriteCount(this.#data);
+    this.#loadedWrites = asked;
+    const guard = observedWriteGuardOf(this.#data, "sign-memory");
+    const load = this.#data.run(readSignMemoryOp, undefined).then(
+      (rows) => {
+        this.#apply(rows);
+        guard(() => {});
+      },
+      (error: unknown) => {
+        if (this.#loadedWrites === asked) this.#loadedWrites = NOT_LOADED;
+        guard(() => { throw error; });
+      },
+    );
+    this.#loads = load;
+    return load;
   }
 
-  #load(): void {
-    this.#signs = new Map(listSigns(this.#data).map((sign) => [sign.key, sign]));
-    this.#claims = Object.freeze(listClaims(this.#data));
+  #apply(rows: SignMemoryRows): void {
+    this.#loadedDataVersion = rows.dataVersion;
+    this.#signs = new Map(rows.signs.map(parseSign).map((sign) => [sign.key, sign]));
+    this.#claims = Object.freeze(rows.claims.map(parseClaim));
     this.#others = Object.freeze(this.#claims.filter((claim) => !isOwnClaim(claim, this.#botId)));
   }
 }
+
+/** No load has answered for the writes counted: any count differs from it. */
+const NOT_LOADED = -1;

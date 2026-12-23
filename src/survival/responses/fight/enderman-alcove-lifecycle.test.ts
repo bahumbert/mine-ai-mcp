@@ -21,6 +21,7 @@ import { knockbackFrom } from "../../../test-support/fake-bot/fake-bot-combat-ru
 import { personalRespawnObservation } from "../../../actions/portal-entry/respawn-knowledge.js";
 import { caveReader } from "../../../world/cave.js";
 import { PHYSICS_TICK_WALL_MS } from "../../../utils/physics-ticks.js";
+import { huntEvidenceSchema } from "../../../actions/hunt-mob/contract.js";
 import { FoeMarks } from "../../state/foe-marks.js";
 /**
  * How far the clock runs after the runtime closed (plan 2026-12-06-survival-test-speed T3, measured with planted faults
@@ -85,7 +86,7 @@ async function startHunt(h: Alcove, quarry: Vec3, neutral: boolean, asynchronous
   const action = runtime.actions.find(candidate => candidate.name === "collect_mob_drop")!;
   // Exercise the intended kit below the hunt's admission margin (T2 merge repair, 2026-11-28).
   const input = { mob_name: "enderman", drop_name: "ender_pearl", allow_below_margin: true };
-  const admission = asynchronous ? runtime.asyncActions.submit(action, input, { submission_id: "alcove" }, 1) : null;
+  const admission = asynchronous ? await runtime.asyncActions.submit(action, input, { submission_id: "alcove" }, 1) : null;
   if (admission) assert.equal(admission.state, "accepted");
   const running = admission?.state === "accepted"
     ? runtime.asyncActions.wait(admission.actionId, 120_000).then(result => { assert.equal(result.state, "settled"); return result.state === "settled" ? result.output : null; })
@@ -198,7 +199,7 @@ async function cancelUnderReflex(h: Alcove, hunt: Hunt) {
   h.combat.burn.igniteFor(100);
   h.combat.setHealth(2);
   await witness(h, () => hunt.runtime.status().survival.owner.current === "fire_reflex", "survival body claim");
-  hunt.runtime.asyncActions.cancel(hunt.actionId!, "cancel while survival holds");
+  await hunt.runtime.asyncActions.cancel(hunt.actionId!, "cancel while survival holds");
   assert.equal(hunt.runtime.status().survival.owner.current, "fire_reflex");
   assert.equal(hunt.runtime.status().activeAction?.action, "fire_reflex");
   h.combat.burn.extinguish();
@@ -211,7 +212,7 @@ async function stimulate(h: Alcove, hunt: Hunt, stage: string, exit: Exit) {
   if (exit === "hidden" || exit === "contact") await assertHoldReleased(h, hunt, exit);
   if (exit === "recovery") await assertRecoveryEndsHold(h, hunt);
   if (exit === "caller" || holdOnlyExits.some(only => only === exit)) hunt.cancel.abort();
-  if (exit === "active") hunt.runtime.asyncActions.cancel(hunt.actionId!, "test cancellation");
+  if (exit === "active") await hunt.runtime.asyncActions.cancel(hunt.actionId!, "test cancellation");
   if (exit === "completion") h.combat.kill(hunt.target.id);
   if (exit === "death") h.combat.hurtBot(100, null);
   if (exit === "stopped") h.server.stop();
@@ -225,6 +226,17 @@ async function stimulate(h: Alcove, hunt: Hunt, stage: string, exit: Exit) {
   if (exit === "impulse") { await takeOverWithImpulse(h, hunt); hunt.cancel.abort(); }
   if (exit === "reflex") await cancelUnderReflex(h, hunt);
 }
+/**
+ * A hunt that carried nothing answers `failed`, struck or not (`partial` is a counted gain: spec D2b of plan
+ * 2026-12-20-goal-met-reads-done, `hunt-mob.ts` `stoppedResult`). The evidence says which hunt this case was.
+ */
+function assertCarriedNothing(result: { status: string }, struck: boolean) {
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  const hunt = "hunt" in result ? huntEvidenceSchema.parse(result.hunt) : null;
+  assert.ok(hunt, `a hunt answer carries its evidence: ${JSON.stringify(result)}`);
+  assert.equal(hunt.gained, 0, "nothing carried");
+  assert.equal(hunt.attacks > 0, struck, `the strike count tells the stage: ${hunt.attacks} attacks`);
+}
 /** One settlement, released body and a real next `navigate` from wherever the ending left the bot. */
 async function assertEndedAndReleased(h: Alcove, hunt: Hunt, stage: string, exit: Exit, age: number) {
   const output = await h.clock.settle(hunt.running, 120_000);
@@ -234,12 +246,12 @@ async function assertEndedAndReleased(h: Alcove, hunt: Hunt, stage: string, exit
     assert.ok(interrupted, JSON.stringify(output.result));
   if (exit === "completion") assert.equal(output.result.status, "succeeded", JSON.stringify(output.result));
   if (exit === "exhaustion" && stage !== "hold") {
-    assert.equal(output.result.status, "partial", JSON.stringify(output.result));
+    assertCarriedNothing(output.result, true);
     assert.ok(h.bot.time.age - age >= 280, "unchanged 300-tick no-damage window");
   }
   if (exit === "stopped") {
-    // A hunt that never struck answers `failed`; the stopped server's wall backstop still walks the held bot home.
-    assert.equal(output.result.status, stage === "hold" ? "failed" : "partial");
+    // A hunt that carried nothing answers `failed`, struck (out, return) or not (hold); the stopped server's wall backstop still walks the held bot home.
+    assertCarriedNothing(output.result, stage !== "hold");
     assert.equal(h.bot.time.age, age);
     if (stage === "hold") assert.ok(atHome(h), `a stopped server leaves the held bot under the roof: ${h.bot.entity.position}`);
     h.server.resume();
@@ -277,7 +289,7 @@ for (const rate of [20, 10]) for (const { stage, exit } of cases) {
       await assertEndedAndReleased(h, hunt, stage, exit, age);
     } finally {
       hunt.cancel.abort();
-      if (hunt.actionId) hunt.runtime.asyncActions.cancel(hunt.actionId, "test cleanup");
+      if (hunt.actionId) await hunt.runtime.asyncActions.cancel(hunt.actionId, "test cleanup");
       await h.clock.settle(hunt.runtime.close(), 120_000);
     }
     assert.equal(h.clock.pendingGlobalTimers(), 0, "no deadline outlives the close");

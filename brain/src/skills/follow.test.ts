@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { skillUsage, stepSchema } from "../actions.ts";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import type { ShelterHole } from "../memory.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, steppedClocks } from "../testing.ts";
+import { come, follow } from "./follow.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 test("go_to_player explains an unseen online or offline player without navigating", async () => {
@@ -54,6 +56,26 @@ test("a followed player lost from sight inside an order says the give-up reason 
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: null }] };
   for (let i = 0; i < 8; i++) await clock.advance(750);
   assert.deepEqual(await following, { status: "failed", detail: "lost sight of Tom: Tom is online but too far away for you to know where they are: go_to a place you know, or give the order up saying why: Steve hears your reason" });
+});
+
+// The remembered hole (plan 2026-12-22-level6-leftovers-runtime T6): a walk that starts in it opens the bot's own plot.
+const HOLE: ShelterHole = { x: 0, y: 64, z: 0, depth: 3, roofed: true, at: "2026-12-22T10:00:00.000Z" };
+
+test("follow and come from the remembered hole open the bot's own plot; a walk from outside sends no field", async () => {
+  for (const [start, expected] of [[{ x: 0.5, y: 63, z: 0.5 }, true], [{ x: -5.5, y: 64, z: 0.5 }, undefined]] as const) {
+    for (const leg of ["follow", "come"] as const) {
+      const controller = new AbortController();
+      const runtime = new FakeRuntime();
+      runtime.snapshot = { ...runtime.snapshot, position: { ...start }, players: [{ username: "Tom", position: { x: 8, y: 64, z: 0 } }] };
+      runtime.succeedEffects.navigate = () => controller.abort();
+      const context = contextFor(runtime, { shelter: () => HOLE, signal: controller.signal });
+      if (leg === "follow") await follow(context, "Tom", 3);
+      else await come(context, "Tom");
+      const walk = runtime.submitted.find((call) => call.tool === "navigate");
+      assert.ok(walk, `${leg} from ${JSON.stringify(start)} sent a navigate`);
+      assert.equal(walk.input.open_own_plots, expected, `${leg} from ${JSON.stringify(start)}`);
+    }
+  }
 });
 
 test("the follow line names the minutes field and the 5-minute default it uses without it", () => {
@@ -106,4 +128,32 @@ test("a follow that holds beside its player polls again when the mocked clock pa
   assert.equal(status.mock.callCount(), 2);
   controller.abort();
   assert.deepEqual(await following, { status: "stopped" });
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 6c: `come` (go_to_player) answers by the navigate answer, read before the stop; a partial
+// navigate is a portal tool loss (`portal-entry.ts:184`): part done, never failed.
+function comingTom(runtime: FakeRuntime, signal?: AbortSignal) {
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: { x: 5, y: 64, z: 0 } }] };
+  return runStep({ skill: "go_to_player", player: "Tom" }, contextFor(runtime, signal === undefined ? {} : { signal }));
+}
+
+test("come reads the answer of its navigate before the stop: reached, part done, failed; a stop before the answer stays stopped", async () => {
+  const reached = new FakeRuntime();
+  const reachedController = new AbortController();
+  reached.succeedEffects.navigate = () => reachedController.abort();
+  assert.deepEqual(await comingTom(reached, reachedController.signal), { status: "done", detail: "reached Tom" });
+
+  const part = new FakeRuntime();
+  const partController = new AbortController();
+  part.failNext.navigate = { status: "partial", error: "[TOOL_LOST] The pickaxe broke in the portal.", effect: () => partController.abort() };
+  assert.deepEqual(await comingTom(part, partController.signal), { status: "done", partly: true, detail: "part done: [TOOL_LOST] The pickaxe broke in the portal." });
+
+  const failed = new FakeRuntime();
+  failed.failNext.navigate = { status: "failed", error: "[NO_PATH] no path" };
+  assert.deepEqual(await comingTom(failed), { status: "failed", detail: "[NO_PATH] no path" });
+
+  const before = new FakeRuntime();
+  const beforeController = new AbortController();
+  before.failNext.navigate = { status: "failed", error: "cancelled by caller", effect: () => beforeController.abort() };
+  assert.deepEqual(await comingTom(before, beforeController.signal), { status: "stopped" });
 });

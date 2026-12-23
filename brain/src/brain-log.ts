@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Activity } from "./activities.ts";
-import type { ActivityChance } from "./activity-draw.ts";
+import type { ActivityChance, FeelingMultipliers } from "./activity-draw.ts";
 import type { ChatTurn } from "./chat-model.ts";
 import type { ConversationKind, EndReason, PlannedLength } from "./conversation/state.ts";
 import type { FinishedMade, MessageType, ObjectiveEnd, Place, Route } from "./mind.ts";
@@ -13,7 +13,7 @@ import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { StepCaves } from "./cave-evidence.ts";
 import type { Boldness } from "./persona.ts";
-import type { LightOutcome } from "./skills.ts";
+import type { ExploreOutcome, LightOutcome } from "./skills.ts";
 import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
 
 /**
@@ -41,7 +41,7 @@ export interface ModelCall {
   readonly model: string;
   /** The whole call, the time held by the brain's model queue included. */
   readonly ms: number;
-  /** Of `ms`, the time the attempts waited for a model slot (spec 2026-10-19); absent when the queue holds nothing. */
+  /** Of `ms`, the time the attempts waited for a model slot (`ModelQueue`, spec 2026-10-19), the rounds' waits summed; absent when the queue holds nothing or the slots are unknown. */
   readonly waitMs?: number;
   /** The turns sent, repair round included. */
   readonly turns: readonly ChatTurn[];
@@ -57,6 +57,10 @@ export interface ModelCall {
   readonly budget?: PromptBudgetUse;
   /** The first turn's condition line; absent for narrate calls and older logs. */
   readonly condition?: string;
+  /** The situation event the call decides, when a work call is raised by one; absent otherwise. */
+  readonly event?: string;
+  /** The repair and send-back rounds of the call, with each send-back's reason id, in round order; absent when there were none. */
+  readonly rounds?: { readonly repairs: number; readonly sendBacks: number; readonly reasons: readonly string[] };
   /** The decision read from the last reply, or why none could be. */
   readonly result?: unknown;
   readonly error?: string;
@@ -91,6 +95,8 @@ export type BrainEvent =
     /** For its own objectives: the two activities drawn, and the chances of the likeliest five. */
     readonly drawn?: readonly Activity[];
     readonly chances?: readonly ActivityChance[];
+    readonly eligible?: readonly Activity[];
+    readonly multipliers?: FeelingMultipliers;
     readonly caring?: readonly { readonly kind: import("./caring.ts").CaringKind; readonly weighted: number; readonly shown: boolean; readonly item?: string }[];
   }
   | {
@@ -102,12 +108,18 @@ export type BrainEvent =
     readonly thought: string;
     readonly outcome: "done" | "failed" | "interrupted";
     readonly detail: string;
+    /** A `done` step that got part of what it was asked (plan 2026-12-20-goal-met-reads-done): the monitor shows it as part done. */
+    readonly partly?: true;
+    /** A `done` step that only answered (`SkillResult` `told`): no step done. A get_items fetched nothing; an explore named a kept place without walking, or stopped on its way for an animal. */
+    readonly told?: true;
     /** The part a done result did when the job goes on (a stage, a tile, a farm left empty); absent otherwise (plan 2026-12-10-order-completion-a1 T6c). */
     readonly goesOn?: string;
     readonly ms: number;
     readonly caves?: StepCaves;
     /** What a `light_zone` step found after its call (spec 2026-12-11-l6-light-at-home D4); absent for any other step and for a refusal before the read. */
     readonly light?: LightOutcome;
+    /** What an `explore` step looked for and whether it found it, as data (spec 2026-12-16-l6-explore-enough D1); absent for any other step and for a refusal before the first leg. */
+    readonly explored?: ExploreOutcome;
     /** The kind of work the step was (spec 2026-10-03-specialisations-preferences); null for errands. */
     readonly activity?: Activity | null;
     /** How its time divided between activities: its walking is travelling, a phase another activity (spec 2026-10-04). */
@@ -172,9 +184,11 @@ export type BrainEvent =
     readonly kind: "persona";
     readonly name: string;
     readonly boldness?: Boldness;
+    /** Whether the persona's family-safe chat rule is on (absent in journals written before the setting). */
+    readonly chatSafety?: boolean;
     readonly stance: string;
     readonly goal: string | null;
-    readonly preferences: Readonly<Record<"loves" | "likes" | "dislikes" | "hates", Activity>> | null;
+    readonly preferences: Readonly<Partial<Record<"loves" | "likes" | "dislikes" | "hates", readonly Activity[]>>> | null;
     /** Whose word may make it give away most of what it carries, release an area or give up its house (`*`: anybody's, in a persona built in a test only). */
     readonly trusted: readonly string[];
   };

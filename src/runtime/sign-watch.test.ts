@@ -8,6 +8,7 @@ import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
 import type { FakeCell } from "../test-support/fake-bot/fake-world.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { observeSign, recordOwnSign, signKey, type SqlBotData } from "../bot-data/index.js";
+import { readSignMemoryOp } from "../bot-data/operations/places.js";
 import { SignMemory } from "../bot-data/sign-claims.js";
 import type { SignObservation } from "../bot-data/sign-observations.js";
 import type { SignClaim } from "../world/sign-claim.js";
@@ -45,6 +46,11 @@ interface Watched {
   /** Listeners on `event` beyond the ones the bot had before the watch was attached. */
   readonly added: (event: string) => number;
   putSign(cell: Vec3, front: readonly string[]): void;
+  /**
+   * One scan with the memory's awaited loads on each side: the rows are read on the store, so the memory shows a write
+   * (the scan's own, or another writer's such as read_signs) once its reload has answered (`SignMemory.settled`).
+   */
+  scan(): Promise<ReturnType<ReturnType<typeof attachSignWatch>["scanNow"]>>;
   moveBy(dx: number): void;
   signs(): { key: string; front: string }[];
   claims(): { key: string; owner: string; kind: string; pending: number }[];
@@ -69,6 +75,12 @@ function watched(t: TestContext, options: Partial<FakeBotOptions> & { settings?:
   };
   return {
     harness, data, memory, watch, logs, wall, mono, added, putSign,
+    scan: async () => {
+      await memory.refresh();
+      const report = watch.scanNow();
+      await memory.settled();
+      return report;
+    },
     moveBy: (dx) => { harness.bot.entity.position = harness.bot.entity.position.offset(dx, 0, 0); },
     signs: () => data.read("SELECT sign_key AS key, front_json AS front FROM observed_signs ORDER BY sign_key") as { key: string; front: string }[],
     claims: () => data.read("SELECT sign_key AS key, owner, kind, pending FROM observed_claims ORDER BY sign_key") as { key: string; owner: string; kind: string; pending: number }[],
@@ -180,10 +192,10 @@ test("a seated bot scans on body ticks", async (t) => {
   assert.equal(w.signs().length, 1, "the seated pace ran the scan");
 });
 
-test("a new sign is written with its claim", (t) => {
+test("a new sign is written with its claim", async (t) => {
   const w = watched(t);
   w.putSign(SIGN, ["Tom", "keep out", "", ""]);
-  const report = w.watch.scanNow();
+  const report = (await w.scan());
   assert.deepEqual({ read: report.read, written: report.written, forgotten: report.forgotten, claims: report.claims }, { read: 1, written: 1, forgotten: 0, claims: 1 });
   assert.deepEqual(w.signs(), [{ key: key(SIGN), front: JSON.stringify(["Tom", "keep out", "", ""]) }]);
   assert.deepEqual(w.claims(), [{ key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 }]);
@@ -191,17 +203,17 @@ test("a new sign is written with its claim", (t) => {
   assert.equal(w.memory.sign(key(SIGN))?.observedAt, START.toISOString(), "observed_at is the watch's wall clock");
 });
 
-test("an unchanged sign is not rewritten before refreshMinutes", (t) => {
+test("an unchanged sign is not rewritten before refreshMinutes", async (t) => {
   const w = watched(t);
   w.putSign(SIGN, ["Tom", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   w.wall.at = minutes(5);
-  assert.equal(w.watch.scanNow().written, 0, "5 minutes: unchanged, kept");
+  assert.equal((await w.scan()).written, 0, "5 minutes: unchanged, kept");
   assert.equal(w.memory.claims()[0]?.checkedAt, START.toISOString());
   w.wall.at = minutes(10);
-  assert.equal(w.watch.scanNow().written, 0, "exactly 10 minutes is not older than refreshMinutes (spec D4)");
+  assert.equal((await w.scan()).written, 0, "exactly 10 minutes is not older than refreshMinutes (spec D4)");
   w.wall.at = new Date(minutes(10).getTime() + 1);
-  assert.equal(w.watch.scanNow().written, 1, "1 ms past 10 minutes: written again");
+  assert.equal((await w.scan()).written, 1, "1 ms past 10 minutes: written again");
   assert.equal(w.memory.claims()[0]?.checkedAt, new Date(minutes(10).getTime() + 1).toISOString(), "the claim recomputed");
   assert.equal(w.memory.claims()[0]?.claimedAt, START.toISOString());
 });
@@ -211,7 +223,7 @@ function readSignsWrites(w: Watched, front: readonly string[], at: Date): void {
   observeSign(w.data, { dimension: "overworld", position: SIGN, block: "oak_sign", front, back: BLANK }, at);
 }
 
-test("a changed line is written at the next sighting: a new owner moves the claim, an erased one drops it, read_signs first or not", (t) => {
+test("a changed line is written at the next sighting: a new owner moves the claim, an erased one drops it, read_signs first or not", async (t) => {
   // Each row: Tom's sign rewritten to `front`; whether read_signs wrote the row before the watch's scan; the owners after.
   const rows: readonly [front: readonly string[], readSignsFirst: boolean, owners: readonly string[]][] = [
     [["Tom", "welcome", "", ""], false, ["Tom"]],
@@ -224,11 +236,11 @@ test("a changed line is written at the next sighting: a new owner moves the clai
     const why = `${JSON.stringify(front)}${readSignsFirst ? " after read_signs" : ""}`;
     const w = watched(t);
     w.putSign(SIGN, ["Tom", "", "", ""]);
-    w.watch.scanNow();
+    (await w.scan());
     w.putSign(SIGN, front);
     if (readSignsFirst) readSignsWrites(w, front, minutes(1));
     w.wall.at = minutes(2);
-    const report = w.watch.scanNow();
+    const report = (await w.scan());
     assert.equal(report.written, 1, why);
     assert.deepEqual(w.signs().map((row) => row.front), [JSON.stringify(front)], why);
     assert.deepEqual(w.claims().map((claim) => claim.owner), owners, why);
@@ -236,26 +248,26 @@ test("a changed line is written at the next sighting: a new owner moves the clai
   }
 });
 
-test("a read_signs sighting since the claim's check gets the claim recomputed, so it never puts off the refresh", (t) => {
+test("a read_signs sighting since the claim's check gets the claim recomputed, so it never puts off the refresh", async (t) => {
   const w = watched(t);
   w.putSign(SIGN, ["Tom", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   w.harness.world.setCell(new Vec3(2, 2, 2), "air");
   w.wall.at = minutes(1);
-  w.watch.scanNow();
+  (await w.scan());
   assert.equal(w.claims()[0]?.kind, "structure", "unchanged, no other writer: the claim waits for its refresh");
   readSignsWrites(w, ["Tom", "", "", ""], minutes(9));
   w.wall.at = minutes(9.5);
-  w.watch.scanNow();
+  (await w.scan());
   assert.equal(w.claims()[0]?.kind, "area", "the row was written after the claim's check: recomputed, the room now open");
 });
 
-test("the cap reads the nearest 16 of 40 signs", (t) => {
+test("the cap reads the nearest 16 of 40 signs", async (t) => {
   // 40 signs in a row from 2 to 41 blocks east of the bot (x 12..51): a 64-block distance holds them all, so only the cap cuts.
   const w = watched(t, { settings: { ...DEFAULT_SIGN_SETTINGS, scanDistance: 64 } });
   for (let i = 0; i < 40; i++) w.putSign(new Vec3(12 + i, 1, -10), [`Owner${i}`, "", "", ""]);
   const started = performance.now();
-  const report = w.watch.scanNow();
+  const report = (await w.scan());
   const realMs = performance.now() - started;
   assert.equal(report.read, 16);
   assert.equal(report.written, 16);
@@ -264,30 +276,32 @@ test("the cap reads the nearest 16 of 40 signs", (t) => {
   t.diagnostic(`scan of 40 signs (16 read and written, fake world): ${realMs.toFixed(1)} ms real`);
 });
 
-test("a scan reloads the memory once, however many signs it writes", (t) => {
+test("a scan reloads the memory once, however many signs it writes", async (t) => {
   const w = watched(t);
   for (let i = 0; i < 5; i++) w.putSign(new Vec3(12 + i, 1, -10), [`Owner${i}`, "", "", ""]);
+  await w.memory.settled();
+  // The memory's rows are one store operation now (`readSignMemoryOp`), as `sign-claims.test.ts` counts them.
   let loads = 0;
-  const read = w.data.read.bind(w.data);
-  t.mock.method(w.data, "read", (sql: string, ...parameters: never[]) => {
-    if (/FROM observed_signs ORDER BY/u.test(sql)) loads += 1;
-    return read(sql, ...parameters);
-  });
-  assert.equal(w.watch.scanNow().written, 5);
+  const run = w.data.run.bind(w.data);
+  t.mock.method(w.data, "run", ((operation, args) => {
+    if (operation.name === readSignMemoryOp.name) loads += 1;
+    return run(operation, args);
+  }) as SqlBotData["run"]);
+  assert.equal((await w.scan()).written, 5);
   assert.equal(loads, 1);
 });
 
-test("an unknown reading is never written", (t) => {
+test("an unknown reading is never written", async (t) => {
   const w = watched(t);
   w.harness.world.setCell(SIGN, "oak_sign"); // no block entity yet: the text is unknown
-  const report = w.watch.scanNow();
+  const report = (await w.scan());
   assert.equal(report.read, 0);
   assert.equal(w.signs().length, 0);
   w.putSign(SIGN, ["Tom", "", "", ""]);
-  assert.equal(w.watch.scanNow().written, 1, "the same cell, its text known: written");
+  assert.equal((await w.scan()).written, 1, "the same cell, its text known: written");
 });
 
-test("a sign seen gone is forgotten, with its claim when it made one", (t) => {
+test("a sign seen gone is forgotten, with its claim when it made one", async (t) => {
   // Each row: the sign's cell and lines, and the claims it made before it went.
   const rows: readonly [cell: Vec3, front: readonly string[], claims: number][] = [
     [SIGN, ["Tom", "", "", ""], 1],
@@ -296,28 +310,28 @@ test("a sign seen gone is forgotten, with its claim when it made one", (t) => {
   for (const [cell, front, claims] of rows) {
     const w = watched(t);
     w.putSign(cell, front);
-    w.watch.scanNow();
+    (await w.scan());
     assert.deepEqual([w.signs().length, w.claims().length], [1, claims], JSON.stringify(front));
     w.harness.world.setCell(cell, "air");
-    assert.equal(w.watch.scanNow().forgotten, 1);
+    assert.equal((await w.scan()).forgotten, 1);
     assert.deepEqual([w.signs(), w.claims()], [[], []]);
   }
 });
 
-test("a remembered sign past the cap is still judged when its cell is loaded", (t) => {
+test("a remembered sign past the cap is still judged when its cell is loaded", async (t) => {
   const w = watched(t, { settings: { ...DEFAULT_SIGN_SETTINGS, scanCap: 1 } });
   const far = new Vec3(14, 1, -10);
   w.putSign(far, ["Tom", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   w.putSign(new Vec3(11, 1, -10), ["Ann", "", "", ""]);
   w.harness.world.setCell(far, "air");
-  const report = w.watch.scanNow();
+  const report = (await w.scan());
   assert.equal(report.read, 1, "the cap reads only the nearer sign");
   assert.equal(report.forgotten, 1, "the remembered one, gone, is forgotten");
   assert.deepEqual(w.signs().map((row) => row.key), [key(new Vec3(11, 1, -10))]);
 });
 
-test("an unloaded remembered sign is kept", (t) => {
+test("an unloaded remembered sign is kept", async (t) => {
   const w = watched(t, { loadedColumns: [[0, -1]] });
   // Remembered in chunk (-1, -1), which the server has not sent.
   const unloaded = new Vec3(-5, 1, -5);
@@ -327,69 +341,69 @@ test("an unloaded remembered sign is kept", (t) => {
   const gone = new Vec3(12, 1, -12);
   w.memory.record({ ...sign, position: gone }, null, START);
   assert.equal(w.harness.bot.blockAt(unloaded), null);
-  assert.equal(w.watch.scanNow().forgotten, 1, "only the loaded one is forgotten");
+  assert.equal((await w.scan()).forgotten, 1, "only the loaded one is forgotten");
   assert.deepEqual(w.signs().map((row) => row.key), [key(unloaded)]);
 });
 
-test("a door removed drops the claim and keeps the sign", (t) => {
+test("a door removed drops the claim and keeps the sign", async (t) => {
   const w = watched(t);
   w.putSign(SIGN, ["Tom", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   w.harness.world.setCell(new Vec3(0, 1, 0), "air");
   w.harness.world.setCell(new Vec3(0, 2, 0), "air");
-  w.watch.scanNow();
+  (await w.scan());
   assert.equal(w.signs().length, 1);
   assert.deepEqual(w.claims(), []);
 });
 
-test("a door added later gives the claim at the next sighting", (t) => {
+test("a door added later gives the claim at the next sighting", async (t) => {
   const w = watched(t, { cells: { "0,1,0": "oak_planks", "0,2,0": "oak_planks" } });
   w.putSign(SIGN, ["Tom", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   assert.deepEqual(w.claims(), [], "no door: no claim");
   for (const [cell, block] of Object.entries(door(0, 1, 0))) {
     const [x, y, z] = cell.split(",").map(Number) as [number, number, number];
     w.harness.world.setCell(new Vec3(x, y, z), block);
   }
-  w.watch.scanNow();
+  (await w.scan());
   assert.deepEqual(w.claims(), [{ key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 }]);
 });
 
-test("walls removed turn the claim into an area at the refresh", (t) => {
+test("walls removed turn the claim into an area at the refresh", async (t) => {
   const w = watched(t);
   w.putSign(SIGN, ["Tom", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   w.harness.world.setCell(new Vec3(2, 2, 2), "air");
-  w.watch.scanNow();
+  (await w.scan());
   assert.equal(w.claims()[0]?.kind, "structure", "before the refresh the claim stands");
   w.wall.at = minutes(11);
-  w.watch.scanNow();
+  (await w.scan());
   assert.equal(w.claims()[0]?.kind, "area");
 });
 
-test("a pending claim is recomputed at the next sighting", (t) => {
+test("a pending claim is recomputed at the next sighting", async (t) => {
   // Chunk (-1, 0) holds the house's west part: unsent, the fill cannot close the room.
   const w = watched(t, { loadedColumns: [[0, 0], [0, -1]] });
   w.putSign(SIGN, ["Tom", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   assert.deepEqual(w.claims(), [{ key: key(SIGN), owner: "Tom", kind: "area", pending: 1 }]);
   w.harness.world.setCell(new Vec3(-2, 1, 1), "oak_planks"); // the server sends the chunk
-  w.watch.scanNow();
+  (await w.scan());
   assert.deepEqual(w.claims(), [{ key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 }]);
 });
 
-test("own claims are stored and left out of others()", (t) => {
+test("own claims are stored and left out of others()", async (t) => {
   const w = watched(t);
   const own = new Vec3(-1, 1, -1);
   w.putSign(SIGN, [w.harness.bot.username.toLowerCase(), "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   assert.equal(w.claims().length, 1, "stored");
   assert.deepEqual(w.memory.others("overworld"), [], "named for this bot: its own");
   // A sign the bot placed, naming Tom (spec Open choice 2: own).
   w.putSign(own, ["Tom", "", "", ""]);
   recordOwnSign(w.data, w.harness.bot.username, { dimension: "overworld", position: own, block: "oak_sign", front: ["Tom", "", "", ""], back: BLANK });
-  w.memory.refresh();
-  w.watch.scanNow();
+  await w.memory.refresh();
+  (await w.scan());
   assert.equal(w.claims().length, 2);
   assert.deepEqual(w.memory.others("overworld"), [], "placed by this bot: its own");
 });
@@ -415,7 +429,7 @@ test("a scan that throws is logged and the next one runs", async (t) => {
   assert.equal(w.signs().length, 1, "the next scan wrote the sign");
 });
 
-test("a scan over 50 ms is logged, at most once per minute", (t) => {
+test("a scan over 50 ms is logged, at most once per minute", async (t) => {
   const w = watched(t);
   w.putSign(SIGN, ["Tom", "", "", ""]);
   const SLOW_LINE = "[sign-watch] scan took 60 ms (1 signs, 1 claims)";
@@ -430,20 +444,20 @@ test("a scan over 50 ms is logged, at most once per minute", (t) => {
   for (const [start, end, logged, why] of rows) {
     const readings = [start, end];
     Object.defineProperty(w.mono, "ms", { get: () => readings.shift(), configurable: true });
-    w.watch.scanNow();
+    (await w.scan());
     assert.equal(w.logs.length, logged, why);
   }
   assert.deepEqual(w.logs, [SLOW_LINE, SLOW_LINE]);
 });
 
-test("dimension change: rows keep theirs, scans read the new one", (t) => {
+test("dimension change: rows keep theirs, scans read the new one", async (t) => {
   const w = watched(t);
   // Remembered in the overworld where the nether now has no sign: never judged from the nether.
   const remembered = new Vec3(12, 1, -12);
   w.memory.record({ dimension: "overworld", position: remembered, block: "oak_sign", front: ["Tom", "", "", ""], back: BLANK }, null, START);
   w.harness.bot.game.dimension = "the_nether";
   w.putSign(SIGN, ["Ann", "", "", ""]);
-  w.watch.scanNow();
+  (await w.scan());
   assert.deepEqual(w.signs().map((row) => row.key).sort(), [key(SIGN, "the_nether"), key(remembered)].sort());
   assert.deepEqual(w.memory.others("the_nether").map((claim) => claim.owner), ["Ann"]);
 });

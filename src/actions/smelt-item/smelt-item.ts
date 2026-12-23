@@ -1,7 +1,7 @@
 import { smeltCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { createMovements, nearGoal, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import type { ObserveRequest, RequestEvidence } from "../../session/request.js";
 import { carriedCount, settledNow, settleInventoryCount, settleInventoryMinimum } from "../../world/inventory-count.js";
@@ -9,8 +9,9 @@ import { startOwnPlacement } from "../../world/own-placement.js";
 import { cookingTicksOf, fuelCapacity, recipesFor, smeltingData, STANDARD_COOK_TICKS } from "../../world/smelting.js";
 import { SMELTING_STATION } from "../../world/workstations.js";
 import { defineAction, type ActionContext } from "../action.js";
-import { describeNavigation } from "../navigation-result.js";
+import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-sight.js";
 import {
+  abortReasonText,
   formatWorkstation,
   useTemporaryWorkstation,
   workstationOperations,
@@ -43,14 +44,12 @@ import {
   type SmeltEvidence,
 } from "./contract.js";
 
-const FURNACE_REACH = 4.5;
-
 type FurnaceBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 
 export interface SmeltItemDependencies {
   readonly createMovements: typeof createMovements;
   readonly navigate: Navigate;
-  readonly openFurnace: (bot: Bot, block: FurnaceBlock) => Promise<FurnaceWindow>;
+  readonly openFurnace: (bot: Bot, block: FurnaceBlock, signal?: AbortSignal) => Promise<FurnaceWindow>;
   readonly now: () => number;
   readonly pause: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -116,21 +115,12 @@ function evidence(
   };
 }
 
-async function approach(
-  bot: Bot,
-  request: ExistingFurnaceRequest,
-  context: ActionContext,
-  dependencies: SmeltItemDependencies,
-): Promise<string | null> {
-  const target = new Vec3(request.x, request.y, request.z);
-  if (bot.entity.position.distanceTo(target) <= FURNACE_REACH) return null;
-  const route = await dependencies.navigate({
-    movements: dependencies.createMovements(bot),
-    goal: nearGoal(target, 2),
-    signal: context.signal,
-  });
-  return bot.entity.position.distanceTo(target) <= FURNACE_REACH ? null : describeNavigation(route);
+/** Walks the bot to see the furnace when no clear line reaches it from where it stands (a wall on the line). */
+function approach(bot: Bot, request: ExistingFurnaceRequest, context: ActionContext, dependencies: SmeltItemDependencies): Promise<SightApproach> {
+  return approachInSight(bot, new Vec3(request.x, request.y, request.z), sightWalkWith(bot, dependencies, context.signal));
 }
+
+const cellText = (cell: { readonly x: number; readonly y: number; readonly z: number }) => `(${cell.x}, ${cell.y}, ${cell.z})`;
 
 /** What one smelt request has done so far, kept across the attempts a reflex splits it into. */
 interface SmeltProgress {
@@ -180,9 +170,16 @@ function progressEvidence(bot: Bot, request: SmeltItemRequest, progress: SmeltPr
   });
 }
 
-/** An early stop of an attempt: a request that already produced something ends partial, not failed. */
-function stoppedAttempt(bot: Bot, request: SmeltItemRequest, progress: SmeltProgress, error: string): SmeltItemResult {
-  return { status: progress.produced > 0 ? "partial" : "failed", error, smelt: progressEvidence(bot, request, progress) };
+/** A stop of an attempt. The count produced is the goal (owner 2026-12-20): met, the stop is the `afterGoal` of a succeeded; some of it is partial, none failed. */
+function stoppedAttempt(bot: Bot, request: SmeltItemRequest, progress: SmeltProgress, stop: string, smelt = progressEvidence(bot, request, progress)): SmeltItemResult {
+  return progress.produced >= request.count ? { status: "succeeded", smelt, afterGoal: stop } : { status: progress.produced > 0 ? "partial" : "failed", error: stop, smelt };
+}
+
+/** An abort ends an attempt: with the count already produced it answers succeeded, with a short count it throws. */
+function endOnAbort(bot: Bot, request: SmeltItemRequest, progress: SmeltProgress, signal?: AbortSignal): SmeltItemResult | null {
+  if (!signal?.aborted) return null;
+  if (progress.produced < request.count) signal.throwIfAborted();
+  return stoppedAttempt(bot, request, progress, abortReasonText(signal.reason));
 }
 
 function smeltRequestEvidence(request: SmeltItemRequest, progress: SmeltProgress): RequestEvidence {
@@ -267,19 +264,19 @@ async function openRequestedFurnace(
   dependencies: SmeltItemDependencies,
 ): Promise<OpenedFurnace> {
   const stop = (error: string): OpenedFurnace => ({ kind: "stopped", result: stoppedAttempt(bot, request, progress, error) });
-  let routeFailure: string | null;
-  try {
-    routeFailure = await approach(bot, request, context, dependencies);
-  } catch (cause) {
+  const sight = await approach(bot, request, context, dependencies).catch((cause: unknown) => {
     context.signal?.throwIfAborted();
-    routeFailure = cause instanceof Error ? cause.message : String(cause);
-  }
-  if (routeFailure !== null) return stop(smeltItemOutcomes.routeStopped(routeFailure));
+    return { kind: "route_stopped" as const, route: cause instanceof Error ? cause.message : String(cause) };
+  });
+  const furnace = cellText(request);
+  if (sight.kind === "route_stopped") return stop(smeltItemOutcomes.routeStopped(sight.route));
+  if (sight.kind === "not_in_sight") return stop(smeltItemOutcomes.notInSight(furnace, cellText(sight.from)));
+  if (sight.kind === "walk_failed") return stop(smeltItemOutcomes.sightWalkFailed(furnace, cellText(sight.from), sight.route));
   const block = bot.blockAt(new Vec3(request.x, request.y, request.z));
   if (!block) return stop(smeltItemOutcomes.blockUnloaded);
   if (block.name !== SMELTING_STATION) return stop(smeltItemOutcomes.furnaceMissing(block.name));
   try {
-    return { kind: "open", furnace: await dependencies.openFurnace(bot, block) };
+    return { kind: "open", furnace: await dependencies.openFurnace(bot, block, context.signal) };
   } catch (cause) {
     context.signal?.throwIfAborted();
     return stop(smeltItemOutcomes.openFailed(cause));
@@ -443,7 +440,7 @@ async function settleAttempt(
       : cook.verdict === "safety_timeout"
         ? smeltItemOutcomes.safetyTimeout(produced, request.count, rawRecovered, fuelRecovered, current.cookProgress)
         : cook.executionError || smeltItemOutcomes.executionFailed("Cook completed but furnace contents were not recovered.");
-  return { status: produced > 0 ? "partial" : "failed", error: `${error}${recoveryError}`, smelt: observed };
+  return stoppedAttempt(bot, request, progress, `${error}${recoveryError}`, observed);
 }
 
 type FurnaceReady =
@@ -492,7 +489,8 @@ async function smeltAttempt(
   context: ActionContext,
   dependencies: SmeltItemDependencies,
 ): Promise<SmeltItemResult> {
-  context.signal?.throwIfAborted();
+  const cut = endOnAbort(bot, request, progress, context.signal);
+  if (cut) return cut;
   if (progress.produced >= request.count) return { status: "succeeded", smelt: progressEvidence(bot, request, progress) };
   // Input an earlier attempt left in the furnace only counts as carried once it is taken back (below).
   const early = progress.loadedAt === null ? checkSupplies(bot, request, progress) : null;
@@ -503,8 +501,7 @@ async function smeltAttempt(
   if (prepared.kind === "stopped") return prepared.result;
   const cook = await loadAndCook(bot, prepared.furnace, request, prepared.supplies, progress, context, dependencies);
   const recorded = await recordAttemptOutput(bot, request, progress, cook);
-  context.signal?.throwIfAborted();
-  return settleAttempt(bot, request, progress, cook, recorded, context);
+  return endOnAbort(bot, request, progress, context.signal) ?? settleAttempt(bot, request, progress, cook, recorded, context);
 }
 
 /**

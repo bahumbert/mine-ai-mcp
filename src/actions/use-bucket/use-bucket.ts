@@ -29,9 +29,11 @@ import {
 } from "../../navigation/index.js";
 import { exploreForBlocks } from "../../navigation/processes/mining/block-exploration.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
+import { blockingRegionAt, describeProtectedRegion } from "../../world/protected-regions.js";
 import {
+  HORIZONTAL,
   bucketItem,
-  carriedCount,
+  feedsFarmland,
   isLiquidSource,
   isReplaceableForPlacement,
   observedEyeHeight,
@@ -44,8 +46,10 @@ import {
   type Formed,
   type FormationWatch,
 } from "../../world/index.js";
+import { bucketCounts, carriedByName, type BucketCounts } from "./bucket-counts.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import type { ObserveRequest } from "../../session/request.js";
+import { cellBlockOf, isTilledSoil } from "../tend-crops/farm-body.js";
 import { pourRefusal } from "./pour-guard.js";
 import {
   parseUseBucketRequest,
@@ -110,7 +114,7 @@ function scoopSource(
   liquid: BucketLiquid,
   item: NonNullable<ReturnType<typeof carried>>,
   useItem: typeof useItemAt,
-  options: { readonly signal?: AbortSignal; readonly lifeSaving?: true },
+  options: { readonly signal?: AbortSignal; readonly lifeSaving?: true; readonly onSent?: () => void },
 ): Promise<ItemUseResult> {
   return useItem(bot, {
     item,
@@ -122,6 +126,7 @@ function scoopSource(
       lifeSaving: true as const,
     }),
     signal: options.signal,
+    ...(options.onSent && { onSent: options.onSent }),
   });
 }
 
@@ -213,6 +218,8 @@ interface BucketProgress {
   target: Vec3 | null;
   targetBefore: string | null;
   readonly heldBefore: string | null;
+  /** The bucket counts when the request began, kept across the attempts a reflex splits it into. */
+  readonly carriedBefore: BucketCounts;
   /** The cells around a pour's cell that were open before the water or lava landed. */
   watch: FormationWatch | null;
   aimedAt?: Vec3;
@@ -232,6 +239,10 @@ function evidence(bot: Bot, progress: BucketProgress): BucketUseEvidence {
     ...(progress.aimedAt && { aimedAt: coordinates(progress.aimedAt.floored()) }),
     heldBefore: progress.heldBefore,
     heldAfter: bot.heldItem?.name ?? null,
+    carried: {
+      before: carriedByName(progress.request.liquid, progress.carriedBefore),
+      after: carriedByName(progress.request.liquid, bucketCounts(bot, progress.request.liquid)),
+    },
     formed: progress.formed,
     used: progress.used,
     ...(progress.explored !== undefined && { explored: progress.explored }),
@@ -267,6 +278,41 @@ function namedCell(
   return feeding ? { target: feeding } : { error: useBucketOutcomes.notASource(request.liquid, block.name) };
 }
 
+/** Whether a source waters farmland: farmland beside it at its own y is a farm, and its water is the farm's upkeep. An unloaded cell counts as not farmland. */
+function sourceFeedsFarmland(bot: Bot, source: Vec3): boolean {
+  return HORIZONTAL.some((side) => {
+    const block = bot.blockAt(source.plus(side));
+    return block !== null && isTilledSoil(cellBlockOf(block, bot.registry));
+  });
+}
+
+/**
+ * The sources a cell-less fill may take: not inside a protected region (the bot's own data) and not a farm's water
+ * (another bot's farm is not in its data, so the block beside the source decides). Refused when none is left.
+ */
+function fillableSources(
+  bot: Bot,
+  liquid: BucketLiquid,
+  search: SourceSearch,
+): { readonly sources: readonly Vec3[] } | { readonly error: string } {
+  const checked = search.sources.map((source) => ({
+    source,
+    region: blockingRegionAt(bot, source),
+    farm: feedsFarmland(liquid) && sourceFeedsFarmland(bot, source),
+  }));
+  const sources = checked.filter(({ region, farm }) => region === null && !farm).map(({ source }) => source);
+  if (sources.length > 0) return { sources };
+  const farmed = checked.find(({ farm }) => farm);
+  const walled = checked.find(({ region, farm }) => region !== null && !farm);
+  if (farmed && walled) {
+    return { error: useBucketOutcomes.protectedOrFarmSources(liquid, describeProtectedRegion(walled.region!), farmed.source, search.explored) };
+  }
+  if (farmed) return { error: useBucketOutcomes.onlyFarmSources(liquid, farmed.source, search.explored) };
+  return {
+    error: useBucketOutcomes.onlyProtectedSources(liquid, describeProtectedRegion(checked[0]!.region!), search.explored),
+  };
+}
+
 type BucketTarget =
   | { readonly kind: "ready"; readonly target: Vec3; readonly explored: boolean }
   | { readonly kind: "failed"; readonly target: Vec3 | null; readonly explored: boolean; readonly error: string };
@@ -294,6 +340,10 @@ async function resolveBucketTarget(
     const named = namedCell(bot, request, namedTarget);
     if ("error" in named) return failed(named.error);
     sources = [named.target];
+  } else if (request.action === "fill") {
+    const fillable = fillableSources(bot, request.liquid, search);
+    if ("error" in fillable) return failed(fillable.error);
+    sources = fillable.sources;
   }
   try {
     if (request.action === "fill") {
@@ -342,15 +392,6 @@ async function aimWithCloserSteps(
   return aim ? { aim } : { error: useBucketOutcomes.noFace };
 }
 
-interface BucketCounts {
-  readonly empty: number;
-  readonly full: number;
-}
-
-function bucketCounts(bot: Bot, liquid: BucketLiquid): BucketCounts {
-  return { empty: carriedCount(bot, bucketItem(liquid, false)), full: carriedCount(bot, bucketItem(liquid, true)) };
-}
-
 /**
  * Whether a pour's cell shows the pour: its liquid in source state, or a block with a collision box that is not what
  * the cell held before (the liquid met the lava there and made a block). A cell is replaceable before any cast, so a
@@ -397,6 +438,12 @@ function refused(error: string): BucketRefusal {
   return { kind: "refused", error };
 }
 
+/** Name only the chosen source: an unchecked alternative may still be available. */
+function protectedSourceRefusal(bot: Bot, target: Vec3, liquid: BucketLiquid): string | null {
+  const region = blockingRegionAt(bot, target);
+  return region ? useBucketOutcomes.chosenSourceProtected(liquid, describeProtectedRegion(region)) : null;
+}
+
 /** Cast the bucket at the cell this attempt resolved; the use itself, not yet confirmed. */
 async function castBucket(
   bot: Bot,
@@ -412,6 +459,19 @@ async function castBucket(
   if (request.action === "fill") {
     if (!isLiquidSource(bot, targetBlock, request.liquid)) {
       return refused(useBucketOutcomes.notASource(request.liquid, targetBlock.name));
+    }
+    if (!request.cell) {
+      const protection = protectedSourceRefusal(bot, target, request.liquid);
+      if (protection) return refused(protection);
+      let sendRefusal: string | null = null;
+      const used = await scoopSource(bot, target, request.liquid, item, dependencies.useItem, {
+        signal: context.signal,
+        onSent: () => {
+          sendRefusal = protectedSourceRefusal(bot, target, request.liquid);
+          if (sendRefusal) throw new Error(sendRefusal);
+        },
+      });
+      return sendRefusal === null ? used : refused(sendRefusal);
     }
     return scoopSource(bot, target, request.liquid, item, dependencies.useItem, { signal: context.signal });
   }
@@ -451,6 +511,7 @@ export function beginUseBucket(
     target: request.cell ? new Vec3(request.cell.x, request.cell.y, request.cell.z) : null,
     targetBefore: null,
     heldBefore: bot.heldItem?.name ?? null,
+    carriedBefore: before,
     watch: null,
     formed: {},
     used: false,
@@ -499,9 +560,13 @@ export function formatUseBucketResult(result: UseBucketResult): string {
     : bucket.action === "fill"
       ? `Filled the bucket with **${bucket.liquid}** from ${target}.`
       : `Poured **${bucket.liquid}** into ${target}.`;
+  const carried = Object.keys(bucket.carried.before).map(
+    (name) => `\`${name}\` ${bucket.carried.before[name]} → ${bucket.carried.after[name]}`,
+  );
   const lines = [
     summary,
     `- Hand: \`${bucket.heldBefore ?? "empty"}\` → \`${bucket.heldAfter ?? "empty"}\` in \`${bucket.dimension}\``,
+    `- Carried since the request began: ${carried.join(", ")}`,
     `- Target: \`${bucket.targetBefore ?? "unloaded"}\` → \`${bucket.targetAfter ?? "unloaded"}\``,
   ];
   if (bucket.aimedAt) lines.push(`- Aimed at: \`${bucket.aimedAt.x}, ${bucket.aimedAt.y}, ${bucket.aimedAt.z}\``);

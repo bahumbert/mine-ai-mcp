@@ -3,12 +3,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
-import type { ItemCount } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { collectRefusal, contextFor, describeCall, GLASS_RECIPES, HOUSE_RECIPES, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
-import { gatherMaterials, stallReason, type GatherContext, type GatherResult } from "./gather-materials.ts";
-import { HostileInterruptions } from "./hostile-interruptions.ts";
+import { gatherMaterials, stallReason, type GatherResult } from "./gather-materials.ts";
+import { calledTools, gather, gathering } from "./gather-fixtures.test.ts";
 import { newKnowledge } from "./how-to-get.ts";
 import { planRound, type Round, type SmeltJob } from "./plan-round.ts";
 
@@ -19,16 +18,6 @@ const HOSTILE = "[HOSTILE_CONTACT] fight response for zombie#1 at 1,64,1 (3.0 bl
 /** How a fetch opens when no oak log is near and no farther place is known. */
 const NO_PLACE_KNOWN = "no oak_log within 64 blocks that you may take, and you know of none farther away outside protected areas: explore for it";
 type Failed = Extract<GatherResult, { readonly status: "failed" }>;
-
-/** A gathering context with its own interruption history and a still clock. */
-function gathering(runtime: FakeRuntime): GatherContext {
-  return { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
-}
-
-/** Gathers `bill` from where the bot stands. */
-function gather(runtime: FakeRuntime, bill: readonly ItemCount[], keep: readonly ItemCount[] = []): Promise<GatherResult> {
-  return gatherMaterials(gathering(runtime), bill, "supplies", runtime.snapshot.position, keep);
-}
 
 /** The result, asserted to be a failure. */
 function asFailed(result: GatherResult): Failed {
@@ -320,7 +309,7 @@ test("the 24-round failure names its last refusal", async () => {
   assert.equal(detail, "still missing 6 gravel after 24 rounds of gathering; last refusal: [COLLECTION_STALLED] stop 24");
 });
 
-test("an own item left unreplaced is the last refusal, and later hostile contacts do not replace it", async () => {
+test("an asked diamond whose near miss follows a lost iron gets the far search, not the restock's 24 rounds; the lost iron is named", async () => {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
   runtime.recipes = { iron_pickaxe: { makes: 1, needs: [{ item: "iron_ingot", count: 3 }, { item: "stick", count: 2 }] } };
@@ -330,17 +319,14 @@ test("an own item left unreplaced is the last refusal, and later hostile contact
   runtime.snapshot = { ...runtime.snapshot, inventory: [
     { name: "iron_ingot", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 }, { name: "furnace", count: 1 },
   ] };
-  let mob = 0;
-  const attack = (): void => {
-    mob += 1;
-    runtime.failNext.collect_block = { error: `[HOSTILE_CONTACT] fight response for zombie#${mob} at 1,64,1 (3.0 blocks)`, effect: attack };
-  };
-  // The pickaxe takes the kept ingots; fetching them again finds nothing near, then every collect is interrupted.
+  // The pickaxe takes the kept ingots; then the diamond has nothing near.
   runtime.succeedEffects.craft_item = () => {
-    runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] No diamond_ore within 64 blocks.", effect: attack };
+    runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] No diamond_ore within 64 blocks." };
   };
   const { detail } = asFailed(await gather(runtime, [{ item: "diamond", count: 30 }], [{ item: "iron_ingot", count: 3 }]));
-  assert.match(detail, /after 24 rounds of gathering; last refusal: no diamond_ore within /u);
+  // Spec l6d-s7 S2: the asked diamond's near miss is its own, not the restock's, so it gets the far search (none farther:
+  // the fetch ends there) instead of 24 rounds of near misses; the iron the pickaxe took is still named as missing.
+  assert.match(detail, /still missing 30 diamond, 3 iron_ingot: no diamond_ore within 64 blocks that you may take, and you know of none farther away/u);
 });
 
 /**
@@ -362,11 +348,6 @@ function ironToolRuntime(carriedItems: FakeRuntime["snapshot"]["inventory"]): Fa
   runtime.succeedEffects.collect_block = () => runtime.addItem("diamond", 1);
   runtime.snapshot = { ...runtime.snapshot, inventory: carriedItems };
   return runtime;
-}
-
-/** The tools the fetch called, in order, without where a craft stood. */
-function calledTools(runtime: FakeRuntime): string[] {
-  return runtime.submitted.map(describeCall).map((call) => call.replace(/ at table$/u, ""));
 }
 
 const IRON_KIT = [{ name: "raw_iron", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 }];

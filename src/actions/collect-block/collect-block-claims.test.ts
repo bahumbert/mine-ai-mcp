@@ -42,11 +42,12 @@ const breakNearestScanned = (harness: FakeHarness): MineRun => async (bot, minin
 };
 
 /** A bot beside Tom's claimed room, with the planks named, reading claims from a `SignMemory` that holds `owner`'s room. */
-function besideClaimedRoom(t: test.TestContext, planks: readonly Vec3[], owner = "Tom", provider = true) {
+async function besideClaimedRoom(t: test.TestContext, planks: readonly Vec3[], owner = "Tom", provider = true) {
   const cells = Object.fromEntries(planks.map((cell) => [`${cell.x},${cell.y},${cell.z}`, "oak_planks"]));
   const harness = createFakeBot({ groundY: 63, cells, position: new Vec3(0.5, 64, 0.5) });
   const memory = new SignMemory(temporaryBotData({ closeAfter: t }), harness.bot.username);
   memory.record(tomSign, tomRoom(owner === "self" ? harness.bot.username : owner), SEEN);
+  await memory.settled(); // the memory's rows are read on the store: the claim shows once its reload has answered
   if (provider) setSignClaimsProvider(harness.bot, () => memory);
   const collect = (input: Record<string, unknown>) =>
     collectBlock(harness.bot, shoreNavigation(harness), parseCollectBlockRequest({ block_name: "oak_planks", ...input }), {}, undefined, breakNearestScanned(harness));
@@ -55,7 +56,7 @@ function besideClaimedRoom(t: test.TestContext, planks: readonly Vec3[], owner =
 }
 
 test("a block inside an others' claim is passed over for one outside", async (t) => {
-  const { collect, blockAt } = besideClaimedRoom(t, [INSIDE, OUTSIDE]);
+  const { collect, blockAt } = await besideClaimedRoom(t, [INSIDE, OUTSIDE]);
   const result = await collect({});
   assert.equal(result.status, "succeeded");
   assert.equal(blockAt(OUTSIDE), "air");
@@ -63,7 +64,7 @@ test("a block inside an others' claim is passed over for one outside", async (t)
 });
 
 test("only claimed blocks: failed, the text names the claim and ignore_claims; the same ask with ignore_claims collects", async (t) => {
-  const { collect, blockAt } = besideClaimedRoom(t, [INSIDE]);
+  const { collect, blockAt } = await besideClaimedRoom(t, [INSIDE]);
   const refused = await collect({});
   assert.equal(refused.status, "failed");
   assert.ok(refused.error?.includes('inside a place claimed by a sign ("Tom")'), refused.error);
@@ -81,7 +82,7 @@ for (const [name, owner, provider, input] of [
   ["no provider: the nearest block is taken as before", "Tom", false, {}],
 ] as const) {
   test(name, async (t) => {
-    const { collect, blockAt } = besideClaimedRoom(t, [INSIDE, OUTSIDE], owner, provider);
+    const { collect, blockAt } = await besideClaimedRoom(t, [INSIDE, OUTSIDE], owner, provider);
     assert.equal((await collect(input)).status, "succeeded");
     assert.deepEqual([blockAt(INSIDE), blockAt(OUTSIDE)], ["air", "oak_planks"]);
   });

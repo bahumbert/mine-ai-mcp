@@ -201,7 +201,7 @@ for (const { name, cells, call, y, cases } of arrivalRows) test(`arrival: ${name
 });
 
 // The live house (plan 2026-12-11-l5-home-record-a1 Task 10): footing 103, the door's feet 104, a bottom slab ridge at 109, five above.
-const NO_STANDABLE = "No standable surface was observed in the destination column.";
+const NO_STANDABLE = "No standable surface was observed in the destination column. Ask for a column a few blocks beside it.";
 const openDoor = oakDoor(true);
 const doorColumn = (extra: Cells = {}) => ({ ...houseDoorColumn(3, 0, 103, { body: openDoor[0], head: openDoor[1], ridge: BOTTOM_SLAB }), ...extra });
 /** The house as a bot's own: a region over it, so the cave rule does not set its door floor aside. */
@@ -221,7 +221,7 @@ for (const [name, cells] of [["a door column", doorColumn()], ["a column inside 
   });
 }
 
-test("a house floor under its ridge outside every region is a cave: refused with the old text, never walked into", async () => {
+test("a house floor under its ridge outside every region is a cave: refused as no standable surface, never walked into", async () => {
   const outside = () => bot(103, doorColumn());
   assert.equal(caveReader(outside().bot).inCave({ x: 3, y: 104, z: 0 }), true, "premise: the cave rule calls the door cell a cave outside a region");
   for (const openFloor of [true, false]) {
@@ -248,7 +248,7 @@ test("outside the overworld the one floor under an unstandable top is the floor,
   assert.match((await walk(end(), {})).error, /NAVIGATION_HEIGHT_REQUIRED.*feet heights: 104\./u);
 });
 
-test("a bottom slab on open stone ground has no floor at all: the old refusal", async () => {
+test("a bottom slab on open stone ground has no floor at all: refused as no standable surface", async () => {
   for (const input of [{ near_y: 64, open_floor: true }, { near_y: 64 }, {}]) assert.equal((await walk(bot(63, { "3,64,0": BOTTOM_SLAB }), input)).error, NO_STANDABLE, JSON.stringify(input));
 });
 

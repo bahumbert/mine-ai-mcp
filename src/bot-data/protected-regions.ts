@@ -1,16 +1,32 @@
 import { z } from "zod";
-import { sameOwner, type BlockCorner, type ProtectedRegion } from "../world/protected-regions.js";
-import type { SqlBotData } from "./sql-bot-data.js";
+import type { BlockCorner, ProtectedRegion } from "../world/protected-regions.js";
+import type { PlotKind } from "../world/plots.js";
+import type { BotDataOperation } from "./bot-data-operations.js";
+import { BotDataWorkerLost } from "./bot-data-worker-lost.js";
+import { dataVersionOp } from "./operations/places.js";
+import { listRegionsOp, protectPlotOp, protectRegionOp, unprotectRegionOp } from "./operations/setup.js";
+import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 
-/** The route check walks every region for each break it prices, so the list stays short. */
-export const MAX_PROTECTED_REGIONS = 64;
 /** A region is one build, not a claim on the map (territories are Phase 5). */
 export const MAX_REGION_SIDE = 64;
 
+/** A box: its corners, its owner and, for a built box, the land of the plot it is in (`land`: that plot's region id). */
 export interface RegionRequest {
   readonly dimension: string;
   readonly min: BlockCorner;
   readonly max: BlockCorner;
+  readonly owner: string;
+  readonly label: string;
+  readonly reason: string;
+  readonly createdBy: string;
+  readonly land?: number;
+}
+
+/** A plot (ADR-035): its kind and centre; its box follows from them (`plotBox`, world/plots.ts). */
+export interface PlotRegionRequest {
+  readonly dimension: string;
+  readonly kind: PlotKind;
+  readonly centre: BlockCorner;
   readonly owner: string;
   readonly label: string;
   readonly reason: string;
@@ -20,6 +36,14 @@ export interface RegionRequest {
 export type ProtectOutcome =
   | { readonly kind: "created" | "existing"; readonly region: ProtectedRegion }
   | { readonly kind: "too_large"; readonly side: number }
+  | { readonly kind: "limit_reached" }
+  | { readonly kind: "built_box_outside_plot"; readonly regionId: number }
+  | { readonly kind: "land_not_plot"; readonly regionId: number };
+
+export type PlotOutcome =
+  | { readonly kind: "created" | "existing"; readonly region: ProtectedRegion }
+  | { readonly kind: "plot_overlap"; readonly region: ProtectedRegion }
+  | { readonly kind: "not_touching"; readonly plotKind: PlotKind }
   | { readonly kind: "limit_reached" };
 
 export type UnprotectOutcome =
@@ -39,114 +63,180 @@ const rowSchema = z.object({
   max_z: z.number().int(),
   owner: z.string().min(1),
   label: z.string().min(1),
+  plot_kind: z.enum(["home", "farm", "pen"]).nullable(),
+  centre_x: z.number().int().nullable(),
+  centre_y: z.number().int().nullable(),
+  centre_z: z.number().int().nullable(),
+  land_id: z.number().int().positive().nullable(),
   created_by_bot_id: z.string().min(1),
 });
 
-/** The columns `parseRegion` reads, for the store's own file and for the read-only reads of the other bots' files. */
-export const PROTECTED_REGION_COLUMNS =
-  "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, created_by_bot_id";
-
-/** A stored row as a region: `peer` when `ownBotId` did not store it. */
-export function parseRegion(row: Record<string, unknown>, ownBotId: string | null): ProtectedRegion {
+/**
+ * A stored row as a region. `ownBotId`: the id this bot's regions carry in `created_by_bot_id`; a row another bot
+ * stored (another host of a shared file, `--bot-data-scope shared`) is a `peer` region. Null: every row of the file is
+ * this bot's own (the default per-bot file has one writer).
+ */
+function parseRegion(row: SqlBotDataRow, ownBotId: string | null): ProtectedRegion {
   const parsed = rowSchema.parse(row);
-  return Object.freeze({
+  const base = {
     regionId: parsed.region_id,
     dimension: parsed.dimension,
     min: { x: parsed.min_x, y: parsed.min_y, z: parsed.min_z },
     max: { x: parsed.max_x, y: parsed.max_y, z: parsed.max_z },
     owner: parsed.owner,
     label: parsed.label,
+    landId: parsed.land_id,
     heldBy: parsed.created_by_bot_id,
-    peer: ownBotId === null || parsed.created_by_bot_id !== ownBotId,
+    peer: ownBotId !== null && parsed.created_by_bot_id !== ownBotId,
+  };
+  if (parsed.plot_kind === null) return Object.freeze(base);
+  if (parsed.centre_x === null || parsed.centre_y === null || parsed.centre_z === null) {
+    throw new Error(`Protected region ${parsed.region_id} is a plot with no centre.`);
+  }
+  return Object.freeze({
+    ...base,
+    plot: Object.freeze({
+      kind: parsed.plot_kind,
+      centre: Object.freeze({ x: parsed.centre_x, y: parsed.centre_y, z: parsed.centre_z }),
+    }),
   });
 }
 
-const sameCorner = (left: BlockCorner, right: BlockCorner) => left.x === right.x && left.y === right.y && left.z === right.z;
+function parseRegions(rows: readonly SqlBotDataRow[], ownBotId: string | null): readonly ProtectedRegion[] {
+  return Object.freeze(rows.map((row) => parseRegion(row, ownBotId)));
+}
 
 /**
  * The bot's protected regions, kept in memory: navigation asks about them for every break it prices, far too often
- * for a query. With the default per-bot data scope each database has one writer (its host), so reloading after each
- * write keeps the copy exact; hosts sharing one database (`--bot-data-scope shared`) see each other's regions at the
- * next `refresh()`, and the ones they stored are `peer` regions here (the other bots' own files: `peer-regions.ts`).
+ * for a query. Each protect, plot and unprotect is one store operation that returns the list it left, so the copy is
+ * exact after every write; `reload()` reads the list again after the store starts over. Hosts sharing one database
+ * (`--bot-data-scope shared`) see each other's regions after a `refresh()`, and the ones another host stored are
+ * `peer` regions here. The regions of the other bots' own files are not this store's: `peer-regions.ts` reads them,
+ * and only when the host shares regions (`--share-regions`, off by default: ADR-035 point 6).
  */
 export class ProtectedRegionStore {
   readonly #data: SqlBotData;
-  readonly #botId: string;
+  readonly #botId: string | null;
   #regions: readonly ProtectedRegion[];
-  /** `PRAGMA data_version` when the list was loaded: it moves only when another connection commits. */
+  /** `PRAGMA data_version` at the last `refresh()` (or at the open). */
   #dataVersion: number;
 
-  /** `botId`: the id this bot's regions carry in `created_by_bot_id`; any other row is a peer's. */
-  constructor(data: SqlBotData, botId: string) {
+  private constructor(data: SqlBotData, botId: string | null, regions: readonly ProtectedRegion[], dataVersion: number) {
     this.#data = data;
     this.#botId = botId;
-    this.#dataVersion = this.#readDataVersion();
-    this.#regions = this.#load();
+    this.#regions = regions;
+    this.#dataVersion = dataVersion;
   }
 
-  /** Reloads when another connection wrote since the last load (hosts sharing a file); true when it did. */
-  refresh(): boolean {
-    const version = this.#readDataVersion();
-    if (version === this.#dataVersion) return false;
-    this.#dataVersion = version;
-    this.#regions = this.#load();
-    return true;
+  /**
+   * Reads the stored regions once; the start-up block awaits it before the first listener. `botId`: the id this bot's
+   * regions carry in `created_by_bot_id`; any other row is a peer's. Left out: every row is this bot's own.
+   */
+  static async open(data: SqlBotData, botId: string | null = null): Promise<ProtectedRegionStore> {
+    const dataVersion = await data.run(dataVersionOp, undefined);
+    return new ProtectedRegionStore(data, botId, parseRegions(await data.run(listRegionsOp, undefined), botId), dataVersion);
   }
 
   list(): readonly ProtectedRegion[] {
     return this.#regions;
   }
 
-  protect(request: RegionRequest, now: Date = new Date()): ProtectOutcome {
-    const side = Math.max(request.max.x - request.min.x, request.max.y - request.min.y, request.max.z - request.min.z) + 1;
-    if (side > MAX_REGION_SIDE) return { kind: "too_large", side };
-    // Protecting a house again on resume, after a restart or twice by mistake changes nothing.
-    const existing = this.#regions.find((region) =>
-      region.dimension === request.dimension && sameOwner(region.owner, request.owner) &&
-      sameCorner(region.min, request.min) && sameCorner(region.max, request.max));
-    if (existing !== undefined) return { kind: "existing", region: existing };
-    if (this.#regions.length >= MAX_PROTECTED_REGIONS) return { kind: "limit_reached" };
-    const regionId = this.#data.transaction((database) => {
-      const row = database.prepare(`
-        INSERT INTO protected_regions
-          (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        RETURNING region_id
-      `).get(
-        request.dimension,
-        request.min.x, request.min.y, request.min.z,
-        request.max.x, request.max.y, request.max.z,
-        request.owner, request.label, request.reason, request.createdBy, now.toISOString(),
-      );
-      if (!row) throw new Error("Protected region insert returned no stored row.");
-      return Number(row.region_id);
-    }, { name: "protectRegion" });
-    this.#regions = this.#load();
+  async protect(request: RegionRequest, now: Date = new Date()): Promise<ProtectOutcome> {
+    const { decision, regions } = await this.#write(protectRegionOp, {
+      request,
+      createdAt: now.toISOString(),
+      maxSide: MAX_REGION_SIDE,
+    });
+    this.#regions = this.#parse(regions);
+    switch (decision.kind) {
+      case "too_large":
+      case "limit_reached":
+      case "built_box_outside_plot":
+      case "land_not_plot":
+        return decision;
+      case "created":
+      case "existing":
+        return { kind: decision.kind, region: this.#stored(decision.regionId) };
+    }
+  }
+
+  async protectPlot(request: PlotRegionRequest, now: Date = new Date()): Promise<PlotOutcome> {
+    const { decision, regions } = await this.#write(protectPlotOp, { request, createdAt: now.toISOString() });
+    this.#regions = this.#parse(regions);
+    switch (decision.kind) {
+      case "limit_reached":
+      case "not_touching":
+        return decision;
+      case "plot_overlap":
+        return { kind: "plot_overlap", region: this.#stored(decision.regionId) };
+      case "created":
+      case "existing":
+        return { kind: decision.kind, region: this.#stored(decision.regionId) };
+    }
+  }
+
+  /** Removes one region of this bot; a region another bot stored stays (`not_held`), and nothing is written for it. */
+  async unprotect(regionId: number): Promise<UnprotectOutcome> {
+    const held = this.#regions.find((stored) => stored.regionId === regionId);
+    if (held?.peer) return { kind: "not_held", region: held };
+    const { region, regions } = await this.#write(unprotectRegionOp, { regionId });
+    this.#regions = this.#parse(regions);
+    return region === null ? { kind: "not_found" } : { kind: "removed", region: parseRegion(region, this.#botId) };
+  }
+
+  /** Reads the stored regions again. */
+  async reload(): Promise<void> {
+    this.#regions = this.#parse(await this.#data.run(listRegionsOp, undefined));
+  }
+
+  /**
+   * Reloads when another connection committed to the file since the last check (hosts sharing one file,
+   * `--bot-data-scope shared`); true when it did. `PRAGMA data_version` never moves for this store's own writes, and
+   * it is read before the list, so a commit landing between the two is seen at the next call.
+   */
+  async refresh(): Promise<boolean> {
+    const version = await this.#data.run(dataVersionOp, undefined);
+    if (version === this.#dataVersion) return false;
+    this.#dataVersion = version;
+    await this.reload();
+    return true;
+  }
+
+  #parse(rows: readonly SqlBotDataRow[]): readonly ProtectedRegion[] {
+    return parseRegions(rows, this.#botId);
+  }
+
+  /**
+   * Runs one change of the list. A change that died with its store worker may have committed, so the list is read again
+   * from the replacement before the caller hears of the loss: the next route and the next call see what is stored.
+   */
+  async #write<A, R>(operation: BotDataOperation<A, R>, args: A): Promise<R> {
+    try {
+      return await this.#data.run(operation, args);
+    } catch (cause) {
+      // A stopped store cannot be read: the list stays as it was.
+      if (cause instanceof BotDataWorkerLost) await this.reload().catch(() => {});
+      throw cause;
+    }
+  }
+
+  #stored(regionId: number): ProtectedRegion {
     const region = this.#regions.find((stored) => stored.regionId === regionId);
     if (region === undefined) throw new Error(`Protected region ${regionId} was not read back.`);
-    return { kind: "created", region };
+    return region;
   }
+}
 
-  /** Removes one region of this bot; a region another bot stored stays (`not_held`). */
-  unprotect(regionId: number): UnprotectOutcome {
-    const region = this.#regions.find((stored) => stored.regionId === regionId);
-    if (region === undefined) return { kind: "not_found" };
-    if (region.peer) return { kind: "not_held", region };
-    this.#data.transaction((database) => {
-      database.prepare("DELETE FROM protected_regions WHERE region_id = ?").run(regionId);
-    }, { name: "unprotectRegion" });
-    this.#regions = this.#load();
-    return { kind: "removed", region };
-  }
+/**
+ * The columns of a read-only read of another bot's file (`peer-regions.ts`): the box, its owner and who stored it. A
+ * peer's region is a plain box here (its plot and land mean nothing outside its own file), and a file written before
+ * lands has no plot columns to read.
+ */
+export const PROTECTED_REGION_COLUMNS =
+  "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, created_by_bot_id, " +
+  "NULL AS plot_kind, NULL AS centre_x, NULL AS centre_y, NULL AS centre_z, NULL AS land_id";
 
-  /** Read before each load, so a write landing between the two is seen at the next `refresh()`. */
-  #readDataVersion(): number {
-    return Number(this.#data.read("PRAGMA data_version")[0]?.data_version);
-  }
-
-  #load(): readonly ProtectedRegion[] {
-    return Object.freeze(this.#data.read(`
-      SELECT ${PROTECTED_REGION_COLUMNS} FROM protected_regions ORDER BY region_id
-    `).map((row) => parseRegion(row, this.#botId)));
-  }
+/** A row of another bot's file as a region: always a `peer`'s. */
+export function parsePeerRegion(row: SqlBotDataRow): ProtectedRegion {
+  return Object.freeze({ ...parseRegion(row, null), peer: true });
 }

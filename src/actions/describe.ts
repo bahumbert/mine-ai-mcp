@@ -36,6 +36,7 @@ import {
  */
 import type { z } from "zod";
 import { VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema } from "./view-item-family/contract.js";
+import { VIEW_ANIMALS, VIEW_ANIMALS_DESCRIPTION, viewAnimalsInputSchema } from "./view-animals/contract.js";
 import { READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema } from "./read-signs/contract.js";
 import { VIEW_PROTECTED_REGIONS, VIEW_PROTECTED_REGIONS_DESCRIPTION, viewProtectedRegionsInputSchema } from "./view-protected-regions/contract.js";
 import { PLACE_SIGN, PLACE_SIGN_DESCRIPTION, placeSignInputSchema } from "./place-sign/contract.js";
@@ -122,6 +123,10 @@ import {
 import { SLEEP, SLEEP_DESCRIPTION, sleepInputSchema } from "./sleep/contract.js";
 import { SMELT_ITEM, SMELT_ITEM_DESCRIPTION, smeltItemInputSchema } from "./smelt-item/contract.js";
 import { USE_BUCKET, USE_BUCKET_DESCRIPTION, useBucketInputSchema } from "./use-bucket/contract.js";
+import { USE_GATE, USE_GATE_DESCRIPTION, useGateInputSchema } from "./use-gate/contract.js";
+import { USE_ON_ANIMALS, USE_ON_ANIMALS_DESCRIPTION, useOnAnimalsInputSchema } from "./use-on-animals/contract.js";
+import { BREED_ANIMALS, BREED_ANIMALS_DESCRIPTION, breedAnimalsInputSchema } from "./breed-animals/contract.js";
+import { LEAD_ANIMALS, LEAD_ANIMALS_DESCRIPTION, leadAnimalsInputSchema } from "./lead-animals/contract.js";
 import {
   USE_CONTAINER,
   USE_CONTAINER_DESCRIPTION,
@@ -222,6 +227,10 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     tool(SMELT_ITEM, SMELT_ITEM_DESCRIPTION, smeltItemInputSchema),
     tool(USE_BUCKET, USE_BUCKET_DESCRIPTION, useBucketInputSchema),
     tool(USE_CONTAINER, USE_CONTAINER_DESCRIPTION, useContainerInputSchema),
+    tool(USE_GATE, USE_GATE_DESCRIPTION, useGateInputSchema),
+    tool(USE_ON_ANIMALS, USE_ON_ANIMALS_DESCRIPTION, useOnAnimalsInputSchema),
+    tool(BREED_ANIMALS, BREED_ANIMALS_DESCRIPTION, breedAnimalsInputSchema),
+    tool(LEAD_ANIMALS, LEAD_ANIMALS_DESCRIPTION, leadAnimalsInputSchema),
     tool(
       VIEW_CRAFTING_REQUIREMENTS,
       VIEW_CRAFTING_REQUIREMENTS_DESCRIPTION,
@@ -229,6 +238,7 @@ export function describeActionTools(): readonly ActionToolDescription[] {
       { foreground: false },
     ),
     tool(VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema, { foreground: false }),
+    tool(VIEW_ANIMALS, VIEW_ANIMALS_DESCRIPTION, viewAnimalsInputSchema, { foreground: false }),
     tool(READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema, { foreground: false }),
     tool(VIEW_PROTECTED_REGIONS, VIEW_PROTECTED_REGIONS_DESCRIPTION, viewProtectedRegionsInputSchema, { foreground: false }),
     tool(VIEW_SMELTING_RECIPES, VIEW_SMELTING_RECIPES_DESCRIPTION, viewSmeltingRecipesInputSchema, { foreground: false }),

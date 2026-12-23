@@ -2,7 +2,8 @@ import { containerCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import type { SqlBotData } from "../../bot-data/index.js";
 import { forgetContainerObservation, recordContainerObservation, type ContainerContent } from "../../bot-data/index.js";
-import { createMovements, nearGoal, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
+import type { Position3 } from "../../navigation/world/world.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
 import { chestOpeningObstruction } from "../../world/chest-clearance.js";
@@ -10,7 +11,8 @@ import { isLocationOwnedContainer } from "../../world/containers.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
-import { describeNavigation } from "../navigation-result.js";
+import { wornSlot } from "../worn-slot.js";
+import { approachInSight, sightWalkWith, type SightApproach } from "../block-in-sight.js";
 import {
   OpenedContainer,
   UseContainerActionError,
@@ -34,8 +36,6 @@ import {
   type UseContainerRequest,
   type UseContainerResult,
 } from "./contract.js";
-
-const CONTAINER_REACH = 4.5;
 
 interface TransferExecution extends RequestedContainerItem {
   readonly available: number;
@@ -194,6 +194,7 @@ function settleTransfers(
   before: readonly ContainerContent[],
   after: readonly ContainerContent[],
   alreadyMoved: readonly number[],
+  wornSlotOf: (item: string) => string | null,
 ): ContainerTransferResult[] {
   return executions.map((execution, index) => {
     const beforeCount = itemCount(before, execution.itemName);
@@ -204,39 +205,44 @@ function settleTransfers(
     const requested = execution.count;
     if (transferred === requested) return { status: "succeeded", item, requested, transferred };
 
+    // A deposit that found none carried: a worn piece is the reason, not a shortage (the bot keeps what it wears).
+    const worn = operation === "deposit" && execution.available === 0 ? wornSlotOf(item) : null;
     const error =
       execution.attempt.kind === "failed"
         ? useContainerOutcomes.transferFailed(operation, execution.attempt.cause)
-        : execution.available < requested
-          ? useContainerOutcomes.unavailable(operation, item, execution.available, requested)
-          : useContainerOutcomes.transferIncomplete(operation, transferred, requested);
+        : worn
+          ? useContainerOutcomes.itemWorn(item, worn)
+          : execution.available < requested
+            ? useContainerOutcomes.unavailable(operation, item, execution.available, requested)
+            : useContainerOutcomes.transferIncomplete(operation, transferred, requested);
     return transferred > 0
       ? { status: "partial", item, requested, transferred, error }
       : { status: "failed", item, requested, transferred: 0, error };
   });
 }
 
-/** Move the container into interaction reach: pathfinder status is not enough, the distance is what counts. */
-async function reachContainer(
+/**
+ * Bring the container into sight: a use needs a clear line from the eye to one of its faces, not just a distance
+ * (`approachInSight`). A route the pathfinder could not finish is a `UseContainerActionError`, as before.
+ */
+function reachContainer(
   bot: Bot,
   position: ReturnType<typeof asVec3>,
   context: ActionContext,
   dependencies: UseContainerDependencies,
-): Promise<void> {
-  if (bot.entity.position.distanceTo(position) <= CONTAINER_REACH) return;
-  const route = await dependencies
-    .navigate({
-      movements: dependencies.createMovements(bot),
-      goal: nearGoal(position, 2),
-      signal: context.signal,
-    })
-    .catch((cause: unknown) => {
+): Promise<SightApproach> {
+  const walk = sightWalkWith(bot, dependencies, context.signal);
+  return approachInSight(bot, position, (goal, options) =>
+    walk(goal, options).catch((cause: unknown) => {
       const reason = cause instanceof Error ? cause.message : String(cause);
       throw new UseContainerActionError(useContainerOutcomes.routeStopped(reason), { cause });
-    });
-  if (bot.entity.position.distanceTo(position) > CONTAINER_REACH) {
-    throw new UseContainerActionError(useContainerOutcomes.routeStopped(describeNavigation(route)));
-  }
+    }),
+  );
+}
+
+/** A standing cell as the outcome texts print it: whole block numbers. */
+function standingCell(at: Position3): Position3 {
+  return { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) };
 }
 
 /** Read the open container, memorize it, and return what was seen. */
@@ -290,7 +296,9 @@ async function transferResult(
   const after = observeAgain();
   context.signal?.throwIfAborted();
 
-  const transfers = settleTransfers(request.operation, execution.items, before.contents, after.contents, alreadyMoved);
+  const transfers = settleTransfers(request.operation, execution.items, before.contents, after.contents, alreadyMoved, (item) =>
+    wornSlot(bot, item),
+  );
   const containerEvidence: ContainerUseEvidence = {
     ...transferTarget,
     ...after,
@@ -379,7 +387,19 @@ async function attemptContainerUse(
   try {
     const itemTypes = resolveItemTypes(bot, request);
     const position = asVec3(request);
-    await reachContainer(bot, position, context, dependencies);
+    const sight = await reachContainer(bot, position, context, dependencies);
+    if (sight.kind === "unloaded") return { status: "failed", error: useContainerOutcomes.blockUnloaded, target: targetValue };
+    if (sight.kind === "route_stopped") {
+      throw new UseContainerActionError(useContainerOutcomes.routeStopped(sight.route));
+    }
+    if (sight.kind === "not_in_sight") {
+      throw new UseContainerActionError(useContainerOutcomes.notInSight(position, standingCell(sight.from)));
+    }
+    if (sight.kind === "walk_failed") {
+      throw new UseContainerActionError(
+        useContainerOutcomes.sightWalkFailed(position, standingCell(sight.from), sight.route),
+      );
+    }
 
     const block = bot.blockAt(position);
     if (!block) return { status: "failed", error: useContainerOutcomes.blockUnloaded, target: targetValue };
@@ -394,7 +414,7 @@ async function attemptContainerUse(
 
     const obstruction = chestOpeningObstruction(bot, block.name, position);
     if (obstruction) return { status: "failed", error: obstruction, target: targetValue };
-    using container = await OpenedContainer.open(bot, block, dependencies.waitTiming);
+    using container = await OpenedContainer.open(bot, block, dependencies.waitTiming, context.signal);
     const observeAgain = () => observeContainer(bot, data, container, block, dependencies);
     const before = observeAgain();
     context.signal?.throwIfAborted();

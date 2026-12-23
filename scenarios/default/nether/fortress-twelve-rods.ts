@@ -87,7 +87,7 @@ export async function runFortressHunt(
   huntSignal.throwIfAborted();
   const hunt = actions.find((action) => action.name === COLLECT_MOB_DROP);
   if (!hunt) throw new Error("Fortress collection requires collect_mob_drop.");
-  const admission = asyncActions.submit(hunt, input, { submission_id: randomUUID() }, 1);
+  const admission = await asyncActions.submit(hunt, input, { submission_id: randomUUID() }, 1);
   if (admission.state === "refused") throw new Error(admission.error);
 
   const { actionId } = admission;
@@ -113,7 +113,7 @@ export async function runFortressHunt(
   } finally {
     bot.off("death", death);
     progress.observeHunt(null);
-    if (active) asyncActions.cancel(actionId, "Fortress trial ended before the hunt settled.");
+    if (active) await asyncActions.cancel(actionId, "Fortress trial ended before the hunt settled.");
   }
 }
 

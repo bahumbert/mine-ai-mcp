@@ -22,6 +22,7 @@ import type { SubmissionSpec, SubmissionSummary } from "./scheduler-types.ts";
 import { startDaemon } from "./daemon.ts";
 import { loadScenarioServerConfig } from "./config.ts";
 import { FakeFactory, freshGameruleReply } from "./fake-servers.ts";
+import { settingsOf } from "../arena/settings.ts";
 
 // check-reads: tests/minecraft/contract/scenarios/air-supply-under-water.yaml, tests/minecraft/templates/**/*.yaml
 const CONTRACT_DIR = fileURLToPath(new URL("../contract/scenarios", import.meta.url));
@@ -244,7 +245,7 @@ test("tick rate is applied before placement and kept scenarios are named", async
       });
       return submit(spec);
     };
-    const text = readFileSync(ONE_FILE, "utf8").replace("../../templates/flat-single-action.yaml", fileURLToPath(new URL("../templates/flat-single-action.yaml", import.meta.url))).replace("cwd: ../..", `cwd: ${dirname(dirname(CONTRACT_DIR))}`);
+    const text = runnableContractText();
     const kept = join(dir, "kept.yaml");
     writeFileSync(kept, text.replace("setup:\n", "setup:\n  - tick rate 2\n"));
     rig.sample();
@@ -261,6 +262,66 @@ test("tick rate is applied before placement and kept scenarios are named", async
     await running.finished;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("an exclusive scene gets the asked rate on its own server", async () => {
+  const { rig, sent, base } = setup();
+  const dir = mkdtempSync(join(tmpdir(), "submission-exclusive-"));
+  try {
+    const submit = rig.scheduler.submit.bind(rig.scheduler);
+    const recorded: { kind: string; key: string; tickRate: number | null }[] = [];
+    rig.scheduler.submit = spec => {
+      for (const entry of spec.entries) recorded.push({ kind: entry.placement.kind, key: entry.placement.key, tickRate: settingsOf(entry.scenario, {}).settings.tickRate });
+      return submit(spec);
+    };
+    const text = runnableContractText();
+    const exclusive = join(dir, "exclusive.yaml");
+    writeFileSync(exclusive, text.replace("tags:\n", "tags:\n  - exclusive\n"));
+    rig.sample();
+    const running = handleSubmit(base, { type: "submit", paths: [exclusive], out: "/tmp/out", repeat: 1, lanes: null, lock: false, env: {}, tickRate: 10 });
+    await rig.until(() => sent.some(m => m.type === "info" && m.text.startsWith("tick rate 10: ")), "rate summary");
+    const info = sent.find(m => m.type === "info" && m.text.startsWith("tick rate 10: "));
+    assert.match(info?.type === "info" ? info.text : "", /1 scenarios at 10 ticks\/s, 0 kept their own/u);
+    await rig.until(() => recorded.length === 1, "own placement");
+    assert.equal(recorded[0]!.kind, "own");
+    assert.match(recorded[0]!.key, /"tickRate":10/u);
+    assert.equal(recorded[0]!.tickRate, 10);
+    await sampleUntilRunning(rig, 1);
+    await rig.drain();
+    await running.finished;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an exclusive scene at 20 ticks after one at 10 gets an own placement with its own key", async () => {
+  const { rig, base } = setup();
+  const dir = mkdtempSync(join(tmpdir(), "submission-exclusive-next-"));
+  try {
+    const submit = rig.scheduler.submit.bind(rig.scheduler);
+    const recorded: { key: string; tickRate: number | null }[] = [];
+    rig.scheduler.submit = spec => {
+      for (const entry of spec.entries) recorded.push({ key: entry.placement.key, tickRate: settingsOf(entry.scenario, {}).settings.tickRate });
+      return submit(spec);
+    };
+    const exclusive = join(dir, "exclusive.yaml");
+    writeFileSync(exclusive, runnableContractText().replace("tags:\n", "tags:\n  - exclusive\n"));
+    rig.sample();
+    const first = handleSubmit(base, { type: "submit", paths: [exclusive], out: "/tmp/out", repeat: 1, lanes: null, lock: false, env: {}, tickRate: 10 });
+    await rig.until(() => recorded.length === 1, "first own placement");
+    const second = handleSubmit(base, { type: "submit", paths: [exclusive], out: "/tmp/out", repeat: 1, lanes: null, lock: false, env: {}, tickRate: 20 });
+    await rig.until(() => recorded.length === 2, "second own placement");
+    assert.equal(recorded[0]!.tickRate, 10);
+    assert.notEqual(recorded[1]!.tickRate, 10, "the 20-tick trial must not reuse the 10-tick server (null is the server's default, 20)");
+    assert.notEqual(recorded[0]!.key, recorded[1]!.key);
+    await sampleUntilRunning(rig, 2);
+    await rig.drain();
+    await first.finished;
+    await second.finished;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/** The contract scene's text with its template and working folder made absolute, so a copy written to a temp folder still runs. */
+function runnableContractText(): string {
+  return readFileSync(ONE_FILE, "utf8").replace("../../templates/flat-single-action.yaml", fileURLToPath(new URL("../templates/flat-single-action.yaml", import.meta.url))).replace("cwd: ../..", `cwd: ${dirname(dirname(CONTRACT_DIR))}`);
+}
 
 function setup() {
   const rig = new SchedulerRig();

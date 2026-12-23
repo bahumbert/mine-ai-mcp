@@ -1,0 +1,66 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-rest-refuses
+tags: [contract]
+description: Measure whether a cow parent accepts food immediately after breeding.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params: { check: animal-rest-refuses }
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock -5 -60 -5 oak_fence
+  - setblock -5 -60 5 oak_fence
+  - setblock -4 -60 -5 oak_fence
+  - setblock -4 -60 5 oak_fence
+  - setblock -3 -60 -5 oak_fence
+  - setblock -3 -60 5 oak_fence
+  - setblock -2 -60 -5 oak_fence
+  - setblock -2 -60 5 oak_fence
+  - setblock -1 -60 -5 oak_fence
+  - setblock -1 -60 5 oak_fence
+  - setblock 0 -60 -5 oak_fence
+  - setblock 0 -60 5 oak_fence
+  - setblock 1 -60 -5 oak_fence
+  - setblock 1 -60 5 oak_fence
+  - setblock 2 -60 -5 oak_fence
+  - setblock 2 -60 5 oak_fence
+  - setblock 3 -60 -5 oak_fence
+  - setblock 3 -60 5 oak_fence
+  - setblock 4 -60 -5 oak_fence
+  - setblock 4 -60 5 oak_fence
+  - setblock 5 -60 -5 oak_fence
+  - setblock 5 -60 5 oak_fence
+  - setblock -5 -60 -4 oak_fence
+  - setblock 5 -60 -4 oak_fence
+  - setblock -5 -60 -3 oak_fence
+  - setblock 5 -60 -3 oak_fence
+  - setblock -5 -60 -2 oak_fence
+  - setblock 5 -60 -2 oak_fence
+  - setblock -5 -60 -1 oak_fence
+  - setblock 5 -60 -1 oak_fence
+  - setblock -5 -60 0 oak_fence
+  - setblock 5 -60 0 oak_fence
+  - setblock -5 -60 1 oak_fence
+  - setblock 5 -60 1 oak_fence
+  - setblock -5 -60 2 oak_fence
+  - setblock 5 -60 2 oak_fence
+  - setblock -5 -60 3 oak_fence
+  - setblock 5 -60 3 oak_fence
+  - setblock -5 -60 4 oak_fence
+  - setblock 5 -60 4 oak_fence
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: wheat, count: 3 }
+goal:
+  kind: all
+  # Measured 2026-12-14, 3 runs at 20 tps and 3 at 10: at most 274 ticks; the guard is twice that.
+  timeout: 300
+  stillTicks: 560
+  goals:
+    - { kind: completion, who: Actor }

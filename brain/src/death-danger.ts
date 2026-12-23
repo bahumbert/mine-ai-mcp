@@ -4,7 +4,7 @@
 import { sameDimension } from "./bot-data-sql.ts";
 import { promptFact } from "./condition.ts";
 import { TICKS_PER_MINUTE } from "./agent/situations.ts";
-import { deathPlaces, DEATH_PLACE_RADIUS, RECENT_DEATH_TICKS, type DeathPlace } from "./death-places.ts";
+import { deathPlaces, DEATH_PLACE_RADIUS, RECENT_DEATH_TICKS, recentDeathsInWindow, type DeathPlace } from "./death-places.ts";
 import type { DeathPlaceFacts, HostileGroup, LastDeath } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import { distanceBetween } from "./skills/positions.ts";
@@ -79,7 +79,7 @@ export function pileNowFact(pile: LastDeath): string | null {
   if (pile.hostilesNow === undefined) return null;
   if (pile.hostilesNow === null) return "your things' place is not loaded now";
   if (pile.hostilesNow.length === 0) return `the game shows you no hostile mob within ${DEATH_PLACE_RADIUS} blocks of your things now`;
-  return `the game shows you these hostile mobs within ${DEATH_PLACE_RADIUS} blocks of your things now: ${speciesList(pile.hostilesNow, SPECIES_SHOWN, " blocks from them")}`;
+  return `hostile mobs within ${DEATH_PLACE_RADIUS} blocks of your things now: ${speciesList(pile.hostilesNow, SPECIES_SHOWN, " blocks from them")}`;
 }
 
 /** The bot carries no weapon: bare hands and no bow with arrows; null when armed or when the combat state is unknown. */
@@ -96,6 +96,14 @@ export function segmentDistance(start: Position, end: Position, point: Position)
   const length = dx * dx + dy * dy + dz * dz;
   const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy + (point.z - start.z) * dz) / length));
   return Math.hypot(point.x - start.x - t * dx, point.y - start.y - t * dy, point.z - start.z - t * dz);
+}
+
+/** Count recent deaths on the straight way, excluding the pile's own place. */
+export function deathsOnTheWay(snapshot: BotSnapshot, pile: LastDeath): number {
+  if (!sameDimension(snapshot.dimension, pile.dimension)) return 0;
+  return recentDeathsInWindow(snapshot).filter((death) =>
+    distanceBetween(death.position, pile.position) > DEATH_PLACE_RADIUS
+    && segmentDistance(snapshot.position, pile.position, death.position) <= DEATH_PLACE_RADIUS).length;
 }
 
 /** The newest recorded death at a death place's position (the place's founding death, `deathPlaces`); undefined when none. */

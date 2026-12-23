@@ -5,10 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import { updateBotStatus, type BotStatusSnapshot } from "./bot-status.js";
 import { nearestFrontierQuery } from "./nearest-frontier.js";
-import { readSqlQuery } from "./sql-query.js";
+import { frontierStartOperation } from "./operations/frontier.js";
+import { querySqlQuery } from "./sql-query.js";
 import { SqlBotData } from "./sql-bot-data.js";
 import { frontierChunkExistsQuery, frontierMapBoundsQuery, frontierMapWindowQuery } from "../actions/view-frontier/view-frontier.js";
-import { countChunksWithMaterial, recordedBoundary } from "../runtime/frontier.js";
+import { recordedBoundary } from "../runtime/frontier.js";
 import { recordChunk, temporaryBotData } from "../test-support/bot-data.js";
 
 const DICTIONARY =
@@ -177,7 +178,8 @@ test("shared scope: two bots' sightings of one chunk show one row", (t) => {
   assert.deepEqual(data.read("SELECT material FROM frontier_chunk_materials"), [{ material: "oak_log" }], "one row per material, not per bot");
 });
 
-test("every frontier reader stays within its CPU budget over 31 355 seen chunks", (t) => {
+test("every frontier reader stays within its CPU budget over 31 355 seen chunks", async (t) => {
+  // An inline store: each awaited read runs its SQL on this thread, inside the timed span.
   const data = temporaryBotData({ closeAfter: t });
   seedSeenChunks(data, 31_355);
   updateBotStatus(data, botStatusAt("bot1", 1600, 1200));
@@ -186,14 +188,16 @@ test("every frontier reader stays within its CPU budget over 31 355 seen chunks"
   // readers scan `is_frontier` for every chunk, so they share one budget: twice the worst reading of the pair.
   // The other six stay under 25 ms in every reading; their budget is 50 ms.
   const readers: ReadonlyArray<readonly [string, number, () => unknown]> = [
-    ["nearest frontier", 150, () => readSqlQuery(data, nearestFrontierQuery.bind({ botId: "bot1", dimension: DIMENSION }))],
+    ["nearest frontier", 150, () => querySqlQuery(data, nearestFrontierQuery.bind({ botId: "bot1", dimension: DIMENSION }))],
     ["frontier_navigation", 150, () => data.read("SELECT * FROM frontier_navigation WHERE bot_id = 'bot1' AND dimension = 'overworld' ORDER BY distance_blocks LIMIT 20")],
-    ["countChunksWithMaterial", 50, () => countChunksWithMaterial(data, DIMENSION, "oak_log")],
+    // The session reads its counts once, at its start, and keeps them in memory: this read stands where each
+    // `countChunksWithMaterial` and the observed-chunk count stood (the start reads every material and the chunk count).
+    ["frontier start (material counts)", 50, () => data.run(frontierStartOperation, undefined)],
     ["recordedBoundary", 50, () => recordedBoundary(data, DIMENSION, { x: 1, z: 0 })],
     ["observedChunks count", 50, () => data.read("SELECT COUNT(*) AS count FROM frontier_chunks")],
-    ["view-frontier bounds", 50, () => readSqlQuery(data, frontierMapBoundsQuery.bind({ dimension: DIMENSION }))],
-    ["view-frontier window", 50, () => readSqlQuery(data, frontierMapWindowQuery.bind({ dimension: DIMENSION, minChunkX: 90, maxChunkX: 110, minChunkZ: 70, maxChunkZ: 90 }))],
-    ["view-frontier exists", 50, () => readSqlQuery(data, frontierChunkExistsQuery.bind({ dimension: DIMENSION, chunkX: 100, chunkZ: 80 }))],
+    ["view-frontier bounds", 50, () => querySqlQuery(data, frontierMapBoundsQuery.bind({ dimension: DIMENSION }))],
+    ["view-frontier window", 50, () => querySqlQuery(data, frontierMapWindowQuery.bind({ dimension: DIMENSION, minChunkX: 90, maxChunkX: 110, minChunkZ: 70, maxChunkZ: 90 }))],
+    ["view-frontier exists", 50, () => querySqlQuery(data, frontierChunkExistsQuery.bind({ dimension: DIMENSION, chunkX: 100, chunkZ: 80 }))],
     // The brain's five queries (brain/src/bot-data-sql.ts) are timed in brain/src/frontier-sql-speed.test.ts: src cannot import brain.
   ];
   const slow: string[] = [];
@@ -204,7 +208,7 @@ test("every frontier reader stays within its CPU budget over 31 355 seen chunks"
     let ms = Infinity;
     for (let run = 0; run < 5; run += 1) {
       const began = process.cpuUsage();
-      read();
+      await read();
       const used = process.cpuUsage(began);
       ms = Math.min(ms, (used.user + used.system) / 1000);
     }

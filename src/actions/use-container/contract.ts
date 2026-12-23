@@ -1,6 +1,7 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ActionOutput } from "../action.js";
+import { BLOCK_USE_REACH } from "../block-in-sight.js";
 import { registryNameSchema } from "../registry-name.js";
 
 export const USE_CONTAINER = "use_container" as const;
@@ -233,12 +234,25 @@ function itemList(items: readonly string[]): string {
   return items.join(", ");
 }
 
+/** A block or a standing cell, printed as whole numbers in the outcome texts. */
+type Coordinates = { readonly x: number; readonly y: number; readonly z: number };
+
+/** One item of a batch as the batch text names it: its count, then its own error in brackets when it did not move everything. */
+function batchItemText(result: ContainerTransferResult): string {
+  const count = `${result.item} ${result.transferred}/${result.requested}`;
+  return result.status === "succeeded" ? count : `${count} (${result.error})`;
+}
+
 export const useContainerOutcomes = {
   unknownItems: (items: readonly string[]) =>
     `[UNKNOWN_CONTAINER_ITEMS] Minecraft has no item registry entries named: ${itemList(items)}.`,
   unavailable: (operation: "deposit" | "withdraw", item: string, available: number, requested: number) =>
     `[CONTAINER_${operation === "deposit" ? "DEPOSIT" : "WITHDRAW"}_SHORTAGE] Only ${item} x${available} was available; requested x${requested}.`,
   routeStopped: (reason: string) => `[CONTAINER_UNREACHABLE] Pathfinder could not reach the container: ${reason}.`,
+  notInSight: (at: Coordinates, from: Coordinates) =>
+    `[CONTAINER_NOT_IN_SIGHT] No place within ${BLOCK_USE_REACH} blocks of the container at ${at.x} ${at.y} ${at.z} that the bot can stand on (a doorway does not count) has a clear line to one of its faces: a wall, a closed door or another block covers them (the bot stands at ${from.x} ${from.y} ${from.z}). Walk to it through a door, dig a block beside it, or use another container.`,
+  sightWalkFailed: (at: Coordinates, from: Coordinates, route: string) =>
+    `[CONTAINER_NOT_IN_SIGHT] A place that sees the container at ${at.x} ${at.y} ${at.z} exists, but the walk there, from ${from.x} ${from.y} ${from.z}, ended without sight: ${route}. Try again, open the way, or use another container.`,
   blockUnloaded: "[CONTAINER_BLOCK_UNLOADED] The target block was not loaded after navigation; stored memory was retained.",
   unsupportedBlock: (blockName: string) =>
     `[CONTAINER_NOT_PRESENT] The loaded target block is ${blockName}, not a supported location-owned container.`,
@@ -248,8 +262,11 @@ export const useContainerOutcomes = {
     `[CONTAINER_TRANSFER_FAILED] Could not ${operation}: ${cause instanceof Error ? cause.message : String(cause)}`,
   transferIncomplete: (operation: "deposit" | "withdraw", transferred: number, requested: number) =>
     `[CONTAINER_TRANSFER_INCOMPLETE] Observed ${operation} transfer ${transferred}/${requested}.`,
+  /** Each item's count; an item that did not move everything carries its own error in brackets. */
   batchIncomplete: (items: readonly ContainerTransferResult[]) =>
-    `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(({ item, transferred, requested }) => `${item} ${transferred}/${requested}`).join(", ")}.`,
+    `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(batchItemText).join(", ")}.`,
+  itemWorn: (item: string, slot: string) =>
+    `[CONTAINER_ITEM_WORN] ${item} is worn in the ${slot} slot, and a worn item is never stored: leave it out of this call.`,
   compactionFailed: (cause: unknown) =>
     `[CONTAINER_COMPACTION_FAILED] Mineflayer could not compact the remaining container stacks after withdrawal: ${cause instanceof Error ? cause.message : String(cause)}`,
   itemOrderMismatch: (observed: readonly string[], requested: readonly string[]) =>

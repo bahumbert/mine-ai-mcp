@@ -49,6 +49,7 @@ import { chestOpenTakeClose } from "./checks/chest-open-take-close.ts";
 import { clickWindowHotbarSwap } from "./checks/click-window-hotbar-swap.ts";
 import { clickWindowShiftMove } from "./checks/click-window-shift-move.ts";
 import { furnaceOutputTake } from "./checks/furnace-output-take.ts";
+import { windowOpenTicks10, windowOpenTicks20 } from "./checks/window-open-ticks.ts";
 import { furnaceTakeCorrected } from "./checks/furnace-take-corrected.ts";
 import { clickWindowOntoVariant } from "./checks/click-window-onto-variant.ts";
 import { clickWindowVariantSplit } from "./checks/click-window-variant-split.ts";
@@ -94,12 +95,23 @@ import { thinBlockShapes } from "./checks/thin-block-shapes.ts";
 import { tossCountAndEntity } from "./checks/toss-count-and-entity.ts";
 import { tossCorrectedInventoryAnswer } from "./checks/toss-corrected-inventory-answer.ts";
 import { waitForTicksAndAge } from "./checks/wait-for-ticks-and-age.ts";
+import { surfaceReadSpawn } from "./checks/surface-read-spawn.ts";
 import { waterHeldCells } from "./checks/water-held-cells.ts";
 import { worldAgeAtSlowTick } from "./checks/world-age-at-slow-tick.ts";
 import { worldAgePerSecond } from "./checks/world-age-per-second.ts";
 import { dragonZeroHealth } from "./checks/dragon-zero-health.ts";
 import { blockOffset } from "./checks/block-offset.ts";
 import { BLOCK_OFFSET_ASSAY_CHECKS } from "./checks/block-offset-entity.ts";
+import { animalTemptFollow } from "./checks/animal-tempt-follow.ts";
+import { animalGateArms } from "./checks/animal-gate-arms.ts";
+import { animalPenExit } from "./checks/animal-pen-exit.ts";
+import { animalPenHolds } from "./checks/animal-pen-holds.ts";
+import { gateOpenShut } from "./checks/gate-open-shut.ts";
+import { animalShearMilk, animalSheepRegrowth } from "./checks/animal-shear-milk.ts";
+import { animalFeedLove } from "./checks/animal-feed-love.ts";
+import { animalBreedYoung } from "./checks/animal-breed-young.ts";
+import { animalRestRefuses } from "./checks/animal-rest-refuses.ts";
+import { animalYoungLoot } from "./checks/animal-young-loot.ts";
 
 type Cell = readonly [number, number, number];
 
@@ -169,6 +181,17 @@ export interface ContractCheck {
 }
 
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
+  animalTemptFollow,
+  animalGateArms,
+  animalPenExit,
+  animalPenHolds,
+  gateOpenShut,
+  animalFeedLove,
+  animalBreedYoung,
+  animalRestRefuses,
+  animalYoungLoot,
+  animalShearMilk,
+  animalSheepRegrowth,
   blockOffset,
   ...BLOCK_OFFSET_ASSAY_CHECKS,
   dragonZeroHealth,
@@ -185,6 +208,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   waitForTicksAndAge,
   thinBlockShapes,
   waterHeldCells,
+  surfaceReadSpawn,
   stateIdAgrees,
   itemsMatchSlots,
   equipHandAndOffHand,
@@ -227,6 +251,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   clickWindowVariantSplit,
   variantTransferClicks,
   chestOpenTakeClose,
+  windowOpenTicks20,
+  windowOpenTicks10,
   itemVariantComponents,
   itemPickupAfterDelay,
   itemTakenByMob,

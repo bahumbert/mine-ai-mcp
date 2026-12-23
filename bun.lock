@@ -13,6 +13,7 @@
         "prismarine-block": "^1.23.0",
         "prismarine-chat": "^1.13.0",
         "prismarine-item": "^1.18.0",
+        "prismarine-physics": "github:aibengineering/prismarine-physics#56a6794611069272653b14eb078a1454633f4eb3",
         "vec3": "^0.1.10",
         "zod": "^4.4.3",
       },

@@ -9,10 +9,12 @@ import type { ScenarioContext } from "../scenario.ts";
 import type { BrainEvent } from "../../../brain/src/brain-log.ts";
 import { isBedItem } from "../../../src/actions/sleep/bed-placement.ts";
 import { sleepMetadataOf } from "../contract/checks/bed-scene.ts";
-import { createBedtimeAgent } from "./agent.ts";
+import { createBedtimeAgent, unusedAnswer } from "./agent.ts";
 import { waitServerTicks } from "../drivers/server-ticks.ts";
 // Twice the longest measured wait of the bedtime scenes: release to sleep in shelter-to-bed, 540 ticks at 20 tps (n=3), 280 at 10 tps (n=3).
 const SCENE_TICKS = 1080;
+// The /give's wait counted 0 world ticks in 12 runs at 20 and 10 tps (2026-12-19, run folders t1m-20, t1m-10, t1i-20): the world age moves in 20-tick steps, so the bed was in the inventory within the step the give was sent; twice that, rounded up to 20 ticks. The night menu hides the dig for a bot that carries a bed (situation-options.ts:331), so the give comes after the dig started.
+const BED_GIVE_TICKS = 20;
 function stepSkill(event: BrainEvent): string | undefined {
   if (event.kind !== "step" || typeof event.input !== "object" || event.input === null) return undefined;
   const skill = Reflect.get(event.input, "skill");
@@ -37,6 +39,13 @@ export async function waitForSceneObservation(
 ): Promise<void> {
   const result = await waitServerTicks(bot, ticks, { ...options, until: observed });
   if (result !== "until") throw new Error(`${label}: ${result}`);
+}
+
+/** A scripted answer the menu did not take ends the wait at once, named, not as a stall (plan 2026-12-07-l4b-shelter-bed-3-a1 Task 2). */
+async function waitForSceneStep(bot: Bot, events: readonly BrainEvent[], label: string, ticks: number, condition: () => boolean, signal?: AbortSignal): Promise<void> {
+  await waitForSceneObservation(bot, label, ticks, () => condition() || unusedAnswer(events) !== undefined, { signal });
+  const unused = unusedAnswer(events);
+  if (!condition() && unused) throw new Error(`${label}: the menu left the scripted answer unused: ${unused.form} ${unused.reason} (world age ${bot.time.age})`);
 }
 
 /** Keep the answer held while the server advances; do not proceed after a stall. */
@@ -109,9 +118,9 @@ export async function run(context: ScenarioContext, probe?: { beforeWait(label: 
   const onSleep = () => { sleeps.push(sleepMetadataOf(bot)); };
   const onWake = () => { wakes.push(bot.time.age); };
   bot.on("sleep", onSleep); bot.on("wake", onWake);
-  const wait = (label: string, condition: () => boolean) => {
+  const wait = (label: string, condition: () => boolean, ticks = SCENE_TICKS) => {
     probe?.beforeWait(label, scene, observed);
-    return waitForSceneObservation(bot, label, SCENE_TICKS, condition, { signal });
+    return waitForSceneStep(bot, scene.events, label, ticks, condition, signal);
   };
   const raised = (kind: string) => scene.events.filter(event => event.kind === "situation" && event.event === "raised" && String(event.situation) === kind);
   try {
@@ -125,6 +134,10 @@ export async function run(context: ScenarioContext, probe?: { beforeWait(label: 
     await wait("initial watch observation", () => observed.includes(shelter ? 12099 : 12541));
     await wait("dusk decision", () => scene.events.some(event => event.kind === "situation" && event.event === "decided" && event.situation === "night"));
     if (shelter) await wait("roofed shelter", () => bot.entity.position.y < -60 && bot.blockAt(bot.entity.position.offset(0, 2, 0))?.boundingBox === "block");
+    if (shelter) {
+      bot.chat("/give @s minecraft:red_bed 1");
+      await wait("bed carried", () => bot.inventory.items().some(item => isBedItem(bot, item.name)), BED_GIVE_TICKS);
+    }
     assert.equal(raised("bedtime").length, 0, "no bedtime before 12542");
     context.log?.(`pre-bedtime mode=${shelter ? "shelter" : "carried"} position=${bot.entity.position} time=${bot.time.timeOfDay}`);
     const release = scene.hold();

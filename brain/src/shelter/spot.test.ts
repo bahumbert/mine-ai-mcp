@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { areaKey, type BlockArea, type BlockKind, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { SEARCH_RADIUS, coverOver, describeNoSpot, entryOf, isInHole, pocketCells, roofBlock, shelterBox, shelterSpots, spotCells, type BedDirection, type ShelterSpot, type SpotReason } from "./spot.ts";
+import { SEARCH_RADIUS, coverOver, describeNoSpot, entryOf, isInHole, isInShaft,pocketCells, roofBlock, shelterBox, shelterSpots, spotCells, type BedDirection, type ShelterSpot, type SpotReason } from "./spot.ts";
 
 const solid = (hardness: number | null, extra: Partial<BlockKind> = {}): BlockKind =>
   ({ tool: null, solid: true, fullCube: true, harvest: null, hardness, fluid: false, known: true, tags: [], ...extra });
@@ -440,11 +440,26 @@ test("spotCells: the three dug cells and the four neighbours of each, 15 cells, 
   assert.ok(cells.every(({ y }) => y >= 61 && y <= 63), "no cell above the roof cell or under the floor");
 });
 
-test("isInHole: the column and the depth, not a neighbour column, not the surface", () => {
+test("isInHole: the column under the surface, not a neighbour column, not the surface", () => {
   const spot: ShelterSpot = { x: 0, y: 64, z: 0, support: { x: 1, y: 63, z: 0 }, face: "west", dug: 0, cost: 0 };
   assert.equal(isInHole({ x: 0.5, y: 61, z: 0.5 }, spot), true);
   assert.equal(isInHole({ x: 0.5, y: 63, z: 0.5 }, spot), true);
   assert.equal(isInHole({ x: 1.5, y: 61, z: 0.5 }, spot), false);
   assert.equal(isInHole({ x: 0.5, y: 64, z: 0.5 }, spot), false);
   assert.equal(isInHole({ x: 0.5, y: 70, z: 0.5 }, spot), false);
+  // A floor that went leaves her further down the same hole.
+  assert.equal(isInHole({ x: 0.5, y: 58, z: 0.5 }, spot), true);
+});
+
+// The shaft ends at the floor: feet in a floor lower than a full block (soul sand, mud) are in it, a block further down
+// is not. A walk from there opens no plot (`holeWalkField`).
+test("isInShaft: the column, under the surface cell, less than a block under the floor", () => {
+  const surface = { x: 0, y: 64, z: 0 };
+  const cases: readonly (readonly [number, number, number, number, boolean])[] = [
+    // depth, x, y, z, inside
+    [3, 0.5, 63, 0.5, true], [3, 0.5, 61, 0.5, true], [3, 0.5, 60.875, 0.5, true], [3, 0.5, 60, 0.5, false],
+    [3, 0.5, 30, 0.5, false], [3, 0.5, 64, 0.5, false], [3, 1.5, 62, 0.5, false], [3, 0.5, 62, 1.5, false],
+    [1, 0.5, 63, 0.5, true], [1, 0.5, 62, 0.5, false],
+  ];
+  for (const [depth, x, y, z, inside] of cases) assert.equal(isInShaft({ x, y, z }, surface, depth), inside, `depth ${depth} at ${x} ${y} ${z}`);
 });

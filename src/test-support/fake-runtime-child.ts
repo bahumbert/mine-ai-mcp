@@ -1,6 +1,7 @@
 /** An in-process runtime fixture with real HTTP, measured process exits and explicit liveness messages. */
 import { EventEmitter } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
+import { PassThrough } from "node:stream";
 import { ExecutionScope, observeExecution, type ExecutionEvent } from "../execution/execution-scope.js";
 import { INCIDENT_HISTORY_MS } from "../diagnostics/incident-recorder.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
@@ -16,18 +17,32 @@ export interface FakeRuntimeChildOptions {
   readonly slowMs?: number;
   /** Route delays share the supervisor's manual clock; a fixture user without a supervisor leaves this unset and waits real time. */
   readonly clock?: SupervisorClock;
+  /** Gives the fixture a freeze pipe (fd 4 of a real child); without it `freeze` is null. */
+  readonly freezePipe?: boolean;
+  /**
+   * Keeps the freeze pipe open after `exit` (it ends at `close`): a real pipe stays readable until every holder of its
+   * write end is gone, so a replaced child's late line can still arrive (POSIX semantics, **unmeasured** on Bun and on
+   * Windows: the spike measured a closed write end only). Without it the pipe ends at exit, as the spike measured.
+   */
+  readonly freezePipeOutlivesExit?: boolean;
 }
 
 /** The runtime fixture API; `ready` binds its port before publishing the ready message. */
 export interface FakeRuntimeChild extends RuntimeChild {
   readonly port: number;
   readonly kills: string[];
+  /** The child's side of the freeze pipe, or null without `freezePipe`. */
+  readonly freeze: PassThrough | null;
   beat(activity?: RuntimeActivity): void;
   ready(): Promise<void>;
   fault(fault: ProcessFault): void;
   exit(code: number | null, signal: NodeJS.Signals | null): void;
   arrived(path: string): Promise<void>;
   close(): Promise<void>;
+  /** Writes one raw line (or fragment, with no newline) to the freeze pipe; resolves once the supervisor has taken the chunk. */
+  writeFreezeLine(text: string): Promise<void>;
+  /** Writes `record` as the runtime's compact JSON line; resolves once the supervisor has taken the chunk. */
+  sendFreeze(record: object): Promise<void>;
 }
 
 /** Keeps fixture route lifetimes and timer cleanup together, without blocking the test process. */
@@ -36,6 +51,7 @@ class FakeChild extends EventEmitter implements FakeRuntimeChild {
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   readonly kills: string[] = [];
+  readonly freeze: PassThrough | null;
   readonly #server = createServer((request, response) => { void this.#route(request.url ?? "unknown", response); });
   readonly #arrivals = new Set<string>();
   readonly #waiting = new Map<string, Set<() => void>>();
@@ -55,6 +71,7 @@ class FakeChild extends EventEmitter implements FakeRuntimeChild {
   constructor(readonly options: FakeRuntimeChildOptions) {
     super();
     this.pid = options.pid ?? 1;
+    this.freeze = options.freezePipe ? new PassThrough() : null;
     this.#removeObserver = observeExecution((event) => {
       if (!this.#owners.has(event.owner) || this.#exited) return;
       if (event.activePhase === null) this.#active.delete(event.scopeId);
@@ -105,6 +122,7 @@ class FakeChild extends EventEmitter implements FakeRuntimeChild {
     this.exitCode = code;
     this.signalCode = signal;
     this.#removeObserver();
+    if (!this.options.freezePipeOutlivesExit) this.freeze?.end();
     for (const cancel of this.#timers) cancel();
     this.#timers.clear();
     for (const release of this.#releases) release();
@@ -112,6 +130,18 @@ class FakeChild extends EventEmitter implements FakeRuntimeChild {
     this.#server.closeAllConnections();
     this.#server.close();
     this.emit("exit", code, signal);
+  }
+
+  writeFreezeLine(text: string): Promise<void> {
+    if (!this.freeze) throw new Error("this fixture has no freeze pipe: create it with freezePipe: true");
+    // The listener is added after the supervisor's, so it runs once the supervisor has read the chunk.
+    const taken = new Promise<void>((resolve) => this.freeze!.once("data", () => resolve()));
+    this.freeze.write(text);
+    return taken;
+  }
+
+  sendFreeze(record: object): Promise<void> {
+    return this.writeFreezeLine(`${JSON.stringify(record)}\n`);
   }
 
   arrived(path: string): Promise<void> {
@@ -126,6 +156,7 @@ class FakeChild extends EventEmitter implements FakeRuntimeChild {
   close(): Promise<void> {
     return this.#closing ??= new Promise<void>((resolve) => {
       this.exit(0, null);
+      this.freeze?.end();
       this.#server.close(() => resolve());
     });
   }

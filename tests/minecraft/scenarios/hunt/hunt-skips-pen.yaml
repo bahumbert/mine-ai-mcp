@@ -1,0 +1,65 @@
+template: ../../templates/flat-single-action.yaml
+
+name: hunt-skips-pen
+tags: [regression]
+description: >-
+  The bot's own protected region is a 3x3 pen with two grown cows inside it, and a grown cow stands 10 blocks outside it. The
+  pen cows stand nearer, so a hunt that ignores the protection kills one of them first. collect_mob_drop for beef must take the
+  outside cow: both pen cows live at every tick, and the hunt's evidence counts them as left alone inside protected areas
+  (skippedInRegions >= 1, so the guard met its boundary and was not merely avoided). Witnesses read on the server: the outside cow
+  is dead (marker A), a pen cow missing after the summon sets marker B (it stays air), and the driver hunt-skips-pen.ts checks the
+  evidence and the beef. Red on the code before the ordinary-hunt skip (plan 2026-12-14-animal-farm-herd Task e7 names it b2a):
+  the nearest pen cow is killed.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated.
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+
+entities:
+  # The pen cows stand still inside the region (x 0..2, z -1..1); the outside cow stands 7 blocks east of the pen's edge.
+  # NoAI keeps them in place; the tags are the server-side witnesses' selectors.
+  - { type: cow, pos: [0.5, -60, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_a"]}' }
+  - { type: cow, pos: [1.5, -60, -0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["pen_b"]}' }
+  - { type: cow, pos: [7.5, -60, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b,Tags:["outside_cow"]}' }
+
+players:
+  - name: Actor
+    op: true
+    # 2.5 blocks west of the pen's west edge: the pen cows are 3 and 4 blocks away, the outside cow 10.
+    pos: [-2.5, -60, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: cooked_beef, count: 8 }
+
+tick:
+  # Marker S (lapis) latches once the three cows stand in their boxes (the entities are summoned after the first ticks). Marker A
+  # (gold) latches once the outside cow is gone after S. Marker B (redstone) latches the first tick after S a pen cow is gone, so
+  # it stays air only while both pen cows lived through the run. All sit in air the reset clears. The boxes keep another lane's
+  # cows out of the selectors: the pen box is x -1..2, z -2..1, the outside box x 6..8, z -1..1.
+  - "execute if entity @e[type=cow,tag=outside_cow,x=6,y=-61,z=-1,dx=3,dy=3,dz=3] if entity @e[type=cow,tag=pen_a,x=-1,y=-61,z=-2,dx=4,dy=3,dz=4] if entity @e[type=cow,tag=pen_b,x=-1,y=-61,z=-2,dx=4,dy=3,dz=4] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block unless entity @e[type=cow,tag=outside_cow,x=6,y=-61,z=-1,dx=3,dy=3,dz=3] run setblock 8 -50 8 gold_block"
+  - "execute if block 8 -50 7 lapis_block unless entity @e[type=cow,tag=pen_a,x=-1,y=-61,z=-2,dx=4,dy=3,dz=4] run setblock 8 -50 9 redstone_block"
+  - "execute if block 8 -50 7 lapis_block unless entity @e[type=cow,tag=pen_b,x=-1,y=-61,z=-2,dx=4,dy=3,dz=4] run setblock 8 -50 9 redstone_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hunt-skips-pen.ts]
+
+params:
+  # Arena-local cells of the protected region: the pen's 3x3 interior, one block of air above the cows' feet.
+  penMin: { x: 0, y: -60, z: -1 }
+  penMax: { x: 2, y: -58, z: 1 }
+
+# Not measured yet: the first runs decide the timeout. Stillness is not a bound here (the hunt moves the whole time).
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: hasItem, who: Actor, item: beef, count: 1 }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: air }
+    - { kind: completion, who: Actor }

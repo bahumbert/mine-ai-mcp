@@ -76,6 +76,12 @@ export const DRAGON_PHASE_NAMES = [
   "hovering",
 ] as const;
 
+const nearbyMobEntitySchema = z.strictObject({
+  entityId: z.number().int().nonnegative(),
+  distance: z.number().nonnegative(),
+  position: positionSchema,
+});
+
 export const nearbyMobSchema = z.strictObject({
   name: z.string().min(1),
   kind: z.enum(MOB_KINDS),
@@ -84,11 +90,30 @@ export const nearbyMobSchema = z.strictObject({
     .describe("The species is in the game's hostile mob category, the one collect_mob_drop refuses without a shield."),
   age: z.enum(MOB_AGES),
   count: z.number().int().positive().describe("Loaded mob count for this species and observed age group."),
-  nearest: z.strictObject({
-    entityId: z.number().int().nonnegative(),
-    distance: z.number().nonnegative(),
-    position: positionSchema,
-  }),
+  nearest: nearbyMobEntitySchema,
+  protected: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("How many of this group stand inside another owner's region or one of the bot's own built boxes (its own plots do not count): leads and hunts without region_id leave them."),
+  free: nearbyMobEntitySchema
+    .optional()
+    .describe("The nearest of the group outside those areas; set only when `protected` is set and some are not."),
+  breedable: z
+    .strictObject({
+      food: z.string().min(1).describe("The food item the bot carries for this kind (the first of its food items it holds)."),
+      carried: z.number().int().positive().describe("How many of that food the bot carries, over all its stacks."),
+      adults: z.number().int().positive().describe("Grown ones of this kind within the breeding range that are not resting after a breed."),
+    })
+    .optional()
+    .describe("Set on a grown, not hostile animal group when the bot carries 2 or more of its food and 2 or more grown ones are free to breed within 16 blocks."),
+  inWater: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("How many of this group's loaded animals have their feet in water (the cell holds water or is waterlogged); absent when none."),
 });
 
 export const inventoryStackSchema = z.strictObject({
@@ -244,7 +269,7 @@ export const liveSituationSchema = z.strictObject({
   sightings: z
     .array(z.strictObject({ species: z.string(), places: z.array(sightingPlaceSchema) }))
     .optional()
-    .describe("Mob species with kept places where one went out of the client's sight, and none of that species loaded now; newest place first; absent when there are none."),
+    .describe("Animal species (registry type animal, never a hostile one) with kept places where one went out of the client's sight, and none of that species loaded now; newest place first; absent when there are none."),
   mobility: z
     .strictObject({
       maximumDrop: z

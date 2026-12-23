@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../../bot-data/index.js";
-import { recordChunk } from "../../test-support/bot-data.js";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
-import type { NavigationRuntime } from "../../navigation/index.js";
-import { createMovements, type NavigationResult } from "../../navigation/index.js";
-import type { FrontierChunk, SessionFrontier } from "../../runtime/frontier.js";
+import { frontierStartOperation } from "../../bot-data/operations/frontier.js";
+import { attachSessionFrontier } from "../../runtime/frontier.js";
+import { holdBotDataRuns, recordChunk } from "../../test-support/bot-data.js";
+import {
+  completedNavigation,
+  explorerBot,
+  fakeNavigation,
+  frontierFixture,
+  stoppedNavigation,
+  testDependencies,
+} from "../../test-support/explore-frontier.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { headingForVector, parseExploreFrontierRequest, unitVectorForHeading } from "./contract.js";
 import {
@@ -17,83 +23,6 @@ import {
   type ExploreFrontierDependencies,
 } from "./explore-frontier.js";
 
-interface TestFrontier extends SessionFrontier {
-  record(chunk: FrontierChunk): void;
-  setBoundary(boundary: number): void;
-  setError(error: string | null): void;
-  listenerCount(): number;
-}
-
-function frontierFixture(initialBoundary = 0): TestFrontier {
-  let currentBoundary = initialBoundary;
-  let error: string | null = null;
-  let observedChunks = 1;
-  const listeners = new Set<(chunk: FrontierChunk) => void>();
-  const close = () => listeners.clear();
-  return {
-    status: () => ({ observedChunks, pendingChunks: 0, error, legacyLeft: 0, legacyImportError: null }),
-    idle: async () => {},
-    whenLegacyImported: async () => {},
-    boundary: () => currentBoundary,
-    chunksWithMaterial: () => 0,
-    onRecorded: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    close,
-    [Symbol.dispose]: close,
-    record: (chunk) => {
-      observedChunks += 1;
-      for (const listener of listeners) listener(chunk);
-    },
-    setBoundary: (next) => {
-      currentBoundary = next;
-    },
-    setError: (next) => {
-      error = next;
-    },
-    listenerCount: () => listeners.size,
-  };
-}
-
-/**
- * An explorer at the origin's corner (0, 64, 0) in the overworld, on the shared fake bot, awake and holding nothing in
- * use: the action's movement preparation (`session/prepare-body.ts`) lets go of the held item and would wake it.
- */
-function explorerBot() {
-  return createFakeBot({
-    position: new Vec3(0, 64, 0),
-    overrides: { deactivateItem: () => {}, isSleeping: false, wake: async () => {} },
-  });
-}
-
-function completedNavigation(): NavigationResult {
-  return { status: "completed", elapsedMs: 1 };
-}
-
-function stoppedNavigation(reason = "No path to the goal"): NavigationResult {
-  return { status: "stopped", reason, elapsedMs: 1 };
-}
-
-function testDependencies(navigate: ExploreFrontierDependencies["navigate"]): {
-  dependencies: ExploreFrontierDependencies;
-  movements: ReturnType<typeof createMovements>;
-} {
-  const movements = {
-    allowDigging: true,
-    allowPlacing: true,
-    scaffold: { itemType: 1, stateId: 2 },
-  } as unknown as ReturnType<typeof createMovements>;
-  return {
-    movements,
-    dependencies: {
-      createMovements: (() => movements) as typeof createMovements,
-      navigate,
-    },
-  };
-}
-
-const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;
 
 function biomeBotFixture(biomeAt: (feet: Vec3) => string) {
   const { bot } = explorerBot();
@@ -314,7 +243,7 @@ test("explores with botData and populates nearestFrontier from frontier_navigati
   });
   t.after(() => data.close());
 
-  recordChunk(data, { chunkX: 3, chunkZ: 0, firstSeenAt: "2026-08-21T00:00:00.000Z", scannedAt: "2026-08-21T00:00:01.000Z" });
+  await recordChunk(data, { chunkX: 3, chunkZ: 0, firstSeenAt: "2026-08-21T00:00:00.000Z", scannedAt: "2026-08-21T00:00:01.000Z" });
 
   const frontier = frontierFixture();
   const { bot } = explorerBot();
@@ -341,6 +270,42 @@ test("explores with botData and populates nearestFrontier from frontier_navigati
     distanceBlocks: 40.8,
     heading: 101.3,
   });
+});
+
+test("a start count that failed does not refuse exploration: the action explores, and health names the count", async (t) => {
+  // The store's start count read fails; the recording itself works. Health names the count; exploration is not refused for it.
+  const data = SqlBotData.create({
+    storage: { kind: "temporary" },
+    identity: { worldId: "explore-count", scope: { kind: "shared" } },
+  });
+  const start = holdBotDataRuns(data, frontierStartOperation, { fail: new Error("store gone") });
+  const { bot } = explorerBot();
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  start.release();
+  let legs = 0;
+  const runRoute: ExploreFrontierDependencies["navigate"] = async () => {
+    legs += 1;
+    bot.entity.position = new Vec3(16, 64, 0);
+    return completedNavigation();
+  };
+  const { dependencies } = testDependencies(runRoute);
+  const result = await exploreFrontier(
+    bot,
+    parseExploreFrontierRequest({ heading: 90, chunks: 1 }),
+    {},
+    frontier,
+    dependencies,
+    data,
+  );
+
+  assert.ok(legs > 0, `the action explored: ${JSON.stringify(result)}`);
+  assert.doesNotMatch(JSON.stringify(result), /FRONTIER_UNAVAILABLE/);
+  assert.match(String(frontier.status().countError), /material counts were not read.*store gone/);
+  assert.equal(frontier.status().error, null, "the count is not the recording's error");
 });
 
 test("explores a diagonal as one normalized direction", async () => {
@@ -425,6 +390,55 @@ test("side chunks are recorded without manufacturing directional progress", asyn
   assert.equal(result.explored.expandedChunks, 0);
   assert.equal(result.explored.newChunksRecorded, 2);
   assert.match("error" in result ? result.error : "", /EXPLORATION_ROUTE_STOPPED/);
+});
+
+test("a chunk told while the baseline is read counts only when it is beyond the baseline; one told right after its reply counts", async () => {
+  const frontier = frontierFixture(3);
+  const baseline = frontier.holdBaseline();
+  const { bot } = explorerBot();
+  const runRoute: ExploreFrontierDependencies["navigate"] = async () => {
+    // The leg starts as soon as the baseline's reply is handled: this chunk is told right behind it.
+    frontier.record({ dimension: "overworld", chunkX: 4, chunkZ: 0 });
+    return stoppedNavigation();
+  };
+  const { dependencies } = testDependencies(runRoute);
+  const running = exploreFrontier(bot, parseExploreFrontierRequest({ heading: 90, chunks: 1 }), {}, frontier, dependencies);
+  await baseline.asked;
+
+  // The baseline is the farthest chunk the read found (3): a chunk at it was written before the read; one beyond it, after.
+  frontier.record({ dimension: "overworld", chunkX: 3, chunkZ: 0 });
+  frontier.record({ dimension: "overworld", chunkX: 5, chunkZ: 0 });
+  baseline.release();
+  const result = await running;
+
+  assert.equal(result.explored.newChunksRecorded, 2, "the chunk beyond the baseline and the one told after the reply count; the one at the baseline does not");
+});
+
+test("a cancel during the baseline read ends the action without a leg and frees its listener; the next attempt runs", async () => {
+  const frontier = frontierFixture(3);
+  const baseline = frontier.holdBaseline();
+  const { bot } = explorerBot();
+  let legs = 0;
+  const { dependencies } = testDependencies(async () => {
+    legs += 1;
+    return stoppedNavigation();
+  });
+  const action = createExploreFrontierAction(bot, fakeNavigation, frontier, undefined, dependencies);
+  const controller = new AbortController();
+  const running = new ActionRunner().run(action, { heading: 90, chunks: 1 }, controller.signal);
+  await baseline.asked;
+
+  controller.abort("cancel during the baseline");
+  baseline.release();
+  const output = await running;
+
+  assert.equal(output.result.status, "cancelled");
+  assert.equal(legs, 0, "no leg starts after the cancel");
+  assert.equal(frontier.listenerCount(), 0);
+
+  const next = await new ActionRunner().run(action, { heading: 90, chunks: 1 }, new AbortController().signal);
+  assert.equal(legs, 1, "the next attempt walks its leg");
+  assert.notEqual(next.result.status, "cancelled");
 });
 
 test("another bot's shared write cannot settle this action", async () => {
@@ -585,6 +599,22 @@ test("resumption in another dimension settles the original expansion without ano
   assert.equal(result.explored.expandedChunks, 1);
   assert.equal(result.explored.newChunksRecorded, 1);
   assert.match("error" in result ? result.error : "", /DIMENSION/);
+  assert.equal(calls, 1);
+  assert.equal(frontier.listenerCount(), 0);
+});
+
+// A goal met reads done (plan 2026-12-20-goal-met-reads-done, Task 4): the requested columns were expanded, then a stop came.
+test("a resumption in another dimension after the requested column was expanded answers succeeded and names the stop", async () => {
+  let calls = 0;
+  const { frontier, bot, interrupted, dependencies } = explorerTakenOverAfterOneChunk(() => calls++);
+  const execute = beginExploreFrontier(bot, { heading: 90, chunks: 1 }, frontier, dependencies);
+  await assert.rejects(execute({ signal: interrupted.signal }));
+  bot.game.dimension = "the_nether";
+  const result = await execute({});
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.explored.expandedChunks, 1);
+  assert.match("afterGoal" in result ? String(result.afterGoal) : "", /DIMENSION/);
+  assert.equal("error" in result, false);
   assert.equal(calls, 1);
   assert.equal(frontier.listenerCount(), 0);
 });

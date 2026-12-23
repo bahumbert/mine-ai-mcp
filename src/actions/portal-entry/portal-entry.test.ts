@@ -42,7 +42,7 @@ for (const cancel of [false, true, "timeout"] as const) {
     if (cancel === true) await assert.rejects(work, /cancelled/); else {
       const result = await clock.settle(work, 30_000);
       assert.equal(result.status, cancel === "timeout" ? "failed" : "succeeded");
-      assert.match("error" in result ? result.error : "", cancel === "timeout" ? /PORTAL_ENTRY_TIMEOUT/ : /^$/);
+      assert.match("error" in result ? result.error : "", cancel === "timeout" ? /PORTAL_ENTRY_TIMEOUT.*Check your dimension and position before entering again\.$/ : /^$/);
     }
     lifetime.abort();
     assert.equal(clock.pendingGlobalTimers(), 0);

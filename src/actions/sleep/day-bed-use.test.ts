@@ -17,9 +17,10 @@ for (const ticksPerSecond of [20, 10]) {
     test(`day bed ${exit} waits for the server and cleans up at ${ticksPerSecond} tps`, async () => {
       const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: exit === "late" ? 45 * 1_000 / ticksPerSecond : 300,
         cells: { ...bedCells("white_bed", new Vec3(1, 64, 0)), ...(exit === "refused" ? { "1,65,0": "stone", "2,65,0": "stone" } : {}) },
-        ...(exit === "silent" ? { overrides: { activateBlock: async () => undefined } } : {}),
       });
       using _timers = h.clock.install();
+      // The use goes out as Mineflayer's send step (`_sendBlockUse`); "silent" plants a send that never reaches the server.
+      if (exit === "silent") (h.bot as unknown as { _sendBlockUse: () => void })._sendBlockUse = () => undefined;
       h.bot.spawnPoint = new Vec3(40, 64, 40);
       assert.equal(respawnPoint(h.bot)?.kind, "world_spawn");
       if (exit === "repeated") await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 10_000);
@@ -33,7 +34,7 @@ for (const ticksPerSecond of [20, 10]) {
       await h.clock.settle(waitForWorldAge(h.bot, 40, {
         wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => blockUses(h) > 0 || exit === "silent",
       }), 1_000);
-      assert.equal(answered, false, "activateBlock returning does not confirm a respawn");
+      assert.equal(answered, false, "the use going out does not confirm a respawn");
       if (exit === "cancelled") controller.abort(new Error("cancel day bed wait"));
       if (exit === "stopped") h.server.stop();
       if (exit === "cancelled") await h.clock.settle(assert.rejects(execution, /cancel day bed wait/), 1_000);
@@ -104,18 +105,25 @@ for (const ticksPerSecond of [20, 10]) {
       assert.equal(h.clock.pendingGlobalTimers(), timers);
       });
     }
-    for (const exit of ["cancel", "stopped", "activation-pending"]) await t.test(`old-use drain ${exit}`, async () => {
-      let activationStarted = false;
-      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: 300, cells: bedCells("white_bed", new Vec3(1, 64, 0)),
-        // A planted native non-settlement, not a server answer: an abandoned activation may never finish.
-        ...(exit === "activation-pending" ? { overrides: { activateBlock: async () => { activationStarted = true; await new Promise<void>(() => undefined); } } } : {}),
-      });
+    for (const exit of ["cancel", "stopped", "look-pending"]) await t.test(`old-use drain ${exit}`, async () => {
+      let lookStarted = false;
+      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: 300, cells: bedCells("white_bed", new Vec3(1, 64, 0)) });
       using _timers = h.clock.install();
+      // A planted look that never finishes, not a server answer: an abandoned use may never send.
+      if (exit === "look-pending") {
+        const look = h.bot.lookAt;
+        let looks = 0;
+        h.bot.lookAt = async (point, force) => {
+          if (force || looks++ > 0) return look(point, force);
+          lookStarted = true;
+          await new Promise<void>(() => undefined);
+        };
+      }
       const added = listenersAddedSince(h.bot);
       const firstController = new AbortController();
       const first = executeSleep(h.bot, fakeNavigation, {}, firstController.signal);
       await h.clock.settle(waitForWorldAge(h.bot, 40, {
-        wallMs: Infinity, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => blockUses(h) > 0 || activationStarted,
+        wallMs: Infinity, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => blockUses(h) > 0 || lookStarted,
       }), 1_000);
       firstController.abort(new Error("first cancelled"));
       await h.clock.settle(assert.rejects(first, /first cancelled/), 1_000);
@@ -125,8 +133,11 @@ for (const ticksPerSecond of [20, 10]) {
       if (exit === "cancel") {
         h.clock.after(0, () => controller.abort(new Error("cancel draining old use")));
         await h.clock.settle(assert.rejects(second, /cancel draining old use/), 1_000);
-      } else assert.equal((await h.clock.settle(second, SERVER_CLOCK_STOPPED_MS + 1_000)).sleep?.respawnSet, false);
-      assert.equal(blockUses(h), exit === "activation-pending" ? 0 : 1, "draining never sends another use");
+      } else {
+        // An abandoned look that never ends sent nothing: its cancel ends it, so the next use goes through once; a stopped server confirms nothing.
+        assert.equal((await h.clock.settle(second, SERVER_CLOCK_STOPPED_MS + 1_000)).sleep?.respawnSet, exit === "look-pending");
+      }
+      assert.equal(blockUses(h), 1, "draining sends the one use at most, and an abandoned look sends none");
       assert.equal(added("message"), 0);
       assert.equal(h.clock.pendingGlobalTimers(), 0);
       if (exit === "stopped") h.server.resume();
@@ -215,5 +226,35 @@ for (const ticksPerSecond of [20, 10]) {
       else assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i, row.name);
       assert.deepEqual(h.server.respawnPoint, bed2Stand, row.name);
     }
+  });
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a cancel while the day bed is looked at sends no bed use, at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: 300, cells: bedCells("white_bed", new Vec3(1, 64, 0)) });
+    using _timers = h.clock.install();
+    h.bot.spawnPoint = new Vec3(40, 64, 40);
+    const controller = new AbortController();
+    const look = h.bot.lookAt;
+    // The cancel lands during the look the bed use makes at the bed (`force` false); the game finishes that look, then the use goes out.
+    h.bot.lookAt = async (point, force) => {
+      if (!force) controller.abort(new Error("cancel day bed look"));
+      await look(point, force);
+    };
+    const packets: string[] = [];
+    const write = h.bot._client.write.bind(h.bot._client);
+    h.bot._client.write = ((name: string, data: unknown) => {
+      packets.push(name);
+      return write(name, data as never);
+    }) as typeof h.bot._client.write;
+    const added = listenersAddedSince(h.bot);
+    const execution = executeSleep(h.bot, fakeNavigation, {}, controller.signal).then(() => undefined, (error: unknown) => error);
+    await h.clock.settle(execution, 5_000);
+    // The look goes on after the cancel, as the game's does: the use would follow it.
+    await h.clock.advance(2_000, 50);
+    assert.deepEqual(packets.filter((name) => name === "block_place"), [], "the cancelled use sent no bed use");
+    assert.equal(controller.signal.aborted, true, "the sleep was cancelled");
+    assert.equal(added("message"), 0, "the cancelled use left no message listener");
+    assert.equal(h.clock.pendingGlobalTimers(), 0, "the cancelled use left no timer");
   });
 }

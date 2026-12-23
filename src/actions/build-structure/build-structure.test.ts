@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { structureWorld } from "../../test-support/structure-world.js";
+import { routeDigWorld } from "../../test-support/route-dig-world.js";
 import { buildStructureOutcomes, parseBuildStructureRequest, portalFrameCells, type StructureCell } from "./contract.js";
 import { formatBuildStructureResult, buildStructure, beginBuildStructure, createBuildStructureAction, productionPhysics } from "./build-structure.js";
-import type { NavigationRuntime } from "../../navigation/index.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
-import { packKey } from "../../navigation/index.js";
+import { packKey, type NavigationRuntime } from "../../navigation/index.js";
+import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { flatWorld } from "../../test-support/navigation.js";
+import { blockClass, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
+import type { BuildStructureRequest } from "./contract.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import { readNavigationPolicy, setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
 
@@ -240,6 +245,60 @@ test("the result says how much scaffold the routes placed, took down and left", 
   assert.match(markdown, /Scaffold: 5 placed by the routes, 4 taken down, 1 still standing \(9 67 2\)/);
 });
 
+test("refill_route_digs: the audit reports the holes the routes dug, and only when the request asks for it", async () => {
+  const asked = routeDigWorld([{ at: [9, 63, 2], stateId: 1 }]);
+  const refilling = await buildStructure(asked.bot, { cells: cells([[10, 64, 0]]), removeWrongBlocks: false, refillRouteDigs: true }, {}, asked.physics);
+  assert.equal(refilling.status, "succeeded");
+  assert.deepEqual(refilling.structure?.holes, { dug: 1, filled: 0, left: [], leftCount: 0 });
+  assert.match(formatBuildStructureResult(refilling), /- Holes the routes dug: 1, refilled 0/);
+
+  const plain = routeDigWorld([{ at: [9, 63, 2], stateId: 1 }]);
+  const notAsked = await buildStructure(plain.bot, { cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, {}, plain.physics);
+  assert.equal(notAsked.status, "succeeded");
+  assert.equal("holes" in (notAsked.structure ?? {}), false, "no holes field without refill_route_digs");
+  assert.doesNotMatch(formatBuildStructureResult(notAsked), /Holes the routes dug/);
+});
+
+test("refill_route_digs: a hole left for want of a carried block says what fills it", () => {
+  const structure = {
+    dimension: "overworld", cells: 1, correct: 1, placed: 1, dug: 0, wrong: 0, left: [], missing: [], passes: 1, complete: true,
+    holes: { dug: 2, filled: 1, left: [{ x: 9, y: 63, z: 2, reason: "block_not_carried" }], leftCount: 1 },
+  };
+  const markdown = formatBuildStructureResult({ status: "succeeded", structure } as never);
+  assert.match(
+    markdown,
+    /- Holes the routes dug: 2, refilled 1, 1 left \(9 63 2: block_not_carried \(carry the dug block, its drop or a block of the build to fill it\)\)/,
+  );
+});
+
+test("production refill movements: the refill pass refuses a dig and a scaffold cell in the bot's own region and never reopens it", () => {
+  const { bot } = createFakeBot({ username: "Ayla", carried: { dirt: 10 } });
+  setProtectedRegionsProvider(bot, () => [{ regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "small medieval house" }]);
+  const request = { cells: cells([[10, 64, 0]]), removeWrongBlocks: false, refillRouteDigs: true } as BuildStructureRequest;
+  const physics = productionPhysics(bot, {} as NavigationRuntime, request);
+  const world = flatWorld();
+  const stone = observeMineflayerBlock(blockClass(bot).fromStateId(bot.registry.blocksByName.stone!.defaultState, 0));
+  const noCells = { has: () => false };
+
+  const refill = physics.refillMovements!(noCells, []);
+  assert.equal(refill.allowDigging, false, "the refill pass digs nothing");
+  assert.equal(refill.evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision.kind, "prohibited", "a refill pass digs nothing in its own region");
+  assert.equal(refill.decidePlace(1, 65, 1, world).kind, "prohibited", "nor scaffolds in it");
+  assert.equal(refill.ownRegionEscape, undefined, "and has no once-per-run reopening");
+
+  const route = physics.movements(noCells);
+  assert.equal(route.decidePlace(1, 65, 1, world).kind, "allowed", "the build's own movements still scaffold in its own region");
+  assert.equal(route.allowDigging, true, "and dig: the build's own policy takes the refill's scaffold down");
+});
+
+test("production refill movements protect the names the pass is given: a block the pass chose is not spent as scaffold", () => {
+  const { bot } = createFakeBot({ username: "Ayla", carried: { dirt: 10 } });
+  const request = { cells: cells([[10, 64, 0]], "cobblestone"), removeWrongBlocks: false, refillRouteDigs: true } as BuildStructureRequest;
+  const physics = productionPhysics(bot, {} as NavigationRuntime, request);
+  assert.equal(physics.refillMovements!({ has: () => false }, ["dirt"]).scaffold, null, "dirt is the refill's block: protected");
+  assert.notEqual(physics.refillMovements!({ has: () => false }, []).scaffold, null, "unprotected, dirt is scaffold");
+});
+
 // Reflex continuity (spec 2026-10-18, R2): a reflex that takes the body mid-build hands it back, and the build goes on
 // from what it already did instead of starting over or leaving its scaffold.
 type Physics = ReturnType<typeof structureWorld>["physics"];
@@ -440,6 +499,54 @@ test("a chest already standing in the plan is not recorded: the bot did not plac
 
   assert.equal(result.status, "succeeded");
   assert.deepEqual(placedContainers(data), []);
+});
+
+// A goal met reads done (plan 2026-12-20-goal-met-reads-done, Task 4): the tool tier lost after the last cell went down.
+/** The physics where the wooden pickaxe is the tool that digs the stone in the first cell, and the server takes it away after the `n`th placement. */
+function losingPickaxeAfterPlacement(world: ReturnType<typeof structureWorld>, n: number): Physics {
+  const { bot, physics } = world;
+  const pickaxe = bot.inventory.items().find((item) => item.name === "wooden_pickaxe")!;
+  world.put(new Vec3(2, 64, 0), "stone");
+  let placed = 0;
+  return {
+    ...physics,
+    breakInPlace: (options) => {
+      options.onToolSelected?.(pickaxe.type);
+      return physics.breakInPlace(options);
+    },
+    place: async (placement) => {
+      const result = await physics.place(placement);
+      placed += 1;
+      if (placed === n) {
+        (bot.inventory.updateSlot as (slot: number, item: Item | null) => void).call(bot.inventory, pickaxe.slot, null);
+        await Promise.resolve();
+      }
+      return result;
+    },
+  };
+}
+
+test("a build whose last cell went down answers succeeded when the tool was lost after it, and names the loss", async () => {
+  const world = structureWorld({ carried: { cobblestone: 8, wooden_pickaxe: 1 } });
+  const request = { cells: cells([[2, 64, 0], [3, 64, 0]]), removeWrongBlocks: true, onToolLoss: "stop" as const };
+
+  const result = await buildStructure(world.bot, request, {}, losingPickaxeAfterPlacement(world, 2));
+
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.structure?.complete, true);
+  assert.match(String((result as { afterGoal?: string }).afterGoal), /^\[TOOL_TIER_LOST\] wooden_pickaxe was lost at .*family: pickaxe; no pickaxe remains\.$/);
+  assert.equal("error" in result, false);
+});
+
+test("a build whose tool was lost with a cell still to place stays partial", async () => {
+  const world = structureWorld({ carried: { cobblestone: 8, wooden_pickaxe: 1 } });
+  const request = { cells: cells([[2, 64, 0], [3, 64, 0], [4, 64, 0]]), removeWrongBlocks: true, onToolLoss: "stop" as const };
+
+  const result = await buildStructure(world.bot, request, {}, losingPickaxeAfterPlacement(world, 2));
+
+  assert.equal(result.status, "partial");
+  assert.equal(result.structure?.complete, false);
+  assert.match((result as { error: string }).error, /^\[TOOL_TIER_LOST\] wooden_pickaxe was lost/);
 });
 
 // A cell the route could not reach: the model walked nearer to it for lack of a block to stand on (live 2026-11-10,

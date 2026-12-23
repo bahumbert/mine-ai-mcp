@@ -1,0 +1,67 @@
+template: ../../templates/flat-single-action.yaml
+name: chest-through-door
+tags: [regression]
+description: >-
+  Plan 2026-12-21-use-only-seen-blocks Task 1b (owner 2026-12-21: the bots used chests from outside a closed door). The
+  house of house-chest-day with no stair and a one-thick plank roof at y -57, and a chest just inside the closed door
+  (x 3, z 0). The Actor stands north of the door, 2.92 from the chest's corner: within the old use_container reach of 4.5
+  from the feet, with the closed door between it and the chest. The old code opens the chest from outside (no named way).
+  The change walks in through the door (way door) and stops beside the chest on the floor, never in the doorway; the door
+  is shut again once the bot is through. The house is a protected region, as a bot's own house is. Asserted first (S6):
+  the hour, the Actor's cell, the cells above and beside the chest empty, the walls solid, the door closed.
+reset:
+  - "fill -16 -60 -16 20 -40 16 air"
+  - "fill -16 -61 -16 20 -61 16 grass_block"
+  - "fill -16 -63 -16 20 -62 16 dirt"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: oak_planks, from: [2, -61, -1], to: [6, -61, 3] }
+  - fill: { block: oak_planks, from: [2, -60, -1], to: [6, -58, 3] }
+  - fill: { block: air, from: [3, -60, 0], to: [5, -58, 2] }
+  - fill: { block: oak_log, from: [4, -58, -1], to: [4, -58, -1] }
+  - fill: { block: oak_planks, from: [2, -57, -1], to: [6, -57, 3] }
+  - fill: { block: "oak_door[half=lower,facing=south,open=false,hinge=left]", from: [4, -60, -1], to: [4, -60, -1] }
+  - fill: { block: "oak_door[half=upper,facing=south,open=false,hinge=left]", from: [4, -59, -1], to: [4, -59, -1] }
+  - fill: { block: "chest[facing=south]", from: [3, -60, 0], to: [3, -60, 0] }
+players:
+  - name: Actor
+    pos: [4.5, -60, -2.5]
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/chest-through-door.ts]
+params:
+  hour: day
+  start: [4, -60, -3]
+  air: [[3, -59, 0], [4, -60, 0]]
+  solid: [[3, -60, -1], [5, -60, -1], [2, -60, 0]]
+  states:
+    - { at: [4, -60, -1], name: open, value: "false" }
+  protect: { corner_a: { x: 2, y: -60, z: -1 }, corner_b: { x: 6, y: -57, z: 3 }, label: house }
+  ways:
+    door: [{ from: [4, -60, -1], to: [4, -59, -1] }]
+  settleTicks: 200
+  legs:
+    - name: open-the-chest
+      call: { action: use_container, input: { operation: inspect, x: 3, y: -60, z: 0 } }
+      expect:
+        status: succeeded
+        way: door
+        wayBefore: ""
+        endWithin: { at: [4, -60, 1], radius: 1.6 }
+        solidAfter: [[3, -60, -1], [5, -60, -1], [2, -60, 0]]
+        statesAfter:
+          - { at: [4, -60, -1], name: open, value: "false" }
+    - name: walk-out
+      call: { action: navigate, input: { x: 4, z: -3, near_y: -60, range: 1, dig: false, scaffold: false } }
+      expect:
+        status: succeeded
+        way: door
+        statesAfter:
+          - { at: [4, -60, -1], name: open, value: "false" }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

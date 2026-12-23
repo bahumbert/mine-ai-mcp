@@ -1,0 +1,48 @@
+template: ../../templates/flat-single-action.yaml
+
+name: boat-ride-teleported-on-land
+tags: [acceptance]
+description: >-
+  Control for boat-ride-teleported: the same teleport on foot, over land. The navigate is cancelled at the teleport,
+  the bot stands at the landing, and the next navigate walks on from there. Green before and after the fix.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+players:
+  - name: Walker
+    pos: [ 0.5, -60, 0.5 ]
+    op: true
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/teleport-mid-ride.ts]
+
+tick:
+  - "gamemode spectator @a[name=!Walker,gamemode=!spectator]"
+
+params:
+  target: [ 105, -60, 0 ]
+  teleportPastX: 30
+  to: [ 0.5, -60, 45.5 ]
+  holdTicks: 120
+  onLand: true
+
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - kind: reach
+      who: Walker
+      pos: [ 0.5, -60, 51.5 ]
+      radius: 3.0
+    - kind: completion
+      who: Walker

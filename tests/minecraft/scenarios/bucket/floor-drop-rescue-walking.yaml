@@ -1,0 +1,37 @@
+template: ../../templates/flat-single-action.yaml
+name: floor-drop-rescue-walking
+tags: [regression]
+description: The Actor holds forward into a glass wall while it walks off one glass cell and drops four blocks onto bare stone, a water bucket in hand. The body stays over the hole, so the walk's forward control is still held on the first airborne tick.
+world:
+  gamerules: { naturalRegeneration: false, fallDamage: true }
+reset:
+  - "fill -14 -60 -13 18 -12 13 air"
+geometry:
+  - fill: { block: stone, from: [-14, -61, -13], to: [18, -61, 13] }
+  - setblock: { block: glass, at: [0, -57, 0] }
+  - setblock: { block: glass, at: [0, -56, 1] }
+  - setblock: { block: glass, at: [0, -55, 1] }
+players:
+  - name: Actor
+    pos: [0.5, -56, 0.5]
+    op: true
+    equipment: { mainhand: water_bucket }
+tick: []
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/floor-drop-rescue.ts]
+params:
+  floor: [0, -57, 0]
+  respawn: [1, -60, 4]
+  hold: true
+  settleTicks: 10
+  observeTicks: 120
+  destination: { x: 4, y: -60, z: 3, range: 0, dig: false, scaffold: false }
+goal:
+  kind: all
+  timeout: 10
+  goals:
+    - { kind: survive, who: Actor, seconds: 1 }
+    - { kind: hasItem, who: Actor, item: water_bucket, count: 1 }
+    - { kind: completion, who: Actor }

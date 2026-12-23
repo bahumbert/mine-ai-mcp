@@ -1,6 +1,7 @@
 // The chests the brain knows hold what a fetch asks for: the read of them, the stops a fetch makes and the chest it only notes.
 import { chestStockSql, type ChestScope } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
+import { placeText } from "#src/world/place-text.js";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { CHEST_STOCK_ROWS } from "./limits.ts";
@@ -102,16 +103,17 @@ export async function takeFromChests(context: SkillContext, stops: readonly Ches
     } finally {
       context.heading?.(null);
     }
-    if (context.signal.aborted) return { clauses, stopped: true };
     const after = (await context.runtime.status()).inventory;
     const gave = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
-    if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${stop.x} ${stop.y} ${stop.z}`);
+    if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}`);
+    // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
+    if (context.signal.aborted) return { clauses, stopped: true };
   }
   return { clauses, stopped: false };
 }
 
-/** The end of a detail for the chests a fetch left behind (`; note: you have 200 cobblestone in a chest 1442 blocks away at 1200 64 800`), empty for none. */
+/** The end of a detail for the chests a fetch left behind (`; note: you have 200 cobblestone in a chest 1442 blocks away at x=1200 y=64 z=800`), empty for none. */
 export function chestNote(farther: readonly HeldStock[]): string {
   if (farther.length === 0) return "";
-  return `; note: you have ${farther.map((chest) => `${chest.count} ${chest.item} in a ${chest.blockName} ${Math.round(chest.distance)} blocks away at ${chest.x} ${chest.y} ${chest.z}`).join(", ")}`;
+  return `; note: you have ${farther.map((chest) => `${chest.count} ${chest.item} in a ${chest.blockName} ${Math.round(chest.distance)} blocks away at ${placeText(chest)}`).join(", ")}`;
 }

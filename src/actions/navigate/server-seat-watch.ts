@@ -14,7 +14,7 @@ import { writeShiftKey } from "../../navigation/mineflayer/sneak.js";
 import { waitForWorldAge } from "../../world/world-age.js";
 import { BOAT_REACH, nearestBoat } from "./boat-entities.js";
 import { takeBoatBack } from "./boat-take-back.js";
-import { NO_TELEPORT } from "./vehicle-sync.js";
+import { currentVehicle, NO_TELEPORT } from "./vehicle-sync.js";
 
 /** Chunk borders the client crossed with no chunk centre update from the server before she is taken to be held. */
 const HELD_CHUNKS = 2;
@@ -66,15 +66,33 @@ function placeOf(packet: ServerPosition, client: Vec3): Vec3 {
 /** Watches one bot's get-offs for a seat the server keeps; one watch per bot, stopped with the runtime. */
 export function watchServerSeat(bot: Bot): ServerSeatWatch {
   let seat: Seat | null = null;
+  /**
+   * A real server position put her far from the vehicle she sat in (a `/tp`, a plugin): the server moved her, so the
+   * dismount that follows is not a seat the server keeps. The teleport's own `position` comes while she is still seated,
+   * before the passenger list that makes Mineflayer's vehicle sync forget the vehicle (`dismount`): not counted as a
+   * server word at the boat, and without this the next movement would wait 15 s for a seat nobody holds.
+   */
+  let movedFromSeat = false;
   const onDismount = (vehicle: Entity | null) => {
-    seat = vehicle === null ? null : { place: vehicle.position.clone(), serverSpoke: false, held: false };
+    seat = vehicle === null || movedFromSeat ? null : { place: vehicle.position.clone(), serverSpoke: false, held: false };
+    movedFromSeat = false;
   };
-  const clear = () => {
+  const forget = () => {
     seat = null;
+  };
+  /** A new mount, a death or a respawn: the seat and the move are history. */
+  const clear = () => {
+    forget();
+    movedFromSeat = false;
   };
   // Read before Mineflayer's own handler moves her client to the packet's place.
   const onPosition = (packet: ServerPosition) => {
-    if (seat === null || packet.teleportId === NO_TELEPORT) return;
+    if (packet.teleportId === NO_TELEPORT) return;
+    if (seat === null) {
+      const vehicle = currentVehicle(bot);
+      if (vehicle !== null && placeOf(packet, bot.entity.position).distanceTo(vehicle.position) > CLIENT_APART) movedFromSeat = true;
+      return;
+    }
     seat.serverSpoke = true;
     const client = bot.entity.position;
     if (placeOf(packet, client).distanceTo(seat.place) <= AT_THE_BOAT && client.distanceTo(seat.place) > CLIENT_APART) seat.held = true;
@@ -84,7 +102,7 @@ export function watchServerSeat(bot: Bot): ServerSeatWatch {
   bot.on("death", clear);
   bot.on("respawn", clear);
   bot._client.prependListener("position", onPosition);
-  bot._client.on("update_view_position", clear);
+  bot._client.on("update_view_position", forget);
   const watch: ServerSeatWatch = {
     heldAt() {
       if (seat === null) return null;
@@ -92,14 +110,14 @@ export function watchServerSeat(bot: Bot): ServerSeatWatch {
       const apart = Math.max(Math.abs(chunkOf(client.x) - chunkOf(seat.place.x)), Math.abs(chunkOf(client.z) - chunkOf(seat.place.z))) >= HELD_CHUNKS;
       return seat.held || (!seat.serverSpoke && apart) ? seat.place : null;
     },
-    release: clear,
+    release: forget,
     stop() {
       bot.off("dismount", onDismount);
       bot.off("mount", clear);
       bot.off("death", clear);
       bot.off("respawn", clear);
       bot._client.off("position", onPosition);
-      bot._client.off("update_view_position", clear);
+      bot._client.off("update_view_position", forget);
       watches.delete(bot);
     },
   };

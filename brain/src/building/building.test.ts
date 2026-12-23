@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { batchCells, billOfMaterials, buildBatches, FACING_VECTOR, MAX_BATCH_CELLS, placeBlueprint, shortfall, type Blueprint, type Facing, type WorldCell } from "./blueprint.ts";
+import { houseBox } from "./house-site.ts";
 import { chooseSite, planTemplate } from "./plan.ts";
-import { TEMPLATES, templateFor, type Template } from "./templates.ts";
+import { housesOf, TEMPLATES, templateFor, type Template } from "./templates.ts";
 
 const FACINGS: readonly Facing[] = ["north", "south", "east", "west"];
 
@@ -196,5 +197,23 @@ test("roofs are stairs facing up their slope with a slab ridge; beams lie along 
       assert.equal(cell.axis, along ? "x" : "z", `${name} trim ${key(cell)}`);
     }
     assert.ok(cells.filter((cell) => cell.role === "pillar").every((cell) => cell.axis === "y"), `${name} pillars stand`);
+  }
+});
+
+// Every house template, not only the six classic ones: a bot's own house of any template is built inside its home plot.
+test("every house fits its home plot: no cell of it, nor of its box, reaches more than 9 blocks from the door or 4 below it", () => {
+  const door = { x: 0, y: 64, z: 0 };
+  for (const template of housesOf(TEMPLATES)) {
+    for (const facing of FACINGS) {
+      const label = `${template.id} ${facing}`;
+      const plan = planTemplate(template, { door, facing });
+      const box = houseBox(plan.batches.flat());
+      const cells: { x: number; y: number; z: number }[] = [...plan.cells];
+      for (let x = box.min.x; x <= box.max.x; x += 1) for (let y = box.min.y; y <= box.max.y; y += 1) for (let z = box.min.z; z <= box.max.z; z += 1) cells.push({ x, y, z });
+      for (const cell of cells) {
+        const reach = { x: Math.abs(cell.x - door.x), z: Math.abs(cell.z - door.z), up: cell.y - door.y, down: door.y - cell.y };
+        assert.ok(reach.x <= 9 && reach.z <= 9 && reach.up <= 9 && reach.down <= 4, `${label}: cell ${key(cell)} is out of the home plot (reach ${JSON.stringify(reach)})`);
+      }
+    }
   }
 });

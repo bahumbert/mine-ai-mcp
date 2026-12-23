@@ -6,6 +6,7 @@ import { breakBudget, collectionChance } from "../../../src/actions/collect-bloc
 import { arenaActionInput } from "../arena/frame.ts";
 import type { ScenarioRun } from "../scenario.ts";
 import { serverCarries } from "./craft-lifetime-edge-seams.ts";
+import { exhaustedLotteryHolds } from "./flint-lottery.ts";
 
 /** Completion requires the item itself, or zero items after the entire ordinary-loot break allowance. */
 export const run: ScenarioRun = async context => {
@@ -24,10 +25,7 @@ export const run: ScenarioRun = async context => {
   if (result.status === "succeeded") {
     assert.ok(carried >= input.count, output.summary);
   } else {
-    assert.equal(result.status, "partial", output.summary);
-    assert.equal(carried, 0, "only the zero-drop lottery outcome is an accepted unsuccessful run");
-    assert.equal(result.collected.blocksBroken, budget, "an unlucky run must use the whole budget");
-    assert.match(result.error, /\[DROP_RECOVERY_EXHAUSTED\]/u);
+    assert.equal(exhaustedLotteryHolds(result, carried, budget), null, output.summary);
   }
   const detail = JSON.stringify({ status: result.status, carried, budget, ...result.collected, serverTicks: context.bot.time.age - startAge });
   context.log?.(detail);

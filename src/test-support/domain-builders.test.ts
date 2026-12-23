@@ -46,10 +46,10 @@ test("craftingBot's craft takes the ingredients from the window and puts the res
 
 test("craftingBot with a table finds a crafting table in the harness world", () => {
   const { bot, harness } = craftingBot({}, true);
-  const table = bot.findBlock({ matching: idOf(bot, "crafting_table") });
+  const table = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table!.id });
   assert.equal(table?.name, "crafting_table");
   assert.equal(harness.world.blockAt(table!.position)?.name, "crafting_table");
-  assert.equal(craftingBot({}, false).bot.findBlock({ matching: 0 }), null);
+  assert.equal(craftingBot({}, false).bot.findBlock({ matching: bot.registry.blocksByName.crafting_table!.id }), null);
 });
 
 test("observedFurnace on the harness stands a furnace in the harness world and carries the ore and fuel in its window", () => {

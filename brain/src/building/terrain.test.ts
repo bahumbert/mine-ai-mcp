@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BlockArea } from "../runtime-client.ts";
-import { LEVEL_LIMITS, budgetPart, levelBox, levelPlan, partPlanFor, type LevelPlan, type TerrainCell, type Zone } from "./terrain.ts";
+import { LEVEL_LIMITS, budgetPart, levelBox, levelPlan, levelWork, partPlanFor, type LevelOptions, type LevelPlan, type TerrainCell, type Zone } from "./terrain.ts";
 
 const KINDS: BlockArea["kinds"] = {
   air: { tool: null, solid: false, harvest: null },
   water: { tool: null, solid: false, harvest: null },
   short_grass: { tool: null, solid: false, harvest: null },
+  kelp: { tool: null, solid: false, harvest: null, fluid: true },
+  lava: { tool: null, solid: false, harvest: null, fluid: true },
   dirt: { tool: "shovel", solid: true, harvest: null },
   grass_block: { tool: "shovel", solid: true, harvest: null },
+  podzol: { tool: "shovel", solid: true, harvest: null },
+  farmland: { tool: "shovel", solid: true, harvest: null },
   stone: { tool: "pickaxe", solid: true, harvest: null },
   oak_log: { tool: "axe", solid: true, harvest: null, tags: ["logs"] },
   crimson_stem: { tool: "axe", solid: true, harvest: null, tags: ["logs"] },
@@ -194,6 +198,154 @@ test("a layer over a pond fills outward from the shore, with no column under wat
   const plan = levelPlan(FIVE, 64, area(FIVE, 64, cells), "dirt", { below: 1 });
   assert.equal(plan.support, 0);
   assert.equal(plan.phases.fillAfter.flat()[0]!.x, 3);
+});
+
+// Task 4b-1 (amendment a2): the farm's lower row, and the work a plan does.
+const FARM = { minX: -4, maxX: 4, minZ: -4, maxZ: 4 };
+const FARM_LEVEL = 65;
+const TILLABLE = new Set(["dirt", "grass_block", "farmland"]);
+const isTillable = (name: string) => TILLABLE.has(name);
+const HILL = { minX: 0, maxX: 4, minZ: 0, maxZ: 3 };
+
+/** The farm's literal (`buildLevel("farm")`, 4b-1 point 5): below 1, the water kept, the lower rule on. */
+function farmOptions(newCells = true, isSoil: (name: string) => boolean = isTillable): LevelOptions {
+  return { below: 1, placedLater: new Set(["0,64,0"]), oneLower: { water: { x: 0, z: 0 }, newCells, isSoil } };
+}
+/** The same farm without the lower rule: the plan as it was before the change. */
+const FLAT_FARM: LevelOptions = { below: 1, placedLater: new Set(["0,64,0"]) };
+
+/** A farm field: dirt up to the water's row (64) everywhere, the ring outside it read too, the water at (0, 64, 0); `cells` change single blocks. */
+function field(cells: Record<string, string> = {}): BlockArea {
+  const { min, max } = levelBox(FARM, FARM_LEVEL);
+  const changed: Record<string, string> = { "0,64,0": "water", ...cells };
+  const blocks = new Map<string, string>();
+  for (let x = min.x - 1; x <= max.x + 1; x += 1) for (let y = min.y; y <= max.y; y += 1) for (let z = min.z - 1; z <= max.z + 1; z += 1) {
+    const key = `${x},${y},${z}`;
+    blocks.set(key, changed[key] ?? (y <= 64 ? "dirt" : "air"));
+  }
+  return { blocks, kinds: KINDS };
+}
+
+test("a farm column one row under the water's row is not filled when it joins an edge a walk-in comes in at", () => {
+  // West edge: air at 64 over grass at 63; the ring outside is open at 64 over grass at 63, a step in.
+  const cells = { "-4,64,0": "air", "-4,63,0": "grass_block", "-5,64,0": "air", "-5,63,0": "grass_block" };
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", farmOptions()).batches.flat()), []);
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", FLAT_FARM).batches.flat()), ["-4,64,0"]);
+});
+
+test("a lowered column is kept only while a lower neighbour reaches the walk-in edge", () => {
+  // (-4, 1) has a step in outside it at (-5, 1); (-4, 0) reaches that edge only through (-4, 1).
+  const lowered = { "-4,64,0": "air", "-4,63,0": "grass_block", "-4,64,1": "air", "-4,63,1": "grass_block" };
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field({ ...lowered, "-5,64,1": "air" }), "dirt", farmOptions()).batches.flat()), []);
+  // Outside ground at 64 there: no step in, so both are filled as before.
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(lowered), "dirt", farmOptions()).batches.flat()).sort(), ["-4,64,0", "-4,64,1"]);
+});
+
+test("the water's side cell is filled: a side cell is never lowered, even joined to a walk-in", () => {
+  // The walk-in is the outside column at x -5 (air over air over dirt): only the water's side cell (-1, 0) may be filled.
+  const cells: Record<string, string> = { "-5,64,0": "air" };
+  for (const x of [-4, -3, -2, -1]) { cells[`${x},64,0`] = "air"; cells[`${x},63,0`] = "grass_block"; }
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", farmOptions()).batches.flat()), ["-1,64,0"]);
+});
+
+test("lava outside the edge is no walk-in: the lowered column is filled", () => {
+  const cells = { "-4,64,0": "air", "-4,63,0": "grass_block", "-5,64,0": "lava", "-5,63,0": "stone" };
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", farmOptions()).batches.flat()), ["-4,64,0"]);
+});
+
+test("outside ground two under the water's row is a step up onto the lower row: the lowered column is kept", () => {
+  const cells = { "-4,64,0": "air", "-4,63,0": "grass_block", "-5,64,0": "air", "-5,63,0": "air", "-5,62,0": "grass_block" };
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", farmOptions()).batches.flat()), []);
+});
+
+// Single-cell fills: the cell at the water's row is filled, each with its own column (the same expected batch).
+const FILLED_SINGLE: [string, Record<string, string>][] = [
+  ["air over stone is filled, even where a step in lies outside", { "-4,64,0": "air", "-4,63,0": "stone", "-5,64,0": "air" }],
+  ["air over air is filled as today", { "-4,64,0": "air", "-4,63,0": "air", "-5,64,0": "air" }],
+  ["air over podzol is filled when the soil test refuses podzol", { "-4,64,0": "air", "-4,63,0": "podzol", "-5,64,0": "air" }],
+  ["kelp at the water's row over dirt is filled: a liquid is never a lower soil", { "-4,64,0": "kelp", "-4,63,0": "grass_block", "-5,64,0": "air" }],
+  ["outside ground three under the water's row is no step in: the lowered column is filled", { "-4,64,0": "air", "-4,63,0": "grass_block", "-5,64,0": "air", "-5,63,0": "air", "-5,62,0": "air", "-5,61,0": "grass_block" }],
+];
+for (const [name, cells] of FILLED_SINGLE) {
+  test(name, () => {
+    assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", farmOptions()).batches.flat()), ["-4,64,0"]);
+  });
+}
+
+test("air over podzol is kept lower when the soil test accepts podzol", () => {
+  const cells = { "-4,64,0": "air", "-4,63,0": "podzol", "-5,64,0": "air" };
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", farmOptions(true, (name) => isTillable(name) || name === "podzol")).batches.flat()), []);
+});
+
+test("with newCells false, air over grass is filled and air over farmland is kept lower", () => {
+  const cells = { "-4,64,0": "air", "-4,63,0": "grass_block", "-4,64,1": "air", "-4,63,1": "farmland", "-5,64,1": "air" };
+  assert.deepEqual(where(levelPlan(FARM, FARM_LEVEL, field(cells), "dirt", farmOptions(false)).batches.flat()), ["-4,64,0"]);
+});
+
+test("a flat field gives the same plan with and without the lower rule", () => {
+  assert.deepEqual(levelPlan(FARM, FARM_LEVEL, field(), "dirt", farmOptions()), levelPlan(FARM, FARM_LEVEL, field(), "dirt", FLAT_FARM));
+});
+
+test("levelWork of a flat meadow is 0: a passable plant is dug, but it is no work", () => {
+  const meadow: Record<string, string> = {};
+  for (let x = 0; x <= 4; x += 1) for (let z = 0; z <= 4; z += 1) meadow[`${x},64,${z}`] = "short_grass";
+  const world = area(FIVE, 64, meadow);
+  const plan = levelPlan(FIVE, 64, world, "dirt");
+  assert.equal(plan.dug, 25);
+  assert.equal(levelWork(plan, world), 0);
+});
+
+test("levelWork of a 3-block dirt hill on 20 columns is 60", () => {
+  const hill: Record<string, string> = {};
+  for (let x = 0; x <= 4; x += 1) for (let z = 0; z <= 3; z += 1) for (let y = 64; y <= 66; y += 1) hill[`${x},${y},${z}`] = "dirt";
+  const world = area(HILL, 64, hill);
+  assert.equal(levelWork(levelPlan(HILL, 64, world, "dirt"), world), 60);
+});
+
+test("levelWork of a 2-cell lava pool is 4: each lava cell is placed over, then dug", () => {
+  const world = area(FIVE, 64, { "1,64,1": "lava", "2,64,1": "lava" });
+  const plan = levelPlan(FIVE, 64, world, "dirt");
+  assert.equal(plan.filled, 2);
+  assert.equal(levelWork(plan, world), 4);
+});
+
+test("levelWork of a pond 4 deep under a farm is the cells it fills: 20", () => {
+  const pond: Record<string, string> = {};
+  for (let x = -1; x <= 3; x += 1) for (let z = -1; z <= 5; z += 1) for (let y = 60; y <= 63; y += 1) pond[`${x},${y},${z}`] = "water";
+  const world = area(FIVE, 64, pond);
+  const plan = levelPlan(FIVE, 64, world, "dirt", { below: 1 });
+  assert.equal(plan.filled, 20);
+  assert.equal(levelWork(plan, world), 20);
+});
+
+test("levelWork is null when a cell the plan reads is unloaded", () => {
+  const world = area(FIVE, 64, { "2,64,2": "unloaded" });
+  assert.equal(levelWork(levelPlan(FIVE, 64, world, "dirt"), world), null);
+});
+
+test("levelWork is null when the ground outside the farm's edge is unloaded: the walk-in test reads it", () => {
+  const world = field({ "-4,64,0": "air", "-4,63,0": "grass_block", "-5,64,0": "unloaded", "-5,63,0": "unloaded" });
+  assert.equal(levelWork(levelPlan(FARM, FARM_LEVEL, world, "dirt", farmOptions()), world), null);
+});
+
+test("levelWork of a passable kelp dug at the level is no work: a plant counts 0", () => {
+  const world = field({ "-2,65,-2": "kelp" });
+  assert.equal(levelWork(levelPlan(FARM, FARM_LEVEL, world, "dirt", farmOptions()), world), 0);
+});
+
+test("levelWork of a 9 x 9 whose west 3 columns lie one row lower, with the ground outside at 63: 0 with the lower rule, 27 without", () => {
+  const cells: Record<string, string> = {};
+  for (let z = -4; z <= 4; z += 1) {
+    for (const x of [-4, -3, -2]) {
+      cells[`${x},64,${z}`] = "air";
+      cells[`${x},63,${z}`] = "grass_block";
+    }
+    cells[`-5,64,${z}`] = "air";
+    cells[`-5,63,${z}`] = "grass_block";
+  }
+  const world = field(cells);
+  assert.equal(levelWork(levelPlan(FARM, FARM_LEVEL, world, "dirt", farmOptions()), world), 0);
+  assert.equal(levelWork(levelPlan(FARM, FARM_LEVEL, world, "dirt", FLAT_FARM), world), 27);
 });
 
 /** A plan with `count(x, z)` blocks to dig in each column of `zone`: all `budgetPart` and `partPlanFor` read of a plan. */

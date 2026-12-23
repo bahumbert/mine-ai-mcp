@@ -4,6 +4,7 @@
  * per-bot provider, like the navigation policy, so every route, collect and automatic response obeys the same list.
  */
 import type { Bot } from "mineflayer";
+import { sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 
 export interface BlockCorner {
@@ -21,13 +22,20 @@ export interface ProtectedRegion {
   /** Whose build it is: the bot's own username or a player's name. */
   readonly owner: string;
   readonly label: string;
-  /** The bot that stored it (`created_by_bot_id`). */
-  readonly heldBy: string;
+  /** The bot that stored it (`created_by_bot_id`). Optional so that fixtures built without it need no edit; the store sets it. */
+  readonly heldBy?: string;
   /**
-   * True for a region this bot did not store: read from another bot's file, or written by another host of a shared
-   * file. Ids belong to one file, so a peer's `regionId` means nothing here, and "own" is `!peer`, never a name.
+   * True for a region this bot did not store: written by another host of a shared file. Ids belong to one file, so a
+   * peer's `regionId` means nothing here, and "own" is `!peer`, never a name.
    */
-  readonly peer: boolean;
+  readonly peer?: boolean;
+  /** Set for a plot of a land (ADR-035); absent for a built box and a plain box. */
+  readonly plot?: { readonly kind: PlotKind; readonly centre: BlockCorner };
+  /**
+   * The land's id (the region_id of its first plot). Null: the row is its own land. Optional so that fixtures built
+   * before lands need no edit; the store always sets it.
+   */
+  readonly landId?: number | null;
 }
 
 const providers = new WeakMap<Bot, () => readonly ProtectedRegion[]>();
@@ -41,9 +49,18 @@ export function readProtectedRegions(bot: Bot): readonly ProtectedRegion[] {
   return providers.get(bot)?.() ?? [];
 }
 
-/** Minecraft usernames are case-insensitive, and players type them however they like. */
-export function sameOwner(left: string, right: string): boolean {
-  return left.toLowerCase() === right.toLowerCase();
+/**
+ * A plot of the land of the bot named `self` (ADR-035): its own ground to level and to dig a shelter in. The boxes built
+ * on a plot are rows of their own, with no plot, and are not one. A bot whose name is unknown owns none, and a row
+ * another host wrote (`peer`) is not its own.
+ */
+export function isOwnPlot(area: Pick<ProtectedRegion, "owner" | "plot" | "peer">, self: string | undefined): boolean {
+  return area.plot !== undefined && self !== undefined && !area.peer && sameOwner(area.owner, self);
+}
+
+/** The areas that still keep the bot named `self` from levelling or digging: all but the plots of its own land. */
+export function withoutOwnPlots<Area extends Pick<ProtectedRegion, "owner" | "plot" | "peer">>(areas: readonly Area[], self: string | undefined): Area[] {
+  return areas.filter((area) => !isOwnPlot(area, self));
 }
 
 /** Past this many regions the lookup goes through a chunk-column index instead of walking the array. */
@@ -51,8 +68,8 @@ export const REGION_INDEX_THRESHOLD = 16;
 
 /**
  * A region covering more chunk columns than this is not indexed: `protect` keeps a region within 64 blocks (at most 25
- * columns), but a row read from another bot's file is not bound by it, and indexing a huge box would hang or exhaust
- * memory. Such regions are checked one by one.
+ * columns), but a row read from a shared file is not bound by it, and indexing a huge box would hang or exhaust memory.
+ * Such regions are checked one by one.
  */
 const MAX_INDEXED_COLUMNS = 64;
 
@@ -76,7 +93,10 @@ function indexOf(regions: readonly ProtectedRegion[]): RegionIndex {
   regions.forEach((region, position) => {
     let dimension = byDimension.get(region.dimension);
     if (dimension === undefined) byDimension.set(region.dimension, (dimension = { columns: new Map(), large: [] }));
-    const [firstX, lastX, firstZ, lastZ] = [chunkOf(region.min.x), chunkOf(region.max.x), chunkOf(region.min.z), chunkOf(region.max.z)];
+    const firstX = chunkOf(region.min.x);
+    const lastX = chunkOf(region.max.x);
+    const firstZ = chunkOf(region.min.z);
+    const lastZ = chunkOf(region.max.z);
     if ((lastX - firstX + 1) * (lastZ - firstZ + 1) > MAX_INDEXED_COLUMNS) {
       dimension.large.push(position);
       return;
@@ -94,11 +114,23 @@ function indexOf(regions: readonly ProtectedRegion[]): RegionIndex {
   return byDimension;
 }
 
-/** Only a region this bot stored is its own: a peer's region made "for" it is not its to dig. */
+/** The number of chunk columns and large regions indexed for these regions; null when they are walked one by one. */
+export function regionIndexSize(regions: readonly ProtectedRegion[]): number | null {
+  if (regions.length <= REGION_INDEX_THRESHOLD) return null;
+  let size = 0;
+  for (const dimension of indexOf(regions).values()) size += dimension.columns.size + dimension.large.length;
+  return size;
+}
+
+/**
+ * The owner's own region is skipped, by owner name, case-insensitive. Only a region this bot stored is its own: a peer's
+ * region made "for" it is not its to dig.
+ */
 const exempt = (region: ProtectedRegion, exemptOwner: string | undefined) =>
   exemptOwner !== undefined && !region.peer && sameOwner(region.owner, exemptOwner);
 
-const holds = (region: ProtectedRegion, x: number, y: number, z: number) => {
+/** Whether the region's box holds the cell (its dimension and owner not asked). */
+export const regionHolds = (region: ProtectedRegion, x: number, y: number, z: number): boolean => {
   const { min, max } = region;
   return x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z;
 };
@@ -116,10 +148,22 @@ export function protectedRegionAt(
   z: number,
   exemptOwner?: string,
 ): ProtectedRegion | null {
+  return firstRegionAt(regions, dimension, x, y, z, (region) => exempt(region, exemptOwner));
+}
+
+/** The first region of this dimension holding the cell that `skip` does not skip: the one walk behind every reader. */
+function firstRegionAt(
+  regions: readonly ProtectedRegion[],
+  dimension: string,
+  x: number,
+  y: number,
+  z: number,
+  skip: (region: ProtectedRegion) => boolean,
+): ProtectedRegion | null {
   if (regions.length > REGION_INDEX_THRESHOLD) {
     const entry = indexOf(regions).get(dimension);
     if (entry === undefined) return null;
-    const matches = (position: number) => !exempt(regions[position]!, exemptOwner) && holds(regions[position]!, x, y, z);
+    const matches = (position: number) => !skip(regions[position]!) && regionHolds(regions[position]!, x, y, z);
     const inColumn = (entry.columns.get(chunkKey(chunkOf(x), chunkOf(z))) ?? []).find(matches);
     // The first in array order, as the linear walk: a large region counts only when it comes before the column's match.
     const before = entry.large.find((position) => (inColumn === undefined || position < inColumn) && matches(position));
@@ -127,10 +171,31 @@ export function protectedRegionAt(
     return found === undefined ? null : regions[found]!;
   }
   for (const region of regions) {
-    if (region.dimension !== dimension || exempt(region, exemptOwner)) continue;
-    if (holds(region, x, y, z)) return region;
+    if (region.dimension !== dimension || skip(region)) continue;
+    if (regionHolds(region, x, y, z)) return region;
   }
   return null;
+}
+
+/** A region's key in a movement policy's `openRegions`: its holder and its id, since ids belong to one bot's file. */
+export function openRegionKey(region: Pick<ProtectedRegion, "heldBy" | "regionId">): string {
+  return `${region.heldBy}:${region.regionId}`;
+}
+
+/**
+ * The regions a policy with `open` still refuses: one frozen array per provider array (the provider replaces its array
+ * when the regions change), so priced breaks neither filter again nor rebuild the chunk index built on the array.
+ */
+export function regionsLeftShut(open: ReadonlySet<string>): (regions: readonly ProtectedRegion[]) => readonly ProtectedRegion[] {
+  let source: readonly ProtectedRegion[] | null = null;
+  let shut: readonly ProtectedRegion[] = Object.freeze([]);
+  return (regions) => {
+    if (regions !== source) {
+      source = regions;
+      shut = Object.freeze(regions.filter((region) => !open.has(openRegionKey(region))));
+    }
+    return shut;
+  };
 }
 
 /** What a description needs; a tool result's region carries no `peer` or `heldBy` and is always this bot's own. */
@@ -151,6 +216,46 @@ export function foreignRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */
 export function anyRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return protectedRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z);
+}
+
+/**
+ * The first row holding the cell that is a bed's safe zone: any row but the bot's own farm and pen plots, whose open
+ * ground is no shelter (review 2026-12-22 SF1). Their built boxes, the home plot and other owners' rows still count.
+ */
+export function safeZoneRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
+  return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
+    (region) => isOwnPlot(region, bot.username) && region.plot?.kind !== "home");
+}
+
+/**
+ * The first row holding the cell that blocks the bot there: another owner's row of any kind, or the bot's own row with
+ * no plot (a built box). The bot's own plot never blocks, so its animals and its water are free on its own land.
+ */
+export function blockingRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
+  return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
+    (region) => isOwnPlot(region, bot.username));
+}
+
+/**
+ * The region that refuses a route's dig or placement at the cell: the first not owned by `exemptOwner`. With
+ * `openOwnPlots` and no owner exempt, the first that blocks the bot (`blockingRegionAt`: its own plots do not).
+ */
+export function routeRefusingRegion(
+  bot: Bot,
+  regions: readonly ProtectedRegion[],
+  cell: BlockCorner,
+  exemptOwner: string | undefined,
+  openOwnPlots: boolean | undefined,
+): ProtectedRegion | null {
+  return firstRegionAt(regions, bot.game.dimension, cell.x, cell.y, cell.z, (region) =>
+    openOwnPlots && exemptOwner === undefined ? isOwnPlot(region, bot.username) : exempt(region, exemptOwner));
+}
+
+/** The bot's own home plot holding the cell, or null. */
+export function homePlotAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
+  return readProtectedRegions(bot).find((region) => region.plot?.kind === "home"
+    && isOwnPlot(region, bot.username) && region.dimension === bot.game.dimension
+    && regionHolds(region, cell.x, cell.y, cell.z)) ?? null;
 }
 
 /** Why a placement or dig was refused here, without the action's own words around it. */

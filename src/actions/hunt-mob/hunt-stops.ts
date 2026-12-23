@@ -3,6 +3,9 @@ import type { CombatOutcome } from "../../survival/index.js";
 import type { HuntResult } from "../../navigation/processes/hunting/hunt-process.js";
 import { huntMobOutcomes, type HuntMobRequest } from "./contract.js";
 
+/** The next step an `observation_exhausted` stop owes the caller; a protected-area count replaces it with its own. */
+export const HUNT_AGAIN_STEP = " Hunt somewhere else, or wait and hunt again.";
+
 /** The stop a fight that ended without a verdict on the target owes the caller. */
 export function fightStop(
   mob: string,
@@ -30,13 +33,24 @@ export function fightStop(
 }
 
 /**
+ * A hunt that found no quarry says how many animals of its kind it left alone inside protected areas, and where to look
+ * instead. Counted at the handoff's end beside the census, so the number matches `hunt.targets`. Only the two ends that mean "none loaded" are worded so; every other result keeps its own text.
+ */
+export function withProtectedAreasAnswer<R extends { readonly termination: string }>(result: R, mob: string, count: number): R {
+  if (count === 0 || !("error" in result) || typeof result.error !== "string") return result;
+  if (result.termination !== "no_loaded_targets" && result.termination !== "observation_exhausted") return result;
+  const base = result.error.endsWith(HUNT_AGAIN_STEP) ? result.error.slice(0, -HUNT_AGAIN_STEP.length) : result.error;
+  return { ...result, error: `${base.endsWith(".") ? base.slice(0, -1) : base} (${count} more inside protected areas). They are never hunted; look for ${mob} elsewhere.` };
+}
+
+/**
  * Why the hunt ended without the requested drop.
  *
  * A fight or a pickup that stopped already said so in its own words, and the
  * pursuit carried that reason out with the target's last position appended, so
  * it is passed through. Only the pursuit's own two verdicts are phrased here.
  */
-export function pursuitStop(request: HuntMobRequest, result: HuntResult, gained: number): string {
+export function pursuitStop(request: HuntMobRequest, result: HuntResult, gained: number, onlyYoungLoaded = false): string {
   switch (result.status) {
     case "stopped":
     case "capability_blocked":
@@ -44,6 +58,6 @@ export function pursuitStop(request: HuntMobRequest, result: HuntResult, gained:
     case "unreachable":
       return huntMobOutcomes.approachStopped(request.mobName, result.reason ?? "no route reached it");
     default:
-      return huntMobOutcomes.noLoadedTarget(request.mobName, request.dropName, gained, request.count);
+      return huntMobOutcomes.noLoadedTarget(request.mobName, request.dropName, gained, request.count, onlyYoungLoaded);
   }
 }

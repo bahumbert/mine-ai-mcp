@@ -1,6 +1,7 @@
 // The memory_save action: stores one typed memory of this bot, optionally replacing its older ones.
 import type { Bot } from "mineflayer";
 import { parseMemoryRow } from "../../bot-data/memories.js";
+import { saveMemoryOp } from "../../bot-data/operations/notes.js";
 import type { SqlBotData } from "../../bot-data/sql-bot-data.js";
 import { defineAction } from "../action.js";
 import { markdownCodeBlock } from "../markdown.js";
@@ -34,41 +35,23 @@ export function createMemorySaveAction(bot: Bot, data: SqlBotData) {
   });
 }
 
-function storeMemory(bot: Bot, data: SqlBotData, request: MemorySaveRequest): MemorySaveResult {
+/** One awaited operation of the store (`saveMemoryOp`): a worker store has no synchronous transaction. */
+async function storeMemory(bot: Bot, data: SqlBotData, request: MemorySaveRequest): Promise<MemorySaveResult> {
   const { x, y, z } = bot.entity.position;
-  return data.transaction(
-    (database) => {
-      // The older rows go before the insert, so the new row is never among them.
-      const replaced = request.replace
-        ? Number(
-            database
-              .prepare("DELETE FROM memories WHERE bot_id = ? AND kind = ? AND subject = ?")
-              .run(bot.username, request.kind, request.subject).changes,
-          )
-        : 0;
-      const row = database
-        .prepare(
-          `INSERT INTO memories (bot_id, kind, subject, version, data_json, note, saved_at, dimension, x, y, z, world_age_ticks)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           RETURNING *`,
-        )
-        .get(
-          bot.username,
-          request.kind,
-          request.subject,
-          request.version,
-          JSON.stringify(request.data),
-          request.note,
-          new Date().toISOString(),
-          bot.game.dimension,
-          x,
-          y,
-          z,
-          bot.time.age ?? null,
-        );
-      if (!row) throw new Error("Memory insert returned no stored row.");
-      return { status: "succeeded", memory: parseMemoryRow(row), replaced };
-    },
-    { name: "createMemorySaveAction" },
-  );
+  const { row, replaced } = await data.run(saveMemoryOp, {
+    botId: bot.username,
+    kind: request.kind,
+    subject: request.subject,
+    version: request.version,
+    dataJson: JSON.stringify(request.data),
+    note: request.note,
+    replace: request.replace,
+    savedAt: new Date().toISOString(),
+    dimension: bot.game.dimension,
+    x,
+    y,
+    z,
+    worldAgeTicks: bot.time.age ?? null,
+  });
+  return { status: "succeeded", memory: parseMemoryRow(row), replaced };
 }

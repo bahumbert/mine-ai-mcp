@@ -63,6 +63,15 @@ for (const rate of [20, 10]) test(`footing predicate and driver require clear su
   }
 });
 
+test("confirmsCollection names each answer status by its own contract", () => {
+  const cell = { x: 12, y: 63, z: 0 };
+  const exact = { collected: { brokenAt: [cell] } };
+  assert.equal(condition.confirmsCollection({ status: "succeeded" }, cell), true, "succeeded needs no cell");
+  assert.equal(condition.confirmsCollection({ status: "failed", ...exact }, cell), true);
+  assert.equal(condition.confirmsCollection({ status: "partial", ...exact }, cell), true);
+  assert.equal(condition.confirmsCollection({ status: "cancelled", ...exact }, cell), false);
+});
+
 test("the frozen stream judge requires ordered native removals and the settled staging call", () => {
   const rows: { kind: string; data: unknown }[] = [];
   const snapshot = { kind: "start", data: { snapshot: { dimension: "the_end", health: 20, onGround: true,
@@ -103,6 +112,18 @@ test("the frozen stream judge requires ordered native removals and the settled s
   "a confirmed exact break remains usable if its item is lost");
   assert.equal(damage(4, "response", { id: 1, result: { requestId: 31,
     result: { status: "partial", collected: { brokenAt: [{ x: 13, y: 63, z: 0 }] } } } }).condition, false);
+  assert.equal(damage(4, "response", { id: 1, result: { requestId: 31,
+    result: { status: "failed", collected: { brokenAt: [{ x: 12, y: 63, z: 0 }] } } } }).condition, true,
+  "a confirmed exact break remains usable when its item is lost and the answer reads failed");
+  assert.equal(damage(4, "response", { id: 1, result: { requestId: 31,
+    result: { status: "failed", collected: { brokenAt: [{ x: 13, y: 63, z: 0 }] } } } }).condition, false);
+  assert.equal(damage(4, "response", { id: 1, result: { requestId: 31,
+    result: { status: "failed", collected: { brokenAt: [] } } } }).condition, false);
+  assert.equal(damage(4, "response", { id: 1, result: { requestId: 31,
+    result: { status: "failed" } } }).condition, false);
+  assert.equal(damage(4, "response", { id: 1, result: { requestId: 31,
+    result: { status: "cancelled", collected: { brokenAt: [{ x: 12, y: 63, z: 0 }] } } } }).condition, false,
+  "a stop is not a confirmation, even with the exact cell");
   rows[16] = { kind: "call", data: { id: 3, action: "navigate", input: { x: 12, y: 62, z: 0, range: 1, build: true } } };
   add("receipt", { source: "body", kind: "claim", status: { request: { requestId: 33 }, owner: { current: null, reserved: null } } });
   add("response", { id: 3, result: { requestId: 33, result: { status: "succeeded" } } });

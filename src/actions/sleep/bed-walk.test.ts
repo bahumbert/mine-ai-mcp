@@ -10,7 +10,8 @@ import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts
 import { waitForServerTicks, waitForWorldAge } from "../../world/world-age.js";
 import type { FakeHarness } from "../../test-support/fake-bot/index.js";
 import { createSleepAction } from "./sleep.js";
-import { DAY, bedCells, sleeper } from "./sleep-fixtures.test.js";
+import { approachFreeBed } from "./bed-walk.js";
+import { DAY, RATES, bedCells, night, shelledBed, sleeper } from "./sleep-fixtures.test.js";
 
 /** Hold only the navigation boundary: the scenario proves movement; these cases control route exits. */
 function bedWalk(h: FakeHarness, native: NavigationRuntime, ticks: readonly number[], bed = new Vec3(20, 64, 0)) {
@@ -139,5 +140,82 @@ for (const ticksPerSecond of [20, 10]) {
     if (!cancelHeld) assert.notEqual(walk.requests[0]!.stopSignal, walk.requests[1]!.stopSignal);
     await afterBedWalk(h, native, runner, idleTimers);
     for (const event of ["death", "respawn", "physicsTick", "time", "message"]) assert.equal(added(event), 0, event);
+  });
+}
+
+/** Three free beds in a row east of the origin, the nearest first. */
+const ROW = [new Vec3(20, 64, 0), new Vec3(30, 64, 0), new Vec3(40, 64, 0)];
+const rowCells = () => Object.assign({}, ...ROW.map((foot) => bedCells("white_bed", foot)));
+
+/** A route that finds no way after `ticks` server ticks: the server's rate sets how long each walk takes. */
+function noRouteAfter(h: FakeHarness, ticks: number) {
+  const routes = { count: 0 };
+  const navigation = { navigate: async () => {
+    routes.count += 1;
+    const start = h.clock.now();
+    await waitForWorldAge(h.bot, ticks, { wallMs: Infinity });
+    return { status: "stopped", reason: "no route", elapsedMs: h.clock.now() - start };
+  } } as unknown as NavigationRuntime;
+  return { navigation, routes };
+}
+
+for (const ticksPerSecond of RATES) {
+  test(`a walk cut by the real-time backstop ends the search: one bed walked to, within its bounds, server stopped, at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond }, cells: rowCells() });
+    using _timers = h.clock.install();
+    await using native = createNavigationRuntime(h.bot);
+    // Routes that never end: each one waits for its stop. The server's clock stands still, so the backstop is what ends it.
+    const walks = bedWalk(h, native, [], ROW[0]);
+    h.server.stop();
+    const start = h.clock.now();
+    const outcome = await h.clock.settle(approachFreeBed(h.bot, walks.navigation, h.bot.blockAt(ROW[0])!, () => true), 400_000);
+    // 20 blocks x 14.41 -> 289 ticks; at the 5 tps backstop, 289 ticks is 57.8 s: the first bed's own bound.
+    assert.equal(walks.requests.length, 1, "one bed walked to: the backstop ends the search");
+    assert.ok("unreached" in outcome, JSON.stringify(outcome));
+    assert.match(outcome.unreached, /^stopped after 57800 ms: /, "the reason names the stop and its bound");
+    assert.ok(h.clock.now() - start <= 57_800, `the call took ${h.clock.now() - start} ms`);
+  });
+
+  test(`a walk that fails on a running server does not stop the search: every bed is tried once, at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond }, cells: rowCells() });
+    using _timers = h.clock.install();
+    const nav = noRouteAfter(h, 20);
+    const outcome = await h.clock.settle(approachFreeBed(h.bot, nav.navigation, h.bot.blockAt(ROW[0])!, () => true), 60_000);
+    assert.equal(nav.routes.count, 3, "each of the three beds walked to once");
+    assert.ok("unreached" in outcome, JSON.stringify(outcome));
+    assert.match(outcome.unreached, /^stopped after \d+ ms: no route$/);
+  });
+
+  test(`the server-tick deadline does not end the search on a running server: three beds walked to, at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond }, cells: rowCells() });
+    using _timers = h.clock.install();
+    await using native = createNavigationRuntime(h.bot);
+    // Each route waits for its stop; the server ticks on, so the tick deadline cuts each walk, not the real-time backstop.
+    const walks = bedWalk(h, native, [], ROW[0]);
+    await h.clock.settle(approachFreeBed(h.bot, walks.navigation, h.bot.blockAt(ROW[0])!, () => true), 400_000);
+    assert.equal(walks.requests.length, 3, "a tick-deadline cut is not the backstop: the next bed is walked to");
+  });
+
+  test(`a later bed's real-time backstop ends the search: the first walk throws, the second is cut, server stopped, at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond }, cells: rowCells() });
+    using _timers = h.clock.install();
+    await using native = createNavigationRuntime(h.bot);
+    const walks = bedWalk(h, native, [-1], ROW[0]);
+    h.server.stop();
+    const outcome = await h.clock.settle(approachFreeBed(h.bot, walks.navigation, h.bot.blockAt(ROW[0])!, () => true), 400_000);
+    assert.equal(walks.requests.length, 2, "the second bed's backstop ends the search: no third bed");
+    assert.deepEqual(outcome, { unreached: "navigation threw" });
+  });
+
+  test(`a bed no spot sees is refused with no walk, and the next free bed is walked to and reached, at ${ticksPerSecond} tps`, async () => {
+    const h = night(ticksPerSecond, { cells: { ...shelledBed(), ...bedCells("white_bed", new Vec3(-6, 64, 0)) } });
+    using _timers = h.clock.install();
+    await using native = createNavigationRuntime(h.bot);
+    // The next bed's walk arrives at once: its only walk is the one that reaches it.
+    const walks = bedWalk(h, native, [0], new Vec3(-6, 64, 0));
+    const outcome = await h.clock.settle(approachFreeBed(h.bot, walks.navigation, h.bot.blockAt(new Vec3(2, 64, 0))!, () => true), 60_000);
+    assert.equal(walks.requests.length, 1, "the walled bed cost no walk; only the next bed was walked to");
+    assert.ok("reached" in outcome, JSON.stringify(outcome));
+    assert.ok([-6, -5].includes(outcome.reached.position.x), JSON.stringify(outcome.reached.position));
   });
 }

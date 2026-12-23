@@ -1,0 +1,86 @@
+template: ../../templates/flat-single-action.yaml
+name: ring-far-row-past-gate-retry
+tags: [regression]
+description: >-
+  Regression for the pen ring stall, the retry case (analysis 2026-12-20 §1 rows 6-7, plan 2026-12-20-build-gate-cell-stall
+  Task 0): the same ring, walls and Actor as ring-far-row-past-gate, but the two gates stand and are not in the request.
+  The request is the 14 fence cells only, so the gate cells are the bot's own cells on a retry, and the old code reads
+  them as walls (the isSolid branch of build-enclosure). The far row (5 cells) must be placed from inside the ring; the
+  far side cells (0,1) and (4,1) may be placed from the south stances (0,5) and (4,5), within 4 of them. The bot then walks
+  out through the gate (step 2, a navigate to the south). 3 of 3 at 20 tps and 3 of 3 at --tick-rate 10 (run 2026-12-21, shared daemon, 6 of 6 passed).
+  Proven: the far row is placed on a retry whose gates stand, the build ends, the bot walks out. Not proven: the brain's
+  pen skill (the request is scripted).
+  Red on the old code (6 of 6 at 20 tps, 6 of 6 at --tick-rate 10): step 1 does not end before the timeout, oak_fence
+  8 of 14 positions match, the far row and (0,1) stay unplaced.
+
+geometry:
+  # Same floor and walls as ring-far-row-past-gate: two high, four thick, north and west and east of the ring; south open.
+  - fill: { block: stone, from: [-10, -60, -10], to: [14, -60, 14] }
+  - fill: { block: stone, from: [-4, -59, -4], to: [8, -58, -1] }
+  - fill: { block: stone, from: [-4, -59, -1], to: [-1, -58, 4] }
+  - fill: { block: stone, from: [5, -59, -1], to: [8, -58, 4] }
+
+setup:
+  # The near half of the ring at y -59, as ring-far-row-past-gate: fences at the near corners and sides, two gates in the
+  # middle of the near side facing north (into the pen).
+  - "setblock 0 -59 4 oak_fence"
+  - "setblock 1 -59 4 oak_fence"
+  - "setblock 4 -59 4 oak_fence"
+  - "setblock 0 -59 3 oak_fence"
+  - "setblock 0 -59 2 oak_fence"
+  - "setblock 4 -59 3 oak_fence"
+  - "setblock 4 -59 2 oak_fence"
+  - "setblock 2 -59 4 oak_fence_gate[facing=north,open=false]"
+  - "setblock 3 -59 4 oak_fence_gate[facing=north,open=false]"
+
+players:
+  - name: Actor
+    pos: [2.5, -59, 6.5]
+    inventory:
+      - { item: oak_fence, count: 16 }
+      - { item: oak_fence_gate, count: 2 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    # The retry: the fence cells of the ring only; the two gates stand and are not in the request.
+    - action: build_structure
+      input:
+        remove_wrong_blocks: false
+        blocks:
+          - { x: 0, y: -59, z: 0, block_name: oak_fence }
+          - { x: 1, y: -59, z: 0, block_name: oak_fence }
+          - { x: 2, y: -59, z: 0, block_name: oak_fence }
+          - { x: 3, y: -59, z: 0, block_name: oak_fence }
+          - { x: 4, y: -59, z: 0, block_name: oak_fence }
+          - { x: 0, y: -59, z: 1, block_name: oak_fence }
+          - { x: 4, y: -59, z: 1, block_name: oak_fence }
+          - { x: 0, y: -59, z: 2, block_name: oak_fence }
+          - { x: 4, y: -59, z: 2, block_name: oak_fence }
+          - { x: 0, y: -59, z: 3, block_name: oak_fence }
+          - { x: 4, y: -59, z: 3, block_name: oak_fence }
+          - { x: 0, y: -59, z: 4, block_name: oak_fence }
+          - { x: 1, y: -59, z: 4, block_name: oak_fence }
+          - { x: 4, y: -59, z: 4, block_name: oak_fence }
+      expect: succeeded
+    # The walk out after the build: through the gate, to the south.
+    - action: navigate
+      input: { x: 2, y: -59, z: 9, range: 1, scaffold: false }
+      expect: succeeded
+
+goal:
+  kind: all
+  timeout: 23
+  goals:
+    - { kind: completion, who: Actor }
+    - kind: blocksAt
+      block: oak_fence
+      positions: [[0, -59, 4], [1, -59, 4], [4, -59, 4], [0, -59, 3], [0, -59, 2], [4, -59, 3], [4, -59, 2], [0, -59, 0], [1, -59, 0], [2, -59, 0], [3, -59, 0], [4, -59, 0], [0, -59, 1], [4, -59, 1]]
+    - kind: blocksAt
+      block: oak_fence_gate
+      positions: [[2, -59, 4], [3, -59, 4]]
+    - { kind: reach, who: Actor, pos: [2.5, -59, 9.5], radius: 2 }

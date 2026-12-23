@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Vec3 } from "vec3";
 import type { BotDataScope } from "../bot-data/bot-data-identity.js";
 import type { SqlBotData } from "../bot-data/index.js";
+import { legacyFrontierBatchOperation, legacyFrontierForgetOperation } from "../bot-data/operations/frontier.js";
 import { busyOnFirstWorldWrite, persistentBotData, persistentFile } from "../test-support/bot-data.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { makeLegacyFrontierFile, type LegacyChunk } from "../test-support/legacy-frontier.js";
@@ -31,6 +32,20 @@ function openLegacy(storage: Storage, worldId: string, scope: BotDataScope, chun
 }
 
 const instant = async () => {};
+
+/**
+ * Resolves when the import asks the store for its first batch: the legacy rows are counted by then, and none is moved
+ * yet. The count is a store call (the event loop never waits on SQLite), so `left()` is 0 until its answer.
+ */
+function firstBatchAsked(data: SqlBotData): Promise<void> {
+  const run = data.run.bind(data);
+  return new Promise<void>((asked) => {
+    data.run = ((operation, args) => {
+      if (operation.name === legacyFrontierBatchOperation.name) asked();
+      return run(operation, args);
+    }) as SqlBotData["run"];
+  });
+}
 const count = (data: SqlBotData, table: string) => Number(data.read(`SELECT COUNT(*) AS n FROM ${table}`)[0]?.n);
 const legacyTables = (data: SqlBotData) =>
   data.read("SELECT name FROM sqlite_schema WHERE name LIKE 'legacy_frontier_%' AND type = 'table' ORDER BY name").map((row) => String(row.name));
@@ -52,7 +67,9 @@ test("step 3 renames the tables and drops the views, in O(1)", (t) => {
 test("the import moves rows to the world and sightings to the bot file under the bot's username", async (t) => {
   const data = openLegacy(persistentBotData(t), "move", { kind: "bot", botId: UUID }, chunksFrom(0, 3, { firstObservedAt: "2026-08-19T10:00:00.000Z" }));
 
+  const counted = firstBatchAsked(data);
   const run = startLegacyFrontierImport(data, "Ayla");
+  await counted;
   assert.equal(run.left(), 3);
   await run.done;
 
@@ -69,6 +86,26 @@ test("the import moves rows to the world and sightings to the bot file under the
   assert.equal(count(data, "world.frontier_chunk_biomes"), 3);
   assert.deepEqual(legacyTables(data), [], "the legacy tables are dropped at the end");
   assert.equal(count(data, "frontier_chunks"), 3, "the map shows the imported chunks");
+});
+
+test("a level 6 bot file keeps each material's sky and each chunk's ground through the import, and its own ground table leaves", async (t) => {
+  // Level 6 kept the sky and the ground in the bot's own file (the world file came from main): chunk 0 has both, chunk 1
+  // neither (a row written before them), so a missing ground stays missing and a sky stays unknown.
+  const ground = { groundY: 64, groundSpread: 2, wetColumns: 7, lavaColumns: 1, treeColumns: 3 };
+  const data = openLegacy(persistentBotData(t), "level6", { kind: "bot", botId: UUID }, [...chunksFrom(0, 1, { sky: "roofed", ground }), ...chunksFrom(1, 1)]);
+
+  const run = startLegacyFrontierImport(data, "Ayla");
+  await run.done;
+
+  assert.equal(run.error(), null);
+  assert.deepEqual(data.read("SELECT chunk_key, material, sky FROM world.frontier_chunk_materials ORDER BY chunk_key"), [
+    { chunk_key: "overworld|0|0", material: "oak_log", sky: "roofed" },
+    { chunk_key: "overworld|1|0", material: "oak_log", sky: null },
+  ]);
+  assert.deepEqual(data.read("SELECT * FROM world.frontier_chunk_ground"), [
+    { chunk_key: "overworld|0|0", ground_y: 64, ground_spread: 2, wet_columns: 7, lava_columns: 1, tree_columns: 3 },
+  ]);
+  assert.deepEqual(data.read("SELECT name FROM main.sqlite_schema WHERE name = 'frontier_chunk_ground'"), [], "the bot file keeps no ground table of its own");
 });
 
 // The world already holds a scan of the chunk (water 0.25, material "world_material", biome plains) when the legacy one
@@ -157,12 +194,13 @@ test("stopping the import during the default retry wait ends it with no error an
 
 test("a crash between the world commit and the bot commit repeats the batch harmlessly", async (t) => {
   const data = openLegacy(persistentBotData(t), "crash", { kind: "shared" }, chunksFrom(0, 4));
-  const realTransaction = data.transaction.bind(data);
+  // The bot commit is the store operation that forgets the batch's legacy rows and writes its sightings.
+  const run = data.run.bind(data);
   let thrown = 0;
-  t.mock.method(data, "transaction", ((operation: Parameters<typeof realTransaction>[0], context?: Parameters<typeof realTransaction>[1]) => {
-    if (thrown++ === 0) throw new Error("disk went away after the world commit");
-    return realTransaction(operation, context);
-  }) as typeof realTransaction);
+  t.mock.method(data, "run", ((operation, args) => {
+    if (operation.name === legacyFrontierForgetOperation.name && thrown++ === 0) return Promise.reject(new Error("disk went away after the world commit"));
+    return run(operation, args);
+  }) as SqlBotData["run"]);
 
   const first = startLegacyFrontierImport(data, "Ayla", { wait: instant });
   await first.done;
@@ -196,7 +234,9 @@ test("a restart resumes from what is left", async (t) => {
   assert.equal(count(data, "legacy_frontier_chunks"), 700);
 
   t.mock.restoreAll();
+  const counted = firstBatchAsked(data);
   const second = startLegacyFrontierImport(data, "Ayla", { wait: instant });
+  await counted;
   assert.equal(second.left(), 700);
   await second.done;
   assert.equal(count(data, "world.frontier_chunks"), 1200);
@@ -271,4 +311,28 @@ test("the recorder records while the import runs: a chunk loaded during it gets 
   assert.equal(count(data, "main.frontier_seen"), 1200);
   assert.notEqual(data.read("SELECT scanned_at FROM world.frontier_chunks WHERE chunk_key = 'overworld|3|0'")[0]?.scanned_at, LEGACY_SCAN, "the recorder's newer scan stands");
   assert.deepEqual(legacyTables(data), []);
+});
+
+// Takes the place of level 6's "a recheck that makes SQLite roll the whole start back is reported, and the counts are
+// still read": the stored flag and its recheck are gone (the view computes the frontier), and the part of a session's
+// start that can fail beside the counts is now this import.
+test("an import the store refuses is reported in health, and the counts are still read", async (t: TestContext) => {
+  const data = openLegacy(persistentBotData(t), "refused", { kind: "shared" }, chunksFrom(0, 3));
+  const run = data.run.bind(data);
+  t.mock.method(data, "run", ((operation, args) =>
+    operation.name === legacyFrontierForgetOperation.name ? Promise.reject(new Error("disk is full")) : run(operation, args)) as SqlBotData["run"]);
+  const { bot } = createFakeBot({ username: "Ayla" });
+  // Stopgap, as frontier.test.ts `fixture`: no column is loaded, so only the import writes.
+  Object.assign(bot.world, { getColumns: () => [], getColumn: () => undefined });
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => frontier.close());
+  await frontier.idle();
+  await frontier.whenLegacyImported();
+
+  const status = frontier.status();
+  assert.match(String(status.legacyImportError), /Legacy frontier import stopped \(a restart resumes it\): disk is full/u);
+  assert.equal(status.legacyLeft, 3, "nothing was moved to this bot's map");
+  assert.equal(status.countError, null, "the counts were read: the import's failure is not theirs");
+  assert.equal(status.observedChunks, 0, "the chunk count is read");
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 0, "the counts are read, not unknown");
 });

@@ -1,7 +1,7 @@
 import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
-import type { BlockRole, Facing, Variants } from "./building/blueprint.ts";
+import type { BlockRole, Facing, MaterialCount, Variants } from "./building/blueprint.ts";
 import type { ClassicSize } from "./building/templates.ts";
 import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
@@ -9,6 +9,9 @@ import type { ConversationKind, PlannedLength } from "./conversation/state.ts";
 import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { MadeSoFar } from "./agent/made-so-far.ts";
+import type { BreedFood } from "./agent/game-facts.ts";
+import type { PenBill } from "./building/pen-parts.ts";
+import type { KnownFarm, KnownPen } from "./memory.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
 import type { Persona } from "./persona.ts";
@@ -46,8 +49,8 @@ export type Route = (typeof ROUTES)[number];
 export const MESSAGE_TYPES = ["request", "question", "complaint", "remark"] as const;
 export type MessageType = (typeof MESSAGE_TYPES)[number];
 
-/** Where a request happens, as the chat tier read it: where the speaker stands, where she stands, a place named, or nowhere in particular. */
-export const PLACES = ["speaker", "you", "named", "none"] as const;
+/** Where a request happens, as the chat tier read it: where the speaker stands, where she stands, her own home, a place named, or nowhere in particular. */
+export const PLACES = ["speaker", "you", "home", "named", "none"] as const;
 export type Place = (typeof PLACES)[number];
 
 /**
@@ -122,6 +125,8 @@ export interface ChatInput {
   readonly activity: string;
   /** Places the agent knows, oldest first. */
   readonly places: readonly KnownPlace[];
+  /** The house the agent calls home: null when it has none, absent when the caller does not wire one (a test, the memoryless harness). */
+  readonly home?: HomeRecord | null;
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
   /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
@@ -132,6 +137,8 @@ export interface ChatInput {
   readonly knownNames?: readonly string[];
   /** The character the speaker's latest line naming one was for, when this line names none and that was lately (see Agent.talkedTo). */
   readonly talkedTo?: { readonly name: string; readonly secondsAgo: number };
+  /** Her pen's census as one line (`penLine`), when she has a pen note; absent otherwise. */
+  readonly pen?: string;
   /** The conversation this line is part of, when the character is in one (spec 2026-10-18-conversations-design). */
   readonly conversation?: ConversationFacts;
   /** For a line to everyone that asks nothing: true for the one bot that answers it (the nearest the speaker); absent: none does. */
@@ -167,6 +174,8 @@ export interface ChatDecision {
   readonly to?: readonly string[];
   /** For `act` and `later`: where the request happens, as the chat tier read it (the request already carries the coordinates the code wrote). */
   readonly place?: Place;
+  /** The words the code wrote after the request for its place, as `request` ends; absent when it wrote none. */
+  readonly placeClause?: string;
   /** With `act`: the chat tier's judgment that its own line starts the work right now. */
   readonly startsNow?: boolean;
   /** Only on a server with localized chat: the line is shouted, so everyone hears it. */
@@ -195,6 +204,8 @@ export interface Objective {
   readonly purpose: Activity | null;
   /** For an order: where the chat tier read it happens ("you": around the bot itself; the request carries the coordinates). */
   readonly place?: Place;
+  /** The words the code wrote at the end of `text` for that place: the work turn drops them once the order has built. */
+  readonly placeClause?: string;
   /** A trade's hand-off (spec 2026-10-19-relations-trading-design): a code routine, its own decision, never an order. */
   readonly handoff?: Handoff;
   /** Taken from a line whose propose or accept was refused: its gives to the requester are refused (spec 2026-11-08-trading-p2-fixes D2). */
@@ -206,6 +217,14 @@ export interface StepRecord {
   readonly step: string;
   readonly outcome: "done" | "failed" | "interrupted";
   readonly detail: string;
+  /** The step answered instead of acting (`SkillResult` `told`): no rule counts it as done. */
+  readonly told?: true;
+  /** The step is done part way (`SkillResult` `partly`: the action answered `partial`): done, shown as part done, and a stalled repeat of it fails. */
+  readonly partly?: true;
+  /** The whole bill of a refused build or improve (and its sign): a build is called ready only when all of it is carried. */
+  readonly bill?: readonly MaterialCount[];
+  /** The bill of the stage a staged build was refused for (and its sign): that build is called ready once this is carried, the later stages' blocks or not. */
+  readonly stageBill?: readonly MaterialCount[];
   /** `SkillResult`'s fields of the same names; not shown to the model. */
   readonly goesOn?: string;
   readonly sendAgain?: true;
@@ -249,6 +268,10 @@ export interface EarlierFailure {
 export interface WorkInput {
   readonly stay?: import("./agent/stay.ts").StayView | null;
   readonly made?: MadeSoFar | null;
+  /** What each animal in sight gives that the bot lacks, by animal (an own objective's only; `animal-uses.ts`); empty or absent: nothing, the animals line and the rules are today's. */
+  readonly animalUses?: Readonly<Record<string, string>>;
+  /** What a use gave this bot before, by animal (`shears gave white_wool`, `learnedClauses`): shown in the animals line only beside the `use_on` line (`offersUseOn`); empty or absent: none. */
+  readonly animalLearned?: Readonly<Record<string, string>>;
   readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly objective: Objective;
@@ -256,10 +279,19 @@ export interface WorkInput {
   readonly places: readonly KnownPlace[];
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
+  /** The farms it keeps notes of, and its pens: what a farm or pen step is checked against before it runs (`plot-step-notice.ts`); absent: not checked. */
+  readonly farms?: readonly KnownFarm[];
+  readonly pens?: readonly KnownPen[];
+  /** Its home, with the pens: a pen notice is only for a pen the step would work from here. */
+  readonly home?: HomeRecord | null;
+  /** The places a farm or a pen can take beside its land, as `roomText` says them; absent when no kind is offered or none has a place. */
+  readonly room?: string;
   /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
   readonly claims?: readonly SignClaimFact[];
   /** Steps taken for this objective, oldest first (the last few). */
   readonly steps: readonly StepRecord[];
+  /** A step of the order has made a farm, a pen or a house: its place is served, and the objective line no longer says it. */
+  readonly built?: boolean;
   /** Objectives set aside for this one, to resume afterwards. */
   readonly paused: readonly Objective[];
   /** Steps that failed lately for any of its objectives, most recent first: sent again once they run, after a second failure they are refused. */
@@ -268,6 +300,19 @@ export interface WorkInput {
   readonly ownsTemporaryHouse?: boolean;
   /** It has a home record: only then is `store_items` offered in the skill list. */
   readonly hasHome?: boolean;
+  /** Whether its own house or known farm allows farming to be offered. */
+  readonly farmOffered?: boolean;
+  /**
+   * Some animal group near carries the runtime's `breedable` fact: only then is the breed skill line shown, and only with no
+   * situation event (`offersBreed`, plan 2026-12-14-animal-breeding Task 10).
+   */
+  readonly canBreed?: boolean;
+  /** What a pen of the home does with each animal in sight, by animal (`GameFacts.penUses`, the pen clause); empty or absent: none. */
+  readonly animalPen?: Readonly<Record<string, string>>;
+  /** The pen's bill for what the bot carries (`GameFacts.penBillFor`); null or absent: no bill line (plan 2026-12-20-ranching-sooner Task 4). */
+  readonly penBill?: PenBill | null;
+  /** The food each kind breeds with in a pen a bring can use (`GameFacts.breedFood`); empty or absent: no breed line. */
+  readonly breedFood?: readonly BreedFood[];
   /**
    * A situation event on the stack (spec 2026-11-15-p4-18-night-reflex-l2 D5): what it is, what the model reads of it, the
    * work it interrupts or sets aside, and whether this call decides (`deciding`) or a pushed situation's later call.
@@ -297,7 +342,8 @@ export type WorkDecision =
   /** Impossible, unclear, or it does not know how: the character says why. */
   | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
 
-export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies";
+/** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2). */
+export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched";
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /** The same sentence once case, punctuation and spacing are set aside. */
@@ -309,6 +355,7 @@ export function sameWords(a: string, b: string): boolean {
 export interface GoalInput {
   readonly stay?: import("./agent/stay.ts").StayView | null;
   readonly combatStance?: CombatStanceView;
+  readonly farmOffered?: boolean;
   readonly persona: Persona;
   readonly snapshot: BotSnapshot;
   readonly places: readonly KnownPlace[];

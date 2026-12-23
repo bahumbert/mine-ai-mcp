@@ -1,0 +1,57 @@
+template: ../../templates/flat-single-action.yaml
+
+name: boat-ride-teleported
+tags: [regression]
+description: >-
+  The server moves a bot out of its boat in the middle of a ride (a `/tp`). The ride stops rowing at once and writes
+  nothing for the boat's old place; the navigate settles naming the move; the bot stands at the landing, in no boat, and
+  the next navigate walks on from there. Before the fix the ride kept writing the boat's place each tick: 198 to 201
+  writes for the old place in the 120-tick hold at 20 and 10 tps, with no kick seen.
+
+world:
+  type: flat
+  time: noon
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    naturalRegeneration: false
+    randomTickSpeed: 0
+
+geometry:
+  # A sea three deep and 100 long, 81 wide, from the bot's shore (x 0) to the far land (x 101). The landing (z 45.5) is
+  # on land, past the sea's north-south edge.
+  - fill: { block: water, from: [ 1, -63, -40 ], to: [ 100, -61, 40 ] }
+
+players:
+  - name: Rower
+    pos: [ 0.5, -60, 0.5 ]
+    op: true
+    inventory:
+      - item: oak_boat
+        count: 1
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/teleport-mid-ride.ts]
+
+tick:
+  - "gamemode spectator @a[name=!Rower,gamemode=!spectator]"
+
+params:
+  target: [ 105, -60, 0 ]
+  teleportPastX: 30
+  to: [ 0.5, -60, 45.5 ]
+  holdTicks: 120
+
+goal:
+  kind: all
+  timeout: 300
+  goals:
+    - kind: reach
+      who: Rower
+      pos: [ 0.5, -60, 51.5 ]
+      radius: 3.0
+    - kind: completion
+      who: Rower

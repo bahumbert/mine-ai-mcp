@@ -342,7 +342,7 @@ started from a checkout without this key refuses the YAML (`Unrecognized key`).
 - **Commands** (all through `submit.ts`; scripts `scenario-run.sh` and `scenario-repeat.sh` call it):
   `--repeat N`, `--lanes N` (at most N of this submission's trials at once; 1 = one at a time), `--lock` (servers of
   the batch's own on a calm machine: timing batches; no file lock), `--hold` (master only: runs alone once the queue
-  ahead is empty), `--tick-rate N` (1–20 ticks/s, including decimals; keeps explicit rates and exclusive scenarios,
+  ahead is empty), `--tick-rate N` (1–20 ticks/s, including decimals; keeps a rate the scene sets in `setup`; an exclusive scene gets the rate on its own server,
   requires the daemon), `--out DIR`
   (evidence, default `.mine-labs`), `--isolated` (today's `mine-labs run`, one server per worker), `--stop` (daemon
   stops once its trials end; `bun run scenarios:stop`). The clients run from the YAML's own checkout, so a worker tests

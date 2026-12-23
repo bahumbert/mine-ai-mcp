@@ -11,8 +11,22 @@ import { reaches } from "../../../brain/src/agent/situation-fixtures.test.ts";
 import { newWork } from "../../../brain/src/agent/work.ts";
 import { columnRevision } from "../../../src/world/column-changes.ts";
 import type { Bot } from "mineflayer";
-import { createBedtimeAgent } from "./agent.ts";
+import { createBedtimeAgent, unusedAnswer } from "./agent.ts";
+import type { BrainEvent } from "../../../brain/src/brain-log.ts";
 import { useBucketInputSchema } from "../../../src/actions/use-bucket/contract.ts";
+test("unusedAnswer names a refused pick or a no usable answer, and nothing on a normal night", () => {
+  const dig = '{"skill":"dig_shelter"}', reason = "dig an emergency shelter here: sleep digs a shelter for your carried bed";
+  const normal: BrainEvent[] = [
+    { kind: "situation", event: "raised", situation: "night", text: "night" },
+    { kind: "situation", event: "requested", situation: "night", text: "night" },
+    { kind: "situation", event: "decided", situation: "night", text: "night", choiceForm: dig },
+  ];
+  assert.equal(unusedAnswer([]), undefined);
+  assert.equal(unusedAnswer(normal), undefined);
+  assert.deepEqual(unusedAnswer([...normal, { kind: "situation", event: "refused", situation: "night", text: "night", choiceForm: dig, reason }]), { form: dig, reason });
+  assert.deepEqual(unusedAnswer([{ kind: "situation", event: "refused", situation: "night", text: "night", choiceForm: null, reason }]), { form: "(none)", reason });
+  assert.deepEqual(unusedAnswer([{ kind: "situation", event: "decided", situation: "night", text: "night", answer: "no usable answer" }]), { form: "(none)", reason: "no usable answer" });
+});
 function artifacts(t: TestContext): string {
   const directory = mkdtempSync("/dev/shm/bedtime-agent-");
   t.after(() => rmSync(directory, { recursive: true, force: true }));

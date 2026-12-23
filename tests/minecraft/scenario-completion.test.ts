@@ -94,6 +94,27 @@ test("expected failure cannot accept runtime failures or cancellations", async (
   }
 });
 
+// A met goal whose handoff was unsafe is succeeded with afterGoal; the scene asserts that text, and only that text.
+test("an afterGoal expectation needs a succeeded result whose afterGoal holds the text", async () => {
+  const cases: { result: ActionResult; passes: boolean }[] = [
+    { result: { status: "succeeded", afterGoal: "[HUNT_UNSAFE_HANDOFF] Withdrawal: separated." }, passes: true },
+    { result: { status: "succeeded" }, passes: false },
+    { result: { status: "succeeded", afterGoal: "[HUNT_HANDOFF_INTERRUPTED] stopped" }, passes: false },
+    { result: { status: "partial", error: "[HUNT_UNSAFE_HANDOFF] Withdrawal: separated." }, passes: false },
+  ];
+  for (const { result, passes } of cases) {
+    const completion = await run(scenarioTestContext({
+      scenario: scenarioDefinitionSchema.parse({
+        params: { action: "collect_mob_drop", input: {}, expect: { status: "succeeded", afterGoalContains: "[HUNT_UNSAFE_HANDOFF]" } },
+        goal: { kind: "completion" },
+      }),
+      call: async (action) => ({ action, durationMs: 1, result, summary: "hunt evidence" }),
+    }));
+    assert.equal(completion.status, passes ? "succeeded" : "failed", JSON.stringify(result));
+    if (!passes) assert.match(completion.detail ?? "", /Expected succeeded with afterGoal containing "\[HUNT_UNSAFE_HANDOFF\]"/u);
+  }
+});
+
 test("ordinary single-action scenarios still pass without an expectation", async () => {
   const completion = await run(scenarioTestContext({
     scenario: scenarioDefinitionSchema.parse({

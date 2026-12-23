@@ -235,6 +235,16 @@ test("a stalk above that is still there after the settle wait is broken too, fee
   assert.deepEqual(bot.statusAtBreak.slice(0, 2), ["inside_partial_block", "inside_partial_block"]);
 });
 
+test("the dig-out's breaks are told to the caller as confirmed breaks, each with the state it held", async () => {
+  const { bot, navigator } = digRun(pocketWorld(1), inPocket(1));
+  const confirmed: { cell: BlockPosition; stateId: number }[] = [];
+  const outcome = await settle(navigator, { goal: GOAL, policy: createMovementPolicy(), onBreakConfirmed: (cell, stateId) => confirmed.push({ cell, stateId }) });
+  assert.equal(outcome.kind, "completed", JSON.stringify(outcome));
+  // The stalk's state is 5 (`addPocket`); a caller that puts its route digs back (a build's refill) sees both cells.
+  assert.deepEqual(confirmed.slice(0, 2), [{ cell: { x: 1, y: 63, z: 0 }, stateId: 5 }, { cell: { x: 1, y: 64, z: 0 }, stateId: 5 }]);
+  assert.equal(confirmed.length, bot.breaks.length, "every break of the run is told once");
+});
+
 test("a half-dug pocket (feet cell air, a stalk box only in the head cell beside the body) is planned from and fails within a bound", async () => {
   const world = worldWithStalks([], sidesOf(1));
   world.load({ x: 1, y: 64, z: 0 }, { stateId: 5, collisionShapes: [STALK] });

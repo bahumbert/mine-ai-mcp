@@ -1,0 +1,41 @@
+template: ../../templates/flat-single-action.yaml
+
+name: fill-spares-farm-water
+tags: [regression]
+description: >-
+  A 3x3 farm of farmland around one water source three blocks away, and a lone water source eight blocks away. Fill an
+  empty bucket without naming a cell. The action must leave the farm's middle water and take the lone source; before the
+  fix it scoops the farm's water, the nearer one.
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+
+geometry:
+  - fill: { block: stone, from: [-16, -60, -16], to: [20, -59, 16] }
+  - fill: { block: farmland, from: [2, -59, -1], to: [4, -59, 1] }
+  - setblock: { block: water, at: [3, -59, 0] }
+  - setblock: { block: water, at: [8, -59, 0] }
+
+players:
+  - name: Actor
+    pos: [0.5, -58, 0.5]
+    inventory:
+      - { item: bucket, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: use_bucket
+      input: { action: fill, liquid: water }
+      expect: succeeded
+
+goal:
+  kind: all
+  goals:
+    - { kind: blockAt, who: Actor, pos: [3, -59, 0], block: "water[level=0]" }
+    - { kind: hasItem, who: Actor, item: water_bucket, count: 1 }
+    - { kind: completion, who: Actor }

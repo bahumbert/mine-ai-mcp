@@ -181,7 +181,7 @@ test("a requester who is another bot of this world is told so, and a listed bot 
 });
 
 test("steps that let nothing go are never refused", () => {
-  const steps = [{ skill: "go_to", x: 1, y: 2, z: 3 }, { skill: "collect_block", block: "oak_log", count: 32 }, { skill: "protect_area", label: "the patch" }].map((raw) => stepSchema.parse(raw));
+  const steps = [{ skill: "go_to", x: 1, y: 2, z: 3 }, { skill: "collect_block", block: "oak_log", count: 32 }, { skill: "protect_area", player: "Steve", label: "the patch" }].map((raw) => stepSchema.parse(raw));
   for (const step of steps) assert.equal(consentRefusal(input({ step })), null, step.skill);
 });
 

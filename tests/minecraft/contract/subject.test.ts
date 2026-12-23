@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
+import { observeMobAge } from "../../../src/world/mob-age.ts";
 import type { FakeServerOptions } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { ZERO_ARENA, arenaFrame } from "../arena/frame.ts";
 import { fakeContractSubject, serverContractSubject } from "./subject.ts";
@@ -104,6 +105,66 @@ test("summonItem, summonMob and launchFireball on the fake resolve with the enti
     await subject.clearFireballs();
     assert.equal(harness.bot.entities[ball.id], undefined, "clearFireballs returned before the client lost the ball");
   }
+});
+
+test("summonMob preserves a requested baby age in the observed metadata on the fake", async () => {
+  const { harness, subject } = subjectOn();
+  using _installed = harness.clock.install();
+  const mob = await subject.summonMob("chicken", subject.world([1.5, -60, 0.5]), undefined, { age: "baby" });
+  assert.equal(observeMobAge(harness.bot, mob), "baby");
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`invalid baby summons leave the fake usable at ${ticksPerSecond} tps`, async () => {
+    const { harness, subject } = subjectOn({ ticksPerSecond });
+    using _installed = harness.clock.install();
+    const at = subject.world([1.5, -60, 0.5]);
+    for (const [name, nbt] of [["chicken", "{}"], ["armor_stand", undefined], ["zombie", undefined]] as const) {
+      await assert.rejects(subject.summonMob(name, at, nbt, { age: "baby" }), /summonMob:/);
+      const cow = await subject.summonMob("cow", at);
+      assert.equal(harness.bot.entities[cow.id], cow);
+      await subject.removeMob(cow);
+    }
+  });
+}
+
+test("summonMob sends the baby age on the real subject and returns the observed baby", async () => {
+  const sent: string[] = [];
+  const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), overrides: { chat: (message: string) => void sent.push(message) } });
+  using _installed = harness.clock.install();
+  const subject = serverContractSubject(harness.bot, arenaFrame(ZERO_ARENA));
+  const at = subject.world([1.5, -60, 0.5]);
+  const pending = subject.summonMob("chicken", at, undefined, { age: "baby" });
+  assert.deepEqual(sent, ["/summon chicken 1.5 -60 0.5 {Age:-24000}"]);
+  const index = harness.bot.registry.entitiesByName.chicken!.metadataKeys!.indexOf("baby");
+  harness.entities.spawn({ name: "chicken", position: at, metadata: { [index]: true } });
+  assert.equal(observeMobAge(harness.bot, await pending), "baby");
+});
+
+test("removeMob on the real subject targets the mob by UUID even when it may move", async () => {
+  const sent: string[] = [];
+  const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), overrides: { chat: (message: string) => void sent.push(message) } });
+  using _installed = harness.clock.install();
+  const subject = serverContractSubject(harness.bot, arenaFrame(ZERO_ARENA));
+  const mob = harness.entities.spawn({ name: "cow", position: subject.world([1.5, -60, 0.5]),
+    uuid: "fb02b254-b343-46d3-a69c-331bf75ad7c5" });
+  const pending = subject.removeMob(mob);
+  assert.deepEqual(sent, [`/kill ${mob.uuid}`]);
+  harness.entities.remove(mob.id);
+  await pending;
+});
+
+test("removeMob releases its observer if sending the command fails", async () => {
+  const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }),
+    overrides: { chat: () => { throw new Error("transport closed"); } } });
+  using _installed = harness.clock.install();
+  const subject = serverContractSubject(harness.bot, arenaFrame(ZERO_ARENA));
+  const mob = harness.entities.spawn({ name: "cow", position: subject.world([1.5, -60, 0.5]) });
+  const listeners = harness.bot.listenerCount("entityGone");
+  const timers = harness.clock.pendingGlobalTimers();
+  await assert.rejects(subject.removeMob(mob), /transport closed/);
+  assert.equal(harness.bot.listenerCount("entityGone"), listeners);
+  assert.equal(harness.clock.pendingGlobalTimers(), timers);
 });
 
 test("mobTakesItem on the fake waits for the server answer and reports the mob's pickup", async () => {

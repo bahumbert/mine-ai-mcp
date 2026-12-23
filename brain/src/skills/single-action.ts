@@ -6,17 +6,22 @@ import { pickUpItemsResultSchema, type PickUpItemsResult } from "#src/actions/pi
 import type { Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { notNear } from "../gathering/fetch-farther.ts";
+import { HUNT_CHANCE } from "../gathering/how-to-get.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
-import { assessHuntFailure } from "../gathering/hunt-drops.ts";
+import { assessHuntFailure, isHuntSourceFailure } from "../gathering/hunt-drops.ts";
 import type { ActOutcome } from "../body.ts";
 import { noSpareFact } from "../relations/items.ts";
 import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { houseReserve, openedClauses, walkKeeping } from "../walks.ts";
+import { houseReserve, openedClauses } from "../walks.ts";
+import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
+import { holeWalkField } from "../shelter/resume.ts";
+import { placeText } from "#src/world/place-text.js";
+import { answered, partDoneDetail, stepOf } from "./step-outcome.ts";
 
 /**
  * Wear only newly gained gear, leaving unrelated carried gear to the model. A failed step wears what it gained too: a piece
@@ -47,19 +52,35 @@ export async function wearGained(context: SkillContext, before: BotSnapshot, res
   return { ...result, detail: `${result.detail}; ${detail}` };
 }
 
-/** `doneDetail` is a fixed text, or a function of the action's result for an action whose answer says what happened. */
+/**
+ * `doneDetail` is a fixed text, or a function of the action's result for an action whose answer says what happened. A stop is
+ * read after the answer: an action that answered (succeeded or partial) before the stop is the step's answer.
+ */
 export async function once(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string | ((result: unknown) => string), extra?: (result: unknown) => readonly string[]): Promise<SkillResult> {
-  const outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  return resultOf(tool, outcome, doneDetail, extra);
+  return (await actOnce(context, tool, input, rationale, doneDetail, extra)).step;
 }
 
-/** The step result of one settled action of a step that was not stopped, worded as {@link once} words it. */
-export function resultOf(tool: ForegroundTool, outcome: ActOutcome, doneDetail: string | ((result: unknown) => string), extra?: (result: unknown) => readonly string[]): SkillResult {
-  const parts = extra?.(outcome.result) ?? [];
-  if (outcome.status === "succeeded") return { status: "done", detail: [typeof doneDetail === "function" ? doneDetail(outcome.result) : doneDetail, ...parts].join("; ") };
-  return { status: "failed", detail: [outcome.error ?? `${tool} ${outcome.status}`, ...parts].join("; ") };
+/** {@link once}, and the action's own answer beside the step (null when the step was stopped before an answer). */
+async function actOnce(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string | ((result: unknown) => string), extra?: (result: unknown) => readonly string[]): Promise<{ readonly step: SkillResult; readonly outcome: ActOutcome | null }> {
+  const outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
+  if (context.signal.aborted && !answered(outcome)) return { step: { status: "stopped" }, outcome: null };
+  return { step: stepOf(tool, outcome, doneDetail, extra), outcome };
 }
+
+/**
+ * The receipt of a done call, read with the action's own result schema (a union on `status`): null when the runtime's answer
+ * does not read as one (the step is still done: the game did answer). Shared by the skills that word a receipt (`use_on`, `breed`).
+ * It reads the succeeded member only: a failed call's receipt (a refusal's `nearest`, say) is read with the schema's own `safeParse`.
+ */
+export function receiptOf<S extends z.ZodType<{ readonly status: string }>>(schema: S, result: unknown): Omit<Extract<z.output<S>, { status: "succeeded" }>, "status"> | null {
+  const parsed = schema.safeParse({ ...(typeof result === "object" && result !== null ? result : {}), status: "succeeded" });
+  if (!parsed.success || parsed.data.status !== "succeeded") return null;
+  const { status: _status, ...receipt } = parsed.data as Extract<z.output<S>, { status: "succeeded" }>;
+  return receipt;
+}
+
+/** The step result of one settled action of a step that was not stopped, worded as {@link once} words it (the shared mapping: `stepOf`). */
+export const resultOf = stepOf;
 
 /** The end of a walk as `navigate` reports it (`navigationEvidenceSchema.end`, src/actions/navigate/contract.ts:115); loose, as gather-action.ts `navigationLossSchema`. */
 const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x: z.number(), y: z.number(), z: z.number() }) }) });
@@ -82,14 +103,20 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   };
   const words = () => `${[...opened].join("")}${[...lost].join("")}`;
   if (step.y !== undefined) {
-    const outcome = await walkKeeping(context, { x: step.x, y: step.y, z: step.z }, why, (await houseReserve(context)).keep, [], GO_TO_RANGE, seen);
-    if (context.signal.aborted) return { status: "stopped" };
-    if (outcome.status === "succeeded") return { status: "done", detail: `reached ${step.x} ${step.y} ${step.z}${words()}` };
-    const failed = `${outcome.error ?? `navigate ${outcome.status}`}${words()}`;
+    // As `walkKeeping`, with the walk out of her shelter hole allowed over her own plot (`ownPlotsField`).
+    const field = await ownPlotsField(context);
+    const walk = async (kept: WalkKeep) => {
+      const outcome = await context.body.act("navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE, ...field, ...walkKeepInput(kept) }, why, { signal: context.signal });
+      seen(outcome);
+      return outcome;
+    };
+    const outcome = await walkRelaxing(context, (await houseReserve(context)).keep, [], walk, isNoPath);
+    if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
+    const result = worded(resultOf("navigate", outcome, `reached ${placeText({ x: step.x, y: step.y, z: step.z })}`), words());
     // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
     // decides, never its text (as claim-sign.ts `signOutcome`).
-    if (outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return { status: "failed", detail: failed };
-    return { status: "failed", detail: `${failed}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the open floor there` };
+    if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
+    return { status: "failed", detail: `${result.detail}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the open floor there` };
   }
   let here: BotSnapshot;
   try {
@@ -100,18 +127,39 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   }
   // A stop during the read sends no walk. Body.act would also refuse an aborted call; this line keeps the rule at the step.
   if (context.signal.aborted) return { status: "stopped" };
+  const field = holeWalkField(here.position, context.shelter?.() ?? null);
   const walk = async (kept: WalkKeep) => {
-    const outcome = await context.body.act("navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE, ...walkKeepInput(kept) }, why, { signal: context.signal });
+    const outcome = await context.body.act("navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE, ...field, ...walkKeepInput(kept) }, why, { signal: context.signal });
     seen(outcome);
     return outcome;
   };
+  const doneDetail = (result: unknown): string => {
+    const end = navigationEndSchema.safeParse(result);
+    return end.success ? `reached ${placeText({ x: Math.floor(end.data.navigation.end.x), y: Math.floor(end.data.navigation.end.y), z: Math.floor(end.data.navigation.end.z) })}` : `reached the ground at ${step.x} ${step.z}`;
+  };
   // The house's blocks are read after the status read: a failed or stopped read sends no walk and asks nothing else.
   const outcome = await walkRelaxing(context, (await houseReserve(context)).keep, [], walk, isNoPath);
-  if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.status !== "succeeded") return { status: "failed", detail: `${outcome.error ?? `navigate ${outcome.status}`}${words()}` };
-  const end = navigationEndSchema.safeParse(outcome.result);
-  const reached = end.success ? `reached ${Math.floor(end.data.navigation.end.x)} ${Math.floor(end.data.navigation.end.y)} ${Math.floor(end.data.navigation.end.z)}` : `reached the ground at ${step.x} ${step.z}`;
-  return { status: "done", detail: `${reached}${words()}` };
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
+  return worded(resultOf("navigate", outcome, doneDetail), words());
+}
+
+/** A step's result with `words` after its detail (a stopped step has none). */
+function worded(result: SkillResult, words: string): SkillResult {
+  return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${words}` };
+}
+
+/**
+ * The walk's `open_own_plots` field (spec s9 SF2): set while she starts in her remembered shelter hole, so the walk out
+ * may cross her own plot. A failed status read sends no field: the walk keeps the ordinary protection.
+ */
+async function ownPlotsField(context: SkillContext): Promise<{ readonly open_own_plots?: true }> {
+  const hole = context.shelter?.() ?? null;
+  if (hole === null) return {};
+  try {
+    return holeWalkField((await context.runtime.status()).position, hole);
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -133,11 +181,11 @@ export async function recoverItems(context: SkillContext, why: string): Promise<
     }
   }
   const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const result = pickUpItemsResultSchema.safeParse(outcome.result);
-  const picked: SkillResult = outcome.status === "succeeded"
-    ? { status: "done", detail: result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported" }
-    : { status: "failed", detail: `${outcome.error ?? `pick_up_items ${outcome.status}`}${result.success ? `; ${recoveryLine(result.data.pickup, "gained")}` : ""}` };
+  const picked = stepOf("pick_up_items", outcome,
+    () => result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported",
+    () => outcome.status !== "succeeded" && result.success ? [recoveryLine(result.data.pickup, "gained")] : []);
   return before === null ? picked : wearGained(context, before, picked);
 }
 
@@ -156,11 +204,10 @@ export async function collectBlock(context: SkillContext, step: Extract<Step, { 
   const caveInput = policy === undefined ? {} : policy.caveBoldness === undefined ? { cave_caution: policy.caveCaution } : { cave_boldness: policy.caveBoldness };
   const outcome = await context.body.act("collect_block", { block_name: step.block, count: step.count, max_distance: FETCH_RANGE, ...(ignoreClaims && { ignore_claims: true }), ...caveInput }, why, { signal: context.signal });
   context.onCollectEvidence?.(outcome.result);
-  if (context.signal.aborted) return { status: "stopped" };
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const detail = collectDetail(outcome.result, outcome.status === "succeeded");
-  if (outcome.status === "succeeded") return { status: "done", detail: detail ?? `collected ${step.count} ${step.block}` };
-  const failure = [outcome.error ?? `collect_block ${outcome.status}`, ...(detail === null ? [] : [detail])].join("; ");
-  return { status: "failed", detail: await notNear({ ...context, ignoreClaims }, step.block, failure) };
+  const stepResult = stepOf("collect_block", outcome, detail ?? `collected ${step.count} ${step.block}`, () => outcome.status !== "succeeded" && detail !== null ? [detail] : []);
+  return stepResult.status === "failed" ? { status: "failed", detail: await notNear({ ...context, ignoreClaims }, step.block, stepResult.detail) } : stepResult;
 }
 
 /** Describe confirmed gains on substitution or interruption, without renaming the requested block's ordinary success. */
@@ -196,10 +243,10 @@ export async function equip(context: SkillContext, step: Extract<Step, { skill: 
  */
 async function equipBest(context: SkillContext, why: string): Promise<SkillResult> {
   const outcome = await context.body.act("equip", { best: true }, why, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const parts = bestParts(outcome.result);
-  if (outcome.status === "succeeded") return { status: "done", detail: parts === null ? "wore the best carried gear" : parts.length === 0 ? "nothing better is carried" : parts.join("; ") };
-  return { status: "failed", detail: [outcome.error ?? `equip ${outcome.status}`, ...(parts ?? [])].join("; ") };
+  if (outcome.status === "succeeded") return stepOf("equip", outcome, parts === null ? "wore the best carried gear" : parts.length === 0 ? "nothing better is carried" : parts.join("; "));
+  return stepOf("equip", outcome, "", () => parts ?? []);
 }
 
 /** What the equip evidence says per item, or null when the result does not parse (an older runtime). */
@@ -212,7 +259,58 @@ function bestParts(result: unknown): string[] | null {
   return [...(worn.length === 0 ? [] : [`wore ${worn.join(", ")}`]), ...refused];
 }
 
+/**
+ * The mob's own drops decide what a hunt is for (spec 2026-12-16-l6-food-first D3): the asked item among them, or no drops read, hunts as
+ * before; a raw drop that smelts into the asked item is hunted, then cooked as `get_items` cooks; no such drop fails before any walk.
+ */
 export async function hunt(context: SkillContext, step: Extract<Step, { skill: "hunt" }>, why: string): Promise<SkillResult> {
-  const result = await once(context, "collect_mob_drop", { mob_name: step.mob, drop_name: step.drop, count: step.count }, why, `got ${step.count} ${step.drop} from ${step.mob}`);
-  return result.status === "failed" ? await assessHuntFailure(context, step.drop, step.mob, result) : result;
+  const cooked = await huntForCooked(context, step, why);
+  if (cooked !== null) return cooked;
+  return await huntCall(context, step.mob, step.drop, step.count, why);
+}
+
+type HuntStep = Extract<Step, { skill: "hunt" }>;
+
+/**
+ * One `collect_mob_drop` as a step. A refusal that names its source (`isHuntSourceFailure`) is read for other sources, a part-done
+ * hunt too (it stays done, `partly`, with the leads appended); a source read cut by a stop leaves a part-done answer as it is.
+ */
+async function huntCall(context: SkillContext, mob: string, drop: string, count: number, why: string): Promise<SkillResult> {
+  const { step, outcome } = await actOnce(context, "collect_mob_drop", { mob_name: mob, drop_name: drop, count }, why, `got ${count} ${drop} from ${mob}`);
+  if (step.status === "failed") return await assessHuntFailure(context, drop, mob, step);
+  if (step.status !== "done" || step.partly !== true || outcome?.error == null || !isHuntSourceFailure(outcome.error)) return step;
+  const assessed = await assessHuntFailure(context, drop, mob, { status: "failed", detail: outcome.error });
+  return assessed.status === "failed" ? { status: "done", partly: true, detail: partDoneDetail(assessed.detail) } : step;
+}
+
+/** The result of a hunt for an item the mob does not drop but its raw drop smelts into; null when the hunt goes as asked (item dropped, nothing read, no smelting known). */
+async function huntForCooked(context: SkillContext, step: HuntStep, why: string): Promise<SkillResult | null> {
+  const drops = (await context.runtime.mobWhereabouts([step.mob]).catch(() => null))?.[step.mob]?.drops;
+  if (context.signal.aborted) return { status: "stopped" };
+  if (drops === undefined || drops.length === 0 || drops.some(({ item }) => item === step.drop)) return null;
+  const smelting = await context.runtime.smeltingRecipes([step.drop]).catch(() => null);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (smelting === null || smelting.status !== "known") return null;
+  const inputs = (smelting.recipes[step.drop] ?? []).flatMap((recipe) => recipe.inputs);
+  const raw = drops.find(({ item }) => inputs.includes(item));
+  if (raw === undefined) return await notItsDrop(context, step, drops.map(({ item }) => item), inputs);
+  const hunted = await huntCall(context, step.mob, raw.item, step.count, why);
+  if (hunted.status !== "done" || hunted.partly === true) return hunted;
+  // The hunt answered, then the stop came: nothing is cooked after it (the raw food stays carried; `get_items` cooks it later).
+  if (context.signal.aborted) return { status: "done", detail: `${hunted.detail}; not cooked: stopped` };
+  const made = await getItems(context, [{ item: step.drop, count: step.count }]);
+  if (made.status === "done") return { status: "done", detail: `${hunted.detail}; ${made.detail}` };
+  return made.status === "failed" ? { ...made, detail: `${step.count} ${raw.item} carried (hunted from ${step.mob}), not cooked: ${made.detail}; get_items ${step.drop} cooks what is carried` } : made;
+}
+
+/** A hunt for what the mob never drops fails before any walk: what it drops, and the mobs that give the item or its smelting inputs. */
+async function notItsDrop(context: SkillContext, step: HuntStep, dropped: readonly string[], inputs: readonly string[]): Promise<SkillResult> {
+  const asked = [step.drop, ...inputs];
+  const read = await context.runtime.mobSources(asked).catch(() => ({}) as Awaited<ReturnType<SkillContext["runtime"]["mobSources"]>>);
+  if (context.signal.aborted) return { status: "stopped" };
+  const comes = asked.flatMap((item) => {
+    const mobs = [...new Set((read[item] ?? []).filter(({ chance }) => chance >= HUNT_CHANCE).map(({ mob }) => mob))];
+    return mobs.length === 0 ? [] : [`${item} comes from ${mobs.join(", ")}`];
+  });
+  return { status: "failed", detail: `[HUNT_NOT_ITS_DROP] ${step.mob} never drops ${step.drop}: it drops ${dropped.join(", ")}${comes.length === 0 ? "" : `. ${comes.join("; ")}`}` };
 }

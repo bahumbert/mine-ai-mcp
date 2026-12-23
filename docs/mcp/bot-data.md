@@ -260,6 +260,8 @@ enforced by
   Results exceeding this limit are truncated with `truncated: true`.
 - **Payload byte limit**: JSON-serialized output is capped at 64 KiB
   (`QUERY_BOT_DATA_MAX_RESULT_BYTES = 65536`).
-- **Synchronous execution**: Queries execute synchronously on the host thread.
+- **One query at a time**: Queries run one at a time on the store's worker thread
+  (`src/bot-data/bot-data-worker-thread.ts`), and the host waits for each answer.
   Unbounded complex queries cannot be interrupted mid-flight, so callers must
-  keep model queries focused.
+  keep model queries focused. A persistent store that gives no reply to a call for 60 s is stopped
+  (`no reply for 60 s`).

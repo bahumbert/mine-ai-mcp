@@ -1,8 +1,9 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
 import type { ChatInput, MessageType, Route } from "./mind.ts";
+import { SendBack } from "./model-ask.ts";
 
-/** A content check refusing a well-formed reply: it goes back with the reason, outside the format budget. */
-export class SendBack extends Error {}
+// The refusal `ask` counts: each check throws it under its own reason id, the one the call's record and the run analyses read.
+export { SendBack };
 
 /**
  * Why an "act" or "later" reply of this `type` goes back, or null when it may stand (spec 2026-11-18-complaint-not-order
@@ -32,7 +33,7 @@ export class MessageTypeHold {
     const notARequest = typeSendBack(route, type);
     if (notARequest === null) return;
     this.held = type ?? null;
-    throw new SendBack(notARequest);
+    throw new SendBack(notARequest, "not-a-request");
   }
 
   /** Holds that type without throwing: the reply goes back for another reason, and {@link check} never saw it. */
@@ -64,7 +65,7 @@ export class ListenerHold {
     this.first = to;
     throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, ${this.line.callsHer
       ? "but the message calls you by name: it speaks to you, about whoever else it names"
-      : `which is not you: "route" must be "ignore"`}`);
+      : `which is not you: "route" must be "ignore"`}`, "spoken-to-not-you");
   }
 }
 
@@ -93,18 +94,18 @@ export function checkReplyAgainstFacts(reply: { readonly route: Route }, input: 
   // the misreading the facts were given against (bench 2026-10-09, French). Taking an order on is not held to it:
   // "Ayla, get wood and Vex mine stone" gives Vex an order with no comma after his name (bench: Vex 0/3 when held).
   if (answersAsHers && reply.route !== "act" && reply.route !== "later" && called.length > 0) {
-    throw new SendBack(`"spoken_to" includes you, but the message calls ${called.join(", ")} by name and names you without calling you: it speaks to ${called.join(", ")}, about you; "route" is "ignore"`);
+    throw new SendBack(`"spoken_to" includes you, but the message calls ${called.join(", ")} by name and names you without calling you: it speaks to ${called.join(", ")}, about you; "route" is "ignore"`, "named-not-called");
   }
   // The line answers someone else who just spoke to its speaker, and names nobody: a reply that speaks to her and
   // answers it ignores the fact given in the prompt (bench 2026-10-09, "ok j'arrive").
   if (answersAsHers && answering !== null) {
-    throw new SendBack(`"spoken_to" includes you, but this message names nobody and ${answering} spoke to ${input.message.username} just before it: it answers ${answering}, not you; "route" is "ignore"`);
+    throw new SendBack(`"spoken_to" includes you, but this message names nobody and ${answering} spoke to ${input.message.username} just before it: it answers ${answering}, not you; "route" is "ignore"`, "answers-other");
   }
   // Only her own name, or a list that named nobody but the speaker, means her: "everyone"/"unclear" lines stay hers
   // to let pass (the bench: held to them too, she answered every line to "Opus").
   const named = to.some((name) => name.toLowerCase() === self) || (given.length > 0 && listeners.length === 0);
   if (reply.route === "ignore" && named) {
-    throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which includes you: answer it ("talk", "say" may be ""), take it on, or stop; never "ignore"`);
+    throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which includes you: answer it ("talk", "say" may be ""), take it on, or stop; never "ignore"`, "spoken-to-you-not-ignore");
   }
-  if (reply.route === "later" && !canWait) throw new SendBack(`"later" is not a route now: you work for nobody else, so a request is "act"`);
+  if (reply.route === "later" && !canWait) throw new SendBack(`"later" is not a route now: you work for nobody else, so a request is "act"`, "later-not-a-route");
 }

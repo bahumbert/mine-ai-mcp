@@ -461,5 +461,5 @@ test("an unknown drop is answered with its closest item ids, or with the drops o
   const bot = huntBot([], inventory);
   const hunt = async (dropName: string) => { const result = await huntMob(bot, { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "cow", dropName, count: 1 }, {}, dependencies(bot, inventory, [])); return result.status === "failed" ? result.error : ""; };
   assert.match(await hunt("raw_beef"), /UNKNOWN_HUNT_DROP\] .*raw_beef.*closest item ids are beef, cooked_beef/u);
-  assert.match(await hunt("cow"), /UNKNOWN_HUNT_DROP\] cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\)/u);
+  assert.match(await hunt("cow"), /UNKNOWN_HUNT_DROP\] cow is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops beef, leather \(get_items beef hunts it\)/u);
 });

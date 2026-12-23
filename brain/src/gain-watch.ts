@@ -1,5 +1,6 @@
 // The watch that stops a step showing no sign of life or gaining nothing (moved out of agent.ts, behaviour unchanged).
 import { targetItems, type Step } from "./actions.ts";
+import { FOOD, isFoodStack } from "./gathering/food-source.ts";
 import type { BotRuntime, BotSnapshot } from "./runtime-client.ts";
 
 /** A step out to obtain items is stopped when none of them increased in the inventory for this long (owner, 2026-10-10), looked at every {@link GAIN_SAMPLE_MS}. */
@@ -37,7 +38,8 @@ function tellListeners(listeners: readonly ((snapshot: BotSnapshot) => void)[], 
   }
 }
 
-const carried = (snapshot: BotSnapshot, item: string) => snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
+/** How many of `item` are carried; the word `food` (a `get_items food` target) is every stack of the food family. */
+const carried = (snapshot: BotSnapshot, item: string) => snapshot.inventory.filter((stack) => item === FOOD ? isFoodStack(stack) : stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
 
 function totals(snapshot: BotSnapshot): Map<string, number> {
   const counts = new Map<string, number>();

@@ -27,7 +27,7 @@ test("a night bed shelter digs 3, roofs, digs the 4 pocket cells in order, waits
   const result = await run({ ...r.context, onHole: (hole) => holes.push(hole) });
   assert.deepEqual(r.order(), ["dig", "dig", "dig", "place", "dig", "dig", "dig", "dig", "sleep", "dig", "navigate"]);
   assert.deepEqual(r.digs(), [{ x: 0, y: 63, z: 0 }, { x: 0, y: 62, z: 0 }, FLOOR, ...POCKET, { x: 0, y: 63, z: 0 }]);
-  assert.deepEqual(r.calls("navigate"), [{ x: 0, y: 64, z: 0, range: 1 }]);
+  assert.deepEqual(r.calls("navigate"), [{ x: 0, y: 64, z: 0, range: 1, open_own_plots: true }]);
   assert.deepEqual(holes, [{ x: 0, y: 64, z: 0, depth: 3, roofed: true }]);
   assert.equal(result.status, "done", detailOf(result));
   assert.ok(detailOf(result).startsWith(`slept in my bed in a shelter at 0 61 0: ${TAKEN}; `), detailOf(result));
@@ -51,6 +51,18 @@ for (const [name, walkFails, words] of [
     assert.deepEqual(r.calls("sleep"), []);
   });
 }
+
+test("the plain fallback reached at dawn stays done: no room for a bed, no night here, not refused", async () => {
+  const r = rig();
+  slabFloors(r);
+  // The night is still on at the first check, then the day comes before the plain fallback runs.
+  let checks = 0;
+  const result = await run({ ...r.context, dayCame: async () => { checks += 1; return checks > 1; } }, () => false);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: tried a plain shelter; no night here"), detailOf(result));
+  assert.doesNotMatch(detailOf(result), /SHELTER_NO_NIGHT/u);
+  assert.deepEqual(r.calls("sleep"), []);
+});
 
 for (const [name, status, words, shown] of [
   ["BED_NO_SAFE_ZONE from inside the pocket", "failed", "[BED_NO_SAFE_ZONE] refused here", { bed: false }],
@@ -228,6 +240,25 @@ test("shelterPhase is called true then false, the false also on a stop", async (
     assert.equal(result.status, stop ? "stopped" : "done", detailOf(result));
     assert.deepEqual(phases, [true, false]);
   }
+});
+
+// The shaft dig refused at depth 2 leaves the hole at depth 1: the memory is told it, open, once (plan T6: every exit tells).
+test("a bed shelter's shaft dig refused at depth 2 tells the hole at depth 1, open, once", async () => {
+  const r = rig();
+  intercept(r, (tool, input) => (tool === "raw_action" && isCell(input, { x: 0, y: 62, z: 0 }) ? failure("the block is too hard to dig") : null));
+  const holes: ShelterHole[] = [];
+  const result = await run({ ...r.context, onHole: (hole) => holes.push(hole) });
+  assert.equal(result.status, "failed", detailOf(result));
+  assert.deepEqual(holes, [{ x: 0, y: 64, z: 0, depth: 1, roofed: false }]);
+});
+
+// A plain shelter whose dig stops at depth 1 is open, not dug: the detail says it was tried.
+test("a plain shelter whose dig is refused at depth 2 says tried, not dug", async () => {
+  const r = rig();
+  slabFloors(r);
+  intercept(r, (tool, input) => (tool === "raw_action" && isCell(input, { x: 0, y: 62, z: 0 }) ? failure("the block is too hard to dig") : null));
+  const result = await run(r.context);
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: tried a plain shelter"), detailOf(result));
 });
 
 test("a stop during the sleep answers stopped: no climb", async () => {

@@ -1,0 +1,85 @@
+template: ../../templates/flat-single-action.yaml
+
+name: lead-into-pen
+tags: [acceptance]
+description: >-
+  A 5x5 pen (fence ring, two gates side by side on its west side, both shut) stands 12 blocks east of the bot; two grown cows
+  with AI stand 6 blocks west of it; the bot holds 8 wheat. One step: lead_animals {animal: cow, to: the inside centre,
+  gates: both gate cells, box: the inside} -> succeeded. Witnesses, each latched on the one before it: A both cows stand inside
+  the pen at some tick; C after A, the bot stands outside the pen (west of the ring, its box short of the gate column); B after
+  C, both gates read shut (the first gate was reopened for the walk out and shut again); V after B, a cow is outside the pen
+  (it must stay air: the gates were shut behind them).
+  Not proven: that a cow crosses a gate on its own choice (the bot's food leads them); that the pen size 5 is the largest the
+  walk admits (the cap is 9, pinned by the unit tests).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  # The pen's ring and floor row are built by setup: this clears the row a previous run left (y -60).
+  - "fill 13 -60 -1 19 -60 5 air"
+
+setup:
+  # The pen's inside is x 14-18, z 0-4 at y -60 (5 by 5); the ring is one cell out (x 13 and 19, z -1 and 5). Its west side holds
+  # the two gates, side by side at z 2 and 3, both shut.
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "fill 19 -60 -1 19 -60 5 oak_fence"
+  - "fill 14 -60 -1 18 -60 -1 oak_fence"
+  - "fill 14 -60 5 18 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=false]"
+  - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
+
+entities:
+  - { type: cow, pos: [-3.5, -60, 1.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_a"]}' }
+  - { type: cow, pos: [-3.5, -60, 3.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_b"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [2.5, -60, 2.5]
+    inventory:
+      - { item: wheat, count: 8 }
+
+tick:
+  # Marker A (lapis) latches when both grown cows stand in the pen's box (x 14..18, z 0..4). C (redstone) latches after A when the
+  # bot stands west of the ring: its box reaches x 6..12.5, short of the gate column (x 13..14), so a bot in the gate cell does not
+  # count. B (gold) latches after C on the first tick both gates read shut: the walk out has reopened and shut the first gate by then.
+  # V (emerald) latches after B when either cow is not in the pen: it must stay air. All sit in air the reset clears.
+  - "execute unless block 8 -50 7 lapis_block if entity @e[type=cow,tag=cow_a,x=14,y=-61,z=0,dx=4,dy=2,dz=4] if entity @e[type=cow,tag=cow_b,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block if entity @a[name=Actor,x=6,y=-61,z=-4,dx=6.5,dy=3,dz=10] run setblock 8 -50 8 redstone_block"
+  - "execute if block 8 -50 8 redstone_block if block 13 -60 2 oak_fence_gate[open=false] if block 13 -60 3 oak_fence_gate[open=false] run setblock 8 -50 9 gold_block"
+  - "execute if block 8 -50 9 gold_block unless entity @e[type=cow,tag=cow_a,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "execute if block 8 -50 9 gold_block unless entity @e[type=cow,tag=cow_b,x=14,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: lead_animals
+      input:
+        animal: cow
+        to: { x: 16, y: -60, z: 2 }
+        gates: [{ x: 13, y: -60, z: 2 }, { x: 13, y: -60, z: 3 }]
+        box: { min: { x: 14, y: -60, z: 0 }, max: { x: 18, y: -60, z: 4 } }
+
+# Measured (this scene, shared daemon, plan 2026-12-14-animal-farm-capture Task b7, marker order A, C, B, V; 3 runs at 20 tps and 3 at
+# 10): the spans are server ticks (world age: the client log's `goal progress at tick`). The longest gap without goal progress is 182 ticks
+# at 20 tps (the walk out and the first gate's shut) and 178 at 10. The run length, first goal progress to completion, is 484 ticks at
+# 20 tps and 414 at 10 (the step's bring is 23.4 to 24.0 s of wall at 20 tps and 40.5 to 41.2 s at 10). stillTicks 380 is 2 x the longest
+# gap (182 = 364) rounded up to 20. timeout 49 game seconds (980 ticks) is 2 x the longest run (484 = 968) rounded up to a second; at
+# 10 tps the same 980 ticks is 2.4 x the longest run. The final-bounds batch (3 at 20 tps, 3 at 10) gave runs of 472 to 487 ticks and
+# largest gaps of 182 to 183 at 20 tps, and 401 to 418 ticks with gaps of 180 to 182 at 10 tps; all six passed.
+goal:
+  kind: all
+  timeout: 49
+  stillTicks: 380
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: redstone_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 10], block: air }
+    - { kind: completion, who: Actor }

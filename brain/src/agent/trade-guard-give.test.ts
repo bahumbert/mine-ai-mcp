@@ -195,7 +195,24 @@ const queuedEvents = (events: BrainEvent[]) => events.flatMap((event) => (event.
 
 test("a build order taken while the trade's give hand-off runs waits below it", async (t) => {
   const runtime = tradingRuntime();
-  runtime.durations.drop_item = 800;
+  // The give runs until the test lets it end, whatever the machine's load: a real 800 ms was over before the second
+  // line was handled on a busy machine, and the order was then taken on top.
+  runtime.durations.drop_item = 1;
+  let giveId: string | undefined;
+  let endGive = (): void => {};
+  const giveMayEnd = new Promise<void>((resolve) => { endGive = resolve; });
+  t.after(async () => endGive()); // a failed assert above leaves no wait behind
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    if (tool === "drop_item" && state.state !== "refused") giveId = state.actionId;
+    return state;
+  };
+  const wait = runtime.wait.bind(runtime);
+  runtime.wait = async (actionId) => {
+    if (actionId === giveId) await giveMayEnd;
+    return wait(actionId);
+  };
   const { agent, chat, action, events } = moodyAgent(t, runtime, 0, 0, { preferences: PREFS });
   chat.reply(ACCEPT, BUILD_ORDER);
   action.reply({ done: "built" });
@@ -204,6 +221,7 @@ test("a build order taken while the trade's give hand-off runs waits below it", 
   await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
   assert.deepEqual(queuedEvents(events), [BUILD_ORDER.request], "queued below the give");
   assert.ok(!takenObjectives(events).includes(`Theo: ${BUILD_ORDER.request}`), "not on top");
+  endGive();
   await until(() => finishedEvents(events).some((event) => event.text === BUILD_ORDER.request));
   assert.equal(runtime.cancelled.length, 0, "the give was never aborted");
 });

@@ -150,7 +150,7 @@ test("the release is a draft of the downloaded files, says signed only when sign
   const notes = stepNamed(release, /checksum and release notes/iu).run ?? "";
   assert.match(notes, /cd "\$RUNNER_TEMP\/release"/u);
   assert.match(notes, /sha256sum "\$setup" > "\$setup\.sha256"/u);
-  assert.match(notes, /if \[ "\$SIGNED" = "true" \]; then[\s\S]*signed by SignPath Foundation[\s\S]*else[\s\S]*unsigned[\s\S]*This build is not signed yet\./u);
+  assert.match(notes, /if \[ "\$SIGNED" = "true" \]; then[\s\S]*signed by SignPath Foundation[\s\S]*else[\s\S]*unsigned[\s\S]*The setup is unsigned on purpose for now, so Windows warns you when you open it\./u);
   const refusal = stepNamed(release, /refuse a second release/iu);
   assert.match(refusal.run ?? "", /gh api "repos\/\$GITHUB_REPOSITORY\/releases" --paginate --jq '[^']*select\(\.tag_name == \$ENV\.GITHUB_REF_NAME\)/u);
   assert.match(refusal.run ?? "", /exit 1/u);

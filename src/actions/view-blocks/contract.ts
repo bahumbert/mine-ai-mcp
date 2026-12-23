@@ -9,7 +9,8 @@ export const VIEW_BLOCKS_DESCRIPTION =
   "View blocks without moving. find lists, for each named block kind, the nearest ones across every loaded chunk with their distance and what is above and below. " +
   "box reads every cell of a small box around a point as one grid per layer. cells reads exact cells. " +
   "kinds gives named blocks' game data: the tool class that mines them fast, the tools without which they drop nothing, and the game's block tags they belong to (logs, crops...). " +
-  "Each reports the block name and whether it is solid, open, or liquid, and a liquid's source or flowing level; a cell read by cells or find that holds water (a water plant or a waterlogged block too) says so, and a found block under water or roofed over says so. " +
+  "surface gives, per column of an area up to 64 by 64, [groundY, surfaceY, topY, flags]: the feet levels of its ground and of its water or lava top, the top cell of its column, and its wet, lava and tree flags; null where its chunk is not loaded or has no height hint. " +
+  "Each reports the block name and whether it is solid, open, or liquid, and a liquid's source or flowing level; a cell read by cells or find that holds water (a water plant or a waterlogged block too) says so, and a found block under water or roofed over says so; a gate, door or trapdoor says open true or false (the key is absent for any other block). " +
   "Use it to locate obsidian, water, lava, ore, or chests before acting, and to see what is under and around the bot or a target.";
 
 /**
@@ -42,8 +43,28 @@ export const MAX_BOX_HALF_HEIGHT = 3;
 export const MAX_CELLS = 32;
 /** Block names one kinds read may name: a whole bill of materials. */
 export const MAX_KIND_NAMES = 32;
+/** A surface read covers at most this many columns along each axis: 64 by 64, one loaded area's worth; the brain splits larger areas. */
+export const MAX_SURFACE_SIDE = 64;
+/** A column's flags: its water, its lava, and a tree part over its ground. */
+export const SURFACE_FLAGS = ["wet", "lava", "tree"] as const;
 
 const coordinate = (axis: string) => z.number().int().safe().describe(`Absolute ${axis} coordinate.`);
+
+const columnPointSchema = z.strictObject({ x: coordinate("X"), z: coordinate("Z") });
+
+export const surfaceRequestSchema = z
+  .strictObject({
+    min: columnPointSchema.describe("The corner with the least x and z."),
+    max: columnPointSchema.describe("The corner with the most x and z."),
+  })
+  .refine(
+    (area) =>
+      area.min.x <= area.max.x &&
+      area.min.z <= area.max.z &&
+      area.max.x - area.min.x < MAX_SURFACE_SIDE &&
+      area.max.z - area.min.z < MAX_SURFACE_SIDE,
+    { message: `A surface read covers at most ${MAX_SURFACE_SIDE} columns a side, from a min at or below its max.` },
+  );
 
 export const findRequestSchema = z.strictObject({
   block_names: z
@@ -94,6 +115,9 @@ export const viewBlocksInputSchema = z.strictObject({
     .max(MAX_KIND_NAMES)
     .optional()
     .describe("Block names to describe from game data (tool class, solidity, harvest tools, block tags); reads no world cell."),
+  surface: surfaceRequestSchema
+    .optional()
+    .describe("Each column of an area (at most 64 by 64) as [groundY, surfaceY, topY, flags]: feet levels, the top cell of the column, and flags wet, lava, tree; null = chunk not loaded or no height hint."),
 });
 
 export type ViewBlocksInput = z.input<typeof viewBlocksInputSchema>;
@@ -109,11 +133,14 @@ export interface ViewBlocksRequest {
   } | null;
   readonly cells: readonly { readonly x: number; readonly y: number; readonly z: number }[];
   readonly kinds?: readonly string[];
+  readonly surface?: { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } } | null;
 }
 
 export function parseViewBlocksRequest(raw: unknown): ViewBlocksRequest {
   const value = viewBlocksInputSchema.parse(raw ?? {});
-  if (!value.find && !value.box && !value.cells && !value.kinds) throw new Error("A view needs find, box, cells, or kinds.");
+  if (!value.find && !value.box && !value.cells && !value.kinds && !value.surface) {
+    throw new Error("A view needs find, box, cells, kinds, or surface.");
+  }
   return {
     find: value.find ? { blockNames: [...new Set(value.find.block_names)], limit: value.find.limit } : null,
     box: value.box
@@ -127,6 +154,7 @@ export function parseViewBlocksRequest(raw: unknown): ViewBlocksRequest {
       : null,
     cells: value.cells ?? [],
     kinds: [...new Set(value.kinds ?? [])],
+    surface: value.surface ? { min: { x: value.surface.min.x, z: value.surface.min.z }, max: { x: value.surface.max.x, z: value.surface.max.z } } : null,
   };
 }
 
@@ -147,6 +175,11 @@ export const observedBlockSchema = z.strictObject({
    * (navigation's `cellHoldsWater`, read per cell). Absent when it does not or the cell is not loaded, so a dry answer is unchanged.
    */
   holds_water: z.literal(true).optional(),
+  /**
+   * Whether the block is open (a fence gate, a door, a trapdoor), from the block state's boolean `open`. Absent when the block has no
+   * such state, the cell is not loaded or the runtime is older: absent is unknown, never shut. Present for `false` too.
+   */
+  open: z.boolean().optional(),
 });
 
 /**
@@ -200,6 +233,22 @@ export const boxBlockKindSchema = namedBlockKindSchema.extend({
   known: z.boolean(),
 });
 
+/**
+ * One column of a surface read: `[groundY, surfaceY, topY, flags]` (feet levels; `topY` is the column's top cell, the first
+ * air minus one), or null when its chunk is not loaded or has no height hint. The flags are the walk's `wet`, `lava` and
+ * `tree`, in that order, only those that hold.
+ */
+export const surfaceColumnSchema = z.union([
+  z.tuple([z.number().int(), z.number().int(), z.number().int(), z.array(z.enum(SURFACE_FLAGS))]),
+  z.null(),
+]);
+
+export const viewSurfaceSchema = z.strictObject({
+  min: z.strictObject({ x: z.number().int(), z: z.number().int() }),
+  max: z.strictObject({ x: z.number().int(), z: z.number().int() }),
+  rows: z.array(z.strictObject({ z: z.number().int(), columns: z.array(surfaceColumnSchema) })),
+});
+
 export const viewBlocksReportSchema = z.strictObject({
   dimension: z.string(),
   feet: z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() }),
@@ -237,6 +286,8 @@ export const viewBlocksReportSchema = z.strictObject({
   cells: z.array(observedBlockSchema),
   /** Game data for each name asked for in `kinds`; absent when none was asked for. */
   kinds: z.record(z.string(), namedBlockKindSchema).optional(),
+  /** The area's columns, one row per z, one entry per x; absent when no surface was asked for. */
+  surface: viewSurfaceSchema.optional(),
 });
 
 export type ObservedBlock = z.output<typeof observedBlockSchema>;
@@ -245,6 +296,8 @@ export type BlockKind = z.output<typeof blockKindSchema>;
 export type NamedBlockKind = z.output<typeof namedBlockKindSchema>;
 export type BoxBlockKind = z.output<typeof boxBlockKindSchema>;
 export type ViewBlocksReport = z.output<typeof viewBlocksReportSchema>;
+export type ViewSurface = z.output<typeof viewSurfaceSchema>;
+export type SurfaceFlag = (typeof SURFACE_FLAGS)[number];
 
 export const viewBlocksResultSchema = actionResultSchema({ blocks: viewBlocksReportSchema });
 export type ViewBlocksResult = z.output<typeof viewBlocksResultSchema>;

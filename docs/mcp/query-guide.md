@@ -138,8 +138,8 @@ duplicated.
 
 ## Enforcement and bounds
 
-The description is not the security boundary. Model SQL runs synchronously on
-the same `SqlBotData` connection used by trusted frontier reads and writes. The
+The description is not the security boundary. Model SQL runs one call at a time on
+the store's worker thread, on the same `SqlBotData` connection used by trusted frontier reads and writes. The
 connection normally rests in query-only mode; a trusted host transaction opens
 the brief writable window, while a model query adds a stricter SQLite authorizer
 for the duration of its read. Connected-version knowledge is attached once at
@@ -155,8 +155,9 @@ Each query is constrained by all of the following:
   disabled extension loading;
 - at most 100 returned rows and 64 KiB of complete serialized result data.
 
-SQL execution is synchronous and has no per-query progress interrupt. An
-expensive query can block the runtime's event loop. The standard host runs that
+SQL execution has no per-query progress interrupt. A persistent store runs it on
+its worker thread, so the runtime's event loop keeps running; a store that gives no
+reply to a call for 60 s is stopped (`no reply for 60 s`). The standard host runs that
 runtime in a child process: its supervisor detects missed heartbeats, terminates
 the unresponsive runtime, and reports `RUNTIME_UNRESPONSIVE`. This is runtime
 failure handling, not a query timeout that leaves the same connection usable.

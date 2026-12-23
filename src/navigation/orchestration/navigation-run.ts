@@ -27,7 +27,7 @@ import { forRun, type RunTelemetry } from "../telemetry/index.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { partialCellAt } from "../world/body-clearance.js";
 import { overheadPinningCell } from "../world/overhead-pin.js";
-import { awaitBodyClear, breakHeldCell } from "./held-cell-break.js";
+import { breakHeldCell } from "./held-cell-break.js";
 import { type PartialCellRun, type PartialCellState, leavePartialCell } from "./partial-cell-dig-out.js";
 import { isSurfaceBobbing } from "./surface-bobbing.js";
 import { ArrivalRepeat } from "./arrival-repeat.js";
@@ -66,6 +66,8 @@ import {
 } from "./search-answers.js";
 import { censusingPolicy, UnharvestableCensus } from "./unharvestable-census.js";
 import { inSection } from "../../diagnostics/freeze-watch.js";
+import { awaitPinRelease } from "./pin-release-wait.js";
+import { FarmlandLastResort } from "./farmland-escape.js";
 import type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 import { describeError } from "./describe-error.js";
 import { createTurnYield } from "../../utils/turn-yield.js";
@@ -182,6 +184,7 @@ export class NavigationRun {
   readonly #hurtingDrops: { readonly blocks: number; readonly damage: number }[] = [];
   /** Whether the bot's own protected regions were opened to this run after a search found no route. */
   #ownRegionsOpened = false;
+  readonly #farmland = new FarmlandLastResort();
   /** The style rules set aside for this run only so that the bot can leave a pocket; the request's own policy is never changed. */
   #relaxedRules: readonly string[] = [];
   /** The relaxed rules the committed routes used in fact: the result names what the escape dug, not what it was allowed to. */
@@ -196,7 +199,7 @@ export class NavigationRun {
     this.#planningStall = new PlanningStall(this.context.now);
     this.#arrivalRepeat = new ArrivalRepeat(this.context.now);
     this.#start = this.context.bot.observe();
-    this.#passages = new OpenedPassages(this.context.world, this.#start.dimension);
+    this.#passages = this.context.passages ?? new OpenedPassages(this.context.world, this.#start.dimension);
     this.#visitedFeet.add(blockKey(navigationFeet(this.#start.position, this.#start.stance === "supported")));
   }
   async execute(): Promise<NavigationOutcome> {
@@ -212,7 +215,7 @@ export class NavigationRun {
         : settled;
     const outcome: NavigationOutcome = {
       ...result,
-      evidence: { ...result.evidence, unrestoredPassages: pending, cleanup: this.#cleanupEvidence() },
+      evidence: { ...result.evidence, unrestoredPassages: pending, inheritedClosed: this.#passages.inheritedClosed, cleanup: this.#cleanupEvidence() },
     };
     this.#events.emit({ kind: "run_settled", outcome: outcome.kind });
     return outcome;
@@ -421,6 +424,7 @@ export class NavigationRun {
       // Observe: one fresh look at the world, and the goal frozen against it.
       const observation = this.context.bot.observe();
       this.context.failedEdges?.noteBotAt(blockPosition(observation.position));
+      this.#farmland.look(observation, this.#goalRevision);
       this.#policy = this.#snapshotPolicy(this.request.policy);
       const resolved = this.#resolveGoal(observation);
       if (resolved.kind === "invalid") return this.#failed(resolved.failure);
@@ -461,12 +465,13 @@ export class NavigationRun {
         searchReason = planning.reason;
         continue;
       }
+      this.#farmland.planned(planning.plan, this.request.policy, this.context.world);
       // Baritone plans its next segment while walking the current one, under a
       // budget several times the in-line one, precisely because a search that is
       // not holding up movement can afford to take longer. A partial segment is
       // the case that always has a next search coming and a known state to start
       // it from, so that is the one worth running early.
-      this.#pending = planning.plan.complete || planning.plan.steps.some(step => step.hurtingDrop)
+      this.#pending = planning.plan.complete || this.#farmland.open || planning.plan.steps.some(step => step.hurtingDrop)
         ? null
         : this.#startContinuation(planning.latestGoal, planning.plan);
       // Execute: walk one immutable plan. What the executor reports decides
@@ -487,7 +492,7 @@ export class NavigationRun {
   #leavePartialCell(cell: BlockPosition, position: Position3): Promise<"left" | NavigationOutcome> {
     const run: PartialCellRun = {
       context: this.context, policy: this.#policy, state: this.#partialCell, status: this.status,
-      openOwnRegions: (inside) => this.#openOwnRegionsAt(inside), countBreak: () => { this.#counters.breaks += 1; },
+      openOwnRegions: (inside) => this.#openOwnRegionsAt(inside), countBreak: (dug, stateId) => { this.#counters.breaks += 1; if (stateId !== null) this.#noteBreakConfirmed(dug, stateId); },
       stopped: () => this.#stopped(), failed: (failure) => this.#failed(failure),
     };
     return leavePartialCell(run, cell, position);
@@ -643,7 +648,7 @@ export class NavigationRun {
   #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, dark: DarkStepPrice | null, ahead: PlanAhead | null): string {
     return `${goal.revision}|${blockKey(node.feet)}|${root.worldRevision}|${root.resourceRevision}` +
       (ahead ? "" : `|pose:${root.position.x},${root.position.y},${root.position.z}:${root.stance}`) +
-      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|escape:${this.#relaxedRules.length}|hurt:${this.#hurtingDropArmed}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
+      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|farmland:${this.#farmland.open}|escape:${this.#relaxedRules.length}|hurt:${this.#hurtingDropArmed}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
   }
   /**
    * This search's dark price, asked once, from the cell it starts in (the hour and the dimension are read then, never per cell). Null for a request
@@ -773,8 +778,8 @@ export class NavigationRun {
     this.request.onSearchSettled?.({ searchId, kind, unharvestable: census.counts() });
   }
   /** Tell the caller a break the server confirmed, once. Every confirmed break goes through here: route steps and the pinned body's ceiling. */
-  #noteBreakConfirmed(cell: BlockPosition): void {
-    this.request.onBreakConfirmed?.({ x: cell.x, y: cell.y, z: cell.z });
+  #noteBreakConfirmed(cell: BlockPosition, stateId: number): void {
+    this.request.onBreakConfirmed?.({ x: cell.x, y: cell.y, z: cell.z }, stateId);
   }
   /**
    * Look at the body and the goal once after a search slice: the start the search assumed may have been knocked away,
@@ -883,6 +888,7 @@ export class NavigationRun {
       context: this.context,
       passages: this.#passages,
       allowDoors: this.#policy.allowDoors,
+      allowSprinting: this.#policy.allowSprinting,
       hurtingDropNow: this.request.policy.hurtingDropNow,
       hurtingDropLanded: receipt => this.#noteHurtingLanding(receipt),
       ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
@@ -892,12 +898,11 @@ export class NavigationRun {
       effectConfirmed: (operation) => {
         if (operation.kind === "break") {
           this.#counters.breaks += 1;
-          this.#noteBreakConfirmed(operation.position);
+          this.#noteBreakConfirmed(operation.position, operation.expectedStateId);
         } else if (operation.kind === "place") {
           this.#counters.placements += 1;
           this.request.onPlacement?.({ position: operation.placement.position, stateId: operation.placement.stateId });
-        }
-        else this.#counters.activations += 1;
+        } else this.#counters.activations += 1;
       },
       placementCutAfterClick: ({ placement }) => this.request.onPlacement?.({ position: placement.position, stateId: placement.stateId }),
       stepCompleted: (step, arrival) => this.#onStepCompleted(goal, plan, step, arrival),
@@ -905,6 +910,7 @@ export class NavigationRun {
   }
   #onStepStarted(plan: RoutePlan, step: PlannedStep): void {
     this.#counters.movementAttempts[step.kind] = (this.#counters.movementAttempts[step.kind] ?? 0) + 1;
+    this.#farmland.stepStarted(step, this.request.policy, this.context.world);
     this.#events.emit({ kind: "step_started", planId: plan.id, stepId: step.id, movement: step.kind });
   }
   #onStepPhase(goal: ActiveGoal, plan: RoutePlan, step: PlannedStep, phase: MovementPhase): void {
@@ -930,12 +936,15 @@ export class NavigationRun {
     this.#events.emit({ kind: "step_completed", stepId: step.id, movement: step.kind });
     this.#visitedFeet.add(blockKey(arrival));
     this.context.failedEdges?.succeeded(step.kind, step.from, step.to);
+    this.#farmland.standsAt(arrival);
     const revised = this.#resolveGoal(this.context.bot.observe(), arrival);
     if (revised.kind === "invalid") return "goal_revised";
     if (revised.goal.isSatisfied(revised.node, this.context.world)) return "goal_satisfied";
     if (this.#goalRevisesRoute(goal, revised.goal, plan, revised.node)) return "goal_revised";
     // Last: a goal that finished or revised the route settles it first, and a replanned route is judged at its own commit.
     const remaining = plan.steps.slice(plan.steps.indexOf(step) + 1);
+    // One landing on farmland a run: a route that holds a second is planned again without it.
+    if (this.#farmland.landsAgain(remaining, this.request.policy, this.context.world)) return "goal_revised";
     if (remaining.length > 0) {
       this.#boundaryRefusal = this.#admissionRefusal(arrival, remaining);
       if (this.#boundaryRefusal !== null) return "goal_revised";
@@ -981,6 +990,8 @@ export class NavigationRun {
       this.#events.emit({ kind: "pinned_body", cell, released: false, observation });
       return { kind: "outcome", outcome: this.#failed({ kind: "no_progress", reason: "pinned_body", observation }) };
     };
+    // Read before the break: the state a confirmed break removed (an unloaded cell is never broken).
+    const ceiling = world.blockAt(cell.x, cell.y, cell.z);
     const broken = await breakHeldCell({
       context: this.context,
       policy: this.#policy,
@@ -994,8 +1005,8 @@ export class NavigationRun {
     if (broken === "stopped") return { kind: "outcome", outcome: this.#stopped() };
     if (broken !== "confirmed") return held(broken.refused);
     this.#counters.breaks += 1;
-    this.#noteBreakConfirmed(cell);
-    const released = await awaitBodyClear(this.context, () => overheadPinningCell(world, bot.observe().position) === null);
+    if (ceiling.kind === "loaded") this.#noteBreakConfirmed(cell, ceiling.stateId);
+    const released = await awaitPinRelease(bot, world, signal);
     if (signal.aborted) return { kind: "outcome", outcome: this.#stopped() };
     if (!released) return held("which did not release the body");
     this.#events.emit({ kind: "pinned_body", cell, released: true, observation: `Broke ${label} to stand up.` });
@@ -1022,12 +1033,18 @@ export class NavigationRun {
     return repeated ? { kind: "outcome", outcome: this.#failed(repeated) } : { kind: "retry", reason: "arrival_continuation" };
   }
   async #resolveCalculationFailure(
-    failure: NavigationCalculationFailure,
+    searched: NavigationCalculationFailure,
     observation: NavigationObservation,
   ): Promise<PlanningResult> {
+    const feet = navigationFeet(observation.position, observation.stance === "supported");
+    // Beside farmland, one more search may land on it before anything is broken; everything below judges the first failure.
+    const failure = this.#farmland.judged(searched, feet);
+    if (this.#farmland.openFor(failure, feet, this.#goalRevision, this.request.hurtingDropRetry)) {
+      this.#events.emit({ kind: "farmland_landing_opened", start: { x: feet.x, y: feet.y, z: feet.z } });
+      return { kind: "retry", reason: "calculation_failure" };
+    }
     // Shut in by blocks inside a region of its own (live 2026-10-11, Theo in his house's scaffold): one more search
     // with the bot's own regions open, once per run. Other owners' regions stay forbidden.
-    const feet = navigationFeet(observation.position, observation.stance === "supported");
     if (failure.kind === "no_path" && this.#openOwnRegionsAt(feet)) return { kind: "retry", reason: "calculation_failure" };
     if (failure.kind === "no_path" && this.#relaxedRules.length === 0 && isShutInByEscapableRefusals(failure, this.context.world, this.#policy, feet)) {
       this.#relaxStyleRules();
@@ -1086,6 +1103,7 @@ export class NavigationRun {
     const hurting = this.#hurtingDropArmed ? policy.hurtingDropNow?.() : undefined;
     return Object.freeze({
       ...base,
+      ...(this.#farmland.open && { noLandingOn: new Set<number>() }),
       hurtingDrop: hurting?.budget != null ? { budget: hurting.budget, rule: hurting.rule } : null,
       ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
       ...((guarded || failedEdges) && { decideMovement: (kind, from, to): PolicyDecision => {
@@ -1114,6 +1132,7 @@ export class NavigationRun {
       final: this.context.bot.observe(),
       goalRevision: this.#goalRevision,
       escapeRelaxed: this.#relaxedRulesUsed.rules,
+      ...this.#farmland.evidence(this.context.bot.observe()),
       ...(this.#hurtingDrops.length > 0 && { hurtingDrops: [...this.#hurtingDrops] }),
       ...this.#counters,
       movementAttempts: { ...this.#counters.movementAttempts },

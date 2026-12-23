@@ -168,7 +168,7 @@ for (const ticksPerSecond of [20, 10, 0]) test(`inventory answers decide pickup 
   using _timers = fixture.clock.install();
   fixture.server.setTickRate(ticksPerSecond || 20);
   if (!ticksPerSecond) fixture.server.stop();
-  // createMovements initializes the connection's shared break-plan cache once (movement-policy.ts).
+  // createMovements initializes the connection's shared break-plan cache once (break-plans.ts).
   await withHuntTerrain(fixture.bot, route.navigation, fixture.combat, async () => {});
   const added = listenersAddedSince(fixture.bot), inventoryAdded = listenersAddedSince(fixture.bot.inventory);
   fixture.entities.spawn({ name: "item", id: 20, position: new Vec3(4, 64, 0), item: { name: "cod", count: 1 }, pickupDelayTicks: 0 });

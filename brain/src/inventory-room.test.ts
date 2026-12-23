@@ -7,6 +7,11 @@ const stack = (name: string, count: number) => ({ name, count, families: vanilla
 const worn = (name: string, remaining: number, maximum: number) => ({ name, count: 1, durability: { remaining, maximum }, families: vanillaItemFamilies(name) });
 const snapshot = (inventory: { name: string; count: number; families?: string[] }[], foods: string[] = []) => ({ inventory, foods: foods.map((name) => ({ name, hunger: 4, count: 1 })) }) as never;
 
+test("neededItems: the word food among the items being fetched keeps the carried foods (the foods list already does) and nothing else", () => {
+  const carried = snapshot([stack("cooked_beef", 3), stack("snowball", 90)], ["cooked_beef"]);
+  assert.deepEqual([...neededItems(carried, { wanted: new Set(["food"]) })].sort(), ["cooked_beef", "food"]);
+});
+
 test("neededItems: tools, armour, stations, foods, the house bill and the items being fetched", () => {
   const carried = snapshot([stack("stone_pickaxe", 1), stack("iron_boots", 1), stack("crafting_table", 1), stack("bread", 3), stack("snowball", 90), stack("oak_planks", 40)], ["bread"]);
   const needed = neededItems(carried, { houseBill: ["oak_planks"], wanted: new Set(["coal"]) });

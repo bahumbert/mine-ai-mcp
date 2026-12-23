@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
+import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
+import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 import type { BotDataScope } from "./bot-data-identity.js";
-import { closeSqlDatabase, SQL_BOT_DATA_SCHEMA_VERSION, SqlBotData } from "./sql-bot-data.js";
-import { persistentBotData, persistentFile, recordChunk } from "../test-support/bot-data.js";
+import { closeSqlDatabase, SQL_BOT_DATA_SCHEMA_VERSION, SqlBotData, sqlWrite } from "./sql-bot-data.js";
+import { ProtectedRegionStore } from "./protected-regions.js";
+import { persistentBotData, persistentFile, recordChunk, tmpfsDirectory } from "../test-support/bot-data.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
 import { queryBotData } from "../actions/query-bot-data/query-bot-data.js";
 
@@ -30,7 +34,7 @@ function withObservations(data: SqlBotData): SqlBotData {
 }
 
 test("async call migration preserves historical replies and publishes execution storage", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("async-migration");
   const historical = JSON.stringify({ response: { format: "markdown", markdown: "Original physical evidence\nunchanged" } });
   original.transaction((db) => {
@@ -61,7 +65,7 @@ test("async call migration preserves historical replies and publishes execution 
 });
 
 test("an old bot_inventory, bot_status and bot_tools without the family columns (bot_tools: `tier`, no `rank`) are re-created, not altered", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("families-migration");
   original.transaction((db) => {
     db.exec(`PRAGMA user_version = 3;
@@ -96,7 +100,7 @@ test("an old bot_inventory, bot_status and bot_tools without the family columns 
 });
 
 test("runtime lock contention reports an error without consuming the watchdog allowance", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = storage.open("locked-runtime");
   const writer = new DatabaseSync(persistentFile(data));
   storage.alsoClose(() => {
@@ -132,7 +136,7 @@ test("runtime lock contention reports an error without consuming the watchdog al
 });
 
 test("distinguishes a stale read snapshot from an active competing writer", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = withObservations(storage.open("stale-snapshot"));
   data.transaction((db) => db.exec("INSERT INTO observations VALUES ('one'), ('two')"));
   const writer = new DatabaseSync(persistentFile(data));
@@ -163,7 +167,7 @@ test("distinguishes a stale read snapshot from an active competing writer", (t) 
 });
 
 test("bounded and rejected public SQL reads release their cursors before a later write", async (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = withObservations(storage.open("read-lifetime"));
   data.transaction((db) =>
     db.exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<150)
@@ -185,10 +189,10 @@ test("waits for a transient database lock while configuring persistent storage",
   // The locked and reopened file is a copy of a closed store's: under Bun the closed store's own connection can stay
   // open, with its shared lock, until a later garbage collection (seen in a test process of 56 files before this one,
   // reports/2026-12-21-lock-test-analysis.md), and the locker then fails at once with "database is locked".
-  const seeds = persistentBotData(t);
+  const seeds = persistentBotData(t, { directory: tmpfsDirectory() });
   const seed = seeds.open("locked-startup");
   seed.close();
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const file = path.join(storage.root, path.relative(seeds.root, persistentFile(seed)));
   mkdirSync(path.dirname(file), { recursive: true });
   const copier = new DatabaseSync(persistentFile(seed));
@@ -218,7 +222,7 @@ test("waits for a transient database lock while configuring persistent storage",
 });
 
 test("an old frontier_chunk_materials table of the world file gains sky and keeps its rows", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("sky-migration");
   // A world file of step 1: materials without sky, the user version as it was.
   original.world.write((db) => {
@@ -242,13 +246,200 @@ test("an old frontier_chunk_materials table of the world file gains sky and keep
   assert.throws(() => migrated.world.write((db) => db.exec("INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|6', 'stone', 'sideways')"), { name: "bad sky" }));
 });
 
+test("an old database gets the plot columns and keeps its rows", async (t) => {
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
+  // The columns come with step 5 (`land-plots`), once: the old file is one of step 4 (the world-file line, before
+  // lands) or one with no version (written before the steps existed).
+  for (const version of [4, 0]) {
+    const world = `plot-migration-${version}`;
+    const original = storage.open(world);
+    original.transaction((db) => {
+      db.exec(`DROP TABLE protected_regions;
+      CREATE TABLE protected_regions (
+        region_id INTEGER PRIMARY KEY, dimension TEXT NOT NULL, min_x INTEGER NOT NULL, min_y INTEGER NOT NULL, min_z INTEGER NOT NULL,
+        max_x INTEGER NOT NULL, max_y INTEGER NOT NULL, max_z INTEGER NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
+        reason TEXT NOT NULL, created_by_bot_id TEXT NOT NULL, created_at TEXT NOT NULL,
+        CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
+      ) STRICT;
+      INSERT INTO protected_regions VALUES (1, 'overworld', -6, 63, -3, 0, 70, 3, 'Ayla', 'small medieval house', 'My own house.', 'Ayla', '2026-12-01T00:00:00.000Z');
+      PRAGMA user_version = ${version};`);
+    });
+    original.close();
+    const migrated = storage.open(world);
+    assert.deepEqual(migrated.read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }], `from version ${version}`);
+    assert.deepEqual(migrated.read("SELECT region_id, label, plot_kind, centre_x, centre_y, centre_z, land_id FROM protected_regions"), [
+      { region_id: 1, label: "small medieval house", plot_kind: null, centre_x: null, centre_y: null, centre_z: null, land_id: null },
+    ], "the row stays with no plot and no land");
+    // The store's own reader: the migrated row has no `plot` key and a null land.
+    const store = await ProtectedRegionStore.open(migrated);
+    const [row] = store.list();
+    assert.equal(row?.landId, null, "the row is its own land");
+    assert.equal(row !== undefined && "plot" in row, false, "a row without a plot has no plot key");
+    assert.throws(() => migrated.transaction((db) => db.exec(
+      "INSERT INTO protected_regions (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, plot_kind) VALUES ('overworld', 0, 64, 0, 1, 64, 1, 'Ayla', 'x', 'r', 'Ayla', 't', 'mine')",
+    )), "plot_kind takes home, farm or pen only");
+  }
+});
+
+test("a file with the plot columns and no version (written before the steps existed) keeps its plots through every step", async (t) => {
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
+  const original = storage.open("plots-no-version");
+  const plots = await ProtectedRegionStore.open(original);
+  const home = await plots.protectPlot({
+    dimension: "overworld", kind: "home", centre: { x: 0, y: 64, z: 0 },
+    owner: "Ayla", label: "Ayla's home", reason: "My own home.", createdBy: "Ayla",
+  });
+  assert.equal(home.kind, "created");
+  original.transaction((db) => db.exec("PRAGMA user_version = 0"));
+  original.close();
+  const migrated = storage.open("plots-no-version");
+  assert.deepEqual(migrated.read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }]);
+  assert.deepEqual((await ProtectedRegionStore.open(migrated)).list(), home.kind === "created" ? [home.region] : []);
+});
+
+/** A freeze watch on this thread (its stall limit is far away: no record is written), disposed when the test ends. */
+function freezeWatchHere(t: TestContext): void {
+  const dir = mkdtempSync(path.join(tmpdir(), "sql-sections-"));
+  const watch = startFreezeWatch({ dir, botName: "Test", stallMs: 60_000 });
+  t.after(() => {
+    watch[Symbol.dispose]();
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+/** The names of the sync sections open on this thread now, outermost first. */
+function openSectionNames(): string[] {
+  return readOpenSections(activeFreezeViews()!, freezeClockMs()).map((section) => section.name);
+}
+
+test("a transaction's operation, a read and writable setup run in sync sections named by their operation", (t) => {
+  freezeWatchHere(t);
+  const data = temporarySqlBotData(t);
+  let seen: string[] = [];
+  data.transaction(
+    () => {
+      seen = openSectionNames();
+    },
+    { name: "probe-write" },
+  );
+  assert.deepEqual(seen, ["sql probe-write", "sql operation"]);
+  data.withReadOnlyDatabase(
+    () => {
+      seen = openSectionNames();
+    },
+    { name: "read-bot-data" },
+  );
+  assert.deepEqual(seen, ["sql read-bot-data", "sql operation"]);
+  data.withWritableDatabase(
+    () => {
+      seen = openSectionNames();
+    },
+    { name: "write-probe" },
+  );
+  assert.deepEqual(seen, ["sql write-probe", "sql operation"]);
+  assert.deepEqual(openSectionNames(), []);
+});
+
+test("a transaction whose operation throws leaves no sync section open", (t) => {
+  freezeWatchHere(t);
+  const data = temporarySqlBotData(t);
+  assert.throws(
+    () =>
+      data.transaction(() => {
+        throw new Error("probe failed");
+      }, { name: "probe-write" }),
+    /probe failed/,
+  );
+  assert.deepEqual(openSectionNames(), []);
+});
+
+test("a held commit holds this thread until another thread releases it", async (t) => {
+  // tmpfs: the subject is what a second connection sees, not durability (test-writing T3).
+  const root = mkdtempSync(path.join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "sql-hold-"));
+  // Word 0: the hold (the releaser clears it); word 1: "in hold" (the store sets it before it waits).
+  const flag = new Int32Array(new SharedArrayBuffer(8));
+  const data = SqlBotData.create({
+    storage: { kind: "persistent", root },
+    identity: { worldId: "held-commit", scope: { kind: "shared" } },
+    commitHold: { flag, maxMs: 10_000 },
+  });
+  t.after(() => {
+    data.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const reader = new Worker(
+    `
+    const { DatabaseSync } = require("node:sqlite");
+    const { parentPort, workerData } = require("node:worker_threads");
+    const flag = new Int32Array(workerData.flag);
+    if (Atomics.wait(flag, 1, 0, 10000) === "timed-out") {
+      parentPort.postMessage(["hold not seen"]);
+    } else {
+      const log = ["hold seen"];
+      const database = new DatabaseSync(workerData.file);
+      const held = database.prepare("SELECT COUNT(*) AS n FROM notes WHERE note = 'held'").get();
+      database.close();
+      log.push(held.n === 0 ? "row absent" : "row present");
+      Atomics.store(flag, 0, 0);
+      Atomics.notify(flag, 0);
+      log.push("released");
+      parentPort.postMessage(log);
+    }
+  `,
+    { eval: true, workerData: { flag: flag.buffer, file: persistentFile(data) } },
+  );
+  t.after(() => void reader.terminate());
+  const reported = once(reader, "message");
+
+  flag[0] = 1;
+  data.transaction(
+    (database) => database.exec("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z) VALUES ('b', 'held', '', '2026-10-20T00:00:00Z', 'overworld', 0, 0, 0)"),
+    { name: "held-write" },
+  );
+
+  const [log] = await reported;
+  assert.deepEqual(log, ["hold seen", "row absent", "released"]);
+  assert.deepEqual(data.read("SELECT COUNT(*) AS n FROM notes WHERE note = 'held'"), [{ n: 1 }]);
+});
+
+/** `Atomics.waitAsync` (ES2024) is not in the project's lib; this is its standard signature, used as is. */
+const waitAsync = (Atomics as unknown as {
+  waitAsync(array: Int32Array, index: number, value: number, timeout: number): { value: Promise<string> | string };
+}).waitAsync;
+
+test("a held commit does not hold this thread", async (t) => {
+  // tmpfs: the subject is what the thread does while a commit waits, not durability (test-writing T3).
+  const root = mkdtempSync(path.join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "sql-worker-hold-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Word 0: the hold (the releaser clears it); word 1: "in hold" (the commit sets it before it waits).
+  const flag = new Int32Array(new SharedArrayBuffer(8));
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root },
+    identity: { worldId: "worker-hold", scope: { kind: "shared" } },
+    commitHold: { flag, maxMs: 10_000 },
+  });
+  t.after(() => data.close());
+  const marks: string[] = [];
+  flag[0] = 1;
+  setTimeout(async () => {
+    marks.push(`timer ${await waitAsync(flag, 1, 0, 10_000).value}`);
+    Atomics.store(flag, 0, 0);
+    Atomics.notify(flag, 0);
+  }, 0);
+  await data.run(sqlWrite, {
+    sql: "INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z) VALUES ('b', 'held', '', '2026-12-21T00:00:00Z', 'overworld', 0, 0, 0)",
+    parameters: [],
+  }).then(() => marks.push("committed"));
+  assert.deepEqual(marks, ["timer ok", "committed"]);
+});
+
 test("a fresh database has the sky column on frontier_chunk_materials", (t) => {
   const migrated = temporarySqlBotData(t, "sky-fresh");
   assert.ok(migrated.read("SELECT name FROM pragma_table_info('frontier_chunk_materials')").some((row) => row.name === "sky"));
 });
 
 test("an old world file gains the empty ground table", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const original = storage.open("ground-migration");
   original.world.write((db) => {
     db.exec("DROP TABLE IF EXISTS frontier_chunk_ground; PRAGMA user_version = 1");
@@ -259,7 +450,7 @@ test("an old world file gains the empty ground table", (t) => {
 });
 
 test("persistent files are stable per world and scope, and neither shares the other's writes", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const shared = storage.open("local/world");
   const sameShared = storage.open("local/world");
   // A world id that differs only where the file name would be sanitised.
@@ -333,7 +524,7 @@ test("a transaction is synchronous, all-or-nothing, and never interleaved with a
 });
 
 test("host reads cannot mutate temporary or persistent bot data", (t) => {
-  const sources = [temporarySqlBotData(t), persistentBotData(t).open("persistent-world")];
+  const sources = [temporarySqlBotData(t), persistentBotData(t, { directory: tmpfsDirectory() }).open("persistent-world")];
 
   for (const data of sources) {
     assert.throws(
@@ -349,7 +540,7 @@ test("host reads cannot mutate temporary or persistent bot data", (t) => {
 });
 
 test("rejects a SQL database whose recorded identity has been altered", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const data = storage.open("world");
   const file = persistentFile(data);
   data.close();
@@ -377,7 +568,7 @@ function pragma(data: SqlBotData, name: string): number {
 }
 
 test("a persistent store leaves checkpoints to the worker", (t) => {
-  const data = persistentBotData(t).open("worker-checkpoints");
+  const data = persistentBotData(t, { directory: tmpfsDirectory() }).open("worker-checkpoints");
   assert.equal(pragma(data, "wal_autocheckpoint"), 0);
   assert.equal(pragma(data, "journal_size_limit"), 64 * 1024 * 1024);
 });
@@ -398,7 +589,7 @@ test("a temporary store starts no checkpointer", (t) => {
 });
 
 test("a checkpointer that falls back restores automatic checkpoints and says so once", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const lines: string[] = [];
   t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
     lines.push(String(chunk));
@@ -500,7 +691,7 @@ test("the world checkpointer is stopped at close", (t) => {
 });
 
 test("closing a store disposes its checkpointer once and a later write from a new connection works", (t) => {
-  const storage = persistentBotData(t);
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
   const order: string[] = [];
   const data = SqlBotData.create({
     storage: { kind: "persistent", root: storage.root },

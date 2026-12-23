@@ -1,6 +1,7 @@
 import type { SkillName } from "./actions.ts";
-import { ACTIVITIES, SKILL_ACTIVITIES, type Activity } from "./activities.ts";
-import type { Persona, Preferences } from "./persona.ts";
+import { ACTIVITIES, awaitingSkill, SKILL_ACTIVITIES, type Activity } from "./activities.ts";
+import { freeAnimals } from "./animals-nearby.ts";
+import { FEELINGS, type Persona, type Preferences } from "./persona.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { RECENT_MINUTES } from "./time-spent.ts";
 
@@ -20,23 +21,25 @@ export type FeelingMultipliers = Persona["settings"]["feelingMultipliers"];
  */
 const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "sheltering", "following", "pvp"]);
 
-/** Activities that can be offered for an own objective, before skill and situation checks. */
-export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activity) => !NOT_DRAWN.has(activity));
+/** Activities that can be offered for an own objective, before skill and situation checks (not those awaiting a skill). */
+export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activity) => !NOT_DRAWN.has(activity) && !awaitingSkill(activity));
 
 /**
  * The activities a character can take on now: one a skill of its own does ({@link SKILL_ACTIVITIES}), judged from what
- * is in sight where it needs a target (hunting an animal that is not hostile, mob combat a hostile mob, socialising someone
- * to talk with: `partners`, trading someone and something to give).
+ * is in sight where it needs a target (ranching an animal that is not hostile, hunting one of them outside protected areas,
+ * mob combat a hostile mob, socialising someone to talk with: `partners`, trading someone and something to give).
  * Caring also needs a current need (spec 2026-11-08-p4-10 D1). In {@link ACTIVITIES} order.
  */
 export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, partners: readonly string[] = [], caringNeeds?: number): Activity[] {
   const can = new Set<Activity>(skills.flatMap((skill) => SKILL_ACTIVITIES[skill]));
-  const animals = snapshot.mobs.some((mob) => !mob.hostile);
+  const animals = snapshot.mobs.filter((mob) => !mob.hostile);
+  const quarry = animals.some((mob) => freeAnimals(mob) !== null);
   const monsters = snapshot.mobs.some((mob) => mob.hostile);
   return DRAWABLE_ACTIVITIES.filter((activity) => {
     if (!can.has(activity)) return false;
     if (activity === "caring") return (caringNeeds ?? 0) > 0;
-    if (activity === "hunting") return animals;
+    if (activity === "hunting") return quarry;
+    if (activity === "ranching") return animals.length > 0;
     if (activity === "mob_combat") return monsters;
     if (activity === "socialising") return partners.length > 0;
     if (activity === "trading") return partners.length > 0 && hasStackToGive(snapshot);
@@ -53,11 +56,7 @@ function hasStackToGive(snapshot: BotSnapshot): boolean {
 /** The preference a persona has for an activity, neutral when unnamed. */
 export function feelingOf(activity: Activity, preferences: Preferences | undefined): keyof FeelingMultipliers {
   if (preferences === undefined) return "neutral";
-  if (preferences.loves === activity) return "loves";
-  if (preferences.likes === activity) return "likes";
-  if (preferences.dislikes === activity) return "dislikes";
-  if (preferences.hates === activity) return "hates";
-  return "neutral";
+  return FEELINGS.find((feeling) => preferences[feeling].includes(activity)) ?? "neutral";
 }
 
 export interface ActivityChance {
@@ -67,7 +66,8 @@ export interface ActivityChance {
 
 /**
  * Each available activity's chance: its feeling's multiplier, times what is left of the last hour not yet spent for it
- * (`minutesFor`, in minutes: 15 of 60 leaves 0.75). The 1/n of the spec's formula is the same for all and cancels.
+ * (`minutesFor`, in minutes: 15 of 60 leaves 0.75; the minutes come from `minutesForDraw`, which counts a minute for its
+ * work and for its purpose). The 1/n of the spec's formula is the same for all and cancels.
  * When the whole hour went to the available activities, recency is dropped for that draw; when the multipliers are all
  * 0, every activity is equally likely. Most likely first.
  */

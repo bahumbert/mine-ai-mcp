@@ -2,7 +2,7 @@ import { crystalBlastCovered, crystalMeleeAimFrom, crystalMeleeReach } from "./c
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { BuildProgress, build, keptWith, type BuildCell, type BuildRequest, type BuildResult, type CellKeys } from "../../../navigation/processes/building/build-process.js";
-import { createMovements, customGoal, nearGoal, observeMineflayerBlock, packKey, type BlockPosition, type Goal, type MovementPolicy, type NavigationRuntime } from "../../../navigation/index.js";
+import { createEscapeMovements, customGoal, nearGoal, observeMineflayerBlock, packKey, type BlockPosition, type Goal, type MovementPolicy, type NavigationRuntime } from "../../../navigation/index.js";
 import { DIG_REACH } from "../../../navigation/movements/excavation.js";
 import { GEOMETRY_FULL_CUBE, navigationFeet } from "../../../navigation/world/block-geometry.js";
 import { isAir } from "../../../world/block-classification.js";
@@ -237,7 +237,7 @@ const OUTSIDE_WORK_BOX = "Outside the staircase's work box";
  * visits against 264 without). */
 export function crystalWorkRoutePolicy(bot: Bot, plan: CrystalStaircase, protectedCells: CellKeys,
   { allowDigging = false }: { readonly allowDigging?: boolean } = {}): MovementPolicy {
-  const base = createMovements(bot, { allowDigging, scaffolding: false, protectedCells });
+  const base = createEscapeMovements(bot, { allowDigging, scaffolding: false, protectedCells });
   return {
     ...base,
     get scaffold() { return base.scaffold; },
@@ -310,7 +310,7 @@ export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRunt
   if (shortfall) return { reason: shortfall };
   const towerKeys = new Set(plan.tower.map(keyOf));
   const planKeys = new Set(plan.cells.filter(cell => !isAir({ name: cell.blockName })).map(({ position }) => keyOf(position)));
-  const digs: BuildRequest["movements"] = live => createMovements(bot, {
+  const digs: BuildRequest["movements"] = live => createEscapeMovements(bot, {
     allowDigging: policy.combat.terrain.dig, scaffolding: false, protectedCells: keptWith(live, towerKeys),
   });
   const request: BuildRequest = {
@@ -329,13 +329,13 @@ export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRunt
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     if (!insideBox(plan.box, feetOf(bot))) {
-      const foot = await navigation.navigate({ goal: nearGoal(plan.foot, BUILD_REACH), movements: digs(planKeys), signal, darkCost: false });
+      const foot = await navigation.navigate({ closeLeftOpen: false, goal: nearGoal(plan.foot, BUILD_REACH), movements: digs(planKeys), signal, darkCost: false });
       signal.throwIfAborted();
       if (foot.status === "stopped")
         return { reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] The way to the staircase's foot failed: ${foot.reason} Reach the foot at ${plan.foot} before retrying this crystal.` };
     } else if (policy.combat.terrain.dig && startEnclosed?.()) {
       const cell = feetOf(bot);
-      const out = await navigation.navigate({ goal: leaveCellGoal(cell, plan.box), signal, darkCost: false,
+      const out = await navigation.navigate({ closeLeftOpen: false, goal: leaveCellGoal(cell, plan.box), signal, darkCost: false,
         movements: crystalWorkRoutePolicy(bot, plan, keptWith(planKeys, towerKeys), { allowDigging: true }) });
       signal.throwIfAborted();
       if (out.status === "stopped")
@@ -358,12 +358,13 @@ function canSeeClearance(bot: Bot, target: BlockPosition, standing: BlockPositio
 
 /** Builder exit legs keep their policy. Work goals also refuse a replan starting after a knock outside the box. Walked at the old prices: no dark cost. */
 function navigateForWork(bot: Bot, navigation: NavigationRuntime, box: WorkBox, options: Parameters<BuildRequest["route"]>[0]) {
-  if (!options.onArrival) return navigation.navigate({ ...options, darkCost: false });
+  if (!options.onArrival) return navigation.navigate({ ...options, darkCost: false, closeLeftOpen: false });
   if (!insideBox(box, feetOf(bot))) return Promise.resolve({ status: "stopped", reason: OUTSIDE_WORK_BOX, elapsedMs: 0 } as const);
   const goal = options.goal;
   return navigation.navigate({
     ...options,
     darkCost: false,
+    closeLeftOpen: false,
     goal: { resolve: observed => insideBox(box, navigationFeet(observed.position, observed.stance === "supported")) ? goal.resolve(observed)
       : { kind: "invalid", observation: OUTSIDE_WORK_BOX } },
   });
@@ -393,7 +394,7 @@ function workRouteObservation(bot: Bot, plan: CrystalStaircase): string {
 function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResult): CrystalStaircaseRefusal {
   const left = result.cells.filter(cell => cell.state.kind !== "correct");
   const refusedFor = (cause: RefusalCause) => left.find(cell => cell.state.kind === "refused" && cell.state.cause === cause);
-  const held = refusedFor("entity");
+  const held = refusedFor("entity") ?? refusedFor("own_body");
   const unreached = held ? undefined : refusedFor("route");
   const refused = held ?? unreached;
   const first = refused ?? left[0];
@@ -402,7 +403,9 @@ function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResu
   const why = first
     ? `${first.state.kind} at ${JSON.stringify(first.cell.position)}${"reason" in first.state && first.state.reason ? `: ${first.state.reason}` : ""}`
     : "build stopped";
-  const next = held ? "A body held the named cell. Retry this crystal once it has left, or choose a different approach."
+  const ownBody = held?.state.kind === "refused" && held.state.cause === "own_body";
+  const next = ownBody ? "Your own body held the named cell: step out of it, then retry this crystal, or choose a different approach."
+    : held ? "A body held the named cell. Retry this crystal once it has left, or choose a different approach."
     : unreached ? "Inspect or clear the blocked way to the named cell, or choose a different approach."
     : "Retry this crystal to repair and reuse the same staircase.";
   // Name the clouds meeting the box, so a caller can tell a cloud from terrain in a refused route.

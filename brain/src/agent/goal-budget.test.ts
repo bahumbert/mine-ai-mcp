@@ -17,8 +17,23 @@ test("the persona's reserve reaches the goal hint", async () => {
   const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: others(), log };
   const memory = new AgentMemory(options, new Body(runtime, log, INSTANT_TYPING));
   const snapshot = { ...snapshotWith([]), foods: [{ name: "meal", count: 3, points: 8, saturation: 1 }] };
-  const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log }, snapshot, persona, () => 0.5);
+  const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username }, snapshot, persona, () => 0.5);
   assert.ok(result.caring.some((need) => need.kind === "food"));
+});
+
+test("minutes of exploring done for caring lower the draw's chance of exploring, as its own minutes would", async () => {
+  const runtime = new FakeRuntime();
+  const persona = testPersona({ foodReserve: 32, preferences: { loves: "exploring", likes: [], dislikes: [], hates: [] } });
+  const log = () => {};
+  const options = { runtime, persona, mind: scriptedMind().mind, otherAgents: others(), log };
+  const snapshot = { ...snapshotWith([]), foods: [{ name: "meal", count: 3, points: 8, saturation: 1 }] };
+  const exploringChance = async (minutesForCaring: number) => {
+    const memory = new AgentMemory(options, new Body(runtime, log, INSTANT_TYPING));
+    if (minutesForCaring > 0) memory.times.push({ activity: "exploring", purpose: "caring", ended: new Date().toISOString(), minutes: minutesForCaring });
+    const result = await prepareGoalInput({ memory, facts: new GameFacts(runtime, log), runtime, style: undefined, log, self: persona.username }, snapshot, persona, () => 0.5);
+    return result.chances.find((entry) => entry.activity === "exploring")!.chance;
+  };
+  assert.ok(await exploringChance(12) < await exploringChance(0));
 });
 
 /** `condition` on the installed clock, checked every 1 ms of clock; fails once `maxMs` of clock pass (the bound of the `until` it replaces). */

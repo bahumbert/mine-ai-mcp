@@ -26,9 +26,10 @@ test("a progress fact that asks something of a player is narrated at once, whate
   });
   tiers.chat.reply({ say: "One." }, { say: "Two." }, { say: "Three." });
   const asked = () => journal.filter((event) => event.kind === "progress").map((event) => [event.fact, event.asked]);
-  const say = async (seconds: number, fact: string, now?: boolean) => {
+  const say = async (seconds: number, fact: string, now?: true) => {
     await clock.advance(seconds * 1_000);
-    narration.progress(work, fact, now);
+    // Main's "at once" is the fact that asks something of a player: "ask" since level 6's `true` is an event's.
+    narration.progress(work, fact, now && "ask");
     await flush();
   };
 

@@ -4,12 +4,17 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
-import { memoryNote, recall, type KnownFarm } from "../memory.ts";
+import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type PenCensus } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { findOpportunities } from "../opportunities.ts";
 import type { KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
-import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
+import { herdsOf, learnHerd } from "./herd-store.ts";
+import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";
+import { censusNow } from "./pen-census.ts";
+import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
 /** Moves the installed clock on to `ms` of monotonic time (the clock only goes forward: a case that starts again makes its own clock). */
 async function clockTo(clock: FakeClock, ms: number): Promise<void> {
@@ -46,6 +51,24 @@ test("a second shelter replaces the first: one hole is kept, and no place line n
 
 const BUILDER = { loves: "building", likes: "farming", dislikes: "mob_combat", hates: "mining" } as const;
 
+test("the persona journal keeps every preference and omits empty feelings", (t) => {
+  const { events } = journaledAgent(t, new FakeRuntime(), {
+    preferences: { loves: ["building", "farming"], likes: [], dislikes: ["mining"], hates: [] },
+  });
+  const entry = events.find((event) => event.kind === "persona");
+  assert.deepEqual(entry?.kind === "persona" ? entry.preferences : null, { loves: ["building", "farming"], dislikes: ["mining"] });
+});
+
+test("the persona journal says whether family-safe chat is on", (t) => {
+  const chatSafetyOf = (settings: Partial<ReturnType<typeof testPersona>["settings"]>) => {
+    const { events } = journaledAgent(t, new FakeRuntime(), { settings: { ...testPersona().settings, ...settings } });
+    const entry = events.find((event) => event.kind === "persona");
+    return entry?.kind === "persona" ? entry.chatSafety : undefined;
+  };
+  assert.equal(chatSafetyOf({}), true);
+  assert.equal(chatSafetyOf({ chatSafety: false }), false);
+});
+
 test("farm near time counts sampled intervals and leaves gaps and dimensions far or unknown", async () => {
   const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: -1, y: 63, z: -1 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", state: { planted: 8, ripe: 0, empty: 0 } };
   const cases = [
@@ -72,21 +95,21 @@ test("farm near time counts sampled intervals and leaves gaps and dimensions far
   }
 });
 
-test("a tend restarts the tally, a restart and missing dimension give unknown, and trimmed tallies are dropped", async () => {
+test("a stage-less tend keeps no old estimate, restarts the tally and leaves missing time unknown", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", pace: 0.1, state: { planted: 8, ripe: 0, empty: 0 } };
+  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", firstRipeIn: 30, state: { planted: 8, ripe: 0, empty: 0 } };
   memory.learnFarm(farm);
   memory.notePosition({ x: 8, y: 64, z: 8 }, "overworld", 0);
   await clockTo(clock, 60_000);
   memory.notePosition({ x: 8, y: 64, z: 8 }, "overworld", 60_000);
   assert.equal(memory.nearMinutes(farm)?.near, 1);
-  const tended = { ...farm, pace: undefined, tendedAt: "t1" };
+  const tended = { ...farm, firstRipeIn: undefined, tendedAt: "t1" };
   memory.learnFarm(tended);
   assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 0, since: 0 });
-  assert.equal(memory.farms[0]?.pace, 0.1, "replacement keeps the measured pace");
+  assert.equal(memory.farms[0]?.firstRipeIn, undefined, "replacement keeps no first-ripe estimate");
   await clockTo(clock, 210_000);
   assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 2.5, since: 2.5 }, "a long unsampled tail is unknown");
   const old = memory.farms[0]!;
@@ -107,7 +130,7 @@ test("a cancelled tend keeps all 25 near-minutes and the next reading continues 
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", pace: 0.1, paceFresh: true, state: { planted: 8, ripe: 0, empty: 0, stage: 3, ripeAge: 7 } };
+  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", firstRipeIn: 30, paceFresh: true, state: { planted: 8, ripe: 0, empty: 0, stage: 3, ripeAge: 7 } };
   memory.learnFarm(farm);
   for (let minute = 0; minute <= 25; minute += 1) {
     await clockTo(clock, minute * 60_000);
@@ -135,6 +158,40 @@ test("a tend cannot reuse a position read before a long gap as a fresh near base
   await clock.advance(60_000, 1_000);
   memory.notePosition({ x: 8, y: 64, z: 8 }, "overworld", clock.now());
   assert.deepEqual(memory.nearMinutes(farm), { near: 0, unknown: 1, since: 1 });
+});
+
+test("a tend after the reminder removes it and restarts the sampled tally", async () => {
+  const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_hoe", count: 1 }] };
+  runtime.dropSources = { wheat_seeds: [{ block: "wheat", chance: 0.5, planted: true, seed: "wheat_seeds" }] };
+  runtime.tendBefore = { "wheat age 4": 6, "wheat age 7 ripe": 2 };
+  runtime.tendAfter = { crops: { "wheat age 4": 6, "wheat age 0": 2 }, emptyFarmland: 0, dryFarmland: 0, ripeAge: { wheat: 7 }, water: 1 };
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, body);
+  const at = new Date().toISOString();
+  memory.learnFarm({ crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: at, tendedAt: at, dimension: runtime.snapshot.dimension, firstRipeIn: 30, state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 } });
+  memory.notePosition(runtime.snapshot.position, runtime.snapshot.dimension, clock.now());
+  for (let minute = 1; minute <= 30; minute++) {
+    await clock.advance(60_000, 60_000);
+    memory.notePosition(runtime.snapshot.position, runtime.snapshot.dimension, clock.now());
+  }
+  const hints = () => findOpportunities({
+    now: Date.now(), snapshot: runtime.snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm),
+    unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null,
+  });
+  assert.match(hints()[0]?.text ?? "", /first crops should be ripe by now/u);
+  const detail = memory.knownPlaces()[0]!.detail;
+  assert.ok(detail.endsWith("; stage 2.0/7; tend 30 min ago"), detail);
+  assert.doesNotMatch(detail, /pace|near|~/u);
+  const result = await clock.settle(runStep({ skill: "farm", size: 3 }, {
+    runtime, body, signal: new AbortController().signal, farms: memory.farms, rememberFarm: (farm) => memory.learnFarm(farm),
+  }), 1_000);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(runtime.submitted.some((call) => call.tool === "tend_crops"));
+  assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 0, since: 0 });
+  assert.deepEqual(hints(), []);
 });
 
 test("a house the agent built becomes a known place, with its roof, for what comes next", async () => {
@@ -165,7 +222,7 @@ test("a house the agent built becomes a known place, with its roof, for what com
   } finally { await stop(); }
 });
 
-test("recalled farms keep old wording or show their stage, dry farmland and unknown near time", async (t) => {
+test("recalled farms keep old wording or show their stage and dry farmland without near time", async (t) => {
   for (const growth of [{}, { stage: 3, ripeAge: 7, dry: 2 }]) {
     const runtime = new FakeRuntime();
     runtime.notes = [memoryNote({ kind: "farm", farm: { crop: "wheat_seeds", size: 9, centre: { x: 4, y: 63, z: 6 }, madeAt: "2026-10-02T20:00:00.000Z", tendedAt: "2026-10-02T20:00:00.000Z", state: { planted: 80, ripe: 0, empty: 0, ...growth } } })];
@@ -176,7 +233,7 @@ test("recalled farms keep old wording or show their stage, dry farmland and unkn
     if (growth.stage === undefined) {
       assert.match(prompt, /your wheat_seeds farm \(9x9 around 4 63 6; 80 planted, 0 ripe, 0 empty when you last tended it, [^)]* ago; farming it again harvests what is ripe and replants it\)/u);
     } else {
-      assert.match(prompt, /your wheat_seeds farm \(9x9 around 4 63 6; 80 planted\/0 ripe\/0 empty; stage 3\.0\/7; tend \d+ min ago; near time unknown/u);
+      assert.match(prompt, /your wheat_seeds farm \(9x9 around 4 63 6; 80 planted\/0 ripe\/0 empty; stage 3\.0\/7; tend \d+ min ago; 2 dry farmland/u);
       assert.match(prompt, /2 dry farmland \(grows slower; water within 4 blocks hydrates it\)/u);
     }
   }
@@ -199,8 +256,8 @@ test("memories an earlier run saved as notes come back: places, its own last obj
   const prompt = planner.requests[0]?.[1]?.content ?? "";
   assert.match(prompt, /the old hut \(door 1 64 1 facing south\); the small medieval house you built for Steve/u);
   assert.match(prompt, /collect 16 oak_log: done/u);
-  // The memories, then its activity notes, to forget those older than its last hour of play.
-  assert.equal(runtime.queries.length, 2);
+  // The memories, then the newest shelter note (none saved here), then its activity notes, to forget those older than its last hour of play.
+  assert.equal(runtime.queries.length, 3);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).unfinished, house);
   assert.deepEqual(recall(runtime.notes.map((note) => note.context).reverse(), { places: 1, lately: 5, farms: 4, times: 10 }).places.map((place) => place.name), ["the small medieval house you built for Steve"]);
 });
@@ -228,7 +285,71 @@ test("the goal tier sees what could use doing and how the last hour went, time r
   // A house's materials are for building; each says the work get_items would do for it: logs are cut, stairs crafted.
   assert.match(request, /- \(building\) a house of your own needs [^\n]*20 more oak_log \(cutting wood\)/u);
   assert.match(request, /- \(building\) a house of your own needs [^\n]*spruce_stairs[^\n]*\(crafting\)/u);
-  assert.match(request, /- \(farming\) you have no farm yet/u);
+  assert.doesNotMatch(request, /- \(farming\) you have no farm yet/u);
+});
+
+test("what a use gave is noted, comes back in the next run, and the newest use of a kind is its learned clause (plan 2026-12-14-animal-farm-shearing f4)", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  assert.deepEqual(memory.animalLearned(), {}, "nothing learned yet");
+  memory.learnAnimalUse({ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] });
+  memory.learnAnimalUse({ animal: "cow", item: "bucket", gained: [{ item: "milk_bucket", count: 1 }] });
+  await until(() => runtime.notes.length === 2);
+  assert.ok(runtime.notes.every((note) => note.context.startsWith("brain memory: animal_use ")));
+  assert.deepEqual(memory.animalLearned(), { sheep: "shears gave white_wool", cow: "bucket gave milk_bucket" });
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.animalLearned(), { sheep: "shears gave white_wool", cow: "bucket gave milk_bucket" });
+  restarted.learnAnimalUse({ animal: "sheep", item: "iron_axe", gained: [{ item: "mutton", count: 1 }] });
+  assert.deepEqual(restarted.animalLearned().sheep, "iron_axe gave mutton", "the newest use of the kind");
+});
+
+test("the same item on the same animal is kept once, newest; eight uses are kept and a ninth forgets the oldest (T10)", () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  memory.learnAnimalUse({ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] });
+  memory.learnAnimalUse({ animal: "sheep", item: "shears", gained: [{ item: "mutton", count: 1 }] });
+  assert.equal(memory.animalUses.length, 1, "one use per animal and item");
+  assert.deepEqual(memory.animalLearned(), { sheep: "shears gave mutton" });
+  const kinds = Array.from({ length: 9 }, (_, index) => `animal_${index}`);
+  for (const animal of kinds.slice(0, 7)) memory.learnAnimalUse({ animal, item: "tool", gained: [{ item: "drop", count: 1 }] });
+  assert.deepEqual(Object.keys(memory.animalLearned()).sort(), ["animal_0", "animal_1", "animal_2", "animal_3", "animal_4", "animal_5", "animal_6", "sheep"], "eight kept: all of them");
+  for (const animal of kinds.slice(7)) memory.learnAnimalUse({ animal, item: "tool", gained: [{ item: "drop", count: 1 }] });
+  assert.equal(memory.animalUses.length, 8);
+  assert.equal(memory.animalLearned().sheep, undefined, "the oldest use went first");
+  assert.equal(memory.animalLearned().animal_8, "tool gave drop", "the newest stays");
+});
+
+test("a done use_on step that gave wool is noted; one that gave nothing writes no note and keeps the older one", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.use_on_animals = { result: { animal: "sheep", item: "shears", used: 1, gained: [{ item: "white_wool", count: 2 }], onGround: 0, unchanged: 0, worn: 1, unknown: 0 } };
+  const { planner, action } = agentFor(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "shear the sheep" }, { objective: "rest a while" });
+  action.reply({ step: { skill: "use_on", animal: "sheep", item: "shears" } }, { done: "sheared" });
+  await until(() => planner.requests.length === 2);
+  const notes = () => runtime.notes.filter((note) => note.context.startsWith("brain memory: animal_use "));
+  await until(() => notes().length === 1);
+  assert.match(notes()[0]?.context ?? "", /"gained":\[\{"item":"white_wool","count":2\}\]/u);
+  runtime.succeedNext.use_on_animals = { result: { animal: "sheep", item: "shears", used: 1, gained: [], onGround: 0, unchanged: 1, worn: 0, unknown: 0 } };
+  action.reply({ step: { skill: "use_on", animal: "sheep", item: "shears" } }, { done: "again" });
+  planner.reply({ objective: "rest again" });
+  await until(() => runtime.submitted.filter((call) => call.tool === "use_on_animals").length === 2);
+  await until(() => planner.requests.length === 3);
+  assert.equal(notes().length, 1, "an empty use writes nothing and clears nothing");
+});
+
+test("a hunt after a noted use tells the model what the use takes, while the used item is carried (plan 2026-12-14-animal-farm-shearing f5)", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "shears", count: 1 }] };
+  runtime.succeedNext.use_on_animals = { result: { animal: "sheep", item: "shears", used: 1, gained: [{ item: "white_wool", count: 2 }], onGround: 0, unchanged: 0, worn: 1, unknown: 0 } };
+  const { planner, action } = agentFor(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "get wool" }, { objective: "rest a while" });
+  action.reply({ step: { skill: "use_on", animal: "sheep", item: "shears" } }, { step: { skill: "hunt", mob: "sheep", drop: "white_wool", count: 1 } }, { done: "got wool" });
+  await until(() => planner.requests.length === 2);
+  const seen = action.requests.map((request) => request[1]?.content ?? "").join("\n");
+  assert.match(seen, /shears: use_on takes white_wool without a kill/u, "the hunt's answer carries the learned fact");
 });
 
 test("each finished step counts towards its activity, for the next goal call", async (t) => {
@@ -293,13 +414,27 @@ test("a request's purpose is the work the chat tier named; \"none\" is no purpos
   assert.ok(step?.kind === "step" && step.purpose === "mining");
 });
 
+test("work the chat tier names that a skill does is the purpose: raising animals, now that use_on does it (plan 2026-12-14-animal-farm-shearing f4)", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, events, chat, action } = journaledAgent(t, runtime, { preferences: { loves: "ranching", likes: "building", dislikes: "mob_combat", hates: "mining" } });
+  chat.reply({ work: "raising animals", say: "Fine.", route: "act", request: "mine 2 stone" }, { say: "Done." });
+  action.reply({ step: { skill: "collect_block", block: "stone", count: 2 } }, { done: "2 stone" });
+  await agent.handle(say("Steve", "mine me 2 stone"));
+  await until(() => events.filter((event) => event.kind === "objective" && event.event === "finished").length === 1);
+  assert.deepEqual(events.flatMap((event) => event.kind === "objective" && event.event === "taken" ? [event.purpose] : []), ["ranching"]);
+  const step = events.find((event) => event.kind === "step");
+  assert.ok(step?.kind === "step" && step.purpose === "ranching");
+});
+
 test("the goal call draws two activities by their chances and tells the goal tier; the journal keeps the draw", async (t) => {
   const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "home", home: homeA })];
   const { events, planner } = journaledAgent(t, runtime, { goal: "live well", preferences: BUILDER }, { random: () => 0 });
   planner.reply({ objective: "build a house", for: "building" }, { objective: "rest" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
   assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like building, or else farming\./u);
   assert.match(planner.requests[0]?.[0]?.content ?? "", /one of building, reshaping ground, farming, mining, cutting wood, digging out a cellar, a pond or a tunnel, foraging, exploring, crafting, cooking/u);
+  assert.match(planner.requests[0]?.[0]?.content ?? "", /What you can do: [^\n]*\bfarm\b/u);
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");
   assert.deepEqual(own.drawn, ["building", "farming"]);
@@ -307,35 +442,39 @@ test("the goal call draws two activities by their chances and tells the goal tie
   assert.equal(own.chances?.length, 5, "the top five");
   assert.deepEqual(own.chances?.slice(0, 2).map((entry) => entry.activity), ["building", "farming"]);
   assert.ok(own.chances?.every((entry, index, all) => index === 0 || all[index - 1]!.chance >= entry.chance));
+  assert.deepEqual(own.eligible, ["building", "farming", "terraforming", "woodcutting", "digging", "foraging", "exploring", "crafting", "cooking", "caring", "mining"]);
+  assert.deepEqual(own.multipliers, { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 });
 });
 
 test("an activity the last hour went to for is less likely, by purpose: cutting logs for a house counts against building", async (t) => {
   const runtime = new FakeRuntime();
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-  runtime.notes = [memoryNote({ kind: "activity_time", time: { activity: "woodcutting", purpose: "building", ended: minutesAgo(5), minutes: 30 } })];
+  runtime.notes = [memoryNote({ kind: "home", home: homeA }), memoryNote({ kind: "activity_time", time: { activity: "woodcutting", purpose: "building", ended: minutesAgo(5), minutes: 30 } })];
   const { events, planner } = journaledAgent(t, runtime, { goal: "live well", preferences: BUILDER }, { random: () => 0 });
   planner.reply({ objective: "tend my farm", for: "farming" }, { objective: "rest" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");
-  // Building: 2 × (1 − 30/60) = 1 against farming 1.5, so farming is now the likeliest; woodcutting itself was no choice.
+  // Building: 2 × (1 − 30/60) = 1 against farming 1.5, so farming is now the likeliest.
   assert.deepEqual(own.drawn?.[0], "farming");
   const chance = (activity: string) => own.chances?.find((entry) => entry.activity === activity)?.chance ?? NaN;
   assert.ok(Math.abs(chance("building") / chance("farming") - 1 / 1.5) < 1e-9);
-  // Eleven available activities: building 1, farming 1.5, mining (hated) 0.3, eight neutral at 1 (woodcutting among them: the
-  // logs were cut for building, so they did not count against it).
-  assert.ok(Math.abs(chance("farming") - 1.5 / 10.8) < 1e-9);
+  // Eleven available activities: building 1, farming 1.5, mining (hated) 0.3, woodcutting 0.5 (its 30 min count for the
+  // work too, spec 2026-12-16-l6-explore-enough D4), seven neutral at 1: total 10.3.
+  assert.ok(Math.abs(chance("farming") - 1.5 / 10.3) < 1e-9);
 });
 
 test("only what a skill of the persona can do is drawn, and an animal in sight makes hunting available", async (t) => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: "cow", hostile: false, count: 2, distance: 9 }] };
-  const { events, planner } = journaledAgent(t, runtime, { goal: "live well", skills: ["build", "hunt"] }, { random: () => 0 });
+  const { events, planner } = journaledAgent(t, runtime, { goal: "live well", skills: ["build", "hunt"], settings: { ...testPersona().settings, feelingMultipliers: { loves: 0, likes: 3, neutral: 4, dislikes: 0.6, hates: 0.3 } } }, { random: () => 0 });
   planner.reply({ objective: "build" }, { objective: "rest" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");
   assert.deepEqual(own.chances?.map((entry) => entry.activity).sort(), ["building", "hunting"]);
+  assert.deepEqual(own.eligible, ["building", "hunting"]);
+  assert.deepEqual(own.multipliers, { loves: 0, likes: 3, neutral: 4, dislikes: 0.6, hates: 0.3 });
 });
 
 test("with no house the goal tier is told what a small one takes and which full blocks she carries", async (t) => {
@@ -474,6 +613,117 @@ const DOOR_B = { x: 20, y: 64, z: 2 };
 const homeA: HomeRecord = { name: "the small medieval house you built", door: DOOR_A, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { ...MEDIEVAL, door: DOOR_A, materials: { wall: "dirt" }, dimension: "overworld" } };
 const placeA: KnownPlace = { name: homeA.name, detail: "door 0 64 2 facing north", own: true, house: homeA.house };
 const placeB: KnownPlace = { name: "the small medieval house you built for Steve", detail: "door 20 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_B, materials: {}, dimension: "overworld" } };
+
+test("a farm is offered with a house or a known farm, not with neither", () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  assert.equal(memory.farmOffered(), false);
+  memory.places.push({ ...placeA, own: false }, { name: "shelter", detail: "hole", own: true });
+  assert.equal(memory.farmOffered(), false);
+  memory.places.push(placeA);
+  assert.equal(memory.farmOffered(), true);
+  memory.places.length = 0;
+  memory.home = homeA;
+  assert.equal(memory.farmOffered(), true);
+  memory.home = null;
+  memory.farms.push({ crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } });
+  assert.equal(memory.farmOffered(), true);
+});
+
+test("a bot with no house and no farm gets no farming draw or farm capability", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { events, planner, stop } = clockedJournaledAgent(clock, runtime, { goal: "live well", preferences: BUILDER }, { random: () => 0 });
+  planner.reply({ objective: "rest a while" });
+  try {
+    await clockUntil(clock, () => events.some((event) => event.kind === "objective" && event.event === "own"));
+    const system = planner.requests[0]?.[0]?.content;
+    const request = planner.requests[0]?.[1]?.content;
+    assert.ok(system);
+    assert.ok(request);
+    assert.doesNotMatch(system, /What you can do: [^\n]*\bfarm\b/u);
+    assert.doesNotMatch(request, /then farm/u);
+    const own = events.find((event) => event.kind === "objective" && event.event === "own");
+    assert.ok(own?.kind === "objective");
+    assert.ok(own.eligible && !own.eligible.includes("farming"));
+    assert.ok(own.drawn && !own.drawn.includes("farming"));
+  } finally { await stop(); }
+});
+
+test("an event's first work prompt has no farm line without a house", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { agent, action, stop } = clockedAgentFor(clock, runtime);
+  const decisions = agent["situations"];
+  action.reply({ done: "carry on" });
+  try {
+    decisions.raise({ kind: "low_health", cause: "low health", raisedAt: 0, health: 4 }, { ...runtime.snapshot, health: 4 });
+    await clock.settle(decisions.settled(), 10_000);
+    const system = action.requests[0]?.[0]?.content;
+    assert.ok(system);
+    assert.doesNotMatch(system, /"skill":"farm"/u);
+  } finally { decisions.stopFor(null); await stop(); }
+});
+
+test("queued event work reads the current farm offer", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { agent, action, mind, stop } = clockedAgentFor(clock, runtime);
+  const decisions = agent["situations"];
+  const next = mind.next.bind(mind);
+  let release!: () => void;
+  let first = false;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  mind.next = async (input, signal) => {
+    if (input.situation?.info.kind === "low_health") {
+      first = true;
+      await held;
+      return { kind: "done", summary: "carry on" };
+    }
+    return next(input, signal);
+  };
+  action.reply({ done: "carry on" });
+  try {
+    decisions.raise({ kind: "low_health", cause: "low health", raisedAt: 0, health: 4 }, { ...runtime.snapshot, health: 4 });
+    await clockUntil(clock, () => first);
+    decisions.raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, runtime.snapshot);
+    agent["memory"].places.push(placeA);
+    release();
+    await clock.settle(decisions.settled(), 10_000);
+    const system = action.requests[0]?.[0]?.content;
+    assert.ok(system);
+    assert.match(system, /"skill":"farm"/u);
+  } finally { release(); decisions.stopFor(null); await stop(); }
+});
+
+test("hidden farm refuses an explicit step, then a completed own house offers it on the next work call", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.blockTags = { ...runtime.blockTags, air: ["air"] };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL_HOUSE, players: [{ username: "Steve", position: { x: 8, y: 64, z: 1 } }] };
+  const { agent, chat, action, mind, stop } = clockedAgentFor(clock, runtime);
+  mind.signLines = async () => [];
+  chat.reply({ say: "Working.", route: "act", request: "build yourself a house" }, { say: "Done." });
+  action.reply({ step: { skill: "farm" } }, { step: { skill: "build", structure: "house", size: "small", own: true } }, { done: "finished" });
+  try {
+    await clock.settle(agent.handle(say("Steve", "build yourself a house")), 10_000);
+    await clockUntil(clock, () => runtime.said.length === 2);
+    const first = action.requests[0]?.[0]?.content;
+    const next = action.requests[2]?.[0]?.content;
+    assert.ok(first);
+    assert.ok(next);
+    assert.doesNotMatch(first, /"skill":"farm"/u);
+    assert.match(action.requests[1]?.at(-1)?.content ?? "", /a new farm needs a house of your own first: build one \(a temporary one counts\), then farm again/u);
+    assert.match(next, /"skill":"farm"/u);
+    assert.ok(agent["memory"].farmOffered());
+  } finally { await stop(); }
+});
+
 const homeEntry = (home: HomeRecord): KnownPlace => ({ name: `your home: ${home.name}`, detail: `door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing}`, own: true, home: true, house: home.house });
 const memoryWith = (runtime = new FakeRuntime()) => new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
 
@@ -536,6 +786,15 @@ test("a home note comes back on a restart: recallMemory wires it in", async () =
   const restarted = memoryWith(runtime);
   await restarted.recallMemory();
   assert.deepEqual(restarted.home, homeA);
+});
+
+test("a restart brings back the hole it dug: recallMemory sets its shelter from the newest shelter note", async () => {
+  const runtime = new FakeRuntime();
+  const hole = { x: 0, y: 64, z: 0, depth: 3, roofed: true, at: "2026-12-22T10:00:00.000Z" };
+  runtime.notes = [memoryNote({ kind: "shelter", hole })];
+  const restarted = memoryWith(runtime);
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.shelter, hole);
 });
 
 test("the home cut from the places still counts as an own home: no 'no house of your own' line; temporary it is still to improve, finished it is not", async (t) => {
@@ -629,4 +888,166 @@ test("a home record of the same house (improve_house, set_home again) keeps its 
   assert.equal(memory.knownPlaces().find((place) => place.home === true)?.detail, "door 0 64 2 facing north; temporary: wall dirt, roof oak_planks; your bed there is your respawn point; chests there: 1 (5 of 27 slots used)");
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
   assert.equal(runtime.containerQueries.length, 1, "the same house is not read again inside 30 s");
+});
+
+test("the agent keeps the pen once its note is saved, keeps the older one when the save fails, and has it back after a restart (plan 2026-12-14-animal-farm-pen a6)", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  const pen: KnownPen = { state: "building", box: { min: { x: -2, y: 63, z: -5 }, max: { x: 2, y: 65, z: -1 } }, gate: { x: 0, y: 64, z: -1 }, facing: "north", size: 3, dimension: "minecraft:overworld", madeAt: "t0", homeDoor: { x: 0, y: 64, z: 0 } };
+  const ready: KnownPen = { ...pen, state: "ready", regionId: 7 };
+  assert.deepEqual(memory.pens, []);
+  assert.equal(await memory.savePen(pen), true);
+  assert.deepEqual(memory.pens, [pen]);
+  assert.deepEqual(runtime.notes.map((note) => note.context.startsWith("brain memory: pens ")), [true], "the pens note is the one kind written");
+  runtime.failures.note_save = "[NOTE_FAILED] disk full";
+  assert.equal(await memory.savePen(ready), false);
+  assert.deepEqual(memory.pens, [pen], "the unsaved pen is not kept");
+  delete runtime.failures.note_save;
+  assert.equal(await memory.dropPen(pen), true);
+  assert.deepEqual(memory.pens, []);
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  runtime.notes = [memoryNote({ kind: "pen", pen: ready })];
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.pens, [ready]);
+});
+
+const COW_HERD: KnownHerd = { animal: "cow", x: 100, y: 64, z: 200, dimension: "overworld", bredAt: "2026-12-19T10:00:00.000Z", adultsNear: 2, youngNear: 1 };
+
+test("a failed note save keeps the herd and logs (plan 2026-12-14-animal-breeding T11)", async () => {
+  const runtime = new FakeRuntime();
+  const lines: string[] = [];
+  const log = (line: string) => void lines.push(line);
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  runtime.failures.note_save = "[NOTE_FAILED] disk full";
+  learnHerd(memory, COW_HERD, log);
+  await until(() => lines.some((line) => line.startsWith("could not save a memory (")));
+  assert.deepEqual(herdsOf(memory), [COW_HERD], "the herd is kept though its note was not saved");
+  assert.ok(lines.some((line) => /could not save a memory \(.*disk full/u.test(line)), lines.join("\n"));
+});
+
+test("a restart restores the herds, oldest first, and saves nothing (plan 2026-12-14-animal-breeding T11)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [0, 100, 200].map((x) => memoryNote({ kind: "herd", ...COW_HERD, x }));
+  const restarted = memoryWith(runtime);
+  await restarted.recallMemory();
+  assert.deepEqual(herdsOf(restarted).map((herd) => herd.x), [0, 100, 200], "oldest first, as the notes were saved");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "note_save").length, 0, "restoring saves no note");
+  learnHerd(restarted, { ...COW_HERD, x: 105, adultsNear: 7 }, () => undefined);
+  learnHerd(restarted, { ...COW_HERD, x: 900 }, () => undefined);
+  learnHerd(restarted, { ...COW_HERD, x: 1900 }, () => undefined);
+  assert.deepEqual(herdsOf(restarted).map((herd) => herd.x), [200, 105, 900, 1900], "after the restart a breed in a known spot replaces it and a new one pushes the oldest out");
+});
+
+test("a two-gate pen is saved and read back with gates 2, and an old one-gate note reads back with gates absent (plan 2026-12-19 animal-farm-capture-a2 b0)", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  const pen: KnownPen = { state: "ready", box: { min: { x: -2, y: 63, z: -5 }, max: { x: 2, y: 65, z: -1 } }, gate: { x: 0, y: 64, z: -1 }, gates: 2, facing: "north", size: 3, dimension: "minecraft:overworld", madeAt: "t0", homeDoor: { x: 0, y: 64, z: 0 }, regionId: 7 };
+  assert.equal(await memory.savePen(pen), true);
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  runtime.notes = [memoryNote({ kind: "pen", pen })];
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.pens, [pen]);
+  assert.equal(restarted.pens[0]?.gates, 2);
+  const { gates: _gates, ...old } = pen;
+  const oldRuntime = new FakeRuntime();
+  const oldAgent = new AgentMemory({ runtime: oldRuntime, log, persona: testPersona() }, new Body(oldRuntime, log, INSTANT_TYPING));
+  oldRuntime.notes = [memoryNote({ kind: "pen", pen: old })];
+  await oldAgent.recallMemory();
+  assert.deepEqual(oldAgent.pens, [old]);
+  assert.equal("gates" in oldAgent.pens[0]!, false, "an old note has no gates key");
+});
+
+test("the census and the one before it read back after a restart (plan 2026-12-14-animal-farm-herd e3)", async () => {
+  const census = { seenAt: "2026-12-19T10:00:00.000Z", changedAt: "2026-12-19T09:00:00.000Z", animals: [{ name: "cow", adults: 1, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 };
+  const withCensus: KnownPen = { ...FENCED, census, previous: { ...census, animals: [{ name: "cow", adults: 3, young: 0 }] } };
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  runtime.notes = [memoryNote({ kind: "pen", pen: withCensus })];
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.pens, [withCensus]);
+});
+
+const PEN_B: KnownPen = { ...FENCED, gate: { x: 20, y: 64, z: -1 }, animal: "cow" };
+const CENSUS_LIMITS = { places: 0, lately: 0, farms: 0, times: 0 };
+const CENSUS: PenCensus = { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: true, gateMissing: 0, gone: 0 };
+
+test("a pen note saved while a census of another pen is read: the read is refused, and both pens are kept on disk (plan 2026-12-21-several-pens D1 row h)", async () => {
+  const runtime = fencedRuntime();
+  runtime.animalsRead = cowsRead(2);
+  const { memory, body } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  const release = await holdQueue(runtime, body);
+  const saving = memory.savePen(PEN_B);
+  const notesBefore = runtime.notes.length;
+  const read = await censusNow(memory, runtime, () => undefined);
+  assert.deepEqual(read, { kind: "failed", error: "the pen note is being saved" });
+  assert.equal(runtime.notes.length, notesBefore, "nothing queued by the refused read");
+  await release();
+  assert.equal(await saving, true);
+  assert.deepEqual(memory.pens, [FENCED, PEN_B]);
+  assert.deepEqual(recall([runtime.notes.at(-1)!.context], CENSUS_LIMITS).pens, [FENCED, PEN_B]);
+});
+
+test("a pen note saved while another pen note is being saved is refused and logged; the first save keeps its pens (plan 2026-12-21-several-pens D1 row i)", async () => {
+  const runtime = fencedRuntime();
+  const { memory, logs, body } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  const release = await holdQueue(runtime, body);
+  const first = memory.savePen(PEN_B);
+  const second = await memory.savePen({ ...PEN_B, gate: { x: 40, y: 64, z: -1 } });
+  assert.equal(second, false);
+  assert.ok(logs.some((line) => line.includes("a pen note is already being saved")), logs.join("\n"));
+  await release();
+  assert.equal(await first, true);
+  assert.deepEqual(memory.pens, [FENCED, PEN_B]);
+});
+
+test("a census of a pen changed with nothing being saved is kept at once, and its note follows when the body frees (plan 2026-12-21-several-pens D1 row j)", async () => {
+  const runtime = fencedRuntime();
+  const { memory, body } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  assert.equal(await memory.savePen(PEN_B), true);
+  const release = await holdQueue(runtime, body);
+  const censused: KnownPen = { ...FENCED, census: CENSUS };
+  memory.saveCensus(censused);
+  assert.deepEqual(memory.pens, [censused, PEN_B], "kept at once, before its note is written");
+  await release();
+  await until(() => runtime.notes.length === 3);
+  assert.deepEqual(recall([runtime.notes.at(-1)!.context], CENSUS_LIMITS).pens, [censused, PEN_B]);
+});
+
+test("a pen dropped while its note fails to save stays in the list, and the failure is logged (plan 2026-12-21-several-pens D1 row k)", async () => {
+  const runtime = fencedRuntime();
+  const { memory, logs } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  assert.equal(await memory.savePen(PEN_B), true);
+  runtime.failures.note_save = "[NOTE_FAILED] disk full";
+  assert.equal(await memory.dropPen(FENCED), false);
+  assert.deepEqual(memory.pens, [FENCED, PEN_B]);
+  assert.ok(logs.some((line) => line.startsWith("could not save the note of your pen")), logs.join("\n"));
+});
+
+test("dropping a pen that is not in the list answers true and writes no note (plan 2026-12-21-several-pens D1 row o)", async () => {
+  const runtime = fencedRuntime();
+  const { memory } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  const before = runtime.notes.length;
+  assert.equal(await memory.dropPen(PEN_B), true);
+  assert.equal(runtime.notes.length, before, "nothing written");
+  assert.deepEqual(memory.pens, [FENCED]);
+});
+
+test("a pen is dropped by its key: the pen named is taken out, the other stays in memory and on disk (plan 2026-12-21-several-pens D1 row n)", async () => {
+  const runtime = fencedRuntime();
+  const { memory } = penMemory(runtime);
+  const far: KnownPen = { ...FENCED, gate: { x: 300, y: 64, z: -1 } };
+  const building: KnownPen = { ...FENCED, state: "building", gate: { x: 5, y: 64, z: -1 }, animal: "pig" };
+  assert.equal(await memory.savePen(far), true);
+  assert.equal(await memory.savePen(building), true);
+  assert.equal(await memory.dropPen(far), true, "a release drops the pen it names");
+  assert.deepEqual(memory.pens, [building], "only the pen named is dropped, the other stays");
+  assert.deepEqual(recall([runtime.notes.at(-1)?.context ?? ""], CENSUS_LIMITS).pens, [building], "and the note on disk holds it alone");
 });

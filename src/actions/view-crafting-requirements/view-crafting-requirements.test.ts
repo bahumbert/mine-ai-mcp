@@ -149,11 +149,32 @@ test("avoid passes through the requirements request and keeps carried materials 
   for (const avoid of [[""], "cobblestone"]) assert.throws(() => parseViewCraftingRequirementsRequest({ ...input, avoid }));
 });
 
+test("the action plans wheat from a seen hay bale", async () => {
+  const recipes = [craftingRecipe("hay_block", 1, { wheat: 9 }, true), craftingRecipe("wheat", 9, { hay_block: 1 })];
+  const seen = (item: string) => ({ count: item === "hay_block" ? 3 : 0, nearest: null });
+  const ask = (provider?: typeof seen) =>
+    viewCraftingRequirements(craftingBot({}, true, recipes).bot, { items: [{ itemName: "wheat", count: 9 }] }, {}, provider);
+  const planned = await ask(seen);
+  assert.equal(planned.status, "succeeded");
+  assert.equal(planned.requirements.plan?.status, "missing_materials");
+  assert.deepEqual(planned.requirements.plan?.missingMaterials, [{ item: "hay_block", count: 1 }]);
+  assert.deepEqual(planned.requirements.plan?.steps.map((step) => step.item), ["wheat"]);
+  assert.equal((await ask()).status, "failed", "with no seen provider a hay bale is not known: the loop stays");
+});
+
+test("a planner failure answer names the ingredients the failed plan needs", async () => {
+  const recipes = [craftingRecipe("hay_block", 1, { wheat: 9 }, true), craftingRecipe("wheat", 9, { hay_block: 1 })];
+  const result = await viewCraftingRequirements(craftingBot({}, true, recipes).bot, { items: [{ itemName: "hay_block", count: 1 }] }, {});
+  assert.equal(result.status, "failed");
+  assert.equal(result.requirements.plan?.status, "planner_failed");
+  assert.deepEqual(viewCraftingRequirementsResultSchema.parse(result).requirements.plan?.ingredients, ["wheat"]);
+});
+
 test("an unknown item that is a mob is answered with what the mob drops; other unknown names with closest ids", async () => {
   const { bot } = craftingBot({}, false);
   const result = await viewCraftingRequirements(bot, { items: [{ itemName: "cow", count: 1 }, { itemName: "sticks", count: 1 }] }, {});
   assert.equal(result.status, "failed");
-  assert.match(result.error ?? "", /cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\), sticks \(closest: stick/u);
+  assert.match(result.error ?? "", /cow is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops beef, leather \(get_items beef hunts it\), sticks \(closest: stick/u);
 });
 
 /** A surface respawn with no column; table recipes are inspected even without a table nearby. */

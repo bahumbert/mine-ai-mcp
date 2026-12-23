@@ -4,9 +4,10 @@ import type { ActOutcome } from "../body.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
 import type { FoundBlock, ItemCount, Position, BotRuntime } from "../runtime-client.ts";
-import { act, keptWalk } from "./gather-action.ts";
+import { NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
+import { act, keptWalk, SURVIVAL_SETBACKS } from "./gather-action.ts";
 import type { GatherContext, GatherResult, Spent } from "./gather-materials.ts";
-import { MAX_SMELT, readyCrafts, smeltReady, TABLE, type SmeltJob } from "./plan-round.ts";
+import { FURNACE, MAX_SMELT, readyCrafts, smeltReady, TABLE, type SmeltJob } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
 
 /** Farther than this from home, the bot walks back before setting its crafting table or furnace down. */
@@ -46,13 +47,42 @@ export interface Site {
 /** Crafts with the carried table set down near the site's home, walking back there first when needed. */
 export async function craftAtHome(context: GatherContext, items: readonly ItemCount[], purpose: string, site: Site, spent: Spent): Promise<GatherResult | null> {
   // A table close by is used where it stands, as a player would (owner, 2026-10-02: "check first if one is close").
-  if ((await walkToStation(context, "crafting_table")) !== null) return craft(context, items, purpose, false, spent);
+  const first = await craftAtStanding(context, items, purpose, spent);
+  if ("end" in first) return first.end;
   const back = await goHome(context, site, purpose, "craft");
   if (back !== null) return back;
   // Back at the site, a table close to it counts too (live 2026-10-02: one 6 blocks from the site went unused
   // because she looked from where the logs were).
-  if ((await walkToStation(context, "crafting_table")) !== null) return craft(context, items, purpose, false, spent);
+  const again = await craftAtStanding(context, items, purpose, spent);
+  if ("end" in again) return again.end;
+  // A table no walk from the site reaches is not a table to use: it is recorded, and with none carried the round ends
+  // here (the mark changed), so the next round plans a table to carry and the wood for it (live run 5: a table in a
+  // flooded cave, no walk reached it, and nothing was carried to set down).
+  const tried = again.tried ?? first.tried;
+  if (tried !== undefined && context.wear !== undefined) context.wear.refusedTables.add(tried);
+  if ((context.wear?.refusedTables.size ?? 0) > 0 && carried((await context.runtime.status()).inventory, TABLE.item) === 0) return null;
   return withRoomForStation(context, site, () => craft(context, items, purpose, true, spent));
+}
+
+/**
+ * The craft at the placed table in reach, walked to. `end`: crafted, stopped, nothing to load, or a failure that is no
+ * fault of the table (a fight, a reflex, a refused submit: the round handles it). `tried`: the cell of the table whose walk
+ * failed; undefined when no table is that close.
+ */
+async function craftAtStanding(context: GatherContext, items: readonly ItemCount[], purpose: string, spent: Spent): Promise<{ readonly end: GatherResult | null } | { readonly tried: string | undefined }> {
+  const last: { outcome?: ActOutcome; cell?: string } = {};
+  const table = await walkToStation(context, TABLE.item, (outcome, station) => { last.outcome = outcome; last.cell = cellKey(station); });
+  if (table !== null) return { end: await craft(context, items, purpose, false, spent) };
+  if (context.signal.aborted) return { end: { status: "stopped" } };
+  if (last.cell === undefined) return { tried: undefined };
+  const refusal = last.outcome?.error ?? null;
+  if (refusal !== null && !isStationsFault(last.outcome)) return { end: { status: "failed", detail: refusal } };
+  return { tried: last.cell };
+}
+
+/** Whether a failed action says something of the station it was for: not a refusal of the runtime, not a survival setback. */
+function isStationsFault(outcome: ActOutcome | undefined): boolean {
+  return outcome !== undefined && outcome.status !== "refused" && !NOT_THE_STATIONS_FAULT.includes(outcome.code ?? "");
 }
 
 /** Settled craft evidence distinguishes an empty placement refusal from a table placed or crafting already done. */
@@ -66,11 +96,17 @@ export async function craftReplacement(context: GatherContext, tool: string, pur
   const items = [{ item: tool, count: 1 }];
   const { inventory } = await context.runtime.status();
   const before = carried(inventory, tool);
-  const station = await placedStation(context.runtime, TABLE.item, stationRange(inventory, TABLE.item));
+  const station = await placedStation(context.runtime, TABLE.item, stationRange(inventory, TABLE.item), context.wear?.refusedTables);
   if (station !== undefined) {
     const { x, y, z } = station;
-    const moved = await act(context, "navigate", { x, y, z, range: 2 }, "Walk to the crafting table close by to use it.");
-    if (moved !== null) return moved;
+    const last: { outcome?: ActOutcome } = {};
+    const moved = await act(context, "navigate", { x, y, z, range: 2 }, "Walk to the crafting table close by to use it.", undefined, (outcome) => { last.outcome = outcome; });
+    if (moved !== null) {
+      // A table the walk cannot reach is recorded, and the tool is made by `craftAtHome` at a table carried or set down.
+      if (moved.status !== "failed" || !isStationsFault(last.outcome)) return moved;
+      if (context.wear !== undefined) context.wear.refusedTables.add(cellKey(station));
+      return craftAtHome(context, items, purpose, site, spent);
+    }
   }
   let changed = false;
   const result = await craft(context, items, purpose, station === undefined, spent, (outcome) => {
@@ -106,22 +142,63 @@ async function withRoomForStation(context: GatherContext, site: Site, run: () =>
  * back there first when needed.
  */
 export async function smeltAtHome(context: GatherContext, job: SmeltJob, purpose: string, site: Site): Promise<GatherResult | null> {
-  const furnace = await walkToStation(context, "furnace");
-  // A furnace still holding someone's items refuses the load: then her own, as if there were none.
-  if (furnace !== null) {
-    const first = await smeltNow(context, job, purpose, furnace);
-    if (first === null || first.status !== "failed") return first;
-  }
+  const first = await smeltAtStanding(context, job, purpose);
+  if ("end" in first) return first.end;
   if (context.signal.aborted) return { status: "stopped" };
   const back = await goHome(context, site, purpose, "smelt");
   if (back !== null) return back;
-  const atHome = furnace === null ? await walkToStation(context, "furnace") : null;
-  if (atHome !== null) {
-    const next = await smeltNow(context, job, purpose, atHome);
-    if (next === null || next.status !== "failed") return next;
+  let { refusal, tried } = first;
+  // From the site there may be a way the first walk missed.
+  if (!first.reached) {
+    const again = await smeltAtStanding(context, job, purpose);
+    if ("end" in again) return again.end;
+    refusal = again.refusal ?? refusal;
+    tried = again.tried ?? tried;
   }
   if (context.signal.aborted) return { status: "stopped" };
+  // A standing furnace that refused or cannot be reached (after the retry too) is not tried or planned on again in this
+  // gathering (spec l6d-s8 F5). One planned on and gone by the walk leaves a mark too, so the round is planned again.
+  if (context.wear !== undefined && (tried !== undefined || job.furnaceStands === true)) {
+    context.wear.refusedFurnaces.add(tried ?? "none close");
+    if (refusal !== null) context.wear.furnaceRefusal = refusal;
+  }
   return withRoomForStation(context, site, () => smeltNow(context, job, purpose, { temporary_workstation: true }));
+}
+
+/** What a try at a standing furnace left: `end` ends the smelt; else the furnace `tried` did not take the load. */
+type StandingTry = { readonly end: GatherResult | null } | { readonly reached: boolean; readonly tried: string | undefined; readonly refusal: string | null };
+
+/** A failed action with one of these codes, or a submit the runtime refused, says nothing of the station it was for. */
+const NOT_THE_STATIONS_FAULT: readonly string[] = [...SURVIVAL_SETBACKS, "REFLEX_LIMIT"];
+
+/**
+ * The load at a standing furnace. `end`: smelted, stopped, nothing to load, or a failure that is no refusal of the furnace
+ * (a fight, a reflex, a refused submit: the round handles it). `refusal`: why the walk or the furnace refused; null when
+ * none is close.
+ */
+async function smeltAtStanding(context: GatherContext, job: SmeltJob, purpose: string): Promise<StandingTry> {
+  // The last action's outcome: the failed walk's, else the smelt's; none when no furnace is close.
+  const last: { outcome?: ActOutcome; cell?: string } = {};
+  const observe = (outcome: ActOutcome): void => { last.outcome = outcome; };
+  const furnace = await walkToStation(context, FURNACE, (outcome, station) => { observe(outcome); last.cell = cellKey(station); });
+  if (furnace !== null) {
+    const step = await smeltNow(context, job, purpose, furnace, observe);
+    if (step === null || step.status !== "failed") return { end: step };
+  }
+  const refusal = last.outcome?.error ?? null;
+  if (refusal !== null && !isStationsFault(last.outcome)) return { end: { status: "failed", detail: refusal } };
+  return { reached: furnace !== null, tried: last.cell, refusal };
+}
+
+/** A placed station's cell, as `refusedFurnaces` and `refusedTables` record it. */
+function cellKey({ x, y, z }: Position): string {
+  return `${x},${y},${z}`;
+}
+
+/** A failed gathering with no furnace carried names why the standing one was not used (`why`) and what to do about it. */
+export async function namingRefusedFurnace(runtime: BotRuntime, result: GatherResult, why: string | undefined): Promise<GatherResult> {
+  if (result.status !== "failed" || why === undefined || carried((await runtime.status()).inventory, FURNACE) > 0) return result;
+  return { ...result, detail: `${result.detail}; the furnace close by was not used (${why}): craft a furnace to carry, or clear what stops that one, then try again` };
 }
 
 /** Reads the materials again at the workstation; null means nothing to load: the gathering replans only if the round changed what planning reads, else it ends. */
@@ -140,13 +217,16 @@ async function loadNow(context: GatherContext, job: SmeltJob | readonly ItemCoun
 }
 
 /** Sends only the load still carried after this walk or placement retry, and describes that load on success. */
-async function smeltNow(context: GatherContext, job: SmeltJob, purpose: string, station: Position | { readonly temporary_workstation: true }): Promise<GatherResult | null> {
-  const now = await loadNow(context, job);
+async function smeltNow(context: GatherContext, job: SmeltJob, purpose: string, station: Position | { readonly temporary_workstation: true }, observe?: (outcome: ActOutcome) => void): Promise<GatherResult | null> {
+  // A load at a placed furnace carries no furnace; the temporary one is carried, so its load needs one (spec l6d-s8 F5).
+  const now = await loadNow(context, { ...job, furnaceStands: !("temporary_workstation" in station) });
   if (context.signal.aborted) return { status: "stopped" };
   if (now === null) return null;
   const count = now.load;
   context.progress?.(`smelting ${count} ${job.input} into ${job.output} for ${purpose}`);
-  const result = await act(context, "smelt_item", { item_name: job.input, count, fuel_item_name: job.fuel, ...station }, `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`);
+  const result = await act(context, "smelt_item", { item_name: job.input, count, fuel_item_name: job.fuel, ...station }, `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`, undefined, observe);
+  // The job's last load is in: a later failure is not a refused furnace's.
+  if (result === null && count >= job.count) delete context.wear?.furnaceRefusal;
   return result ?? { status: "done", detail: `smelted ${count} ${job.output} from ${job.input} with ${job.fuel}` };
 }
 
@@ -166,23 +246,28 @@ export function stationRange(inventory: Stacks, block: "crafting_table" | "furna
 /**
  * Walks up to the nearest placed `block` when one is within {@link STATION_RANGE} (or
  * {@link STATION_RANGE_NONE_CARRIED} when she carries none); where it stands, or null when none is that close or the
- * way there fails (then a carried one is set down as before).
+ * way there fails (then a carried one is set down as before). A furnace refused in this gathering is passed over, and a
+ * table no walk reached (`refusedTables`).
+ * `observe` sees the walk's outcome and where it went.
  */
-export async function walkToStation(context: Parameters<typeof keptWalk>[0], block: "crafting_table" | "furnace"): Promise<Position | null> {
+export async function walkToStation(context: Parameters<typeof keptWalk>[0], block: "crafting_table" | "furnace", observe?: (outcome: ActOutcome, station: Position) => void): Promise<Position | null> {
   const { inventory } = await context.runtime.status();
-  const found = await placedStation(context.runtime, block, stationRange(inventory, block));
+  const found = await placedStation(context.runtime, block, stationRange(inventory, block), block === FURNACE ? context.wear?.refusedFurnaces : context.wear?.refusedTables);
   if (found === undefined) return null;
   // Coordinates only: the result is spread into `navigate` and `smelt_item` inputs, which refuse unknown keys (live
   // 2026-10-03: the block's `name` made every walk to a crafting table fail validation).
   const station = { x: found.x, y: found.y, z: found.z };
-  const refused = await keptWalk(context, { ...station, range: 2 }, `Walk to the ${block.replaceAll("_", " ")} close by to use it.`);
+  // `keptWalk`'s reserve and relaxing, with the walk's outcome shown to `observe` (the last try's is the one that counts).
+  const why = `Walk to the ${block.replaceAll("_", " ")} close by to use it.`;
+  const walk = (keep: WalkKeep) => act(context, "navigate", { ...station, range: 2, ...walkKeepInput(keep) }, why, undefined, observe && ((outcome) => observe(outcome, station)));
+  const refused = await walkRelaxing(context, context.walkKeep ?? NO_KEEP, context.walkCounts ?? [], walk, (result) => result?.status === "failed" && result.detail.startsWith("[NAVIGATION_STOPPED]"));
   return refused === null ? station : null;
 }
 
-/** The nearest placed `block` within `range` blocks of her; undefined when none is that close. */
-export async function placedStation(runtime: BotRuntime, block: string, range: number): Promise<FoundBlock | undefined> {
+/** The nearest placed `block` within `range` blocks of her, the cells of `skip` passed over; undefined when none is that close. */
+export async function placedStation(runtime: BotRuntime, block: string, range: number, skip?: ReadonlySet<string>): Promise<FoundBlock | undefined> {
   const here = (await runtime.status()).position;
-  const found = (await runtime.findBlocks(block, 1))[0];
+  const found = (await runtime.findBlocks(block, 1 + (skip?.size ?? 0))).find((cell) => skip?.has(cellKey(cell)) !== true);
   return found !== undefined && Math.hypot(found.x - here.x, found.y - here.y, found.z - here.z) <= range ? found : undefined;
 }
 

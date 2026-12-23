@@ -1,5 +1,6 @@
 // Protected areas as the skills read them: which ones a box overlaps, whose they are, and what they are called to the
 // model (her own unfinished or finished house, someone else's area). Pure functions over `ProtectedArea`.
+import { sameOwner } from "../../src/world/plots.ts";
 import { unfinishedName } from "./building/house-facts.ts";
 import { resumeStep, templateOfHouse, type Template } from "./building/templates.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
@@ -19,6 +20,9 @@ export type Box = { readonly min: Position; readonly max: Position };
 interface Owner {
   readonly self?: string;
 }
+
+/** Whether the area's owner is the asker, whatever the case of the name (as the store compares owners, `plots.ts`). */
+const ownedBy = (area: ProtectedArea, owner: Owner) => owner.self !== undefined && sameOwner(area.owner, owner.self);
 
 /** Another bot's area (read through `view_protected_regions`): never hers, whoever it was made for, and its id is not one of hers. */
 const isPeerArea = (area: ProtectedArea) => area.holder !== undefined;
@@ -91,7 +95,12 @@ export function ignoreClaimsClause(doing: string): string {
 
 /** Her own leveling margins over a box: what a leveling job left behind when its release failed (a job that runs is not between steps). */
 export function ownLevelingOver(owner: Owner, areas: readonly ProtectedArea[], box: Box): ProtectedArea[] {
-  return areas.filter((area) => !isPeerArea(area) && area.owner === owner.self && area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+  return areas.filter((area) => !isPeerArea(area) && ownedBy(area, owner) && area.label.startsWith(LEVELING_LABEL) && overlapsBox(area, box));
+}
+
+/** Another bot's area in words (`"small rustic house" of another bot (held by "Ayla", owner "Ayla")`); null for a row of her own store. */
+export function peerAreaWords(area: ProtectedArea): string | null {
+  return area.holder === undefined ? null : `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)})`;
 }
 
 /**
@@ -100,8 +109,9 @@ export function ownLevelingOver(owner: Owner, areas: readonly ProtectedArea[], b
  * release), its words quoted (any MCP client may write a label).
  */
 function describeArea(owner: Owner, area: ProtectedArea): string {
-  if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)})`;
-  const whose = area.owner === owner.self ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
+  const peer = peerAreaWords(area);
+  if (peer !== null) return peer;
+  const whose = ownedBy(area, owner) ? "yours: leveling would dig it up" : `owned by ${area.owner}`;
   return `#${area.regionId} '${area.label}' (${whose})`;
 }
 
@@ -122,7 +132,7 @@ export function describeOverlaps(owner: Owner, overlapping: readonly ProtectedAr
  */
 export function earlierProtections(owner: Owner, label: string, door: Position, current: number, areas: readonly ProtectedArea[]): number[] {
   return areas.filter((area) =>
-    !isPeerArea(area) && area.regionId !== current && area.owner === owner.self && area.label === label &&
+    !isPeerArea(area) && area.regionId !== current && ownedBy(area, owner) && area.label === label &&
     door.x >= area.min.x - 1 && door.x <= area.max.x + 1 && door.z >= area.min.z - 1 && door.z <= area.max.z + 1,
   ).map((area) => area.regionId);
 }

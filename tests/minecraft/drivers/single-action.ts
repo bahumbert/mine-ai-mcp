@@ -11,6 +11,8 @@ const requestSchema = z.strictObject({
     status: z.enum(["succeeded", "partial", "failed", "settled"]),
     errorContains: z.string().min(1).optional(),
     interruptionContains: z.string().min(1).optional(),
+    // The text a met goal carries after it (`afterGoal` of a succeeded result): only a succeeded result has one.
+    afterGoalContains: z.string().min(1).optional(),
   }).default({ status: "succeeded" }),
 });
 
@@ -27,14 +29,17 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     return { status: "failed", detail: output.summary };
   }
   const error = result.status === "succeeded" ? "" : result.error;
+  const afterGoal = result.status === "succeeded" ? (result.afterGoal ?? "") : "";
   const interruption = expect.interruptionContains;
   const matches = (expect.status === "settled" || result.status === expect.status) &&
     (expect.errorContains === undefined || error.includes(expect.errorContains)) &&
+    (expect.afterGoalContains === undefined || afterGoal.includes(expect.afterGoalContains)) &&
     (interruption === undefined ||
       output.interruptions?.some((reason) => reason.includes(interruption)) === true);
   const expected = [
     `Expected ${expect.status}`,
     expect.errorContains && `error containing ${JSON.stringify(expect.errorContains)}`,
+    expect.afterGoalContains && `afterGoal containing ${JSON.stringify(expect.afterGoalContains)}`,
     interruption && `interruption containing ${JSON.stringify(interruption)}`,
   ].filter(Boolean).join(" with ");
   return {

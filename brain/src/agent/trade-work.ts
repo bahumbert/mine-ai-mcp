@@ -16,7 +16,7 @@ import type { OwnWork } from "../relations/own-work.ts";
 import { agreedDetail, heardNeeds, partnersInReach, TradeAsks, tradeNeedsFacts, tradePlan, tradeRoutine, tradingShare, withTrading, withoutRefusedTrading } from "../relations/trading.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { lastOfPlay, minutesByActivity, minutesByPurpose } from "../time-spent.ts";
+import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Work } from "./work.ts";
@@ -83,13 +83,13 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds
   const time = minutesByActivity(hour);
   // What it feels like doing now (spec 2026-10-09-activity-draw): two activities drawn by their chances, which count
   // the hour's time spent *for* each, not the kind of work the body did.
-  const spent = new Map(minutesByPurpose(hour).map(({ activity, minutes }) => [activity, minutes]));
+  const spent = new Map(minutesForDraw(hour).map(({ activity, minutes }) => [activity, minutes]));
   // Trading is not drawn while every partner refused lately: it would only fail "no one to trade with".
   // Nor while it has taken its share of the time since the agent started (relations/trading.ts `MAX_SHARE`).
   const share = tradingShare(hour, Date.now(), host.startedAt());
   // Nor while no partner is seen within `relations.seekReach` blocks (the talk range): the routine walks to or calls a partner that near.
   const inReach = partnersInReach(partners(host), snapshot, seekReach(host));
-  const available = withoutRefusedTrading(availableActivities(personaSkills(persona), snapshot, partners(host), caringNeeds), partners(host), host.asks, monotonicNow(), share, inReach);
+  const available = withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, partners(host), caringNeeds), partners(host), host.asks, monotonicNow(), share, inReach);
   const chances = activityChances(available, persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   // Getting an item failed lately: trading takes the second place while someone has not refused it yet.
   host.asks.dropRefused(partners(host), monotonicNow());

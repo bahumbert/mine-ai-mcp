@@ -28,6 +28,8 @@ const RATES = [20, 10] as const;
 const FEET = new Vec3(0.5, 64, 0.5);
 /** The cell a body stands in; B rests on it alone, C stands on the floor by itself. */
 const A = new Vec3(2, 64, 0);
+// The bot's body overlaps A from the next cell, its feet outside A: a feet-in-cell bot is stepped out before any placement.
+const OVERLAP = new Vec3(A.x + 1, A.y, A.z + 0.5);
 const B = new Vec3(2, 65, 0);
 const C = new Vec3(0, 64, 2);
 /** In the chunk west of the bot's, which `loadedColumns` leaves out, and within reach. */
@@ -37,6 +39,16 @@ const BUILD_BOUND_MS = 60_000;
 const PLAYER_ID = 305;
 
 const cellsAt = (...positions: Vec3[]): BuildCell[] => positions.map((position) => ({ position, blockName: "cobblestone" }));
+
+/** The bot's body enters A during the placement's equip, after the first check: the second check is the one that refuses. */
+function enterDuringEquip(bot: ReturnType<typeof createFakeBot>["bot"]): void {
+  const equip = bot.equip;
+  bot.equip = async (item, slot) => {
+    bot.equip = equip;
+    await equip.call(bot, item, slot);
+    bot.entity.position = OVERLAP.clone();
+  };
+}
 
 /** The shared fake, a real navigation runtime and real placements, with the bodies the server holds. */
 async function scene(ticksPerSecond: number, options: FakeBotOptions = {}) {
@@ -95,28 +107,42 @@ for (const tps of RATES) {
     assert.ok(waited <= NO_WAIT_TICKS, `server ticks from the refusal to the next placement: ${waited}`);
   });
 
-  for (const body of ["pig", "player"] as const) {
-    test(`a ${body} that stays gets one look of bounded length; once it leaves only a new build places the cell (${tps} tps)`, async () => {
+  for (const body of ["pig", "player", "own"] as const) {
+    test(`a body that stays (${body}) gets one look of bounded length; once it leaves only a new build places the cell (${tps} tps)`, async () => {
       await using world = await scene(tps, { players: { Tester: { gamemode: 0 } } });
       if (body === "pig") world.pigIn(A);
-      else world.entities.spawn({ id: PLAYER_ID, name: "player", username: "Tester", position: A.offset(0.5, 0, 0.5) });
+      else if (body === "player") world.entities.spawn({ id: PLAYER_ID, name: "player", username: "Tester", position: A.offset(0.5, 0, 0.5) });
+      else world.hooks.before = (_cell, triedBefore) => { if (triedBefore === 0) enterDuringEquip(world.bot); };
+      const refused = body === "own" ? "refused/own_body" : "refused/entity";
       const progress = new BuildProgress();
       const gaveUp = await world.run(world.request(cellsAt(A)), progress);
-      assert.deepEqual([gaveUp.status, ...states(gaveUp)], ["stopped", "refused/entity"]);
+      assert.deepEqual([gaveUp.status, ...states(gaveUp)], ["stopped", refused], gaveUp.reason ?? "");
       const waited = world.server.gameTime - world.attempts[0]!.tick;
       assert.ok(waited >= FEWEST_LOOK_TICKS && waited <= MOST_LOOK_TICKS, `server ticks from the refusal to the end: ${waited}`);
       const [state] = gaveUp.cells.map((cell) => cell.state);
       if (body === "player") assert.match(state?.kind === "refused" ? state.reason : "", /overlaps player Tester .*ask Tester to step out/);
 
       if (body === "pig") world.pigOut(A);
-      else world.entities.remove(PLAYER_ID);
+      else if (body === "player") world.entities.remove(PLAYER_ID);
+      else world.bot.entity.position = FEET.clone();
       const sameRequest = await world.run(world.request(cellsAt(A)), progress);
-      assert.deepEqual([states(sameRequest), world.attempts.length], [["refused/entity"], 1]);
+      assert.deepEqual([states(sameRequest), world.attempts.length], [[refused], 1]);
       const fresh = await world.run(world.request(cellsAt(A)));
       assert.equal(fresh.status, "complete");
       assert.equal(world.bot.blockAt(A)?.name, "cobblestone");
     });
   }
+
+  test(`the bot's own body in a cell is its own refusal, and a cell it leaves is tried again (${tps} tps)`, async () => {
+    await using world = await scene(tps);
+    world.hooks.before = (_cell, triedBefore) => { if (triedBefore === 0) enterDuringEquip(world.bot); };
+    world.hooks.after = (_cell, result, triedBefore) => {
+      if (result.kind === "failed" && triedBefore === 0) world.bot.entity.position = FEET.clone();
+    };
+    const result = await world.run(world.request(cellsAt(A)));
+    assert.deepEqual([result.status, ...states(result)], ["complete", "correct"], result.reason ?? "");
+    assert.deepEqual(world.tried(), [`${keyOf(A)} own_body`, `${keyOf(A)} placed`]);
+  });
 
   test(`a body back on every retry with no other work earns one look, and the run ends (${tps} tps)`, async () => {
     await using world = await scene(tps);

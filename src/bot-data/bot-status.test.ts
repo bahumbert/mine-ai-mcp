@@ -66,3 +66,14 @@ test("captures and persists the bot's queryable live status", (t) => {
     },
   ]);
 });
+
+test("a status refresh posted before a query is seen by it", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const posted = t.mock.method(data, "post");
+  const { bot } = createFakeBot({ username: "bot1", position: { x: 3, y: 64, z: -7 } });
+
+  updateBotStatus(data, { ...snapshotBotStatus(bot), updatedAt: "2026-08-21T00:00:00.000Z" });
+
+  assert.equal(posted.mock.callCount(), 1);
+  assert.deepEqual(await data.query("SELECT bot_id, x, z FROM bot_status"), [{ bot_id: "bot1", x: 3, z: -7 }]);
+});

@@ -26,6 +26,10 @@ export interface DecideStepHost {
   /** A night or bedtime question is open: its answer decides first, so no call is made. */
   questionOpen(): boolean;
   laterInput(work: Work, snapshot: BotSnapshot): Promise<WorkInput["situation"]>;
+  /** What the work prompt reads of the land, the animals and the farms; it also starts the site judges. Read before the situation's question. */
+  workExtras(work: Work, snapshot: BotSnapshot): Promise<Partial<WorkInput>>;
+  /** The error to hand the work loop when the body was stopped, lost or restarted while the model thought; null otherwise. */
+  bodyAwayError(error: unknown): unknown;
   /** Starts the work-tier call a night or bedtime question can stop. */
   beginCall(): WorkCall;
   runSignal(): AbortSignal;
@@ -54,7 +58,8 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     if (orderCheckDue(host, work)) return await askOrderCheck(host, work, signal);
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
-    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
+    const extras = await host.workExtras(work, snapshot);
+    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();
@@ -71,6 +76,9 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     validation.commit();
     // The model server is away: no reply was given, so none is bad. The work loop waits and asks again.
     if (error instanceof ModelUnavailable) throw error;
+    // The body was stopped, lost or restarted while it thought (a call threw it): no reply was given, so none is bad; the work loop asks again after its wait.
+    const away = host.bodyAwayError(error);
+    if (away !== null) throw away;
     const sentBack = String(error).includes("[LLM_SENT_BACK]");
     if (sentBack) work.sentBacks += 1;
     else work.badReplies += 1;

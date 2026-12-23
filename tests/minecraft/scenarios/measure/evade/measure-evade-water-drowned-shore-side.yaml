@@ -1,0 +1,37 @@
+template: ../../../templates/flat-single-action.yaml
+name: measure-evade-water-drowned-shore-side
+tags: [reliability]
+description: >-
+  Measurement, not a gate (plan 2026-12-14-armour-and-flight task B1): a drowned swims at a bare-handed 7-health actor
+  swimming in water whose dry shore lies 8 blocks to the side (+z), 4 blocks behind, retreat melee off;
+  the far dry shore is 75 blocks out. The driver records the first evade and passes when it happened.
+world:
+  type: flat
+  time: midnight
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, naturalRegeneration: false, keepInventory: true }
+client:
+  command: bun
+  cwd: ../../..
+  args: [client-host.ts, drivers/evade-measure.ts]
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -64 -61 -64 80 -61 64 grass_block"
+  - "fill -64 -63 -64 80 -62 64 dirt"
+  - "fill -64 -60 -64 80 -40 64 air"
+setup:
+  - "difficulty normal"
+  - "fill -64 -63 -64 70 -61 7 water"
+players:
+  - { name: Actor, pos: [0.5, -61, 0.5], health: 7, op: true, inventory: [] }
+params:
+  mob: drowned
+  place: water
+  melee: false
+  health: 7
+  target: [75, -60, 0]
+  spawns: [[-3.5, -61, 0.5]]
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Action, ActionOutput } from "../actions/action.js";
 import type { SqlBotData } from "../bot-data/sql-bot-data.js";
+import { findExecutionOp, loadOpenExecutionsOp, writeExecutionsOp } from "../bot-data/operations/executions.js";
 import type { ActionRunner } from "./action-runner.js";
 import { progressChange, type Progress } from "./progress.js";
 import type { RequestSnapshot } from "./request.js";
@@ -34,7 +35,9 @@ export type WaitOutcome = Refusal | {
 } | { state: "storage_failed"; actionId: string; error: string; output: ActionOutput<string, import("../actions/action.js").ActionResult> };
 
 type Output = ActionOutput<string, import("../actions/action.js").ActionResult>;
-interface RecordData {
+
+/** One execution row as the store holds it. */
+export interface ExecutionRecord {
   actionId: string;
   submissionId: string;
   action: string;
@@ -46,20 +49,34 @@ interface RecordData {
   checkpoint: LiveProgress | null;
   terminal: { output: Output } | null;
 }
+
 interface Execution {
-  record: RecordData;
+  record: ExecutionRecord;
   settled: Promise<void>;
   settle(): void;
   persistenceError: string | null;
   listeners: Set<() => void>;
   dirty: boolean;
+  /** Resolves once the admission row is written (null) or the admission failed (its refusal). */
+  admission: Promise<Refusal | null>;
+  /** Resolves once the physical run has ended, whatever its outcome. */
+  physicalEnd: Promise<void>;
+  /** True once the admission row is stored: no other row of this execution is written before it. */
+  recorded: boolean;
+  /** Set when the admission failed: the execution is gone from memory and a wait still pending on it answers this. */
+  withdrawal: Refusal | null;
+  /** The last write issued and not yet answered; a later persist waits for it before it decides. */
+  writing: Promise<void> | null;
 }
 
-function execution(record: RecordData): Execution {
+function execution(record: ExecutionRecord, recorded = true): Execution {
   let settle!: () => void;
   const settled = new Promise<void>((resolve) => { settle = resolve; });
   if (record.terminal) settle();
-  return { record, settled, settle, persistenceError: null, listeners: new Set(), dirty: false };
+  return {
+    record, settled, settle, persistenceError: null, listeners: new Set(), dirty: false,
+    admission: Promise.resolve(null), physicalEnd: Promise.resolve(), recorded, withdrawal: null, writing: null,
+  };
 }
 /** The output as it will be stored: a copy the store can hold, or an error saying it cannot be. */
 function storableOutput(output: Output): Output {
@@ -76,52 +93,55 @@ function refused(code: string, error: string): Refusal { return { state: "refuse
 /** Settled executions whose result was retrieved stay in memory up to this many; older ones are read back from the store. */
 export const SETTLED_EXECUTIONS_IN_MEMORY = 50;
 
-function parseExecutionRecord(json: unknown): RecordData {
+function parseExecutionRecord(json: unknown): ExecutionRecord {
   // Earlier development records used a caller acknowledgement and receipt.
   const { acknowledged, terminal, ...record } = JSON.parse(String(json));
   return { ...record, resultRetrieved: record.resultRetrieved ?? acknowledged ?? false,
-    terminal: terminal ? { output: terminal.output } : null } as RecordData;
+    terminal: terminal ? { output: terminal.output } : null } as ExecutionRecord;
 }
 
 /** Durable execution rows are separate from the log of individual MCP calls. */
 export class ExecutionStore {
   constructor(private readonly data: SqlBotData, private readonly botId: string) {}
-  /** Every row of the bot, settled ones included: for tests and tooling, never for a start (its cost grows with the history). */
-  load(): RecordData[] {
-    return this.data.read("SELECT record_json FROM action_executions WHERE bot_id = ? ORDER BY rowid", this.botId)
-      .map((row) => parseExecutionRecord(row.record_json));
+  async findByAction(actionId: string): Promise<ExecutionRecord | undefined> {
+    return this.#find({ kind: "action", id: actionId });
   }
-  /** Rows still open: not settled, or settled with a result nobody retrieved. Settled rows are filtered in SQL and never parsed. */
-  loadOpen(): RecordData[] {
-    return this.data.read(`SELECT record_json FROM action_executions WHERE bot_id = ?
-      AND (json_type(record_json, '$.terminal') IS NOT 'object'
-        OR COALESCE(json_type(record_json, '$.resultRetrieved'), json_type(record_json, '$.acknowledged'), 'false') IN ('false', 'null'))
-      ORDER BY rowid`, this.botId).map((row) => parseExecutionRecord(row.record_json));
+  async findBySubmission(submissionId: string): Promise<ExecutionRecord | undefined> {
+    return this.#find({ kind: "submission", id: submissionId });
   }
-  findByAction(actionId: string): RecordData | undefined {
-    const row = this.data.read("SELECT record_json FROM action_executions WHERE bot_id = ? AND action_id = ?", this.botId, actionId)[0];
-    return row ? parseExecutionRecord(row.record_json) : undefined;
+  async write(records: readonly ExecutionRecord[]): Promise<void> {
+    await this.data.run(writeExecutionsOp, {
+      botId: this.botId,
+      records: records.map((record) => ({ actionId: record.actionId, submissionId: record.submissionId, json: JSON.stringify(record) })),
+    });
   }
-  findBySubmission(submissionId: string): RecordData | undefined {
-    const row = this.data.read("SELECT record_json FROM action_executions WHERE bot_id = ? AND submission_id = ?", this.botId, submissionId)[0];
-    return row ? parseExecutionRecord(row.record_json) : undefined;
-  }
-  write(records: readonly RecordData[]): void {
-    this.data.transaction((db) => {
-      const put = db.prepare(`INSERT INTO action_executions VALUES (?, ?, ?, ?)
-        ON CONFLICT(bot_id, action_id) DO UPDATE SET record_json = excluded.record_json`);
-      for (const record of records) put.run(this.botId, record.actionId, record.submissionId, JSON.stringify(record));
-    }, { name: "persist-action-execution" });
+  async #find(key: { kind: "action" | "submission"; id: string }): Promise<ExecutionRecord | undefined> {
+    const json = await this.data.run(findExecutionOp, { botId: this.botId, key });
+    return json === null ? undefined : parseExecutionRecord(json);
   }
 }
 
-/** A row left unsettled by a previous runtime: its world effects are unknown and it is never replayed. */
-function interruptedTerminal(record: RecordData): { output: Output } {
+/**
+ * Rows still open at a start: not settled, or settled with a result nobody retrieved. Read once, before the runtime
+ * starts; a failure here stops the start.
+ */
+export async function openExecutionRecords(data: SqlBotData, botId: string): Promise<ExecutionRecord[]> {
+  const rows = await data.run(loadOpenExecutionsOp, { botId });
+  return rows.map((json) => parseExecutionRecord(json));
+}
+
+/** The cause a row left open by a previous runtime is settled with at a start. */
+const PREVIOUS_RUNTIME_CAUSE = "Previous runtime ended before recording settlement. World effects are unknown; execution was not replayed.";
+/** The cause an open row read back from the store is settled with: its admission was written, its answer was lost. */
+const STORE_LOST_ANSWER_CAUSE = "The store lost this action's answer while it was admitted; it does not run. World effects are unknown; execution was not replayed.";
+
+/** An open row's terminal: its world effects are unknown and it is never replayed. `cause` is the sentence after the tag. */
+function interruptedTerminal(record: ExecutionRecord, cause: string): { output: Output } {
   const last = record.checkpoint?.progress;
   return {
     output: {
       action: record.action, durationMs: last?.elapsedMs ?? 0,
-      result: { kind: "runtime_failure", status: "failed", error: "[RUNTIME_INTERRUPTED] Previous runtime ended before recording settlement. World effects are unknown; execution was not replayed." },
+      result: { kind: "runtime_failure", status: "failed", error: `[RUNTIME_INTERRUPTED] ${cause}` },
       ...(last ? { progress: { ...last, state: "settled",
         positionAgeMs: last.positionSampledAt ? Math.max(0, Date.now() - Date.parse(last.positionSampledAt)) : null,
         movementCoverage: { complete: false, discontinuities: [...last.movementCoverage.discontinuities, "runtime_interrupted"] } } } : {}),
@@ -141,56 +161,71 @@ export class AsyncActions {
   constructor(
     readonly runner: ActionRunner,
     private readonly run: ActionRunner["run"],
-    private readonly store?: Pick<ExecutionStore, "loadOpen" | "findByAction" | "findBySubmission" | "write">,
+    private readonly store?: Pick<ExecutionStore, "findByAction" | "findBySubmission" | "write">,
+    openRecords: readonly ExecutionRecord[] = [],
   ) {
-    for (const record of store?.loadOpen() ?? []) {
-      if (!record.terminal) {
-        record.terminal = interruptedTerminal(record);
-        store?.write([record]);
-      }
+    for (const loaded of openRecords) {
+      const interrupted = !loaded.terminal;
+      const record = interrupted ? { ...loaded, terminal: interruptedTerminal(loaded, PREVIOUS_RUNTIME_CAUSE) } : loaded;
       const retained = execution(record);
       this.#records.set(record.actionId, retained);
       this.#submissions.set(record.submissionId, retained);
+      if (interrupted) {
+        retained.dirty = true;
+        void this.#persist(retained);
+      }
     }
   }
 
-  submit(action: Action, input: unknown, metadata: SubmissionMetadata, requestId: number, rationale: string | null = null): Acceptance | Refusal {
+  async submit(action: Action, input: unknown, metadata: SubmissionMetadata, requestId: number, rationale: string | null = null): Promise<Acceptance | Refusal> {
     let parsed: unknown;
     try { parsed = action.parse(input); }
     catch (error) { return refused("INVALID_ARGUMENTS", reason(error)); }
-    const previous = this.#findBySubmission(metadata.submission_id);
+    // Memory first. A store read is awaited only on a memory miss, and the memory is read again after it: a concurrent
+    // submit that claimed this submission_id meanwhile is the one this submit answers for.
+    let previous: Execution | Refusal | undefined = this.#submissions.get(metadata.submission_id);
+    if (!previous) {
+      const stored = await this.#storedBySubmission(metadata.submission_id);
+      previous = this.#submissions.get(metadata.submission_id) ?? stored;
+    }
     if (previous && "state" in previous) return previous;
     if (previous) {
+      const failed = await previous.admission;
+      if (failed) return failed;
       return previous.record.action === action.name && isDeepStrictEqual(previous.record.arguments, parsed)
         ? this.#acceptance(previous.record)
         : refused("SUBMISSION_CONFLICT", "This submission_id already identifies different action arguments.");
     }
     const refusal = this.#admissionRefusal();
     if (refusal) return refusal;
-    const record: RecordData = {
+    // Claim the runner and the id synchronously, before any further await, then start the action at once.
+    const record: ExecutionRecord = {
       actionId: randomUUID(), submissionId: metadata.submission_id, action: action.name,
       arguments: structuredClone(parsed), admittedAt: new Date().toISOString(), requestId, rationale,
       resultRetrieved: false, checkpoint: null, terminal: null,
     };
-    try { this.store?.write([record]); }
-    catch (error) { return refused("ADMISSION_STORAGE_FAILED", reason(error)); }
-    const admitted = execution(record);
+    const admitted = execution(record, false);
     this.#records.set(record.actionId, admitted);
     this.#submissions.set(record.submissionId, admitted);
     this.#active = admitted;
-    // Calling run synchronously reserves the physical runner before another admission can interleave.
-    const outcome = this.run(action, input, undefined, requestId, record.actionId);
+    // One synchronous stretch, no await: the admission row is issued first, then the run starts. Once the store has its
+    // own thread, the row survives a main thread that stalls in the action's first stretch, and the next start
+    // reads it as RUNTIME_INTERRUPTED; calling run synchronously also reserves the physical runner before another
+    // admission can interleave. A failed write withdraws the execution and cancels that run.
+    admitted.admission = this.#admit(admitted);
+    const outcome = this.#start(action, input, requestId, record.actionId);
+    admitted.physicalEnd = outcome.then(() => undefined, () => undefined);
     record.checkpoint = this.#live(admitted);
-    admitted.dirty = true;
-    this.#persist(admitted);
     this.#startCheckpoints(admitted);
     void this.#settleWhenDone(admitted, action, outcome);
+    const failed = await admitted.admission;
+    if (failed) return failed;
     return this.#acceptance(record);
   }
 
   async wait(actionId: string, timeoutMs: number, signal?: AbortSignal): Promise<WaitOutcome> {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 120000) return refused("INVALID_ARGUMENTS", "timeout_ms must be an integer from 0 to 120000.");
-    const retained = this.#findByAction(actionId, "Retry wait_for_action");
+    const retained = this.#records.get(actionId) ?? await this.#storedByAction(actionId, "Retry wait_for_action");
     if (!retained) return refused("ACTION_NOT_FOUND", "No execution with this action ID exists for this bot.");
     if ("state" in retained) return retained;
     signal?.throwIfAborted();
@@ -199,9 +234,9 @@ export class AsyncActions {
     signal?.throwIfAborted();
     const terminal = retained.record.terminal;
     if (terminal) {
-      if (!this.#persist(retained)) return { state: "storage_failed", actionId, error: retained.persistenceError!, output: structuredClone(terminal.output) };
+      if (!(await this.#persist(retained))) return { state: "storage_failed", actionId, error: retained.persistenceError!, output: structuredClone(terminal.output) };
       if (!retained.record.resultRetrieved) {
-        try { this.store?.write([{ ...retained.record, resultRetrieved: true }]); }
+        try { await this.store?.write([{ ...retained.record, resultRetrieved: true }]); }
         catch (error) {
           retained.persistenceError = reason(error);
           return { state: "storage_failed", actionId, error: retained.persistenceError, output: structuredClone(terminal.output) };
@@ -212,6 +247,7 @@ export class AsyncActions {
       this.#keepRecent(retained);
       return { state: "settled", wakeReason: "settled", actionId, output: structuredClone(terminal.output) };
     }
+    if (retained.withdrawal) return { ...retained.withdrawal };
     const after = this.#live(retained);
     if (!before || !after) return refused("PROGRESS_UNAVAILABLE", "Execution is admitted but its initial progress snapshot is unavailable.");
     return {
@@ -220,8 +256,8 @@ export class AsyncActions {
     };
   }
 
-  cancel(actionId: string, reason: string) {
-    const retained = this.#findByAction(actionId, "Retry cancel_action");
+  async cancel(actionId: string, reason: string) {
+    const retained = this.#records.get(actionId) ?? await this.#storedByAction(actionId, "Retry cancel_action");
     if (!retained) return refused("ACTION_NOT_FOUND", "No execution with this action ID exists for this bot.");
     if ("state" in retained) return retained;
     if (retained.record.terminal) return { state: "settled" as const, actionId };
@@ -252,11 +288,43 @@ export class AsyncActions {
     };
     return null;
   }
+  /** Starts the run. A run that throws in its first stretch is a failed run: the execution settles with that failure. */
+  #start(action: Action, input: unknown, requestId: number, actionId: string): ReturnType<ActionRunner["run"]> {
+    try { return this.run(action, input, undefined, requestId, actionId); }
+    catch (error) { return Promise.reject(error) as ReturnType<ActionRunner["run"]>; }
+  }
+  /** Writes the admission row. The write is issued at once, in call order with the store's other calls. */
+  #admit(admitted: Execution): Promise<Refusal | null> {
+    const write = (async () => { await this.store?.write([admitted.record]); })();
+    return write.then(
+      () => { admitted.recorded = true; return null; },
+      (error: unknown) => {
+        const failure = this.#withdraw(admitted, reason(error));
+        return admitted.physicalEnd.then(() => failure);
+      },
+    );
+  }
+  /** A failed admission forgets the execution, cancels its run and answers with the refusal. */
+  #withdraw(admitted: Execution, cause: string): Refusal {
+    this.#records.delete(admitted.record.actionId);
+    if (this.#submissions.get(admitted.record.submissionId) === admitted) this.#submissions.delete(admitted.record.submissionId);
+    if (this.#active === admitted) this.#release();
+    // Id-guarded: a run already over, or a later run, is never cancelled, and a reflex that took the body is never aborted (T13).
+    this.runner.cancelRequest(admitted.record.actionId, `The action was not admitted: ${cause}`);
+    admitted.withdrawal = refused("ADMISSION_STORAGE_FAILED", `The action started before its admission was stored (${cause}); the world may have changed. Check view_status before retrying with the same submission_id.`);
+    return admitted.withdrawal;
+  }
+  #release(): void {
+    if (this.#checkpointTimer) clearInterval(this.#checkpointTimer);
+    this.#checkpointTimer = null;
+    this.#active = null;
+  }
   #startCheckpoints(admitted: Execution): void {
     this.#checkpointTimer = setInterval(() => {
+      if (!admitted.recorded) return;
       admitted.record.checkpoint = this.#live(admitted);
       admitted.dirty = true;
-      this.#persist(admitted);
+      void this.#persist(admitted);
     }, 5000);
     this.#checkpointTimer.unref();
   }
@@ -266,17 +334,22 @@ export class AsyncActions {
     try { output = action.outputSchema.parse(await outcome); }
     catch (error) { output = this.#failedOutput(action, "EXECUTION_FAILED", error); }
     try {
-      try { admitted.record.terminal = { output: storableOutput(output) }; }
-      catch (error) { admitted.record.terminal = { output: this.#failedOutput(action, "EXECUTION_OUTPUT_UNSTORABLE", error) }; }
-      admitted.dirty = true;
-      this.#persist(admitted);
+      // A withdrawn execution never gets a terminal state, so it never writes one.
+      if ((await admitted.admission) === null) {
+        try { admitted.record.terminal = { output: storableOutput(output) }; }
+        catch (error) { admitted.record.terminal = { output: this.#failedOutput(action, "EXECUTION_OUTPUT_UNSTORABLE", error) }; }
+        admitted.dirty = true;
+      }
     } finally {
-      if (this.#checkpointTimer) clearInterval(this.#checkpointTimer);
-      this.#checkpointTimer = null;
-      this.#active = null;
+      // Body and waiters are released first: a slow or wedged terminal write never holds them. The admission write is
+      // awaited above on purpose (the acceptance waits for its commit, spec D2); a lost store worker rejects it.
+      if (this.#active === admitted) this.#release();
       admitted.settle();
       this.#notifyWaiters(admitted);
     }
+    // Issues the terminal write at once: the store is one first-in first-out queue, so it lands after a checkpoint write
+    // in flight. A wait waits for it.
+    if (admitted.dirty) void this.#write(admitted);
   }
   #failedOutput(action: Action, code: string, cause: unknown): Output {
     return { action: action.name, durationMs: this.runner.progress()?.elapsedMs ?? 0,
@@ -308,29 +381,33 @@ export class AsyncActions {
       if (signal?.aborted) abort();
     });
   }
-  #findByAction(actionId: string, retry: string): Execution | Refusal | undefined {
-    const cached = this.#records.get(actionId);
-    if (cached) return cached;
+  async #storedByAction(actionId: string, retry: string): Promise<Execution | Refusal | undefined> {
     try {
-      const record = this.store?.findByAction(actionId);
+      const record = await this.store?.findByAction(actionId);
       return record ? this.#cacheStored(record) : undefined;
     } catch (error) { return lookupFailed(error, retry); }
   }
-  #findBySubmission(submissionId: string): Execution | Refusal | undefined {
-    const cached = this.#submissions.get(submissionId);
-    if (cached) return cached;
+  async #storedBySubmission(submissionId: string): Promise<Execution | Refusal | undefined> {
     try {
-      const record = this.store?.findBySubmission(submissionId);
+      const record = await this.store?.findBySubmission(submissionId);
       return record ? this.#cacheStored(record) : undefined;
     } catch (error) { return lookupFailed(error, "Retry the same submission"); }
   }
-  /** A settled execution read back from the store re-enters memory as the most recent one. */
-  #cacheStored(record: RecordData): Execution {
+  /**
+   * A row read back from the store re-enters memory; a retrieved one counts as the most recently used. A row with no
+   * terminal is no running execution: it is settled as interrupted here, and that terminal is written without waiting.
+   */
+  #cacheStored(record: ExecutionRecord): Execution {
     const cached = this.#records.get(record.actionId);
     if (cached) return cached;
-    const stored = execution(record);
+    const open = !record.terminal;
+    const stored = execution(open ? { ...record, terminal: interruptedTerminal(record, STORE_LOST_ANSWER_CAUSE) } : record);
     this.#records.set(record.actionId, stored);
     this.#submissions.set(record.submissionId, stored);
+    if (open) {
+      stored.dirty = true;
+      void this.#persist(stored);
+    }
     this.#keepRecent(stored);
     return stored;
   }
@@ -347,7 +424,7 @@ export class AsyncActions {
       if (evicted) this.#submissions.delete(evicted.record.submissionId);
     }
   }
-  #acceptance(record: RecordData): Acceptance {
+  #acceptance(record: ExecutionRecord): Acceptance {
     return { state: "accepted", actionId: record.actionId, action: record.action, admittedAt: record.admittedAt };
   }
   #live(retained: Execution): LiveProgress | null {
@@ -357,9 +434,22 @@ export class AsyncActions {
     });
     return retained.record.checkpoint ? structuredClone(retained.record.checkpoint) : null;
   }
-  #persist(retained: Execution): boolean {
+  /**
+   * Writes the record when it changed. A write already in flight is waited for first, so a caller never answers before
+   * the row it depends on is stored. Never rejects: a failure is kept on the execution and reported by the caller.
+   */
+  async #persist(retained: Execution): Promise<boolean> {
+    if (retained.writing) await retained.writing.then(() => undefined, () => undefined);
+    return this.#write(retained);
+  }
+  /** Issues the write now, without waiting for one in flight: the store's queue keeps the order. */
+  async #write(retained: Execution): Promise<boolean> {
     if (!retained.dirty) return true;
-    try { this.store?.write([retained.record]); retained.dirty = false; retained.persistenceError = null; return true; }
-    catch (error) { retained.persistenceError = reason(error); return false; }
+    retained.dirty = false;
+    const write = (async () => { await this.store?.write([retained.record]); })();
+    retained.writing = write;
+    try { await write; retained.persistenceError = null; return true; }
+    catch (error) { retained.dirty = true; retained.persistenceError = reason(error); return false; }
+    finally { if (retained.writing === write) retained.writing = null; }
   }
 }

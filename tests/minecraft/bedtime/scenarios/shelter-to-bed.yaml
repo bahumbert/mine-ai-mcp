@@ -20,7 +20,6 @@ players:
     pos: [0.5, -59, 0.5]
     op: true
     inventory:
-      - { item: red_bed, count: 1 }
       - { item: dirt, count: 4 }
 goal:
   kind: all

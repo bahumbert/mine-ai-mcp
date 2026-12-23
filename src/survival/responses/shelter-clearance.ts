@@ -1,6 +1,6 @@
 // Safe excavation of an obstructed wall within the hide's remaining construction budget.
 import type { Vec3 } from "vec3";
-import { createMovements, nativeDigTicks, selectHarvestTool } from "../../navigation/index.js";
+import { createEscapeMovements, nativeDigTicks, selectHarvestTool } from "../../navigation/index.js";
 import { monotonicNow } from "../../utils/index.js";
 import { MS_PER_ON_TIME_TICK } from "../../world/world-age.js";
 import type { ShelterBuild } from "./shelter-build.js";
@@ -25,7 +25,7 @@ export async function clearShelterCell(build: ShelterBuild, cell: Vec3, signal: 
       `${(diggingMs / 1000).toFixed(1)} s including the server answer. ` +
       "Use a faster tool or another shelter cell.";
   const result = await navigation.breakBlockInPlace({
-    position: cell, movements: createMovements(bot, { allowDigging: true, scaffolding: false }), signal,
+    position: cell, movements: createEscapeMovements(bot, { allowDigging: true, scaffolding: false }), signal,
   });
   signal.throwIfAborted();
   return result.status === "broken" ? "cleared" : result.reason;

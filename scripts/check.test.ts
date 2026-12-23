@@ -2,7 +2,9 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkRun, gitProgram, importerReport, importerTestCommand, missingGitMessage, nothingCheckedRefusal, parseCheckArgs, runAllInSlot, siblingTests, suiteTestCommand, suiteTestPaths, suiteTestRoots, typecheckPlan } from "./check.js";
+import { checkRun, gitProgram, importerReport, importerTestCommand, missingGitMessage, nothingCheckedRefusal, nothingToCheckLine, parseCheckArgs, quickCommands, runAllInSlot, siblingTests, suiteTestCommand, suiteTestPaths, suiteTestRoots, typecheckPlan } from "./check.js";
+import { WIDE_SLOT } from "./check-wide.js";
+import { needsSlot, TEST_FAST_SLOT } from "./test-fast-slot.js";
 import { dataReadReport, malformedReport, planDataReads, unmatchedReport } from "./data-readers.js";
 import { aliasesFromPackageJson, buildReverseGraph, IMPORTER_DEPTH, IMPORTER_TEST_CAP, testsReachedBy } from "./import-graph.js";
 import { DEFAULT_TEST_TIMEOUT_MS } from "./test-limit.js";
@@ -30,11 +32,40 @@ test("missing git.exe gives a clear message, not an empty change list", () => {
   expect(missingGitMessage("git.exe")).toContain("Windows gitdir");
 });
 
-test("check arguments: a base, --depth, both, none", () => {
-  expect(parseCheckArgs([])).toEqual({ base: undefined, depth: IMPORTER_DEPTH });
-  expect(parseCheckArgs(["origin/main"])).toEqual({ base: "origin/main", depth: IMPORTER_DEPTH });
-  expect(parseCheckArgs(["--depth", "0"])).toEqual({ base: undefined, depth: 0 });
-  expect(parseCheckArgs(["HEAD~1", "--depth", "3"])).toEqual({ base: "HEAD~1", depth: 3 });
+test("check arguments: a base, --depth, --wide before or after the base, and any other --x is refused by name", () => {
+  expect(parseCheckArgs([])).toEqual({ base: undefined, depth: IMPORTER_DEPTH, wide: false });
+  expect(parseCheckArgs(["origin/main"])).toEqual({ base: "origin/main", depth: IMPORTER_DEPTH, wide: false });
+  expect(parseCheckArgs(["--depth", "0"])).toEqual({ base: undefined, depth: 0, wide: false });
+  expect(parseCheckArgs(["HEAD~1", "--depth", "3"])).toEqual({ base: "HEAD~1", depth: 3, wide: false });
+  expect(parseCheckArgs(["--wide"])).toEqual({ base: undefined, depth: IMPORTER_DEPTH, wide: true });
+  expect(parseCheckArgs(["--wide", "origin/main"])).toEqual({ base: "origin/main", depth: IMPORTER_DEPTH, wide: true });
+  expect(parseCheckArgs(["origin/main", "--wide"])).toEqual({ base: "origin/main", depth: IMPORTER_DEPTH, wide: true });
+  expect(() => parseCheckArgs(["--wid"])).toThrow("--wid");
+  expect(() => parseCheckArgs(["origin/main", "--coverage"])).toThrow("--coverage");
+});
+
+test("a check of nothing names it: a base at HEAD prints NOTHING CHECKED, no base or another merge base keeps the old line", () => {
+  expect(nothingToCheckLine("origin/main", "abc123", "abc123", 0)).toBe("check: origin/main is at HEAD and nothing is uncommitted: NOTHING CHECKED");
+  expect(nothingToCheckLine("origin/main", "abc123", "def456", 0)).toBe("check: no changed TypeScript file");
+  expect(nothingToCheckLine(undefined, "abc123", "abc123", 0)).toBe("check: no changed TypeScript file");
+  expect(nothingToCheckLine("origin/main", "abc123", "abc123", 1)).toBeUndefined();
+});
+
+test("the quick path's commands: the typechecks as bun run --silent, then one bun test over the selected files; none when nothing is selected", () => {
+  const selection = { typechecks: [{ script: "typecheck", reason: "changed" }], tests: ["src/a.test.ts", "src/b.serial.test.ts"] };
+  expect(quickCommands(selection)).toEqual([
+    ["bun", "run", "--silent", "typecheck"],
+    ["bun", "test", "--timeout", String(DEFAULT_TEST_TIMEOUT_MS), "./src/a.test.ts", "./src/b.serial.test.ts"],
+  ]);
+  expect(quickCommands({ typechecks: [], tests: [] })).toEqual([]);
+});
+
+test("needsSlot: the wide run and bun run test each skip the slot only when their own holder variable is 1", () => {
+  expect(needsSlot(true, { MINE_AI_TEST_SLOT_HELD: "1" }, WIDE_SLOT)).toBe(true);
+  expect(needsSlot(true, { MINE_AI_CHECK_WIDE_HELD: "1" }, WIDE_SLOT)).toBe(false);
+  expect(needsSlot(true, { MINE_AI_TEST_SLOT_HELD: "1" })).toBe(false);
+  expect(needsSlot(true, { MINE_AI_CHECK_WIDE_HELD: "1" }, TEST_FAST_SLOT)).toBe(true);
+  expect(needsSlot(false, {}, WIDE_SLOT)).toBe(false);
 });
 
 test("a --depth that is not a whole number is refused", () => {
@@ -320,6 +351,7 @@ test("--all waits while a named run holds the slot, runs its queued command once
   let suiteRuns = 0;
   const run = runAllInSlot({
     slot: true,
+    names: TEST_FAST_SLOT,
     env: { PATH: process.env.PATH },
     lock,
     say: (line) => {
@@ -367,6 +399,30 @@ test("bun run test prints the named holder and waits: no typecheck or suite line
   expect(text).not.toContain("$ bun run");
 });
 
+test("--wide waits for the unit slot under its own name, even when bun run test's holder variable is set", async () => {
+  const lock = slotLockFile();
+  const holder = await holdSlot(lock);
+  writeNamedHolder(lock, holder.pid);
+  const lines: string[] = [];
+  const { promise: waiting, resolve: sawWaiting } = Promise.withResolvers<void>();
+  const run = runAllInSlot({
+    slot: true,
+    names: WIDE_SLOT,
+    env: { PATH: process.env.PATH, MINE_AI_TEST_SLOT_HELD: "1" },
+    lock,
+    say: (line) => {
+      lines.push(line);
+      sawWaiting();
+    },
+    queued: ["sh", "-c", "exit 4"],
+    here: () => 7,
+  });
+  await waiting;
+  holder.stop();
+  expect(await run).toBe(4);
+  expect(lines).toEqual([`check --wide: waiting for the unit slot, held by pid ${holder.pid}, /work/holder, since 2026-11-18T09:00:00.000Z`]);
+});
+
 const SLOT_BYPASSES: { name: string; options: { slot: boolean; env: NodeJS.ProcessEnv } }[] = [
   { name: "--no-slot", options: { slot: false, env: { PATH: process.env.PATH } } },
   { name: "MINE_AI_TEST_SLOT_HELD=1 (no nested lock)", options: { slot: true, env: { PATH: process.env.PATH, MINE_AI_TEST_SLOT_HELD: "1" } } },
@@ -377,7 +433,7 @@ for (const { name, options } of SLOT_BYPASSES) {
     const holder = await holdSlot(lock);
     writeNamedHolder(lock, holder.pid);
     const lines: string[] = [];
-    const code = await runAllInSlot({ ...options, lock, say: (line) => lines.push(line), queued: ["sh", "-c", "exit 4"], here: () => 7 });
+    const code = await runAllInSlot({ ...options, names: TEST_FAST_SLOT, lock, say: (line) => lines.push(line), queued: ["sh", "-c", "exit 4"], here: () => 7 });
     expect(code).toBe(7);
     expect(lines).toEqual([]);
     expect(Bun.spawnSync(["flock", "--nonblock", "--conflict-exit-code", "75", lock, "true"]).exitCode).toBe(75);
@@ -413,9 +469,11 @@ function nothingCheckedRepo(): string {
   gitIn(root, ["commit", "-q", "-m", "first"]);
   return root;
 }
-/** Runs check.ts with the given arguments in a temp repository, with the clean environment. */
+/** Runs check.ts with the given arguments in a temp repository, with the clean environment and a `--wide` slot of its own: never the machine's. */
 function runCheck(root: string, args: string[]) {
-  return Bun.spawnSync([process.execPath, join(import.meta.dir, "check.ts"), ...args], { cwd: root, env: CLEAN_ENV, stdout: "pipe", stderr: "pipe" });
+  const lockDir = mkdtempSync(join(tmpdir(), "check-nothing-lock-"));
+  nothingRoots.push(lockDir);
+  return Bun.spawnSync([process.execPath, join(import.meta.dir, "check.ts"), ...args], { cwd: root, env: { ...CLEAN_ENV, MINE_AI_CHECK_WIDE_LOCK: join(lockDir, "wide.lock") }, stdout: "pipe", stderr: "pipe" });
 }
 
 test("nothingCheckedRefusal refuses only a clean tree on a HEAD base", () => {
@@ -432,7 +490,7 @@ afterAll(() => {
 
 test("check.ts refuses a check of nothing", () => {
   const root = nothingCheckedRepo();
-  for (const args of [[], ["HEAD"]]) {
+  for (const args of [[], ["HEAD"], ["--wide"], ["HEAD", "--wide"]]) {
     const result = runCheck(root, args);
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain("NOTHING CHECKED");

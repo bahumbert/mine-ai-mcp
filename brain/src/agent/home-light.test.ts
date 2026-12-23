@@ -9,7 +9,8 @@ import { planTemplate } from "../building/plan.ts";
 import { classicTemplate, type ClassicSize } from "../building/templates.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { McpBotRuntime, type BotSnapshot, type CarriedStack, type CraftingNeeds, type Position, type ToolClient } from "../runtime-client.ts";
+import { McpBotRuntime, type BotSnapshot, type CarriedStack, type CraftingNeeds, type Position, type ProtectedArea, type ToolClient } from "../runtime-client.ts";
+import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { houseBox } from "../building/house-site.ts";
 import { roomBox, roomCells } from "../skills/light-plan.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
@@ -146,6 +147,52 @@ test("range: a door 48 blocks away (horizontal) is read, 49 is not and keeps the
   const none = rig(torches(12), { home: null });
   await none.refresh();
   assert.equal(none.memory.homeLight(), null, "no home record");
+});
+
+/** The test home's land: its home plot on the door (region 1) and a pen plot of the same land at (0, 64, -40) (region 2). */
+function landRows(): ProtectedArea[] {
+  const row = (regionId: number, kind: PlotKind, centre: Position, landId: number | null): ProtectedArea => {
+    const box = plotBox(kind, centre);
+    return { regionId, label: kind, owner: "Ayla", min: box.min, max: box.max, plot: { kind, centre }, landId, dimension: "overworld" };
+  };
+  return [row(1, "home", DOOR, null), row(2, "pen", at(0, 64, -40), 1)];
+}
+
+test("area: a home with land plots reads the area from the land's reach, 60 blocks from the door and 20 from a plot; the room is not read there (plan 2026-12-22-level6-leftovers-brain Task 7)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const lights = rig();
+  lights.memory.areas.push(...landRows());
+  lights.lightRoom();
+  await lights.refresh();
+  assert.deepEqual(lights.reads(), { interior: 1, area: 1 }, "at the door: the lit room and its area");
+  await clockTo(clock, HOME_AREA_READ_MS);
+  await lights.refresh({ position: at(0, 64, -60) });
+  assert.deepEqual(lights.reads(), { interior: 1, area: 2 }, "60 blocks from the door, 13 from the pen plot's box: the area again, the room not");
+  assert.equal(lights.memory.lightBlockKept(1), "torch", "the uncovered area is kept from the land's reach");
+  await clockTo(clock, HOME_AREA_READ_MS * 2);
+  await lights.refresh({ position: at(0, 64, -95) });
+  assert.deepEqual(lights.reads(), { interior: 1, area: 3 }, "48 blocks from the pen plot's box: read");
+  await clockTo(clock, HOME_AREA_READ_MS * 3);
+  await lights.refresh({ position: at(0, 64, -96) });
+  assert.deepEqual(lights.reads(), { interior: 1, area: 3 }, "49 blocks from the pen plot's box: not read");
+  assert.equal(lights.memory.lightBlockKept(1), null, "beyond the land's reach: nothing kept");
+  await lights.refresh({ position: at(0, 64, -60), dimension: "the_nether" });
+  assert.deepEqual(lights.reads(), { interior: 1, area: 3 }, "another dimension: the land is not read");
+  assert.equal(lights.memory.lightBlockKept(1), null, "another dimension: nothing kept");
+});
+
+test("area: a dark room at the door is not read from the land: no area read, and no block kept away from the door (plan 2026-12-22-level6-leftovers-brain Task 7)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const lights = rig();
+  lights.memory.areas.push(...landRows());
+  await lights.refresh();
+  assert.deepEqual(lights.reads(), { interior: 1, area: 0 }, "at the door: the dark room is read, no area");
+  await clockTo(clock, HOME_AREA_READ_MS);
+  await lights.refresh({ position: at(0, 64, -60) });
+  assert.deepEqual(lights.reads(), { interior: 1, area: 0 }, "60 blocks from the door: no area read while the room is dark");
+  assert.equal(lights.memory.lightBlockKept(1), null, "away from the door: nothing kept");
 });
 
 test("a failed box read or one with unloaded cells keeps the last result and is logged once per streak", async () => {
@@ -301,7 +348,7 @@ test("one area read of a small house with no other area costs the counted number
 const AREA_READ_VIEW_BLOCKS = 18;
 
 function caringSource(runtime: FakeRuntime, memory: AgentMemory) {
-  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined };
+  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "self" };
 }
 
 test("caringFor gives the light need once the home is read: the inside line, then the area line after a lit room", async () => {
