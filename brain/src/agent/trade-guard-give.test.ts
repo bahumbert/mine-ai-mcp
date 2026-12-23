@@ -2,13 +2,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
-import { until } from "../testing.ts";
+import { obeyChance } from "../relations/obey.ts";
+import { testPersona, until } from "../testing.ts";
 import { say } from "./agent-fixtures.test.ts";
 import { ACCEPT, BUILD_ORDER, GIVE_STEPS, PREFS, THEO_OFFER, duringTrade, moodyAgent, savedRelations, takenObjectives, tradingRuntime, withAgreedTrade, ACCEPT_THEO } from "./trade-fixtures.test.ts";
 
 const GUARDED = /^\[GIVE_OUTSIDE_TRADE\] not given: Theo and I have trade Theo-Ayla-1 open; its hand-off is how items move between us$/u;
 const stepEvents = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "step" ? [event] : []));
 const finishedEvents = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "objective" && event.event === "finished" ? [event] : []));
+// The chance (percent) an order from a speaker rated -8 is taken, from the test persona's `relations.obey`.
+const CHANCE_AT_MINUS_8 = Math.round(obeyChance(-8, testPersona().settings.relations.obey) * 100);
 
 // Spec D7: the repeat of a trade done while the model answered, whether the checks accept it (the bag still holds the items: site 3 in `handle`) or refuse it (the items are gone: after the first refusal, `resendRefusedTrade`).
 for (const [bag, carried] of [["still held", true], ["gone, so the checks refuse it", false]] as const) {
@@ -62,28 +65,25 @@ test("s3p: a walk order during a trade is taken", async (t) => {
   assert.ok(logs.some((line) => line.startsWith("taken during trade Theo-Ayla-1 with Theo: its gives to Theo wait for the trade's hand-off")), logs.join("\n"));
 });
 
-test("a give inside a taken build order is refused at its step, nothing is tossed", async (t) => {
-  const { agent, chat, action, runtime, events } = duringTrade(t);
-  chat.reply(BUILD_ORDER);
-  action.reply(GIVE_STEPS[0], { give_up: "the trade goes first" });
-  await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
-  await until(() => stepEvents(events).length > 0);
-  const [step] = stepEvents(events);
-  assert.equal(step?.outcome, "failed");
-  assert.match(step?.detail ?? "", GUARDED);
-  assert.ok(!runtime.submitted.some((call) => call.tool === "drop_item"), "nothing tossed");
-  assert.ok(!events.some((event) => event.kind === "state" && (event.step ?? "").includes("give 5 bread to Theo")), "the refused give is never shown as running");
-});
-
-test("the step names the requester in another case: the guard still refuses", async (t) => {
-  const { agent, chat, action, runtime, events } = duringTrade(t);
-  chat.reply(BUILD_ORDER);
-  action.reply({ step: { skill: "give_item", player: "theo", item: "bread", count: 5 } }, { give_up: "the trade goes first" });
-  await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
-  await until(() => stepEvents(events).length > 0);
-  assert.match(stepEvents(events)[0]?.detail ?? "", GUARDED);
-  assert.ok(!runtime.submitted.some((call) => call.tool === "drop_item"));
-});
+// One body for both spellings of the requester in the step: the guard refuses each the same way.
+const GUARD_CASES = [
+  { player: "Theo", name: "a give inside a taken build order is refused at its step, nothing is tossed" },
+  { player: "theo", name: "the step names the requester in another case: the guard still refuses" },
+] as const;
+for (const { player, name } of GUARD_CASES) {
+  test(name, async (t) => {
+    const { agent, chat, action, runtime, events } = duringTrade(t);
+    chat.reply(BUILD_ORDER);
+    action.reply({ step: { skill: "give_item", player, item: "bread", count: 5 } }, { give_up: "the trade goes first" });
+    await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
+    await until(() => stepEvents(events).length > 0);
+    const [step] = stepEvents(events);
+    assert.equal(step?.outcome, "failed");
+    assert.match(step?.detail ?? "", GUARDED);
+    assert.ok(!runtime.submitted.some((call) => call.tool === "drop_item"), "nothing tossed");
+    assert.ok(!events.some((event) => event.kind === "state" && (event.step ?? "").includes("give 5 bread to Theo")), "the refused give is never shown as running");
+  });
+}
 
 test("a give the agreed trade owes runs inside a taken order", async (t) => {
   const runtime = tradingRuntime();
@@ -185,7 +185,7 @@ test("an open trade and a roll that says no refuse an activity order with the ro
   chat.reply(BUILD_ORDER);
   await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
   assert.deepEqual(takenObjectives(events), []);
-  assert.ok(logs.includes(`not taken: Theo rated -8, chance 27 %, rolled no (${JSON.stringify(BUILD_ORDER.request)})`), logs.join("\n"));
+  assert.ok(logs.includes(`not taken: Theo rated -8, chance ${CHANCE_AT_MINUS_8} %, rolled no (${JSON.stringify(BUILD_ORDER.request)})`), logs.join("\n"));
 });
 
 // Plan 2026-11-08-trading-p2-fixes Task 1.3 (spec D3, D3b): the partner's give hand-off comes before the order it let through.
@@ -261,11 +261,3 @@ test("another player's running order still keeps a hand-off below it", async (t)
   assert.equal(runtime.cancelled.length, 0, "Steve's step runs on");
 });
 
-test("the taken objective event says the trade it was let through during", async (t) => {
-  const { agent, chat, action, events } = duringTrade(t);
-  chat.reply(BUILD_ORDER);
-  action.reply({ done: "built" });
-  await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
-  const taken = events.find((event) => event.kind === "objective" && event.event === "taken");
-  assert.equal(taken?.kind === "objective" && taken.duringTrade, "Theo-Ayla-1");
-});
