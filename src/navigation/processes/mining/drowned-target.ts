@@ -49,6 +49,14 @@ function isDrainStance(world: WorldView, cell: BlockPosition, faceKeys: Readonly
     isSafeSupport(world.blockAt(cell.x, cell.y - 1, cell.z));
 }
 
+/**
+ * Whether a cell is the one directly above the target. Standing there puts the body on the target itself, so it
+ * never drains the target, and a dig from it can never start (the r62g loop, 2026-12-23).
+ */
+export function isDirectlyAbove(cell: BlockPosition, target: BlockPosition): boolean {
+  return cell.x === target.x && cell.y === target.y + 1 && cell.z === target.z;
+}
+
 /** Check replaceability, a usable drain stance and the shared water/lava budget before any route. */
 export function drownedVerdict(
   bot: Bot, world: WorldView, position: BlockPosition, availableBlocks: number, closures: number,
@@ -65,7 +73,7 @@ export function drownedVerdict(
     x: position.x + offset.x, y: position.y + offset.y, z: position.z + offset.z,
   }));
   const faceKeys = new Set(faces.map(cellKey));
-  const wetStances = stances.filter((cell) => !isDrainStance(world, cell, faceKeys));
+  const wetStances = stances.filter((cell) => isDirectlyAbove(cell, position) || !isDrainStance(world, cell, faceKeys));
   if (wetStances.length === stances.length) {
     return { kind: "refused", reason: `${IN_WATER_PREFIX}no dry ground beside it to drain it from` };
   }

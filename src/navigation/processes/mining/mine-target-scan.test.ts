@@ -5,10 +5,13 @@ import { Vec3 } from "vec3";
 import { createFakeBot } from "../../../test-support/fake-bot/index.js";
 import { cellKey } from "../../../utils/index.js";
 import { createMovementPolicy } from "../../movements/policy.js";
-import type { MineRequest } from "./mine-process.js";
+import type { MineBlockTarget, MineRequest } from "./mine-process.js";
 import { scanMineTargets } from "./mine-target-scan.js";
 import { WORKING_OFFSETS } from "./drowned-target.js";
 import { createMovements } from "../../runtime.js";
+import { liveBlockReader } from "../../mineflayer/world.js";
+import { workingCells } from "./mine-target-goal.js";
+import { evaluateMineTarget } from "./target-safety.js";
 
 const asked = new Vec3(2, 64, 0);
 const extra = new Vec3(4, 64, 0);
@@ -227,4 +230,79 @@ test("a scan lists a connected seal once and refreshes it after a world change",
   const opened = scanMineTargets(scene.bot, scene.request, scene.blacklist);
   assert.equal(opened.targets.length, 2);
   assert.deepEqual(opened.sealed, []);
+});
+
+const DRAIN_REFUSAL = "in water: no dry ground beside it to drain it from";
+
+/** Two oak logs floating in a pool's surface layer, two blocks apart, with the body at `body`. */
+function floatingLogsScan(body: Vec3, logs: readonly Vec3[] = [new Vec3(-1, 64, 0), new Vec3(1, 64, 0)]) {
+  const cells: Record<string, string> = {};
+  for (let x = -3; x <= 3; x++)
+    for (let z = -3; z <= 3; z++) {
+      cells[`${x},63,${z}`] = "water";
+      cells[`${x},64,${z}`] = "water";
+    }
+  for (const log of logs) cells[`${log.x},${log.y},${log.z}`] = "oak_log";
+  const scene = createFakeBot({ groundY: null, cells, position: body, carried: { iron_pickaxe: 1, cobblestone: 18 } });
+  // A body whose feet cell holds water floats (the r62g case); one on a log stands.
+  const floats = cells[`${Math.floor(body.x)},${Math.floor(body.y)},${Math.floor(body.z)}`] === "water";
+  Object.assign(scene.bot.entity, { isInWater: floats, onGround: !floats });
+  const movements = createMovements(scene.bot, { requireHarvestTool: true });
+  const world = { blockAt: liveBlockReader(scene.bot), revision: 0, subscribe: () => () => {} };
+  const request: MineRequest = {
+    matches: (block) => block.name === "oak_log",
+    matchingStateIds: new Set([scene.bot.registry.blocksByName.oak_log!.defaultState!]),
+    canMine: (block) => evaluateMineTarget(scene.bot, movements, block, world, 18),
+    collects: () => true,
+    isSatisfied: () => false,
+    observedInventoryGain: () => 0,
+    movements,
+    castSearchRadius: 64,
+    explore: false,
+    maximumBreaks: 4,
+    cast: null,
+    route: async () => ({ status: "completed", elapsedMs: 0 }),
+    breakInPlace: async () => ({ status: "broken" }),
+    placeInto: async () => ({ kind: "failed", error: "No placement needed." }),
+    targetCost: { beginScan() {}, cost: () => 0 },
+  };
+  const blacklist = {
+    blockCells: new Set<string>(), blockStances: new Map<string, ReadonlySet<string>>(),
+    stanceRefusals: new Map<string, string>(), dropEntities: new Set<number>(),
+  };
+  return { movements, scan: () => scanMineTargets(scene.bot, request, blacklist), bot: scene.bot, world: scene.world };
+}
+
+test("two floating logs with no bank are refused whether the body floats beside one or stands on the other", () => {
+  for (const body of [new Vec3(-1.5, 64, 0.5), new Vec3(1.5, 65, 0.5)]) {
+    const result = floatingLogsScan(body).scan();
+    assert.equal(result.targets.length, 0, `body at ${body}`);
+    assert.equal(result.rejections.get(DRAIN_REFUSAL), 2, `body at ${body}`);
+  }
+});
+
+test("touching floating logs drain one from the other, and once one is broken its cell is dry", () => {
+  const floating = floatingLogsScan(new Vec3(-1.5, 64, 0.5), [new Vec3(0, 64, 0), new Vec3(1, 64, 0)]);
+  const before = floating.scan();
+  assert.equal(before.targets.length, 2, "each of two touching logs drains from the other");
+  // The drain places a block into each wet face of (0,64,0) before breaking it; the cell it leaves is dry.
+  for (const [x, y, z] of [[-1, 64, 0], [0, 63, 0], [0, 64, 1], [0, 64, -1]] as const)
+    floating.world.setCell(new Vec3(x, y, z), "cobblestone");
+  floating.world.setCell(new Vec3(0, 64, 0), "air");
+  const after = floating.scan();
+  assert.equal(after.targets.length, 1, "the other log drains from the dry cell left by the first");
+  assert.deepEqual(after.targets[0]?.position, new Vec3(1, 64, 0));
+  assert.equal(after.rejections.get(DRAIN_REFUSAL), undefined);
+});
+
+test("a cell over a target the route may not break is a working cell only while it holds water", () => {
+  const target: MineBlockTarget = { position: new Vec3(2, 64, 0), kind: "block", routeMayBreak: false, excludedStances: new Set() };
+  const cellsOf = (cells: Record<string, string>) => {
+    const { bot } = createFakeBot({ groundY: 63, cells, carried: { iron_pickaxe: 1 } });
+    return workingCells(bot, target, createMovements(bot, { requireHarvestTool: true })).map(cellKey);
+  };
+  const dry = cellsOf({ "2,64,0": "stone" });
+  assert.ok(!dry.includes("2,65,0"), "the dry cell over the target stands on it");
+  assert.ok(dry.includes("1,64,0"), "a dry side cell with headroom still works");
+  assert.ok(cellsOf({ "2,64,0": "stone", "2,65,0": "water" }).includes("2,65,0"), "a submerged target keeps its wet top cell");
 });
