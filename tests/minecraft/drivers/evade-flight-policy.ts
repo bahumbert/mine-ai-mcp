@@ -11,6 +11,8 @@ import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
 export interface FlightPolicyChanges {
   readonly melee?: boolean;
   readonly bow?: boolean;
+  /** False holds every flight off, so a scene can set up its contact first. */
+  readonly retreat?: boolean;
   /** Block distance the evade needs before it counts as separated (the default 36 comes from the policy). */
   readonly evade_safe_range?: number;
 }

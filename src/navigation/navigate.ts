@@ -15,6 +15,7 @@ import type { SupportedWalkGuard } from "./execution/movement-controller.js";
 import type { MovementPolicy } from "./movements/policy.js";
 import type { Navigator } from "./orchestration/navigator.js";
 import type { MovementFailure, NavigationFailure, NavigationOutcome } from "./orchestration/outcome.js";
+import type { RouteCarry } from "./orchestration/route-carry.js";
 import type { BlockPosition } from "./world/world.js";
 import {
   describeCalculationFailure,
@@ -107,6 +108,8 @@ export interface NavigateOptions {
    * of them and still hands back the doors it opens. Absent, the run closes them.
    */
   readonly closeLeftOpen?: false;
+  /** Keeps a stopped route for the caller's next call (see `NavigationRequest.routeCarry`). */
+  readonly routeCarry?: RouteCarry;
   /**
    * A caller that reports what its cancel left behind: a cancel by `signal` while a door this run opened is still open rejects with
    * `NavigationCancelledError` (its message names the door), where without it the rejection is the abort reason. Set by the `navigate`
@@ -216,6 +219,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(options.darkCost === false && { darkCost: false as const }),
     ...(options.escape && { escape: true }),
     ...(options.closeLeftOpen === false && { closeLeftOpen: false as const }),
+    ...(options.routeCarry && { routeCarry: options.routeCarry }),
     ...(options.hurtingDropRetry !== undefined && { hurtingDropRetry: options.hurtingDropRetry }),
     signal,
     // Commit a useful partial route instead of retaining an ever-growing A*

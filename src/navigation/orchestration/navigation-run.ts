@@ -73,6 +73,7 @@ import { FarmlandLastResort } from "./farmland-escape.js";
 import type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 import { describeError } from "./describe-error.js";
 import { createTurnYield } from "../../utils/turn-yield.js";
+import { goalRevisesRoute, putCarried, takeCarried } from "./route-carry.js";
 export type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 
 type PlanningResult =
@@ -446,9 +447,10 @@ export class NavigationRun {
       const stalled = this.#progress.judge(goal, node);
       if (stalled) return this.#failed(stalled);
       if (this.#stepOut.active) { const stepped = await this.#walkStepOut(goal, node, searchReason); if (stepped) return stepped; continue; }
-      // Plan: reuse the segment searched while walking, if the bot ended where
-      // that search assumed; otherwise search from here.
-      const planning = await this.#planFromHere(goal, node, searchReason);
+      // Plan: walk on what an earlier run left in the caller's holder, else reuse the segment searched
+      // while walking, if the bot ended where that search assumed; otherwise search from here.
+      const carried = takeCarried(this.request.routeCarry, goal, node, this.context.world, this.#policy);
+      const planning = carried ? { kind: "plan" as const, latestGoal: goal, ...carried } : await this.#planFromHere(goal, node, searchReason);
       if (planning.kind === "outcome") return planning.outcome;
       if (planning.kind === "retry") {
         searchReason = planning.reason;
@@ -560,7 +562,7 @@ export class NavigationRun {
       case "plan": {
         // Speculative calculation is not physical admission. Its endpoint may
         // no longer be occupied when the foreground comes to use this result.
-        const revised = this.#goalRevisesRoute(answer.plannedGoal, answer.latestGoal, answer.plan, node);
+        const revised = goalRevisesRoute(answer.plannedGoal, answer.latestGoal, answer.plan, node, this.context.world);
         if (ahead || revised) this.#searchIdentities.delete(answer.identity);
         return revised ? { kind: "retry", reason: "goal_revised" } : answer;
       }
@@ -802,6 +804,7 @@ export class NavigationRun {
     if (this.#relaxedRules.length > 0) this.#relaxedRulesUsed.note(plan.steps, this.request.policy, this.context.world);
     this.#lastMovementFailure = null;
     this.#progress.executed();
+    putCarried(this.request.routeCarry, undefined);
     this.#routeDependencies = plan.dependencies;
     this.#routeLavaDependencies = plan.lavaDependencies;
     this.#events.emit({
@@ -817,6 +820,7 @@ export class NavigationRun {
     });
     switch (result.kind) {
       case "cancelled":
+        putCarried(this.request.routeCarry, { plan, plannedGoal: goal });
         return { kind: "outcome", outcome: this.#stopped() };
       case "refused":
         return this.#refused(plan.goalRevision, plan.id, result.observation);
@@ -917,7 +921,7 @@ export class NavigationRun {
     const revised = this.#resolveGoal(this.context.bot.observe(), arrival);
     if (revised.kind === "invalid") return "goal_revised";
     if (revised.goal.isSatisfied(revised.node, this.context.world)) return "goal_satisfied";
-    if (this.#goalRevisesRoute(goal, revised.goal, plan, revised.node)) return "goal_revised";
+    if (goalRevisesRoute(goal, revised.goal, plan, revised.node, this.context.world)) return "goal_revised";
     // Last: a goal that finished or revised the route settles it first, and a replanned route is judged at its own commit.
     const remaining = plan.steps.slice(plan.steps.indexOf(step) + 1);
     // One landing on farmland a run: a route that holds a second is planned again without it.
@@ -927,14 +931,6 @@ export class NavigationRun {
       if (this.#boundaryRefusal !== null) return "goal_revised";
     }
     return "continue";
-  }
-  /** A complete route promises arrival; a partial route promises useful progress. */
-  #goalRevisesRoute(planned: ActiveGoal, latest: ActiveGoal, plan: RoutePlan, from: PlanningNode): boolean {
-    if (planned.isSatisfied(plan.endNode, this.context.world))
-      return !latest.isSatisfied(plan.endNode, this.context.world);
-    // A changed target can lie behind an exploration route. Keep partial
-    // movement only while its endpoint is no farther from the new goal.
-    return planned.revision !== latest.revision && latest.heuristic(plan.endNode) > latest.heuristic(from);
   }
   /**
    * Record one movement failure by what was attempted and from where.
