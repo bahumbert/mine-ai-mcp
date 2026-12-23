@@ -40,6 +40,7 @@ import { AgentNarration } from "./agent/narration.ts";
 import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
+import { START_READ_TRIES, untilBodyAnswers, type StartReader, type StartReadHost } from "./agent/start-reads.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
 import { fightsEndedBy, neededWork, pushAbove, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
@@ -52,7 +53,6 @@ import { newWork, type Work } from "./agent/work.ts";
 
 /** How often the agent checks for new chat. */
 const DEFAULT_POLL_MS = 500;
-const STARTUP_RETRY_MS = 10_000;
 /** Chat lines kept as conversational context. */
 const HISTORY_LINES = 12;
 
@@ -251,36 +251,28 @@ export class Agent {
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
     this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness, chatSafety: persona.settings.chatSafety, trusted: persona.settings.safety.trusted ?? trustedNames(persona, this.options.otherAgents.names()) });
+    const host: StartReadHost = { signal, log: this.options.log, stopped: (error) => this.bodyWait.enter(error), showBodyDown: (error) => this.showBodyDown(error), clearBodyDown: () => this.clearBodyDown(), tries: START_READ_TRIES };
+    const reads: StartReader = (what, read) => untilBodyAnswers(what, read, host);
     // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing (its fights are loaded).
-    await readStartupFights(this.options.runtime, persona.username, this.options.log);
-    const recalled = await this.memory.recallMemory();
+    await readStartupFights(this.options.runtime, persona.username, this.options.log, reads);
+    const recalled = await this.memory.recallMemory(reads);
+    if (signal.aborted) return;
     if (recalled !== null) {
       this.talks?.recalled(recalled.conversations);
       this.relations?.load(recalled);
     }
     if (this.memory.combatStance !== null && !this.stanceKeeper.setStart(this.memory.combatStance)) this.options.log(`remembered combat stance ${JSON.stringify(this.memory.combatStance)} is not one of its stances; starts with ${this.stanceKeeper.chosen}`);
     await this.memory.rotateActivityNotes();
-    await this.memory.recallAreas();
+    await this.memory.recallAreas(reads);
     // One failed read must not end the brain (live 2026-10-05: an unreadable modded item on the ground failed
-    // view_status, and the brain stopped before its first step).
-    for (;;) {
-      try {
-        const snapshot = await this.options.runtime.status();
-        this.situations.observe(snapshot);
-        const configured = await this.keepSettings(snapshot);
-        const stance = configured.combatStance!;
-        this.options.journal?.({ kind: "combat_stance", name: stance.name, by: "start", applied: stance.inForce, refused: stance.refused });
-        break;
-      } catch (error) {
-        if (signal.aborted) return;
-        if (error instanceof BodyStopped) {
-          await this.bodyWait.enter(error);
-          continue;
-        }
-        this.options.log(`status unreadable, retrying: ${String(error)}`);
-        await sleepMs(STARTUP_RETRY_MS, signal).catch(() => undefined);
-      }
-    }
+    // view_status, and the brain stopped before its first step): the status read is never given up.
+    const started = await untilBodyAnswers("status", async () => {
+      const snapshot = await this.options.runtime.status();
+      this.situations.observe(snapshot);
+      const stance = (await this.keepSettings(snapshot)).combatStance!;
+      this.options.journal?.({ kind: "combat_stance", name: stance.name, by: "start", applied: stance.inForce, refused: stance.refused });
+    }, { ...host, tries: Number.POSITIVE_INFINITY });
+    if (!started.done) return;
     this.options.log(`listening as ${this.options.persona.username} (${this.options.persona.stance})`);
     const working = this.workLoop(signal);
     const chatting = this.chatLoop(signal);

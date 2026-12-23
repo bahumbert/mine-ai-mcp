@@ -81,7 +81,7 @@ export const TEMPLATES_WITH_HIGH_ROOF: ReadonlyMap<string, Template> = new Map([
 export class FakeRuntime implements BotRuntime {
   fights: FightRecord[] = [];
   recentFights(): readonly FightRecord[] { return [...this.fights]; }
-  async loadFights(_username: string): Promise<void> {}
+  async loadFights(_username: string): Promise<void> { this.answer(); }
   readonly combatEdits: { changes: Readonly<Record<string, unknown>>; revision: string; reason: string }[] = [];
   combatAnswer?: { error: string } | { throws: string };
   private heldCombat: { started: () => void; released: Promise<void> } | undefined;
@@ -695,9 +695,7 @@ export class FakeRuntime implements BotRuntime {
     return { status: "succeeded" };
   }
 
-  async protectedRegions(): Promise<readonly ProtectedArea[]> {
-    return [...this.areas];
-  }
+  async protectedRegions(): Promise<readonly ProtectedArea[]> { this.answer(); return [...this.areas]; }
 
   /** Other bots' protected areas `peerRegions` answers (each with a `holder`, `regionId` -1), as set by a test: the tool's distance and dimension filters are not simulated (proved in `src/actions/view-protected-regions`). The request is parsed with the tool's own schema, so a radius the tool refuses rejects here too (plan 2026-11-28-sign-claims-a5 T20). */
   peers: ProtectedArea[] = [];
@@ -722,6 +720,7 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async readEvents(): Promise<RuntimeEvents> {
+    this.answer();
     const messages = this.inbox;
     const hurts = this.hurtEvents;
     this.inbox = [];

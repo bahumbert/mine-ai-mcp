@@ -259,8 +259,9 @@ test("startup keeps streamed fights and continues when fight history query fails
   const logs: string[] = [];
   const h = clockedJournaledAgent(clock, runtime, {}, { log: (line) => logs.push(line) });
   try {
-    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")));
-    assert.ok(logs.some((line) => line.includes("query unavailable")));
+    // The fight query is tried 3 times, 10 s apart, before it is given up (plan 2026-12-23-start-while-body-restarts).
+    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")), 30_000);
+    assert.ok(logs.some((line) => line.startsWith("fight history unreadable: Error: query unavailable")));
     assert.equal(h.agent["stanceKeeper"].view(await runtime.status()).fights, "last 1 fights: other stance won 1, lost 2 health");
   } finally { await h.stop(); }
 });

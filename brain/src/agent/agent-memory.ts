@@ -30,6 +30,7 @@ import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
 import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
+import { readMemoryRows, readOnce, recallProtectedAreas, type StartReader } from "./start-reads.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
@@ -517,13 +518,8 @@ export class AgentMemory {
   }
 
   /** The areas protected in this world's bot data, so the models know them from the first prompt. */
-  async recallAreas(): Promise<void> {
-    try {
-      this.areas.push(...await this.options.runtime.protectedRegions());
-      this.options.log(`knows ${this.areas.length} protected area(s)`);
-    } catch (error) {
-      this.options.log(`could not read its protected areas: ${String(error)}`);
-    }
+  async recallAreas(reads: StartReader): Promise<void> {
+    await recallProtectedAreas(reads, this.options.runtime, this.areas, this.options.log);
   }
 
   /**
@@ -545,12 +541,14 @@ export class AgentMemory {
     return [...this.claims];
   }
 
-  /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed. */
-  async recallMemory(): Promise<Recalled | null> {
+  /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed or the brain was stopped. */
+  async recallMemory(reads: StartReader = readOnce): Promise<Recalled | null> {
     const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
+    const { username } = this.options.persona;
     try {
-      const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
-      const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
+      const read = await readMemoryRows(reads, this.options.runtime, { notes: recallQuery(username, limits), shelter: shelterNotesQuery(username) }, this.options.log);
+      if (!read.done) return null;
+      const recalled = recall(read.value.notes.map((row) => String(row[1] ?? "")), limits);
       this.places.push(...recalled.places);
       [this.home, this.pens] = [recalled.home, recalled.pens];
       this.lately.push(...recalled.lately);
@@ -561,7 +559,7 @@ export class AgentMemory {
       this.building.unfinished = recalled.unfinished;
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
-      this.shelter = recallShelter(await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username)));
+      this.shelter = recallShelter(read.value.shelter);
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);
       this.lately.push(...recalled.gone); // what the model reads about its own past: a house it can no longer finish

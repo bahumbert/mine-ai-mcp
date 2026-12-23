@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
-import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type PenCensus } from "../memory.ts";
+import { memoryNote, recall, type KnownFarm, type KnownHerd,type KnownPen, type PenCensus } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
 import type { KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -795,6 +795,16 @@ test("a restart brings back the hole it dug: recallMemory sets its shelter from 
   const restarted = memoryWith(runtime);
   await restarted.recallMemory();
   assert.deepEqual(restarted.shelter, hole);
+});
+
+test("a memory read stopped at its shelter query changes nothing", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "home", home: homeA }), memoryNote({ kind: "place", place: placeA })];
+  const restarted = memoryWith(runtime);
+  let reads = 0;
+  const recalled = await restarted.recallMemory(async (_what, read) => (++reads === 1 ? { done: true, value: await read() } : { done: false }));
+  assert.equal(recalled, null);
+  assert.deepEqual([restarted.home, restarted.places], [null, []]);
 });
 
 test("the home cut from the places still counts as an own home: no 'no house of your own' line; temporary it is still to improve, finished it is not", async (t) => {
