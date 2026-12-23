@@ -5,7 +5,7 @@ import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, type Oppor
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
-import { PEN_SIZES, planPen } from "./building/pen.ts";
+import { PEN_SIZES } from "./building/pen.ts";
 
 const NOW = Date.parse("2026-10-03T12:00:00Z");
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -244,30 +244,31 @@ test("a temporary house is a home: its temporary parts and what improving it nee
 
 const NO_PEN = "you have no pen";
 
-test("no pen says the minimum pen's fences when she has a house of her own and an animal is near (plan 2026-12-14-animal-farm-pen a8; plan a6 p2: the size is PEN_SIZES.min, its bill from planPen)", () => {
-  const found = texts(settled({ pen: { made: false, animalNear: true, home: true } })).filter((line) => line.includes(NO_PEN));
-  const bill = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min);
-  assert.equal(bill.fences, 22);
-  assert.equal(bill.gates.length, 2);
-  assert.deepEqual(found,[`(ranching) you have no pen: pen size ${PEN_SIZES.min} needs ${bill.fences} fences and ${bill.gates.length} fence gates`]);
+const SIZE_BILL = `size ${PEN_SIZES.min} takes 22 fences and 2 fence gates`;
+const NO_HOUSE_PEN = `you have no pen yet, and a pen goes only by a house of your own, which you have not finished: build a house first, then pen (${SIZE_BILL})`;
+const NO_HOME_PEN = `you have no pen yet, and a pen goes only by a house of your own: set_home at your house first, then pen (${SIZE_BILL})`;
+const SHORT_PEN = `you have no pen yet: ${SIZE_BILL}, and you carry 3 fences and 1 fence gates (each of one kind); get_items fetches or makes the rest, then pen build size ${PEN_SIZES.min}; a pen keeps animals by your house to breed and cull for food`;
+const CARRIED_PEN = `you have no pen yet: you carry the 22 fences and 2 fence gates (each of one kind) size ${PEN_SIZES.min} takes; pen build size ${PEN_SIZES.min}; a pen keeps animals by your house to breed and cull for food`;
+
+test("no pen says what is missing when she has no house, no home record, parts short, or parts carried, with an animal near (plan 2026-12-23 r62-fixes T4, spec D4)", () => {
+  const lineOf = (facts: OpportunityFacts) => texts(facts).filter((line) => line.includes(NO_PEN));
+  assert.deepEqual(lineOf(settled({ ownHome: false, pen: { made: false, animalNear: true, home: true, fences: 0, gates: 0 } })), [`(ranching) ${NO_HOUSE_PEN}`]);
+  assert.deepEqual(lineOf(settled({ pen: { made: false, animalNear: true, home: false, fences: 0, gates: 0 } })), [`(ranching) ${NO_HOME_PEN}`]);
+  assert.deepEqual(lineOf(settled({ pen: { made: false, animalNear: true, home: true, fences: 3, gates: 1 } })), [`(ranching) ${SHORT_PEN}`]);
+  assert.deepEqual(lineOf(settled({ pen: { made: false, animalNear: true, home: true, fences: 22, gates: 2 } })), [`(ranching) ${CARRIED_PEN}`]);
+  // The carried bound needs both counts: one short of either is still short (adjacent cases, test-writing T10).
+  const pen = (fences: number, gates: number) => settled({ pen: { made: false, animalNear: true, home: true, fences, gates } });
+  assert.deepEqual(lineOf(pen(22, 1)), [`(ranching) ${SHORT_PEN.replace("3 fences and 1 fence gates", "22 fences and 1 fence gates")}`]);
+  assert.deepEqual(lineOf(pen(21, 2)), [`(ranching) ${SHORT_PEN.replace("3 fences and 1 fence gates", "21 fences and 2 fence gates")}`]);
 });
 
-test("no pen offers nothing once a pen is made, with no animal near, with no home record, or with no pen fact (plan 2026-12-14-animal-farm-pen a8)", () => {
+test("no pen offers nothing once a pen is made, or with no animal near, or with no pen fact (plan 2026-12-23 r62-fixes T4, spec D4)", () => {
   const cases: OpportunityFacts[] = [
-    settled({ pen: { made: true, animalNear: true, home: true } }),
-    settled({ pen: { made: false, animalNear: false, home: true } }),
-    settled({ pen: { made: false, animalNear: true, home: false } }),
+    settled({ pen: { made: true, animalNear: true, home: true, fences: 0, gates: 0 } }),
+    settled({ pen: { made: false, animalNear: false, home: true, fences: 0, gates: 0 } }),
     settled(),
   ];
   for (const facts of cases) assert.equal(texts(facts).some((line) => line.includes(NO_PEN)), false);
-});
-
-test("shelter only: no pen line, no opportunity (plan 2026-12-14-animal-farm-pen a8; the pen-line side is prompt-parts' offersPen test)", () => {
-  // The owner's house rule is ownHome (a shelter alone is not one), so the guard is pinned on its own: home true, ownHome false.
-  for (const home of [false, true]) {
-    const facts = settled({ ownHome: false, pen: { made: false, animalNear: true, home } });
-    assert.equal(texts(facts).some((line) => line.includes(NO_PEN)), false, `home ${home}`);
-  }
 });
 
 /** A pen whose gate is 50 blocks from the settled bot (30 east, 40 south), with the census given. */
@@ -340,7 +341,7 @@ function penAt(blocks: number, census: { cows?: number; sheep?: number; pigs?: n
     census: censusOf({ animals, seenAt: minutesAgo(census.minutes), changedAt: minutesAgo(census.minutes), gateOpen: census.gateOpen ?? null }),
   };
 }
-const pensHints = (pens: readonly KnownPen[]) => texts(settled({ penNotes: pens, pen: { made: true, animalNear: true, home: true } })).filter((line) => line.startsWith("(ranching)"));
+const pensHints = (pens: readonly KnownPen[]) => texts(settled({ penNotes: pens, pen: { made: true, animalNear: true, home: true, fences: 0, gates: 0 } })).filter((line) => line.startsWith("(ranching)"));
 
 test("one pen for one kind: the head names the kind and nothing else changes (plan 2026-12-21-several-pens Task 2, row h)", () => {
   assert.deepEqual(pensHints([penAt(12, { cows: 4, minutes: 3 }, "cow")]), ["(ranching) your cow pen 12 blocks away: 4 cow; 3 min ago"]);
@@ -380,7 +381,7 @@ test("five pens say '2 more pens', a part names at most 2 kinds and counts the r
 
 test("the goal hints with two pens give one ranching hint, the line, and the no-pen hint stays silent (plan 2026-12-21-several-pens Task 2, row l)", () => {
   const pens = [penAt(12, { cows: 4, minutes: 3 }, "cow"), penAt(30, { cows: 2, minutes: 5 })];
-  const found = texts(settled({ penNotes: pens, pen: { made: true, animalNear: true, home: true } }));
+  const found = texts(settled({ penNotes: pens, pen: { made: true, animalNear: true, home: true, fences: 0, gates: 0 } }));
   assert.equal(found.filter((line) => line.startsWith("(ranching)")).length, 1);
   assert.equal(found.some((line) => line.includes(NO_PEN)), false);
 });

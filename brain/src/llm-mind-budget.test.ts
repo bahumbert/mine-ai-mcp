@@ -152,7 +152,7 @@ test("the ordinary work worst with the longer pen line (bring and cull), the use
 
 test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14-animal-farm-pen a8)", () => {
   const goal = goalWorst();
-  const pen = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, pen: { made: false, animalNear: true, home: true } }, [], []).filter((hint) => hint.activities.includes("ranching"));
+  const pen = findOpportunities({ now: 0, snapshot: goal.snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, pen: { made: false, animalNear: true, home: true, fences: 0, gates: 0 } }, [], []).filter((hint) => hint.activities.includes("ranching"));
   assert.equal(pen.length, 1, "the hint is found");
   const input = { ...goal, opportunities: [...goal.opportunities, ...pen] };
   const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);

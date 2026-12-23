@@ -67,8 +67,8 @@ export interface OpportunityFacts {
     readonly roles: readonly { readonly role: BlockRole; readonly block: string; readonly own: string }[];
     readonly shortfall: readonly Shortfall[];
   } | null;
-  /** Whether she has a pen made, whether an animal is listed near, and whether she has a home record (the pen skill needs it); absent for a caller that does not look it up. */
-  readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean };
+  /** Whether she has a pen made, whether an animal is listed near, whether she has a home record (the pen skill needs it), and the fences and fence gates she carries (`caringFor` reads them only while no pen is kept and an animal is near); absent for a caller that does not look it up. */
+  readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean; readonly fences: number; readonly gates: number };
   /** Her pen notes with their last census (plan 2026-12-14-animal-farm-herd e4, 2026-12-21-several-pens D2): none or absent, no pen line; one line for all. */
   readonly penNotes?: readonly KnownPen[];
   /** What partners in reach said they need and she carries, newest first (relations/trading.ts `heardNeeds`). */
@@ -171,14 +171,26 @@ function noFarm(facts: OpportunityFacts): Opportunity[] {
 const PEN_HINT_SIZE = PEN_SIZES.min;
 
 /**
- * No pen, an animal near and a house of her own (plan 2026-12-14-animal-farm-pen a8): the hint pen's fences, from the
- * pen geometry, and its two gates. Shelter alone offers nothing (the owner's house rule).
+ * The no-pen line, by what is missing first (spec 2026-12-23-r62-fixes D4): no house of her own, then no home record,
+ * then the parts short, else the parts carried. The fences and gates are what she carries; the bill is the hint size's
+ * (`penBillCounts`, from the pen geometry).
  */
+export function noPenText(facts: { readonly ownHouse: boolean; readonly home: boolean; readonly fences: number; readonly gates: number }): string {
+  const bill = penBillCounts(PEN_HINT_SIZE);
+  const size = `size ${PEN_HINT_SIZE}`;
+  const takes = `${size} takes ${bill.fences} fences and ${bill.gates} fence gates`;
+  const keeps = "a pen keeps animals by your house to breed and cull for food";
+  if (!facts.ownHouse) return `you have no pen yet, and a pen goes only by a house of your own, which you have not finished: build a house first, then pen (${takes})`;
+  if (!facts.home) return `you have no pen yet, and a pen goes only by a house of your own: set_home at your house first, then pen (${takes})`;
+  if (facts.fences >= bill.fences && facts.gates >= bill.gates) return `you have no pen yet: you carry the ${bill.fences} fences and ${bill.gates} fence gates (each of one kind) ${size} takes; pen build ${size}; ${keeps}`;
+  return `you have no pen yet: ${takes}, and you carry ${facts.fences} fences and ${facts.gates} fence gates (each of one kind); get_items fetches or makes the rest, then pen build ${size}; ${keeps}`;
+}
+
+/** No pen yet and an animal near (plan 2026-12-14-animal-farm-pen a8, spec 2026-12-23-r62-fixes D4): the line says what the pen needs. */
 function noPen(facts: OpportunityFacts): Opportunity[] {
   const pen = facts.pen;
-  if (!facts.ownHome || pen === undefined || pen.made || !pen.animalNear || !pen.home) return [];
-  const bill = penBillCounts(PEN_HINT_SIZE);
-  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${bill.fences} fences and ${bill.gates} fence gates` }];
+  if (pen === undefined || pen.made || !pen.animalNear) return [];
+  return [{ activities: ["ranching"], text: noPenText({ ownHouse: facts.ownHome, home: pen.home, fences: pen.fences, gates: pen.gates }) }];
 }
 
 /** Her pens and their last census, read from her notes (plan 2026-12-14-animal-farm-herd e4): one hint for all of them, none with no pen note. */
