@@ -7,8 +7,8 @@ description: >-
   nearest site clear of the claim, as the brain's site rule picks it (plan 2026-11-25-sign-claims T8).
 
 # Tom's house (floor -61, roof -57) and the actor's house at the clear site behind it (door 0 -60 7) stand on the flat
-# floor's grass layer: the reset clears both and lays the grass again. The actor starts 39 blocks from the sign, past the
-# watch's 32-block scan, so only the walk brings the sign into a scan.
+# floor's grass layer: the reset clears both and lays the grass again. The actor starts 39 blocks from the sign, inside the
+# watch's 64-block scan, so the sign is read at the start (the walk that brings a sign into a scan is the unit test's).
 reset:
   - "fill -10 -60 -42 10 -45 16 air"
   - "fill -10 -63 -42 10 -62 16 dirt"

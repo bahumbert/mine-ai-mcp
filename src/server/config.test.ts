@@ -107,9 +107,10 @@ test("no sign flag leaves the sign settings to the runtime's defaults", () => {
 });
 
 test("sign flags parse with their bounds and defaults", () => {
-  const signs = parseHostOptions(["--sign-scan-cap", "8", "--claim-radius", "0"]).signs;
+  const signs = parseHostOptions(["--sign-scan-distance", "32", "--sign-scan-cap", "8", "--claim-radius", "0"]).signs;
   assert.deepEqual(signs, {
     ...DEFAULT_SIGN_SETTINGS,
+    scanDistance: 32,
     scanCap: 8,
     claim: { ...DEFAULT_SIGN_SETTINGS.claim, radius: 0 },
   });

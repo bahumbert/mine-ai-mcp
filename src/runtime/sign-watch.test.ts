@@ -171,6 +171,23 @@ test("a chunk triggers a scan when its nearest edge is within the distance, not 
   }
 });
 
+test("the default read distance is 64: a sign 60 blocks off is read, one 70 off is not, a walk of 8 brings it in", async (t) => {
+  // The bot at x 10: the sign at x 70 is 60 off, the one at x 80 is 70 off (spec D11, the default of Task 1c).
+  assert.equal(DEFAULT_SIGN_SETTINGS.scanDistance, 64);
+  const w = watched(t);
+  w.putSign(new Vec3(70, 1, -10), ["Near", "", "", ""]);
+  w.putSign(new Vec3(80, 1, -10), ["Far", "", "", ""]);
+  await w.scan();
+  assert.deepEqual(w.signs().map((row) => row.key), [key(new Vec3(70, 1, -10))], "from x 10 the sign 60 off is read, the one 70 off is not");
+  w.moveBy(8);
+  await w.scan();
+  assert.deepEqual(
+    w.signs().map((row) => row.key),
+    [key(new Vec3(70, 1, -10)), key(new Vec3(80, 1, -10))],
+    "from x 18 the sign at x 80 is 62 off: read",
+  );
+});
+
 test("a seated bot scans on body ticks", async (t) => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -263,8 +280,8 @@ test("a read_signs sighting since the claim's check gets the claim recomputed, s
 });
 
 test("the cap reads the nearest 16 of 40 signs", async (t) => {
-  // 40 signs in a row from 2 to 41 blocks east of the bot (x 12..51): a 64-block distance holds them all, so only the cap cuts.
-  const w = watched(t, { settings: { ...DEFAULT_SIGN_SETTINGS, scanDistance: 64 } });
+  // 40 signs in a row from 2 to 41 blocks east of the bot (x 12..51): the default 64-block distance holds them all, so only the cap cuts.
+  const w = watched(t);
   for (let i = 0; i < 40; i++) w.putSign(new Vec3(12 + i, 1, -10), [`Owner${i}`, "", "", ""]);
   const started = performance.now();
   const report = (await w.scan());

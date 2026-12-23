@@ -28,9 +28,12 @@ export interface SignSettings {
   readonly claim: ClaimSettings;
 }
 
-/** The host's defaults (`--sign-scan-*`, `--claim-*`, spec D4). */
+/**
+ * The host's defaults (`--sign-scan-*`, `--claim-*`, spec D4). scanDistance 64: the largest of 64, 48, 32 whose every
+ * measured scan stays under SLOW_SCAN_MS (zone-known D11, 2026-12-23).
+ */
 export const DEFAULT_SIGN_SETTINGS: SignSettings = Object.freeze({
-  scanDistance: 32,
+  scanDistance: 64,
   scanCap: 16,
   scanMove: 4,
   refreshMinutes: 10,

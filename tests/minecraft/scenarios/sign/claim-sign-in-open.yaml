@@ -7,7 +7,8 @@ description: >-
   2026-11-25-sign-claims T8).
 
 # The door and sign stand on the flat floor's grass layer (-61); the reset clears them. The actor starts 39 blocks from
-# the sign, past the watch's 32-block scan.
+# the sign, inside the watch's 64-block scan, so the sign is read at the start (the walk that brings a sign into a scan is
+# the unit test's).
 reset:
   - "fill -10 -60 -42 10 -45 16 air"
 

@@ -59,7 +59,7 @@ The host accepts configuration flags for connection, storage, and debugging:
 | `--restart-attempts <n>`        | `6`                   | Restarts of a killed runtime in a row before it stays down until the host is restarted. |
 | `--restart-reset-after-ms <ms>` | `600000`              | Play time after a restart (`ready`) that makes the next failure the first of a new streak. |
 | `--share-regions`               | off                   | Each bot also respects the protected regions the other bots of its world stored in theirs. Off, a bot knows only its own regions and the signs it read. |
-| `--sign-scan-distance <blocks>` | `32`                  | How far around the bot (horizontally) the sign watch reads signs and checks remembered ones (1-64). |
+| `--sign-scan-distance <blocks>` | `64`                  | How far around the bot (horizontally) the sign watch reads signs and checks remembered ones (1-64). |
 | `--sign-scan-cap <n>`           | `16`                  | Signs read per scan, nearest first; as many remembered ones are checked (1-64). |
 | `--sign-scan-move <blocks>`     | `4`                   | Blocks the bot moves before the next scan; a chunk loaded within the distance also starts one. Scans are at least 40 world ticks apart (1-32). |
 | `--sign-refresh-minutes <n>`    | `10`                  | An unchanged sign is stored again, its claim recomputed, once its last sighting is this old (1-1440). |

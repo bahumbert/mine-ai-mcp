@@ -6,7 +6,8 @@ description: >-
   that door itself and walks on; the next scan drops the claim but keeps the sign (plan 2026-11-25-sign-claims T8).
 
 # Same house as claim-of-another (floor -61, roof -57, door 0 -60 0, sign 1 -60 -1); the reset clears it and lays the
-# flat floor again. The actor starts 39 blocks from the sign, past the watch's 32-block scan.
+# flat floor again. The actor starts 39 blocks from the sign, inside the watch's 64-block scan, so the sign is read at the
+# start (the walk that brings a sign into a scan is the unit test's).
 reset:
   - "fill -10 -60 -42 10 -45 16 air"
   - "fill -10 -63 -42 10 -62 16 dirt"
