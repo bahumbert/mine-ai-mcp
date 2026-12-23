@@ -768,7 +768,7 @@ equipped automatically. The response lists every cell broken with its distance
 from where the run started, so the model can see which deposit was mined.
 
 Supply `cave_caution` (0 to 1) for a numeric preference, or `cave_boldness`
-(`cautious`, `steady`, `bold`) to draw a preference from the persona and current
+(`timid`, `cautious`, `steady`, `bold`, `reckless`, or a number from 0 to 4) to draw a preference from the persona and current
 gear exposure. These inputs are mutually exclusive. With neither supplied,
 collection keeps its usual scan and result. A supplied policy classifies sources
 and ranks known cave targets by distance plus effective caution times 64 blocks.

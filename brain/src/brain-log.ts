@@ -12,7 +12,7 @@ import type { SituationKind } from "./agent/situations.ts";
 import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { StepCaves } from "./cave-evidence.ts";
-import type { Boldness } from "./persona.ts";
+import type { BoldnessValue } from "../../src/world/risk-score.ts";
 import type { ExploreOutcome, LightOutcome } from "./skills.ts";
 import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
 
@@ -183,7 +183,7 @@ export type BrainEvent =
   | {
     readonly kind: "persona";
     readonly name: string;
-    readonly boldness?: Boldness;
+    readonly boldness?: BoldnessValue;
     /** Whether the persona's family-safe chat rule is on (absent in journals written before the setting). */
     readonly chatSafety?: boolean;
     readonly stance: string;
