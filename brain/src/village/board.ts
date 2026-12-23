@@ -93,6 +93,14 @@ export class VillageBoard {
     this.notify([same(offer.proposer, by) ? offer.partner : offer.proposer], offer, why);
   }
 
+  /** A bot leaves: each open move it is in ends (the other bot is told, as `end` does), and the board forgets its peer. */
+  leave(name: string): void {
+    for (const offer of [...this.offers.values()]) {
+      if (same(offer.proposer, name) || same(offer.partner, name)) this.end(offer.id, name, "cancelled");
+    }
+    this.peers.delete(key(name));
+  }
+
   /** The owner's card, told to the reader: it is kept for that reader only. */
   tell(from: string, to: string, card: LandCard): void {
     this.cards.set(cardKey(to, from), card);

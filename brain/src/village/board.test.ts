@@ -168,3 +168,42 @@ test("a lapsed move cannot be accepted, and the next one is posted and lapses in
   b.end(second.id, "Ayla", "refused");
   assert.deepEqual(finn.closed.map((closed) => closed.outcome), ["lapsed", "lapsed"]);
 });
+
+test("a bot that leaves ends its open move, as proposer or partner and in any case of its name: the other bot is told, the leaver is not", () => {
+  // Rows: the name that leaves. Finn proposes to Ayla in each row.
+  for (const leaver of ["Finn", "Ayla", "AYLA"]) {
+    const { b, offer } = board();
+    const finn = peer();
+    const ayla = peer();
+    b.join("Finn", finn);
+    b.join("Ayla", ayla);
+    const posted = offer("Finn", "Ayla");
+    b.propose(posted);
+    b.leave(leaver);
+    const [leaverPeer, otherPeer] = leaver.toLowerCase() === "finn" ? [finn, ayla] : [ayla, finn];
+    assert.equal(b.offerBetween("Finn", "Ayla"), null, `${leaver} leaves: the move is gone`);
+    assert.deepEqual(otherPeer.closed, [{ id: posted.id, outcome: "cancelled" }], `${leaver} leaves: the other bot is told`);
+    assert.deepEqual(leaverPeer.closed, [], `${leaver} leaves: it is not told of its own move`);
+  }
+});
+
+test("a bot that leaves is forgotten: a later join puts it back on the board, and names match in any case", () => {
+  const { b, offer } = board();
+  b.join("Finn", peer());
+  b.join("Ayla", peer());
+  b.leave("FINN");
+  assert.equal(b.isLocal("finn"), false, "the name matches in any case");
+  b.join("Finn", peer());
+  assert.equal(b.isLocal("Finn"), true, "a bot added again joins again");
+  assert.equal(b.propose(offer("Finn", "Ayla")), "posted", "the bot can post a move again");
+});
+
+test("a name nobody has on the board ends nothing", () => {
+  const { b, offer } = board();
+  b.join("Finn", peer());
+  b.join("Ayla", peer());
+  const posted = offer("Finn", "Ayla");
+  b.propose(posted);
+  b.leave("Theo");
+  assert.deepEqual(b.offerBetween("Finn", "Ayla"), posted);
+});
