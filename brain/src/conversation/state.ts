@@ -142,7 +142,8 @@ export function heardFarAway(message: Pick<PlayerMessage, "username" | "distance
  */
 export function beyondTalkRange(name: string, look: Pick<BotSnapshot, "position" | "players"> | null, since: NoPositionSince, range: number, now: number): boolean {
   const distance = lineDistance({ username: name }, look);
-  return distance === undefined ? heardFarAway({ username: name }, look, since, now) : distance > range;
+  if (distance !== undefined) return distance > range;
+  return look?.players.some((player) => same(player.username, name)) === true && heardFarAway({ username: name }, look, since, now);
 }
 
 /** Notes who is out of range; members out for `outOfRangeSeconds` are dropped from the record and returned. */

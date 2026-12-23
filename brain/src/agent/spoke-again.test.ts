@@ -42,7 +42,7 @@ test("an order is taken though its speaker turned to someone else before the rep
 test("an order that waited while its speaker gave another bot one is read without it, and taken", async (t) => {
   const { chat, events } = await spokenOver(t, say("Steve", "Ayla, hello"), [say("Steve", "Ayla, get 4 wood"), say("Steve", "Theo, get some stone", false), say("Steve", "please be quick", false)], [{ ...toAyla, say: "Hi." }, WOOD, { spoken_to: ["Theo"], say: "", route: "ignore", request: "" }]);
   await until(() => taken(events).length === 1);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /naming you: "Ayla, get 4 wood"/u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /naming you from far away: "Ayla, get 4 wood"/u);
   await until(() => events.filter((event) => event.kind === "chat").length === 3);
   assert.equal(events.flatMap((event) => (event.kind === "chat" ? [event.text] : [])).at(-1), "Theo, get some stone please be quick");
 });
@@ -86,7 +86,7 @@ test("an order followed by a stop word is not read again", async (t) => {
   const { runtime, chat, events } = await spokenOver(t, say("Steve", "Ayla, get 4 wood"), [say("Steve", "Ayla stop")], [WOOD, { ...toAyla, say: "Stopped.", route: "stop", request: "" }], { otherAgents: others("Theo"), stopWords: ["stop"] });
   await until(() => runtime.said.length === 1);
   assert.deepEqual([runtime.said, taken(events), chat.requests.length], [["Stopped."], [], 2]);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /naming you: "Ayla stop"/u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /naming you from far away: "Ayla stop"/u);
 });
 
 test("the model server away: a line whose speaker goes on is asked again with the newer one", async (t) => {

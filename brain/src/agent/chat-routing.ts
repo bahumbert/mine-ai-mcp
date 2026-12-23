@@ -308,7 +308,8 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const distance = lineDistance(message, snapshot);
       const heardMessage = message.channel === "chat" && message.distance === undefined && distance !== undefined ? { ...message, distance } : message;
       const farAway = message.channel === "chat" && heardFarAway(message, snapshot, state.noPositionSince, monotonicNow());
-      const beyondTalk = farAway || (message.channel === "chat" && distance !== undefined && distance > talkRangeOf(host));
+      // A speaker not in the player list (a spectator, one who just left) is told as far, but their line stays open to her.
+      const beyondTalk = message.channel === "chat" && (distance === undefined ? beyondTalkRange(message.username, snapshot, state.noPositionSince, talkRangeOf(host), monotonicNow()) : distance > talkRangeOf(host));
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
