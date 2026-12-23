@@ -68,7 +68,7 @@ export async function setHome(context: SkillContext): Promise<SkillResult> {
     // The old home becomes a place again, as improved so far (its record held the latest state; its older notes did not).
     if (previous !== null) context.remember?.({ name: previous.name, detail: `door ${previous.door.x} ${previous.door.y} ${previous.door.z} facing ${previous.facing}`, own: true, house: { ...previous.house, dimension: previous.dimension } });
     const { min, max } = boxOfHouse(place.house);
-    context.setHome?.({ name: place.name, door, facing, dimension, min, max, house: { ...place.house, dimension } });
+    context.setHome?.({ name: place.name, door, facing, dimension, min, max, house: { ...place.house, dimension }, ...(previous?.moved === true && { moved: true }) });
   }
   return { status: "done", detail: `this is your home now: ${place.name}, door ${placeText(door)}` };
 }

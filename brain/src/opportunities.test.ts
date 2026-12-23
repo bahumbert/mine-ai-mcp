@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { KnownFarm, KnownPen, PenCensus } from "./memory.ts";
-import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, type OpportunityFacts } from "./opportunities.ts";
+import { describeOpportunities, findOpportunities, MAX_OPPORTUNITIES, villageMoveHint, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
@@ -57,6 +57,28 @@ test("shown caring needs precede drawn hints and suppress gear for missing tools
   }
   assert.ok(findOpportunities(facts, [], []).some((hint) => hint.text.startsWith("your gear:")));
   assert.deepEqual(findOpportunities(settled({ snapshot: snapshot() })), []);
+});
+
+test("a village offer is a pressing socialising hint with the best friend's name", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" } } }), [{
+    activities: ["socialising"],
+    text: `live together with "Ayla", your best friend: talk to them about it; one of you builds beside the other's land and you share farms and pens`,
+    pressing: true,
+  }]);
+});
+
+test("a move agreed as the mover is a pressing building hint; as the host it gives none", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover" } } }), [{
+    activities: ["building"],
+    text: `move beside "Ayla" as you agreed: build your house next to their land`,
+    pressing: true,
+  }]);
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "host" } } }), []);
+});
+
+test("a move agreed as the mover is the village hint, ahead of an open offer", () => {
+  const both = { ...settled(), village: { offered: { partner: "Theo" }, pending: { partner: "Ayla", role: "mover" as const } } };
+  assert.deepEqual(findOpportunities(both).map((found) => found.text), [villageMoveHint("Ayla")]);
 });
 
 test("nothing to do when everything is in order", () => {

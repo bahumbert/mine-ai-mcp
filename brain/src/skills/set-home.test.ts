@@ -11,6 +11,9 @@ import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
 import { houseBox } from "../building/house-site.ts";
 import { holdsFeet, ownHousesOf, SET_HOME_RANGE } from "./set-home.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
+import { plotBox } from "../../../src/world/plots.ts";
+import type { ProtectedArea } from "../runtime-client.ts";
+import { workedPlots } from "../village/land.ts";
 
 /** An own small medieval house facing north: its box lies south of the door (x -4..4, z 0..8 at door 0 64 2). */
 function houseAt(name: string, door: { x: number; y: number; z: number }, extra: Partial<NonNullable<KnownPlace["house"]>> = {}, own = true): KnownPlace {
@@ -62,6 +65,29 @@ test("a house built for someone else is never the home, and no own house is said
   assert.deepEqual(homes, []);
   const none = setUp({ x: 0, y: 64, z: 0 }, []);
   assert.deepEqual(await runStep({ skill: "set_home" }, none.context), { status: "failed", detail: "you have built no house of your own" });
+});
+
+test("set_home keeps the moved mark of the home it replaces, also when it goes back to the old house", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: A.house!.door };
+  const homes: HomeRecord[] = [];
+  const movedB: HomeRecord = { name: "house B", door: B.house!.door, facing: "north", dimension: "overworld", min: { x: 8, y: 62, z: 0 }, max: { x: 16, y: 69, z: 8 }, house: { ...B.house!, materials: { wall: "dirt" } }, moved: true };
+  const context = contextFor(runtime, { style: "medieval", ownHouses: () => [A, B], setHome: (home) => homes.push(home), home: () => homes.at(-1) ?? movedB });
+  assert.equal((await runStep({ skill: "set_home" }, context)).status, "done");
+  assert.equal(homes.at(-1)?.name, "house A");
+  assert.equal(homes.at(-1)?.moved, true, "the home it replaces was moved to: the mark goes on");
+  runtime.snapshot = { ...runtime.snapshot, position: B.house!.door };
+  assert.equal((await runStep({ skill: "set_home" }, context)).status, "done");
+  assert.equal(homes.at(-1)?.name, "house B", "back to the old house");
+  assert.equal(homes.at(-1)?.moved, true, "the mark is still there");
+  const box = plotBox("home", B.house!.door);
+  const homePlot: ProtectedArea = { regionId: 7, label: "home", owner: "self", min: box.min, max: box.max, plot: { kind: "home", centre: B.house!.door }, landId: 7, dimension: "overworld" };
+  assert.deepEqual(workedPlots([homePlot], "self", "overworld", movedB).map((plot) => plot.regionId), [7], "a moved home works the village land of its door: the home plot");
+  const plain: HomeRecord = { ...movedB, moved: undefined };
+  const unmoved = contextFor(runtime, { style: "medieval", ownHouses: () => [A, B], setHome: (home) => homes.push(home), home: () => plain });
+  homes.length = 0;
+  assert.equal((await runStep({ skill: "set_home" }, unmoved)).status, "done");
+  assert.equal(homes.at(-1)?.moved, undefined, "a home never moved has no mark");
 });
 
 test("a house in another dimension is not chosen, and the refusal says why", async () => {

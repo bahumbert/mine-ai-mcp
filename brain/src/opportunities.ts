@@ -75,6 +75,8 @@ export interface OpportunityFacts {
   readonly heardNeeds?: readonly { readonly partner: string; readonly item: string; readonly carried: number; readonly saidAt: number }[];
   /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
+  /** The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). */
+  readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host" } };
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -84,6 +86,24 @@ const FARM_RECHECK_MINUTES = 20;
 
 const TRADE_PARTNERS_SHOWN = 3;
 const TRADE_OFFER_SHOWN = 5;
+
+/** The pressing hint of a village offer (spec D5): the bot talks to its best friend about living together. */
+export function villageOfferHint(partner: string): string {
+  return `live together with "${partner}", your best friend: talk to them about it; one of you builds beside the other's land and you share farms and pens`;
+}
+
+/** The pressing hint of an agreed move for the mover (spec D5): it builds its house beside the partner's land. */
+export function villageMoveHint(partner: string): string {
+  return `move beside "${partner}" as you agreed: build your house next to their land`;
+}
+
+/** The village move she is in: the agreed move as the mover builds beside the partner; an offer is a hint to socialise. */
+function villageHints(facts: OpportunityFacts): Opportunity[] {
+  const village = facts.village;
+  if (village?.pending?.role === "mover") return [{ activities: ["building"], text: villageMoveHint(village.pending.partner) }];
+  if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
+  return [];
+}
 
 /** Items she could not get by her own work and who might have them: the partners nearest first (those out of sight last). */
 function tradeNeeds(facts: OpportunityFacts): Opportunity[] {
@@ -252,11 +272,11 @@ function gear(facts: OpportunityFacts): Opportunity[] {
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
  */
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
-  // What a trade could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
-  const trade = [tradeNeeds, offersAsked].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
+  // What a trade or a village move could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
+  const pressing = [tradeNeeds, offersAsked, villageHints].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
   const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
-  return [...caringHints(caring), ...trade, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
+  return [...caringHints(caring), ...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }
 
 /** The opportunities for the drawn activities first, then the others, each group in its order: none is dropped. */

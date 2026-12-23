@@ -54,6 +54,11 @@ test("pickPartner prefers the named partner, then the nearest, then the first", 
   assert.equal(pickPartner("have a chat", [], snapshot), null);
 });
 
+test("pickPartner picks the named partner, even when another partner is nearer", () => {
+  const snapshot = { ...new FakeRuntime().snapshot, players: [{ username: "Bruno", position: { x: 5, y: 64, z: 0 } }, { username: "Theo", position: { x: 40, y: 64, z: 0 } }] };
+  assert.equal(pickPartner("go and chat with Theo", ["Bruno", "Theo"], snapshot), "Theo", "Bruno is nearer, the objective names Theo");
+});
+
 test("the routine's own sleep ends on an abort, before or during the wait, without throwing and with no timer left", async () => {
   const fake = createFakeClock({ mode: "mocked" });
   using _timers = fake.install();

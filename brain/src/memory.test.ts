@@ -35,6 +35,46 @@ test("the home note comes back through recallQuery, past nine newer place notes"
   assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).home, HOME, "the second home is the latest one");
 });
 
+test("a village note says the pending move and comes back as data, the last one kept", () => {
+  const pending = { partner: "Ayla", role: "mover" as const, door: { x: 1, y: 64, z: 2 }, at: "2026-12-23T10:00:00.000Z" };
+  const { note, context } = memoryNote({ kind: "village", pending, refusedBy: null });
+  assert.match(note, /Ayla/u, "the partner is named in the sentence");
+  assert.deepEqual(recall([context], LIMITS).village, { pending, refusedBy: null });
+  const older = memoryNote({ kind: "village", pending: null, refusedBy: { partner: "Theo", at: "2026-12-23T09:00:00.000Z" } }).context;
+  assert.deepEqual(recall([context, older], LIMITS).village, { pending, refusedBy: null }, "the first row read is the latest");
+  assert.equal(recall([], LIMITS).village, null);
+});
+
+test("the village note comes back through recallQuery, past nine newer place notes", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const pending = { partner: "Theo", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
+  const places = Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context);
+  const contexts = [memoryNote({ kind: "village", pending, refusedBy: null }).context, ...places];
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-23T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(context);
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).village, { pending, refusedBy: null });
+});
+
+test("a host's village note says the mover comes beside its land, a refusal names the partner without a move", () => {
+  const pending = { partner: "Theo", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
+  const { note, context } = memoryNote({ kind: "village", pending, refusedBy: null });
+  assert.match(note, /they move beside my land/u, "the host's sentence is not the mover's");
+  assert.equal(recall([context.replace('"host"', '"guest"')], LIMITS).village, null, "an unknown role is no village note");
+  const refused = memoryNote({ kind: "village", pending: null, refusedBy: { partner: "Theo", at: "2026-12-23T09:00:00.000Z" } }).note;
+  assert.match(refused, /Theo/u);
+  assert.doesNotMatch(refused, /beside them/u, "a refused offer agreed no move");
+});
+
+test("a home that was moved to keeps its mark through the memory", () => {
+  const moved: HomeRecord = { ...HOME, moved: true };
+  const { context } = memoryNote({ kind: "home", home: moved });
+  assert.deepEqual(recall([context], LIMITS).home, moved);
+  assert.equal(recall([memoryNote({ kind: "home", home: HOME }).context], LIMITS).home?.moved, undefined, "a home never moved has no mark");
+});
+
 test("house claim metadata accepts absent or one-character owner/dimension and skips empty strings", () => {
   for (const field of ["owner", "dimension"]) for (const value of [undefined, "A", ""]) for (const kind of ["place", "unfinished_house"] as const) {
     const fields = value === undefined ? {} : { [field]: value };

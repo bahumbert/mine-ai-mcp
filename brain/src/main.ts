@@ -8,6 +8,7 @@ import { ConversationBudget, maxConversations } from "./conversation/controller.
 import { LlmMind, type LocalizedChat } from "./llm-mind.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { TradeBoard } from "./relations/board.ts";
+import { VillageBoard, type VillagePeer } from "./village/board.ts";
 import { ModelQueue, MODEL_QUEUE_FILE, startStaggered } from "./model-queue.ts";
 import { OtherAgents } from "./other-agents.ts";
 import { SpeakerBudget } from "./speaker-budget.ts";
@@ -190,6 +191,10 @@ async function main(): Promise<void> {
   const gapMs = startGapMs(values["start-gap"]);
   const everyone = new EveryoneLines();
   const tradeBoard = new TradeBoard((line) => console.log(`${new Date().toISOString()} [board] ${line}`));
+  // One village board for the process, beside the trade board; each agent joins it below. Its peer has no best friend
+  // yet: the live asking of a move's partner is Task 5b's (the board then answers `not_best_friend` for every move where the partner would be the mover).
+  const villageBoard = new VillageBoard({ startMinutes: personas[0]!.settings.relations.startMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
+  const villagePeer: VillagePeer = { bestFriend: () => null };
   const budget = new ConversationBudget(maxConversations(values["max-conversations"]));
   const stopWords = parseStopWords(values["stop-words"] ?? env("MINE_AI_STOP_WORDS"));
   if (stopWords.length > 0) console.log(`stop words: ${stopWords.map((word) => JSON.stringify(word)).join(", ")}`);
@@ -219,6 +224,7 @@ async function main(): Promise<void> {
       const log = (line: string) => console.log(`${new Date().toISOString()} [${persona.id}] ${line}`);
       const fixedOthers = otherAgentsFor(persona.username, usernames, values["other-agent"] ?? []);
       const otherAgents = new OtherAgents(persona.username, fixedOthers, otherAgentsFile ?? null, { log });
+      villageBoard.join(persona.username, villagePeer);
       const agent = new Agent({
         persona,
         runtime: runtimes[index]!,

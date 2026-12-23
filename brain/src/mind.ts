@@ -104,6 +104,8 @@ export interface HomeRecord {
   readonly min: Position;
   readonly max: Position;
   readonly house: NonNullable<KnownPlace["house"]>;
+  /** The home was moved to beside a village partner's land (spec D6): kept when set_home goes to another house. */
+  readonly moved?: true;
 }
 
 export interface ChatInput {

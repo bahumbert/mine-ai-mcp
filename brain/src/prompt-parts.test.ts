@@ -12,6 +12,7 @@ import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./m
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { villageOfferHint } from "./opportunities.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
@@ -188,6 +189,24 @@ test("the worst case of every tier fits its budget with the room still reserved"
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
     if (tier !== "narrate") assert.match(fitted.text, /Places claimed by signs/u, `${tier}: the 200 full claims keep their line`);
   }
+});
+
+/** The goal worst case with a pressing village offer to a 16-character partner, the longest Minecraft name (spec D5). */
+const VILLAGE_PARTNER_16 = "Bartholomew_Zedd";
+function goalWorstVillage(): GoalInput {
+  const base = goalWorst();
+  return { ...base, opportunities: [{ activities: ["socialising"], pressing: true, text: villageOfferHint(VILLAGE_PARTNER_16) }, ...base.opportunities] };
+}
+
+test("the goal worst case with a village offer to a 16-character partner fits the goal budget, the pressing hint never cut (plan 2026-12-23-collab-s1-move-in T4 step 5)", () => {
+  const goal = goalWorstVillage();
+  const hint = villageOfferHint(VILLAGE_PARTNER_16);
+  assert.equal(VILLAGE_PARTNER_16.length, 16, "the longest Minecraft name");
+  const parts = goalParts(goal);
+  assert.ok(unlimited(parts, "goal").text.includes(hint), "the offer's hint is in the worst case");
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), parts, SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
+  assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  assert.ok(fitted.text.includes(hint), "the pressing offer hint is kept");
 });
 
 test("the pen line follows the home alone: a home with no situation event offers it, no home or a situation event does not (plan 2026-12-19-animal-farm-pen-a4 f4)", () => {
