@@ -18,7 +18,7 @@ test("the fixed values are the ones every character ran on", () => {
       tradeReach: 32, seekReach: 64,
       obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
       score: {
-        amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 },
+        amounts: { tradeDone: 5, keptLate: 3, promiseBroken: -20, giftReceived: 15, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 }, repeat: { minutes: 30, share: 0.5 },
         nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2, hurtDebounceSeconds: 60,
       },
     },
@@ -56,6 +56,14 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ relations: { score: { bands: { enemy: -80, dislike: -30, like: 10, friend: 50 } } } }), true);
   assert.equal(ok({ relations: { score: { ledgerSize: 2 } } }), false);
   assert.equal(ok({ relations: { score: { amounts: { hurt: -101 } } } }), false);
+  assert.equal(ok({ relations: { score: { repeat: { share: 1.5 } } } }), false);
+  assert.equal(ok({ relations: { score: { repeat: { minutes: 0 } } } }), false);
+  assert.equal(ok({ relations: { score: { repeat: { share: 0 } } } }), true);
+  assert.equal(ok({ relations: { score: { repeat: { minutes: 1 } } } }), true);
+  assert.equal(ok({ relations: { score: { repeat: { minutes: 1440 } } } }), true);
+  assert.equal(ok({ relations: { score: { repeat: { minutes: 1441 } } } }), false);
+  assert.equal(ok({ relations: { score: { repeat: { share: 1 } } } }), true);
+  assert.equal(ok({ relations: { score: { repeat: { share: -0.1 } } } }), false);
   assert.equal(ok({ relations: { tradeReach: 256 } }), true);
   assert.equal(ok({ relations: { tradeReach: 0 } }), false);
   assert.equal(ok({ relations: { tradeReach: 257 } }), false);

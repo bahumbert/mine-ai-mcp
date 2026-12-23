@@ -102,6 +102,12 @@ export interface ScoreInput {
 /** Words for a score in prompts only; no code decides by a band (Rule #0). */
 export type Band = "enemy" | "dislike" | "neutral" | "like" | "friend";
 
+/** Wall clock times (ms) of the scored events that halve on a repeat, newest last; only those inside the repeat window count. */
+export interface Repeats {
+  readonly trade_done: readonly number[];
+  readonly gift_received: readonly number[];
+}
+
 export interface Relation {
   readonly partner: string;
   /** -100..100, with fractions (drift is exact); shown rounded. One way: my opinion of them. */
@@ -114,6 +120,8 @@ export interface Relation {
   readonly requests: readonly OpenRequest[];
   /** When a hurt by them was last scored (the debounce); null before any. */
   readonly lastHurt: number | null;
+  /** The times of the repeatable events (a trade, a gift) of this partner, pruned to the repeat window when written. */
+  readonly repeats: Repeats;
   readonly facts: RelationFacts;
   /** Open trades plus the last 3 ended ones. */
   readonly trades: readonly Trade[];

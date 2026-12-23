@@ -239,7 +239,7 @@ test("relations settings default", () => {
     obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
     temperament: { firstImpression: 0, sensitivity: 1, forgiveness: 5 },
     score: {
-      amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 },
+      amounts: { tradeDone: 5, keptLate: 3, promiseBroken: -20, giftReceived: 15, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 }, repeat: { minutes: 30, share: 0.5 },
       nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2, hurtDebounceSeconds: 60,
     },
   };
@@ -363,7 +363,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 61);
+  assert.equal(paths.length, 63);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {

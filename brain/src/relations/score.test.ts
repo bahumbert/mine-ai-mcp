@@ -126,6 +126,74 @@ test("late payment dated before its broken promise takes back no more than the p
   assert.equal(paid.ledger.at(-1)?.delta, 23);
 });
 
+test("six gifts in a row give +15, +8, +4, +2, +1, +0", () => {
+  const s = scoringOf({ forgiveness: 0 });
+  let r = at(0);
+  const scores: number[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    r = withScoreEvent(r, { kind: "gift_received", why: "gave you iron" }, t0 + i * MIN, s);
+    scores.push(r.score);
+  }
+  assert.deepEqual(scores, [15, 23, 27, 29, 30, 30]);
+});
+
+test("a repeat 29 min 59 s later still halves; 30 min later is full", () => {
+  const s = scoringOf();
+  const first = withScoreEvent(at(0), { kind: "gift_received", why: "gave you iron" }, t0, s);
+  const near = withScoreEvent(first, { kind: "gift_received", why: "gave you iron" }, t0 + 29 * MIN + 59_000, s);
+  assert.equal(near.ledger.at(-1)?.delta, 8);
+  const full = withScoreEvent(first, { kind: "gift_received", why: "gave you iron" }, t0 + 30 * MIN, s);
+  assert.equal(full.ledger.at(-1)?.delta, 15);
+});
+
+test("another kind of event is not a repeat; a stranger's first gift is full", () => {
+  const s = scoringOf();
+  const gift = withScoreEvent(at(0), { kind: "gift_received", why: "gave you iron" }, t0, s);
+  const trade = withScoreEvent(gift, { kind: "trade_done", why: "paid" }, t0 + MIN, s);
+  assert.equal(trade.ledger.at(-1)?.delta, 5);
+  const stranger = withScoreEvent(newRelation("Ayla", t0, 0), { kind: "gift_received", why: "gave you iron" }, t0 + MIN, s);
+  assert.equal(stranger.ledger.at(-1)?.delta, 15);
+});
+
+test("a kept_late is never halved", () => {
+  const s = scoringOf();
+  const first = withScoreEvent(at(0), { kind: "kept_late", why: "paid late" }, t0, s);
+  const second = withScoreEvent(first, { kind: "kept_late", why: "paid late" }, t0 + MIN, s);
+  assert.deepEqual(second.ledger.map((e) => e.delta), [3, 3]);
+});
+
+test("sensitivity 3 gives a gift 45, then 23", () => {
+  const s = scoringOf({ sensitivity: 3 });
+  const first = withScoreEvent(at(0), { kind: "gift_received", why: "gave you iron" }, t0, s);
+  const second = withScoreEvent(first, { kind: "gift_received", why: "gave you iron" }, t0 + MIN, s);
+  assert.deepEqual(second.ledger.map((e) => e.delta), [45, 23]);
+});
+
+test("a gift at 95 applies 5 and stops at 100", () => {
+  const r = withScoreEvent(at(95), { kind: "gift_received", why: "gave you iron" }, t0, scoringOf());
+  assert.equal(r.score, 100);
+  assert.equal(r.ledger.at(-1)?.delta, 5);
+});
+
+test("a gift at 85 applies the full 15 (red on the old amount of 10)", () => {
+  const r = withScoreEvent(at(85), { kind: "gift_received", why: "gave you iron" }, t0, scoringOf());
+  assert.equal(r.score, 100);
+  assert.equal(r.ledger.at(-1)?.delta, 15);
+});
+
+test("twenty gifts in 30 min: the 21st applies 0 and still counts its time; the trade line stays", () => {
+  const s = scoringOf({ forgiveness: 0 });
+  let r = withScoreEvent(at(0), { kind: "trade_done", why: "paid" }, t0, s);
+  for (let i = 1; i <= 20; i += 1) r = withScoreEvent(r, { kind: "gift_received", why: "gave you iron" }, t0 + i * MIN, s);
+  assert.equal(r.repeats.gift_received.length, 20);
+  const before = r.score;
+  r = withScoreEvent(r, { kind: "gift_received", why: "gave you iron" }, t0 + 21 * MIN, s);
+  assert.equal(r.score, before);
+  assert.equal(r.repeats.gift_received.length, 21);
+  assert.equal(r.ledger[0]?.kind, "trade_done");
+  assert.equal(r.ledger.length, 6, "the trade and the five repeats that applied");
+});
+
 test("bands", () => {
   const { bands } = scoringOf().score;
   const names = [-60, -59, -20, -19, 19, 20, 59, 60].map((n) => band(n, bands));

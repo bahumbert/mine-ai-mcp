@@ -53,7 +53,7 @@ test("withTradeEnd stores the end, counts the facts and scores in one change", (
   const fresh = newRelation("Theo", t0, 0);
   const done = creditTrade(markGave(deal(), t0), iron, t0 + MIN).trade;
   const r = withTradeEnd(withTrade(fresh, deal()), done, t0 + MIN, scoring);
-  assert.deepEqual([r.facts.tradesDone, r.score, r.ledger.map((e) => e.kind)], [1, 8, ["trade_done"]]);
+  assert.deepEqual([r.facts.tradesDone, r.score, r.ledger.map((e) => e.kind)], [1, 5, ["trade_done"]]);
   assert.deepEqual(withTradeEnd(r, done, t0 + MIN, scoring), r, "a replay changes nothing");
 });
 

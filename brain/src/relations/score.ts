@@ -1,6 +1,6 @@
 // The score of a partner: drift back to the first impression, events scaled by temperament, and the words of a band.
 import type { Persona } from "../persona.ts";
-import type { Band, Relation, ScoreEvent, ScoreInput, RelationEvent, ScoreKind, ScoreSettings, Scoring, Temperament } from "./types.ts";
+import { type Band, MINUTE_MS, type Relation, type Repeats, type ScoreEvent, type ScoreInput, type RelationEvent, type ScoreKind, type ScoreSettings, type Scoring, type Temperament } from "./types.ts";
 
 const HOUR_MS = 3_600_000;
 const MIN_SCORE = -100;
@@ -36,6 +36,20 @@ function takenBack(r: Relation, tradeId: string | undefined, now: number, forgiv
   return plain(Math.round(Math.max(0, Math.abs(broken.delta) - (forgiveness * Math.max(0, now - broken.at)) / HOUR_MS)));
 }
 
+/** The kinds that halve on a repeat (their times are kept in `Relation.repeats`). */
+type RepeatedKind = keyof Repeats;
+const isRepeated = (kind: ScoreKind): kind is RepeatedKind => kind === "trade_done" || kind === "gift_received";
+
+/** The times of the repeatable events of `kind` still inside the repeat window at `now`. */
+function recentRepeats(r: Relation, kind: RepeatedKind, now: number, s: Scoring): readonly number[] {
+  return r.repeats[kind].filter((at) => now - at < s.score.repeat.minutes * MINUTE_MS);
+}
+
+/** `repeats` with `kind`'s times replaced. */
+function withRepeatTimes(repeats: Repeats, kind: RepeatedKind, times: readonly number[]): Repeats {
+  return kind === "trade_done" ? { ...repeats, trade_done: times } : { ...repeats, gift_received: times };
+}
+
 /** The delta an input asks for before clamping to the score range; null when it cannot be scored. */
 function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): number | null {
   const { sensitivity, forgiveness } = s.temperament;
@@ -45,18 +59,30 @@ function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): n
     const max = s.score.nudgeMax;
     return plain(Math.round(Math.max(-max, Math.min(max, Math.round(e.nudge))) * sensitivity));
   }
+  if (isRepeated(e.kind)) {
+    const repeats = recentRepeats(drift, e.kind, now, s).length;
+    return plain(Math.round(s.score.amounts[AMOUNT_OF[e.kind]] * sensitivity * s.score.repeat.share ** repeats));
+  }
   const base = Math.round(s.score.amounts[AMOUNT_OF[e.kind]] * sensitivity);
   return e.kind === "kept_late" ? base + takenBack(drift, e.tradeId, now, forgiveness) : base;
 }
 
-/** Drifts the score to `now`, then applies one event: scaled by sensitivity, clamped to -100..100, the applied delta kept in the ledger. */
+/**
+ * Drifts the score to `now`, then applies one event: scaled by sensitivity, clamped to -100..100, the applied delta kept in the ledger.
+ * A repeatable event (a trade, a gift) also keeps its time; a repeat that applies 0 keeps the time and no ledger line.
+ */
 export function withScoreEvent(r: Relation, e: ScoreInput, now: number, s: Scoring): Relation {
   const drift = drifted(r, now, s.temperament);
   const wanted = wantedDelta(e, drift, now, s);
   if (wanted === null) return r;
   const score = plain(Math.max(MIN_SCORE, Math.min(MAX_SCORE, drift.score + wanted)));
-  const event: ScoreEvent = { kind: e.kind, delta: plain(Math.round(score - drift.score)), why: e.why, at: now, ...(e.tradeId !== undefined && { tradeId: e.tradeId }) };
-  return { ...drift, score, ledger: [...drift.ledger, event].slice(-s.score.ledgerSize) };
+  const delta = plain(Math.round(score - drift.score));
+  const repeated = isRepeated(e.kind) ? e.kind : null;
+  const priorRepeats = repeated === null ? [] : recentRepeats(drift, repeated, now, s);
+  const next = repeated === null ? drift : { ...drift, repeats: withRepeatTimes(drift.repeats, repeated, [...priorRepeats, now]) };
+  if (priorRepeats.length > 0 && delta === 0) return { ...next, score };
+  const event: ScoreEvent = { kind: e.kind, delta, why: e.why, at: now, ...(e.tradeId !== undefined && { tradeId: e.tradeId }) };
+  return { ...next, score, ledger: [...next.ledger, event].slice(-s.score.ledgerSize) };
 }
 
 /** A hit from this partner: one `hurt` event per `hurtDebounceSeconds`, none inside that window (so a fight is one event). `lastHurt` moves with it. */
