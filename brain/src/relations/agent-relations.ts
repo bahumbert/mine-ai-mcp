@@ -21,7 +21,7 @@ import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
 import { newRelation } from "./record.ts";
-import { drifted, newScoredRows, scoringOf, withHurt } from "./score.ts";
+import { drifted, hitCount, hitRow, isHit, newScoredRows, scoringOf, withHit } from "./score.ts";
 import { reachOf } from "./trading.ts";
 import type { ItemCount, Relation, RelationEvent, TradeEvent } from "./types.ts";
 
@@ -230,11 +230,24 @@ export class AgentRelations {
     void this.book.update(name, (r) => heardFrom(r, at)).catch((error: unknown) => this.deps.log(`could not note a line from ${name} against my requests: ${String(error)}`));
   }
 
-  /** A player hit me: it scores as a `hurt` unless this attacker's last hit is inside the debounce window (decided inside the update, so two hits in one tick score once). */
+  /** A player hit me: it costs by the health it took, and each hit is journaled with its own amount, 0 included. A thorns hit writes nothing. */
   hurt(h: HurtBy): Promise<void> {
+    if (!isHit(h)) return Promise.resolve();
     const now = this.now();
-    return this.scoredUpdate(h.attacker, (r) => withHurt(r, h.direct, now, this.book.scoring))
+    let delta = 0;
+    return this.book.update(h.attacker, (r) => {
+      const scored = withHit(r, h, now, this.book.scoring);
+      delta = scored.delta;
+      return scored.relation;
+    })
+      .then((next) => this.deps.journal(hitRow(next, h, delta)))
       .catch((error: unknown) => this.deps.log(`could not note the hit by ${h.attacker}: ${String(error)}`));
+  }
+
+  /** How many times this partner hit me inside the count window, now. */
+  recentHits(partner: string): number {
+    const r = this.book.get(partner);
+    return r === null ? 0 : hitCount(r, this.now(), this.book.scoring);
   }
 
   /** Requests that ran out are closed and the ignored ones score, as the clock says (no model call, no brain tick needed). */

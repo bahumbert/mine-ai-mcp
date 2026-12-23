@@ -414,45 +414,51 @@ mockedTest("an answer journals only its own scored row, not one another writer q
   assert.deepEqual(rows.map((r) => r.scoreKind), ["request_refused"]);
 });
 
-const hit = (attacker: string, direct: string | null = null, at = 0) => ({ attacker, direct, at });
+/** A hit that took `lost` health points (none reported when undefined), dated by the book's clock. */
+const hit = (attacker: string, lost: number | undefined, at: number, over: { direct?: string; kind?: string } = {}) =>
+  ({ attacker, direct: null, at, ...(lost !== undefined && { lost }), ...over });
 
-mockedTest("hits debounced per attacker", async (timers) => {
+const hitRows = (rows: readonly RelationEvent[]) => rows.map((r) => [r.partner, r.scoreKind, r.delta, r.score, r.hits, r.grudge]);
+
+mockedTest("three merged hits each journal their own amount, with the score, the count and the grudge", async (timers) => {
   const { relations, time, rows } = relationsWithClock(timers);
-  for (let i = 0; i < 10; i++) {
-    relations.hurt(hit("Theo"));
+  for (let i = 0; i < 3; i++) {
+    void relations.hurt(hit("Theo", 7, time.at));
     time.at += 400;
   }
-  relations.hurt(hit("Ayla"));
-  await clockUntil(timers,() => rows.length === 2);
-  assert.deepEqual(rows.map((r) => [r.partner, r.scoreKind, r.delta]), [["Theo", "hurt", -25], ["Ayla", "hurt", -25]]);
-  time.at += 61_000;
-  relations.hurt(hit("Theo"));
   await clockUntil(timers,() => rows.length === 3);
-  assert.deepEqual(rows.map((r) => r.partner), ["Theo", "Ayla", "Theo"]);
+  assert.deepEqual(hitRows(rows), [["Theo", "hurt", -14, -14, 1, 14], ["Theo", "hurt", -14, -28, 2, 28], ["Theo", "hurt", -14, -42, 3, 42]]);
+  assert.deepEqual(relations.book.get("Theo")?.ledger.map((e) => e.delta), [-42]);
 });
 
-mockedTest("a hit inside the window writes nothing", async (timers) => {
-  const runtime = new FakeRuntime();
-  let queries = 0;
-  const query = runtime.queryBotData.bind(runtime);
-  runtime.queryBotData = async (sql) => { queries += 1; return query(sql); };
-  const { relations, time, rows } = relationsWithClock(timers, { runtime });
-  for (let i = 0; i < 10; i++) {
-    relations.hurt(hit("Theo"));
-    time.at += 400;
+mockedTest("a hit that reports no health lost is journaled with 0 and counts; a thorns hit writes no record and no row", async (timers) => {
+  const { relations, time, rows } = relationsWithClock(timers);
+  await relations.hurt(hit("Ayla", 4, time.at, { kind: "thorns" }));
+  assert.deepEqual([relations.book.get("Ayla"), rows.length, relations.recentHits("Ayla")], [null, 0, 0]);
+  await relations.hurt(hit("Theo", undefined, time.at));
+  assert.deepEqual(hitRows(rows), [["Theo", "hurt", 0, 0, 1, 0]]);
+});
+
+mockedTest("recentHits counts the hits of the last 10 minutes, at the time it is asked", async (timers) => {
+  const { relations, time } = relationsWithClock(timers);
+  assert.equal(relations.recentHits("Theo"), 0, "a stranger");
+  const start = time.at;
+  for (const minute of [0, 9, 18]) {
+    time.at = start + minute * MIN;
+    await relations.hurt(hit("Theo", 1, time.at));
   }
-  await clockUntil(timers,() => rows.length === 1);
-  await timers.advance(20);
-  assert.equal(queries, 0, "the first hit saves a new note; a rewrite would first look up and delete the old one");
+  assert.equal(relations.recentHits("theo"), 2);
+  time.at = start + 19 * MIN + 1;
+  assert.equal(relations.recentHits("Theo"), 1, "no hit since: the one at 9 min has left the window");
 });
 
 mockedTest("a stranger hit is created at the first impression; the why names the weapon", async (timers) => {
-  const { relations, rows } = relationsWithClock(timers);
+  const { relations, time, rows } = relationsWithClock(timers);
   assert.equal(relations.book.get("Theo"), null);
-  relations.hurt(hit("Theo"));
-  relations.hurt(hit("Ayla", "arrow"));
+  void relations.hurt(hit("Theo", 2, time.at));
+  void relations.hurt(hit("Ayla", 2, time.at, { direct: "arrow" }));
   await clockUntil(timers,() => rows.length === 2);
-  assert.deepEqual([relations.book.get("Theo")?.score, ...rows.map((r) => r.why)], [-25, "hit you", "shot you"]);
+  assert.deepEqual([relations.book.get("Theo")?.score, ...rows.map((r) => r.why)], [-4, "hit you", "shot you"]);
 });
 
 /** Relations whose notes really go through a body over a fake runtime, so the notes written can be counted. */

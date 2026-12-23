@@ -32,8 +32,8 @@ test("a hurt_by event read from the runtime scores the attacker", onClock(async 
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];
   agentFor(t, runtime, {}, { journal: (event) => events.push(event) });
-  runtime.hurtEvents.push({ attacker: "Steve", direct: null, at: Date.now() });
-  await clockUntil(clock, () => events.some((e) => e.kind === "relation" && e.event === "scored" && e.scoreKind === "hurt" && e.partner === "Steve"));
+  runtime.hurtEvents.push({ attacker: "Steve", direct: null, lost: 3, at: Date.now() });
+  await clockUntil(clock, () => events.some((e) => e.kind === "relation" && e.event === "scored" && e.scoreKind === "hurt" && e.partner === "Steve" && e.delta === -6 && e.hits === 1));
 }));
 
 const ASK_THEO = { spoken_to: ["Theo"], asks: "", language: "English", say: "Theo, can you spare 4 coal?", route: "talk", request: "", asks_of: ["Theo"], asks_what: "4 coal" };

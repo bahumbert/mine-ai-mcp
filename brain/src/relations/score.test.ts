@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { HurtBy } from "../runtime-events.ts";
 import { testPersona } from "../testing.ts";
 import { newRelation } from "./record.ts";
-import { band, drifted, scoredRow, withScoreEvent } from "./score.ts";
+import { band, drifted, hitCount, scoredRow, withHit, withScoreEvent } from "./score.ts";
 import type { Relation, Scoring } from "./types.ts";
 
 const H = 3_600_000;
@@ -45,7 +46,7 @@ test("event scaled and clamped", () => {
   const touchy = withScoreEvent(at(0), { kind: "promise_broken", why: "x" }, t0, scoringOf({ sensitivity: 1.4 }));
   assert.equal(touchy.ledger.at(-1)?.delta, -28);
   assert.equal(touchy.score, -28);
-  const floor = withScoreEvent(at(-90), { kind: "hurt", why: "hit you" }, t0, scoringOf());
+  const floor = withScoreEvent(at(-90), { kind: "promise_broken", why: "did not pay" }, t0, scoringOf());
   assert.equal(floor.score, -100);
   assert.equal(floor.ledger.at(-1)?.delta, -10);
   const ceiling = withScoreEvent(at(100), { kind: "gift_received", why: "gift" }, t0, scoringOf());
@@ -201,6 +202,107 @@ test("bands", () => {
 });
 
 test("scoredRow reports the last ledger event", () => {
-  const r = withScoreEvent(at(0), { kind: "hurt", why: "hit you" }, t0, scoringOf());
-  assert.deepEqual(scoredRow(r), { kind: "relation", event: "scored", partner: "Theo", scoreKind: "hurt", delta: -25, score: -25, why: "hit you" });
+  const r = withScoreEvent(at(0), { kind: "promise_broken", why: "did not pay" }, t0, scoringOf());
+  assert.deepEqual(scoredRow(r), { kind: "relation", event: "scored", partner: "Theo", scoreKind: "promise_broken", delta: -20, score: -20, why: "did not pay" });
+});
+
+const blow = (lost: number | undefined, when = t0, over: Partial<HurtBy> = {}): HurtBy =>
+  ({ attacker: "Theo", direct: null, kind: "player_attack", at: when, ...(lost !== undefined && { lost }), ...over });
+
+/** The hits one after the other, each scored at its own time, with no forgiveness so the numbers are the hits' own. */
+function hitBy(r: Relation, hits: readonly HurtBy[], s = scoringOf({ forgiveness: 0 })): Relation {
+  return hits.reduce((now, hit) => withHit(now, hit, hit.at, s).relation, r);
+}
+
+const hurtLines = (r: Relation) => r.ledger.filter((e) => e.kind === "hurt").map((e) => [e.delta, e.why, e.at]);
+
+test("a hit costs two points per health point it took, and the points join the grudge", () => {
+  for (const [lost, cost] of [[1, -2], [7, -14], [21, -42]] as const) {
+    const { relation, delta } = withHit(at(0), blow(lost), t0, scoringOf());
+    assert.deepEqual([delta, relation.score, relation.grudge, hurtLines(relation)], [cost, cost, -cost, [[cost, "hit you", t0]]], `lost ${lost}`);
+  }
+  assert.equal(withHit(at(0), blow(1), t0, scoringOf({ sensitivity: 3 })).delta, -6);
+  assert.equal(withHit(at(0), blow(0.5), t0, scoringOf()).delta, -1, "half a heart still counts");
+});
+
+test("two hits 1 ms apart both score and make one ledger line", () => {
+  const r = hitBy(at(0), [blow(7, t0), blow(7, t0 + 1)]);
+  assert.deepEqual([r.score, r.grudge, hurtLines(r), r.lastHurt, r.hitTimes], [-28, 28, [[-28, "hit you", t0 + 1]], t0 + 1, [t0, t0 + 1]]);
+});
+
+test("hits merge into one line 59 999 ms apart, not 60 000 ms apart, and the line's time moves with each", () => {
+  const near = hitBy(at(0), [blow(1, t0), blow(1, t0 + 59_999), blow(1, t0 + 119_998)]);
+  assert.deepEqual(hurtLines(near), [[-6, "hit you", t0 + 119_998]]);
+  const far = hitBy(at(0), [blow(1, t0), blow(1, t0 + 60_000)]);
+  assert.deepEqual(hurtLines(far), [[-2, "hit you", t0], [-2, "hit you", t0 + 60_000]]);
+});
+
+test("ten merged hits leave an earlier trade line in the ledger", () => {
+  const traded = withScoreEvent(at(0), { kind: "trade_done", why: "paid" }, t0, scoringOf());
+  const r = hitBy(traded, Array.from({ length: 10 }, (_, i) => blow(1, t0 + 1_000 * (i + 1))));
+  assert.deepEqual(r.ledger.map((e) => [e.kind, e.delta]), [["trade_done", 5], ["hurt", -20]]);
+});
+
+test("another event between two hits starts a new line", () => {
+  const traded = withScoreEvent(hitBy(at(0), [blow(1, t0)]), { kind: "trade_done", why: "paid" }, t0 + 1_000, scoringOf());
+  assert.deepEqual(hitBy(traded, [blow(1, t0 + 2_000)]).ledger.map((e) => e.kind), ["hurt", "trade_done", "hurt"]);
+});
+
+test("an arrow reads 'shot you'; a line of a shot and a blow reads 'hit you'", () => {
+  const shot = blow(1, t0, { direct: "arrow", kind: "arrow" });
+  assert.deepEqual(hurtLines(hitBy(at(0), [shot, { ...shot, at: t0 + 1 }])), [[-4, "shot you", t0 + 1]]);
+  assert.deepEqual(hurtLines(hitBy(at(0), [shot, blow(1, t0 + 1)])), [[-4, "hit you", t0 + 1]]);
+});
+
+test("a hit dated before the line's time merges without moving the line back", () => {
+  assert.deepEqual(hurtLines(hitBy(at(0), [blow(1, t0 + 5), blow(1, t0)])), [[-4, "hit you", t0 + 5]]);
+});
+
+test("a thorns hit is no hit: nothing changes", () => {
+  const r = at(10);
+  const { relation, delta } = withHit(r, blow(3, t0, { kind: "thorns" }), t0, scoringOf());
+  assert.equal(relation, r);
+  assert.equal(delta, 0);
+});
+
+test("a hit that took no health, or with none reported, costs nothing and adds no line but still counts", () => {
+  for (const lost of [0, undefined]) {
+    const { relation, delta } = withHit(at(0), blow(lost), t0, scoringOf());
+    assert.ok(Object.is(delta, 0), "no negative zero");
+    assert.deepEqual([relation.score, relation.grudge, relation.ledger, relation.hitTimes, relation.lastHurt], [0, 0, [], [t0], t0]);
+  }
+});
+
+test("a hit drifts the score first, and only what the floor lets through is applied and owed", () => {
+  const { relation, delta } = withHit(at(-95), blow(7), t0, scoringOf());
+  assert.deepEqual([delta, relation.score, relation.grudge], [-5, -100, 5]);
+  const later = withHit(at(-40), blow(1, t0 + 4 * H), t0 + 4 * H, scoringOf());
+  assert.deepEqual([later.delta, later.relation.score], [-2, -22]);
+});
+
+test("a hit of someone I struck first in the last 5 min costs half", () => {
+  const struck = { ...at(0), struckAt: t0 };
+  const cost = (hitAt: number) => withHit(struck, blow(7, hitAt), hitAt, scoringOf()).delta;
+  assert.deepEqual([cost(t0), cost(t0 + 5 * MIN), cost(t0 + 5 * MIN + 1), cost(t0 - 1)], [-7, -7, -14, -14]);
+  assert.equal(withHit(struck, blow(1.5), t0, scoringOf()).delta, -2, "2 x 1.5 x 0.5 = 1.5 rounds to 2");
+});
+
+test("hits are counted over the last 10 minutes of their own times", () => {
+  const s = scoringOf({ forgiveness: 0 });
+  const r = hitBy(at(0), [blow(1, t0), blow(1, t0 + 9 * MIN), blow(1, t0 + 18 * MIN)]);
+  assert.equal(hitCount(r, t0 + 18 * MIN, s), 2);
+  const one = hitBy(at(0), [blow(1, t0)]);
+  assert.deepEqual([hitCount(one, t0 + 10 * MIN, s), hitCount(one, t0 + 10 * MIN + 1, s)], [1, 0]);
+  const pruned = hitBy(one, [blow(1, t0 + 10 * MIN + 1)]);
+  assert.deepEqual(pruned.hitTimes, [t0 + 10 * MIN + 1], "a hit outside the window is dropped when the next is written");
+});
+
+test("the note keeps the last 50 hit times", () => {
+  const r = hitBy(at(0), Array.from({ length: 51 }, (_, i) => blow(0, t0 + i)));
+  assert.deepEqual([r.hitTimes.length, r.hitTimes[0], r.hitTimes.at(-1)], [50, t0 + 1, t0 + 50]);
+});
+
+test("a hit, a kill and a settle cannot be scored as a plain event", () => {
+  const r = at(5);
+  for (const kind of ["hurt", "killed", "settled"] as const) assert.equal(withScoreEvent(r, { kind, why: "x" }, t0, scoringOf()), r, kind);
 });

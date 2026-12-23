@@ -1,16 +1,22 @@
-// The score of a partner: drift back to the first impression, events scaled by temperament, and the words of a band.
+// The score of a partner: drift back to the first impression, events scaled by temperament, hits costed by the health they took, and the words of a band.
 import type { Persona } from "../persona.ts";
+import type { HurtBy } from "../runtime-events.ts";
 import { type Band, MINUTE_MS, type Relation, type Repeats, type ScoreEvent, type ScoreInput, type RelationEvent, type ScoreKind, type ScoreSettings, type Scoring, type Temperament } from "./types.ts";
 
 const HOUR_MS = 3_600_000;
 const MIN_SCORE = -100;
 const MAX_SCORE = 100;
 
-/** The setting that holds the base amount of each kind a code event scores (a nudge and an old note's "earlier" have none). */
-const AMOUNT_OF: Record<Exclude<ScoreKind, "nudge" | "earlier">, keyof ScoreSettings["amounts"]> = {
+/** The kinds with a fixed base amount: a nudge brings its own, a hit, a kill and a settling are worked out from the fight, "earlier" is an old note's. */
+type AmountKind = Exclude<ScoreKind, "nudge" | "earlier" | "hurt" | "killed" | "settled">;
+
+/** The setting that holds the base amount of each such kind. */
+const AMOUNT_OF: Record<AmountKind, keyof ScoreSettings["amounts"]> = {
   trade_done: "tradeDone", kept_late: "keptLate", promise_broken: "promiseBroken", gift_received: "giftReceived",
-  request_helped: "requestHelped", request_refused: "requestRefused", request_ignored: "requestIgnored", hurt: "hurt",
+  request_helped: "requestHelped", request_refused: "requestRefused", request_ignored: "requestIgnored",
 };
+
+const hasAmount = (kind: ScoreKind): kind is AmountKind => Object.hasOwn(AMOUNT_OF, kind);
 
 /** The score amounts and temperament of a character, from its relations settings. */
 export function scoringOf(settings: Persona["settings"]["relations"]): Scoring {
@@ -19,6 +25,9 @@ export function scoringOf(settings: Persona["settings"]["relations"]): Scoring {
 
 /** No negative zero in a stored or shown number. */
 const plain = (n: number) => (n === 0 ? 0 : n);
+
+/** Held to the score range. */
+const clamped = (score: number) => plain(Math.max(MIN_SCORE, Math.min(MAX_SCORE, score)));
 
 /** The score moved towards the first impression by `forgiveness` points per hour since `scoredAt`, never past it; fractions kept. */
 export function drifted(r: Relation, now: number, t: Temperament): Relation {
@@ -53,12 +62,12 @@ function withRepeatTimes(repeats: Repeats, kind: RepeatedKind, times: readonly n
 /** The delta an input asks for before clamping to the score range; null when it cannot be scored. */
 function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): number | null {
   const { sensitivity, forgiveness } = s.temperament;
-  if (e.kind === "earlier") return null;
   if (e.kind === "nudge") {
     if (e.nudge === undefined || !Number.isFinite(e.nudge)) return null;
     const max = s.score.nudgeMax;
     return plain(Math.round(Math.max(-max, Math.min(max, Math.round(e.nudge))) * sensitivity));
   }
+  if (!hasAmount(e.kind)) return null;
   if (isRepeated(e.kind)) {
     const repeats = recentRepeats(drift, e.kind, now, s).length;
     return plain(Math.round(s.score.amounts[AMOUNT_OF[e.kind]] * sensitivity * s.score.repeat.share ** repeats));
@@ -75,7 +84,7 @@ export function withScoreEvent(r: Relation, e: ScoreInput, now: number, s: Scori
   const drift = drifted(r, now, s.temperament);
   const wanted = wantedDelta(e, drift, now, s);
   if (wanted === null) return r;
-  const score = plain(Math.max(MIN_SCORE, Math.min(MAX_SCORE, drift.score + wanted)));
+  const score = clamped(drift.score + wanted);
   const delta = plain(Math.round(score - drift.score));
   const repeated = isRepeated(e.kind) ? e.kind : null;
   const priorRepeats = repeated === null ? [] : recentRepeats(drift, repeated, now, s);
@@ -85,10 +94,61 @@ export function withScoreEvent(r: Relation, e: ScoreInput, now: number, s: Scori
   return { ...next, score, ledger: [...next.ledger, event].slice(-s.score.ledgerSize) };
 }
 
-/** A hit from this partner: one `hurt` event per `hurtDebounceSeconds`, none inside that window (so a fight is one event). `lastHurt` moves with it. */
-export function withHurt(r: Relation, direct: string | null, now: number, s: Scoring): Relation {
-  if (r.lastHurt !== null && now - r.lastHurt < s.score.hurtDebounceSeconds * 1000) return r;
-  return { ...withScoreEvent(r, { kind: "hurt", why: direct === "arrow" ? "shot you" : "hit you" }, now, s), lastHurt: now };
+/** A thorns hit is my own swing coming back, so it is no hit of theirs. */
+export const isHit = (hit: HurtBy): boolean => hit.kind !== "thorns";
+
+const hitWhy = (hit: HurtBy): string => (hit.direct === "arrow" ? "shot you" : "hit you");
+
+/** Whether their hit answers mine: I struck them first inside the window before it. */
+function answersMyStrike(r: Relation, at: number, s: Scoring): boolean {
+  return r.struckAt !== null && at >= r.struckAt && at - r.struckAt <= s.score.hit.firstStrikeMinutes * MINUTE_MS;
+}
+
+/** The points a hit asks for: the health it took times `pointsPerHealth` and sensitivity, less when it answers my own strike. */
+function hitCost(r: Relation, hit: HurtBy, s: Scoring): number {
+  const share = answersMyStrike(r, hit.at, s) ? s.score.hit.startedShare : 1;
+  return Math.round(s.score.hit.pointsPerHealth * (hit.lost ?? 0) * s.temperament.sensitivity * share);
+}
+
+/** Drifts the score to `now`, then takes `cost` points off it; what the score range lets through joins the grudge. */
+function withLoss(r: Relation, cost: number, now: number, s: Scoring): { relation: Relation; delta: number } {
+  const drift = drifted(r, now, s.temperament);
+  const score = clamped(drift.score - cost);
+  const delta = plain(Math.round(score - drift.score));
+  return { relation: { ...drift, score, grudge: drift.grudge - delta }, delta };
+}
+
+/**
+ * The ledger with a hit: added to the last line when that is a hit of theirs less than `mergeSeconds` older (so a fight
+ * does not push the other events out), else a new line. A hit that applied nothing adds none.
+ */
+function withHitLine(ledger: readonly ScoreEvent[], line: ScoreEvent, s: Scoring): readonly ScoreEvent[] {
+  if (line.delta === 0) return ledger;
+  const last = ledger.at(-1);
+  if (last?.kind !== "hurt" || line.at - last.at >= s.score.hit.mergeSeconds * 1000) return [...ledger, line].slice(-s.score.ledgerSize);
+  const why = last.why === line.why ? line.why : "hit you";
+  return [...ledger.slice(0, -1), { ...last, why, delta: last.delta + line.delta, at: Math.max(last.at, line.at) }];
+}
+
+const hitTimesWithin = (r: Relation, now: number, s: Scoring): readonly number[] => r.hitTimes.filter((at) => now - at <= s.score.hit.countMinutes * MINUTE_MS);
+
+/** How many hits of theirs lie inside the count window at `now`. */
+export function hitCount(r: Relation, now: number, s: Scoring): number {
+  return hitTimesWithin(r, now, s).length;
+}
+
+/** A hit from this partner: it costs by the health it took, and its time is kept (a hit that took none still counts). */
+export function withHit(r: Relation, hit: HurtBy, now: number, s: Scoring): { relation: Relation; delta: number } {
+  if (!isHit(hit)) return { relation: r, delta: 0 };
+  const { relation, delta } = withLoss(r, hitCost(r, hit, s), now, s);
+  const ledger = withHitLine(relation.ledger, { kind: "hurt", delta, why: hitWhy(hit), at: hit.at }, s);
+  const hitTimes = [...hitTimesWithin(r, hit.at, s), hit.at].slice(-s.score.hit.countKept);
+  return { relation: { ...relation, ledger, hitTimes, lastHurt: hit.at }, delta };
+}
+
+/** The journal row of one hit, with its own amount (a merged ledger line holds the sum), the count and the grudge. */
+export function hitRow(r: Relation, hit: HurtBy, delta: number): RelationEvent {
+  return { kind: "relation", event: "scored", partner: r.partner, scoreKind: "hurt", delta, score: Math.round(r.score), why: hitWhy(hit), hits: r.hitTimes.length, grudge: r.grudge };
 }
 
 /** The word of a score for prompts only; thresholds from the settings. */

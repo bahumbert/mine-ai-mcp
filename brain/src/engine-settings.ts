@@ -134,7 +134,28 @@ export const engineSettingsSchema = z.strictObject({
     score: z.strictObject({
       amounts: z.strictObject({
         tradeDone: scoreAmount(5), keptLate: scoreAmount(3), promiseBroken: scoreAmount(-20), giftReceived: scoreAmount(15),
-        requestHelped: scoreAmount(6), requestRefused: scoreAmount(-3), requestIgnored: scoreAmount(-5), hurt: scoreAmount(-25),
+        requestHelped: scoreAmount(6), requestRefused: scoreAmount(-3), requestIgnored: scoreAmount(-5),
+      }).prefault({}),
+      /** A hit, a kill and their settling: the score goes with the health taken, not with a count of hits. */
+      hit: z.strictObject({
+        /** Points one health point taken costs (before sensitivity). */
+        pointsPerHealth: z.number().min(0).max(20).default(2),
+        /** Points my death by their hand costs on top of the health (before sensitivity). */
+        killPoints: z.number().int().min(0).max(100).default(30),
+        /** Seconds before my death within which their last hit makes them my killer. */
+        killerSeconds: z.number().min(1).max(600).default(5),
+        /** Minutes back over which their hits are counted. */
+        countMinutes: z.number().min(1).max(1_440).default(10),
+        /** The most hit times a note keeps. */
+        countKept: z.number().int().min(1).max(1_000).default(50),
+        /** Hits less than this many seconds apart are one line of the ledger. */
+        mergeSeconds: z.number().min(0).max(600).default(60),
+        /** Minutes after I struck first during which their hits count as an answer. */
+        firstStrikeMinutes: z.number().min(0).max(1_440).default(5),
+        /** The share of an answering hit's cost that applies. */
+        startedShare: z.number().min(0).max(1).default(0.5),
+        /** The share of the grudge a revenge gives back. */
+        settledShare: z.number().min(0).max(1).default(0.5),
       }).prefault({}),
       /** A trade or gift of a partner scores `share` to the power of how many of the same kind were scored in the last `minutes`. */
       repeat: z.strictObject({
@@ -152,8 +173,6 @@ export const engineSettingsSchema = z.strictObject({
       }).refine((b) => b.enemy < b.dislike && b.dislike < b.like && b.like < b.friend, "bands must rise: enemy < dislike < like < friend").prefault({}),
       /** Minutes a request waits for any answer before it counts as ignored. */
       requestAnswerMinutes: z.number().min(0.5).max(60).default(2),
-      /** Seconds within which hits by one attacker count as one hurt. */
-      hurtDebounceSeconds: z.number().min(1).max(600).default(60),
     }).prefault({}),
   }).prefault({}),
 });

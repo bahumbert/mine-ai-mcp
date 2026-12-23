@@ -89,10 +89,10 @@ test("two scores on one partner are serialised", async () => {
   let release = () => {};
   hold(new Promise<void>((resolve) => { release = resolve; }));
   const a = book.score("Theo", { kind: "trade_done", why: "a" });
-  const b = book.score("Theo", { kind: "hurt", why: "b" });
+  const b = book.score("Theo", { kind: "promise_broken", why: "b" });
   release();
   await Promise.all([a, b]);
   assert.equal(saved.length, 2);
   assert.deepEqual(book.get("Theo")?.ledger.map((e) => e.why), ["a", "b"]);
-  assert.equal(book.get("Theo")?.score, -20);
+  assert.equal(book.get("Theo")?.score, -15);
 });

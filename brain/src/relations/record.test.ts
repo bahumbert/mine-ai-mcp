@@ -19,7 +19,16 @@ const fresh = () => newRelation("Theo", t0, 0);
 test("a new relation is empty", () => {
   const r = fresh();
   assert.deepEqual([r.score, r.scoredAt, r.ledger.length, r.requests.length, r.lastHurt, r.trades.length, r.facts.tradesDone, r.lastDealt], [0, t0, 0, 0, null, 0, 0, t0]);
+  assert.deepEqual([r.grudge, r.hitTimes, r.struckAt], [0, [], null]);
   assert.equal(newRelation("Theo", t0, 15).score, 15, "a new relation starts at the first impression");
+});
+
+test("the grudge, the hit times and when I struck survive a note round trip; a note without them parses with none", () => {
+  const r: Relation = { ...fresh(), grudge: 28, hitTimes: [t0 + 1, t0 + 2], struckAt: t0 + 3, lastHurt: t0 + 2 };
+  assert.deepEqual(parseRelationNote(relationNote(r).note), r);
+  const { grudge: _grudge, hitTimes: _hitTimes, struckAt: _struckAt, ...old } = r;
+  const parsed = parseRelationNote(JSON.stringify({ v: 2, ...old }));
+  assert.deepEqual([parsed?.grudge, parsed?.hitTimes, parsed?.struckAt], [0, [], null]);
 });
 
 test("done after I went first counts a trade done and a promise kept", () => {
@@ -122,7 +131,7 @@ test("S1/S4: the Open line is true for nothing given, part given, a failed give 
 });
 
 test("relation note round trip and a bad note", () => {
-  let r = withScoreEvent(fresh(), { kind: "hurt", why: "hit you" }, t0, scoring);
+  let r = withScoreEvent(fresh(), { kind: "promise_broken", why: "did not pay" }, t0, scoring);
   r = withTrade(r, deal("me"));
   const { note, context } = relationNote(r);
   assert.equal(context, "relation:Theo");

@@ -26,6 +26,12 @@ test("readEventPages keeps a hurt's damage kind and the hostiles beside the bot,
   ]);
 });
 
+test("readEventPages keeps the health a hit took, 0 included", async () => {
+  const hurt = (lost: number) => ({ type: "hurt_by", payload: { attacker: "Zed", direct: null, lost, at: 8 } });
+  const events = await readEventPages(async () => page([hurt(6.5), hurt(0)], 0));
+  assert.deepEqual(events.hurts, [{ attacker: "Zed", direct: null, lost: 6.5, at: 8 }, { attacker: "Zed", direct: null, lost: 0, at: 8 }]);
+});
+
 test("readEventPages drops the bot's own lines and events it does not read", async () => {
   const events = await readEventPages(async () => page([said("Ayla", "my own line", "outgoing"), { type: "block_broken", payload: {} }, said("Theo", "hi")], 0));
   assert.deepEqual(events.messages.map((m) => m.message), ["hi"]);

@@ -9,10 +9,11 @@ const KEPT_ENDED_TRADES = 3;
 
 const NO_FACTS: RelationFacts = { tradesDone: 0, promisesKept: 0, keptLate: 0, promisesBroken: 0, iFailedToPay: 0, giftsGiven: 0, giftsReceived: 0 };
 const NO_REPEATS: Repeats = { trade_done: [], gift_received: [] };
+const NO_HITS: Pick<Relation, "lastHurt" | "grudge" | "hitTimes" | "struckAt"> = { lastHurt: null, grudge: 0, hitTimes: [], struckAt: null };
 
 /** Someone new: the score starts at the character's first impression. */
 export function newRelation(partner: string, now: number, firstImpression: number): Relation {
-  return { partner, score: firstImpression, scoredAt: now, ledger: [], requests: [], lastHurt: null, repeats: NO_REPEATS, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
+  return { partner, score: firstImpression, scoredAt: now, ledger: [], requests: [], ...NO_HITS, repeats: NO_REPEATS, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
 }
 
 /** The window a payment held for an ended trade counts in, at `now`. */
@@ -207,7 +208,7 @@ const MIGRATED_SCORE_PER_FEELING = 30;
 function migrate({ feeling, word, why, ...old }: Omit<z.infer<typeof relationV1>, "v">): Relation {
   const score = Math.max(-100, Math.min(100, feeling * MIGRATED_SCORE_PER_FEELING));
   const earlier = word === "" ? [] : [{ kind: "earlier" as const, delta: 0, why: `${word}: ${why}`, at: old.lastDealt }];
-  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], lastHurt: null, repeats: NO_REPEATS };
+  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], ...NO_HITS, repeats: NO_REPEATS };
 }
 
 const repeatTimes = z.object({ trade_done: z.array(z.number()).default([]), gift_received: z.array(z.number()).default([]) });
@@ -215,6 +216,7 @@ const repeatTimes = z.object({ trade_done: z.array(z.number()).default([]), gift
 const relationV2 = z.object({
   ...relationBase, v: z.literal(2), score: z.number(), scoredAt: z.number(), ledger: z.array(scoreEvent),
   requests: z.array(openRequest).default([]), lastHurt: z.number().nullable().default(null),
+  grudge: z.number().default(0), hitTimes: z.array(z.number()).default([]), struckAt: z.number().nullable().default(null),
   repeats: repeatTimes.default({ trade_done: [], gift_received: [] }),
 }).transform(({ v: _version, ...relation }): Relation => relation);
 

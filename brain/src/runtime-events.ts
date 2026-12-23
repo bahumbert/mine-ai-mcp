@@ -4,12 +4,14 @@ import { parseFightEvent, type FightRecord } from "./fight-record.ts";
 import type { PlayerMessage } from "./runtime-client.ts";
 
 /** One hit on the bot by a player (runtime event `hurt_by`): `direct` names what struck (an arrow), null when the player did;
- * `kind` is the damage type (`player_attack`, `arrow`), `near` the hostiles within 4 blocks; both absent on an older row. */
+ * `kind` is the damage type (`player_attack`, `arrow`), `near` the hostiles within 4 blocks, `lost` the health points the hit
+ * took (0 when the health did not drop); the last three are absent on an older row. */
 export interface HurtBy {
   readonly attacker: string;
   readonly direct: string | null;
   readonly kind?: string;
   readonly near?: readonly string[];
+  readonly lost?: number;
   readonly at: number;
 }
 
@@ -43,6 +45,7 @@ const hurtByPayloadSchema = z.object({
   direct: z.string().nullable(),
   kind: z.string().optional(),
   near: z.array(z.string()).optional(),
+  lost: z.number().nonnegative().optional(),
   at: z.number(),
 });
 

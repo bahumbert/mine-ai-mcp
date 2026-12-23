@@ -107,10 +107,10 @@ test("the model is sent the hit's facts: who, how, the hostiles beside, health, 
   try {
     await h.start();
     h.runtime.snapshot = { ...h.runtime.snapshot, health: 17, foes: ["Bob"] };
-    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], at: 1 });
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], lost: 3, at: 1 });
     await reaches(clock, () => sent(h).includes("you are fighting: Bob"));
     assert.ok(sent(h).includes("Bob hit you (player_attack); a zombie was beside you; your health 17/20"));
-    assert.match(sent(h), /You and Bob: /u, "the line the hit just scored, not the one before it");
+    assert.match(sent(h), /You and Bob: -6, /u, "the line the hit just scored, not the one before it");
   } finally { await h.stop(); }
 });
 
