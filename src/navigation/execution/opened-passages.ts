@@ -122,6 +122,11 @@ export class OpenedPassages {
     return this.#opened.get(passage.group)?.inherited === true;
   }
 
+  /** Whether the body stands in a doorway this run opened and still owes a close: one of its cells is `feet`. */
+  holds(feet: BlockPosition): boolean {
+    return [...this.#opened.values()].some((entry) => entry.owed && !entry.inherited && this.#required(entry.passage, [feet]));
+  }
+
   /**
    * A run that cannot close an inherited gate (its close failed) stops owing it. A close it sent and still awaits stays awaited in the
    * registry, so a later use of the gate waits for that answer instead of sending a second toggle.

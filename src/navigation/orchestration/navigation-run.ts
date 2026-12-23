@@ -8,6 +8,8 @@
  */
 import { CHANGE_COUNTER, type Counters } from "./run-counters.js";
 import { OpenedPassages } from "../execution/opened-passages.js";
+import { DoorwayStepOut } from "./doorway-step-out.js";
+import { RouteProgress } from "./route-progress.js";
 import { RouteExecutor, type StepDecision } from "../execution/route-executor.js";
 import type { PlanningNode } from "../goals/goal.js";
 import {
@@ -94,17 +96,6 @@ type PlanningResult =
 interface PlanAhead {
   readonly effects: readonly PredictedWorldEffect[];
 }
-/**
- * How many executed routes may begin, one after another, from a cell no nearer
- * the goal than an earlier one before the run reports no progress.
- *
- * A committed segment always ends nearer the goal than it began, so a run whose
- * routes keep starting no nearer is being moved back between them: water flow,
- * knockback, a slope. Three in a row is the same evidence Baritone's stuck
- * detection reads, and it ends a loop that otherwise swam the same two cells
- * beside an unreachable drop until the caller's deadline.
- */
-const STALLED_ROUTES = 3;
 /** The plan-ahead search: started from the end of a partial segment while that segment is walked. */
 interface PendingContinuation {
   readonly from: PlanningNode;
@@ -159,10 +150,9 @@ export class NavigationRun {
   #pinReleases = 0;
   /** The movement failure being replanned around, until a new route commits. */
   #lastMovementFailure: MovementFailure | null = null;
-  /** The nearest the goal has looked from any cell this run planned from, and how many executed routes since began no nearer. */
-  #progress: { readonly revision: string; readonly best: number; stalls: number } | null = null;
-  /** Whether a route was executed since progress was last judged. */
-  #executed = false;
+  readonly #progress = new RouteProgress();
+  /** The step through a doorway this run opened and owes a close of, once; see `doorway-step-out.ts`. */
+  readonly #stepOut = new DoorwayStepOut();
   readonly #visitedFeet = new Set<number>();
   /** What the committed route being walked depends on. */
   #routeDependencies: ReadonlySet<number> = new Set<number>();
@@ -311,7 +301,7 @@ export class NavigationRun {
       return { kind: "invalid", failure: { kind: "invalid_goal", observation: goal.observation } };
     }
     this.#goalRevision = goal.revision;
-    return { kind: "active", goal, node: this.#observedNode(observation, feet) };
+    return { kind: "active", goal: this.#stepOut.goal(goal), node: this.#observedNode(observation, feet) };
   }
   /**
    * The plan for where the bot actually is, reusing one already computed if it
@@ -453,8 +443,9 @@ export class NavigationRun {
         if (left === "left") continue;
         return left;
       }
-      const stalled = this.#judgeProgress(goal, node);
-      if (stalled) return stalled;
+      const stalled = this.#progress.judge(goal, node);
+      if (stalled) return this.#failed(stalled);
+      if (this.#stepOut.active) { const stepped = await this.#walkStepOut(goal, node, searchReason); if (stepped) return stepped; continue; }
       // Plan: reuse the segment searched while walking, if the bot ended where
       // that search assumed; otherwise search from here.
       const planning = await this.#planFromHere(goal, node, searchReason);
@@ -496,31 +487,18 @@ export class NavigationRun {
     return leavePartialCell(run, cell, position);
   }
   /**
-   * Whether the run is being moved back between routes; see `STALLED_ROUTES`.
-   *
-   * Judged where a route is about to be planned, against the goal's own
-   * estimate, and only after a route was executed since the last judgement:
-   * a search cancelled because the bot drifted, or replanned for a changed
-   * world, has not moved the bot and is not counted.
+   * One step through the doorway the run opened (`doorway-step-out.ts`), planned from here and walked when the plan is that one
+   * step. A completed outcome from its walk is returned; any other result ends the step-out, and the completed outcome is
+   * returned when the bot stands at the goal, else null and the loop goes on (its head returns `stopped` for an abort).
    */
-  #judgeProgress(goal: ActiveGoal, node: PlanningNode): NavigationOutcome | null {
-    const executed = this.#executed;
-    this.#executed = false;
-    const estimate = goal.heuristic(node);
-    if (this.#progress === null || this.#progress.revision !== goal.revision || estimate < this.#progress.best) {
-      this.#progress = { revision: goal.revision, best: estimate, stalls: 0 };
-      return null;
+  async #walkStepOut(goal: ActiveGoal, node: PlanningNode, reason: SearchReason): Promise<NavigationOutcome | null> {
+    const planning = await this.#planFromHere(goal, node, reason);
+    if (planning.kind === "plan" && this.#stepOut.walks(planning.plan)) {
+      const execution = await this.#executePlan(planning.plannedGoal, planning.plan);
+      if (execution.kind === "outcome" && execution.outcome.kind === "completed") return execution.outcome;
     }
-    if (!executed) return null;
-    this.#progress.stalls += 1;
-    if (this.#progress.stalls < STALLED_ROUTES) return null;
-    return this.#failed({
-      kind: "no_progress",
-      reason: "repeated_execution_checkpoint",
-      observation:
-        `${STALLED_ROUTES} executed routes in a row began no nearer the goal than ${this.#progress.best.toFixed(1)} ` +
-        `ticks away; the last from ${node.feet.x},${node.feet.y},${node.feet.z}`,
-    });
+    this.#stepOut.end();
+    return this.#arrivedHere() ? { kind: "completed", evidence: this.#evidence() } : null;
   }
   /**
    * One search from `node`, guarded against asking the same question twice.
@@ -766,7 +744,7 @@ export class NavigationRun {
         darkPrice: dark,
       },
       // The larger budget belongs to a search that shares its time with movement.
-      limits: ahead ? (this.request.continuationSearchLimits ?? this.request.searchLimits) : this.request.searchLimits,
+      limits: { ...(ahead ? (this.request.continuationSearchLimits ?? this.request.searchLimits) : this.request.searchLimits), ...(this.#stepOut.active && { maximumRadius: 2 }) },
     });
     this.status({ kind: "planning", runId: this.context.runId, goalRevision: goal.revision, searchId });
     return { search, searchId, census };
@@ -823,7 +801,7 @@ export class NavigationRun {
     this.#counters.plans += 1;
     if (this.#relaxedRules.length > 0) this.#relaxedRulesUsed.note(plan.steps, this.request.policy, this.context.world);
     this.#lastMovementFailure = null;
-    this.#executed = true;
+    this.#progress.executed();
     this.#routeDependencies = plan.dependencies;
     this.#routeLavaDependencies = plan.lavaDependencies;
     this.#events.emit({
@@ -933,6 +911,7 @@ export class NavigationRun {
   #onStepCompleted(goal: ActiveGoal, plan: RoutePlan, step: PlannedStep, arrival: BlockPosition): StepDecision {
     this.#events.emit({ kind: "step_completed", stepId: step.id, movement: step.kind });
     this.#visitedFeet.add(blockKey(arrival));
+    this.#stepOut.cameFrom(step.from);
     this.context.failedEdges?.succeeded(step.kind, step.from, step.to);
     this.#farmland.standsAt(arrival);
     const revised = this.#resolveGoal(this.context.bot.observe(), arrival);
@@ -1016,6 +995,8 @@ export class NavigationRun {
   async #resolveArrival(node: PlanningNode, observation: NavigationObservation): Promise<ExecutionResult> {
     // The arrival work may move the body or change the world: no search may still be running from the old stance.
     await this.#abandonPending();
+    // A step-out ends its arrival: the goal is met where the step went, and no arrival work runs again.
+    if (this.#stepOut.active) return { kind: "outcome", outcome: this.context.signal.aborted ? this.#stopped() : { kind: "completed", evidence: this.#evidence() } };
     const result = this.request.onArrival
       ? await this.request.onArrival({
           goalRevision: this.#goalRevision,
@@ -1026,7 +1007,12 @@ export class NavigationRun {
       : ({ kind: "completed" } as const);
     this.#events.emit({ kind: "goal_arrived", result: result.kind });
     if (this.context.signal.aborted) return { kind: "outcome", outcome: this.#stopped() };
-    if (result.kind !== "continue") return { kind: "outcome", outcome: { kind: "completed", evidence: this.#evidence() } };
+    if (result.kind !== "continue") {
+      const fresh = this.context.bot.observe();
+      const resolved = this.#resolveGoal(fresh);
+      if (resolved.kind === "active" && this.#stepOut.start({ passages: this.#passages, closes: this.request.closeLeftOpen !== false, goal: resolved.goal, node: resolved.node, observation: fresh, world: this.context.world })) return { kind: "retry", reason: "arrival_continuation" };
+      return { kind: "outcome", outcome: { kind: "completed", evidence: this.#evidence() } };
+    }
     const repeated = this.#arrivalRepeat.note({ goalRevision: this.#goalRevision, feet: node.feet, observation });
     return repeated ? { kind: "outcome", outcome: this.#failed(repeated) } : { kind: "retry", reason: "arrival_continuation" };
   }
@@ -1034,6 +1020,8 @@ export class NavigationRun {
     searched: NavigationCalculationFailure,
     observation: NavigationObservation,
   ): Promise<PlanningResult> {
+    // A step-out's one step found no route: the ordinary loop decides from where the bot stands.
+    if (this.#stepOut.active) return { kind: "retry", reason: "calculation_failure" };
     const feet = navigationFeet(observation.position, observation.stance === "supported");
     // Beside farmland, one more search may land on it before anything is broken; everything below judges the first failure.
     const failure = this.#farmland.judged(searched, feet);
@@ -1099,7 +1087,7 @@ export class NavigationRun {
     const base = this.#relaxedRules.length > 0 ? relaxedForEscape(policy) : policy;
     const guarded = this.request.supportedWalkGuard !== undefined;
     const hurting = this.#hurtingDropArmed ? policy.hurtingDropNow?.() : undefined;
-    return Object.freeze({
+    const snapshot = Object.freeze<MovementPolicy>({
       ...base,
       ...(this.#farmland.open && { noLandingOn: new Set<number>() }),
       hurtingDrop: hurting?.budget != null ? { budget: hurting.budget, rule: hurting.rule } : null,
@@ -1109,13 +1097,23 @@ export class NavigationRun {
         return failedEdges?.isFailed(kind, from, to) ? FAILED_EDGE_STEP : (policy.decideMovement?.(kind, from, to) ?? ALLOWED_MOVEMENT);
       } }),
     });
+    return this.#stepOut.policy(snapshot);
   }
   /** Set the escape's rules aside for the rest of this run, saying so. */
   #relaxStyleRules(): void {
     this.#relaxedRules = ESCAPE_RELAXED_RULES.filter((rule) => rule !== RELAXED_FALL_DAMAGE);
     this.#events.emit({ kind: "escape_relaxed", relaxed: this.#relaxedRules });
   }
+  /** Whether the bot stands on firm footing where the request's own goal is met, in the dimension the run began in. */
+  #arrivedHere(): boolean {
+    const observation = this.context.bot.observe();
+    if (observation.stance === "airborne" || observation.dimension !== this.#start.dimension) return false;
+    const resolved = this.request.goal.resolve(observation);
+    return resolved.kind === "active" && resolved.isSatisfied(this.#observedNode(observation), this.context.world);
+  }
+  /** Every abort ends here: a step-out that stands at the goal is completed, whatever aborted it. */
   #stopped(): NavigationOutcome {
+    if (this.#stepOut.active && this.#arrivedHere()) return { kind: "completed", evidence: this.#evidence() };
     return { kind: "stopped", reason: describeAbort(this.context.signal.reason), evidence: this.#evidence() };
   }
   #failed(failure: NavigationFailure): NavigationOutcome {
