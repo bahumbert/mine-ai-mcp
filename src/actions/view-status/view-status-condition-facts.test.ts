@@ -132,6 +132,14 @@ test("gearBetter lists the carried gear that beats the worn or held piece, with 
   for (const { bot, expected, why } of rows) assert.deepEqual((await situationOf(bot, t)).gearBetter, expected, why);
 });
 
+test("gearOutclassed: full iron worn and a wooden and an iron sword carried name the wooden one only; a held sword counts once", async (t) => {
+  const fullIron = { 5: { name: "iron_helmet" }, 6: { name: "iron_chestplate" }, 7: { name: "iron_leggings" }, 8: { name: "iron_boots" } };
+  const bot = liveBot({ carried: { ...fullIron, 36: { name: "iron_sword" }, 37: { name: "iron_sword" }, 38: { name: "wooden_sword" } } });
+  assert.deepEqual((await situationOf(bot, t)).gearOutclassed, ["wooden_sword"], "the held iron sword is one piece, not two as good ones with the carried one");
+  assert.deepEqual((await situationOf(liveBot({ carried: { ...fullIron, 38: { name: "wooden_sword" } } }), t)).gearOutclassed, [], "a lone wooden sword is outclassed by nothing held: no better piece, no second as good");
+  assert.deepEqual((await situationOf(liveBot({ carried: { 6: { name: "iron_chestplate" }, 10: { name: "leather_chestplate" } } }), t)).gearOutclassed, ["leather_chestplate"], "the worn iron chestplate counts");
+});
+
 test("gearBetter: a carved pumpkin and an elytra protect nothing, so they are no gear; an iron helmet still is", async (t) => {
   // Slot 5 (the head) is emptied: liveBot wears a diamond helmet by default.
   const bare = liveBot({ carried: { 5: null, 9: { name: "carved_pumpkin" }, 10: { name: "elytra" } } });

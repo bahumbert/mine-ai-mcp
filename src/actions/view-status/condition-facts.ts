@@ -9,7 +9,7 @@ import { respawnPoint, wornArmour } from "../../runtime/respawn-point.js";
 import { combatReadout } from "../../survival/weapons/equipment.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { gearExposure } from "../../world/gear-exposure.js";
-import { bestGear, GEAR_SLOTS, gearCandidates, gearDataFor } from "../../world/gear-rank.js";
+import { bestGear, GEAR_SLOTS, gearCandidates, gearDataFor, outclassedGear } from "../../world/gear-rank.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { lightAt } from "../../world/light.js";
 import { ARMOUR_CLASSES, equipmentClass } from "../../world/tool-tiers.js";
@@ -26,7 +26,7 @@ type ArmourSlot = (typeof ARMOUR_SLOT_NAMES)[number];
 
 const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits;
 
-export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "armourNext" | "gearBetter" | "gearCraftable" | "toolUpgrade" | "light" | "combat" | "respawn" | "bedItem" | "chestItem"> & {
+export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "armourNext" | "gearBetter" | "gearOutclassed" | "gearCraftable" | "toolUpgrade" | "light" | "combat" | "respawn" | "bedItem" | "chestItem"> & {
   readonly vitals: Pick<LiveSituation["vitals"], "armour" | "armourToughness">;
 };
 
@@ -42,6 +42,7 @@ export function observeConditionFacts(bot: Bot, seen?: (item: string) => SeenSou
     armourCarried: carriedArmour(bot),
     ...(next.length === 0 ? {} : { armourNext: next }),
     gearBetter: gearBetterThanWorn(bot),
+    gearOutclassed: gearOutclassedByHeld(bot),
     gearCraftable: gearCraftable(bot),
     toolUpgrade: toolUpgrade(bot, seen),
     light: observeLight(bot),
@@ -63,6 +64,25 @@ function gearBetterThanWorn(bot: Bot): ConditionFacts["gearBetter"] {
     const entry = best[slot];
     return entry.better && entry.item !== null ? [{ slot, item: entry.item.name, sourceSlot: entry.sourceSlot }] : [];
   });
+}
+
+/**
+ * Worn armour and the carried stacks (held and off-hand included), each window slot once, through gear-rank's
+ * `outclassedGear`: the names of the pieces the bot has no use for one more of.
+ */
+function gearOutclassedByHeld(bot: Bot): ConditionFacts["gearOutclassed"] {
+  const worn = ARMOUR_SLOT_NAMES.map((slot) => bot.inventory.slots[bot.getEquipmentDestSlot(slot)]);
+  const pieces: NonNullable<Bot["heldItem"]>[] = [];
+  const windowSlots = new Set<number>();
+  for (const item of [...worn, ...gearCandidates(bot)]) {
+    if (!item) continue;
+    if (item.slot !== undefined) {
+      if (windowSlots.has(item.slot)) continue;
+      windowSlots.add(item.slot);
+    }
+    pieces.push(item);
+  }
+  return outclassedGear(familyIndexOf(bot), gearDataFor(bot.version), pieces);
 }
 
 /** Armour pieces in the main inventory and hotbar, summed per item in slot order, each with the slot it is for. */

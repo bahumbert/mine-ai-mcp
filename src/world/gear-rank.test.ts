@@ -4,7 +4,7 @@ import type { Item } from "prismarine-item";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
 import { createFakeBot, itemOf } from "../test-support/fake-bot/index.js";
 import { itemAttack } from "./combat-data.js";
-import { bestGear, compareGear, type GearData, gearDataFor, meleeCooldownTicks } from "./gear-rank.js";
+import { bestGear, compareGear, type GearData, gearDataFor, meleeCooldownTicks, outclassedGear } from "./gear-rank.js";
 import { familyIndexOf } from "./item-families.js";
 
 const VERSION = "1.21.4";
@@ -214,4 +214,55 @@ test("bestGear: a carried stack repeated at one window slot counts once, the fir
   const later = Object.assign(stack(bot, "iron_chestplate", 10), { slot: 11 });
   const best = bestGear(bot, fixtureGear(ARMOUR), [worn, later]).torso;
   assert.deepEqual({ sourceSlot: best.sourceSlot, used: best.item?.durabilityUsed, better: best.better }, { sourceSlot: 11, used: 200, better: true });
+});
+
+test("outclassed: a wooden sword is outclassed by a carried iron one; two iron swords outclass neither; three name the iron one", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot } = createFakeBot({ clock });
+  const index = familyIndexOf(bot);
+  const data = gearDataFor(VERSION);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_sword"), stack(bot, "wooden_sword")]), ["wooden_sword"]);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_sword"), stack(bot, "iron_sword")]), []);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_sword"), stack(bot, "iron_sword"), stack(bot, "iron_sword")]), ["iron_sword"]);
+});
+
+test("outclassed: armour is judged by its stats; a worn iron chestplate outclasses a carried leather one, not the reverse", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot } = createFakeBot({ clock });
+  const index = familyIndexOf(bot);
+  const data = fixtureGear(ARMOUR);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_chestplate", 200), stack(bot, "leather_chestplate")]), ["leather_chestplate"]);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "leather_chestplate")]), []);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_chestplate", 200), stack(bot, "iron_chestplate")]), [], "one as good spare is not enough");
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "netherite_chestplate"), stack(bot, "diamond_chestplate")]), ["netherite_chestplate"], "by stats the diamond one beats the netherite one (toughness), though netherite lasts longer");
+});
+
+test("outclassed: classes do not cross, so a stone pickaxe is outclassed by an iron one but the wooden sword is not", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot } = createFakeBot({ clock });
+  const index = familyIndexOf(bot);
+  const data = gearDataFor(VERSION);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_pickaxe"), stack(bot, "stone_pickaxe"), stack(bot, "wooden_sword")]), ["stone_pickaxe"]);
+});
+
+test("outclassed: buckets and food are never outclassed", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot } = createFakeBot({ clock });
+  const index = familyIndexOf(bot);
+  const data = gearDataFor(VERSION);
+  const three = (name: string): Item[] => [stack(bot, name), stack(bot, name), stack(bot, name)];
+  assert.deepEqual(outclassedGear(index, data, [...three("bucket"), ...three("water_bucket"), ...three("bread")]), []);
+});
+
+test("outclassed: a nearly broken iron sword still outclasses a new wooden one", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot } = createFakeBot({ clock });
+  const index = familyIndexOf(bot);
+  const data = gearDataFor(VERSION);
+  assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_sword", 240), stack(bot, "wooden_sword")]), ["wooden_sword"]);
 });
