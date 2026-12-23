@@ -4,14 +4,13 @@ import test from "node:test";
 import { stepSchema, type Step } from "../actions.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { resumeStep } from "../building/templates.ts";
-import { buildStepIn } from "../carried-now-note.ts";
 import { listHouses } from "./list-houses.ts";
 import { catalogueLine } from "../building/plan.ts";
 import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
 import { type BotSnapshot } from "../runtime-client.ts";
 import type { KnownPlace } from "../mind.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
-import { bodyDownError, builds, contextFor, MEDIEVAL_SMALL_RECORD, ownAreaAround } from "./skill-fixtures.test.ts";
+import { bodyDownError, builds, contextFor, MEDIEVAL_SMALL_RECORD, ownAreaAround, repeatedStep } from "./skill-fixtures.test.ts";
 
 const owedSlabs = (count: number) => [{ item: "spruce_slab", count, partner: "Ayla", tradeId: "t1" }];
 
@@ -244,9 +243,6 @@ function listRuntime(inventory: BotSnapshot["inventory"]): FakeRuntime {
 
 const failedDetail = (result: Awaited<ReturnType<typeof runStep>>): string => (result.status === "failed" ? result.detail : `not failed: ${JSON.stringify(result)}`);
 
-/** The step a refusal or a stop tells the model to repeat, as the model would send it. */
-const repeatIn = (detail: string) => stepSchema.parse(JSON.parse(buildStepIn(detail) ?? `"no step in: ${detail}"`));
-
 /** The blocks every `build_structure` call placed, by name. */
 const placedNames = (runtime: FakeRuntime): string[] => [...new Set(builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name)))].sort();
 
@@ -281,7 +277,7 @@ test("an own list house whose style's door wood is absent takes the door the bot
   const refused = await runStep(COBBLESTONE_HOUSE, buildContext(doorRuntime(BIRCH_PLANKS_AND_TABLE)));
   assert.deepEqual(doorsBilled(refused), ["birch_door"], JSON.stringify(refused));
   assert.doesNotMatch(failedDetail(refused), /_door/u, "the floor's missing list holds no door");
-  const again = repeatIn(failedDetail(refused));
+  const again = repeatedStep(failedDetail(refused));
   assert.deepEqual(again.skill === "build" ? again.materials : null, ["cobblestone"], "a list's repeat keeps the list");
   const supplied = doorRuntime([{ name: "cobblestone", count: 140 }, { name: "birch_door", count: 1 }]);
   const built = await runStep(again, buildContext(supplied));
@@ -299,7 +295,7 @@ test("a refused build bills the door the bot can have only for its own temporary
     { why: "logs of one wood near", step: COBBLESTONE_HOUSE, inventory: tableOnly, log: "birch_log", billed: ["birch_door"], repeated: ["cobblestone"] },
     { why: "nothing to craft from", step: COBBLESTONE_HOUSE, inventory: tableOnly, billed: ["oak_door"], repeated: ["cobblestone"] },
     { why: "a role map, the door not carried yet", step: floor, inventory: BIRCH_PLANKS_AND_TABLE, billed: ["birch_door"], repeated: { floor: "cobblestone" } },
-    { why: "a role map, that door carried", step: floor, inventory: birchDoor, billed: ["birch_door"], repeated: { floor: "cobblestone", door: "birch_door" } },
+    { why: "a role map, that door carried", step: floor, inventory: birchDoor, billed: ["birch_door"], repeated: { floor: "cobblestone" } },
     { why: "a role map, the style's door carried", step: floor, inventory: oakDoor, billed: ["oak_door"], repeated: { floor: "cobblestone" } },
     { why: "the map names a door it does not carry", step: { ...COBBLESTONE_HOUSE, materials: { floor: "cobblestone", door: "oak_door" } }, inventory: birchDoor, billed: ["oak_door"], repeated: { floor: "cobblestone", door: "oak_door" } },
     { why: "a window alone is no temporary house", step: { ...COBBLESTONE_HOUSE, materials: { window: "air" } }, inventory: birchDoor, billed: ["oak_door"], repeated: { window: "air" } },
@@ -315,7 +311,7 @@ test("a refused build bills the door the bot can have only for its own temporary
     if (row.log !== undefined) runtime.world.set("6,64,0", row.log);
     const refused = await runStep(row.step, buildContext(runtime, { requester: row.requester }));
     assert.deepEqual(doorsBilled(refused), row.billed, `${row.why}: ${JSON.stringify(refused)}`);
-    const again = repeatIn(failedDetail(refused));
+    const again = repeatedStep(failedDetail(refused));
     assert.deepEqual(again.skill === "build" ? again.materials : null, row.repeated, `${row.why}: the repeat`);
   }
 });

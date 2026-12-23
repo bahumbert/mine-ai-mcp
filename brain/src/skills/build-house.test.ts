@@ -1,14 +1,17 @@
 // Tests of the build and improve_house skills: bills, batches, unfinished houses, refused cells and sites.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeStep, stepSchema } from "../actions.ts";
+import { describeStep, stepSchema, type Step } from "../actions.ts";
 import { AgentMemory } from "../agent/agent-memory.ts";
 import { buildStepIn } from "../carried-now-note.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
 import { houseBox } from "../building/house-site.ts";
+import { houseBillItems } from "../building/house-facts.ts";
 import { planTemplate } from "../building/plan.ts";
-import { templateFor } from "../building/templates.ts";
+import { resumeStep, templateFor } from "../building/templates.ts";
+import { memoryNote, recall } from "../memory.ts";
+import { BodyDown } from "../runtime-client.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { plotBox } from "../../../src/world/plots.ts";
@@ -16,7 +19,8 @@ import { DEFAULT_SCAFFOLD_BLOCKS } from "../../../src/survival/policy/contract.t
 import type { KnownContainer, ProtectedArea } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from "../testing.ts";
-import { contextFor, GLASS_RECIPES, MEDIEVAL_SMALL_RECORD, SIGNED_TEMPLATES, STEVE_IN_OVERWORLD, builds, refusedBuild } from "./skill-fixtures.test.ts";
+import { contextFor, GLASS_RECIPES, MEDIEVAL_SMALL_RECORD, SIGNED_TEMPLATES, STEVE_IN_OVERWORLD, builds, refusedBuild, repeatedStep } from "./skill-fixtures.test.ts";
+import { detailOf } from "./unfinished-note-fixtures.test.ts";
 
 /** A small medieval house at door 0 64 2 facing north, temporary in wall and roof, as `build` remembers it. */
 const TEMPORARY_HOUSE: KnownPlace = {
@@ -1788,4 +1792,201 @@ test("a failed read of the chests of hers builds the house as it did before", as
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(builds(runtime), builds(baseline));
+});
+
+// The door of a temporary house is chosen again until it stands (D5). The fake planner crafts each wood's door from its
+// planks; the small medieval house's own door is oak, the small japanese one's is spruce.
+const WOODS = ["oak", "birch", "spruce"] as const;
+const WOOD_DOOR_RECIPES = Object.fromEntries(WOODS.flatMap((wood) => [
+  [`${wood}_planks`, { makes: 4, needs: [{ item: `${wood}_log`, count: 1 }] }],
+  [`${wood}_door`, { makes: 3, needs: [{ item: `${wood}_planks`, count: 6 }] }],
+]));
+
+/** A runtime standing by the site with `inventory`, whose builds place and use up blocks and whose game knows three wooden doors. */
+function doorRuntime(inventory: readonly { name: string; count: number }[]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory };
+  runtime.recipes = WOOD_DOOR_RECIPES;
+  runtime.itemFamilies = { wooden_door: WOODS.map((wood) => `${wood}_door`) };
+  runtime.blockTags = { ...runtime.blockTags, birch_door: ["doors", "mob_interactable_doors"] };
+  runtime.placesBuiltBlocks();
+  return runtime;
+}
+
+/** `runtime` with `change` made once, as the first part of the house is sent: what happens to the bot while it builds. */
+function whileBuilding(runtime: FakeRuntime, change: () => void): void {
+  const submit = runtime.submit.bind(runtime);
+  let changed = false;
+  runtime.submit = async (tool, input, ...rest) => {
+    if (tool === "build_structure" && !changed) { changed = true; change(); }
+    return submit(tool, input, ...rest);
+  };
+}
+
+/** A character of `style` named Ayla, with the note it keeps of its house and the houses it remembers. */
+function builder(runtime: FakeRuntime, style: string, unfinished: UnfinishedHouse | null = null) {
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished };
+  const places: KnownPlace[] = [];
+  return { building, places, context: contextFor(runtime, { style, self: "Ayla", building, remember: (place) => places.push(place) }) };
+}
+
+const doorsPlaced = (runtime: FakeRuntime): string[] => [...new Set(builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name)).filter((name) => name.endsWith("_door")))];
+const COBBLESTONE_OWN = { skill: "build", structure: "house", size: "small", own: true, materials: ["cobblestone"] } satisfies Step;
+const WALLS_OF_COBBLESTONE = { floor: "cobblestone", wall: "cobblestone", pillar: "cobblestone", trim: "cobblestone", roof: "cobblestone", window: "air" };
+
+/** The stop's repeat, sent with `door` then carried, builds the house to its end with that door and no other. */
+async function finishWith(runtime: FakeRuntime, house: ReturnType<typeof builder>, detail: string, door: string): Promise<void> {
+  runtime.addItem(door, 1);
+  runtime.submitted.length = 0;
+  const done = await runStep(repeatedStep(detail), house.context);
+  assert.equal(done.status, "done", JSON.stringify(done));
+  assert.deepEqual(doorsPlaced(runtime), [door]);
+  assert.equal(house.building.unfinished, null);
+}
+
+test("an own temporary house started with no wood finishes with the oak door carried later, in the call or on the resume", async () => {
+  const inCall = doorRuntime([{ name: "cobblestone", count: 300 }]);
+  whileBuilding(inCall, () => inCall.addItem("oak_door", 1));
+  const first = builder(inCall, "japanese");
+  const built = await runStep(COBBLESTONE_OWN, first.context);
+  assert.equal(built.status, "done", JSON.stringify(built));
+  assert.deepEqual(doorsPlaced(inCall), ["oak_door"], "the final check keeps the door that stands");
+  assert.equal(first.places.at(-1)?.house?.materials.door, "oak_door");
+
+  const later = doorRuntime([{ name: "cobblestone", count: 300 }]);
+  const second = builder(later, "japanese");
+  const stopped = detailOf(await runStep(COBBLESTONE_OWN, second.context));
+  assert.match(stopped, /the finish \(stage \d\) needs 1 spruce_door/u);
+  await finishWith(later, second, stopped, "oak_door");
+  assert.equal(second.places.at(-1)?.house?.materials.door, "oak_door");
+});
+
+test("the walls taking the birch planks, the finish stop names the door of the oak logs near", async () => {
+  const runtime = doorRuntime([{ name: "birch_planks", count: 125 }, { name: "crafting_table", count: 1 }]);
+  runtime.world.set("12,64,-3", "oak_log");
+  const house = builder(runtime, "medieval");
+  const stopped = detailOf(await runStep({ ...COBBLESTONE_OWN, materials: ["birch_planks"] }, house.context));
+  assert.match(stopped, /the finish \(stage \d\) needs 1 oak_door/u);
+  const kept = houseBillItems(house.building.unfinished);
+  assert.ok(kept.includes("oak_door") && !kept.includes("birch_door"), `the note holds the door now chosen: ${kept.join(",")}`);
+  await finishWith(runtime, house, stopped, "oak_door");
+});
+
+/** Every block {@link WALLS_OF_COBBLESTONE} takes: as a role map its roof and trim are stairs and slabs. */
+const ROLE_MAP_STOCK = [{ name: "cobblestone", count: 300 }, { name: "cobblestone_stairs", count: 100 }, { name: "cobblestone_slab", count: 50 }];
+
+test("a door code chose is not named by a stop's repeat, so a resume without it takes the door the bot can have", async () => {
+  // The roof's stairs are not carried: the house stops before its finish with the oak door still in the bag.
+  const runtime = doorRuntime([{ name: "cobblestone", count: 300 }, { name: "oak_door", count: 1 }, { name: "crafting_table", count: 1 }]);
+  runtime.world.set("12,64,-3", "birch_log");
+  const house = builder(runtime, "japanese");
+  const stopped = detailOf(await runStep({ ...COBBLESTONE_OWN, materials: WALLS_OF_COBBLESTONE }, house.context));
+  const again = repeatedStep(stopped);
+  assert.deepEqual(again.skill === "build" ? again.materials : null, WALLS_OF_COBBLESTONE, "the repeat names no door");
+  runtime.addItem("oak_door", -1);
+  for (const { name, count } of ROLE_MAP_STOCK.slice(1)) runtime.addItem(name, count);
+  const short = detailOf(await runStep(again, house.context));
+  assert.match(short, /needs 1 birch_door/u);
+  await finishWith(runtime, house, short, "birch_door");
+});
+
+test("a door the step named stays while the house is built, through its repeat and a reloaded note's resume that names none", async () => {
+  // The style's own door (the note's materials leave it out) and another.
+  for (const door of ["oak_door", "spruce_door"]) {
+    const runtime = doorRuntime([...ROLE_MAP_STOCK, { name: "birch_door", count: 1 }]);
+    const house = builder(runtime, "medieval");
+    const named = { ...WALLS_OF_COBBLESTONE, door };
+    const stopped = detailOf(await runStep({ ...COBBLESTONE_OWN, materials: named }, house.context));
+    assert.match(stopped, new RegExp(`needs 1 ${door}`, "u"));
+    const again = repeatedStep(stopped);
+    assert.deepEqual(again.skill === "build" ? again.materials : null, named, door);
+    const saved = memoryNote({ kind: "unfinished_house", house: house.building.unfinished }).context;
+    house.building.unfinished = recall([saved], { places: 0, lately: 0, farms: 0, times: 0 }).unfinished;
+    const resumed = detailOf(await runStep(stepSchema.parse(JSON.parse(resumeStep(house.building.unfinished!))), house.context));
+    assert.match(resumed, new RegExp(`missing 1 ${door} for stage`, "u"));
+    await finishWith(runtime, house, resumed, door);
+  }
+});
+
+test("a cancel or a body down during the door choice stops the build and keeps the house's note", async () => {
+  const controller = new AbortController();
+  const cancelled = doorRuntime([{ name: "cobblestone", count: 300 }]);
+  const needs = cancelled.craftingNeeds.bind(cancelled);
+  whileBuilding(cancelled, () => { cancelled.craftingNeeds = async (items, prefer) => { controller.abort(); return needs(items, prefer); }; });
+  const first = builder(cancelled, "japanese");
+  const result = await runStep(COBBLESTONE_OWN, { ...first.context, signal: controller.signal });
+  assert.equal(result.status, "stopped", JSON.stringify(result));
+  assert.notEqual(first.building.unfinished, null);
+  // The next build finishes the house the cancel left.
+  cancelled.craftingNeeds = needs;
+  await finishWith(cancelled, first, resumeStep(first.building.unfinished!), "spruce_door");
+
+  const down = doorRuntime([{ name: "birch_door", count: 1 }]);
+  const second = builder(down, "medieval", standingButItsDoor(down, { materials: WALLS_OF_COBBLESTONE }));
+  failDoorRead(down, new BodyDown(null, new Error("[RUNTIME_UNRESPONSIVE] gone")));
+  await assert.rejects(runStep({ skill: "build", structure: "house", size: "small" }, second.context), BodyDown);
+  assert.notEqual(second.building.unfinished, null);
+});
+
+const DOOR_SITE = { door: { x: 0, y: 64, z: 2 }, facing: "north" as const };
+const DOOR_CELL = "0,64,2";
+/** The small medieval house's plan, in the style's own blocks or in `materials` as plain full blocks. */
+const medievalPlan = (materials?: Record<string, string>) => planTemplate(templateFor("medieval-small")!, DOOR_SITE, materials ?? {}, {}, materials === undefined ? [] : STRUCTURAL_ROLES);
+
+/** A small medieval house noted at part `part`, every cell of it standing in `runtime`'s world but its door. */
+function standingButItsDoor(runtime: FakeRuntime, record: Pick<UnfinishedHouse, "materials" | "owner" | "plainRoles">, part?: number): UnfinishedHouse {
+  const plan = medievalPlan(record.materials);
+  for (const cell of plan.batches.flat()) if (cell.role !== "door") runtime.world.set(`${cell.x},${cell.y},${cell.z}`, cell.block);
+  return { kind: "small medieval house", template: "medieval-small", site: DOOR_SITE, part: part ?? plan.batches.length - 1, prepared: true, owner: "Ayla", ...(record.materials !== undefined && { plainRoles: STRUCTURAL_ROLES }), ...record };
+}
+
+/** The read of the door cell alone fails with `error`, every other read answers. */
+function failDoorRead(runtime: FakeRuntime, error: Error = new Error("the read timed out")): void {
+  const blocksIn = runtime.blocksIn.bind(runtime);
+  runtime.blocksIn = async (min, max) => {
+    if (`${min.x},${min.y},${min.z}` === DOOR_CELL && `${max.x},${max.y},${max.z}` === DOOR_CELL) throw error;
+    return blocksIn(min, max);
+  };
+}
+
+test("a resumed house takes a carried door only while it is her own temporary one with no door standing", async () => {
+  const rows: { why: string; record: Pick<UnfinishedHouse, "materials" | "owner" | "plainRoles">; arrange?: (runtime: FakeRuntime) => void; missing: string | null; placed?: string; noted?: string }[] = [
+    { why: "her temporary house, no door yet", record: { materials: WALLS_OF_COBBLESTONE }, missing: null, placed: "birch_door", noted: "birch_door" },
+    { why: "a door standing", record: { materials: WALLS_OF_COBBLESTONE }, arrange: (runtime) => runtime.world.set(DOOR_CELL, "oak_door"), missing: null, placed: "oak_door" },
+    { why: "a permanent house", record: {}, missing: "oak_door" },
+    { why: "a window alone is no temporary house", record: { materials: { window: "air" }, plainRoles: [] }, missing: "oak_door" },
+    { why: "a player's house", record: { materials: { ...WALLS_OF_COBBLESTONE, door: "spruce_door" }, owner: "Steve" }, missing: "spruce_door" },
+    { why: "the door cell not loaded", record: { materials: WALLS_OF_COBBLESTONE }, arrange: (runtime) => runtime.world.set(DOOR_CELL, "unloaded"), missing: "oak_door" },
+    { why: "the door cell's read failing", record: { materials: WALLS_OF_COBBLESTONE }, arrange: failDoorRead, missing: "oak_door" },
+  ];
+  for (const row of rows) {
+    const runtime = doorRuntime([{ name: "birch_door", count: 1 }]);
+    const house = builder(runtime, "medieval", standingButItsDoor(runtime, row.record));
+    row.arrange?.(runtime);
+    const result = await runStep({ skill: "build", structure: "house", size: "small" }, house.context);
+    if (row.missing === null) {
+      assert.equal(result.status, "done", `${row.why}: ${JSON.stringify(result)}`);
+      assert.deepEqual(doorsPlaced(runtime), [row.placed], row.why);
+      assert.equal(house.places.at(-1)?.house?.materials.door, row.noted, row.why);
+      continue;
+    }
+    assert.match(detailOf(result), new RegExp(`missing 1 ${row.missing} for stage`, "u"), row.why);
+    // An unloaded cell stays unloaded in the fake, so nothing can be built into it.
+    if (row.why !== "the door cell not loaded") await finishWith(runtime, house, detailOf(result), row.missing);
+  }
+});
+
+test("a house resumed before its finish notes the new door at once, so its bill keeps that door", async () => {
+  const runtime = doorRuntime([{ name: "birch_door", count: 1 }]);
+  const walls = medievalPlan(WALLS_OF_COBBLESTONE);
+  const { first } = walls.stages[1]!;
+  const house = builder(runtime, "medieval", standingButItsDoor(runtime, { materials: WALLS_OF_COBBLESTONE }, first));
+  for (const cell of walls.batches.slice(first).flat()) runtime.world.delete(`${cell.x},${cell.y},${cell.z}`);
+  const short = await runStep({ skill: "build", structure: "house", size: "small" }, house.context);
+  assert.match(detailOf(short), /^missing \d+ cobblestone for stage 2 .*; resumed your unfinished small medieval house with its saved materials \(.*door birch_door\)$/u);
+  assert.equal(house.building.unfinished?.materials?.door, "birch_door");
+  assert.ok(houseBillItems(house.building.unfinished).includes("birch_door"));
+  // The next build, the missing blocks fetched, finishes with that door.
+  runtime.addItem("cobblestone", 200);
+  await finishWith(runtime, house, detailOf(short), "birch_door");
 });

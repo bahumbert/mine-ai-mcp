@@ -3,11 +3,13 @@ import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import type { Step } from "../actions.ts";
 import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
 import { carriedDoor, checkMaterials, roleCells, rolesFromBlocks, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
-import type { HousePlan, Materials } from "../building/plan.ts";
-import type { Template } from "../building/templates.ts";
+import { planTemplate, type HousePlan, type Materials } from "../building/plan.ts";
+import { stageCells } from "../building/stage-progress.ts";
+import type { Stage, Template } from "../building/templates.ts";
 import { houseDoor } from "../building/temporary-door.ts";
-import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
-import type { SkillContext } from "../skills.ts";
+import { areaKey, BodyDown, type BotRuntime, type BotSnapshot, type Position } from "../runtime-client.ts";
+import type { SkillContext, UnfinishedHouse } from "../skills.ts";
+import { DOORS_TAG } from "./house-parts.ts";
 
 /**
  * What a new house is made of: the step's role map or its list of full blocks filled into the structural roles; else the
@@ -47,12 +49,79 @@ async function withTemporaryDoor(runtime: BotRuntime, template: Template, materi
 }
 
 /**
- * The materials a new house's repeated step names: a list of blocks as the step gave it (as a role map its parts would
- * ask for stairs and slabs), else the house's roles, without a door code chose that the bot does not carry yet.
+ * `plan` with its door chosen again (D5): a temporary house of the bot's `own` with no door standing is made again for
+ * the same site with the door the bot can have now ({@link houseDoor}), when that is another; any other plan is returned
+ * as it is. A door the house's first step named (`named`) is kept.
  */
-export function repeatedMaterials(named: Extract<Step, { skill: "build" }>["materials"], chosen: Materials, inventory: BotSnapshot["inventory"]): Materials | readonly string[] {
+export async function chooseDoorAgain(context: SkillContext, plan: HousePlan, own: boolean, named?: string): Promise<HousePlan> {
+  const { template, site, materials, shapes, plainRoles } = plan;
+  const usual = template.palette.door;
+  const current = materials.door ?? usual;
+  if (!own || current === undefined || named !== undefined || !temporaryRoles(materials, template, plainRoles).some((role) => STRUCTURAL_ROLES.includes(role))) return plan;
+  if (await doorMayStand(context.runtime, site.door)) return plan;
+  const door = await houseDoor(context.runtime, usual, await context.runtime.status());
+  return door === undefined || door === current ? plan : planTemplate(template, site, { ...materials, door }, shapes, plainRoles);
+}
+
+/** Whether a door stands at the cell `at`, or may: an unloaded cell and a failed read say yes, so no standing door is swapped. */
+async function doorMayStand(runtime: BotRuntime, at: Position): Promise<boolean> {
+  try {
+    const { blocks, kinds } = await runtime.blocksIn(at, at);
+    const kind = kinds[blocks.get(areaKey(at.x, at.y, at.z)) ?? ""];
+    return kind === undefined || kind.known === false || (kind.tags ?? []).includes(DOORS_TAG);
+  } catch (error) {
+    if (error instanceof BodyDown) throw error;
+    return true;
+  }
+}
+
+/** A house as it stands while it is built: its plan, whose door may be chosen again before the stage that hangs it. */
+export interface DoorChoice {
+  readonly plan: HousePlan;
+  /** The door the house's first step named, kept while it is built; undefined: code chooses it. */
+  readonly namedDoor: string | undefined;
+  /** Chooses the door again when `stage` hangs it ({@link chooseDoorAgain}); false when the call was cancelled meanwhile. */
+  readonly redoorFor: (stage: Stage) => Promise<boolean>;
+}
+
+/** What {@link houseDoorChoice} is told of the house: its step, whose it is, the note it is resumed from and how a note is saved. */
+interface DoorChoiceOf {
+  readonly step: Extract<Step, { skill: "build" }>;
+  readonly own: boolean;
+  readonly resumed: UnfinishedHouse | null;
+  readonly note: (context: SkillContext, record: UnfinishedHouse) => void;
+}
+
+/** The {@link DoorChoice} of a house from the plan it starts with; a resumed one's door is chosen again here, before anything reads the plan. */
+export async function houseDoorChoice(context: SkillContext, { step, own, resumed, note }: DoorChoiceOf, planned: HousePlan): Promise<DoorChoice> {
+  let plan = planned;
+  // A resumed house ignores its step's materials: the door its first step named is in its note.
+  const namedDoor = resumed !== null ? resumed.namedDoor : Array.isArray(step.materials) ? undefined : step.materials?.door;
+  const redoor = async (): Promise<void> => {
+    const next = await chooseDoorAgain(context, plan, own, namedDoor);
+    if (next === plan) return;
+    plan = next;
+    const record = context.building?.unfinished;
+    if (record !== null && record !== undefined) note(context, { ...record, materials: plan.materials });
+  };
+  if (resumed !== null) await redoor();
+  return {
+    get plan() { return plan; },
+    namedDoor,
+    redoorFor: async (stage) => {
+      if (!stageCells(plan, stage).some((cell) => cell.role === "door")) return true;
+      await redoor();
+      return !context.signal.aborted;
+    },
+  };
+}
+
+/**
+ * The materials a new house's repeated step names: a list of blocks as the step gave it (as a role map its parts would
+ * ask for stairs and slabs), else the house's roles, without a door the step did not name: code chooses one again.
+ */
+export function repeatedMaterials(named: Extract<Step, { skill: "build" }>["materials"], chosen: Materials): Materials | readonly string[] {
   if (Array.isArray(named)) return named;
-  const { door, ...others } = chosen;
-  const unmet = named?.door === undefined && door !== undefined && !inventory.some((stack) => stack.name === door);
-  return unmet ? others : chosen;
+  const { door: _door, ...others } = chosen;
+  return named?.door === undefined ? others : chosen;
 }

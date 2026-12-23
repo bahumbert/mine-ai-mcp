@@ -287,6 +287,7 @@ const unfinishedFields = {
   materials: materials.optional(),
   shapes: shapes.optional(),
   plainRoles: plainRoles.optional(),
+  namedDoor: z.string().min(1).optional(),
   refused: z.array(position).optional(),
   template: z.string().min(1).optional(),
   family: z.string().min(1).optional(),

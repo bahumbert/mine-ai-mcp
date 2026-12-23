@@ -6,7 +6,9 @@ import { settle } from "#src/actions/collect-block/collect-block.ts";
 import type { MineResult } from "#src/navigation/processes/mining/mine-process.ts";
 import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
 import { harvestToolsOf } from "#src/world/block-kind.ts";
+import { stepSchema } from "../actions.ts";
 import { Body } from "../body.ts";
+import { buildStepIn } from "../carried-now-note.ts";
 import type { NameFacts } from "../gathering/mob-source.ts";
 import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
 import { type SkillContext } from "../skills.ts";
@@ -68,6 +70,9 @@ export function caveFetchRuntime(farther: boolean): FakeRuntime {
 export function builds(runtime: FakeRuntime) {
   return runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string; facing?: string }[]; remove_wrong_blocks: boolean });
 }
+
+/** The step a refusal or a stop tells the model to repeat, as the model would send it. */
+export const repeatedStep = (detail: string) => stepSchema.parse(JSON.parse(buildStepIn(detail) ?? `"no step in: ${detail}"`));
 
 /** A flat world (dirt up to y 63), the bot and Tom at 0.5 64 0.5 with a shovel: every 33 x 33 zone around Tom is level until a test adds a block. */
 export function levelingWorld(inventory: readonly { name: string; count: number }[] = [{ name: "wooden_shovel", count: 1 }]): FakeRuntime {

@@ -210,6 +210,8 @@ export interface UnfinishedHouse {
   readonly shapes?: Variants;
   /** The roles planned as plain full blocks even with the style's own block (a house from a list of blocks); an older note has none. */
   readonly plainRoles?: readonly BlockRole[];
+  /** The door the house's first step named, kept while it is built (none: code chooses it, `house-materials.ts`); an older note has none. */
+  readonly namedDoor?: string;
   /**
    * The cells the runtime refused in the last run that stopped on them (an older note has none). A refusal is often
    * transient (an animal in the cell, a route that timed out), so the house is kept; it is given up only when a
