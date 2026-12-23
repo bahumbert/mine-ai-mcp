@@ -10,6 +10,7 @@
     "crossbow": ["enchantable/crossbow"],
     "ranged_weapon": ["enchantable/bow", "enchantable/crossbow", "enchantable/trident"],
     "shield": [],
+    "wooden_door": ["wooden_doors"],
     "helmet": ["head_armor"],
     "chestplate": ["chest_armor"],
     "leggings": ["leg_armor"],
