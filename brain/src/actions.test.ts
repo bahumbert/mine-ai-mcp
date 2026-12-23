@@ -348,7 +348,8 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
   // The template holds the crop alone (plan 2026-12-22-one-farm-per-order a2 Task a2-1): a template with "beside" and "side" was copied by a step that meant to tend.
-  assert.equal(usage("farm").length, 672, usage("farm"));
+  assert.equal(usage("farm").length, 702, usage("farm"));
+  assert.ok(usage("farm").includes("then, on an objective of your own, makes a new one close by"), usage("farm"));
   assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot|<plot>|<direction>/u);
   assert.ok(usage("farm").startsWith('{"skill":"farm","crop":"<item to plant>"}  '), usage("farm"));
   assert.ok(usage("farm").includes('within 8 blocks of it send the crop alone, from farther also "beside":"farm" (or "farm 2")'), usage("farm"));

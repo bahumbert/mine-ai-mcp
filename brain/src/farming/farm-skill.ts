@@ -166,7 +166,7 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
 
 /**
  * A new farm of `crop` on a new plot beside the land, at `wish` (empty: a farm plot with no note is taken up first, else the place of least work): reserved, then made.
- * The farm step makes one when it knows no farm here, and a full farm with seeds left does (`whenFull`).
+ * The farm step makes one when it knows no farm here, and a full farm with seeds left does (`whenFull`), except under an order.
  * Others' sign claims are kept off unless `ignoreClaims` (the step's `ignore_claims`, spec 2026-11-25-sign-claims D6).
  */
 export async function newFarm(context: SkillContext, snapshot: BotSnapshot, crop: string | undefined, wish: PlotWish, asked: FarmSize | undefined, short = false, ignoreClaims?: boolean): Promise<SkillResult> {
@@ -376,7 +376,8 @@ async function prepareAndPlant(context: SkillContext, plot: MadePlot, crop: stri
 /**
  * A known farm's tend, then its growth when the tend left it whole and no `"grow": false` (plan 2026-12-21-farm-grows Task
  * G1b): the growth takes the seeds the tend left, and its note joins the tend's. For the seeds left on a farm that is full
- * or cannot grow, another farm with room is named, or a new one made (Task G2). The step's status stays the tend's.
+ * or cannot grow, another farm with room is named, or a new one made (Task G2), except under an order: then the seeds stay
+ * with the bot (plan 2026-12-22-live-test-faults Task 3). The step's status stays the tend's.
  */
 export async function tendKnown(context: SkillContext, snapshot: BotSnapshot, known: KnownFarm, step: Extract<Step, { skill: "farm" }>): Promise<SkillResult> {
   const plot = farmPlot(known.centre, known.size as FarmPlot["size"]);

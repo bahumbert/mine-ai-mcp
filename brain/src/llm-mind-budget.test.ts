@@ -418,9 +418,11 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // the edge, 10411.
 // The health line of the shelter (plan 2026-12-23-r62-fixes T3): the dig_shelter usage and fact texts moved the edge up 38
 // tokens, from 10411 to 10449 (a scan in steps of 1 from 10000 to 11000: red up to 10448, green from 10449); the budget is the edge, 10449.
-const DEATH_TRIP_FACTS_EDGE = 10449;
+// The farm usage line's "on an objective of your own" (plan 2026-12-22-live-test-faults Task 3) is 30 characters longer and moved
+// the edge up 9 tokens, from 10449 to 10458 (a scan in steps of 1 from 10400 to 10500, 2026-12-23); the budget is the edge, 10458.
+const DEATH_TRIP_FACTS_EDGE = 10458;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10449);
+  assert.equal(PROMPT_BUDGET.work, 10458);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };
