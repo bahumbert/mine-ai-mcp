@@ -1,0 +1,61 @@
+template: ../../templates/flat-single-action.yaml
+
+name: perch-logs-step
+tags: [regression]
+description: >-
+  A held walk whose only block is logs (plan 2026-12-23-shore-log-and-treetop T3): a bot on one oak log nine blocks above
+  the grass, with no dirt, cobblestone or other policy block carried, a ledge two blocks lower across a five-block gap and
+  a stone stair from the ledge down to the grass. Before the change the navigate finds no path and the bot stays on its
+  log. With the change the walk bridges to the ledge with its logs as the last step, takes no fall and reaches the grass
+  with health 20.
+
+world:
+  type: flat
+  time: noon
+  difficulty: peaceful
+  gamerules: { doDaylightCycle: false, doMobSpawning: false, keepInventory: true, randomTickSpeed: 0, naturalRegeneration: false, fallDamage: true }
+
+reset:
+  - "fill -4 -60 -8 16 -45 8 air"
+
+geometry:
+  - fill: { block: grass_block, from: [ -4, -61, -8 ], to: [ 16, -61, 8 ] }
+  # The perch: one log, its top at y -51, nine blocks above the grass; the bot stands on it.
+  - fill: { block: oak_log, from: [ 0, -52, 0 ], to: [ 0, -52, 0 ] }
+  # The ledge two lower, across a five-block gap (x 1 to 5), three wide.
+  - fill: { block: stone, from: [ 6, -54, -1 ], to: [ 8, -54, 1 ] }
+  # The stair from the ledge's east end down to the grass: one block lower per column.
+  - fill: { block: stone, from: [ 9, -55, 0 ], to: [ 9, -61, 0 ] }
+  - fill: { block: stone, from: [ 10, -56, 0 ], to: [ 10, -61, 0 ] }
+  - fill: { block: stone, from: [ 11, -57, 0 ], to: [ 11, -61, 0 ] }
+  - fill: { block: stone, from: [ 12, -58, 0 ], to: [ 12, -61, 0 ] }
+  - fill: { block: stone, from: [ 13, -59, 0 ], to: [ 13, -61, 0 ] }
+  - fill: { block: stone, from: [ 14, -60, 0 ], to: [ 14, -61, 0 ] }
+  - fill: { block: stone, from: [ 15, -61, 0 ], to: [ 15, -61, 0 ] }
+
+players:
+  - name: PerchBot
+    pos: [ 0.5, -51, 0.5 ]
+    inventory:
+      - item: oak_log
+        count: 12
+
+tick:
+  - "gamemode spectator @a[name=!PerchBot,gamemode=!spectator]"
+
+params:
+  action: navigate
+  input:
+    x: 16
+    y: -60
+    z: 0
+    range: 1.5
+    scaffold: true
+
+goal:
+  kind: all
+  timeout: 150
+  goals:
+    - { kind: reach, who: PerchBot, pos: [ 16.5, -60, 0.5 ], radius: 1.5 }
+    - { kind: health, who: PerchBot, health: 20 }
+    - { kind: completion, who: PerchBot }

@@ -1,9 +1,10 @@
 /**
  * What a navigate route with no path tries before it gives up (spec 2026-11-29-destructive-orders-rest, Design C): once
- * more with a fallback scaffold block, then, for a bot shut in by protected regions not its own, a leg out of them.
- * The leg out first keeps every region refused (a room with an open door is walked out of); only when that finds no
- * path either does it open the regions holding the start, for that one leg, then plan the asked route again with them
- * refused. Once per leg of the call; the result says what was opened.
+ * more with a fallback scaffold block, then, for a held walk (its search stayed within 5 blocks of its start) with no common
+ * block, once more with the logs it carries as its last step; then, for a bot shut in by protected regions not its own, a
+ * leg out of them. The leg out first keeps every region refused (a room with an open door is walked out of); only when
+ * that finds no path either does it open the regions holding the start, for that one leg, then plan the asked route again
+ * with them refused. Once per leg of the call; the result says what was opened.
  */
 import type { Bot } from "mineflayer";
 import { outsideRegionsGoal, type Goal, type MovementPolicy, type NavigationResult } from "../../navigation/index.js";
@@ -12,7 +13,8 @@ import { openRegionKey } from "../../navigation/mineflayer/movement-policy.js";
 import { navigationFeet } from "../../navigation/world/block-geometry.js";
 import { protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
 import { describeOpenedRegion, navigateOutcomes, type NavigateRequest, type OpenedRegion } from "./contract.js";
-import { keptScaffoldOption, scaffoldFallbackFor } from "./keep-items.js";
+import type { ScaffoldFallback } from "../../navigation/mineflayer/movement-policy-options.js";
+import { keptScaffoldOption, logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
 
 /** What the retries read and record on the navigate leg. */
 export interface NoPathLeg {
@@ -37,8 +39,11 @@ export function regionsOpenedBy(lifetime: AbortSignal): readonly OpenedRegion[] 
   return openedByCall.get(lifetime) ?? [];
 }
 
-/** One planned and walked route of the leg to `goal`: with the request's movements (plus the fallback scaffold), or with `movements`. */
-export type RouteAttempt = (goal: Goal, options: { readonly scaffoldFallback: boolean; readonly movements?: MovementPolicy }) => Promise<NavigationResult>;
+/**
+ * One planned and walked route of the leg to `goal`: with the request's movements (plus the fallback scaffold), or with
+ * `movements`. `logsStepFollows`: a no-path held here is followed by its logs attempt (only the leg's first asked route).
+ */
+export type RouteAttempt = (goal: Goal, options: { readonly scaffoldFallback: ScaffoldFallback; readonly movements?: MovementPolicy; readonly logsStepFollows?: boolean }) => Promise<NavigationResult>;
 
 /** The movement options a navigate request asks for: its dig and scaffold switches, its kept and reserved items, and its own plots when asked open. */
 export function requestMovementOptions(request: NavigateRequest): MineflayerMovementPolicyOptions {
@@ -59,22 +64,32 @@ function foreignRegionsHolding(bot: Bot): ProtectedRegion[] {
 
 /**
  * After the asked route (`route`) found no path: once more with the fallback scaffold when the request's list holds no
- * block carried, then the leg out of foreign regions. Returns the last asked route, its time summed with the legs'.
+ * block carried; a held walk with no common block either is planned once more with a carried log as its last step
+ * (`"with_logs"`); then the leg out of foreign regions. Returns the last asked route, its time summed with the legs'.
  */
 export async function retryAfterNoPath(leg: NoPathLeg, route: NavigationResult, attempt: RouteAttempt, goal: Goal): Promise<NavigationResult> {
   const { bot, request } = leg;
   // No path and none of the policy's scaffold blocks carried (a bot stranded on a perch with only stone): plan
   // once more with the common block it holds the most of, and report the stock it spends beside the others.
+  let made: ScaffoldFallback = false;
   const fallback = noPath(route) ? scaffoldFallbackFor(bot, request) : null;
   if (fallback !== null) {
     leg.scaffoldInventoryBefore.set(fallback.name, bot.inventory.count(fallback.type, null));
     route = withElapsed(await attempt(goal, { scaffoldFallback: true }), route.elapsedMs);
+    made = true;
+  }
+  // A held walk (no move of more than 5 blocks from where it stands) with no common block: its last step is the log it carries.
+  const logs = noPath(route) && route.held === true ? logsStepFor(bot, request) : null;
+  if (logs !== null) {
+    leg.scaffoldInventoryBefore.set(logs.name, bot.inventory.count(logs.type, null));
+    route = withElapsed(await attempt(goal, { scaffoldFallback: "with_logs" }), route.elapsedMs);
+    made = "with_logs";
   }
   if (!noPath(route) || leg.regionExitTried) return route;
   const foreign = foreignRegionsHolding(bot);
   if (foreign.length === 0) return route;
   leg.regionExitTried = true;
-  return leaveForeignRegions(leg, { route, goal, scaffoldFallback: fallback !== null }, foreign, attempt);
+  return leaveForeignRegions(leg, { route, goal, scaffoldFallback: made }, foreign, attempt);
 }
 
 /**
@@ -84,7 +99,7 @@ export async function retryAfterNoPath(leg: NoPathLeg, route: NavigationResult, 
  */
 async function leaveForeignRegions(
   leg: NoPathLeg,
-  asked: { readonly route: StoppedRoute; readonly goal: Goal; readonly scaffoldFallback: boolean },
+  asked: { readonly route: StoppedRoute; readonly goal: Goal; readonly scaffoldFallback: ScaffoldFallback },
   foreign: readonly ProtectedRegion[],
   attempt: RouteAttempt,
 ): Promise<NavigationResult> {

@@ -30,7 +30,7 @@ import { describeRefusedDrop } from "./describe-escape.js";
 import { describeRouteEvidence, noteRouteEvidence } from "./route-evidence.js";
 import { destinationGoal } from "./destination-goal.js";
 import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
-import { scaffoldFallbackFor } from "./keep-items.js";
+import { logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, takeWalkBaseline, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
@@ -403,7 +403,7 @@ async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: nu
     // A lost tool no longer stops the route (main's `settleToolsLost` reports it once the leg settles).
     const stopSignal = AbortSignal.any([...(swim ? [swim.signal] : []), walkWindowOf(leg).signal]);
     const attempt: RouteAttempt = (to, options) => attemptRoute(leg, to, context, stopSignal, options);
-    const route = await retryAfterNoPath(leg, await attempt(goal, { scaffoldFallback: false }), attempt, goal);
+    const route = await retryAfterNoPath(leg, await attempt(goal, { scaffoldFallback: false, logsStepFollows: true }), attempt, goal);
     return { kind: "routed", route, swim };
   } catch (cause) {
     leg.elapsedMs += elapsedSince(startedAt);
@@ -422,7 +422,7 @@ function attemptRoute(
   goal: Goal,
   context: ActionContext,
   stopSignal: AbortSignal | undefined,
-  { scaffoldFallback, movements }: Parameters<RouteAttempt>[1],
+  { scaffoldFallback, movements, logsStepFollows }: Parameters<RouteAttempt>[1],
 ): Promise<NavigationResult> {
   const { bot, request, dependencies, toolLoss } = leg;
   return dependencies.navigate({
@@ -431,7 +431,7 @@ function attemptRoute(
     signal: context.signal, reportOpenDoorway: true,
     ...(stopSignal && { stopSignal }),
     ...(!scaffoldFallback && request.scaffold
-      && { hurtingDropRetry: () => scaffoldFallbackFor(bot, request) === null }),
+      && { hurtingDropRetry: ({ held }: { readonly held: boolean }) => scaffoldFallbackFor(bot, request) === null && !(logsStepFollows && held && logsStepFor(bot, request) !== null) }),
     ...(toolLoss && { onToolSelected: toolLoss.select }),
   });
 }
