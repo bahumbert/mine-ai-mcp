@@ -15,13 +15,13 @@ function scoringOf(temperament: Partial<Scoring["temperament"]> = {}, score: Par
   return { score: { ...relations.score, ...score }, temperament: { ...relations.temperament, ...temperament }, heldMinutes: relations.offersForgetMinutes };
 }
 
-const at = (score: number, firstImpression = 0): Relation => ({ ...newRelation("Theo", t0, firstImpression), score });
+const at = (score: number, defaultOpinion = 0): Relation => ({ ...newRelation("Theo", t0, defaultOpinion), score });
 
 test("drift with no event", () => {
   const { temperament } = scoringOf();
   assert.equal(drifted(at(-40), t0 + 4 * H, temperament).score, -20);
   assert.equal(drifted(at(-40), t0 + 100 * H, temperament).score, 0);
-  assert.equal(drifted(at(30, 10), t0 + 2 * H, scoringOf({ firstImpression: 10 }).temperament).score, 20);
+  assert.equal(drifted(at(30, 10), t0 + 2 * H, scoringOf({ defaultOpinion: 10 }).temperament).score, 20);
   assert.equal(drifted(at(-40), t0 + 4 * H, temperament).scoredAt, t0 + 4 * H);
 });
 

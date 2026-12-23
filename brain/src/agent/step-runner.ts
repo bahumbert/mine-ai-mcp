@@ -301,7 +301,7 @@ export class StepRunner {
     // The requester's rating: the relations' drifted score, or with relations off the first impression of a stranger.
     const { requester } = work.objective;
     const score = (requester === null ? undefined : this.host.relations?.rating(requester))
-      ?? options.persona.settings.relations.temperament.firstImpression;
+      ?? options.persona.settings.relations.temperament.defaultOpinion;
     return consentRefusal({
       persona: options.persona, otherAgents: options.otherAgents.names(), objective: work.objective, step,
       inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,

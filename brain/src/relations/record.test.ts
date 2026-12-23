@@ -189,7 +189,7 @@ test("describe drifts before showing", () => {
 });
 
 test("stranger shows first impression", () => {
-  const friendly = { ...scoring, temperament: { ...scoring.temperament, firstImpression: 25 } };
+  const friendly = { ...scoring, temperament: { ...scoring.temperament, defaultOpinion: 25 } };
   assert.equal(describeRelation(null, "Theo", t0, friendly), "You have not dealt with Theo before; your first impression is that you like Theo.");
 });
 

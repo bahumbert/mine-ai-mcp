@@ -13,10 +13,10 @@ import { journaledAgent, say, talkOptions } from "./agent-fixtures.test.ts";
 
 /** Server is trusted; Mia, Tom and Kev are not (no trusted list: only the names of the authority are trusted). */
 const UNTRUSTING: Persona = untrustingPersona({ authority: ["Server"] });
-/** The same untrusting persona, with the first impression of a stranger (the rating before any record) set to `firstImpression`. */
-function strangerRated(firstImpression: number, relations = true): Persona {
+/** The same untrusting persona, with the default opinion of a stranger (the rating before any record) set to `defaultOpinion`. */
+function strangerRated(defaultOpinion: number, relations = true): Persona {
   const base = testPersona({ authority: ["Server"] });
-  return untrustingPersona({ authority: ["Server"], settings: { ...base.settings, relations: { ...base.settings.relations, enabled: relations, temperament: { ...base.settings.relations.temperament, firstImpression } } } });
+  return untrustingPersona({ authority: ["Server"], settings: { ...base.settings, relations: { ...base.settings.relations, enabled: relations, temperament: { ...base.settings.relations.temperament, defaultOpinion } } } });
 }
 const NOT_TRUSTED = /^\[NOT_TRUSTED\] /u;
 const DROP_ALL = { step: { skill: "drop_item", items: [{ item: "oak_log" }] } };

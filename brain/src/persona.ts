@@ -92,12 +92,18 @@ const sociabilitySchema = z.number().min(0).max(1);
 /** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
 const temperamentSchema = z.strictObject({
   /** The score of someone new, and what a score drifts back to. */
-  firstImpression: z.number().int().min(-100).max(100).default(0),
+  defaultOpinion: z.number().int().min(-100).max(100).optional(),
+  /** The old name of `defaultOpinion` (released files): read as the new one; a file gives one of the two. */
+  firstImpression: z.number().int().min(-100).max(100).optional(),
   /** Multiplies the amount of every score event. */
   sensitivity: z.number().min(0.2).max(3).default(1),
-  /** Score points per hour the score drifts back towards the first impression. */
+  /** Score points per hour the score drifts back towards the default opinion. */
   forgiveness: z.number().min(0).max(50).default(5),
-});
+}).superRefine((temperament, ctx) => {
+  if (temperament.defaultOpinion !== undefined && temperament.firstImpression !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["firstImpression"], message: "temperament.defaultOpinion is set twice: delete temperament.firstImpression" });
+  }
+}).transform(({ firstImpression, defaultOpinion, ...rest }) => ({ ...rest, defaultOpinion: defaultOpinion ?? firstImpression ?? 0 }));
 /** Whether the family-safe rule is on. */
 const chatSafetySchema = z.boolean();
 /** The hunger at or under which a bot that carries no food is asked what to do. */

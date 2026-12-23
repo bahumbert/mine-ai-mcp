@@ -12,8 +12,8 @@ const NO_REPEATS: Repeats = { trade_done: [], gift_received: [] };
 const NO_HITS: Pick<Relation, "lastHurt" | "grudge" | "hitTimes" | "struckAt"> = { lastHurt: null, grudge: 0, hitTimes: [], struckAt: null };
 
 /** Someone new: the score starts at the character's first impression. */
-export function newRelation(partner: string, now: number, firstImpression: number): Relation {
-  return { partner, score: firstImpression, scoredAt: now, ledger: [], requests: [], ...NO_HITS, repeats: NO_REPEATS, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
+export function newRelation(partner: string, now: number, defaultOpinion: number): Relation {
+  return { partner, score: defaultOpinion, scoredAt: now, ledger: [], requests: [], ...NO_HITS, repeats: NO_REPEATS, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
 }
 
 /** The window a payment held for an ended trade counts in, at `now`. */
@@ -164,7 +164,7 @@ function eventText(e: ScoreEvent, now: number): string {
 /** The text block the prompts use for one partner; a partner with no record reads as a stranger. */
 export function describeRelation(r: Relation | null, partner: string, now: number, scoring: Scoring, progress?: (tradeId: string) => GiveProgress | undefined): string {
   const { bands } = scoring.score;
-  if (r === null) return `You have not dealt with ${partner} before; your first impression is that ${bandWords(band(scoring.temperament.firstImpression, bands), partner)}.`;
+  if (r === null) return `You have not dealt with ${partner} before; your first impression is that ${bandWords(band(scoring.temperament.defaultOpinion, bands), partner)}.`;
   const current = drifted(r, now, scoring.temperament);
   const shown = Math.round(current.score);
   const lately = r.ledger.slice(-LATELY_SHOWN).reverse().map((e) => eventText(e, now));

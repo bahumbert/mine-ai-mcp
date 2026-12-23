@@ -77,7 +77,7 @@ test("openTrades and summaries read the records", async () => {
 
 test("score creates a stranger at the first impression then applies the event", async () => {
   const { book, saved } = makeBook();
-  const friendly = new RelationBook({ save: async (m) => { saved.push(m); }, remove: async () => {}, now: () => t0, log: () => {}, scoring: { ...book.scoring, temperament: { ...book.scoring.temperament, firstImpression: 10 } } });
+  const friendly = new RelationBook({ save: async (m) => { saved.push(m); }, remove: async () => {}, now: () => t0, log: () => {}, scoring: { ...book.scoring, temperament: { ...book.scoring.temperament, defaultOpinion: 10 } } });
   const r = await friendly.score("Theo", { kind: "trade_done", why: "paid" });
   assert.deepEqual([r.score, r.ledger.map((e) => e.delta), r.scoredAt], [18, [8], t0]);
   assert.equal(friendly.get("theo")?.score, 18);

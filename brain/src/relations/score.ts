@@ -1,4 +1,4 @@
-// The score of a partner: drift back to the first impression, events scaled by temperament, what a fight costs and gives back, and the words of a band.
+// The score of a partner: drift back to the default opinion, events scaled by temperament, what a fight costs and gives back, and the words of a band.
 import type { Persona } from "../persona.ts";
 import type { HurtBy } from "../runtime-events.ts";
 import { type Band, MINUTE_MS, type Relation, type Repeats, type ScoreEvent, type ScoreInput, type RelationEvent, type ScoreKind, type ScoreSettings, type Scoring, type Temperament } from "./types.ts";
@@ -29,12 +29,12 @@ const plain = (n: number) => (n === 0 ? 0 : n);
 /** Held to the score range. */
 const clamped = (score: number) => plain(Math.max(MIN_SCORE, Math.min(MAX_SCORE, score)));
 
-/** The score moved towards the first impression by `forgiveness` points per hour since `scoredAt`, never past it; fractions kept. */
+/** The score moved towards the default opinion by `forgiveness` points per hour since `scoredAt`, never past it; fractions kept. */
 export function drifted(r: Relation, now: number, t: Temperament): Relation {
   if (now < r.scoredAt) return r;
-  const gap = t.firstImpression - r.score;
+  const gap = t.defaultOpinion - r.score;
   const step = (t.forgiveness * (now - r.scoredAt)) / HOUR_MS;
-  const score = Math.abs(gap) <= step ? t.firstImpression : r.score + Math.sign(gap) * step;
+  const score = Math.abs(gap) <= step ? t.defaultOpinion : r.score + Math.sign(gap) * step;
   return { ...r, score, scoredAt: now };
 }
 

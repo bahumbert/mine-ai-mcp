@@ -139,7 +139,7 @@ export class AgentRelations {
   rating(speaker: string): number {
     const now = this.now();
     const { temperament } = this.book.scoring;
-    return drifted(this.book.get(speaker) ?? newRelation(speaker, now, temperament.firstImpression), now, temperament).score;
+    return drifted(this.book.get(speaker) ?? newRelation(speaker, now, temperament.defaultOpinion), now, temperament).score;
   }
 
   /** Whether the speaker's offer to me on the board is still the one that was read (`seenOfferId`): a reply that read an offer applies only to it. */
