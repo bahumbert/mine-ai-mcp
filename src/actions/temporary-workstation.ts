@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { z } from "zod";
 import { createMovements, exactBlockGoal, type NavigationRuntime } from "../navigation/index.js";
+import { enclosedInPlace } from "../survival/responses/shelter-cells.js";
 import { carriedCount } from "../world/inventory-count.js";
 import { awaitOwnPlacement, forgetPlacement, recordPlacementSent, startOwnPlacement, type OwnPlacement } from "../world/own-placement.js";
 import {
@@ -317,6 +318,11 @@ async function setWorkstationDown(
   }
   const sent = (cells: readonly Vec3[]) => recordPlacementSent(hold, cells, bot.time?.age);
   let placement = await operations.place(name, context.signal, sent);
+  // Walled in away from home (plan 2026-12-23-r62-fixes D1): no cell beside the bot is in its sight, so a walk to open
+  // ground does not help; the refusal says how to open a cell it sees.
+  if (placement.kind === "no_cell" && !atHomePlot(bot) && enclosedInPlace(bot)) {
+    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: closed_in (you are walled in and see no free cell for it: dig a block beside you to open one, then try again).`;
+  }
   // A player standing in water, or in a tunnel too tight to set anything down, takes a few steps first (live
   // 2026-10-02: a bot logged in standing in water; 2026-10-10 run 9: Yuki, no_cell twice). Once.
   if (placement.kind === "no_cell" && (await operations.moveToOpenGround(name, context))) {
@@ -328,9 +334,9 @@ async function setWorkstationDown(
     if (placement.foreignArea) {
       return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (the only free cells are ${placement.foreignArea}: the ${name} could not be picked up again there).`;
     }
-    // At home a station goes only where the bot sees it: a free cell behind a wall is none.
-    const [sight, inside] = atHomePlot(bot) ? [" in sight", " or step inside"] : ["", ""];
-    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (no dry, clear cell${sight} within ${STANDING_SPOT_RADIUS} blocks: in water, a tunnel or a crowded spot); move to open dry ground${inside} first.`;
+    // A station goes only where the bot sees it, at home and away: a free cell behind a wall is none (plan 2026-12-23-r62-fixes D1).
+    const inside = atHomePlot(bot) ? " or step inside" : "";
+    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: no_cell (no dry, clear cell in sight within ${STANDING_SPOT_RADIUS} blocks: in water, a tunnel or a crowded spot); move to open dry ground${inside} first.`;
   }
   // A placement may report unsettled inventory even though the block appeared.
   // That cell is still ours to recover, but no crafting/cooking may begin.

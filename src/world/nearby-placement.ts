@@ -36,7 +36,7 @@ interface PlacementCell {
 /** A cell's rank: lower is tried first; null refuses the cell. */
 type CellRank = (cell: Vec3) => number | null;
 
-/** How cells are judged: their rank, and at home the sight asked of the face a block is set against. */
+/** How cells are judged: their rank, and for a station or a chest the sight asked of the face a block is set against. */
 interface CellRule {
   readonly rank: CellRank;
   readonly sees?: FaceSight;
@@ -301,12 +301,21 @@ function isHomeFurniture(bot: Bot, itemName: string): boolean {
 }
 
 /**
+ * A station or a chest is set only against a face the bot sees, wherever it is (plan 2026-12-23-r62-fixes D1): a free cell
+ * behind a wall is no cell for it. Other blocks have no sight rule.
+ */
+function sightRule(bot: Bot, itemName: string): { readonly sees?: FaceSight } {
+  return isHomeFurniture(bot, itemName) ? { sees: faceSight(bot) } : {};
+}
+
+/**
  * The one rule for the cell a carried block goes to from a standing position. At home a table, a furnace or a chest goes
  * walled in first, then under the roof, then in the open plot, then outside (plan 2026-12-21-land-plots-w3 Task 14a), and only against a
  * face in sight from there (plan 2026-12-22-level6-d-fixes-runtime R10). Elsewhere: outside every protected region first,
  * the bot's own included: a block put down there could not be taken back up (live 2026-10-02: a crafting table left in
  * the doorway of her own house). Inside its own region only when nothing else is free; inside another owner's never (the
- * placement core refuses it as well, ADR-012). A home plot is read once for all the positions asked.
+ * placement core refuses it as well, ADR-012). Elsewhere a station or a chest also takes only a face in sight (`sightRule`).
+ * A home plot is read once for all the positions asked.
  */
 function nearbyCellChooser(bot: Bot, itemName: string) {
   const furniture = isHomeFurniture(bot, itemName);
@@ -314,9 +323,10 @@ function nearbyCellChooser(bot: Bot, itemName: string) {
   return (maxRadius: number, from: Standing = { feet: bot.entity.position.floored(), body: bot.entity.position }): ChosenCell | null => {
     const plot = furniture ? homePlotAt(bot, from.feet) : null;
     if (plot === null) {
+      const rule = sightRule(bot, itemName);
       return (
-        chooseCell(bot, itemName, maxRadius, { rank: outsideEveryRegion(bot) }, from) ??
-        chooseCell(bot, itemName, maxRadius, { rank: notForeign(bot) }, from)
+        chooseCell(bot, itemName, maxRadius, { rank: outsideEveryRegion(bot), ...rule }, from) ??
+        chooseCell(bot, itemName, maxRadius, { rank: notForeign(bot), ...rule }, from)
       );
     }
     const ground = home?.region.regionId === plot.regionId ? home : (home = homeGround(bot, from.feet)!);
@@ -528,8 +538,9 @@ export async function placeCarriedBlockNearby(
 
 /** No cell: says when the only free cells lie in another player's area (refused for every placement, ADR-012), and the way to its nearest edge. */
 function noCell(bot: Bot, itemName: string, radius: number): NearbyPlacement {
-  // Every free cell counts, whatever region holds it: only to tell that the free cells are all in another's area.
-  const foreign = chooseCell(bot, itemName, radius, { rank: () => 0 });
+  // Every free cell in sight counts (a station's or a chest's cell is seen too), whatever region holds it: only to tell
+  // that the free cells are all in another's area.
+  const foreign = chooseCell(bot, itemName, radius, { rank: () => 0, ...sightRule(bot, itemName) });
   if (!foreign) return { kind: "no_cell" };
   const { x, y, z } = foreign.position;
   const area = protectedRegionAt(readProtectedRegions(bot), bot.game.dimension, x, y, z, bot.username);

@@ -29,7 +29,9 @@ function fixture(clock?: FakeClock) {
   const position = new Vec3(1, 64, 0);
   const block = { name: "crafting_table", position } as WorldBlock;
   const calls: string[] = [];
-  bot.blockAt = () => block;
+  // Other cells answer from the fake world, with real block shapes: a walled-in check (enclosedInPlace) reads them.
+  const world = bot.blockAt;
+  bot.blockAt = ((point: Vec3) => (point.equals(position) ? block : world(point))) as typeof bot.blockAt;
   const operations: WorkstationOperations = {
     place: async (_name, _signal, onPlacementSent) => {
       calls.push("place");
@@ -159,7 +161,83 @@ test("no_cell after the walk fails with the whole story and does not walk again"
     f.failure,
   );
   assert.equal(result.status, "failed");
-  assert.match(result.error ?? "", /WORKSTATION_PLACEMENT_FAILED.*no_cell \(no dry, clear cell within 8 blocks: in water, a tunnel or a crowded spot\); move to open dry ground first/u);
+  assert.match(result.error ?? "", /WORKSTATION_PLACEMENT_FAILED.*no_cell \(no dry, clear cell in sight within 8 blocks: in water, a tunnel or a crowded spot\); move to open dry ground first/u);
+  assert.doesNotMatch(result.error ?? "", /step inside/u);
+  assert.deepEqual(f.calls, ["place", "move", "place"]);
+});
+
+test("walled in away from home, a free cell out of sight is no cell: closed_in, no walk, no second placement (plan 2026-12-23-r62-fixes D1)", async () => {
+  // A stone box with the bot in its middle; the free cell (2, 62, 0) lies beyond the wall, out of sight.
+  const cells: Record<string, string> = {};
+  for (let x = -6; x <= 6; x += 1) for (let z = -6; z <= 6; z += 1) for (let y = 50; y <= 66; y += 1) cells[`${x},${y},${z}`] = "stone";
+  for (const cell of ["0,62,0", "0,63,0", "2,62,0", "2,63,0"]) cells[cell] = "air";
+  const { bot } = createFakeBot({ cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { crafting_table: 1 } });
+  const calls: string[] = [];
+  const operations: WorkstationOperations = {
+    place: async () => {
+      calls.push("place");
+      return { kind: "no_cell" };
+    },
+    moveToOpenGround: async () => {
+      calls.push("move");
+      return true;
+    },
+    collect: async () => {
+      throw new Error("must not collect");
+    },
+  };
+  const failure = (error: string): ActionResult => ({ status: "failed", error });
+  const result = await useTemporaryWorkstation(
+    bot,
+    "crafting_table",
+    {},
+    operations,
+    async () => {
+      throw new Error("must not execute");
+    },
+    failure,
+  );
+  assert.equal(result.status, "failed");
+  assert.match(
+    result.error ?? "",
+    /\[WORKSTATION_PLACEMENT_FAILED\] crafting_table: closed_in \(you are walled in and see no free cell for it: dig a block beside you to open one, then try again\)\./u,
+  );
+  assert.doesNotMatch(result.error ?? "", /: no_cell/u);
+  assert.deepEqual(calls, ["place"]);
+});
+
+test("walled in at home, a free cell out of sight is no cell: the walk to open ground stays on offer and says step inside (plan 2026-12-23-r62-fixes D1)", async () => {
+  // The bot stands in a stone box at home; the closed_in refusal is for away from home only, where the bot's own
+  // house is not the place to step into.
+  const cells: Record<string, string> = {};
+  for (let x = -6; x <= 2; x += 1) for (let z = -3; z <= 3; z += 1) for (let y = 62; y <= 66; y += 1) cells[`${x},${y},${z}`] = "stone";
+  cells["-4,64,0"] = "air";
+  cells["-4,65,0"] = "air";
+  const f = homeWorld(cells, { crafting_table: 1 });
+  f.operations.place = async () => {
+    f.calls.push("place");
+    return { kind: "no_cell" };
+  };
+  f.operations.moveToOpenGround = async () => {
+    f.calls.push("move");
+    return true;
+  };
+  const result = await useTemporaryWorkstation(
+    f.bot,
+    "crafting_table",
+    {},
+    f.operations,
+    async () => {
+      throw new Error("must not execute");
+    },
+    f.failure,
+  );
+  assert.equal(result.status, "failed");
+  assert.match(
+    result.error ?? "",
+    /WORKSTATION_PLACEMENT_FAILED.*no_cell \(no dry, clear cell in sight within 8 blocks: in water, a tunnel or a crowded spot\); move to open dry ground or step inside first/u,
+  );
+  assert.doesNotMatch(result.error ?? "", /closed_in/u);
   assert.deepEqual(f.calls, ["place", "move", "place"]);
 });
 

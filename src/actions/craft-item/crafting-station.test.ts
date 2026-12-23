@@ -433,3 +433,17 @@ test("a table with no cell but inside another player's area tells the model whos
   assert.equal(station.kind, "failed");
   assert.match(station.kind === "failed" ? station.error : "", /CRAFTING_TABLE_REQUIRED.*inside Finn's protected area 'Finn_Perimeter': go 9 blocks west to its edge first/u);
 });
+
+test("a carried table with no free cell in sight says how to open one, and stays carried (plan 2026-12-23-r62-fixes D1)", async () => {
+  const f = stationFixture({ crafting_table: 1 });
+  const place: typeof placeCarriedBlockNearby = async () => ({ kind: "no_cell" });
+
+  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place });
+
+  assert.equal(station.kind, "failed");
+  assert.match(
+    station.kind === "failed" ? station.error : "",
+    /CRAFTING_TABLE_REQUIRED[\s\S]*No free cell beside the bot is in its sight: dig a block beside it to open one, or move to open ground, then craft again\. A carried table stays carried\./u,
+  );
+  assert.equal(f.counts.get(f.bot.registry.itemsByName.crafting_table!.id), 1, "the table is still in the inventory");
+});

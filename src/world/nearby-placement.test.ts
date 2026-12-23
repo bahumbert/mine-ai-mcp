@@ -164,6 +164,80 @@ test("a standing spot is not offered when its only free cells are foreign, and i
   assert.notEqual(findStandingSpot(own, 1), null);
 });
 
+/**
+ * Ayla outside every home plot, in a closed 1x1x2 cell of stone (feet and head air, stone all round and above). The
+ * `open` cells are air too: a pocket behind the east wall is free but out of sight from the cell (plan 2026-12-23-r62-fixes D1).
+ */
+function walledInBot(item: string, open: readonly Vec3[]) {
+  const cells: Record<string, string> = {};
+  fill(cells, "stone", [-6, 50, -6], [6, 66, 6]);
+  fill(cells, "air", [0, 62, 0], [0, 63, 0]);
+  for (const cell of open) cells[cellKey(cell)] = "air";
+  const harness = createFakeBot({
+    cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { [item]: 1 },
+    username: "Ayla", gameMode: "creative", clock: createFakeClock({ mode: "mocked" }),
+  });
+  setProtectedRegionsProvider(harness.bot, () => []);
+  return harness;
+}
+
+const BEHIND_WALL = [new Vec3(2, 62, 0), new Vec3(2, 63, 0)];
+
+for (const item of ["crafting_table", "furnace", "chest"]) {
+  test(`walled in, a ${item} is not set down on a free cell out of sight: no_cell and no placement sent`, async () => {
+    const { bot, clock, server } = walledInBot(item, BEHIND_WALL);
+    using _timers = clock.install();
+    const result = await clock.settle(placeCarriedBlockNearby(bot, item), 50);
+    assert.equal(result.kind, "no_cell", JSON.stringify(result));
+    assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, 0);
+  });
+}
+
+for (const item of ["torch", "dirt"]) {
+  test(`walled in, a ${item} is still set down on the free cell behind the wall (no sight rule for it)`, async () => {
+    const { bot, clock } = walledInBot(item, BEHIND_WALL);
+    using _timers = clock.install();
+    const result = await clock.settle(placeCarriedBlockNearby(bot, item), 50);
+    assert.equal(result.kind, "placed", JSON.stringify(result));
+    if (result.kind === "placed") assert.equal(result.position.x, 2, JSON.stringify(result.position));
+  });
+}
+
+test("walled in with the wall at feet height open, a table goes to the cell it sees", async () => {
+  const { bot, clock } = walledInBot("crafting_table", [new Vec3(1, 62, 0)]);
+  using _timers = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table"), 50);
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  if (result.kind === "placed") assert.equal(seenFromHere(bot, result.position), true, JSON.stringify(result.position));
+});
+
+test("a cell whose only support is a wall, in sight from the bot, is still set down on (a pit east of the bot)", async () => {
+  const { bot, clock } = walledInBot("crafting_table", [new Vec3(1, 62, 0), new Vec3(1, 61, 0), new Vec3(1, 60, 0)]);
+  using _timers = clock.install();
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table"), 50);
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  if (result.kind === "placed") assert.equal(seenFromHere(bot, result.position), true, JSON.stringify(result.position));
+});
+
+test("outside home, the walk to that standing spot ends in a table placed on a cell the bot sees (plan 2026-12-23-r62-fixes D1 item 6)", async () => {
+  const cells: Record<string, string> = {};
+  fill(cells, "stone", [-6, 50, -6], [9, 66, 6]);
+  fill(cells, "air", [0, 62, 0], [0, 63, 0]);
+  fill(cells, "air", [2, 62, 0], [2, 63, 0]);
+  fill(cells, "air", [4, 62, -1], [7, 63, 1]);
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot } = createFakeBot({ cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { crafting_table: 1 }, clock });
+  setProtectedRegionsProvider(bot, () => []);
+  using _timers = clock.install();
+  // The walk ends on the spot findStandingSpot chose; the placement then runs from there.
+  const spot = findStandingSpot(bot);
+  assert.deepEqual(spot, new Vec3(4, 62, 0));
+  bot.entity.position = new Vec3(4.5, 62, 0.5);
+  const result = await clock.settle(placeCarriedBlockNearby(bot, "crafting_table"), 50);
+  assert.equal(result.kind, "placed", JSON.stringify(result));
+  if (result.kind === "placed") assert.equal(seenFromHere(bot, result.position), true, JSON.stringify(result.position));
+});
+
 test("a placement cut before the packet is sent reports no cell: nothing of it is ours", async () => {
   const bot = craftingTableBot();
   const controller = new AbortController();
@@ -400,18 +474,10 @@ for (const item of ["crafting_table", "chest", "furnace"]) {
     assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, 0);
   });
 
-  test(`away from home a ${item} takes the nearest cell, seen or not, as before`, async () => {
-    // The last one's only free cell is behind stone, so that no eye of the bot sees its floor.
-    const walled: Record<string, string> = {};
-    fill(walled, "stone", [-6, 50, -6], [6, 66, 6]);
-    fill(walled, "air", [0, 62, 0], [0, 63, 0]);
-    fill(walled, "air", [2, 62, 0], [2, 62, 0]);
-    // Glass over it: a chest put there could still be opened.
-    fill(walled, "glass", [2, 63, 0], [2, 63, 0]);
+  test(`away from home a ${item} takes the free cell it sees in each house (plan 2026-12-23-r62-fixes D1)`, async () => {
     for (const [feet, cells, expected] of [
       [OUTSIDE, closedHouse(), new Vec3(3, 62, 1)],
       [new Vec3(0, 62, 1), fullHouse(), new Vec3(-1, 62, 1)],
-      [new Vec3(0, 62, 0), walled, new Vec3(2, 62, 0)],
     ] as const) {
       const { bot, clock } = homeBot(cells, feet, item);
       setProtectedRegionsProvider(bot, () => []);

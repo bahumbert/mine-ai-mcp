@@ -219,6 +219,18 @@ test("refuses placement when the carried block is absent", async () => {
   if (result.status === "failed") assert.match(result.error, /^\[PLACE_ITEM_MISSING\]/);
 });
 
+test("no free cell for a chest beside the bot: only a cell the bot sees counts (plan 2026-12-23-r62-fixes D1)", async () => {
+  const { bot, dependencies } = testWorld("air", 1, "chest");
+  const noCell: PlaceBlockDependencies = {
+    ...dependencies,
+    placeNearby: async () => ({ kind: "no_cell" }),
+  };
+  const result = await executePlaceBlock(bot, { blockName: "chest", target: null }, {}, noCell);
+
+  assert.equal(result.status, "failed");
+  if (result.status === "failed") assert.match(result.error, /\(for a station or a chest, only a cell you see counts\)/u);
+});
+
 test("a chest placed by place_block is recorded as placed by the bot, in its dimension", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const { bot, dependencies } = testWorld("air", 2, "chest");
