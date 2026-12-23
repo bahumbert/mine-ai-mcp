@@ -26,7 +26,8 @@ import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-
 import { regionsOpenedBy, requestMovementOptions, retryAfterNoPath, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
-import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
+import { describeRefusedDrop } from "./describe-escape.js";
+import { describeRouteEvidence, noteRouteEvidence } from "./route-evidence.js";
 import { destinationGoal } from "./destination-goal.js";
 import { farmlandLandingsOf, recordingFarmlandLandings } from "./farmland-landings.js";
 import { scaffoldFallbackFor } from "./keep-items.js";
@@ -448,8 +449,7 @@ async function judgeRoute(
   if (evidence.endDimension !== evidence.startDimension) {
     return { status: "failed", error: navigateOutcomes.dimensionChanged(evidence.startDimension, evidence.endDimension), navigation: evidence };
   }
-  if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
-  if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
+  noteRouteEvidence(evidence, route);
   const swum = swim?.exceeded();
   if (swum && route.status === "stopped") {
     return { status: "failed", error: navigateOutcomes.deepWater(request, swum.start, swum.blocks), navigation: evidence };
@@ -600,7 +600,7 @@ export function formatNavigateResult(result: NavigateResult): string {
     `- End: \`${navigation.end.x.toFixed(2)}, ${navigation.end.y.toFixed(2)}, ${navigation.end.z.toFixed(2)}\``,
     ...(navigation.afloat ? ["- Arrived, afloat in its boat at " + Math.round(navigation.end.x) + " " + Math.round(navigation.end.z)] : []),
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
-    ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length || navigation.farmlandLandings ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops, navigation.farmlandLandings)] : []),
+    ...describeRouteEvidence(navigation),
     ...describeToolsLost(navigation.toolsLost),
     ...(navigation.landLeg ? [`- Swam to land first: \`${navigation.landLeg.x}, ${navigation.landLeg.y}, ${navigation.landLeg.z}\``] : []),
     ...(navigation.regionsOpened ?? []).map((region) => `- Shut in: ${navigateOutcomes.regionOpened(describeOpenedRegion(region))}`),

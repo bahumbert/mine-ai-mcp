@@ -523,14 +523,14 @@ for (const tps of RATES) {
   });
 
   // Measured (probe at each close, 20 and 10 tps): both followers stand in the doorway cell of the first gate (z 9.59) when the walk in stops, and the stop shuts the gates on them (the server allows it:
-  // animal-pen-gate-measures.md). The walk out opens the first gate itself, passes it and cannot close it with an entity in the cell: the one failure of this state, "An entity occupies the doorway", with the bot outside.
+  // animal-pen-gate-measures.md). The walk out opens the first gate itself, passes it and cannot close it with an entity in the cell: it arrives outside and names the open doorway, "An entity occupies the doorway".
   // That gate is then the registry's: the next run skips a gate with an entity in its cell (`nextToClose` filters it by `#obstruction`, no close is tried, `forget` does not run), leaves it open and hands it back,
   // so the refusal does not repeat while the followers stand there; it shuts the gate once they have left. Measured on the fake only (unverified on the real server).
   for (const row of [
     { followers: "still stand in the doorway cell", left: false, open: [true, false] },
     { followers: "have left the doorway cell", left: true, open: [false, false] },
   ]) {
-    test(`next action after a walk in stopped by a wall: the walk out fails at the doorway, then a plain walk ends within its bound when the followers ${row.followers} ${rate}`, async () => {
+    test(`next action after a walk in stopped by a wall: the walk out arrives and names the open doorway, then a plain walk ends within its bound when the followers ${row.followers} ${rate}`, async () => {
       using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone" } });
       await using navigation = createNavigationRuntime(f.harness.bot);
       const result = await f.runWith(leadIntoPen, penRequest());
@@ -539,8 +539,8 @@ for (const tps of RATES) {
       await f.harness.bot.equip(dirt, "hand");
       const walkOut = { x: 2, y: 64, z: 6 };
       const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), walkOut), 120_000);
-      assert.equal(walked.result.status, "failed", JSON.stringify(walked.result));
-      assert.match(walked.result.error ?? "", /An entity occupies the doorway/u, JSON.stringify(walked.result));
+      assert.equal(walked.result.status, "succeeded", JSON.stringify(walked.result));
+      assert.match((walked.result as { navigation?: { openDoorways?: string } }).navigation?.openDoorways ?? "", /An entity occupies the doorway/u, JSON.stringify(walked.result));
       assert.ok(here(f).z < 8, `the bot is through the doorway: ${here(f)}`);
       assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), [true, false], "the gate whose cell holds the followers stays open, the other is shut");
       assert.ok([COW_A, COW_B].every((id) => Math.floor(cow(f, id).position.z) === GATES[0]!.z), "both followers stand in the first gate's row");

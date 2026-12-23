@@ -187,6 +187,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .array(z.strictObject({ blocks: z.number().nonnegative(), damage: z.number().nonnegative() }))
     .optional()
     .describe("Confirmed escape landings beyond the ordinary dry drop limit, in order, with estimated health cost at takeoff; absent when none landed."),
+  openDoorways: z
+    .string()
+    .optional()
+    .describe("Doorways or gates the walk opened and could not shut yet, each with why; absent when none."),
   farmlandLandings: z
     .array(positionSchema)
     .optional()

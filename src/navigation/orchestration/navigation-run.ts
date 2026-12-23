@@ -208,14 +208,12 @@ export class NavigationRun {
     // The evidence was gathered when the outcome was decided. Its cleanup
     // record is only honest once cleanup has actually run, so it is measured
     // again here, where a non-zero count is a leak and not a snapshot.
+    // A doorway left open does not fail an arrival: the goal is what the run was for. The doorway is named in the
+    // evidence, and a later run that closes left-open gates shuts it once it can.
     const pending = this.#passages.pending(this.context.bot.observe());
-    const result =
-      settled.kind === "completed" && pending.length > 0
-        ? this.#failed({ kind: "restoration_incomplete", observation: "Arrived with an unrestored doorway." })
-        : settled;
     const outcome: NavigationOutcome = {
-      ...result,
-      evidence: { ...result.evidence, unrestoredPassages: pending, inheritedClosed: this.#passages.inheritedClosed, cleanup: this.#cleanupEvidence() },
+      ...settled,
+      evidence: { ...settled.evidence, unrestoredPassages: pending, inheritedClosed: this.#passages.inheritedClosed, cleanup: this.#cleanupEvidence() },
     };
     this.#events.emit({ kind: "run_settled", outcome: outcome.kind });
     return outcome;

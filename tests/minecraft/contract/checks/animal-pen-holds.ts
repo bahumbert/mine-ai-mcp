@@ -98,10 +98,11 @@ function animalsInGate(subject: ContractSubject, tracked: readonly Entity[]) {
 
 async function occupiedRoute(subject: ContractSubject, tracked: readonly Entity[], leg: "entering" | "leaving",
   route: Awaited<ReturnType<typeof walkTo>>) {
-  if (route.status === "completed") return null;
+  const failure = `navigation ${leg === "entering" ? "into" : "out of"} the pen: ${JSON.stringify(route)}`;
+  assert.ok(route.status === "completed", failure);
+  if (route.openDoorways === undefined) return null;
   const gate = subject.world(GATE);
-  assert.equal(route.reason, `Arrived with an unrestored doorway. Doorway at ${gate.x},${gate.y},${gate.z}: An entity occupies the doorway.`,
-    `navigation ${leg === "entering" ? "into" : "out of"} the pen: ${JSON.stringify(route)}`);
+  assert.equal(route.openDoorways, `Doorway at ${gate.x},${gate.y},${gate.z}: An entity occupies the doorway.`, failure);
   const occupants = animalsInGate(subject, tracked);
   assert.ok(occupants.length > 0, "navigation reported an occupied doorway, but no tracked animal was observed there");
   const open = await subject.blockIs(gate, "oak_fence_gate", { open: true });

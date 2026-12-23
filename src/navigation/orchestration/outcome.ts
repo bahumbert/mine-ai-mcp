@@ -140,7 +140,6 @@ export type NavigationFailure =
     }
   | { readonly kind: "movement_failed"; readonly movement: MovementFailure }
   | { readonly kind: "resource_changed"; readonly observation: string }
-  | { readonly kind: "restoration_incomplete"; readonly observation: string }
   | { readonly kind: "internal_error"; readonly message: string };
 
 export type NavigationOutcome =

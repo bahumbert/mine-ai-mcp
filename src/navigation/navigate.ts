@@ -24,6 +24,7 @@ import {
   type NavigationCalculationFailureResult,
   type NavigationSearchSettled,
 } from "./orchestration/process-events.js";
+import type { UnrestoredPassage } from "./execution/opened-passages.js";
 import type { SearchLimits } from "./search/search-result.js";
 import type { RouteAdmissionProvider } from "./route-admission.js";
 import { elapsedSince, monotonicNow } from "../utils/monotonic-clock.js";
@@ -43,7 +44,9 @@ export const DEFAULT_CONTINUATION_SEARCH_LIMITS = Object.freeze({
 
 export type NavigationResult =
   | { readonly status: "completed"; readonly elapsedMs: number; readonly escapeRelaxed?: readonly string[];
-      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"]; readonly farmlandLanding?: BlockPosition }
+      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"]; readonly farmlandLanding?: BlockPosition;
+      /** The doorways the arrival left open that a later run can still shut, each with why; absent when none. */
+      readonly openDoorways?: string }
   | {
       readonly status: "stopped";
       readonly reason: string;
@@ -154,7 +157,7 @@ function outcomeReason(outcome: Exclude<NavigationOutcome, { kind: "completed" }
   if (failure.kind === "invalid_goal" || failure.kind === "world_unavailable") return failure.observation;
   if (failure.kind === "no_path" || failure.kind === "search_limit") return describeCalculationFailure(failure);
   if (failure.kind === "no_progress") return `${failure.reason}: ${failure.observation}`;
-  if (failure.kind === "resource_changed" || failure.kind === "restoration_incomplete") return failure.observation;
+  if (failure.kind === "resource_changed") return failure.observation;
   return failure.movement.observation;
 }
 
@@ -177,6 +180,11 @@ function isRouteFailure(failure: NavigationFailure): boolean {
 /** A route its caller cancelled while a door it opened is still open: the message names the door (`reportOpenDoorway`). */
 export class NavigationCancelledError extends Error {
   override readonly name = "NavigationCancelledError";
+}
+
+/** The doorways named one per entry, each with why it is still open: `Doorway at x,y,z: why`, joined by a space. */
+function doorwayText(passages: readonly UnrestoredPassage[]): string {
+  return passages.map(({ position, observation }) => `Doorway at ${position.x},${position.y},${position.z}: ${observation}`).join(" ");
 }
 
 /** Plan, execute, and settle one route through the package-local navigator. */
@@ -221,9 +229,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
   if (admission.kind === "busy") throw new Error(`Navigation is busy with run ${admission.activeRunId}.`);
 
   const outcome = await admission.handle.outcome;
-  const pending = outcome.evidence.unrestoredPassages
-    .map(({ position, observation }) => `Doorway at ${position.x},${position.y},${position.z}: ${observation}`)
-    .join(" ");
+  const pending = doorwayText(outcome.evidence.unrestoredPassages);
   // The action's own cancellation is not a route result; it is rethrown so
   // the action runner sees it. A stop signal or a timeout is.
   if (options.signal?.aborted && pending) {
@@ -236,7 +242,11 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(outcome.evidence.hurtingDrops?.length && { hurtingDrops: outcome.evidence.hurtingDrops }),
     ...(outcome.evidence.farmlandLanding && { farmlandLanding: outcome.evidence.farmlandLanding }),
   };
-  if (outcome.kind === "completed") return { status: "completed", elapsedMs, ...escapeEvidence };
+  if (outcome.kind === "completed") {
+    // A doorway whose cell another block took is never shut by a later run, so it is not one the arrival leaves to shut.
+    const openDoorways = doorwayText(outcome.evidence.unrestoredPassages.filter((passage) => !passage.gone));
+    return { status: "completed", elapsedMs, ...escapeEvidence, ...(openDoorways && { openDoorways }) };
+  }
   const failedBreak = failedBreakOf(outcome);
   return {
     status: "stopped",

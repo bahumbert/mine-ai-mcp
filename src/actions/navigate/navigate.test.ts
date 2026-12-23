@@ -1441,6 +1441,19 @@ test("navigate reports confirmed hurting landings alongside digs and retains the
   }
 });
 
+test("a walk that arrives with a doorway left open succeeds, names the doorway in the receipt and in the text", async () => {
+  const doorway = "Doorway at 1,63,2: An entity occupies the doorway.";
+  const { bot } = flatGroundBot();
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+    bot.entity.position.set(5.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 1, openDoorways: doorway };
+  }));
+  const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 0 });
+  assert.equal(output.result.status, "succeeded");
+  assert.equal((output.result as { navigation?: { openDoorways?: string } }).navigation?.openDoorways, doorway);
+  assert.ok(formatNavigateResult(output.result as never).includes(`- Left open: ${doorway}`));
+});
+
 test("a refused drop uses its terminal health and danger line without inferring either from the budget", async () => {
   for (const [health, criticalHealth, blocks, damage, reason] of [
     [20, 8, 37, 34, "fatal: you have 20"], [10, 8, 6, 3, "your danger line is 8 and you have 10"],

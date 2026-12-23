@@ -206,6 +206,17 @@ test("a settled outcome becomes one result: failures in their own words, doorway
 
 });
 
+test("a completed route says the doorways it left open, and not one nothing will shut", async () => {
+  const doorway = { position: { x: 1, y: 63, z: 2 }, observation: "still open" };
+  const open = await runNavigation(fakeNavigator(() => ({ kind: "completed", evidence: evidence([doorway]) })).navigator, request);
+  assert.equal(open.status, "completed");
+  assert.equal(open.status === "completed" && open.openDoorways, "Doorway at 1,63,2: still open", "the arrival reads arrived and names the door");
+  const none = await runNavigation(fakeNavigator(() => ({ kind: "completed", evidence: evidence() })).navigator, request);
+  assert.equal(none.status === "completed" && "openDoorways" in none, false, "no doorway left open, no key");
+  const gone = await runNavigation(fakeNavigator(() => ({ kind: "completed", evidence: evidence([{ ...doorway, gone: true }]) })).navigator, request);
+  assert.equal(gone.status === "completed" && "openDoorways" in gone, false, "a doorway whose blocks changed will never be shut by a later run");
+});
+
 /** A stopped route whose caller cancelled it with a door still open: the rejection is a NavigationCancelledError that names the door, after the cancel's own words. */
 const doorwayCancels: { name: string; abort: unknown; message: string }[] = [
   { name: "a stopped route cancelled by its caller with a door still open rejects as NavigationCancelledError naming the door",
@@ -278,7 +289,6 @@ test("a route is marked failed only when the route or the movement itself failed
     [{ kind: "invalid_goal", observation: "the goal is a portal" }, false],
     [{ kind: "world_unavailable", observation: "chunks not loaded" }, false],
     [{ kind: "resource_changed", observation: "the pickaxe is gone" }, false],
-    [{ kind: "restoration_incomplete", observation: "a doorway stayed open" }, false],
     [{ kind: "internal_error", message: "boom" }, false],
   ];
   for (const [failure, expected] of failures) {
