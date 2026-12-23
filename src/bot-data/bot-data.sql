@@ -259,6 +259,18 @@ CREATE TABLE IF NOT EXISTS observed_containers (
   UNIQUE (dimension, block_x, block_y, block_z)
 ) STRICT, WITHOUT ROWID;
 
+-- AUTOINCREMENT: an ID once used is never given again, so a return to a replaced or revoked grant finds no row.
+CREATE TABLE IF NOT EXISTS chest_grants (
+  grant_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bot_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  operation TEXT NOT NULL CHECK (operation IN ('take', 'put')),
+  item_name TEXT NOT NULL,
+  remaining INTEGER NOT NULL CHECK (remaining >= 0),
+  expires_at TEXT NOT NULL,
+  UNIQUE (bot_id, owner, operation, item_name)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS placed_containers (
   container_key TEXT PRIMARY KEY,
   dimension TEXT NOT NULL,
@@ -523,6 +535,14 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'placed_containers', 'block_name', 'Minecraft block name the bot saw at this location when it placed it.'),
   ('main', 'placed_containers', 'placed_by_bot_id', 'Bot whose placement put the container here.'),
   ('main', 'placed_containers', 'placed_at', 'UTC timestamp of the confirmed placement.'),
+  ('main', 'chest_grants', NULL, 'Items this bot may take from, or put into, another owner''s chest, granted by that owner in chat and counted down by each withdraw or deposit; a grant ends when used up, at its end time or on the owner''s revoke.'),
+  ('main', 'chest_grants', 'grant_id', 'Grant row ID; never reused, so a return to a row replaced or revoked since changes nothing.'),
+  ('main', 'chest_grants', 'bot_id', 'Bot that holds the grant.'),
+  ('main', 'chest_grants', 'owner', 'Lower-case name of the bot or player whose chest the grant covers.'),
+  ('main', 'chest_grants', 'operation', 'take: withdraw from the owner chest; put: deposit into it.'),
+  ('main', 'chest_grants', 'item_name', 'Minecraft item name the grant covers.'),
+  ('main', 'chest_grants', 'remaining', 'Items of this grant still allowed; a withdraw or deposit takes them down and a settled attempt gives back what it did not move.'),
+  ('main', 'chest_grants', 'expires_at', 'UTC timestamp when the grant ends; a grant is open while this is later than now and remaining is above 0.'),
   ('main', 'observed_container_items', NULL,'One query-friendly total row per item name in the last-observed contents of each container.'),
   ('main', 'observed_container_items', 'container_key', 'Parent observed_containers location key.'),
   ('main', 'observed_container_items', 'dimension', 'Mineflayer dimension containing the container.'),

@@ -4,6 +4,7 @@ import "./calls.js";
 import "./executions.js";
 import "./deaths.js";
 import "./places.js";
+import "./chest-grants.js";
 import "./notes.js";
 import "./setup.js";
 import "./queries.js";
