@@ -4,23 +4,33 @@ import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import type { Step } from "../actions.ts";
 import type { HousePlan, Materials } from "../building/plan.ts";
+import type { Template } from "../building/templates.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { overlapsBox } from "../protected-areas.ts";
 import type { SkillContext, UnfinishedHouse } from "../skills.ts";
 
 /** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used when it named others. */
-export function resumedClause(resumed: UnfinishedHouse, kind: string, step: Extract<Step, { skill: "build" }>): string {
-  const savedMaterials = resumed.materials ?? {};
-  const saved = Object.entries(savedMaterials).map(([role, block]) => `${role} ${block}`);
+export function resumedClause(resumed: UnfinishedHouse, template: Template, step: Extract<Step, { skill: "build" }>): string {
+  const saved = Object.entries(resumed.materials ?? {}).map(([role, block]) => `${role} ${block}`);
   const withSaved = saved.length === 0 ? "" : ` with its saved materials (${saved.join(", ")})`;
-  const others = step.materials !== undefined && namesOtherMaterials(savedMaterials, step.materials);
-  return `; resumed your unfinished ${kind}${withSaved}${others ? ", not the step's materials" : ""}`;
+  const others = step.materials !== undefined && namesOtherMaterials(resumed, template, step.materials);
+  return `; resumed your unfinished ${template.kind}${withSaved}${others ? ", not the step's materials" : ""}`;
 }
 
-/** Whether the step names a role or a listed block that the saved materials do not hold (the same ones named again name none). */
-function namesOtherMaterials(saved: Materials, listed: Materials | string[]): boolean {
-  if (Array.isArray(listed)) return listed.some((block) => !Object.values(saved).includes(block));
-  return Object.entries(listed).some(([role, block]) => saved[role as keyof Materials] !== block);
+/**
+ * Whether the step names materials the house is not built with. A list against a house from a list of blocks (one with
+ * plain roles): a part's block is not listed; a part the note saves no block for is the template's own, and a listed
+ * block that fills no part names nothing else. Any other case: a role or a listed block the saved materials do not hold.
+ */
+function namesOtherMaterials(resumed: UnfinishedHouse, template: Template, listed: Materials | string[]): boolean {
+  const saved = resumed.materials ?? {};
+  if (!Array.isArray(listed)) return Object.entries(listed).some(([role, block]) => saved[role as keyof Materials] !== block);
+  const plain = resumed.plainRoles ?? [];
+  if (plain.length === 0) return listed.some((block) => !Object.values(saved).includes(block));
+  return plain.some((role) => {
+    const block = saved[role] ?? template.palette[role];
+    return block !== undefined && !listed.includes(block);
+  });
 }
 
 export { houseBox };

@@ -257,7 +257,8 @@ export interface FirstStepChoices {
   readonly own?: boolean;
   /** The player an ordered house is for, so a repeat with no order running keeps them (plan sign-claims-a5 T21). */
   readonly for?: string;
-  readonly materials?: Materials;
+  /** The role map, or the list of blocks the step named. */
+  readonly materials?: Materials | readonly string[];
 }
 
 /** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall is none of them. */

@@ -25,7 +25,7 @@ import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { scaffoldReserveBetween, walkKeeping } from "../walks.ts";
 import { claimHouse, claimWaitsForSupport, signToUse, type ClaimResult } from "./claim-sign.ts";
-import { newHouseMaterials } from "./house-materials.ts";
+import { newHouseMaterials, repeatedMaterials } from "./house-materials.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
 import { distanceBetween, findPlayer } from "./positions.ts";
 import { readyHouseClause } from "./ready-house.ts";
@@ -68,19 +68,18 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const own = resumed?.owner === undefined ? step.own === true || asker === undefined || asker.toLowerCase() === context.self?.toLowerCase() : context.self !== undefined && sameOwner(resumed.owner, context.self);
   const toward = own || asker === undefined ? null : findPlayer(snapshot, asker)?.position ?? null;
   // A resumed house keeps the materials it was started with; the step's are ignored then.
-  const chosen = resumed === null ? await newHouseMaterials(context, template, step, snapshot.inventory) : { materials: resumed.materials ?? {}, shapes: resumed.shapes ?? {}, plainRoles: resumed.plainRoles ?? [] };
+  const chosen = resumed === null ? await newHouseMaterials(context, template, step, snapshot, own) : { materials: resumed.materials ?? {}, shapes: resumed.shapes ?? {}, plainRoles: resumed.plainRoles ?? [] };
   if (typeof chosen === "string") return { status: "failed", detail: `cannot build ${what} with those materials: ${chosen}` };
   const { materials } = chosen;
   // The step each refusal tells the model to repeat keeps this step's choices while the house has no record to keep
   // them (live 2026-11-27), its player too: repeated with no order running, it stays theirs (plan sign-claims-a5 T21).
-  // (A house from a list of blocks repeats with the roles those blocks were filled into.)
-  const again: FirstStepChoices = resumed === null ? { own, materials, ...(!own && asker !== undefined && { for: asker }), ...(step.facing !== undefined && { facing: step.facing }) } : {};
+  const again: FirstStepChoices = resumed === null ? { own, materials: repeatedMaterials(step.materials, materials, snapshot.inventory), ...(!own && asker !== undefined && { for: asker }), ...(step.facing !== undefined && { facing: step.facing }) } : {};
   const plan = planTemplate(template, resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward, step.facing) : siteAt(at, toward, step.facing)), chosen.materials, chosen.shapes, chosen.plainRoles);
   const site = `${plan.site.door.x},${plan.site.door.y},${plan.site.door.z}`;
   // A resumed house's result says what it resumed (spec D5); a stopped result has no detail and stays as it is.
   const said = (result: SkillResult): SkillResult => {
     if (resumed === null || result.status === "stopped" || result.detail === undefined) return result;
-    return { ...result, detail: `${result.detail}${resumedClause(resumed, template.kind, step)}` };
+    return { ...result, detail: `${result.detail}${resumedClause(resumed, template, step)}` };
   };
   let replaced = "";
   let replacedWhenBuilt = "";

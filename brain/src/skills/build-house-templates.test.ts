@@ -1,9 +1,10 @@
 // Building a house from a template: the default house, the first stage's shortfall, resuming by stage, the record kept at once, and the trades' owed blocks.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stepSchema } from "../actions.ts";
+import { stepSchema, type Step } from "../actions.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { resumeStep } from "../building/templates.ts";
+import { buildStepIn } from "../carried-now-note.ts";
 import { listHouses } from "./list-houses.ts";
 import { catalogueLine } from "../building/plan.ts";
 import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
@@ -232,4 +233,106 @@ test("a stale leveling region of mine is released by the next leveling", async (
   const released = runtime.submitted.filter((call) => call.tool === "unprotect_region").map((call) => call.input.region_id);
   assert.ok(released.includes(7), "the stale region is released");
   assert.ok(runtime.submitted.findIndex((call) => call.tool === "unprotect_region" && call.input.region_id === 7) < runtime.submitted.findIndex((call) => call.tool === "build_structure"), "before the leveling digs");
+});
+
+/** A runtime standing by the site with `inventory`. */
+function listRuntime(inventory: BotSnapshot["inventory"]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  standingBy(runtime, inventory);
+  return runtime;
+}
+
+const failedDetail = (result: Awaited<ReturnType<typeof runStep>>): string => (result.status === "failed" ? result.detail : `not failed: ${JSON.stringify(result)}`);
+
+/** The step a refusal or a stop tells the model to repeat, as the model would send it. */
+const repeatIn = (detail: string) => stepSchema.parse(JSON.parse(buildStepIn(detail) ?? `"no step in: ${detail}"`));
+
+/** The blocks every `build_structure` call placed, by name. */
+const placedNames = (runtime: FakeRuntime): string[] => [...new Set(builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name)))].sort();
+
+const COBBLESTONE_HOUSE: Extract<Step, { skill: "build" }> = { skill: "build", structure: "house", size: "small", own: true, materials: ["cobblestone"] };
+
+// The door of a temporary house (D5). The medieval small house's own door is oak; the fake planner crafts each door from its wood.
+const DOOR_RECIPES = {
+  oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] },
+  birch_planks: { makes: 4, needs: [{ item: "birch_log", count: 1 }] },
+  oak_door: { makes: 3, needs: [{ item: "oak_planks", count: 6 }] },
+  birch_door: { makes: 3, needs: [{ item: "birch_planks", count: 6 }] },
+};
+
+/** {@link listRuntime} whose game knows two wooden doors and how to craft them. */
+function doorRuntime(inventory: BotSnapshot["inventory"]): FakeRuntime {
+  const runtime = listRuntime(inventory);
+  runtime.recipes = DOOR_RECIPES;
+  runtime.itemFamilies = { wooden_door: ["oak_door", "birch_door"] };
+  runtime.blockTags = { ...runtime.blockTags, birch_door: ["doors", "mob_interactable_doors"] };
+  return runtime;
+}
+
+/** Enough for a birch door and too little for the floor of a house from cobblestone. */
+const BIRCH_PLANKS_AND_TABLE = [{ name: "birch_planks", count: 6 }, { name: "crafting_table", count: 1 }, { name: "cobblestone", count: 10 }];
+
+/** The doors in the bill a build's result carries. */
+const doorsBilled = (result: Awaited<ReturnType<typeof runStep>>): string[] => (result.status === "failed" ? result.bill?.map(({ item }) => item).filter((item) => item.endsWith("_door")) ?? [] : []);
+
+const buildContext = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) => contextFor(runtime, { style: "medieval", self: "Ayla", ...extra });
+
+test("an own list house whose style's door wood is absent takes the door the bot can craft, and its repeat builds with that door to the end", async () => {
+  const refused = await runStep(COBBLESTONE_HOUSE, buildContext(doorRuntime(BIRCH_PLANKS_AND_TABLE)));
+  assert.deepEqual(doorsBilled(refused), ["birch_door"], JSON.stringify(refused));
+  assert.doesNotMatch(failedDetail(refused), /_door/u, "the floor's missing list holds no door");
+  const again = repeatIn(failedDetail(refused));
+  assert.deepEqual(again.skill === "build" ? again.materials : null, ["cobblestone"], "a list's repeat keeps the list");
+  const supplied = doorRuntime([{ name: "cobblestone", count: 140 }, { name: "birch_door", count: 1 }]);
+  const built = await runStep(again, buildContext(supplied));
+  assert.equal(built.status, "done", JSON.stringify(built));
+  assert.deepEqual(placedNames(supplied), ["air", "birch_door", "cobblestone"], "the list's blocks and that door, no stairs or slabs");
+});
+
+test("a refused build bills the door the bot can have only for its own temporary house, and its repeat names what the step chose", async () => {
+  const birchDoor = [{ name: "birch_door", count: 1 }, { name: "cobblestone", count: 2 }];
+  const oakDoor = [{ name: "oak_door", count: 1 }, { name: "cobblestone", count: 2 }];
+  const tableOnly = [{ name: "crafting_table", count: 1 }, { name: "cobblestone", count: 10 }];
+  const floor: Step = { ...COBBLESTONE_HOUSE, materials: { floor: "cobblestone" } };
+  const players = { skill: "build", structure: "house", size: "small" } as const;
+  const rows: { why: string; step: Step; inventory: BotSnapshot["inventory"]; billed: string[]; repeated: unknown; log?: string; requester?: string }[] = [
+    { why: "logs of one wood near", step: COBBLESTONE_HOUSE, inventory: tableOnly, log: "birch_log", billed: ["birch_door"], repeated: ["cobblestone"] },
+    { why: "nothing to craft from", step: COBBLESTONE_HOUSE, inventory: tableOnly, billed: ["oak_door"], repeated: ["cobblestone"] },
+    { why: "a role map, the door not carried yet", step: floor, inventory: BIRCH_PLANKS_AND_TABLE, billed: ["birch_door"], repeated: { floor: "cobblestone" } },
+    { why: "a role map, that door carried", step: floor, inventory: birchDoor, billed: ["birch_door"], repeated: { floor: "cobblestone", door: "birch_door" } },
+    { why: "a role map, the style's door carried", step: floor, inventory: oakDoor, billed: ["oak_door"], repeated: { floor: "cobblestone" } },
+    { why: "the map names a door it does not carry", step: { ...COBBLESTONE_HOUSE, materials: { floor: "cobblestone", door: "oak_door" } }, inventory: birchDoor, billed: ["oak_door"], repeated: { floor: "cobblestone", door: "oak_door" } },
+    { why: "a window alone is no temporary house", step: { ...COBBLESTONE_HOUSE, materials: { window: "air" } }, inventory: birchDoor, billed: ["oak_door"], repeated: { window: "air" } },
+    { why: "the style's own blocks named", step: { ...COBBLESTONE_HOUSE, materials: { floor: "oak_planks" } }, inventory: birchDoor, billed: ["oak_door"], repeated: { floor: "oak_planks" } },
+    { why: "a plain build", step: { ...players, own: true }, inventory: birchDoor, billed: ["oak_door"], repeated: undefined },
+    { why: "a player's role map", step: { ...players, materials: { floor: "cobblestone" } }, inventory: BIRCH_PLANKS_AND_TABLE, requester: "steve", billed: ["oak_door"], repeated: { floor: "cobblestone" } },
+    { why: "a player's list, another door craftable", step: { ...players, materials: ["cobblestone"] }, inventory: BIRCH_PLANKS_AND_TABLE, requester: "steve", billed: ["oak_door"], repeated: ["cobblestone"] },
+    { why: "a player's list, another door carried", step: { ...players, materials: ["cobblestone"] }, inventory: birchDoor, requester: "steve", billed: ["birch_door"], repeated: ["cobblestone"] },
+    { why: "a wall, which has no door", step: { skill: "build", structure: "wall", template: "stone-wall", own: true, materials: { wall: "dirt" } }, inventory: birchDoor, billed: [], repeated: { wall: "dirt" } },
+  ];
+  for (const row of rows) {
+    const runtime = doorRuntime(row.inventory);
+    if (row.log !== undefined) runtime.world.set("6,64,0", row.log);
+    const refused = await runStep(row.step, buildContext(runtime, { requester: row.requester }));
+    assert.deepEqual(doorsBilled(refused), row.billed, `${row.why}: ${JSON.stringify(refused)}`);
+    const again = repeatIn(failedDetail(refused));
+    assert.deepEqual(again.skill === "build" ? again.materials : null, row.repeated, `${row.why}: the repeat`);
+  }
+});
+
+test("improve_house on a house hung with the chosen door bills the style's door and swaps it in once carried", async () => {
+  const places: KnownPlace[] = [];
+  const runtime = doorRuntime([...SMALL_MEDIEVAL.filter((stack) => stack.name !== "oak_door"), { name: "cobblestone", count: 64 }, { name: "birch_door", count: 1 }]);
+  const context = buildContext(runtime, { ownHouse: () => places.at(-1) ?? null, remember: (next) => places.push(next) });
+  const built = await runStep({ ...COBBLESTONE_HOUSE, materials: { floor: "cobblestone" } }, context);
+  assert.equal(built.status, "done", JSON.stringify(built));
+  assert.equal(places.at(-1)?.house?.materials.door, "birch_door");
+  standingBy(runtime, SMALL_MEDIEVAL.filter((stack) => stack.name !== "oak_door"));
+  const short = await runStep({ skill: "improve_house" }, context);
+  assert.ok(doorsBilled(short).includes("oak_door"), JSON.stringify(short));
+  standingBy(runtime, SMALL_MEDIEVAL);
+  runtime.submitted.length = 0;
+  const improved = await runStep({ skill: "improve_house" }, context);
+  assert.equal(improved.status, "done", JSON.stringify(improved));
+  assert.ok(placedNames(runtime).includes("oak_door"), placedNames(runtime).join(","));
 });
