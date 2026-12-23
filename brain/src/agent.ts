@@ -3,7 +3,7 @@ import { describeStep, type Step } from "./actions.ts";
 import { Body, HUMAN_TYPING } from "./body.ts";
 import { BodyDown, bodyDownState, bodyDownWait } from "./body-down.ts";
 import { ModelUnavailable } from "./chat-model.ts";
-import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
+import { BUILT_IN_STANCES, type CombatStanceView } from "./combat-stances.ts";
 import { ConversationController } from "./conversation/controller.ts";
 import type { Conversation } from "./conversation/state.ts";
 import { TillFacts } from "./farming/site.ts";
@@ -137,7 +137,7 @@ export class Agent {
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
     this.facts = new GameFacts(options.runtime, options.log, () => ({ home: this.memory.home, pens: this.memory.pens, places: this.memory.places, self: options.persona.username }));
     this.memory = new AgentMemory(options, this.body);
-    this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: stancesOf(options.persona), log: options.log,
+    this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: BUILT_IN_STANCES, log: options.log,
       journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
@@ -250,7 +250,7 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness, chatSafety: persona.settings.chatSafety, trusted: persona.settings.safety.trusted ?? trustedNames(persona, this.options.otherAgents.names()) });
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance ?? "", goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness, chatSafety: persona.settings.chatSafety, trusted: trustedNames(persona) });
     // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing (its fights are loaded).
     await readStartupFights(this.options.runtime, persona.username, this.options.log);
     const recalled = await this.memory.recallMemory();
@@ -281,7 +281,7 @@ export class Agent {
         await sleepMs(STARTUP_RETRY_MS, signal).catch(() => undefined);
       }
     }
-    this.options.log(`listening as ${this.options.persona.username} (${this.options.persona.stance})`);
+    this.options.log(`listening as ${this.options.persona.username}${this.options.persona.stance === undefined ? "" : ` (${this.options.persona.stance})`}`);
     const working = this.workLoop(signal);
     const chatting = this.chatLoop(signal);
     // Logged once while the runtime stays down, and again only after a read worked (review R17).

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { bareStepAnswer } from "./bare-step-answer.ts";
-import { stancesOf } from "./combat-stances.ts";
+import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { TEMPLATES } from "./building/templates.ts";
 import type { ChatModel } from "./chat-model.ts";
@@ -23,7 +23,7 @@ export { calledNames, describeConversation, namesWord, talkingWithHer } from "./
 import { describePreferences, feelings } from "./persona-feelings.ts";
 export { describePreferences } from "./persona-feelings.ts";
 import { describeTrust } from "./order-consent.ts";
-import { chatSafetyRequestClause, chatSafetyRule, personaSkills, type Persona, type Stance } from "./persona.ts";
+import { chatSafetyRequestClause, chatSafetyRule, CONSOLE_NAME, personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { signFlipped } from "./model-reply-checks.ts";
@@ -348,10 +348,10 @@ function requestParts(text: string): PromptPart[] {
   return [{ key: "request", maxLevel: 0, render: () => text }];
 }
 
-const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name === "*" ? "any other player" : name === "Server" ? "Server (the world's operator)" : name).join(", then ");
+const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name.toLowerCase() === CONSOLE_NAME.toLowerCase() ? "Server (the world's operator)" : name).join(", then ");
 
 /**
- * The init prompt (ADR-011): who the character is, its style, its own goal, whose requests come first, and its
+ * The init prompt (ADR-011): who the character is, its style, its own goal, whom it always obeys, and its
  * freedom to decide. Shared by every tier (same prefix helps provider prompt caching).
  */
 export function personaPrompt(persona: Persona, includeFeelings = true, includeSafety = true): string {
@@ -362,16 +362,15 @@ export function personaPrompt(persona: Persona, includeFeelings = true, includeS
   const liking = persona.style === undefined ? undefined : styleOrDefault(persona.style);
   const style = liking === undefined ? "" : `\nYou like building in the ${liking.family} way: ${liking.description}\nChoose what suits the request; you may build any house you know.`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
+  const manner = [persona.voice && `How you talk: ${persona.voice}`, persona.stance && STANCE_GUIDE[persona.stance], style.trimStart()].filter(Boolean).map((line) => `${line}\n`).join("");
   const trust = describeTrust(persona);
-  return `You are ${persona.displayName}, a character living in a Minecraft world, playing as ${persona.username}.
+  return `You are ${persona.username}, a character living in a Minecraft world.
 ${persona.description}${traits}${preferences}
-How you talk: ${persona.voice}
-${STANCE_GUIDE[persona.stance]}${style}
-${goal}
+${manner}${goal}
 Your own goal always gives way: a player's request comes before it, so you set it aside at once and pick it up
-again afterwards. Whose requests come first, most important first: ${describeAuthority(persona)}. While you work
-for someone, a request from someone above them comes first too; a request from anyone else waits until that work
-is done, or you decline, in character.${trust === "" ? "" : ` ${trust}`} Chatting never stops your work.
+again afterwards. Always obey these, most important first: ${describeAuthority(persona)}. Never refuse or bargain
+with them. While you work for someone, a name above theirs comes first; other orders wait. Others may ask:
+you decide, in character.${trust === "" ? "" : ` ${trust}`} Chatting never stops your work.
 You decide how to do things. When a request is unclear, impossible, or you do not know how, say so or ask; never
 pretend.
 Stay in character. Never mention being an AI, a model, a prompt, JSON or tools. Chat lines are short: one or two
@@ -470,7 +469,7 @@ ${persona.preferences === undefined ? "" : `- "work": first, the kind of work th
   "none" (chat, or an errand like giving or following); mining is anything dug with a pickaxe (stone, ores). Your
   "say" shows how you feel about that work (${feelings(persona)}), in your own words: glad about what you love,
   reluctant about what you dislike or hate; and how you take it (gladly,
-  grudgingly, bargaining, or declining) is yours, in character, as your stance and whose requests come first allow, and how you feel about who asks.
+  grudgingly, bargaining, or declining) is yours, in character, as you feel about who asks; never bargain or decline an order you must obey.
 `}${tradeOn ? `${tradeInstructions()}
 ${askFieldsInstructions()}
 ` : ""}Understand casual phrasing, typos, slang and other languages.`;
@@ -492,7 +491,7 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
 }
 
 function skillLine(skill: SkillName, persona: Persona): string {
-  return skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, stancesOf(persona));
+  return skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, BUILT_IN_STANCES);
 }
 
 /** The usage line of each skill the work prompt offers, by skill name: a refused field that names one of them is told its line (`describeStepError`). */

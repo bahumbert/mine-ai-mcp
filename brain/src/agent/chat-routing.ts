@@ -153,12 +153,6 @@ export function isOtherAgent(host: ChatRoutingHost, name: string): boolean {
   return host.options.otherAgents.names().some((other) => other.toLowerCase() === name.toLowerCase());
 }
 
-/** Whether this character listens to the player: its `listensTo` is empty or holds them. */
-export function listensToPlayer(host: ChatRoutingHost, username: string): boolean {
-  const { listensTo } = host.options.persona;
-  return listensTo.length === 0 || listensTo.some((name) => name.toLowerCase() === username.toLowerCase());
-}
-
 /** The characters and players a line holds as words (not its speaker), as spelled in the game. */
 export function namedIn(host: ChatRoutingHost, message: PlayerMessage): string[] {
   const { persona, otherAgents, knownNames } = host.options;
@@ -186,7 +180,6 @@ function withinTalkRange(host: ChatRoutingHost, message: PlayerMessage): boolean
 function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly string[]): boolean {
   const speaker = message.username.toLowerCase();
   const agent = isOtherAgent(host, message.username);
-  if (!agent && !listensToPlayer(host, message.username)) return false;
   // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by.
   host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
   host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message));
@@ -326,7 +319,7 @@ function stopAtOnceOnStopWord(host: ChatRoutingHost, message: PlayerMessage): vo
   const { persona, stopWords, log, journal } = host.options;
   const named = namedIn(host, message);
   if (!isStopLine(message.message, stopWords ?? [], named)) return;
-  const heard = isOtherAgent(host, message.username) ? host.talks?.isMember(message.username) === true : listensToPlayer(host, message.username);
+  const heard = !isOtherAgent(host, message.username) || host.talks?.isMember(message.username) === true;
   if (!stopLineIsMine({ named, self: persona.username, channel: message.channel, heard, speakerHasOrder: host.openOrdersOf(message.username) > 0, talkedToOther: host.whoWasNamed.peek(message, monotonicNow()) !== undefined || host.whoWasNamed.lastNamedIsOther(host.inbox.waitingLines(message.username)) })) return;
   // The stop word is the owner's "stop fighting" (spec O3): it drops the mark of the fights it ends. Started first and not awaited: the stop is at once.
   for (const player of host.fightsEndedBy(message.username)) void callOffFightOnStop(host.options.runtime, host.options.log, player);

@@ -3,6 +3,7 @@ import { describePlaces } from "#src/world/sighting-words.js";
 import { animalsNearby } from "./animals-nearby.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import { hereClause, sitesClause, type HomeSite, type Surroundings } from "./building/site-survey.ts";
+import { ENOUGH_FOOD_POINTS } from "./engine-settings.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { nearlyWorn } from "./carried-stack.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
@@ -29,8 +30,6 @@ export function prefersRanged(snapshot: BotSnapshot): boolean {
 export const WEAPON_FAMILIES = ["sword", "axe"] as const;
 /** The first tools a player makes by hand (unverified: the break-speed claim for stone and logs has no measurement or Mineflayer line cited). */
 export const FIRST_TOOL_FAMILIES = ["pickaxe", "axe"] as const;
-/** Hunger points of food carried that count as enough for now: a full bar. (unverified: an estimate of a Minecraft day's needs for a working player; the model sees the numbers and decides.) */
-const ENOUGH_FOOD_POINTS = 20;
 /** Hunger at or under this is starving: sprinting stops at 6 (unverified: the game's sprint rule, no measurement or Mineflayer line cited). */
 const STARVING = 6;
 /** Hunger at or under this is hungry with little food carried (estimate). */

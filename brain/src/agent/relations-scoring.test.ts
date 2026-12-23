@@ -196,9 +196,9 @@ test("a chat tier failure on the partner's line marks it heard (nothing is score
   await clockUntil(clock, () => theoHeard(relations) === true);
 }));
 
-test("a line the agent does not listen to marks nothing", onClock(async (clock, t) => {
+test("a line from another agent outside her conversation marks nothing", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
-  const { agent, chat } = agentFor(t, runtime, { listensTo: ["Steve"] });
+  const { agent, chat } = agentFor(t, runtime, {}, { otherAgents: others("Theo") });
   const relations = (agent as unknown as { relations: AgentRelations }).relations;
   relations.book.load([newRelation("Theo", Date.now(), 0)]);
   relations.asked(["Theo"], "4 coal", null, runtime.snapshot);

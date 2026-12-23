@@ -46,7 +46,7 @@ export async function readZone(runtime: BotRuntime, home: HomeRecord, zone: Ligh
   return planLight(spots, zoneLights(read, home, zone), spacing, block.emitLight, home.door.y, boxes, zone === "interior" ? [] : [footprintOf(home)]);
 }
 
-/** The block to place and its light, or why none: the step's, else the persona's (`light.block`); it must be carried, give light for a spacing and not be solid. */
+/** The block to place and its light, or why none: the step's, else the one every character uses (`light.block`); it must be carried, give light for a spacing and not be solid. */
 async function chooseBlock(context: SkillContext, step: Extract<Step, { skill: "light_zone" }>, inventory: readonly CarriedStack[]): Promise<LightBlock | SkillResult> {
   const name = step.block ?? context.lightBlock;
   if (name === undefined) return { status: "failed", detail: 'you have no light block of your own: name one you carry with "block"' };

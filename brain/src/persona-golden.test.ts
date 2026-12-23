@@ -39,7 +39,7 @@ test("catalog personas load from a path containing spaces", async () => {
   try {
     writeFileSync(join(folder, "ayla.json"), readFileSync(new URL("ayla.json", catalogs.packaging)));
     const persona = await loadCatalogPersona("ayla.json", pathToFileURL(`${folder}/`));
-    assert.equal(persona.id, "ayla");
+    assert.equal(persona.id, "Ayla");
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

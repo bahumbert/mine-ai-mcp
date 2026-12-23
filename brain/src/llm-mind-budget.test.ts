@@ -358,21 +358,6 @@ test("chat, goal and narrate worst prompts fit with every longest preference", (
   }
 });
 
-/** Six persona stances of 24-character names, each with the four facts `stanceUsage` prints (actions.ts:184-192). */
-function sixMaximalStances() {
-  return Object.fromEntries(Array.from({ length: 6 }, (_, index) => [filler(24, `own-${index}`), { engagement: "defend_only", engage_min_health: 16, critical_health: 12, recover_to_health: 20, prefer_ranged: true }]));
-}
-
-test("six maximal persona stances keep the work prompt within the work room at floor", () => {
-  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }) };
-  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
-  for (const name of Object.keys(input.persona.combatStances ?? {})) {
-    assert.ok(system.includes(`${name} = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close`), `${name} prints its four facts`);
-  }
-  const fitted = fitPrompt(system, workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
-  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
-});
-
 test("the worst work prompts with eight preferences fit and the respawn retains its death-trip facts", () => {
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
@@ -416,7 +401,10 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The merge of main into level 6 (main's work texts: trades, relations, fights, house templates; main's budget was 10264)
 // moved the edge up 1054 tokens, from 9357 to 10411 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the budget is
 // the edge, 10411.
-const DEATH_TRIP_FACTS_EDGE = 10411;
+// The join of main with the persona review track (the track's shorter init-prompt texts; plan 2026-12-22-persona-fourth-cut-a2
+// Task 1) moved the edge down 5 tokens, from 10411 to 10406 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
+// budget stays 10411.
+const DEATH_TRIP_FACTS_EDGE = 10406;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 10411);
   const worst = workWorst();
@@ -430,11 +418,11 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
   assert.doesNotMatch(fitAt(DEATH_TRIP_FACTS_EDGE - 1), /- Facts: /u);
 });
 
-// The combined case below sheds its facts line even at 9000 (measured 2026-12-11: 8801 estimated, facts line dropped):
-// it is the stance, refusal and respawn at once; the test keeps its fit, not its facts.
-test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
+// The combined case below may shed its facts line: it is the stance, refusal and respawn at once; the test keeps its
+// fit, not its facts.
+test("the combined work case (the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
-  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: askedAgainWorst(view) };
+  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona") }), combatStance: view, situation: askedAgainWorst(view) };
   const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.match(fitted.text, /Your last answer \{"skill":"dig_shelter","minutes":15\} was not offered/u);

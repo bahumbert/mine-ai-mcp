@@ -3,7 +3,7 @@ import test from "node:test";
 import { personaSchema } from "../persona.ts";
 import { addMembers, capReached, checkRange, ending, FAR_NO_POSITION_MS, heardFarAway, isMember, lineDistance, lineSaid, manhattan, noteNoPosition, openConversation, type Limits, type NoPositionSince } from "./state.ts";
 
-const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 const limits: Limits = { ...personaSchema.parse(base).settings.conversation, talkRange: 64 };
 const t0 = 1_000_000;
 const wall0 = 1_700_000_000_000;

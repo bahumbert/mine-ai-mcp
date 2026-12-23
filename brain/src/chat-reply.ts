@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type MessageType, type Place } from "./mind.ts";
 import { othersNamed } from "./chat-addressing.ts";
+import { ADDRESSEE_WORDS } from "./persona.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
 
 export const chatReplySchema = z.object({
@@ -46,7 +47,7 @@ export function addressees(to: string | readonly string[]): string[] {
 
 /** Whether a line read as speaking to `to` is for this character: its name, everyone, or nobody in particular. */
 export function speaksTo(to: readonly string[], username: string): boolean {
-  return to.length === 0 || to.some((name) => ["everyone", "unclear", "you"].includes(name.toLowerCase()) || name.toLowerCase() === username.toLowerCase());
+  return to.length === 0 || to.some((name) => ADDRESSEE_WORDS.includes(name.toLowerCase()) || name.toLowerCase() === username.toLowerCase());
 }
 
 /**

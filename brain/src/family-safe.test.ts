@@ -7,7 +7,7 @@ import { chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt,
 import { FAMILY_SAFE_REQUEST_CLAUSE, FAMILY_SAFE_RULE, loadPersona, personaSchema, type Persona } from "./persona.ts";
 import { testPersona } from "./testing-model.ts";
 
-const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 const RULE_FILE = fileURLToPath(new URL("./persona-texts/family-safe.txt", import.meta.url));
 const REQUEST_FILE = fileURLToPath(new URL("./persona-texts/family-safe-request.txt", import.meta.url));
 const SHIPPED_AYLA = fileURLToPath(new URL("../../packaging/personas/ayla.json", import.meta.url));

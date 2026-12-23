@@ -7,7 +7,6 @@ import {
   engagementPhrase,
   findStance,
   normaliseStanceName,
-  stancesOf,
   wantedCombat,
   type CombatStance,
 } from "./combat-stances.ts";
@@ -85,26 +84,13 @@ test("the built-ins are the spec's table, in its order", () => {
   });
 });
 
-test("a persona stance of a built-in name replaces it; others are appended", () => {
-  const names = stancesOf({
-    combatStances: { balanced: { critical_health: 5 }, archer: { prefer_ranged: true } },
-  });
-  assert.deepEqual(
-    names.map((named) => named.name),
-    ["stand_and_fight", "balanced", "defend_and_run", "archer"],
-  );
-  assert.deepEqual(names[1]?.combat, { critical_health: 5 });
-  assert.deepEqual(names[3]?.combat, { prefer_ranged: true });
-  assert.equal(stancesOf({}).length, BUILT_IN_STANCES.length);
-});
-
 test("findStance matches exactly, then by normalised name", () => {
   assert.equal(findStance(BUILT_IN_STANCES, "defend_and_run")?.name, "defend_and_run");
   assert.equal(findStance(BUILT_IN_STANCES, "Defend-And-Run")?.name, "defend_and_run");
   assert.equal(findStance(BUILT_IN_STANCES, "defendandrun")?.name, "defend_and_run");
   assert.equal(findStance(BUILT_IN_STANCES, "run"), undefined);
   const longName = "a".repeat(23) + "b";
-  const withLong = stancesOf({ combatStances: { [longName]: { prefer_ranged: true } } });
+  const withLong = [{ name: longName, combat: { prefer_ranged: true } }];
   assert.equal(findStance(withLong, longName.toUpperCase().replace(/B$/u, "-b"))?.name, longName);
   assert.equal(normaliseStanceName("Defend_And-Run 2"), "defendandrun2");
   assert.equal(normaliseStanceName("__"), "");

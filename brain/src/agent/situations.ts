@@ -127,9 +127,9 @@ export function restsOnLand(snapshot: BotSnapshot): boolean {
   return snapshot.vehicle == null && snapshot.footing?.onGround === true && !snapshot.footing.inWater && snapshot.footing.inLava !== true;
 }
 
-/** The persona overrides the runtime's effective setting, then its default. */
-export function lowHealthAt(snapshot: BotSnapshot, persona: Persona): number {
-  return persona.settings.lowHealthAt ?? snapshot.policy?.criticalHealth ?? DEFAULT_CRITICAL_HEALTH;
+/** The runtime's effective critical health, else its default. */
+export function lowHealthAt(snapshot: BotSnapshot): number {
+  return snapshot.policy?.criticalHealth ?? DEFAULT_CRITICAL_HEALTH;
 }
 
 interface Observation {
@@ -392,7 +392,7 @@ export class SituationWatch {
     const health = snapshot.health;
     const previous = this.#previousHealth;
     this.#previousHealth = health;
-    const threshold = lowHealthAt(snapshot, this.host.persona);
+    const threshold = lowHealthAt(snapshot);
     if (health >= threshold + LOW_HEALTH_STEP) {
       this.#lastAsk = null;
       this.#rearmed = false;

@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 import { Agent } from "./agent.ts";
-import { chatSlotsFor, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
+import { chatSlotsFor, goalCallsLimit, loadAgentPersonas, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
 import { BRAIN_LOG_FILE, BrainLog } from "./brain-log.ts";
 import { OpenAiCompatibleModel } from "./chat-model.ts";
 import { readLocalizedChat } from "./chat-range.ts";
@@ -10,14 +10,13 @@ import { EveryoneLines } from "./everyone-lines.ts";
 import { TradeBoard } from "./relations/board.ts";
 import { ModelQueue, MODEL_QUEUE_FILE, startStaggered } from "./model-queue.ts";
 import { OtherAgents } from "./other-agents.ts";
-import { withStartTrust } from "./order-consent.ts";
 import { SpeakerBudget } from "./speaker-budget.ts";
 import { parseStopWords } from "./stop-line.ts";
 import { loadPersona, type Persona, type Tier } from "./persona.ts";
 import { McpBotRuntime } from "./runtime-client.ts";
 import { TillFacts } from "./farming/site.ts";
 
-const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
+const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
 
   --agent            A persona file and the MCP endpoint of the bot host playing it (repeat for more agents).
                      The persona's username must match that host's --username.
@@ -29,7 +28,7 @@ const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--
                      only --agent and --other-agent names are ignored.
   --known-names      Comma list of people the agents are talked to who are not players here (e.g. Opus): a message opening
                      a sentence with one of these names and a comma or colon is read as spoken to them.
-  --<tier>-model     Model id for that tier, for every agent (overrides personas and environment).
+  --<tier>-model     Model id for that tier, for every agent (overrides the environment).
   --model-slots      How many model calls the server runs at once (Ollama's OLLAMA_NUM_PARALLEL; default: env MODEL_SLOTS,
                      else unknown). Once known, a call takes a slot before it is sent and waits in the brain beyond them, so
                      the model timeout covers inference only; the monitor's "Model queue" panel shows how many wait.
@@ -48,6 +47,9 @@ const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--
                      many bots they talk to (env MINE_AI_SPEAKER_CHAT_PER_MINUTE, MINE_AI_SPEAKER_CHAT_BURST). A held line
                      is read at the next token: 60 / per-minute seconds after the last one (the bots share the tokens, so the
                      last of N bots reading the same player waits up to N times that).
+  --goal-calls-per-minute
+                     Model calls a minute each agent may make for its own goal, 1 to 120 (default: env
+                     MINE_AI_GOAL_CALLS_PER_MINUTE, else 6); orders and chat are never held back.
   --start-gap        Seconds between one agent's start and the next one's (default 0: all at once). The model server
                      queues first calls from many bots at once for a minute or more.
   --start-when-free  Also start the next agent only once a model slot is free (needs --model-slots).
@@ -61,7 +63,7 @@ LLM environment (Bun also reads a .env file in the working directory):
   MINE_AI_LLM_BASE_URL          OpenAI-compatible base URL, e.g. https://openrouter.ai/api/v1 or http://127.0.0.1:11434/v1
   MINE_AI_LLM_API_KEY           API key if the provider needs one
   MINE_AI_LLM_MODEL             default model id for every tier
-  MINE_AI_LLM_<TIER>_MODEL      per tier (CHAT, ACTION, PLANNER); a persona's "models" wins over these
+  MINE_AI_LLM_<TIER>_MODEL      per tier (CHAT, ACTION, PLANNER)
   MINE_AI_LLM_<TIER>_BASE_URL   per-tier provider, e.g. a fast host for CHAT (falls back to MINE_AI_LLM_BASE_URL)
   MINE_AI_LLM_<TIER>_API_KEY    key for that provider (falls back to MINE_AI_LLM_API_KEY)
   MINE_AI_LLM_JSON_MODE         "false" if the provider rejects response_format json_object (default true)
@@ -103,7 +105,7 @@ function env(name: string): string | undefined {
 
 function createModel(persona: Persona, tier: Tier, override: string | undefined): OpenAiCompatibleModel {
   const key = tier.toUpperCase();
-  const model = override ?? persona.models[tier] ?? env(`MINE_AI_LLM_${key}_MODEL`) ?? env("MINE_AI_LLM_MODEL");
+  const model = override ?? env(`MINE_AI_LLM_${key}_MODEL`) ?? env("MINE_AI_LLM_MODEL");
   const baseUrl = env(`MINE_AI_LLM_${key}_BASE_URL`) ?? env("MINE_AI_LLM_BASE_URL");
   if (model === undefined || baseUrl === undefined) {
     throw new Error(`[LLM_NOT_CONFIGURED] ${persona.id}: no ${tier} model or base URL; set MINE_AI_LLM_BASE_URL and MINE_AI_LLM_MODEL (see --help)`);
@@ -177,7 +179,9 @@ async function main(): Promise<void> {
     return;
   }
   const specs = readSpecs(values.agent);
-  const personas = await Promise.all(specs.map((spec) => loadPersona(spec.personaPath)));
+  const goalCalls = goalCallsLimit(values["goal-calls-per-minute"] ?? env("MINE_AI_GOAL_CALLS_PER_MINUTE"));
+  if (goalCalls !== undefined) console.log(`goal calls per minute: ${goalCalls}`);
+  const personas = await loadAgentPersonas(specs.map((spec) => spec.personaPath), goalCalls, loadPersona);
   const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
   const usernames = personas.map((persona) => persona.username);
   const otherAgentsFile = values["other-agents-file"];
@@ -215,11 +219,8 @@ async function main(): Promise<void> {
       const log = (line: string) => console.log(`${new Date().toISOString()} [${persona.id}] ${line}`);
       const fixedOthers = otherAgentsFor(persona.username, usernames, values["other-agent"] ?? []);
       const otherAgents = new OtherAgents(persona.username, fixedOthers, otherAgentsFile ?? null, { log });
-      // A persona file without `trusted` trusts its authority minus `*` and the bots known now, and drops the bots that join later.
-      const trust = withStartTrust(persona, otherAgents.names());
       const agent = new Agent({
-        persona: trust.persona,
-        trustDerived: trust.derived,
+        persona,
         runtime: runtimes[index]!,
         mind: minds[index]!,
         otherAgents,
