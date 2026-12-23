@@ -273,7 +273,10 @@ test("sign flags reach the runtime: a host with --claim-radius 2 claims a 5-wide
   });
   await using _host = await startRuntimeHost(source, options);
   await clock.advance(50);
-  const claim = readSignClaims(bot)?.others("overworld")[0];
+  const claims = readSignClaims(bot);
+  // The scan's write is answered by the store's thread: the memory shows the earlier rows until then.
+  await claims?.settled();
+  const claim = claims?.others("overworld")[0];
   assert.deepEqual([claim?.min, claim?.max], [{ x: -1, y: -1, z: -3 }, { x: 3, y: 3, z: 1 }]);
 });
 
