@@ -184,14 +184,27 @@ export const personaSchema = z.strictObject({
   /** The light block is `torch` for every character (`engine-settings.ts`): a file may repeat it. */
   lightBlock: lightBlockSchema.meta({ deprecated: true }),
   /** The family-safe rule in the init prompt of the tiers that write for players (spec 2026-12-20-family-safe-chat D1); on when absent: a user turns it off only by writing false. */
-  chatSafety: chatSafetySchema.optional(),
-  /** Hunger at or under which a bot that carries no food is asked what to do (the hungry situation; 0 asks only at food 0); `HUNGRY_AT_DEFAULT` (6) when absent. */
-  hungryAt: hungryAtSchema.optional(),
+  // Not offered by the persona forge: the family-safe rule is on unless a user writes this line by hand (spec 2026-12-20-family-safe-chat D1), and a switch on a page would remove that step.
+  chatSafety: chatSafetySchema.optional().meta({ forge: false }),
+  /**
+   * Hunger at or under which a bot that carries no food is asked what to do (the hungry situation; 0 asks only at food 0); `HUNGRY_AT_DEFAULT` (6) when absent.
+   * `draw: false`: the forge's Randomize leaves it alone, as a random value makes a character behave oddly and the player cannot tell why.
+   */
+  hungryAt: hungryAtSchema.optional().meta({
+    description: "When it carries no food and its food bar is down to this many points or fewer, it thinks about what to do next. A full bar is 20 points. From 0 to 12, and 6 when left empty.",
+    group: "Habits",
+    draw: false,
+  }),
   /**
    * Explores for one target in one own objective that went their whole way and found nothing: at this many the objective
    * ends as failed and the goal tier picks again (spec 2026-12-16-l6-explore-enough D2; 50 never ends one before the step cap). Default 4.
+   * `draw: false`: the forge's Randomize leaves it alone, as a random value makes a character behave oddly and the player cannot tell why.
    */
-  maxFruitlessExplores: maxFruitlessExploresSchema.optional(),
+  maxFruitlessExplores: maxFruitlessExploresSchema.optional().meta({
+    description: "How many times it may go looking for the same thing and find nothing before it gives up on a task it set itself. From 1 to 50, and 4 when left empty.",
+    group: "Habits",
+    draw: false,
+  }),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
     /** Fixed for every character (`engine-settings.ts`): the stance it starts on is `balanced`; a file that names one is refused with the reason. */

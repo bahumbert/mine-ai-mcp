@@ -10,7 +10,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BunPlugin } from "bun";
 import { z } from "zod";
-import { ADDRESSEE_WORDS, CONSOLE_NAME, FEELINGS, personaSchema } from "../brain/src/persona.ts";
+import { ADDRESSEE_WORDS, CONSOLE_NAME, FEELINGS, personaPreferencesSchema, personaSchema } from "../brain/src/persona.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES, describeActivity } from "../brain/src/activities.ts";
 import { SKILL_NAMES } from "../brain/src/actions.ts";
 import { STYLES } from "../brain/src/building/styles.ts";
@@ -19,7 +19,7 @@ import { BOLDNESS } from "../src/world/risk-score.ts";
 export type JsonProperty = Record<string, unknown>;
 
 export interface ForgeExport {
-  format: 1;
+  format: 2;
   commit: string;
   dirty: boolean;
   version: string | null;
@@ -79,7 +79,11 @@ function offeredSchema(): ForgeExport["schema"] {
   const preferences = properties.preferences as { properties: Record<string, JsonProperty> };
   const slotValues = ACTIVITIES.filter((activity) => !NEUTRAL_ACTIVITIES.has(activity));
   for (const slot of FEELINGS) {
-    preferences.properties[slot] = { ...preferences.properties[slot], type: "string", enum: slotValues };
+    const list = (preferences.properties[slot] as { anyOf?: JsonProperty[] }).anyOf?.find((branch) => branch.type === "array") as
+      | { maxItems?: number }
+      | undefined;
+    if (list?.maxItems === undefined) throw new Error(`[EXPORT_PREFERENCES] the ${slot} slot has no list branch with a maxItems`);
+    preferences.properties[slot] = { type: "array", items: { type: "string", enum: slotValues }, maxItems: list.maxItems };
   }
   properties.style = { ...properties.style, type: "string", enum: [...STYLES.keys()] };
   return {
@@ -90,11 +94,18 @@ function offeredSchema(): ForgeExport["schema"] {
   };
 }
 
+/** The packaged personas as the brain reads them: each feeling a list, and no `preferences` when all four are empty. */
 function packagedPersonas(): Record<string, unknown>[] {
   return readdirSync(PERSONAS_DIRECTORY)
     .filter((name) => name.endsWith(".json"))
     .sort()
-    .map((name) => JSON.parse(readFileSync(join(PERSONAS_DIRECTORY, name), "utf8")) as Record<string, unknown>);
+    .map((name) => {
+      const file = JSON.parse(readFileSync(join(PERSONAS_DIRECTORY, name), "utf8")) as Record<string, unknown>;
+      const preferences = personaPreferencesSchema.parse(file.preferences);
+      const persona: Record<string, unknown> = { ...file, preferences };
+      if (preferences === undefined) delete persona.preferences;
+      return persona;
+    });
 }
 
 export function forgeExport(): ForgeExport {
@@ -105,7 +116,7 @@ export function forgeExport(): ForgeExport {
   if (!head.ok) throw new Error("[EXPORT_COMMIT] git rev-parse HEAD failed");
   const version = git(["describe", "--tags", "--exact-match", "--match", "pre-alpha-*"]);
   return {
-    format: 1,
+    format: 2,
     commit: head.out,
     dirty: git(["status", "--porcelain", "--", "brain", "src", "packaging/personas", "scripts"]).out !== "",
     version: version.ok ? version.out : null,
@@ -126,6 +137,7 @@ export async function buildPersonaRules(outFile: string): Promise<void> {
     target: "bun",
     format: "esm",
     plugins: [frozen],
+    minify: { whitespace: true },
   });
   if (!result.success) {
     throw new Error(`[RULES_BUILD] ${result.logs.map((log) => log.message).join("; ")}`);
