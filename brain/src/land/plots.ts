@@ -57,7 +57,7 @@ export function spotKey(spot: Position): string {
   return `${spot.x},${spot.z}`;
 }
 
-/** A stored row as the plot rule reads it (an absent dimension is the bot's own, an absent land is null). */
+/** A stored row as the plot rule reads it (an absent dimension is the bot's own, an absent land is null, a village flag is kept). */
 export function ruleRow(area: ProtectedArea, dimension: string): LandRow {
   return {
     regionId: area.regionId,
@@ -67,6 +67,7 @@ export function ruleRow(area: ProtectedArea, dimension: string): LandRow {
     max: area.max,
     ...(area.plot !== undefined && { plot: area.plot }),
     landId: area.landId ?? null,
+    ...(area.village === true && { village: true }),
   };
 }
 

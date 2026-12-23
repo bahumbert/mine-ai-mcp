@@ -59,6 +59,8 @@ const areaSchema = z.object({
   dimension: z.string().optional(),
   plot: z.object({ kind: z.enum(["home", "farm", "pen"]), centre: positionSchema }).optional(),
   landId: z.number().nullish(),
+  /** A village row (collaboration S1): the store sends the flag only when it is set. */
+  village: z.boolean().optional(),
 });
 export const regionResultSchema = z.object({
   result: z.object({

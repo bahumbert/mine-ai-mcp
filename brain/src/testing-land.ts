@@ -52,17 +52,30 @@ export function builtBoxLand(areas: readonly ProtectedArea[], request: AreaReque
   return { landId: plot.landId ?? plot.regionId };
 }
 
+/**
+ * The store's refusal of a village ask over the bot's own name (`protect-region.ts`, before any write): the fake's own name
+ * is `self`, so a village ask with no owner or with `self` (any case) is refused. Undefined for any other ask.
+ */
+export function villageOwnNameRefusal(request: { readonly village?: true }, owner: string): AreaOutcome | undefined {
+  if (request.village !== true || !sameOwner(owner, "self")) return undefined;
+  return { status: "failed", error: protectRegionOutcomes.villageOwnName("self") };
+}
+
 /** The store's answer to a plot request: its refusal, the row it already holds, or the row to store (`created`). */
-export function plotAnswer(areas: readonly ProtectedArea[], request: PlotRequest, owner: string, dimension: string, regionId: number): AreaOutcome {
-  const decision = decidePlot(areas.map((area) => ruleRow(area, dimension)), { dimension, owner, kind: request.kind, centre: request.centre });
+export function plotAnswer(areas: readonly ProtectedArea[], request: PlotRequest, owner: string, dimension: string, regionId: number, self: string): AreaOutcome {
+  const village = request.village === true;
+  const decision = decidePlot(areas.map((area) => ruleRow(area, dimension)), { dimension, owner, kind: request.kind, centre: request.centre, village, self });
   const stored = (id: number): ProtectedArea => {
     const area = areas.find((known) => known.regionId === id);
     if (area === undefined) throw new Error(`no protected area #${id} in the fake`);
     return area;
   };
   switch (decision.kind) {
-    case "existing":
-      return { status: "succeeded", area: stored(decision.row.regionId), created: false };
+    case "existing": {
+      // The store sets the flag on an existing unflagged row of the same centre when the ask is a village one (setup.ts).
+      const row = stored(decision.row.regionId);
+      return { status: "succeeded", area: village && row.village !== true ? { ...row, village: true } : row, created: false };
+    }
     case "plot_overlap":
       return { status: "failed", error: refusalText("PLOT_OVERLAP", request.kind, stored(decision.row.regionId)) };
     case "not_touching":
@@ -75,6 +88,7 @@ export function plotAnswer(areas: readonly ProtectedArea[], request: PlotRequest
         area: {
           regionId, label: request.label, owner, min: decision.box.min, max: decision.box.max,
           plot: { kind: request.kind, centre: request.centre }, landId: decision.landId, dimension,
+          ...(village && { village: true }),
         },
         created: true,
       };

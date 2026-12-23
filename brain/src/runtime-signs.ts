@@ -27,6 +27,8 @@ export interface SignClaimFact {
   readonly sign: Position;
   /** The sign's front lines as read. */
   readonly lines: readonly string[];
+  /** The claim's door (collaboration S1), when its door was seen; absent when the claim has none. */
+  readonly door?: Position;
 }
 
 /** Most claims one read brings: the prompt shows a few, keep-off weighs them all. */
@@ -39,13 +41,13 @@ const sqlText = (value: string) => `'${value.replaceAll("'", "''")}'`;
  * The statement listing the claims others made in `at.dimension` (either spelling), with their sign's cell and front
  * lines, nearest box centre to `at.position` first (horizontally), at most {@link CLAIMS_READ}; a claim is `self`'s own,
  * so left out, when its owner line is `self` (any case) or `self` placed its sign (spec 2026-11-25-sign-claims D7).
- * Rows: owner, kind, pending, dimension, min x y z, max x y z, sign x y z, front lines JSON.
+ * Rows: owner, kind, pending, dimension, min x y z, max x y z, sign x y z, front lines JSON, door x y z (null when none).
  */
 export function signClaimsQuery(self: string, at: { readonly position: Position; readonly dimension: string }): string {
   const [x, z] = [Math.floor(at.position.x), Math.floor(at.position.z)];
   const squared = `(((c.min_x + c.max_x) / 2.0 - (${x})) * ((c.min_x + c.max_x) / 2.0 - (${x})) + ((c.min_z + c.max_z) / 2.0 - (${z})) * ((c.min_z + c.max_z) / 2.0 - (${z})))`;
   return "SELECT c.owner, c.kind, c.pending, c.dimension, c.min_x, c.min_y, c.min_z, c.max_x, c.max_y, c.max_z, " +
-    "s.block_x, s.block_y, s.block_z, s.front_json FROM observed_claims c JOIN observed_signs s USING (sign_key) " +
+    "s.block_x, s.block_y, s.block_z, s.front_json, c.door_x, c.door_y, c.door_z FROM observed_claims c JOIN observed_signs s USING (sign_key) " +
     `WHERE replace(c.dimension, 'minecraft:', '') = replace(${sqlText(at.dimension)}, 'minecraft:', '') ` +
     `AND c.owner <> ${sqlText(self)} COLLATE NOCASE AND coalesce(s.placed_by_bot_id, '') <> ${sqlText(self)} ` +
     `ORDER BY ${squared}, c.sign_key LIMIT ${CLAIMS_READ}`;
@@ -54,6 +56,10 @@ export function signClaimsQuery(self: string, at: { readonly position: Position;
 /** One row of {@link signClaimsQuery} (the schema keeps `front_json` a valid JSON array); lines not four texts read as none. */
 export function signClaimOfRow(row: readonly (string | number | null)[]): SignClaimFact {
   const lines = signLinesSchema.safeParse(JSON.parse(String(row[13] ?? "[]")));
+  const [doorX, doorY, doorZ] = [row[14], row[15], row[16]];
+  const door = typeof doorX === "number" && typeof doorY === "number" && typeof doorZ === "number"
+    ? { x: doorX, y: doorY, z: doorZ }
+    : undefined;
   return {
     owner: String(row[0]),
     kind: row[1] === "area" ? "area" : "structure",
@@ -63,5 +69,6 @@ export function signClaimOfRow(row: readonly (string | number | null)[]): SignCl
     max: { x: Number(row[7]), y: Number(row[8]), z: Number(row[9]) },
     sign: { x: Number(row[10]), y: Number(row[11]), z: Number(row[12]) },
     lines: lines.success ? lines.data : [],
+    ...(door !== undefined && { door }),
   };
 }

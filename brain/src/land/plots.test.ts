@@ -11,7 +11,9 @@ import { PLOT_CONTACT, plotBox, sharedSide, type PlotKind } from "../../../src/w
 import { buildLevel } from "./build-level.ts";
 import { findPlot, plotName, plotPlaces, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
 import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
-import { landNear, ownPlots, PLOT_SIDES, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
+import { landNear, ownPlots, PLOT_SIDES, ruleRow, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
+import { noteArea } from "../skills/protected-areas.ts";
+import { protectedAreaOfRow } from "../runtime-regions.ts";
 import { LandSurvey } from "./survey.ts";
 import { TillFacts } from "../farming/site.ts";
 
@@ -896,4 +898,18 @@ test("a farm step refused twice on a stone or water home names no place to try: 
       assert.doesNotMatch(result.refused, /room for a farm/u, `${name}, step ${step}`);
     }
   }
+});
+
+// The village flag (collaboration S1, plan 2026-12-23-collab-s1-move-in T2): a flagged row keeps it through a note into
+// the context's areas and into the plot rule; an ordinary row has no flag.
+const VILLAGE_ROW = [1, "Dirk farm", "Dirk", 17, 60, -6, 29, 74, 6, "overworld", "farm", 23, 64, 0, null, 1] as const;
+
+test("the village flag reaches the plot rule and the noted areas; an ordinary row has no flag key", () => {
+  const village = protectedAreaOfRow(VILLAGE_ROW);
+  const ordinary = protectedAreaOfRow([...VILLAGE_ROW.slice(0, 15), 0]);
+  const areas: ProtectedArea[] = [];
+  noteArea(contextFor(new FakeRuntime(), { areas }), village);
+  assert.equal(areas[0]?.village, true);
+  assert.equal(ruleRow(areas[0]!, DIM).village, true);
+  assert.equal("village" in ruleRow(ordinary, DIM), false);
 });

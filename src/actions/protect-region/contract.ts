@@ -133,15 +133,18 @@ export const protectedRegionSchema = z.strictObject({
   plot: z.strictObject({ kind: z.enum(["home", "farm", "pen"]), centre: blockSchema }).optional(),
   /** The land's id (the region id of its first plot); null when the region is its own land. */
   landId: z.number().int().positive().nullish(),
+  /** Set only on another member's village region (collaboration S1); absent on an ordinary one. */
+  village: z.literal(true).optional(),
 });
 
 /** A stored region as a tool result: the box, its owner and its land, without any holder bookkeeping (`heldBy`, `peer`). */
 export function regionResult(region: ProtectedRegion): z.input<typeof protectedRegionSchema> {
-  const { regionId, dimension, min, max, owner, label, plot, landId } = region;
+  const { regionId, dimension, min, max, owner, label, plot, landId, village } = region;
   return {
     regionId, dimension, min, max, owner, label,
     ...(plot === undefined ? {} : { plot }),
     ...(landId === undefined ? {} : { landId }),
+    ...(village === true ? { village: true as const } : {}),
   };
 }
 

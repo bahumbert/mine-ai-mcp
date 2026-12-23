@@ -27,3 +27,14 @@ test("ownRegionsSql reads only the rows one bot created, from a file the other b
     { regionId: 3, label: "Ayla's house", owner: "Ayla" },
   ]);
 });
+
+test("ownRegionsSql reads the village flag: a village row is flagged, an ordinary row has no flag key", () => {
+  const database = new DatabaseSync(":memory:");
+  database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
+  database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, village) VALUES (1, 'overworld', 17, 60, -6, 29, 74, 6, 'Dirk', 'Dirk farm', 'food', 'Ayla', 'now', 1)").run();
+  database.prepare("INSERT INTO protected_regions (region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at) VALUES (2, 'overworld', 0, 64, 0, 4, 70, 4, 'Ayla', 'Ayla house', 'test', 'Ayla', 'now')").run();
+  const rows = database.prepare(ownRegionsSql("Ayla")).all().map((row) => Object.values(row) as (string | number | null)[]);
+  const areas = rows.map(protectedAreaOfRow);
+  assert.deepEqual(areas.map(({ regionId, village }) => ({ regionId, village })), [{ regionId: 1, village: true }, { regionId: 2, village: undefined }]);
+  assert.equal("village" in (areas[1] ?? {}), false, "no key for an ordinary row, as before the flag");
+});

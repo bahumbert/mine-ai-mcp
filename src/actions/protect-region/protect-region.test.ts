@@ -95,10 +95,12 @@ test("a village region of another member is stored flagged; village over the bot
     status: "succeeded", created: true,
     region: {
       regionId: 2, dimension: "overworld", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, owner: "Dirk", label: "Dirk's farm",
-      plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1,
+      plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1, village: true,
     },
   });
   assert.equal(regions.list()[1]?.village, true, "the store keeps the flag");
+  const again = await run(farm);
+  assert.equal(again.status === "succeeded" && again.created === false && again.region?.village, true, "the same farm again answers the stored row, flagged");
   const ownName = await run({ ...farm, owner: "Ayla" });
   assert.equal(ownName.status, "failed", "village over the bot's own name is refused");
   assert.match(ownName.status === "failed" ? ownName.error : "", /VILLAGE/);

@@ -9,11 +9,12 @@ import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-re
 import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
 import { conditionLine } from "./condition.ts";
 import { everyArea } from "./protected-areas.ts";
-import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { BodyDown, McpBotRuntime, newToolClient, parsePlaceSign, type Position, type ToolClient } from "./runtime-client.js";
 import { BodyStopped } from "./runtime-stopped.ts";
 import { FakeRuntime } from "./testing.ts";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
 import { botDataQueryResultSchema } from "../../src/actions/query-bot-data/contract.js";
+import { regionResult } from "../../src/actions/protect-region/contract.ts";
 
 test("knowledge reads retain query completeness before mapping for both kinds", async () => {
   for (const kind of ["seen", "protected"] as const) {
@@ -1290,13 +1291,13 @@ test("a build, level or farm step's area read uses the bot's name: everyArea kee
 });
 
 /** A sign at `x 65 0` with its claim, a 5-wide box centred `x 0` (as `recordSignAndClaim` writes them). */
-function storeClaim(database: DatabaseSync, claim: { readonly owner: string; readonly x: number; readonly dimension?: string; readonly placedBy?: string; readonly lines?: readonly string[]; readonly kind?: string; readonly pending?: number }): void {
+function storeClaim(database: DatabaseSync, claim: { readonly owner: string; readonly x: number; readonly dimension?: string; readonly placedBy?: string; readonly lines?: readonly string[]; readonly kind?: string; readonly pending?: number; readonly door?: Position }): void {
   const dimension = claim.dimension ?? "overworld";
   const key = `${dimension}|${claim.x}|65|0`;
   database.prepare("INSERT INTO observed_signs VALUES (?, ?, ?, 65, 0, 'oak_sign', ?, '[\"\",\"\",\"\",\"\"]', ?, 'now')")
     .run(key, dimension, claim.x, JSON.stringify(claim.lines ?? [claim.owner, "keep out", "", ""]), claim.placedBy ?? null);
-  database.prepare("INSERT INTO observed_claims VALUES (?, ?, ?, ?, ?, ?, 64, -2, ?, 70, 2, NULL, NULL, NULL, 'now', 'now')")
-    .run(key, dimension, claim.owner, claim.kind ?? "structure", claim.pending ?? 0, claim.x - 2, claim.x + 2);
+  database.prepare("INSERT INTO observed_claims VALUES (?, ?, ?, ?, ?, ?, 64, -2, ?, 70, 2, ?, ?, ?, 'now', 'now')")
+    .run(key, dimension, claim.owner, claim.kind ?? "structure", claim.pending ?? 0, claim.x - 2, claim.x + 2, claim.door?.x ?? null, claim.door?.y ?? null, claim.door?.z ?? null);
 }
 
 const OVERWORLD_ORIGIN = { position: { x: 0.5, y: 64, z: 0.5 }, dimension: "overworld" };
@@ -1321,6 +1322,14 @@ test("signClaims: other dimensions left out, either spelling of this one read", 
   storeClaim(database, { owner: "Tom", x: 20, dimension: "the_nether" });
   assert.deepEqual((await runtime.signClaims("Tester", OVERWORLD_ORIGIN)).map(({ sign }) => sign.x), [30, 40]);
   assert.deepEqual((await runtime.signClaims("Tester", { ...OVERWORLD_ORIGIN, dimension: "minecraft:the_nether" })).map(({ sign }) => sign.x), [20]);
+});
+
+test("signClaims: a claim's door is read; a claim with no door has no door key", async () => {
+  const { database, runtime } = botDataClient("Tester");
+  storeClaim(database, { owner: "Tom", x: 30, door: { x: 31, y: 64, z: 0 } });
+  storeClaim(database, { owner: "Tom", x: 10 });
+  const claims = await runtime.signClaims("Tester", OVERWORLD_ORIGIN);
+  assert.deepEqual(claims.map((claim) => ("door" in claim ? claim.door : "no door key")), ["no door key", { x: 31, y: 64, z: 0 }]);
 });
 
 test("signClaims: the 200 read are the nearest box centres, nearest first", async () => {
@@ -1574,6 +1583,21 @@ test("protected rows read their dimension, plot and land; a row without them kee
   ]);
 });
 
+test("protectPlot and protectRegion send village for another member's farm and box, and read the flag back", async () => {
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  // The reply is the store's own answer (regionResult), so the brain can never read a field the tool does not send.
+  const stored = { regionId: 7, label: "Dirk's farm", owner: "Dirk", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, dimension: "overworld", plot: { kind: "farm" as const, centre: { x: 17, y: 64, z: 0 } }, landId: 1, village: true };
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", created: true, region: regionResult(stored) } } } } };
+  } };
+  const plot = await runtimeOver(client).protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", village: true, label: "Dirk's farm", reason: "Plant wheat." });
+  const box = await runtimeOver(client).protectRegion({ min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, owner: "Dirk", village: true, label: "Dirk's farm", reason: "Plant wheat." });
+  assert.deepEqual(requests.map((request) => (request.arguments as Record<string, unknown>).village), [true, true]);
+  assert.equal(plot.status === "succeeded" && plot.area.village, true);
+  assert.equal(box.status === "succeeded" && box.area.village, true);
+});
+
 test("FakeRuntime.seedLand builds one land: the home first with no land id, its farm on the home's land", async () => {
   const runtime = new FakeRuntime();
   const plots = runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }] });
@@ -1594,6 +1618,36 @@ test("FakeRuntime.protectPlot gives each stored plot its own id and the land of 
   const shed = await runtime.protectRegion({ min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 }, label: "shed", reason: "Keep my shed.", land: 2 });
   if (shed.status !== "succeeded") assert.fail(shed.error);
   assert.equal(shed.area.landId, 1, "a built box of the farm is on the home's land, not on a land of its own");
+});
+
+test("FakeRuntime.protectPlot stores another member's village farm on the land of the home it touches; unflagged, the same ask is refused", async () => {
+  const runtime = new FakeRuntime();
+  const home = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  if (home.status !== "succeeded") assert.fail("the home is stored");
+  const plain = await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", label: "Dirk's farm", reason: "Plant wheat." });
+  assert.equal(plain.status, "failed", "an unflagged third party's plot is not touchable");
+  const farm = await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, owner: "Dirk", village: true, label: "Dirk's farm", reason: "Plant wheat." });
+  if (farm.status !== "succeeded") assert.fail(farm.error);
+  assert.deepEqual([farm.area.owner, farm.area.village, farm.area.landId], ["Dirk", true, 1]);
+  const box = await runtime.protectRegion({ min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 }, owner: "Dirk", village: true, label: "Dirk's shed", reason: "Keep my shed.", land: 2 });
+  if (box.status !== "succeeded") assert.fail(box.error);
+  assert.deepEqual([box.area.village, box.area.landId], [true, 1]);
+});
+
+test("FakeRuntime.protectPlot: a village ask on a stored unflagged plot of the same centre sets the flag, as the store does", async () => {
+  const runtime = new FakeRuntime();
+  const ask = { kind: "home" as const, centre: { x: 100, y: 64, z: 0 }, owner: "Dirk", label: "Dirk's home", reason: "His home." };
+  await runtime.protectPlot(ask);
+  const again = await runtime.protectPlot({ ...ask, village: true });
+  assert.equal(again.status === "succeeded" && again.area.village, true);
+  assert.equal(runtime.areas[0]?.village, true);
+});
+
+test("FakeRuntime refuses a village plot and box under the bot's own name, as the store does, and stores nothing", async () => {
+  const runtime = new FakeRuntime();
+  const plot = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, village: true, label: "x", reason: "y" });
+  const box = await runtime.protectRegion({ min: { x: 40, y: 60, z: 40 }, max: { x: 44, y: 66, z: 44 }, owner: "SELF", village: true, label: "x", reason: "y" });
+  assert.deepEqual([plot.status, box.status, runtime.areas.length], ["failed", "failed", 0]);
 });
 
 test("FakeRuntime.refuseNextPlot answers its text once, then the plot is stored", async () => {

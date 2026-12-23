@@ -6,7 +6,7 @@ import { fakeSurface } from "./test-support/fake-surface.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, PlotRequest, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import { bareDimension } from "./land/plots.ts";
-import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
+import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, villageOwnNameRefusal, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
 import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./testing-places.ts";
@@ -656,6 +656,8 @@ export class FakeRuntime implements BotRuntime {
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
     this.submitted.push({ tool: "protect_region", input: { ...request } });
     const owner = request.owner ?? "self";
+    const refused = villageOwnNameRefusal(request, owner);
+    if (refused !== undefined) return refused;
     const dimension = bareDimension(this.snapshot.dimension);
     const existing = existingBox(this.areas, request, owner, dimension);
     if (existing !== undefined) return { status: "succeeded", area: existing, created: false };
@@ -665,7 +667,7 @@ export class FakeRuntime implements BotRuntime {
       if ("error" in joined) return { status: "failed", error: joined.error };
       landId = joined.landId;
     }
-    const area: ProtectedArea = { regionId: this.nextRegionId++, label: request.label, owner, min: request.min, max: request.max, ...(landId !== undefined && { landId }) };
+    const area: ProtectedArea = { regionId: this.nextRegionId++, label: request.label, owner, min: request.min, max: request.max, ...(landId !== undefined && { landId }), ...(request.village === true && { village: true }) };
     this.areas.push(area);
     return { status: "succeeded", area };
   }
@@ -673,15 +675,21 @@ export class FakeRuntime implements BotRuntime {
   async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
     this.submitted.push({ tool: "protect_region", input: { ...request } });
     this.plotRequests.push(request);
+    const refused = villageOwnNameRefusal(request, request.owner ?? "self");
+    if (refused !== undefined) return refused;
     if (this.refusePlot !== null) {
       const code = this.refusePlot;
       this.refusePlot = null;
       return { status: "failed", error: refusalText(code, request.kind) };
     }
-    const answer = plotAnswer(this.areas, request, request.owner ?? "self", bareDimension(this.snapshot.dimension), this.nextRegionId);
+    const answer = plotAnswer(this.areas, request, request.owner ?? "self", bareDimension(this.snapshot.dimension), this.nextRegionId, "self");
     if (answer.status === "succeeded" && answer.created === true) {
       this.nextRegionId += 1;
       this.areas.push(answer.area);
+    } else if (answer.status === "succeeded") {
+      // The stored row answered again: a village ask sets its flag on the row (`plotAnswer`), so the stored row takes it.
+      const index = this.areas.findIndex((known) => known.regionId === answer.area.regionId);
+      if (index !== -1) this.areas[index] = answer.area;
     }
     return answer;
   }
