@@ -405,10 +405,10 @@ async function ask<T>(
   }
 }
 
-const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name === "*" ? "any other player" : name === CONSOLE_NAME ? "Server (the world's operator)" : name).join(", then ");
+const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name.toLowerCase() === CONSOLE_NAME.toLowerCase() ? "Server (the world's operator)" : name).join(", then ");
 
 /**
- * The init prompt (ADR-011): who the character is, its style, its own goal, whose requests come first, and its
+ * The init prompt (ADR-011): who the character is, its style, its own goal, whom it always obeys, and its
  * freedom to decide. Shared by every tier (same prefix helps provider prompt caching).
  */
 export function personaPrompt(persona: Persona): string {
@@ -418,16 +418,15 @@ export function personaPrompt(persona: Persona): string {
   const liking = persona.style === undefined ? undefined : styleOrDefault(persona.style);
   const style = liking === undefined ? "" : `\nYou like building in the ${liking.family} way: ${liking.description}\nChoose what suits the request; you may build any house you know.`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
+  const manner = [persona.voice && `How you talk: ${persona.voice}`, persona.stance && STANCE_GUIDE[persona.stance], style.trimStart()].filter(Boolean).map((line) => `${line}\n`).join("");
   const trust = describeTrust(persona);
   return `You are ${persona.username}, a character living in a Minecraft world.
 ${persona.description}${traits}${preferences}
-How you talk: ${persona.voice}
-${STANCE_GUIDE[persona.stance]}${style}
-${goal}
+${manner}${goal}
 Your own goal always gives way: a player's request comes before it, so you set it aside at once and pick it up
-again afterwards. Whose requests come first, most important first: ${describeAuthority(persona)}. While you work
-for someone, a request from someone above them comes first too; a request from anyone else waits until that work
-is done, or you decline, in character.${trust === "" ? "" : ` ${trust}`} Chatting never stops your work.
+again afterwards. Always obey these, most important first: ${describeAuthority(persona)}. Never refuse or bargain
+with them. While you work for someone, a name above theirs comes first; other orders wait. Others may ask:
+you decide, in character.${trust === "" ? "" : ` ${trust}`} Chatting never stops your work.
 You decide how to do things. When a request is unclear, impossible, or you do not know how, say so or ask; never
 pretend.
 Stay in character. Never mention being an AI, a model, a prompt, JSON or tools. Chat lines are short: one or two
@@ -525,7 +524,7 @@ ${persona.preferences === undefined ? "" : `- "work": first, the kind of work th
   "none" (chat, or an errand like giving or following); mining is anything dug with a pickaxe (stone, ores). Your
   "say" shows how you feel about that work (${feelings(persona)}), in your own words: glad about what you love,
   reluctant about what you dislike or hate; and how you take it (gladly,
-  grudgingly, bargaining, or declining) is yours, in character, as your stance and whose requests come first allow, and how you feel about who asks.
+  grudgingly, bargaining, or declining) is yours, in character, as you feel about who asks; never bargain or decline an order you must obey.
 `}${tradeOn ? `${tradeInstructions()}
 ${askFieldsInstructions()}
 ` : ""}Understand casual phrasing, typos, slang and other languages.`;

@@ -4,15 +4,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
-import { withStartTrust } from "../order-consent.ts";
 import { OtherAgents } from "../other-agents.ts";
 import type { Persona } from "../persona.ts";
 import { FakeRuntime, testPersona, untrustingPersona, until } from "../testing.ts";
 import type { AgentOptions } from "../agent.ts";
 import { journaledAgent, say, talkOptions } from "./agent-fixtures.test.ts";
 
-/** Server is trusted; Mia, Tom and Kev are not (no trusted list: the authority's `*` gives them no trust). */
-const UNTRUSTING: Persona = untrustingPersona({ authority: ["Server", "*"] });
+/** Server is trusted; Mia, Tom and Kev are not (no trusted list: only the names of the authority are trusted). */
+const UNTRUSTING: Persona = untrustingPersona({ authority: ["Server"] });
 const NOT_TRUSTED = /^\[NOT_TRUSTED\] /u;
 const DROP_ALL = { step: { skill: "drop_item", items: [{ item: "oak_log" }] } };
 const give = (count: number, player = "Mia") => ({ step: { skill: "give_item", player, item: "oak_log", count } });
@@ -162,19 +161,32 @@ test("a [NOT_TRUSTED] refusal is not remembered as a failed step: a trusted requ
   assert.equal(tosses(f.runtime).length, 1, "the same drop ran on the first try");
 });
 
-test("a bot that joins the other-agents file later is refused", async (t) => {
-  // The launcher's file names nobody at the start, then Tom; each read finds it changed.
+/** An other-agents file that names nobody at the start, then Tom: each read finds it changed. */
+function otherAgentsFile(): { readonly file: { usernames: string[]; version: number }; readonly otherAgents: OtherAgents } {
   const file = { usernames: [] as string[], version: 1 };
   let now = 0;
   const otherAgents = new OtherAgents("Ayla", [], "other-agents.json", { stat: () => ({ mtimeMs: file.version, ino: 1, size: file.version }), read: () => JSON.stringify({ usernames: file.usernames }), now: () => (now += 2_000), log: () => undefined });
-  const started = withStartTrust(untrustingPersona({ authority: ["Server", "Tom", "*"] }), otherAgents.names());
-  assert.deepEqual(started.persona.settings.safety.trusted, ["Server", "Tom"], "Tom was no bot at the start");
-  const f = ayla(t, carrying(40), started.persona, talkOptions({ otherAgents, trustDerived: started.derived }));
+  return { file, otherAgents };
+}
+
+test("a bot that joins the other-agents file later is refused when the authority does not list it", async (t) => {
+  const { file, otherAgents } = otherAgentsFile();
+  const f = ayla(t, carrying(40), untrustingPersona({ authority: ["Server"] }), talkOptions({ otherAgents }));
   file.usernames = ["Tom"];
   file.version = 2;
   await ordered(f, "Tom", "drop all your logs", DROP_ALL, { give_up: "no" });
   assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] Tom is another bot of this world/u);
   assert.deepEqual(tosses(f.runtime), []);
+});
+
+test("a bot that joins the other-agents file later and is listed in the authority is obeyed: its drop runs", async (t) => {
+  const { file, otherAgents } = otherAgentsFile();
+  const f = ayla(t, carrying(40), untrustingPersona({ authority: ["Server", "Tom"] }), talkOptions({ otherAgents }));
+  file.usernames = ["Tom"];
+  file.version = 2;
+  await ordered(f, "Tom", "drop all your logs", DROP_ALL, { done: "dropped" });
+  assert.equal(stepEvents(f.events)[0]?.outcome, "done", stepEvents(f.events)[0]?.detail);
+  assert.equal(tosses(f.runtime).length, 1);
 });
 
 test("release_area from the area's owner runs; from a stranger it fails", async (t) => {
@@ -217,14 +229,14 @@ test("the bot's own house on an untrusted order is refused", async (t) => {
 });
 
 test("own-goal drop is never checked", async (t) => {
-  const f = ayla(t, carrying(40), untrustingPersona({ authority: ["Server", "*"], goal: "keep a light bag" }));
+  const f = ayla(t, carrying(40), untrustingPersona({ authority: ["Server"], goal: "keep a light bag" }));
   f.planner.reply({ objective: "drop all my logs" });
   f.action.reply(DROP_ALL, { done: "dropped" });
   await until(() => tosses(f.runtime).length === 1);
 });
 
 test("the journal's persona entry carries whom the character trusts", async (t) => {
-  const f = ayla(t, carrying(0), { authority: ["Server", "*"], settings: { ...testPersona().settings, safety: { ...testPersona().settings.safety, trusted: ["Server", "Kev"] } } });
+  const f = ayla(t, carrying(0), { authority: ["Server"], settings: { ...testPersona().settings, safety: { ...testPersona().settings.safety, trusted: ["Kev"] } } });
   await until(() => f.events.some((event) => event.kind === "persona"));
   const persona = f.events.find((event) => event.kind === "persona");
   assert.deepEqual(persona?.kind === "persona" ? persona.trusted : undefined, ["Server", "Kev"]);

@@ -202,7 +202,7 @@ export class StepRunner {
     if (refused !== null) return refused;
     work.startInventory ??= inventoryTotals(snapshot.inventory);
     return consentRefusal({
-      persona: options.persona, otherAgents: options.otherAgents.names(), derived: options.trustDerived === true, objective: work.objective, step,
+      persona: options.persona, otherAgents: options.otherAgents.names(), objective: work.objective, step,
       inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
       tally: this.letGo, now: monotonicNow(),
     });
@@ -217,7 +217,7 @@ export class StepRunner {
     const { options } = this.host;
     const { requester } = work.objective;
     if (requester === null || work.objective.handoff !== undefined || (step.skill !== "give_item" && step.skill !== "drop_item")) return;
-    if (isTrusted(options.persona, options.otherAgents.names(), requester, options.trustDerived === true)) return;
+    if (isTrusted(options.persona, requester)) return;
     const now = monotonicNow();
     const { after, result } = run;
     if (run.died !== null || after === null || after.lastDeath?.observedAt !== snapshot.lastDeath?.observedAt) {

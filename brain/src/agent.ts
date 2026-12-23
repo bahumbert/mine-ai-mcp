@@ -234,7 +234,7 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null, boldness: persona.boldness, trusted: persona.settings.safety.trusted ?? trustedNames(persona, this.options.otherAgents.names()) });
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance ?? "", goal: persona.goal ?? null, preferences: persona.preferences ?? null, boldness: persona.boldness, trusted: trustedNames(persona) });
     // The runtime keeps chat and hits from before this brain started; answering or scoring them now would be confusing (its fights are loaded).
     await readStartupFights(this.options.runtime, persona.username, this.options.log);
     const recalled = await this.memory.recallMemory();
@@ -261,7 +261,7 @@ export class Agent {
         await sleepMs(STARTUP_RETRY_MS, signal).catch(() => undefined);
       }
     }
-    this.options.log(`listening as ${this.options.persona.username} (${this.options.persona.stance})`);
+    this.options.log(`listening as ${this.options.persona.username}${this.options.persona.stance === undefined ? "" : ` (${this.options.persona.stance})`}`);
     const working = this.workLoop(signal);
     const chatting = this.chatLoop(signal);
     // Logged once while the runtime stays down, and again only after a read worked (review R17).

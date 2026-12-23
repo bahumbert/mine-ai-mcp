@@ -10,7 +10,6 @@ import { EveryoneLines } from "./everyone-lines.ts";
 import { TradeBoard } from "./relations/board.ts";
 import { ModelQueue, MODEL_QUEUE_FILE, startStaggered } from "./model-queue.ts";
 import { OtherAgents } from "./other-agents.ts";
-import { withStartTrust } from "./order-consent.ts";
 import { SpeakerBudget } from "./speaker-budget.ts";
 import { parseStopWords } from "./stop-line.ts";
 import { loadPersona, type Persona, type Tier } from "./persona.ts";
@@ -220,11 +219,8 @@ async function main(): Promise<void> {
       const log = (line: string) => console.log(`${new Date().toISOString()} [${persona.id}] ${line}`);
       const fixedOthers = otherAgentsFor(persona.username, usernames, values["other-agent"] ?? []);
       const otherAgents = new OtherAgents(persona.username, fixedOthers, otherAgentsFile ?? null, { log });
-      // A persona file without `trusted` trusts its authority minus `*` and the bots known now, and drops the bots that join later.
-      const trust = withStartTrust(persona, otherAgents.names());
       const agent = new Agent({
-        persona: trust.persona,
-        trustDerived: trust.derived,
+        persona,
         runtime: runtimes[index]!,
         mind: minds[index]!,
         otherAgents,

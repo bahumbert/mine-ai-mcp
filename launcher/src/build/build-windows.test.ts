@@ -145,7 +145,7 @@ test("the committed public personas hold every default bot, each file named for 
     assert.equal(typeof persona.username, "string", `${file} has no string username`);
     const derived = (persona.username as string).toLowerCase().replaceAll("_", "-");
     assert.equal(file, `${derived}.json`, `${file} is not named for its username`);
-    assert.equal("id" in persona, false, `${file} still carries id: it is derived from username`);
+    assert.equal("id" in persona, false, `${file} still carries id: it is the username`);
     assert.equal("displayName" in persona, false, `${file} still carries displayName: it is the username`);
   }
 });

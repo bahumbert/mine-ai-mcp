@@ -191,12 +191,9 @@ test("temperament is bounded", () => {
 const BOLDNESS_VALUES = ["cautious", "steady", "bold"];
 const fixtureBase = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 
-const TMPFS_DIRECTORY = "/dev/shm";
-
-/** A temporary folder for fixture personas on tmpfs when the machine has one, removed when the test ends (the private catalog is never written). */
+/** A temporary folder for fixture personas, removed when the test ends (the private catalog is never written). */
 async function withFixtureFolder(run: (folder: string) => Promise<void>): Promise<void> {
-  const parent = existsSync(TMPFS_DIRECTORY) ? TMPFS_DIRECTORY : tmpdir();
-  const folder = await mkdtemp(join(parent, "persona-test-"));
+  const folder = await mkdtemp(join(tmpdir(), "persona-test-"));
   try {
     await run(folder);
   } finally {
@@ -246,19 +243,21 @@ test("every persona file in the private catalog states its boldness itself, one 
   }
 });
 
-test("safety settings: trusted names default to none, each bound refused one step past it", () => {
+test("safety settings: no trusted list by default, a trusted list within authority parses, each bound refused one step past it", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
-  const safety = (value: Record<string, unknown>) => personaSchema.safeParse({ ...base, settings: { safety: value } }).success;
+  // `trusted` is gone: a name is trusted through `authority`. The accepted cases list their names there; a refused
+  // bound case has no authority, so its reason is the bound itself (too_big, too_small), not the custom refusal.
+  const safety = (value: Record<string, unknown>, authority?: string[]) => personaSchema.safeParse({ ...base, authority, settings: { safety: value } });
+  const codes = (trusted: string[]): string[] => safety({ trusted }).error?.issues.map((issue) => issue.code) ?? [];
   assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedShare: 0.25, untrustedWindowMinutes: 30 });
-  assert.equal(personaSchema.parse({ ...base, settings: {} }).settings.safety.trusted, undefined, "a file without safety parses");
   const names = (count: number) => Array.from({ length: count }, (_, index) => `Player${index}`);
-  assert.equal(safety({ trusted: names(16) }), true);
-  assert.equal(safety({ trusted: names(17) }), false);
-  assert.equal(safety({ trusted: ["A".repeat(16)] }), true);
-  assert.equal(safety({ trusted: ["A".repeat(17)] }), false);
-  assert.equal(safety({ trusted: [""] }), false);
-  assert.equal(safety({ trusted: [] }), true, "trusting nobody is a choice");
-  assert.equal(safety({ trustAll: true }), false, "a setting of ours only");
+  assert.equal(safety({ trusted: names(16) }, names(16)).success, true);
+  assert.ok(codes(names(17)).includes("too_big"));
+  assert.equal(safety({ trusted: ["A".repeat(16)] }, ["A".repeat(16)]).success, true);
+  assert.ok(codes(["A".repeat(17)]).includes("too_big"));
+  assert.ok(codes([""]).includes("too_small"));
+  assert.equal(safety({ trusted: [] }).success, true, "an empty trusted list parses");
+  assert.equal(safety({ trustAll: true }).success, false, "a setting of ours only");
 });
 
 test("a persona with no stance fields starts balanced", () => {
@@ -339,14 +338,15 @@ test("a parsed persona holds the fixed budgets, whatever its file", () => {
   assert.equal(chatBurstIsNumber, true);
 });
 
-test("a persona file sets its sociability, temperament and trusted names, and keeps the fixed values", () => {
+test("a persona file sets its sociability and temperament, a trusted list within authority is dropped, and the fixed values are kept", () => {
   const parsed = personaSchema.parse({
     ...fixtureBase,
+    authority: ["Mia"],
     settings: { conversation: { sociability: 0.6 }, relations: { temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } }, safety: { trusted: ["Mia"] } },
   });
   assert.deepEqual(parsed.settings.conversation, { ...ENGINE_SETTINGS.conversation, sociability: 0.6 });
   assert.deepEqual(parsed.settings.relations, { ...ENGINE_SETTINGS.relations, temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } });
-  assert.deepEqual(parsed.settings.safety, { ...ENGINE_SETTINGS.safety, trusted: ["Mia"] });
+  assert.deepEqual(parsed.settings.safety, ENGINE_SETTINGS.safety, "the trusted list is dropped: Mia is trusted through authority");
   assert.deepEqual(parsed.settings.chat, ENGINE_SETTINGS.chat);
 });
 

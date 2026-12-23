@@ -2,25 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema, type Step } from "./actions.ts";
 import type { Objective } from "./mind.ts";
-import { consentRefusal, describeTrust, isTrusted, LetGoTally, letGo, NOT_TRUSTED, trustedNames, withStartTrust, type ConsentInput } from "./order-consent.ts";
+import { consentRefusal, describeTrust, isTrusted, LetGoTally, letGo, NOT_TRUSTED, trustedNames, type ConsentInput } from "./order-consent.ts";
 import { personaSchema, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 
 const MINUTE = 60_000;
 
 function persona(authority: readonly string[], safety: Record<string, unknown> = {}): Persona {
-  // A persona file sets only `trusted`; the two untrusted values are fixed, so the test writes them over the parsed persona.
+  // A file no longer sets `trusted` (gone: its names are the authority): the test writes it, and the untrusted values, over the parsed persona.
   const parsed = personaSchema.parse({
     id: "ayla", username: "Ayla", displayName: "Ayla", stance: "companion", description: "d", voice: "v", authority,
-    settings: safety.trusted === undefined ? {} : { safety: { trusted: safety.trusted } },
   });
-  const { untrustedShare, untrustedWindowMinutes } = safety as { untrustedShare?: number; untrustedWindowMinutes?: number };
+  const { trusted, untrustedShare, untrustedWindowMinutes } = safety as { trusted?: string[]; untrustedShare?: number; untrustedWindowMinutes?: number };
   return {
     ...parsed,
     settings: {
       ...parsed.settings,
       safety: {
         ...parsed.settings.safety,
+        ...(trusted === undefined ? {} : { trusted }),
         ...(untrustedShare === undefined ? {} : { untrustedShare }),
         ...(untrustedWindowMinutes === undefined ? {} : { untrustedWindowMinutes }),
       },
@@ -36,38 +36,25 @@ const area = (regionId: number, owner: string, label: string): ProtectedArea => 
 /** The guard's input for Mia asking Ayla (authority Server) with 40 oak_log carried; each case overrides what it tests. */
 function input(overrides: Partial<ConsentInput>): ConsentInput {
   return {
-    persona: persona(["Server", "*"]), otherAgents: [], derived: false, objective: order("Mia"), step: give(1),
+    persona: persona(["Server", "*"]), otherAgents: [], objective: order("Mia"), step: give(1),
     inventory: stacks(["oak_log", 40]), gained: () => 0, areas: [], tally: new LetGoTally(), now: 0, ...overrides,
   };
 }
 
-test("trusted names default to the authority without * and without the other bots, an explicit list is kept as written", () => {
-  assert.deepEqual(trustedNames(persona(["Server", "Tom", "*"]), ["Tom"]), ["Server"]);
-  assert.deepEqual(trustedNames(persona(["Server", "Tom", "*"]), []), ["Server", "Tom"]);
-  assert.deepEqual(trustedNames(persona(["Server", "Tom", "*"]), ["tom"]), ["Server"], "the other bots compare without case");
-  assert.deepEqual(trustedNames(persona(["Server", "*"], { trusted: ["Tom"] }), ["Tom"]), ["Tom"]);
-  assert.deepEqual(trustedNames(persona(["*"]), []), []);
+test("trusted names are the names of the authority, then the other names of the trusted list", () => {
+  assert.deepEqual(trustedNames(persona(["Server", "Tom", "*"])), ["Server", "Tom"], "a listed bot is trusted too");
+  assert.deepEqual(trustedNames(persona(["Server"], { trusted: ["Tom"] })), ["Server", "Tom"], "the trusted list adds to the authority");
+  assert.deepEqual(trustedNames(persona(["Server"], { trusted: ["server"] })), ["Server"], "a name listed twice counts once, without case");
+  assert.deepEqual(trustedNames(persona(["Server"], { trusted: [] })), ["Server"], "an empty list adds nothing: the console stays");
+  assert.deepEqual(trustedNames(persona(["*"])), ["Server"], "the old * is dropped; the console is always listed");
 });
 
-test("isTrusted ignores case, * trusts anyone, and a start-derived list loses the bots known now", () => {
-  assert.equal(isTrusted(persona(["Server", "*"]), [], "server", false), true);
-  assert.equal(isTrusted(persona(["Server"], { trusted: ["*"] }), [], "anyone", false), true);
-  const resolved = persona(["Server", "Tom"], { trusted: ["Server", "Tom"] });
-  assert.equal(isTrusted(resolved, ["tom"], "Tom", true), false, "derived: Tom joined the other bots after the start");
-  assert.equal(isTrusted(resolved, ["tom"], "Tom", false), true, "explicit: a bot named by the file is trusted");
-  assert.equal(isTrusted(resolved, ["tom"], "Server", true), true);
-});
-
-test("withStartTrust resolves a missing list at start and keeps an explicit one", () => {
-  const unresolved = persona(["Server", "Tom", "*"]);
-  const started = withStartTrust(unresolved, ["Tom"]);
-  assert.deepEqual(started.persona.settings.safety.trusted, ["Server"]);
-  assert.equal(started.derived, true);
-  assert.equal(unresolved.settings.safety.trusted, undefined, "the input persona unchanged");
-  const explicit = persona(["Server", "*"], { trusted: ["Tom"] });
-  const kept = withStartTrust(explicit, ["Tom"]);
-  assert.equal(kept.persona, explicit);
-  assert.equal(kept.derived, false);
+test("isTrusted ignores case, * in the trusted list trusts anyone, and every listed name is trusted", () => {
+  assert.equal(isTrusted(persona(["Server", "*"]), "server"), true);
+  assert.equal(isTrusted(persona(["Server"], { trusted: ["*"] }), "anyone"), true);
+  const listed = persona(["Server", "Tom"]);
+  assert.equal(isTrusted(listed, "tom"), true, "a listed bot is trusted");
+  assert.equal(isTrusted(listed, "Mia"), false);
 });
 
 test("an own goal, a trade hand-off and a trusted speaker are never checked", () => {
@@ -90,8 +77,6 @@ test("an area is released on its owner's or a trusted word only; an unknown id i
 
 test("giving up the house on an untrusted word is refused", () => {
   assert.equal(consentRefusal(input({ step: { skill: "abandon_house" } })), `${NOT_TRUSTED} Mia is not someone you trust with that: you give up your house only for your own goal or on the word of someone you trust (Server)`);
-  const nobody = persona(["Server"], { trusted: [] });
-  assert.equal(consentRefusal(input({ persona: nobody, step: { skill: "abandon_house" } })), `${NOT_TRUSTED} Mia is not someone you trust with that: you give up your house only for your own goal`);
 });
 
 // Plan 2026-11-29-destructive-orders-rest T1b, owner Q1 yes: the player a house is built for may have it given up.
@@ -157,10 +142,9 @@ test("items the order's own work fetched may all go to it, plus the share of the
 });
 
 test("share 0 refuses any give, share 1 lets everything go", () => {
-  assert.match(consentRefusal(input({ persona: persona(["Server"], { untrustedShare: 0 }), step: give(1) })) ?? "", /no more oak_log/u);
   assert.equal(consentRefusal(input({ persona: persona(["Server"], { untrustedShare: 1 }), step: give(40) })), null);
-  const nobodyNothing = persona(["Server"], { trusted: [], untrustedShare: 0 });
-  assert.match(consentRefusal(input({ persona: nobodyNothing, step: give(1) })) ?? "", /no more oak_log for now \(tell them no\)$/u, "no name to ask, nothing to give fewer of");
+  const zeroShare = persona(["Server"], { untrustedShare: 0 });
+  assert.match(consentRefusal(input({ persona: zeroShare, step: give(1) })) ?? "", /no more oak_log for now \(ask Server\)$/u, "the console is a name to ask; nothing to give fewer of");
 });
 
 test("an ask above what is carried names what is carried, and no trusted name to ask", () => {
@@ -188,10 +172,12 @@ test("the tally keeps an entry a day old and forgets an older one at the next re
   assert.equal(tally.inWindow("mia", "oak_log", 1_440 * MINUTE + 1, Number.POSITIVE_INFINITY), 4, "older than a day: forgotten");
 });
 
-test("a requester who is another bot of this world is told so", () => {
-  const ayla = persona(["Server", "Tom"], { trusted: ["Server", "Tom"] });
-  const refused = consentRefusal(input({ persona: ayla, otherAgents: ["Tom"], derived: true, objective: order("Tom"), step: give(11) }));
+test("a requester who is another bot of this world is told so, and a listed bot is trusted", () => {
+  const unlisted = persona(["Server"]);
+  const refused = consentRefusal(input({ persona: unlisted, otherAgents: ["Tom"], objective: order("Tom"), step: give(11) }));
   assert.match(refused ?? "", /^\[NOT_TRUSTED\] Tom is another bot of this world: /u);
+  const listed = persona(["Server", "Tom"]);
+  assert.equal(consentRefusal(input({ persona: listed, otherAgents: ["Tom"], objective: order("Tom"), step: give(11) })), null, "authority [Server, Tom]: Tom's give runs");
 });
 
 test("steps that let nothing go are never refused", () => {
@@ -213,13 +199,12 @@ test("describeTrust words whom the character trusts and the share, from the sett
   assert.match(two, /^You trust Server and Tom with what you have/u);
   assert.match(two, /a quarter of any item/u);
   assert.match(two, /that is not theirs/u);
-  assert.match(describeTrust(persona(["Server"], { trusted: [] })), /^You trust nobody with what you have: on anyone's word/u);
+  assert.match(describeTrust(persona(["Server"], { trusted: [] })), /^You trust Server with what you have/u, "the authority's names are trusted with an empty list");
   assert.equal(describeTrust(persona(["Server"], { trusted: ["*"] })), "");
   assert.match(describeTrust(persona(["Server"], { untrustedShare: 0.5 })), /more than half of any item/u);
   assert.match(describeTrust(persona(["Server"], { untrustedShare: 0.3 })), /more than 30 % of any item/u);
   assert.match(describeTrust(persona(["Server"], { untrustedShare: 0 })), /give or drop any of what you carry\.$/u);
   assert.doesNotMatch(describeTrust(persona(["Server"], { untrustedShare: 1 })), /more than/u);
-  assert.match(describeTrust(persona(["Server", "*"])), /^You trust Server with what you have/u, "an unresolved persona");
 });
 
 // T1b review item 1: owner Q1 lets the player a house is built for have it given up; the line must not forbid it.

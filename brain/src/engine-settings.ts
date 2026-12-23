@@ -1,4 +1,4 @@
-// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the stance a character starts on, the goal-call cap, the food reserve, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
+// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the stance a character starts on, the goal-call cap, the food reserve, the light block, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
 import { z } from "zod";
 
 /**
@@ -19,7 +19,7 @@ const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).de
 /** A feeling's pull in the activity draw: 0 (never) to 10. */
 const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).default(fallback);
 
-/** The fixed engine settings: the work-loop and chat budgets, the activity pulls, digging straight down, the combat stance a character starts on, the goal-call cap, the food reserve (`ENOUGH_FOOD_POINTS`, outside this object), and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
+/** The fixed engine settings: the work-loop and chat budgets, the activity pulls, digging straight down, the combat stance a character starts on, the goal-call cap, the food reserve (`ENOUGH_FOOD_POINTS`, outside this object), the light block, and chat, safety, conversation and relations, each with the bounds and defaults they have always had. */
 export const engineSettingsSchema = z.strictObject({
   /** Sign line width in characters: the same sign for every character (15 is the owner's value; spec 2026-11-15-p4-21-signs). */
   signLineChars: z.number().int().min(5).max(45).default(15),

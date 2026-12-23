@@ -9,10 +9,8 @@ code gives basic functions, settings and safety checks, the models decide.
 
 1. **Init prompt** (`personaPrompt`, from the persona file): identity, traits, its `preferences` (ADR-015: one
    activity it loves, one it likes, one it dislikes, one it hates, as "You love farming and like building; you dislike
-   fighting monsters and hate mining…": a feeling, never a switch), voice, stance as a disposition, its
-   building style, its own `goal`, and its `authority` order (e.g. `["Server", "Tom", "*"]`: whose requests come
-   first). Its own goal always gives way to any player's request; the order of the names ranks players against
-   whoever it is already working for. A name listed there (not `*`) is never turned down by the roll on whether an order is taken; the trade and consent checks still apply, and the model still decides what to say and do. It decides how to do things and may say a request is unclear, impossible, or
+   fighting monsters and hate mining…": a feeling, never a switch), its `description` (how it talks and how it treats
+   players and other characters), its building style, its own `goal`, and its `authority` (names whose orders it always carries out, most important first; the server console is always one, a file adds names, e.g. `["Tom"]`; an old `*` in the list is ignored). Its own goal always gives way to any player's request; the order of those names ranks them against whoever it is already working for. Those names are never turned down by the roll on whether an order is taken; the trade checks still apply, the names are trusted: they may have it give or drop what it carries, release an area or give up its house, and the model still decides what to say and do. Anyone else may ask and is answered in character. It decides how to do things and may say a request is unclear, impossible, or
    that it does not know how.
    `boldness` (`cautious`, `steady` or `bold`; default `steady`; spec 2026-11-15-p4-18 D7) is not in the init prompt: the
    model reads it only as a fact in a situation event's `Weigh` line, beside its gear and whose work, and decides.
@@ -114,8 +112,17 @@ come back is the model's choice.
 
 ## Run
 
-Characters are not shipped with the code: write one per character as `personas/<name>.json` at the repository root (any file name; the launcher lists the bot by it)
-(schema: `personaSchema` in `src/persona.ts`). The name it logs in with is `username`: it is the bot's only name (logs, prompts, journal). `everyone`, `unclear`, `you` and `server` (any case) are not allowed as a username: they already mean something to the bots. `style` names a house style of `building-styles/`. The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the pull of each feeling, digging straight down, the food it likes to keep (20 points), the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `sociability` (0 to 1, default 0.3), `temperament` (`firstImpression`, `sensitivity`, which scales every score change, and `forgiveness`), and `trusted` (names, `*` for everybody), all at the top level: it needs no `settings` object. Their old places under `settings` still parse; a value given in both places is refused. `goalCallsPerMinute` and models are process settings. A file may repeat the fixed value of a pull, of digging (`false`), of the goal-call cap (6), of the food reserve (20) or the light block (`torch`); any other value, a `lowHealthAt`, a model id or one of the budgets is refused with the reason.
+Characters are not shipped with the code: write one per character as `personas/<name>.json` at the repository root (any file name; the launcher starts the bot by it or by its username)
+(schema: `personaSchema` in `src/persona.ts`). The name it logs in with is `username`: it is the bot's only name (logs, prompts, journal). `everyone`, `unclear`, `you` and `server` (any case) are not allowed as a username: they already mean something to the bots. `style` names a house style of `building-styles/`. The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the pull of each feeling, digging straight down, the food it likes to keep (20 points), the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `sociability` (0 to 1, default 0.3) and `temperament` (`firstImpression`, `sensitivity`, which scales every score change, and `forgiveness`), all at the top level: it needs no `settings` object. Their old places under `settings` still parse; a value given in both places is refused. There is no `trusted` list: the names in `authority` are the trusted ones. A `trusted` list within `authority` still parses and is dropped; a `trusted` name not in `authority`, or a `*`, is refused with the reason. `goalCallsPerMinute` and models are process settings. A file may repeat the fixed value of a pull, of digging (`false`), of the goal-call cap (6), of the food reserve (20) or the light block (`torch`); any other value, a `lowHealthAt`, a model id or one of the budgets is refused with the reason. A file needs `username` and `description`.
+
+### Writing the description
+Up to 1000 characters, short is better (the model reads it at every call). Say who the character is, how it treats
+players and other characters, and how it talks. For example:
+- "A cheerful wanderer. You are loyal and helpful to players. You talk warmly, in short sentences."
+- "A hermit miner. You keep to yourself and only join others in an emergency, and only people you trust. You say
+  little and dryly."
+
+### Starting it
 
 A Minecraft server and one host per bot running (see the main README), e.g.:
 

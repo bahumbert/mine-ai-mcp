@@ -72,8 +72,10 @@ const temperamentSchema = z.strictObject({
   /** Score points per hour the score drifts back towards the first impression. */
   forgiveness: z.number().min(0).max(50).default(5),
 });
-/** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
+/** The list of the gone `trusted` key: still read, so that an old file parses or is told why not. */
 const trustedSchema = z.array(z.string().min(1).max(16)).max(16);
+/** Gone (owner 2026-12-22): the names in `authority` are the trusted ones; a file that names another is refused with this. */
+const TRUSTED_GONE = "trusted is gone: the names in authority are the trusted ones: add the names to authority (* means nobody there) or delete the line";
 /** The light block is fixed (`engine-settings.ts`): a file may repeat `torch`; any other value is refused with the reason. */
 const lightBlockSchema = repeatedOnly(ENGINE_SETTINGS.light.block, "lightBlock is torch for every character now: delete the line");
 
@@ -89,6 +91,12 @@ const FLAT_PAIRS = [
 const valueAt = (file: unknown, path: readonly string[]): unknown =>
   path.reduce<unknown>((node, key) => (typeof node === "object" && node !== null ? (node as Record<string, unknown>)[key] : undefined), file);
 
+/** The file's list without the old `*`, the console put first when the file does not name it (owner 2026-12-22). */
+function obeyedNames(names: readonly string[]): string[] {
+  const listed = names.filter((name) => name !== "*");
+  return listed.some((name) => name.toLowerCase() === CONSOLE_NAME.toLowerCase()) ? listed : [CONSOLE_NAME, ...listed];
+}
+
 /**
  * A character, as data (ADR-004). The Minecraft username must match the `--username` of the bot's host, because
  * that is the account the character speaks and acts through.
@@ -101,11 +109,13 @@ export const personaSchema = z.strictObject({
   username: z.string().regex(USERNAME_PATTERN, "a valid Minecraft username"),
   /** Derived from `username` (the name it logs in with); a file that still carries it must carry that value. */
   displayName: z.unknown().optional(),
-  stance: z.enum(STANCES),
+  /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
+  stance: z.enum(STANCES).optional(),
   description: z.string().trim().min(1).max(1_000),
   traits: z.array(z.string().trim().min(1).max(40)).max(8).default([]),
   boldness: z.enum(BOLDNESS).default("steady"),
-  voice: z.string().trim().min(1).max(400),
+  /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
+  voice: z.string().trim().min(1).max(400).optional(),
   /** What it prefers and avoids doing; none: it feels the same about everything. */
   preferences: preferencesSchema.optional(),
   /** A house style shipped in `brain/building-styles/` (the list is read from the files); another name is refused. */
@@ -120,20 +130,21 @@ export const personaSchema = z.strictObject({
    */
   listensTo: z.array(z.string()).max(0, "listensTo is gone: every player is heard; delete the line").optional(),
   /**
-   * Whose orders come first, most important first (ADR-011); `*` = any other player. "Server" is the console
-   * operator. Told to the model, which decides; later derived from relationships (Phase 5). A name listed here (not `*`) is never turned down by the obey roll.
+   * Names whose orders the character always carries out, most important first (ADR-037). The console is always one
+   * (added first when the file does not name it); any other player may ask and is answered in character. `*` of older
+   * files parses and is dropped.
    */
-  authority: z.array(z.string().min(1).max(16)).min(1).default(["*"]),
+  authority: z.array(z.string().min(1).max(16)).default([]),
   /** The character's own long-term goal, worked on when nobody gives it an order; none = it waits for orders. */
   goal: z.string().trim().min(1).max(600).optional(),
   /** Skills this character's body can use at all; default: the whole catalog. */
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
-  // The four values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`.
+  // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `sociability` and `temperament` set something; `trusted` and `lightBlock` are read only so that an old file parses or is told why not.
   /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
   sociability: sociabilitySchema.optional(),
   /** How this character takes what happens with someone. */
   temperament: temperamentSchema.optional(),
-  /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
+  /** Gone (2026-12-22): a list within `authority` parses and is dropped; another is refused. */
   trusted: trustedSchema.optional(),
   /** The light block is `torch` for every character (`engine-settings.ts`): a file may repeat it. */
   lightBlock: lightBlockSchema,
@@ -157,12 +168,12 @@ export const personaSchema = z.strictObject({
     narrateEverySeconds: fixedNow("narrateEverySeconds"),
     chatBurstMs: fixedNow("chatBurstMs"),
     /**
-     * Whose word may make it let go of what it has (spec 2026-11-18-destructive-order-checks A, `order-consent.ts`): on
+     * Only the old place of `trusted` is left here. Whose word may make it let go of what it has is `authority` (spec 2026-11-18-destructive-order-checks A, `order-consent.ts`): on
      * anyone else's it releases no area that is not theirs, keeps its house, and gives or drops at most a share of each item.
      * The share and the window are fixed (`engine-settings.ts`).
      */
     safety: z.strictObject({
-      /** The old place of `trusted`: parses with the same meaning. */
+      /** Gone (2026-12-22): a list within `authority` parses and is dropped; another is refused. */
       trusted: trustedSchema.optional(),
     }).prefault({}),
     /** Fixed for every character (`engine-settings.ts`): a file may repeat `false`, not set it to `true`. */
@@ -208,6 +219,16 @@ export const personaSchema = z.strictObject({
       ctx.addIssue({ code: "custom", path: oldPath, message: `${key} is set twice: delete ${place}` });
     }
   }
+  // Gone (2026-12-22): a list within `authority` parses and is dropped; a name outside it, or `*`, is refused (once: "set twice" is the one issue).
+  const bothPlaces = valueAt(file, ["trusted"]) !== undefined && valueAt(file, ["settings", "safety", "trusted"]) !== undefined;
+  const obeyed = obeyedNames(file.authority).map((name) => name.toLowerCase());
+  for (const trustedPath of [["trusted"], ["settings", "safety", "trusted"]]) {
+    const listed = valueAt(file, trustedPath);
+    if (!Array.isArray(listed) || bothPlaces) continue;
+    if (listed.some((name) => typeof name !== "string" || !obeyed.includes(name.toLowerCase()))) {
+      ctx.addIssue({ code: "custom", path: trustedPath, message: TRUSTED_GONE });
+    }
+  }
   // Only once the username is valid: an issue about id would otherwise name a value the file cannot have.
   if (typeof file.username !== "string" || !USERNAME_PATTERN.test(file.username)) return;
   // A name the chat reading or the console already uses for something else: refused (any case; the readers compare without case).
@@ -226,23 +247,23 @@ export const personaSchema = z.strictObject({
   if (shown !== undefined && (!shown.success || shown.data.trim() !== file.username)) {
     ctx.addIssue({ code: "custom", path: ["displayName"], message: `displayName is the username ("${file.username}") now: delete the line` });
   }
-}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, sociability, temperament, trusted, lightBlock: _lightBlock, ...persona }) => {
+}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, sociability, temperament, trusted: _trusted, lightBlock: _lightBlock, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
-  // The flat value, else the old nested one, else the default: the parsed persona keeps the nested shape the readers use.
-  const trustedNow = trusted ?? settings.safety.trusted;
   return {
     ...persona,
     // The file's food reserve is dropped: the parsed type keeps `foodReserve?: number` for the readers, never set by a parse.
     ...({} as { foodReserve?: number }),
     id: persona.username,
     displayName: persona.username,
+    authority: obeyedNames(persona.authority),
     models: {} as Partial<Record<Tier, string>>,
     settings: {
       ...settings,
       ...fixed,
-      safety: { ...safety, ...settings.safety, ...(trustedNow !== undefined && { trusted: trustedNow }) },
+      // `trusted` is gone: a parse never sets it (the names in `authority` are the trusted ones).
+      safety: { ...safety, ...({} as { trusted?: string[] }) },
       conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
       relations: { ...relations, ...settings.relations, temperament: temperament ?? settings.relations.temperament ?? temperamentSchema.parse({}) },
     },

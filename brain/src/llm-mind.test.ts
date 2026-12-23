@@ -241,7 +241,7 @@ test("with preferences, how a request is taken is the character's call; the work
   const chatPrompt = chatSystemPrompt(testPersona({ preferences }));
   assert.match(chatPrompt, /reply with only a JSON object \{"spoken_to": \[\.\.\.\], "asks": "\.\.\.", "type": "\.\.\.", "language": "\.\.\.", "work": "\.\.\.", "say": "\.\.\.", "starts_now": true, "route": "\.\.\.", "place": "\.\.\.", "request": "\.\.\."\}/u);
   assert.match(chatPrompt, /- "work": first, the kind of work the message asks of you, one of building, reshaping ground, farming, [^\n]*fighting monsters/u);
-  assert.match(chatPrompt, /and how you take it \(gladly,\n  grudgingly, bargaining, or declining\) is yours, in character, as your stance and whose requests come first allow, and how you feel about who asks./u);
+  assert.match(chatPrompt, /and how you take it \(gladly,\n  grudgingly, bargaining, or declining\) is yours, in character, as you feel about who asks; never bargain or decline an order you must obey\./u);
   assert.doesNotMatch(chatSystemPrompt(testPersona()), /grudgingly|"work"/u);
   const { mind, action, chat } = scriptedMind();
   action.reply({ done: "nothing to do" });
@@ -282,21 +282,21 @@ test("the work tier's coordinates rule has no axes line: its failed bench gate r
 
 // Plan 2026-11-29-destructive-orders-rest T1b step 3: whom the character trusts with what it has, in the authority paragraph.
 test("the init prompt says whom the character trusts with what it has; trusting everybody says nothing", () => {
-  const prompt = personaPrompt(untrustingPersona({ authority: ["Server", "*"] }));
+  const prompt = personaPrompt(untrustingPersona({ authority: ["Server"] }));
   // The wording is `describeTrust`'s (order-consent.test.ts); here its place: the end of the authority paragraph.
   assert.match(prompt, /in character\. You trust Server with what you have: [^\n]* item you carry\. Chatting never stops your work\./u);
-  const trustsAll = personaPrompt(testPersona({ authority: ["Server", "*"] }));
+  const trustsAll = personaPrompt(testPersona({ authority: ["Server"] }));
   assert.doesNotMatch(trustsAll, /You trust/u);
   assert.match(trustsAll, /in character\. Chatting never stops your work\./u, "no sentence, no extra space");
 });
 
-test("the init prompt carries the style, the own goal, whose requests come first, and the freedom to decide", () => {
-  const prompt = personaPrompt(testPersona({ style: "medieval", goal: "build yourself a base", authority: ["Server", "Tom", "*"] }));
+test("the init prompt carries the style, the own goal, whom it always obeys, and the freedom to decide", () => {
+  const prompt = personaPrompt(testPersona({ style: "medieval", goal: "build yourself a base", authority: ["Server", "Tom"] }));
   assert.match(prompt, /You like building in the europe way: Timber-framed cottage/u);
   assert.match(prompt, /you may build any house you know/u);
   assert.doesNotMatch(personaPrompt(testPersona()), /building in the/u, "no style, no line");
   assert.match(prompt, /Your own goal, when nobody needs you: build yourself a base/u);
-  assert.match(prompt, /Server \(the world's operator\), then Tom, then any other player/u);
+  assert.match(prompt, /Server \(the world's operator\), then Tom\./u);
   assert.match(prompt, /When a request is unclear, impossible, or you do not know how, say so or ask/u);
   assert.match(personaPrompt(testPersona()), /You have no goal of your own/u);
   assert.match(chatSystemPrompt(testPersona({ stance: "rival" })), /"act" = you take on what they ask now/u);
