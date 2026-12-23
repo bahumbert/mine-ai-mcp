@@ -16,7 +16,7 @@ import { noSpareFact } from "../relations/items.ts";
 import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { houseReserve, openedClauses } from "../walks.ts";
+import { houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
 import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 import { holeWalkField } from "../shelter/resume.ts";
@@ -94,14 +94,17 @@ const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x:
  * the result, once per area even when both walks saw it (plan 2026-11-29-destructive-orders-rest-a1 T6).
  */
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
-  // What the walks opened to leave protected areas (once per area) and the tools they lost are said after the result.
+  // What the walks opened to leave protected areas (once per area) and the tools they lost are said after the result; the
+  // doorway the last walk left open is said after those (spec D1: a walk's own words, the last walk only).
   const opened = new Set<string>();
   const lost = new Set<string>();
+  let leftOpen = "";
   const seen = (outcome: ActOutcome) => {
     for (const clause of openedClauses(outcome)) opened.add(clause);
     for (const loss of lostTools(outcome.result)) lost.add(`; ${lostToolDetail(loss)}`);
+    leftOpen = leftOpenWords(outcome);
   };
-  const words = () => `${[...opened].join("")}${[...lost].join("")}`;
+  const words = () => `${[...opened].join("")}${[...lost].join("")}${leftOpen}`;
   if (step.y !== undefined) {
     // As `walkKeeping`, with the walk out of her shelter hole allowed over her own plot (`ownPlotsField`).
     const field = await ownPlotsField(context);

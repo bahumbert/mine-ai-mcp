@@ -939,6 +939,24 @@ test("explore keeps the area its first walk opened when the relaxed second walk 
   assert.match("detail" in result ? result.detail : "", /; opened Ayla's protected area #4 \(owner Someone\) to leave it$/u);
 });
 
+test("explore says the doorway its last leg left open, and not one an earlier leg left (plan 2026-12-23-doorway-end T3)", async () => {
+  const LEFT_OPEN = "Doorway at 1,63,2: An entity occupies the doorway.";
+  const cases: { readonly legs: readonly Record<string, unknown>[]; readonly said: boolean }[] = [
+    { legs: [{ navigation: { openDoorways: LEFT_OPEN } }, { navigation: {} }], said: false },
+    { legs: [{ navigation: {} }, { navigation: { openDoorways: LEFT_OPEN } }], said: true },
+  ];
+  for (const { legs, said } of cases) {
+    const runtime = new FakeRuntime();
+    walkWithEvidence(runtime, legs.map((result) => ({ status: "succeeded" as const, error: null, result })));
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "pig" }), contextFor(runtime));
+    assert.equal(navigates(runtime).length, 2, "two legs were walked");
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const detail = "detail" in result ? result.detail : "";
+    if (said) assert.match(detail, /; left open after this walk: Doorway at 1,63,2: An entity occupies the doorway\. A later walk shuts a door or gate it can reach\.$/u);
+    else assert.doesNotMatch(detail, /left open after this walk/u);
+  }
+});
+
 test("explore stopped by its signal during a leg is stopped, as before", async () => {
   const runtime = new FakeRuntime();
   const controller = new AbortController();

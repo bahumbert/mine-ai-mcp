@@ -37,9 +37,19 @@ export function openedClauses(outcome: ActOutcome): string[] {
   return opened.map((region) => `; ${navigateOutcomes.regionOpened(describeOpenedRegion(region))}`);
 }
 
-/** "; opened <area> to leave it" for each area one walk dug out of, from the action's own evidence; else "". */
+/**
+ * "; left open after this walk: <doorway>. A later walk shuts a door or gate it can reach." when the walk reached its goal and
+ * left a doorway open that a later walk can still shut (spec D1, `navigate`'s `openDoorways`); "" when it left none. Said for the
+ * last walk of a step only, as its own result says it.
+ */
+export function leftOpenWords(outcome: ActOutcome): string {
+  const open = (outcome.result?.navigation as { readonly openDoorways?: string } | undefined)?.openDoorways;
+  return open ? `; left open after this walk: ${open} A later walk shuts a door or gate it can reach.` : "";
+}
+
+/** "; opened <area> to leave it" for each area one walk dug out of, then the doorway it left open (see {@link leftOpenWords}), from the action's own evidence; else "". */
 export function openedWords(outcome: ActOutcome): string {
-  return openedClauses(outcome).join("");
+  return `${openedClauses(outcome).join("")}${leftOpenWords(outcome)}`;
 }
 
 /**

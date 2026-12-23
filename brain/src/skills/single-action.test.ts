@@ -466,3 +466,17 @@ test("recover_items: a pickup that answered succeeded while the signal aborted i
   assert.equal(result.status, "done");
   assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
 });
+
+// The doorway a walk left open that a later walk can shut (plan 2026-12-23-doorway-end T3, spec D1): said after the result, for
+// the last walk of the step only.
+const LEFT_OPEN = "Doorway at 1,63,2: An entity occupies the doorway.";
+const LEFT_OPEN_WORDS = `; left open after this walk: ${LEFT_OPEN} A later walk shuts a door or gate it can reach.`;
+
+test("go_to says the doorway its walk left open, after the area it opened", async () => {
+  const runtime = new FakeRuntime();
+  answerWalksInOrder(runtime, [{ status: "succeeded", error: null, result: { navigation: { regionsOpened: [ownStored], openDoorways: LEFT_OPEN } } }]);
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "go_to", ...at }), contextFor(runtime)), {
+    status: "done",
+    detail: `reached x=0 y=64 z=0; opened Ayla's protected area #4 (owner Someone) to leave it${LEFT_OPEN_WORDS}`,
+  });
+});
