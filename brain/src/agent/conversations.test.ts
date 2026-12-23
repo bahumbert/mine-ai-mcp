@@ -92,6 +92,22 @@ test("close ends the conversation, journaled as goodbye with its gist", async (t
   assert.ok(chatRow?.kind === "chat" && chatRow.conversation !== undefined, "the chat row carries the conversation");
 });
 
+test("a bot's line after a goodbye gets no chat call, a player's does", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, chat } = agentFor(t, runtime, {}, talkOptions());
+  const talks = (agent as unknown as { talks: ConversationController }).talks;
+  chat.reply({ ...toAyla, say: "Bye, Vex.", close: true }, { gist: "Said hello." }, { ...toAyla, say: "Hi, Steve." });
+  await agent.handle(say("Vex", "Ayla, hi"));
+  await talks.finished();
+  assert.equal(agent.conversation, null, "the goodbye ended the talk");
+  const before = chat.requests.length;
+  await agent.handle(say("Vex", "Ayla, bye"));
+  assert.equal(chat.requests.length, before, "Vex's line after the goodbye: no chat call");
+  assert.equal(agent.conversation, null);
+  await agent.handle(say("Steve", "Ayla, hi"));
+  assert.equal(chat.requests.length, before + 1, "a player's line after the goodbye is answered");
+});
+
 test("an order ends a chance conversation taken_over", async (t) => {
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];

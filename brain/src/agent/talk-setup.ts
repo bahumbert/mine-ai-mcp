@@ -26,6 +26,11 @@ export interface TalkSetupHost {
   memorize(memory: Memory): Promise<boolean>;
 }
 
+/** Whether `name` is one of the other bots of this brain (ignoring case); a player is never one. */
+function isOtherBot(otherAgents: { names(): readonly string[] }, name: string): boolean {
+  return otherAgents.names().some((other) => other.toLowerCase() === name.toLowerCase());
+}
+
 /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
 export function createRelations(host: TalkSetupHost): AgentRelations | null {
   const { options, state } = host;
@@ -33,7 +38,7 @@ export function createRelations(host: TalkSetupHost): AgentRelations | null {
   if (!persona.settings.relations.enabled) return null;
   return new AgentRelations({
     persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
-    isAgent: (name) => options.otherAgents.names().some((other) => other.toLowerCase() === name.toLowerCase()),
+    isAgent: (name) => isOtherBot(options.otherAgents, name),
     hearingRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     isOnline: (name) => state.onlineNames.some((online) => online.toLowerCase() === name.toLowerCase()),
     waitingFrom: (name) => host.inbox.hasFrom(name),
@@ -65,6 +70,7 @@ export function createTalks(host: TalkSetupHost, relations: AgentRelations | nul
     memorize: (talk) => host.memorize(talk),
     log: (line) => options.log(line),
     history: () => host.history,
+    isAgent: (name) => isOtherBot(options.otherAgents, name),
     ...(relations !== null && { relations: relations.forConversations() }),
   });
 }

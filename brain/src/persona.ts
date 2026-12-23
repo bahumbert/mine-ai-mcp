@@ -209,7 +209,7 @@ export const personaSchema = z.strictObject({
       maxMinutes: z.number().min(1).max(240).default(6),
       /** A member out of talk range this long leaves the conversation. */
       outOfRangeSeconds: z.number().int().min(1).max(3_600).default(20),
-      /** No line from anyone this long ends the conversation. */
+      /** No line from anyone this long ends the conversation; also how long a partner bot whose talk we closed must stay quiet before its next line may open one. */
       silenceSeconds: z.number().int().min(1).max(3_600).default(60),
       /** In a group, a line naming nobody is answered after a random wait between these two ms values. */
       groupReplyJitterMs: z.tuple([z.number().int().min(0).max(30_000), z.number().int().min(0).max(30_000)])

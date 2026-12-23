@@ -50,6 +50,12 @@ export class ConversationController {
   private readonly askedAt = new Map<string, number>();
   /** Why the last {@link openSocial} that returned false was blocked (null: it was not). */
   private refusal: string | null = null;
+  /** The budget's note sequence when the current record began: a note after it is a new opening. */
+  private startSeq = 0;
+  /** Lower-case names whose line the current record kept (what {@link end} closes for them). */
+  private spoke = new Set<string>();
+  /** Partners whose talk this controller ended as a closing one: their next line does not open a record until it was quiet for `silenceSeconds`, unless they noted an opening. */
+  private readonly closed = new Map<string, { at: number; startSeq: number }>();
 
   constructor(private readonly deps: ControllerDeps) {
     this.limits = { ...deps.persona.settings.conversation, talkRange: deps.talkRange };
@@ -230,6 +236,7 @@ export class ConversationController {
       ...(waitUntil !== undefined && { waitUntil }),
     });
     this.begin(c, true);
+    this.deps.budget.noteOpening(this.deps.self, to);
     this.keep(this.deps.self, decision.say, wallNow);
     lineSaid(c, now);
     const said = this.deps.speak(decision.say, to, null, calling && this.deps.localized === true);
@@ -251,8 +258,10 @@ export class ConversationController {
     const namesHer = named.some((name) => same(name, self));
     if (c === null) {
       if (!namesHer) return;
+      if (this.refusedAfterTalk(speaker, now)) return;
       const opened = openConversation({ self, opener: speaker, kind: "chance", members: named, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
       this.begin(opened, false);
+      this.spoke.add(speaker.toLowerCase());
       this.keep(speaker, text, wallNow);
       lineSaid(opened, now);
       this.journal("opened", opened, { conversationKind: "chance", topic: "", planned: null });
@@ -273,6 +282,7 @@ export class ConversationController {
       this.touched.add(speaker);
       this.journal("joined", c, { member: speaker, why: "spoke to the conversation" });
     }
+    this.spoke.add(speaker.toLowerCase());
     this.keep(speaker, text, wallNow);
     lineSaid(c, now);
     for (const member of addMembers(c, named)) {
@@ -290,7 +300,10 @@ export class ConversationController {
     const asked = this.pendingIntent();
     // In a group talk only a line answering the carried partner speaks to them; in a talk of two any line does.
     const toPartner = asked !== null && (c.members.length <= 2 || (answering != null && same(answering, asked.partner)));
-    if (asked?.shown === true && toPartner) this.askedAt.set(asked.partner.toLowerCase(), now);
+    if (asked?.shown === true && toPartner) {
+      this.askedAt.set(asked.partner.toLowerCase(), now);
+      this.deps.budget.noteOpening(this.deps.self, [asked.partner]);
+    }
     this.keepOwnLine(c);
     lineSaid(c, now);
     if (close) this.end("goodbye", signal);
@@ -310,6 +323,7 @@ export class ConversationController {
     const everyone = [...this.touched];
     this.touched = new Set();
     for (const name of everyone) if (!same(name, self)) this.cooldownFrom.set(name.toLowerCase(), now);
+    if (this.closes(reason, c)) for (const name of this.spoke) this.closed.set(name, { at: now, startSeq: this.startSeq });
     const others = (c.members.filter((name) => !same(name, self)).length > 0 ? c.members : everyone).filter((name) => !same(name, self));
     const lines = this.lines;
     this.lines = [];
@@ -370,6 +384,35 @@ export class ConversationController {
     this.lines = [];
     this.holdsBudget = own;
     this.touched = new Set(c.members);
+    this.startSeq = this.deps.budget.position;
+    this.spoke = new Set();
+  }
+
+  /**
+   * Whether a talk that ends this way is one its partners do not reopen with their next line: a goodbye, or `cap`, `silence` or `out_of_range`
+   * with two lines or more; never `taken_over`. A record opened as a call, answered or not, closes nothing on `silence` or `out_of_range`.
+   */
+  private closes(reason: EndReason, c: Conversation): boolean {
+    if (reason === "goodbye") return true;
+    if (reason === "taken_over" || c.lines <= 1) return false;
+    return c.waitUntil === null || (reason !== "silence" && reason !== "out_of_range");
+  }
+
+  /**
+   * A line from a bot whose talk this controller closed does not open a talk again within `silenceSeconds` of that close
+   * (the window restarts with each refused line), unless it noted a deliberate opening to us after that talk began.
+   */
+  private refusedAfterTalk(speaker: string, now: number): boolean {
+    const key = speaker.toLowerCase();
+    const closed = this.closed.get(key);
+    if (closed === undefined) return false;
+    if (this.deps.isAgent?.(speaker) === true && now - closed.at < this.limits.silenceSeconds * 1_000 && !this.deps.budget.notedSince(speaker, this.deps.self, closed.startSeq)) {
+      closed.at = now;
+      this.deps.log(`conversation: ${speaker} not opened again: our talk is over`);
+      return true;
+    }
+    this.closed.delete(key);
+    return false;
   }
 
   private journal(event: ConversationEvent["event"], c: Conversation, more: Partial<Omit<ConversationEvent, "kind" | "event" | "id" | "members">>): void {

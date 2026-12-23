@@ -47,6 +47,8 @@ export interface ControllerDeps {
   readonly memorize: (memory: ConversationMemory) => void;
   readonly log: (line: string) => void;
   readonly history: () => readonly ChatLine[];
+  /** Whether a name is another of our bots: a talk one of them closed is not opened again by its next line. Absent: nobody is refused. */
+  readonly isAgent?: (name: string) => boolean;
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;
 }
