@@ -1,0 +1,55 @@
+template: ../../templates/hostile-night.yaml
+
+name: village-no-spawn-unlit
+tags: [acceptance, exclusive]
+description: >-
+  Plan 2026-12-23-collab-s5-walls, Task 3, the unlit arm (the control of village-no-spawn): the same two plots, surfaces,
+  time, difficulty and actor, with no torch. The sample passes when at least one hostile first seen inside a plot was
+  spawned there: without light the plots are where hostiles spawn, so the lit arm's zero means the light, not the
+  geometry. A hostile seen first elsewhere is not counted.
+
+# The surfaces the spawn check reads: every loaded surface within the spawn range of the actor (8 chunks), bottom
+# slabs but the plots. Fills are at most 32768 blocks each.
+setup:
+  - "difficulty normal"
+  - "setworldspawn -46 -60 10"
+  # The chunks of the whole slab area are forced first: a fill on a chunk not loaded at setup fails ("That position is
+  # not loaded", run of 2026-12-23). The actor's view keeps them loaded for the sample; the farm scene
+  # (scenarios/farm/crops-grow-near-a-player.yaml) pins its chunks with the same forceload.
+  - "forceload add -176 -128 -57 143"
+  - "forceload add -56 -128 95 143"
+  - "fill -176 -61 -128 -57 -61 143 stone_slab[type=bottom]"
+  - "fill -56 -61 -128 63 -61 143 stone_slab[type=bottom]"
+  - "fill 64 -61 -128 95 -61 143 stone_slab[type=bottom]"
+  # Plot A: grass, one 9 by 9 farmland field at its centre.
+  - "fill 0 -61 0 20 -61 20 grass_block"
+  - "fill 6 -61 6 14 -61 14 farmland[moisture=7]"
+  # Plot B: one block higher than A, dirt under its grass.
+  - "fill 21 -61 0 41 -61 20 dirt"
+  - "fill 21 -60 0 41 -60 20 grass_block"
+
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill 0 -60 0 41 -40 20 air"
+
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/village-no-spawn.ts
+
+players:
+  - name: Actor
+    pos: [-45.5, -60, 10.5]
+    op: true
+
+params:
+  lit: false
+  sampleTicks: 60
+
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - { kind: completion, who: Actor }

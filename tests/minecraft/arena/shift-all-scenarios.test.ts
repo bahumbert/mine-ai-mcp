@@ -38,6 +38,9 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/explore/ground-survey.yaml", /exclusive/u],
   ["scenarios/dragon/supported-staging-20.yaml", /world\.type/u],
   ["scenarios/dragon/supported-staging-10.yaml", /world\.type/u],
+  // The mob spawning and the night are server-wide, and the spawn check reads every hostile the server makes: a server of its own.
+  ["scenarios/light/village-no-spawn.yaml", /exclusive/u],
+  ["scenarios/light/village-no-spawn-unlit.yaml", /exclusive/u],
   // Passenger-gated hurts use execute on; the lane grammar cannot translate entity relations.
   ["scenarios/boat/hostile-at-sea-seated.yaml", /execute on/u],
   ["scenarios/boat/hostile-near-shore-take-back.yaml", /execute on/u],
