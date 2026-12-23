@@ -8,7 +8,7 @@ import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { watch } from "../../test-support/pending.js";
 import { settleWrites } from "../../test-support/stderr.js";
 import { createUnprotectRegionAction, parseUnprotectRegionRequest } from "../unprotect-region/index.js";
-import { createProtectRegionAction, parseProtectRegionRequest } from "./index.js";
+import { createProtectRegionAction, parseProtectRegionRequest, protectedRegionSchema, regionResult } from "./index.js";
 
 test("a region is given by two corners or by a centre and radius, never both or half of one", () => {
   assert.deepEqual(parseProtectRegionRequest({ corner_a: { x: 3, y: 70, z: -1 }, corner_b: { x: -2, y: 63, z: 4 }, label: "house", reason: "mine" }), {
@@ -51,6 +51,23 @@ test("a plot is given alone: with corners, a centre and radius, or with a land i
   assert.deepEqual(parseProtectRegionRequest({ corner_a: { x: 20, y: 63, z: 0 }, corner_b: { x: 25, y: 70, z: 5 }, land: 1, label: "shed", reason: "mine" }), {
     min: { x: 20, y: 63, z: 0 }, max: { x: 25, y: 70, z: 5 }, owner: null, label: "shed", reason: "mine", land: 1,
   });
+});
+
+test("protect_region does not take seen, and a seen region reads with seen in its result", () => {
+  assert.throws(
+    () => parseProtectRegionRequest({ plot: { kind: "farm", center: { x: 0, y: 64, z: 0 } }, seen: true, label: "x", reason: "y" }),
+    "a caller cannot write the seen flag",
+  );
+  const seenPlot = {
+    regionId: 4, dimension: "overworld", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 },
+    owner: "Ayla", label: "farm", heldBy: "Ayla", peer: false, seen: true as const,
+    plot: { kind: "farm" as const, centre: { x: 0, y: 64, z: 0 } }, landId: 1,
+  };
+  assert.deepEqual(regionResult(seenPlot), {
+    regionId: 4, dimension: "overworld", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 },
+    owner: "Ayla", label: "farm", plot: { kind: "farm", centre: { x: 0, y: 64, z: 0 } }, landId: 1, seen: true,
+  });
+  assert.equal(protectedRegionSchema.parse(regionResult(seenPlot)).seen, true);
 });
 
 test("protecting stores the region for this bot by default, again returns it, and unprotecting removes it", async (t) => {

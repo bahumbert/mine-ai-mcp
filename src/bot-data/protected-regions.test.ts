@@ -331,3 +331,116 @@ test("unprotect of a region held by another bot returns not_held and keeps it", 
   assert.equal(tom.list().length, 1, "the region is still stored");
   assert.equal((await tom.unprotect(1)).kind, "removed");
 });
+
+/** Sets a stored row's seen flag the way the zone pass will (no protect call writes it in this task). */
+function markSeen(data: SqlBotData, regionId: number, seen: 0 | 1 = 1): void {
+  data.transaction(
+    (database) => database.prepare("UPDATE protected_regions SET seen = ? WHERE region_id = ?").run(seen, regionId),
+    { name: "mark-seen" },
+  );
+}
+
+test("a seen plot and a seen plain box read back flagged; a built box and another bot's row never do", async (t) => {
+  const data = temporaryBotData({ closeAfter: t, botId: "Ayla" });
+  const store = await ProtectedRegionStore.open(data, "Ayla");
+  await store.protectPlot(homePlot);
+  await store.protect({ ...farBox(1), label: "a free house" });
+  await store.protect({ ...house, land: 1 });
+  await store.protect({ ...farBox(2), owner: "Tom", createdBy: "Tom" });
+  for (const regionId of [1, 2, 3, 4]) markSeen(data, regionId);
+  const reopened = await ProtectedRegionStore.open(data, "Ayla");
+  assert.deepEqual(reopened.list().map((region) => [region.regionId, region.seen, region.peer]), [
+    [1, true, false],
+    [2, true, false],
+    [3, undefined, false],
+    [4, undefined, true],
+  ]);
+});
+
+test("removeSeen drops a row only while it is seen; a seen land's first plot re-points the land's other rows, with no release", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data);
+  await store.protectPlot(homePlot);
+  await store.protect({ ...house, land: 1 });
+  await store.protectPlot({ ...homePlot, kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm" });
+  markSeen(data, 1, 0);
+  assert.equal(await store.removeSeen(1), false);
+  assert.equal(store.list().length, 3, "the row that is no longer seen is kept");
+  assert.equal(await store.removeSeen(99), false);
+  markSeen(data, 1);
+  assert.equal(await store.removeSeen(1), true);
+  const byId = (regionId: number) => store.list().find((region) => region.regionId === regionId);
+  assert.equal(byId(1), undefined, "the removed row is gone");
+  assert.equal(byId(3)?.landId, null, "the farm, a plot, is the land's root");
+  assert.equal(byId(2)?.landId, 3, "the built box points to the new root");
+  assert.deepEqual(await store.released(), [], "a drop is not a release");
+});
+
+test("unprotect of a seen plot records its release for the next pass; an unseen plot records none", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data);
+  await store.protectPlot(homePlot);
+  await store.protectPlot({ ...homePlot, kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm" });
+  markSeen(data, 1);
+  assert.equal((await store.unprotect(1)).kind, "removed");
+  assert.deepEqual(await store.released(), [
+    { dimension: "overworld", kind: "home", centre: { x: 0, y: 64, z: 0 }, owner: "Ayla" },
+  ]);
+  assert.equal((await store.unprotect(2)).kind, "removed");
+  assert.equal((await store.released()).length, 1, "the unseen farm records nothing");
+});
+
+test("removeSeen keeps a seen row another bot stored, even before this store has read it", async (t) => {
+  const storage = persistentBotData(t);
+  const aylaData = storage.open("shared-world");
+  const ayla = await ProtectedRegionStore.open(aylaData, "Ayla");
+  const tom = await ProtectedRegionStore.open(storage.open("shared-world"), "Tom");
+  await tom.protect({ ...farBox(1), owner: "Tom", createdBy: "Tom" });
+  markSeen(aylaData, 1); // Ayla's list was read before Tom's row: the row is not in her memory
+  assert.equal(await ayla.removeSeen(1), false, "a row another bot stored is not removed here");
+  const reopened = await ProtectedRegionStore.open(storage.open("shared-world"), "Tom");
+  assert.equal(reopened.list().length, 1, "Tom's row is still stored");
+});
+
+test("unprotect of a row another bot stored, not yet read here, returns not_held and releases nothing", async (t) => {
+  const storage = persistentBotData(t);
+  const aylaData = storage.open("shared-world");
+  const ayla = await ProtectedRegionStore.open(aylaData, "Ayla");
+  const tom = await ProtectedRegionStore.open(storage.open("shared-world"), "Tom");
+  await tom.protect({ ...farBox(1), owner: "Tom", createdBy: "Tom" });
+  markSeen(aylaData, 1);
+  const outcome = await ayla.unprotect(1);
+  assert.equal(outcome.kind, "not_held");
+  assert.equal(outcome.kind === "not_held" && outcome.region.heldBy, "Tom");
+  assert.deepEqual(await ayla.released(), [], "nothing is released for another bot's row");
+  const reopened = await ProtectedRegionStore.open(storage.open("shared-world"), "Tom");
+  assert.equal(reopened.list().length, 1, "Tom's row is still stored");
+});
+
+test("unprotect of a seen plain box removes it and records no release (its door is not stored yet)", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data);
+  await store.protect({ ...farBox(1), label: "a free house" });
+  markSeen(data, 1);
+  assert.equal((await store.unprotect(1)).kind, "removed");
+  assert.deepEqual(store.list(), []);
+  assert.deepEqual(await store.released(), []);
+});
+
+test("a release record with no kind (a plain box) reads back with kind null; the same record twice is kept once", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data);
+  data.transaction(
+    (database) => {
+      const insert = database.prepare(
+        "INSERT INTO released_seen (dimension, plot_kind, centre_x, centre_y, centre_z, owner) VALUES ('overworld', NULL, 0, 64, 0, 'Ayla') ON CONFLICT DO NOTHING",
+      );
+      insert.run();
+      insert.run();
+    },
+    { name: "release-record-no-kind" },
+  );
+  assert.deepEqual(await store.released(), [
+    { dimension: "overworld", kind: null, centre: { x: 0, y: 64, z: 0 }, owner: "Ayla" },
+  ]);
+});

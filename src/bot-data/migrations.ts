@@ -221,8 +221,21 @@ const villageStep: MigrationStep = {
   },
 };
 
+/**
+ * The seen flag of a row (the zone pass, collaboration S1c) and the release record (`released_seen`). A file of the
+ * village line (`user_version` 6) lacks both: its rows read as not seen, and the record starts empty.
+ */
+const seenStep: MigrationStep = {
+  version: 7,
+  name: "seen",
+  up(database) {
+    addColumnWhenMissing(database, "protected_regions", "seen", "INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1))");
+    database.exec(BOT_DATA_SCHEMA);
+  },
+};
+
 export const BOT_DATA_STEPS: readonly MigrationStep[] = [
-  baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep, landPlotsStep, villageStep,
+  baselineStep, typedMemoriesStep, worldFrontierStep, itemFamiliesStep, landPlotsStep, villageStep, seenStep,
 ];
 
 /** Whether the table exists and lacks the column. */

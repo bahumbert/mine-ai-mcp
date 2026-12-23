@@ -1,10 +1,10 @@
 import { z } from "zod";
-import type { BlockCorner, ProtectedRegion } from "../world/protected-regions.js";
+import type { BlockCorner, ProtectedRegion, ReleasedSeen } from "../world/protected-regions.js";
 import type { PlotKind } from "../world/plots.js";
 import type { BotDataOperation } from "./bot-data-operations.js";
 import { BotDataWorkerLost } from "./bot-data-worker-lost.js";
 import { dataVersionOp } from "./operations/places.js";
-import { listRegionsOp, protectPlotOp, protectRegionOp, unprotectRegionOp } from "./operations/setup.js";
+import { listRegionsOp, listReleasedOp, protectPlotOp, protectRegionOp, removeSeenOp, unprotectRegionOp } from "./operations/setup.js";
 import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 
 /** A region is one build, not a claim on the map (territories are Phase 5). */
@@ -76,6 +76,7 @@ const rowSchema = z.object({
   land_id: z.number().int().positive().nullable(),
   created_by_bot_id: z.string().min(1),
   village: z.number().int().min(0).max(1),
+  seen: z.number().int().min(0).max(1),
 });
 
 /**
@@ -99,6 +100,9 @@ function parseRegion(row: SqlBotDataRow, ownBotId: string | null): ProtectedRegi
     // Only this bot's own village row carries the flag: an ordinary row reads with no `village` key, as before the
     // column, and a peer's flag is its host's knowledge, never read here (ADR-035 point 6).
     ...(parsed.village === 1 && !peer ? { village: true } : {}),
+    // The seen flag is this bot's own too, and only on a plot or a plain box: a built box (a row with a land and no plot
+    // kind) is kept by its land, so the zone pass never drops it.
+    ...(parsed.seen === 1 && !peer && (parsed.plot_kind !== null || parsed.land_id === null) ? { seen: true as const } : {}),
   };
   if (parsed.plot_kind === null) return Object.freeze(base);
   if (parsed.centre_x === null || parsed.centre_y === null || parsed.centre_z === null) {
@@ -190,9 +194,30 @@ export class ProtectedRegionStore {
   async unprotect(regionId: number): Promise<UnprotectOutcome> {
     const held = this.#regions.find((stored) => stored.regionId === regionId);
     if (held?.peer) return { kind: "not_held", region: held };
-    const { region, regions } = await this.#write(unprotectRegionOp, { regionId });
+    // The operation judges the creator too: a row this store has not read yet (another bot's) is not removed either.
+    const { region, removed, regions } = await this.#write(unprotectRegionOp, { regionId, botId: this.#botId });
     this.#regions = this.#parse(regions);
-    return region === null ? { kind: "not_found" } : { kind: "removed", region: parseRegion(region, this.#botId) };
+    if (region === null) return { kind: "not_found" };
+    return removed
+      ? { kind: "removed", region: parseRegion(region, this.#botId) }
+      : { kind: "not_held", region: parseRegion(region, this.#botId) };
+  }
+
+  /**
+   * Removes one row the zone pass saw, while it is still seen (`removeSeenOp`); true when it was removed. A row another
+   * bot stored is never removed here, as in `unprotect`, even one this store has not read yet. No release record is written.
+   */
+  async removeSeen(regionId: number): Promise<boolean> {
+    const held = this.#regions.find((stored) => stored.regionId === regionId);
+    if (held?.peer) return false;
+    const { removed, regions } = await this.#write(removeSeenOp, { regionId, botId: this.#botId });
+    this.#regions = this.#parse(regions);
+    return removed;
+  }
+
+  /** The plots the zone pass released (`released_seen`): the pass does not store them again. */
+  async released(): Promise<readonly ReleasedSeen[]> {
+    return this.#data.run(listReleasedOp, undefined);
   }
 
   /** Reads the stored regions again. */
@@ -245,7 +270,7 @@ export class ProtectedRegionStore {
  */
 export const PROTECTED_REGION_COLUMNS =
   "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, created_by_bot_id, " +
-  "NULL AS plot_kind, NULL AS centre_x, NULL AS centre_y, NULL AS centre_z, NULL AS land_id, 0 AS village";
+  "NULL AS plot_kind, NULL AS centre_x, NULL AS centre_y, NULL AS centre_z, NULL AS land_id, 0 AS village, 0 AS seen";
 
 /** A row of another bot's file as a region: always a `peer`'s. */
 export function parsePeerRegion(row: SqlBotDataRow): ProtectedRegion {

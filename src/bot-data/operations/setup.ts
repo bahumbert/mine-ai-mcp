@@ -4,12 +4,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { decidePlot, insideColumns, landCount, MAX_LANDS, sameOwner, type LandRow, type PlotKind } from "../../world/plots.js";
 import { defineBotDataOperation, rows } from "../bot-data-operations.js";
+import type { ReleasedSeen } from "../../world/protected-regions.js";
 import type { PlotRegionRequest, RegionRequest } from "../protected-regions.js";
 import type { SqlBotDataRow } from "../sql-bot-data.js";
 
 /** The columns every region read returns, in the order `protected-regions.ts` parses them. */
 const REGION_COLUMNS =
-  "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, plot_kind, centre_x, centre_y, centre_z, land_id, created_by_bot_id, village";
+  "region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, plot_kind, centre_x, centre_y, centre_z, land_id, created_by_bot_id, village, seen";
 
 export interface ProtectRegionArgs {
   readonly request: RegionRequest;
@@ -45,8 +46,16 @@ export interface ProtectResult<Decision> {
 }
 
 export interface UnprotectRegionResult {
-  /** The removed region's row, or null when there is no such region (nothing is written then). */
+  /** The row, or null when there is no such region. */
   readonly region: SqlBotDataRow | null;
+  /** False when the row is another bot's (`botId` given and not its creator): nothing is removed or written then. */
+  readonly removed: boolean;
+  readonly regions: SqlBotDataRow[];
+}
+
+export interface RemoveSeenResult {
+  /** False when the row is not stored, is no longer seen, or is another bot's (nothing is written then). */
+  readonly removed: boolean;
   readonly regions: SqlBotDataRow[];
 }
 
@@ -80,26 +89,74 @@ export const protectPlotOp = defineBotDataOperation<ProtectPlotArgs, ProtectResu
  * Removes one region by id. When its land's first plot goes, the land's other rows take the smallest remaining plot
  * as their first (a reused id never merges two lands). The new list is read in the same operation.
  */
-export const unprotectRegionOp = defineBotDataOperation<{ readonly regionId: number }, UnprotectRegionResult>(
+export const unprotectRegionOp = defineBotDataOperation<{ readonly regionId: number; readonly botId: string | null }, UnprotectRegionResult>(
   "unprotect-region",
-  (database, { regionId }) => {
+  (database, { regionId, botId }) => {
     const region = rows(database, `SELECT ${REGION_COLUMNS} FROM protected_regions WHERE region_id = ?`, [regionId])[0] ?? null;
-    if (region !== null) {
-      const successor = rows(
-        database,
-        "SELECT region_id FROM protected_regions WHERE land_id = ? ORDER BY plot_kind IS NULL, region_id LIMIT 1",
-        [regionId],
-      )[0];
-      if (successor !== undefined) {
-        const successorId = Number(successor.region_id);
-        database.prepare("UPDATE protected_regions SET land_id = CASE WHEN region_id = ? THEN NULL ELSE ? END WHERE land_id = ?")
-          .run(successorId, successorId, regionId);
-      }
-      database.prepare("DELETE FROM protected_regions WHERE region_id = ?").run(regionId);
+    const removed = region !== null && !isPeerRow(region, botId);
+    if (region !== null && removed) {
+      removeRegionRow(database, regionId);
+      // A seen plot leaves a release record, so the next zone pass does not store it again. `removeSeenOp` leaves none.
+      if (Number(region.seen) === 1 && region.plot_kind !== null) recordRelease(database, region);
     }
-    return { region, regions: regionRows(database) };
+    return { region, removed, regions: regionRows(database) };
   },
 );
+
+/**
+ * Removes one row the zone pass saw, only while it is still seen and it is not another bot's: a row the pass no longer
+ * sees (turned told) stays. No release record is written: the pass may store the row again. The new list is read in the
+ * same operation.
+ */
+export const removeSeenOp = defineBotDataOperation<{ readonly regionId: number; readonly botId: string | null }, RemoveSeenResult>(
+  "remove-seen",
+  (database, { regionId, botId }) => {
+    const row = rows(database, "SELECT seen, created_by_bot_id FROM protected_regions WHERE region_id = ?", [regionId])[0];
+    const removed = row !== undefined && Number(row.seen) === 1 && !isPeerRow(row, botId);
+    if (removed) removeRegionRow(database, regionId);
+    return { removed, regions: regionRows(database) };
+  },
+);
+
+/** Every release record, in the order they were made. */
+export const listReleasedOp = defineBotDataOperation<void, ReleasedSeen[]>(
+  "list-released-seen",
+  (database) => rows(database, "SELECT dimension, plot_kind, centre_x, centre_y, centre_z, owner FROM released_seen ORDER BY released_id", [])
+    .map((row) => ({
+      dimension: String(row.dimension),
+      kind: row.plot_kind === null ? null : (String(row.plot_kind) as PlotKind),
+      centre: { x: Number(row.centre_x), y: Number(row.centre_y), z: Number(row.centre_z) },
+      owner: String(row.owner),
+    })),
+  { kind: "read" },
+);
+
+/** A row another bot created, as the store's `peer` rule reads it: only when this store has a bot id. */
+function isPeerRow(row: SqlBotDataRow, botId: string | null): boolean {
+  return botId !== null && String(row.created_by_bot_id) !== botId;
+}
+
+/** Deletes one row; when its land's first plot goes, the land's other rows take the smallest remaining plot as their first. */
+function removeRegionRow(database: DatabaseSync, regionId: number): void {
+  const successor = rows(
+    database,
+    "SELECT region_id FROM protected_regions WHERE land_id = ? ORDER BY plot_kind IS NULL, region_id LIMIT 1",
+    [regionId],
+  )[0];
+  if (successor !== undefined) {
+    const successorId = Number(successor.region_id);
+    database.prepare("UPDATE protected_regions SET land_id = CASE WHEN region_id = ? THEN NULL ELSE ? END WHERE land_id = ?")
+      .run(successorId, successorId, regionId);
+  }
+  database.prepare("DELETE FROM protected_regions WHERE region_id = ?").run(regionId);
+}
+
+/** Records a released plot (`released_seen`); a plot already recorded stays as it is (only a duplicate is ignored). */
+function recordRelease(database: DatabaseSync, region: SqlBotDataRow): void {
+  database.prepare(
+    "INSERT INTO released_seen (dimension, plot_kind, centre_x, centre_y, centre_z, owner) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+  ).run(String(region.dimension), String(region.plot_kind), Number(region.centre_x), Number(region.centre_y), Number(region.centre_z), String(region.owner));
+}
 
 function decideBox(database: DatabaseSync, { request, createdAt, maxSide }: ProtectRegionArgs): ProtectRegionDecision {
   const side = Math.max(request.max.x - request.min.x, request.max.y - request.min.y, request.max.z - request.min.z) + 1;

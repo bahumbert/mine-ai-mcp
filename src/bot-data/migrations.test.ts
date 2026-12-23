@@ -204,6 +204,32 @@ test("a file of the land-plot version (user_version 5) keeps its plots and reads
   ]);
 });
 
+test("a file of the village version (user_version 6) reads its rows as not seen and gets the release record", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("village-world");
+  const file = persistentFile(original);
+  original.close();
+  const raw = rawConnection(storage, file);
+  // the file as the village step left it: no seen column, no release record
+  const columns = raw.prepare("SELECT name FROM pragma_table_info('protected_regions')").all() as { name: string }[];
+  if (columns.some((column) => column.name === "seen")) raw.exec("ALTER TABLE protected_regions DROP COLUMN seen");
+  raw.exec(`
+    DROP TABLE IF EXISTS released_seen;
+    INSERT INTO protected_regions (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id,
+      created_at, plot_kind, centre_x, centre_y, centre_z, land_id, village)
+    VALUES ('overworld', -10, 60, -10, 10, 74, 10, 'Ayla', 'Ayla''s home', 'mine', 'Ayla', '2026-12-23T00:00:00Z', 'home', 0, 64, 0, NULL, 0);
+    PRAGMA user_version = 6;`);
+  raw.close();
+
+  const migrated = storage.open("village-world");
+
+  assert.deepEqual(migrated.read("PRAGMA user_version"), [{ user_version: SQL_BOT_DATA_SCHEMA_VERSION }]);
+  assert.deepEqual(migrated.read("SELECT owner, plot_kind, seen FROM protected_regions"), [
+    { owner: "Ayla", plot_kind: "home", seen: 0 },
+  ]);
+  assert.deepEqual(migrated.read("SELECT count(*) AS released FROM released_seen"), [{ released: 0 }]);
+});
+
 const NOTE_TIME = "2026-11-10T10:00:00.000Z";
 const placeNote = { note: "I know a place: Home (d).", context: 'brain memory: place {"kind":"place","place":{"name":"Home","detail":"d"}}' };
 const relationNote = {

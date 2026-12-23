@@ -135,16 +135,19 @@ export const protectedRegionSchema = z.strictObject({
   landId: z.number().int().positive().nullish(),
   /** Set only on another member's village region (collaboration S1); absent on an ordinary one. */
   village: z.literal(true).optional(),
+  /** Set only on a region the zone pass saw and this bot holds (collaboration S1c); absent otherwise. protect_region does not take it. */
+  seen: z.literal(true).optional(),
 });
 
 /** A stored region as a tool result: the box, its owner and its land, without any holder bookkeeping (`heldBy`, `peer`). */
 export function regionResult(region: ProtectedRegion): z.input<typeof protectedRegionSchema> {
-  const { regionId, dimension, min, max, owner, label, plot, landId, village } = region;
+  const { regionId, dimension, min, max, owner, label, plot, landId, village, seen } = region;
   return {
     regionId, dimension, min, max, owner, label,
     ...(plot === undefined ? {} : { plot }),
     ...(landId === undefined ? {} : { landId }),
     ...(village === true ? { village: true as const } : {}),
+    ...(seen === true ? { seen: true as const } : {}),
   };
 }
 

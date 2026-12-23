@@ -57,8 +57,22 @@ CREATE TABLE IF NOT EXISTS protected_regions (
   centre_z INTEGER,
   land_id INTEGER,
   village INTEGER NOT NULL DEFAULT 0 CHECK (village IN (0, 1)),
+  seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0, 1)),
   CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
 ) STRICT;
+
+-- A plot the zone pass saw and the bot then released: the pass does not store it again. Keyed by the plot's own fields.
+-- plot_kind is NULL for a plain box. NULL is distinct in a UNIQUE constraint, so the key is an index on COALESCE.
+CREATE TABLE IF NOT EXISTS released_seen (
+  released_id INTEGER PRIMARY KEY,
+  dimension TEXT NOT NULL,
+  plot_kind TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen')),
+  centre_x INTEGER NOT NULL,
+  centre_y INTEGER NOT NULL,
+  centre_z INTEGER NOT NULL,
+  owner TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS released_seen_key ON released_seen (dimension, COALESCE(plot_kind, ''), centre_x, centre_y, centre_z, owner);
 
 CREATE TABLE IF NOT EXISTS stronghold_throws (
   throw_id TEXT PRIMARY KEY,
@@ -385,6 +399,15 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'protected_regions', 'centre_z', 'Centre block Z of the plot (set exactly when plot_kind is set).'),
   ('main', 'protected_regions', 'land_id', 'region_id of the land''s first plot; NULL when the row is its own land (a first plot or a plain box).'),
   ('main', 'protected_regions', 'village', '1 when the region is a village region of another member (only a village farm opens to other bots in wave 1); 0 otherwise.'),
+  ('main', 'protected_regions', 'seen', '1 when the zone pass saw the plot or plain box in the zone the bot knows (it may be dropped once it is no longer seen); 0 for a row stored by protect_region or told; never set on a built box.'),
+  ('main', 'released_seen', NULL, 'Plots the zone pass saw and the bot then released (unprotect_region of a seen plot): the pass does not store them again. Written by unprotect_region only.'),
+  ('main', 'released_seen', 'released_id', 'Unique identifier of the release record.'),
+  ('main', 'released_seen', 'dimension', 'Dimension the released plot lies in.'),
+  ('main', 'released_seen', 'plot_kind', 'home, farm or pen: the released plot''s kind; NULL for a plain box (no record is written for one yet).'),
+  ('main', 'released_seen', 'centre_x', 'Centre block X of the released plot.'),
+  ('main', 'released_seen', 'centre_y', 'Centre block Y of the released plot.'),
+  ('main', 'released_seen', 'centre_z', 'Centre block Z of the released plot.'),
+  ('main', 'released_seen', 'owner', 'Owner of the released plot, as stored on its row.'),
   ('main', 'stronghold_throws', NULL, 'Durable Eye of Ender measurements, scoped to a named search, bot and dimension in this world. Reused after cancellation or restart.'),
   ('main', 'stronghold_throws', 'throw_id', 'Unique throw attempt identifier, written before using an eye.'),
   ('main', 'stronghold_throws', 'bot_id', 'Bot that attempted this throw.'),

@@ -38,6 +38,20 @@ export interface ProtectedRegion {
   readonly landId?: number | null;
   /** Set for a village row (collaboration S1): another member's village, whose farm plot is open ground to its members. Absent when not. */
   readonly village?: boolean;
+  /**
+   * Set for a row the zone pass saw (collaboration S1c) and this bot holds: a plot or a plain box, never a built box.
+   * Absent when not seen, and for a peer's row.
+   */
+  readonly seen?: true;
+}
+
+/** A plot the zone pass released (`released_seen`): the pass does not store it again. */
+export interface ReleasedSeen {
+  readonly dimension: string;
+  /** The plot's kind; null for a plain box. */
+  readonly kind: PlotKind | null;
+  readonly centre: BlockCorner;
+  readonly owner: string;
 }
 
 const providers = new WeakMap<Bot, () => readonly ProtectedRegion[]>();
