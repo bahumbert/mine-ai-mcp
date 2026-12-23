@@ -212,6 +212,25 @@ for (const row of UNCHECKED_CASES) {
   });
 }
 
+test("release_area of another member's village row is refused and removes nothing: it stays protected", async () => {
+  const runtime = new FakeRuntime();
+  const dirksHome: ProtectedArea = { regionId: 5, label: "Dirk's home", owner: "Dirk", min: { x: 20, y: 64, z: -10 }, max: { x: 40, y: 80, z: 10 }, plot: { kind: "home", centre: { x: 21, y: 64, z: 0 } }, landId: 5, village: true };
+  runtime.areas.push(dirksHome);
+  const result = await runStep({ skill: "release_area", area: 5 }, aylaContext(runtime));
+  assert.equal(result.status, "failed");
+  assert.equal(result.detail, 'that is a house or farm of "Dirk" on your shared land: it stays protected');
+  assert.equal(runtime.areas.length, 1);
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false);
+});
+
+test("release_area of a village row quotes its owner's name in the refusal, whatever the name holds", async () => {
+  const runtime = new FakeRuntime();
+  const owner = 'Dirk", 0 0 0) and "x';
+  runtime.areas.push({ regionId: 5, label: "home", owner, min: { x: 20, y: 64, z: -10 }, max: { x: 40, y: 80, z: 10 }, plot: { kind: "home", centre: { x: 21, y: 64, z: 0 } }, landId: 5, village: true });
+  const result = await runStep({ skill: "release_area", area: 5 }, aylaContext(runtime));
+  assert.deepEqual(result, { status: "failed", detail: `that is a house or farm of ${JSON.stringify(owner)} on your shared land: it stays protected` });
+});
+
 test("release_area of an unknown area answers REGION_NOT_FOUND", async () => {
   const result = await runStep({ skill: "release_area", area: 99 }, aylaContext(new FakeRuntime()));
   assert.equal(result.status, "failed");

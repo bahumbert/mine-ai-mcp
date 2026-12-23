@@ -7,7 +7,7 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type PenCensus } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
-import type { KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import type { BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -510,6 +510,84 @@ function tomsHouse(runtime: FakeRuntime): SignClaimFact {
   const { x, y, z } = runtime.snapshot.position;
   return { owner: "Tom", kind: "structure", pending: false, dimension: runtime.snapshot.dimension, min: { x: x + 27, y, z: z - 3 }, max: { x: x + 33, y: y + 5, z: z + 3 }, sign: { x: x + 26, y: y + 1, z }, lines: ["Tom", "keep out"] };
 }
+
+test("refreshClaims writes the village row of a member's house on the bot's home land, and releases no row", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, owner: "Ayla" });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...(await runtime.protectedRegions()));
+  const snapshot = await runtime.status();
+  memory.home = { ...homeA, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, house: { ...homeA.house, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, claim: PLACED_CLAIM } };
+  const dirksHouse: SignClaimFact = { owner: "Dirk", kind: "structure", pending: false, dimension: snapshot.dimension, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 19, y: 65, z: 0 }, lines: ["Dirk", "keep out"], door: { x: 21, y: 64, z: 0 } };
+  runtime.claims = [dirksHouse];
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "Dirk's house is written as a village row");
+  const rows = runtime.areas.length;
+  runtime.claims = [];
+  await memory.refreshClaims({ ...snapshot, dimension: "minecraft:the_nether" });
+  assert.equal(runtime.areas.length, rows, "a Nether snapshot, with no claim left, removes no row");
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false);
+});
+
+/** The claim of a home whose sign is placed (what claim-visit learns once the sign is written). */
+const PLACED_CLAIM = { position: { x: 19, y: 65, z: 0 }, facing: "north" as const, attach: "wall" as const, placed: true };
+
+test("refreshClaims: an unsigned home writes no village row, and the row comes once its claim sign is learned", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, owner: "Ayla" });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...(await runtime.protectedRegions()));
+  const snapshot = await runtime.status();
+  const door = { x: 0, y: 64, z: 0 };
+  memory.home = { ...homeA, door, dimension: snapshot.dimension, house: { ...homeA.house, door, dimension: snapshot.dimension } };
+  runtime.claims = [{ owner: "Dirk", kind: "structure", pending: false, dimension: snapshot.dimension, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 19, y: 65, z: 0 }, lines: ["Dirk", "keep out"], door: { x: 21, y: 64, z: 0 } }];
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk").length, 0, "the home's sign is not placed yet: no row");
+  memory.learnPlace({ name: homeA.name, detail: "door 0 64 0 facing north", own: true, home: true, house: { ...homeA.house, door, dimension: snapshot.dimension, claim: PLACED_CLAIM } });
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "the learned placed claim signs the home: the row is written");
+});
+
+/** Dirk's house on the home at (0,64,0), as `signClaims` answers it in `dimension`. */
+function dirksHouseIn(dimension: string): SignClaimFact {
+  return { owner: "Dirk", kind: "structure", pending: false, dimension, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 19, y: 65, z: 0 }, lines: ["Dirk", "keep out"], door: { x: 21, y: 64, z: 0 } };
+}
+
+/** An agent whose home on (0,64,0) is signed, with Dirk's house written as a village row by a first read. */
+async function memberRowWritten(runtime: FakeRuntime): Promise<{ memory: AgentMemory; snapshot: BotSnapshot }> {
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, owner: "Ayla" });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...(await runtime.protectedRegions()));
+  const snapshot = await runtime.status();
+  memory.home = { ...homeA, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, house: { ...homeA.house, door: { x: 0, y: 64, z: 0 }, dimension: snapshot.dimension, claim: PLACED_CLAIM } };
+  runtime.claims = [dirksHouseIn(snapshot.dimension)];
+  await memory.refreshClaims(snapshot);
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "the first read writes Dirk's village row");
+  runtime.submitted.length = 0;
+  return { memory, snapshot };
+}
+
+test("a failed claim read removes no village row: Dirk's row stays and no unprotect is sent", async () => {
+  const runtime = new FakeRuntime();
+  const { memory, snapshot } = await memberRowWritten(runtime);
+  const read = runtime.signClaims.bind(runtime);
+  runtime.signClaims = async () => { throw new Error("database is locked"); };
+  await memory.refreshClaims(snapshot);
+  await memory.refreshClaims(snapshot);
+  runtime.signClaims = read;
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "a failed read leaves Dirk's village row");
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false, "and it releases nothing");
+});
+
+test("200 nearer claims that leave out a member's house remove none of its row", async () => {
+  const runtime = new FakeRuntime();
+  const { memory, snapshot } = await memberRowWritten(runtime);
+  // The read answers at most 200 claims, nearest first: a member's house beyond them is not in the list, and no other claim touches the land.
+  runtime.claims = Array.from({ length: 200 }, (_, i) => ({ owner: `Nearer${i}`, kind: "structure", pending: false, dimension: snapshot.dimension, min: { x: 1000 + i, y: 64, z: 0 }, max: { x: 1002 + i, y: 66, z: 2 }, sign: { x: 999 + i, y: 65, z: 0 }, lines: [`Nearer${i}`, "keep out"], door: { x: 1001 + i, y: 64, z: 0 } }));
+  assert.equal((await memory.refreshClaims(snapshot)).length, 200, "the read answers the 200 nearer claims");
+  assert.equal(runtime.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1, "Dirk's village row stays");
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false, "and it releases nothing");
+});
 
 test("a failed claim read keeps the last list and logs once", async () => {
   const runtime = new FakeRuntime();

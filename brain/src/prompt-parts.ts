@@ -21,7 +21,7 @@ import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, ty
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
-import { isOwnPlot } from "../../src/world/protected-regions.ts";
+import { areasByHolder } from "../../src/world/protected-regions.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 
@@ -166,12 +166,12 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
 
 /**
  * Her own area as `#4 the patch (owner Ayla, 1 60 0 to 9 80 8)`; another bot's with no id, its words quoted (any MCP client
- * may write a label): `"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`.
+ * may write a label): `"Tom's house" of another bot (held by "Tom", owner "Tom", 1 60 0 to 9 80 8)`; a village row's label and owner are quoted too.
  */
 function describeAreaForModel(area: ProtectedArea): string {
   const box = `${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z}`;
   if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)}, ${box})`;
-  return `#${area.regionId} ${area.label} (owner ${area.owner}, ${box})`;
+  return area.village === true ? `#${area.regionId} ${JSON.stringify(area.label)} (owner ${JSON.stringify(area.owner)}, ${box})` : `#${area.regionId} ${area.label} (owner ${area.owner}, ${box})`;
 }
 
 /**
@@ -183,11 +183,11 @@ function areasPart(snapshot: BotSnapshot, areas: readonly ProtectedArea[], self:
   const render = (level: number): string => {
     const shown = ordered.slice(0, shownAt(AREAS_SHOWN, level));
     const more = andMore(ordered.length - shown.length, ", farther away");
-    const land = shown.filter((area) => isOwnPlot(area, self));
-    const others = shown.filter((area) => !isOwnPlot(area, self));
+    const { land, community, others } = areasByHolder(shown, self); // a village farm is shared land, not on the protected list
     const lines: string[] = [];
     // The "more" goes on the protected line, so hidden areas never read as the bot's own land; with none shown it says so.
     if (land.length > 0) lines.push(`- Your land (you may level, build and shelter there, not gather): ${joined(land.map(describeLand), "")}.`);
+    if (community.length > 0) lines.push(`- Shared land, you may farm there: ${joined(community.map(describeAreaForModel), "")}.`);
     const protectedText = others.length > 0 ? joined(others.map(describeAreaForModel), more) : more === "" ? "none" : `none shown, ${more}`;
     lines.push(`- Protected areas (you never dig or place blocks there): ${protectedText}.`);
     return lines.join("\n");

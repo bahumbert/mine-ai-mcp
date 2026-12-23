@@ -13,6 +13,8 @@ import { carried as carriedCount } from "../gathering/stacks.ts";
 import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
+import { isHomePlace, writeMemberHouses } from "../village/land.ts";
+import { countingUnreadCells } from "./unread-cells.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
@@ -77,34 +79,6 @@ const chestsKey = (home: HomeRecord, chests: readonly KnownContainer[]): string 
 };
 
 const unreadLight = (): LightRead => ({ interior: null, area: null, interiorAt: Number.NEGATIVE_INFINITY, areaAt: Number.NEGATIVE_INFINITY, failing: false, carried: 0, craft: null, inRange: false });
-
-/**
- * `runtime` whose box reads count the cells they did not get: a cell the game names `unloaded`
- * (`src/actions/view-blocks/view-blocks.ts:46`) and the cells of a box the runtime read nothing of (a chunk not loaded).
- */
-function countingUnreadCells(runtime: BotRuntime): { readonly runtime: BotRuntime; readonly unread: () => number } {
-  let unread = 0;
-  const blocksIn: BotRuntime["blocksIn"] = async (min, max) => {
-    const read = await runtime.blocksIn(min, max);
-    const volume = (max.x - min.x + 1) * (max.y - min.y + 1) * (max.z - min.z + 1);
-    unread += Math.max(0, volume - [...read.blocks.values()].filter((name) => name !== "unloaded").length);
-    return read;
-  };
-  // Every other member is the runtime's own, called on the runtime: a stand-in `this` would take the state a call writes (a reconnect's client and `lost`).
-  const watching = new Proxy(runtime, {
-    get(target, key) {
-      if (key === "blocksIn") return blocksIn;
-      const member: unknown = Reflect.get(target, key, target);
-      return typeof member === "function" ? member.bind(target) : member;
-    },
-  });
-  return { runtime: watching, unread: () => unread };
-}
-
-/** Whether a learned place is the house of a home record (the rule of `set_home`: the same door in the same dimension, none counting as the home's). */
-function isHomePlace(place: KnownPlace, home: HomeRecord): boolean {
-  return place.house !== undefined && isHomeHouse(home, place.house.door, place.house.dimension);
-}
 
 export class AgentMemory {
   readonly stay = new StayWatch();
@@ -542,6 +516,7 @@ export class AgentMemory {
       if (!this.claimsReadFailing) this.options.log(`could not read others' sign claims: ${String(error)}; keeps the ${this.claims.length} it knew`);
       this.claimsReadFailing = true;
     }
+    await writeMemberHouses({ runtime: this.options.runtime, areas: this.areas, self: this.options.persona.username, dimension: snapshot.dimension, log: this.options.log }, this.claims, this.home, this.places);
     return [...this.claims];
   }
 

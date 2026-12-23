@@ -3,6 +3,7 @@ import test from "node:test";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import {
   anyRegionAt,
+  areasByHolder,
   blockingRegionAt,
   cellsOutsideRegionsFirst,
   homePlotAt,
@@ -23,6 +24,26 @@ const house: ProtectedRegion = {
   regionId: 1, dimension: "overworld", min: { x: 0, y: 63, z: 0 }, max: { x: 6, y: 70, z: 4 }, owner: "Ayla", label: "small medieval house",
   heldBy: "Ayla", peer: false,
 };
+
+test("areasByHolder: each area is in one list, own plots, village farms of others as community, the rest as others, order kept", () => {
+  const row = (regionId: number, owner: string, extra: Partial<ProtectedRegion>): ProtectedRegion => ({ ...house, regionId, owner, heldBy: owner, ...extra });
+  const home = { kind: "home" as const, centre: { x: 3, y: 64, z: 2 } };
+  const farm = { kind: "farm" as const, centre: { x: 20, y: 62, z: 0 } };
+  const areas = [
+    row(4, "Tom", {}), // a box of another, no plot: others
+    row(2, "Ayla", { plot: farm }), // own farm plot: land
+    row(3, "Tom", { plot: farm, village: true }), // a village farm of another: community
+    row(6, "Ayla", { plot: home }), // own home plot: land, after the farm
+    row(5, "Tom", { plot: home, village: true }), // a village home of another: others (not a farm)
+    row(7, "Ayla", { plot: farm, peer: true }), // a row another host wrote, named Ayla: not own, not village: others
+  ];
+  const lists = areasByHolder(areas, "Ayla");
+  assert.deepEqual(lists.land.map((area) => area.regionId), [2, 6]);
+  assert.deepEqual(lists.community.map((area) => area.regionId), [3]);
+  assert.deepEqual(lists.others.map((area) => area.regionId), [4, 5, 7]);
+  assert.equal(lists.land.length + lists.community.length + lists.others.length, areas.length);
+  assert.deepEqual(areasByHolder([], "Ayla"), { land: [], community: [], others: [] });
+});
 
 test("a region holds its cells inclusively, in its own dimension only", () => {
   assert.equal(protectedRegionAt([house], "overworld", 0, 63, 0), house);

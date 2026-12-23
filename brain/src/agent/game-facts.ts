@@ -17,7 +17,8 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
-import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
+import { landOutOfReach } from "../land/plots.ts";
+import { villageLand } from "../village/land.ts";
 import { homeOutOfReach } from "../skills/light-zone.ts";
 import { holds, penForStep } from "../skills/pen-choice.ts";
 import { sameCell } from "../skills/pen-note.ts";
@@ -241,7 +242,7 @@ export class GameFacts {
     const ranch = this.ranch();
     if (ownHousesOf(ranch.places, ranch.home).length === 0) return null;
     const inHomeWorld = ranch.home !== null && sameDimension(ranch.home.dimension, snapshot.dimension);
-    const land = !inHomeWorld ? [] : homeLand(ownPlots(await this.runtime.protectedRegions(), ranch.self, ranch.home.dimension), ranch.home.door);
+    const land = !inHomeWorld ? [] : villageLand(await this.runtime.protectedRegions(), ranch.self, ranch.home.dimension, ranch.home.door);
     const away = land.length === 0 ? homeOutOfReach(ranch.home, snapshot, "") : landOutOfReach(land, snapshot, "");
     return away === null ? ranch : null;
   }

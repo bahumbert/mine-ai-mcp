@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
+import type { Plot } from "../land/plots.ts";
+import { ownPlots } from "../land/plots.ts";
+import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { FakeRuntime } from "../testing.ts";
+import { memberHouses, villageLand, villageMembers, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
+import { writeCard, type LandCard } from "./card.ts";
+
+const DIM = "minecraft:overworld";
+const HOST_DOOR: Position = { x: 0, y: 64, z: 0 };
+
+/** The host's home plot at the origin, as the fake stores it (its id is the first region's). */
+function hostHome(): Plot {
+  const box = plotBox("home", HOST_DOOR);
+  return { regionId: 1, kind: "home", centre: HOST_DOOR, landId: 1, min: box.min, max: box.max };
+}
+
+/** A claim of `owner` whose house has `door` (its box, `min` to `max`, the house as built). */
+function claim(owner: string, door: Position | undefined, dimension = DIM): SignClaimFact {
+  return {
+    owner, kind: "structure", pending: false, dimension,
+    min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 20, y: 65, z: 0 }, lines: [],
+    ...(door !== undefined && { door }),
+  };
+}
+
+/** A stored row for a plot of `kind` at `centre` (box from the rule), owned by `owner`. */
+function plotRow(regionId: number, kind: PlotKind, centre: Position, owner: string, extra: { readonly landId?: number; readonly village?: true } = {}): ProtectedArea {
+  const box = plotBox(kind, centre);
+  return { regionId, label: kind, owner, min: box.min, max: box.max, plot: { kind, centre }, landId: extra.landId ?? regionId, dimension: DIM, ...(extra.village === true && { village: true }) };
+}
+
+/** A writer over `runtime`, its rows a copy of the runtime's as they stand now (what the brain holds beside the store). */
+function writerOf(runtime: FakeRuntime, notes: string[] = [], dimension = DIM): LandWriter {
+  return { runtime, areas: [...runtime.areas], self: "self", dimension, log: (line) => notes.push(line) };
+}
+
+/** A card of `owner` in the overworld with no home, no houses and no plots, with the fields given. */
+function cardOf(owner: string, fields: Partial<LandCard> = {}): LandCard {
+  return { owner, dimension: DIM, door: null, temporary: false, houses: [], plots: [], ...fields };
+}
+
+test("memberHouses: a claim's home plot is a house when it touches or overlaps the host's land by PLOT_CONTACT (4) blocks of side, and no other claim is", () => {
+  // Each row: the case, the claims, the owners of the houses found. The boundary rows are 4 (in) and 3 or one block off (out).
+  const cases: Array<[string, ReturnType<typeof claim>[], string[]]> = [
+    ["touches the host's land along 21 blocks", [claim("Dirk", { x: 21, y: 64, z: 0 })], ["Dirk"]],
+    ["shares exactly PLOT_CONTACT (4) blocks of side", [claim("Dirk", { x: 21, y: 64, z: 17 })], ["Dirk"]],
+    ["shares 3 blocks of side (one short of PLOT_CONTACT)", [claim("Dirk", { x: 21, y: 64, z: 18 })], []],
+    ["is one block short of the host's land", [claim("Dirk", { x: 22, y: 64, z: 0 })], []],
+    ["overlaps the host's land", [claim("Dirk", { x: 15, y: 64, z: 0 })], ["Dirk"]],
+    ["has no door", [claim("Dirk", undefined)], []],
+    ["is the bot's own name, in any case", [claim("self", { x: 21, y: 64, z: 0 }), claim("SELF", { x: 21, y: 64, z: 0 })], []],
+    ["is in another dimension", [claim("Dirk", { x: 21, y: 64, z: 0 }, "minecraft:the_nether")], []],
+  ];
+  for (const [name, claims, owners] of cases) {
+    assert.deepEqual(memberHouses({ land: [hostHome()], claims, self: "self", dimension: DIM }).map((house) => house.owner), owners, `a claim that ${name}`);
+  }
+});
+
+test("writeHouses: a house touching the land gets a home plot flagged village", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const houses: HouseSeen[] = [{ owner: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }];
+  const outcome = await writeHouses(writer, houses);
+  assert.deepEqual(outcome.map((entry) => entry.written), ["plot"]);
+  const stored = writer.areas.find((area) => area.owner === "Dirk");
+  assert.equal(stored?.village, true);
+  assert.deepEqual(stored?.plot, { kind: "home", centre: { x: 21, y: 64, z: 0 } });
+});
+
+test("writeHouses: a house whose home plot overlaps any row is written as its claim box, flagged village", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  await runtime.protectRegion({ min: { x: 25, y: 64, z: -2 }, max: { x: 26, y: 70, z: 2 }, owner: "Ayla", label: "box", reason: "test" });
+  const writer = writerOf(runtime);
+  const house: HouseSeen = { owner: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } };
+  const outcome = await writeHouses(writer, [house]);
+  assert.deepEqual(outcome.map((entry) => entry.written), ["box"]);
+  const stored = writer.areas.find((area) => area.owner === "Dirk");
+  assert.equal(stored?.plot, undefined);
+  assert.equal(stored?.village, true);
+  assert.deepEqual(stored?.min, house.min);
+  assert.deepEqual(stored?.max, house.max);
+});
+
+test("writeHouses: a second call writes nothing", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const houses: HouseSeen[] = [{ owner: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }];
+  await writeHouses(writer, houses);
+  const submitted = runtime.submitted.length;
+  const again = await writeHouses(writer, houses);
+  assert.deepEqual(again.map((entry) => entry.written), ["kept"]);
+  assert.equal(runtime.submitted.length, submitted);
+});
+
+test("writeHouses: the same door under another owner replaces the row, and no other row goes", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const door = { x: 21, y: 64, z: 0 };
+  await writeHouses(writer, [{ owner: "Dirk", door, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }]);
+  const replaced = await writeHouses(writer, [{ owner: "Ayla", door, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }]);
+  assert.deepEqual(replaced.map((entry) => entry.written), ["plot"]);
+  const atDoor = writer.areas.filter((area) => area.plot?.centre !== undefined && area.plot.kind === "home" && area.plot.centre.x === door.x);
+  assert.deepEqual(atDoor.map((area) => area.owner), ["Ayla"]);
+  assert.equal(writer.areas.filter((area) => area.owner === "self" && area.plot?.kind === "home").length, 1);
+});
+
+test("writeHouses: the same door with a changed box replaces the plain row with the new box", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  await runtime.protectRegion({ min: { x: 25, y: 64, z: -2 }, max: { x: 26, y: 70, z: 2 }, owner: "Ayla", label: "box", reason: "test" });
+  const writer = writerOf(runtime);
+  const door = { x: 21, y: 64, z: 0 };
+  await writeHouses(writer, [{ owner: "Dirk", door, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }]);
+  const moved = { x: 19, y: 64, z: -1 };
+  const replaced = await writeHouses(writer, [{ owner: "Dirk", door, min: moved, max: { x: 25, y: 67, z: 1 } }]);
+  assert.deepEqual(replaced.map((entry) => entry.written), ["box"]);
+  const dirk = writer.areas.filter((area) => area.owner === "Dirk");
+  assert.equal(dirk.length, 1);
+  assert.deepEqual(dirk[0]?.min, moved);
+});
+
+/** A house of `owner` whose box is the cube around its door (one block out on x and z), so the box holds the door. */
+function houseOf(owner: string, door: Position): HouseSeen {
+  return { owner, door, min: { x: door.x - 1, y: 64, z: door.z - 1 }, max: { x: door.x + 1, y: 67, z: door.z + 1 } };
+}
+
+test("writeHouses P1: two houses 8 blocks apart keep both rows over three passes, and no row is released", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const houses = [houseOf("Dirk", { x: 21, y: 64, z: 0 }), houseOf("Nyx", { x: 21, y: 64, z: 8 })];
+  assert.deepEqual((await writeHouses(writer, houses)).map((entry) => entry.written), ["plot", "box"]);
+  for (let pass = 0; pass < 2; pass++) assert.deepEqual((await writeHouses(writer, houses)).map((entry) => entry.written), ["kept", "kept"]);
+  assert.equal(runtime.submitted.some((entry) => entry.tool === "unprotect_region"), false);
+  assert.deepEqual(writer.areas.filter((area) => area.village === true).map((area) => area.owner).sort(), ["Dirk", "Nyx"]);
+});
+
+test("writeHouses P2: a house at another door keeps the village row of a house written by writeCard", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  await writeCard(writer, cardOf("Dirk", { door: { x: 21, y: 64, z: 0 } }));
+  const outcome = await writeHouses(writer, [houseOf("Nyx", { x: 27, y: 64, z: 0 })]);
+  assert.deepEqual(outcome.map((entry) => entry.written), ["box"]);
+  assert.equal(writer.areas.filter((area) => area.owner === "Dirk" && area.village === true).length, 1);
+  assert.equal(runtime.submitted.some((entry) => entry.tool === "unprotect_region"), false);
+});
+
+test("writeHouses P3: a claim box of another member is not released by a house at another door", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  await runtime.protectRegion({ min: { x: 25, y: 64, z: -2 }, max: { x: 26, y: 70, z: 2 }, owner: "Ayla", label: "box", reason: "test" });
+  const writer = writerOf(runtime);
+  assert.deepEqual((await writeHouses(writer, [houseOf("Dirk", { x: 21, y: 64, z: 0 })])).map((entry) => entry.written), ["box"]);
+  assert.deepEqual((await writeHouses(writer, [houseOf("Nyx", { x: -21, y: 64, z: 0 })])).map((entry) => entry.written), ["plot"]);
+  assert.deepEqual((await writeHouses(writer, [houseOf("Dirk", { x: 21, y: 64, z: 0 })])).map((entry) => entry.written), ["kept"]);
+  assert.equal(runtime.submitted.some((entry) => entry.tool === "unprotect_region"), false);
+});
+
+test("writeHouses: a house listed twice in one call is written once, the second time kept, and releases nothing", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const dirk: HouseSeen = { owner: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } };
+  const outcome = await writeHouses(writer, [dirk, dirk]);
+  assert.deepEqual(outcome.map((entry) => entry.written), ["plot", "kept"]);
+  assert.equal(runtime.submitted.some((entry) => entry.tool === "unprotect_region"), false);
+});
+
+test("writeCard: in another dimension the card is kept and no row is written", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime, [], "minecraft:the_nether");
+  const card = cardOf("Dirk", { plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  const submitted = runtime.submitted.length;
+  assert.equal(await writeCard(writer, card), "kept");
+  assert.equal(runtime.submitted.length, submitted);
+});
+
+test("writeCard: each plot and house is written under its own owner", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const card = cardOf("Dirk", { houses: [{ owner: "Ayla", door: { x: -21, y: 64, z: 0 } }], plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  assert.equal(await writeCard(writer, card), "written");
+  assert.deepEqual(writer.areas.filter((area) => area.village === true).map((area) => area.owner).sort(), ["Ayla", "Dirk"]);
+});
+
+test("writeCard: the card's home is written under its owner before its plots, so a farm touching only that home is written", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const card = cardOf("Dirk", { door: { x: 21, y: 64, z: 0 }, plots: [{ kind: "farm", centre: { x: 38, y: 64, z: 0 } }] });
+  assert.equal(await writeCard(writer, card), "written");
+  assert.deepEqual(writer.areas.filter((area) => area.owner === "Dirk" && area.village === true).map((area) => area.plot?.kind).sort(), ["farm", "home"]);
+});
+
+test("writeCard: a temporary home is not written, its farm is", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const card = cardOf("Dirk", { door: { x: 21, y: 64, z: 0 }, temporary: true, plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  assert.equal(await writeCard(writer, card), "written");
+  assert.deepEqual(runtime.plotRequests.map((request) => request.kind), ["farm"]);
+  assert.deepEqual(writer.areas.filter((area) => area.owner === "Dirk" && area.village === true).map((area) => area.plot?.kind), ["farm"]);
+});
+
+test("writeCard: plots are tried again until a pass adds none, so a farm touching a farm of the same card is written", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const card = cardOf("Dirk", {
+    plots: [
+      { kind: "farm", centre: { x: 0, y: 64, z: 30 } },
+      { kind: "farm", centre: { x: 0, y: 64, z: 17 } },
+    ],
+  });
+  await writeCard(writer, card);
+  const farms = writer.areas.filter((area) => area.plot?.kind === "farm" && area.owner === "Dirk");
+  assert.equal(farms.length, 2);
+  assert.equal(runtime.plotRequests.length, 3, "the first pass refuses the far farm, the second writes it");
+});
+
+test("writeCard: a row the rule refuses is logged, and the others are written", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const notes: string[] = [];
+  const writer = writerOf(runtime, notes);
+  const card = cardOf("Ayla", {
+    plots: [
+      { kind: "farm", centre: { x: 0, y: 64, z: 80 } },
+      { kind: "farm", centre: { x: 0, y: 64, z: 17 } },
+    ],
+  });
+  await writeCard(writer, card);
+  assert.equal(writer.areas.filter((area) => area.owner === "Ayla" && area.plot?.kind === "farm").length, 1, "the farm the rule takes is written");
+  assert.ok(notes.some((line) => line.includes("Ayla") && line.includes("refused")), notes.join("\n"));
+});
+
+test("writeCard: entries under the bot's own name are skipped", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const card = cardOf("self", { door: { x: 22, y: 64, z: 0 }, houses: [{ owner: "SELF", door: { x: 21, y: 64, z: 0 } }], plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  await writeCard(writer, card);
+  assert.equal(runtime.plotRequests.length, 0);
+});
+
+/** Rows of a village that touches: the host's home and farm (own), a member's farm touching that farm (village), and a stranger's farm (no village flag) beside the home. */
+function villageRows(): ProtectedArea[] {
+  return [
+    plotRow(1, "home", HOST_DOOR, "self"),
+    plotRow(2, "farm", { x: 0, y: 64, z: 17 }, "self"),
+    plotRow(3, "farm", { x: 0, y: 64, z: 30 }, "Dirk", { village: true, landId: 9 }),
+    plotRow(4, "farm", { x: -17, y: 64, z: 0 }, "Ayla"),
+  ];
+}
+
+test("villageLand: plots joined by 4 blocks to the home plot on the door, own and village, or sharing its land id", () => {
+  const plots = villageLand(villageRows(), "self", DIM, HOST_DOOR);
+  assert.deepEqual(plots.map((plot) => plot.regionId), [1, 2, 3]);
+  assert.deepEqual(plots.map((plot) => plot.landId), [1, 2, 9]);
+});
+
+test("villageLand: a village farm sharing exactly PLOT_CONTACT (4) blocks of side with the home plot is joined", () => {
+  const rows = [plotRow(1, "home", HOST_DOOR, "self"), plotRow(9, "farm", { x: 17, y: 64, z: 13 }, "Dirk", { village: true })];
+  assert.deepEqual(villageLand(rows, "self", DIM, HOST_DOOR).map((plot) => plot.regionId), [1, 9]);
+});
+
+test("villageLand: a village farm sharing 3 blocks of side with the home plot (one short of PLOT_CONTACT) is not joined", () => {
+  const rows = [plotRow(1, "home", HOST_DOOR, "self"), plotRow(9, "farm", { x: 17, y: 64, z: 14 }, "Dirk", { village: true })];
+  assert.deepEqual(villageLand(rows, "self", DIM, HOST_DOOR).map((plot) => plot.regionId), [1]);
+});
+
+test("villageLand: a village plot sharing the land id of a joined plot is joined without touching it", () => {
+  const rows = [plotRow(1, "home", HOST_DOOR, "self"), plotRow(9, "farm", { x: 0, y: 64, z: 60 }, "Dirk", { landId: 1, village: true })];
+  assert.deepEqual(villageLand(rows, "self", DIM, HOST_DOOR).map((plot) => plot.regionId), [1, 9]);
+});
+
+test("villageLand: no home plot on the door means no land", () => {
+  assert.deepEqual(villageLand(villageRows(), "self", DIM, { x: 500, y: 64, z: 500 }), []);
+});
+
+test("workedPlots: not moved and no village row, it is the own plots", () => {
+  const areas = villageRows().filter((area) => area.owner === "self");
+  assert.deepEqual(workedPlots(areas, "self", DIM, { door: HOST_DOOR }), ownPlots(areas, "self", DIM));
+});
+
+test("workedPlots: not moved, it is the own plots and the village plots", () => {
+  const plots = workedPlots(villageRows(), "self", DIM, { door: HOST_DOOR });
+  assert.deepEqual(plots.map((plot) => plot.regionId), [1, 2, 3]);
+});
+
+test("villageMembers: the distinct owners of the village homes and houses, never the bot nor a village farm's owner", () => {
+  const box: ProtectedArea = { ...plotRow(5, "home", { x: 27, y: 64, z: 0 }, "Nyx", { village: true }), plot: undefined };
+  const rows = [...villageRows(), plotRow(6, "home", { x: 21, y: 64, z: 8 }, "Dirk", { village: true }), plotRow(7, "farm", { x: 0, y: 64, z: 60 }, "Tom", { village: true }), box];
+  assert.deepEqual(villageMembers(rows, "self"), ["Dirk", "Nyx"]);
+});
+
+test("workedPlots: moved, it is the village land of the home door only", () => {
+  const areas = [...villageRows(), plotRow(5, "farm", { x: 0, y: 64, z: 100 }, "self")];
+  const plots = workedPlots(areas, "self", DIM, { door: HOST_DOOR, moved: true });
+  assert.deepEqual(plots.map((plot) => plot.regionId), [1, 2, 3]);
+});

@@ -73,6 +73,25 @@ export function withoutOwnPlots<Area extends Pick<ProtectedRegion, "owner" | "pl
   return areas.filter((area) => !isOwnPlot(area, self));
 }
 
+/**
+ * The areas for the bot named `self`, in three lists that hold each area once, order kept: its own plots (`isOwnPlot`), the
+ * village farm plots of the others (`isCommunity`: shared land it may farm), and the rest (the protected list).
+ */
+export function areasByHolder<Area extends Pick<ProtectedRegion, "owner" | "plot" | "peer" | "village">>(
+  areas: readonly Area[],
+  self: string | undefined,
+): { land: Area[]; community: Area[]; others: Area[] } {
+  const land: Area[] = [];
+  const community: Area[] = [];
+  const others: Area[] = [];
+  for (const area of areas) {
+    if (isOwnPlot(area, self)) land.push(area);
+    else if (isCommunity(area)) community.push(area);
+    else others.push(area);
+  }
+  return { land, community, others };
+}
+
 /** Past this many regions the lookup goes through a chunk-column index instead of walking the array. */
 export const REGION_INDEX_THRESHOLD = 16;
 

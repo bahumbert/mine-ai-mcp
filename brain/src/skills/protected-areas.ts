@@ -49,7 +49,7 @@ function ringSpots(origin: Position, ring: number): Position[] {
   return spots.sort((a, b) => Math.hypot(a.x - origin.x, a.z - origin.z) - Math.hypot(b.x - origin.x, b.z - origin.z));
 }
 
-export function noteArea(context: SkillContext, area: ProtectedArea): void {
+export function noteArea(context: Pick<SkillContext, "areas">, area: ProtectedArea): void {
   if (context.areas === undefined) return;
   const index = context.areas.findIndex((known) => known.regionId === area.regionId);
   if (index === -1) context.areas.push(area);

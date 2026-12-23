@@ -3,7 +3,8 @@ import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { PEN_SIZES, penState, planPen, type PenPlan } from "../building/pen.ts";
 import { isFree } from "../building/pen-site.ts";
-import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
+import { landOutOfReach } from "../land/plots.ts";
+import { villageLand } from "../village/land.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { KnownPen } from "../memory.ts";
@@ -319,7 +320,7 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
  */
 async function penOutOfReach(context: SkillContext, home: HomeRecord | null, status: BotSnapshot, named: string): Promise<string | null> {
   if (home === null || !sameDimension(home.dimension, status.dimension)) return homeOutOfReach(home, status, PEN_WORKS);
-  const land = homeLand(ownPlots(await context.runtime.protectedRegions(), context.self ?? "", status.dimension), home.door);
+  const land = villageLand(await context.runtime.protectedRegions(), context.self ?? "", status.dimension, home.door);
   if (land.length === 0) return homeOutOfReach(home, status, PEN_WORKS);
   return landOutOfReach(land, status, PEN_WORKS) === null ? null : `${named} goes by your home: go there (door ${placeText(home.door)})`;
 }

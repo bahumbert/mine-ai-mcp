@@ -107,6 +107,8 @@ export async function releaseAreaStep(context: SkillContext, regionId: number): 
     if (home !== undefined) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its home plot: release_area #${home.regionId}` };
     return { status: "failed", detail: await releaseRefusal(context, regions, regionId, area) };
   }
+  // A village row is another member's house or farm on the shared land: it stays protected whoever asks.
+  if (area?.village === true && !sameOwner(area.owner, context.self ?? "")) return { status: "failed", detail: `that is a house or farm of ${JSON.stringify(area.owner)} on your shared land: it stays protected` };
   return await releaseArea(context, regionId);
 }
 
