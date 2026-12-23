@@ -239,7 +239,7 @@ test("relations settings default", () => {
     obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
     temperament: { firstImpression: 0, sensitivity: 1, forgiveness: 5 },
     score: {
-      amounts: { tradeDone: 5, keptLate: 3, promiseBroken: -20, giftReceived: 15, requestHelped: 6, requestRefused: -3, requestIgnored: -5 }, repeat: { minutes: 30, share: 0.5 },
+      amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5 }, repeat: { minutes: 30, share: 0.5 },
       hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 },
       nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2,
     },

@@ -79,8 +79,8 @@ test("score creates a stranger at the first impression then applies the event", 
   const { book, saved } = makeBook();
   const friendly = new RelationBook({ save: async (m) => { saved.push(m); }, remove: async () => {}, now: () => t0, log: () => {}, scoring: { ...book.scoring, temperament: { ...book.scoring.temperament, firstImpression: 10 } } });
   const r = await friendly.score("Theo", { kind: "trade_done", why: "paid" });
-  assert.deepEqual([r.score, r.ledger.map((e) => e.delta), r.scoredAt], [15, [5], t0]);
-  assert.equal(friendly.get("theo")?.score, 15);
+  assert.deepEqual([r.score, r.ledger.map((e) => e.delta), r.scoredAt], [18, [8], t0]);
+  assert.equal(friendly.get("theo")?.score, 18);
   assert.equal(saved.length, 1);
 });
 
@@ -94,5 +94,5 @@ test("two scores on one partner are serialised", async () => {
   await Promise.all([a, b]);
   assert.equal(saved.length, 2);
   assert.deepEqual(book.get("Theo")?.ledger.map((e) => e.why), ["a", "b"]);
-  assert.equal(book.get("Theo")?.score, -15);
+  assert.equal(book.get("Theo")?.score, -12);
 });

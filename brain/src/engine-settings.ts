@@ -133,7 +133,7 @@ export const engineSettingsSchema = z.strictObject({
     /** The one-way score of each partner, -100..100: what moves it and by how much. */
     score: z.strictObject({
       amounts: z.strictObject({
-        tradeDone: scoreAmount(5), keptLate: scoreAmount(3), promiseBroken: scoreAmount(-20), giftReceived: scoreAmount(15),
+        tradeDone: scoreAmount(8), keptLate: scoreAmount(3), promiseBroken: scoreAmount(-20), giftReceived: scoreAmount(12),
         requestHelped: scoreAmount(6), requestRefused: scoreAmount(-3), requestIgnored: scoreAmount(-5),
       }).prefault({}),
       /** A hit, a kill and their settling: the score goes with the health taken, not with a count of hits. */
