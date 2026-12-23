@@ -42,7 +42,7 @@ export function riskParts({ chat, request }: RiskInput): PromptPart[] {
   const { message, relations } = chat;
   const fixed = (key: string, text: string): PromptPart => ({ key, maxLevel: 0, before: "\n\n", render: () => text });
   return [
-    ...situationParts(chat.snapshot, chat.activity, chat.places, chat.areas, chat.claims ?? [], namesToKeep(chat), chat.combatStance),
+    ...situationParts(chat.snapshot, chat.activity, chat.places, { areas: chat.areas, self: chat.persona.username, claims: chat.claims ?? [] }, namesToKeep(chat), chat.combatStance),
     fixed("relations", relations?.standing ?? ""),
     fixed("message", `${message.username} says: ${JSON.stringify(message.message)}\nWhat you would take on: ${JSON.stringify(request)}`),
   ];
