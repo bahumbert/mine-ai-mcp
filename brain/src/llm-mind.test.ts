@@ -12,9 +12,7 @@ import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
-import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
-import { ModelQueue } from "./model-queue.ts";
-import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
+import { hitSituation } from "./prompt-fixtures.ts";
 
 const signal = new AbortController().signal;
 
@@ -203,6 +201,54 @@ test("the work tier may end the objective: done, or given up with a reason", asy
   action.reply({ done: "Steve has his logs." }, { give_up: "I do not know how to build a tower." });
   assert.deepEqual(await mind.next(workInput("give Steve 5 oak_log"), signal), { kind: "done", summary: "Steve has his logs." });
   assert.deepEqual(await mind.next(workInput("build a tower"), signal), { kind: "give_up", reason: "I do not know how to build a tower." });
+});
+
+test("a hit answer's say is read trimmed, at most 200 characters, on a step, a done or a give_up; a blank one is no field", async () => {
+  const { action, mind } = scriptedMind();
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  action.reply(
+    { thought: "He hit first.", step: fight, say: "  Stay back, Bob.  " },
+    { done: "carry on", say: "x".repeat(250) },
+    { give_up: "No.", say: "Not now." },
+    { thought: "Quiet.", step: fight, say: "   " },
+  );
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "He hit first.", say: "Stay back, Bob." });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "done", summary: "carry on", say: "x".repeat(200) });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "give_up", reason: "No.", say: "Not now." });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "Quiet." });
+});
+
+test("a hit answer's say counts code points, a null say is no field, and a later call of the hit's work keeps no say", async () => {
+  const { action, mind } = scriptedMind();
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  const later = workInput("answer Bob", { situation: { ...hitSituation("Bob", null, []), deciding: false } });
+  action.reply(
+    { done: "carry on", say: "\u{1F600}".repeat(201) },
+    { thought: "Quiet.", step: fight, say: null },
+    { thought: "Later.", step: fight, say: "Stay back, Bob." },
+  );
+  assert.deepEqual(await mind.next(hit, signal), { kind: "done", summary: "carry on", say: "\u{1F600}".repeat(200) });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "Quiet." });
+  assert.deepEqual(await mind.next(later, signal), { kind: "step", step: fight, thought: "Later." });
+});
+
+test("a say is read for a hit only: on an ordinary objective the work reply's say is no field of the decision", async () => {
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Logs first.", step: { skill: "collect_block", block: "oak_log", count: 5 }, say: "On it." });
+  assert.deepEqual(await mind.next(workInput("give Steve 5 oak_log"), signal), {
+    kind: "step",
+    step: { skill: "collect_block", block: "oak_log", count: 5 },
+    thought: "Logs first.",
+  });
+});
+
+test("a say is read for a hit only: a deciding night's work reply keeps no say either", async () => {
+  const { action, mind } = scriptedMind();
+  const night = { ...hitSituation("Bob", null, []), info: { kind: "night" as const, cause: "Night", raisedAt: 0 } };
+  action.reply({ done: "carry on", say: "Going home now." });
+  assert.deepEqual(await mind.next(workInput("night has fallen", { situation: night }), signal), { kind: "done", summary: "carry on" });
 });
 
 test("a step with fields its skill does not have is sent back naming the fields the skill does accept", async () => {

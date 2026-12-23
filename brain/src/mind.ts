@@ -335,16 +335,34 @@ export interface WorkInput {
   readonly sentBackSteps?: Set<string>;
 }
 
-/** The work tier's answer: the next step, or the objective is over. */
+/**
+ * The work tier's answer: the next step, or the objective is over. `say` is one chat line, only on a hit situation's
+ * answer (spec 2026-12-23-relation-score-range D5); absent otherwise.
+ */
 export type WorkDecision =
-  | { readonly kind: "step"; readonly step: Step; readonly thought: string }
-  | { readonly kind: "done"; readonly summary: string }
+  | { readonly kind: "step"; readonly step: Step; readonly thought: string; readonly say?: string }
+  | { readonly kind: "done"; readonly summary: string; readonly say?: string }
   /** Impossible, unclear, or it does not know how: the character says why. */
-  | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
+  | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true; readonly say?: string };
 
 /** How an objective ended; `searched`: its explores for one target found nothing `maxFruitlessExplores` times (spec 2026-12-16-l6-explore-enough D2). */
 export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies" | "searched";
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
+
+/**
+ * A hit answer's chat line (spec 2026-12-23-relation-score-range D5): kept only on a deciding hit situation, trimmed, at
+ * most 200 characters; undefined when it is not text or is blank.
+ */
+export function hitSay(say: unknown, input: WorkInput): string | undefined {
+  if (input.situation?.info.kind !== "hit" || !input.situation.deciding || typeof say !== "string") return undefined;
+  const line = Array.from(say.trim()).slice(0, 200).join("");
+  return line === "" ? undefined : line;
+}
+
+/** The decision with its `say` added when there is one: a decision without a line has no `say` key at all. */
+export function withSay(decision: WorkDecision, say: string | undefined): WorkDecision {
+  return say === undefined ? decision : { ...decision, say };
+}
 
 /** The same sentence once case, punctuation and spacing are set aside. */
 export function sameWords(a: string, b: string): boolean {

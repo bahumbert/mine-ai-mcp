@@ -377,3 +377,67 @@ test("a planned fight back waits for a model call after a night answer above it:
     assert.equal(h.runtime.submitted.some((call) => call.tool === "fight_player"), false);
   } finally { await h.stop(); }
 });
+
+// A hit answer's `say` (spec 2026-12-23-relation-score-range D5): spoken once when the answer is accepted.
+const SAY_BOB = "Stay back, Bob.";
+const hitDecided = (h: ReturnType<typeof setup>) => h.situations().some((event) => event.event === "decided" && event.situation === "hit");
+
+// One row per accepted answer: the line is spoken once, and only that line (the fight back row needs the fight's evidence).
+const SAY_ROWS = [
+  { answer: "fight back", reply: { ...FIGHT_BOB, say: SAY_BOB }, line: SAY_BOB, fightBack: true },
+  { answer: "carry on", reply: { ...CARRY, say: "Leave it, Bob." }, line: "Leave it, Bob.", fightBack: false },
+] as const;
+for (const row of SAY_ROWS) test(`a hit answer's say is spoken once, when the ${row.answer} answer is accepted`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  if (row.fightBack) fightBackEvidence(h);
+  h.action.reply(FETCH, row.reply, HOME);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 });
+    await reaches(clock, () => hitDecided(h));
+    await flush();
+    assert.deepEqual(h.runtime.said, [row.line]);
+  } finally { await h.stop(); }
+});
+
+test("a night answer's say speaks nothing: only a hit's answer may warn", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  // The ordinary objective's first pick (FETCH, collect_block) takes the first reply; the night question, raised below
+  // while day still shows (no night at start), takes the second: a carry on that carries a say.
+  h.action.reply(FETCH, { ...CARRY, say: "Going home now." });
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
+    h.agent["situations"].raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => h.situations().some((event) => event.event === "decided" && event.situation === "night"));
+    await flush();
+    assert.deepEqual(h.runtime.said, []);
+  } finally { await h.stop(); }
+});
+
+test("a hit answer whose decision a death drops speaks nothing", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.hold()();
+  const release = h.hold();
+  h.action.reply(FETCH, { ...FIGHT_BOB, say: SAY_BOB }, CARRY);
+  try {
+    await h.start();
+    h.runtime.hurtEvents.push({ attacker: "Bob", direct: null, kind: "player_attack", near: [], at: 1 });
+    await reaches(clock, () => h.action.requests.length === 2);
+    await h.sample({ health: 0 });
+    release();
+    await flush();
+    assert.equal(hitDecided(h), false, "the death dropped the hit's decision before its answer came");
+    assert.deepEqual(h.runtime.said, []);
+  } finally { await h.stop(); }
+});

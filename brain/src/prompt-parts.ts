@@ -407,7 +407,9 @@ function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): strin
   const notListed = situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`;
   const { refused } = situation;
   const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${refused.reason}. Choose one of the options listed above.`;
-  return `- What you can do now (your choice): ${forms}.${notListed}${stop}${askedAgain}`;
+  // A deciding hit may add one chat line (spec 2026-12-23-relation-score-range D5); a later call of it cannot speak one.
+  const say = situation.info.kind === "hit" && situation.deciding ? ` You may add "say": one short chat line, spoken now.` : "";
+  return `- What you can do now (your choice): ${forms}.${notListed}${stop}${askedAgain}${say}`;
 }
 
 /**

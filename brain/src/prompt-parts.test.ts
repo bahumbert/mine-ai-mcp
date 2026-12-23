@@ -10,8 +10,8 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { area, chatP50, chatWorst, goalP50, goalWorst, hints, hitSituation, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
@@ -647,6 +647,21 @@ test("a withheld dig's reason is on the options line at both shrink levels, befo
   assert.ok(withheld.view.hidden.includes(`${SHELTER_OPTION_LABEL}: ${reason}`));
 });
 
+test("a hit's options line says the model may add a say line; no other situation's line and no ordinary work prompt says it", () => {
+  const sayLine = 'You may add "say": one short chat line, spoken now.';
+  for (const level of [0, 1]) {
+    const hitOptions = situationEventPart(hitSituation("Bob", null, [])).render(level).split("\n").find((line) => line.startsWith("- What you can do now"))!;
+    assert.ok(hitOptions.endsWith(` ${sayLine}`), `level ${level}: ${hitOptions}`);
+    assert.doesNotMatch(situationEventPart(nightSituation()).render(level), /You may add "say"/u);
+  }
+  for (const part of workParts(workP50())) assert.doesNotMatch(part.render(0), /You may add "say"/u, part.key);
+});
+
+test("a later call of a hit's work offers no say sentence: its line would be spoken by no one", () => {
+  const later = { ...hitSituation("Bob", null, []), deciding: false };
+  for (const level of [0, 1]) assert.doesNotMatch(situationEventPart(later).render(level), /You may add "say"/u, `level ${level}`);
+});
+
 test("worst situation keeps all four options for the budget ledger", () => {
   const options = situationWorst().view.options;
   assert.equal(options[0]?.form, '{"done":"carry on"}');
@@ -738,7 +753,7 @@ test("a hit at level 1 keeps who hit, the hostiles beside and the relation line;
   const event = '- Event: Bob hit you. Running now: get_items for "gather the iron".';
   const rest = [
     "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 17/20; food 20/20, no food carried; your own goal",
-    '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; fight back: {"skill":"fight_player","player":"Bob"}. Any other answer stops the running step at a safe place first.',
+    '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; fight back: {"skill":"fight_player","player":"Bob"}. Any other answer stops the running step at a safe place first. You may add "say": one short chat line, spoken now.',
   ];
   const part = situationEventPart(bobHit());
   assert.equal(part.render(0), [event, "- Facts: Bob hit you (player_attack); a zombie was beside you; your health 17/20; You and Bob: 40, you like Bob.; you are fighting: Bob", ...rest].join("\n"));

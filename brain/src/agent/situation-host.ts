@@ -372,19 +372,23 @@ export class SituationDecisions implements SituationHost {
     return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && topWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
   }
 
+  /** A hit answer's chat line, spoken once when accepted (spec D5); no other situation speaks. */
+  private speakAnswer(answer: WorkDecision): void { if (answer.say !== undefined) this.host.speak(answer.say); }
+
   private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
     if (pending.info.kind === "bedtime") {
       const snapshot = await this.readStatus();
       if (!this.isCurrent(pending) || pending.controller.signal.aborted) return;
       if (!this.validBedtime(pending, snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
     }
-    if (answer.kind !== "step") { this.decided(pending, "carried on", '{"done":"carry on"}'); if (pending.info.kind === "bedtime") this.ended(pending.info, "carried on"); return; }
+    if (answer.kind !== "step") { this.speakAnswer(answer); this.decided(pending, "carried on", '{"done":"carry on"}'); if (pending.info.kind === "bedtime") this.ended(pending.info, "carried on"); return; }
     if (topWork(this.host.stack) !== pending.ordinary) {
       this.ended(pending.info, "the work changed");
       this.tell(pending, "the work changed");
       return;
     }
     const offered = pending.input.situation!.view.options.map(({ form }) => form);
+    this.speakAnswer(answer);
     this.decided(pending, describeStep(answer.step), chosenOfferedForm(offered, answer.step));
     // A pick of go back while its trip runs keeps that step: it is neither stopped nor begun again (its walk would be lost).
     // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept).

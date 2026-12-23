@@ -28,6 +28,8 @@ export interface DecisionsHost {
   stopWorkCall?(reason: Error): void;
   journal(event: BrainEvent): void;
   narrate(order: Work, line: string): void;
+  /** Speaks one chat line now: a hit answer's `say` (spec 2026-12-23-relation-score-range D5). */
+  speak(line: string): void;
   /** The combat stance's view of the snapshot given; absent when the host has no stance. */
   combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
   /** Whether a trip to this pile was tried from here with the same things carried (`FailedSteps.pileTried`): the respawn menu hides the offer then. */
