@@ -92,7 +92,7 @@ const sociabilitySchema = z.number().min(0).max(1);
 /** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
 const temperamentSchema = z.strictObject({
   /** The score of someone new, and what a score drifts back to. */
-  firstImpression: z.number().int().min(-30).max(30).default(0),
+  firstImpression: z.number().int().min(-100).max(100).default(0),
   /** Multiplies the amount of every score event. */
   sensitivity: z.number().min(0.2).max(3).default(1),
   /** Score points per hour the score drifts back towards the first impression. */

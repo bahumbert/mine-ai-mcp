@@ -16,7 +16,7 @@ test("the fixed values are the ones every character ran on", () => {
     relations: {
       enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3,
       tradeReach: 32, seekReach: 64,
-      obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
+      obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
       score: {
         amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 },
         nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2, hurtDebounceSeconds: 60,
@@ -59,11 +59,14 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ relations: { tradeReach: 256 } }), true);
   assert.equal(ok({ relations: { tradeReach: 0 } }), false);
   assert.equal(ok({ relations: { tradeReach: 257 } }), false);
-  assert.equal(ok({ relations: { obey: { halfAt: -101 } } }), false);
-  assert.equal(ok({ relations: { obey: { spread: 0.5 } } }), false);
+  assert.equal(ok({ relations: { obey: { zeroAt: -101 } } }), false);
+  assert.equal(ok({ relations: { obey: { zeroAt: 0 } } }), false);
+  assert.equal(ok({ relations: { obey: { chanceAtZero: 1.5 } } }), false);
+  assert.equal(ok({ relations: { obey: { fullAt: 0 } } }), false);
+  assert.equal(ok({ relations: { obey: { halfAt: -4 } } }), false, "halfAt is removed");
   assert.equal(ok({ relations: { obey: { moodMinutes: 0.1 } } }), false);
   assert.equal(ok({ relations: { obey: { rerollOnChange: 0 } } }), false);
-  assert.equal(ok({ relations: { obey: { halfAt: -20, spread: 6, moodMinutes: 1, rerollOnChange: 5 } } }), true);
+  assert.equal(ok({ relations: { obey: { zeroAt: -20, chanceAtZero: 0.5, fullAt: 50, moodMinutes: 1, rerollOnChange: 5 } } }), true);
   assert.equal(ok({ chat: { burstMaxLines: 3 } }), true);
   assert.equal(ok({ chat: { burstMaxLines: 0 } }), false);
   assert.equal(ok({ chat: { burstMaxChars: 10 } }), false);

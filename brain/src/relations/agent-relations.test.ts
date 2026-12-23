@@ -9,6 +9,8 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import { AgentRelations, type AgentRelationsDeps } from "./agent-relations.ts";
 import { EARLIER_GAIN_MS, EARLIER_GIVE_MS } from "./earlier.ts";
 import { obeyChance } from "./obey.ts";
+
+const OBEY_CURVE = { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100 };
 import { TradeBoard } from "./board.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { newRelation, withTrade } from "./record.ts";
@@ -560,7 +562,7 @@ function relationsRating(timers: FakeClock, score: number, rolls: number[], over
 mockedTest("the chat block tells the model it does not feel like obeying when the roll says no, and not when it says yes", (timers) => {
   const no = relationsRating(timers,-15, [0.99]);
   assert.match(no.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, MOOD_LINE);
-  assert.deepEqual(no.relations.obeys("Bruno"), { obeys: false, chance: obeyChance(-15, -4, 4), score: -15 });
+  assert.deepEqual(no.relations.obeys("Bruno"), { obeys: false, chance: obeyChance(-15, OBEY_CURVE), score: -15 });
   const yes = relationsRating(timers,-15, [0]);
   assert.doesNotMatch(yes.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, /don't feel like/u);
   assert.equal(yes.relations.obeys("Bruno")?.obeys, true);
@@ -602,7 +604,7 @@ mockedTest("a name the persona lists in authority is never rolled, whatever its 
   assert.equal(draws, 0, "no roll was drawn for a listed name");
   assert.equal(h.relations.rating("Server"), -15, "the score is kept as it is");
   assert.match(h.relations.chatBlock("Steve", [], around({ Steve: 1 })).block, /You don't feel like doing what Steve asks right now \(you rate them 0\)\./u);
-  assert.deepEqual(h.relations.obeys("Steve"), { obeys: false, chance: obeyChance(0, -4, 4), score: 0 });
+  assert.deepEqual(h.relations.obeys("Steve"), { obeys: false, chance: obeyChance(0, OBEY_CURVE), score: 0 });
   assert.equal(draws, 1, "a stranger is rolled once");
 });
 

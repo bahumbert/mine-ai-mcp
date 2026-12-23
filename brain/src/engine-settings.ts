@@ -119,12 +119,14 @@ export const engineSettingsSchema = z.strictObject({
     tradeReach: z.number().int().min(1).max(256).default(32),
     /** A trade partner is sought (drawn, planned, walked to or called) when seen and at most this many blocks away (Manhattan): the Localized Chat talk range, so a partner who hears the bot counts. The hand-over terms keep `tradeReach`. */
     seekReach: z.number().int().min(1).max(256).default(64),
-    /** Whether an order is taken is a roll on the speaker's score (owner 2026-10-31): the chance is logistic, 50 % at `halfAt`; a name in the persona's `authority` is not rolled. */
+    /** Whether an order is taken is a roll on the speaker's score (owner 2026-10-31): the chance is 0 at `zeroAt`, `chanceAtZero` at 0 and 100 % at `fullAt`, in straight lines; a name in the persona's `authority` is not rolled. */
     obey: z.strictObject({
-      /** The score with a 50 % chance of taking an order. */
-      halfAt: z.number().int().min(-100).max(100).default(-4),
-      /** How gentle the slope is: larger is flatter. */
-      spread: z.number().min(1).max(50).default(4),
+      /** The score at which the chance of taking an order is 0 (-100..-1); the chance rises in a straight line from there to 0. */
+      zeroAt: z.number().int().min(-100).max(-1).default(-60),
+      /** The chance (0..1) of taking an order at score 0. */
+      chanceAtZero: z.number().min(0).max(1).default(0.7),
+      /** The score at which the chance reaches 100 % (1..100); it stays at 100 % above it. */
+      fullAt: z.number().int().min(1).max(100).default(100),
       /** Minutes one roll holds for a speaker. */
       moodMinutes: z.number().min(0.5).max(120).default(5),
       /** A score move of at least this many points since the roll rolls again. */

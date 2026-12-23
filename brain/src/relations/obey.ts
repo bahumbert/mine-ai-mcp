@@ -14,9 +14,19 @@ interface Stored extends ObeyMood {
   readonly rolledAt: number;
 }
 
-/** The chance (0..1) that an order is taken: logistic in the score, 50 % at `halfAt`, gentler as `spread` grows. */
-export function obeyChance(score: number, halfAt: number, spread: number): number {
-  return 1 / (1 + Math.exp((halfAt - score) / spread));
+/** The chance (0..1) that an order is taken: three straight lines through 0 at `zeroAt`, `chanceAtZero` at 0 and 1 at `fullAt`. */
+export function obeyChance(score: number, curve: ObeyCurve): number {
+  const { zeroAt, chanceAtZero, fullAt } = curve;
+  const below = Math.min(1, Math.max(0, (score - zeroAt) / -zeroAt));
+  const above = Math.min(1, Math.max(0, score / fullAt));
+  return chanceAtZero * below + (1 - chanceAtZero) * above;
+}
+
+/** The three points of the chance curve (`relations.obey`). */
+export interface ObeyCurve {
+  readonly zeroAt: number;
+  readonly chanceAtZero: number;
+  readonly fullAt: number;
 }
 
 /** The roll of each speaker, kept in memory: repeating a request inside the window does not roll again. */
@@ -27,10 +37,10 @@ export class ObeyMoods {
 
   /** The stored roll while it is young and the score has not moved far, else a new roll with `random`. */
   moodOf(speaker: string, score: number, now: number, random: () => number): ObeyMood {
-    const { halfAt, spread, moodMinutes, rerollOnChange } = this.settings;
+    const { moodMinutes, rerollOnChange } = this.settings;
     const kept = this.moods.get(speaker.toLowerCase());
     if (kept !== undefined && now - kept.rolledAt < moodMinutes * 60_000 && Math.abs(score - kept.score) < rerollOnChange) return plain(kept);
-    const chance = obeyChance(score, halfAt, spread);
+    const chance = obeyChance(score, this.settings);
     const rolled = { obeys: random() < chance, chance, score, rolledAt: now };
     this.moods.set(speaker.toLowerCase(), rolled);
     return plain(rolled);

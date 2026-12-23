@@ -236,7 +236,7 @@ test("relations settings default", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {
     enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64,
-    obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
+    obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
     temperament: { firstImpression: 0, sensitivity: 1, forgiveness: 5 },
     score: {
       amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 },
@@ -251,9 +251,10 @@ test("temperament is bounded", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const ok = (relations: object) => personaSchema.safeParse({ ...base, settings: { relations } }).success;
   assert.equal(ok({ temperament: { sensitivity: 0.1 } }), false);
-  assert.equal(ok({ temperament: { firstImpression: 31 } }), false);
+  assert.equal(ok({ temperament: { firstImpression: 101 } }), false);
+  assert.equal(ok({ temperament: { firstImpression: -101 } }), false);
   assert.equal(ok({ temperament: { forgiveness: 51 } }), false);
-  assert.equal(ok({ temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } }), true);
+  assert.equal(ok({ temperament: { firstImpression: -100, sensitivity: 3, forgiveness: 0 } }), true);
 });
 
 const BOLDNESS_VALUES = ["cautious", "steady", "bold"];
@@ -362,7 +363,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 60);
+  assert.equal(paths.length, 61);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {

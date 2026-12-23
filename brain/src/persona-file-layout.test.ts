@@ -91,8 +91,8 @@ test("the bounds hold at the top level", () => {
     [{ lightBlock: "" }, "lightBlock"],
     [{ lightBlock: "lantern" }, "lightBlock"],
     [{ trusted: Array.from({ length: 17 }, (_, index) => `Name${index % 10}`) }, "trusted"],
-    [{ temperament: { firstImpression: 31 } }, "temperament"],
-    [{ temperament: { firstImpression: -31 } }, "temperament"],
+    [{ temperament: { firstImpression: 101 } }, "temperament"],
+    [{ temperament: { firstImpression: -101 } }, "temperament"],
     [{ temperament: { forgiveness: 51 } }, "temperament"],
     [{ temperament: { forgiveness: -1 } }, "temperament"],
   ];
@@ -111,8 +111,10 @@ test("the bounds include their edges at the top level", () => {
   assert.equal(personaSchema.safeParse({ ...base, authority: sixteen, trusted: sixteen }).success, true, "16 trusted names (all in authority) parse");
   const seventeen = Array.from({ length: 17 }, (_, index) => `Name${index % 10}`);
   assert.equal(personaSchema.safeParse({ ...base, trusted: seventeen }).error?.issues[0]?.code, "too_big", "17 trusted names fail the bound first, not the custom refusal");
-  const edges = { firstImpression: 30, sensitivity: 0.2, forgiveness: 50 };
-  assert.equal(personaSchema.safeParse({ ...base, temperament: edges }).success, true, "temperament edges parse");
+  for (const firstImpression of [-100, 100]) {
+    const edges = { firstImpression, sensitivity: 0.2, forgiveness: 50 };
+    assert.equal(personaSchema.safeParse({ ...base, temperament: edges }).success, true, `temperament edges parse at firstImpression ${firstImpression}`);
+  }
 });
 
 test("a flat value and an old value of another key mix", () => {
