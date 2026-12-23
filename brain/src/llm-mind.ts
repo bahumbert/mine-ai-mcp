@@ -419,7 +419,7 @@ export function personaPrompt(persona: Persona): string {
   const style = liking === undefined ? "" : `\nYou like building in the ${liking.family} way: ${liking.description}\nChoose what suits the request; you may build any house you know.`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
   const trust = describeTrust(persona);
-  return `You are ${persona.displayName}, a character living in a Minecraft world, playing as ${persona.username}.
+  return `You are ${persona.username}, a character living in a Minecraft world.
 ${persona.description}${traits}${preferences}
 How you talk: ${persona.voice}
 ${STANCE_GUIDE[persona.stance]}${style}
