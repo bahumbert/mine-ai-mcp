@@ -13,7 +13,7 @@ export { describeStack, realStackDeps, type BotStatus, type ChildRunner, type Ru
 
 /** An empty stack in phase `starting`, so the control server can answer `/status` while `bringUpStack` runs. */
 export function createStack(settings: Settings, manifest: Manifest, children: ChildRunner, root: string, deps: StackDeps = realStackDeps(() => {}, root)): StackState {
-  return { settings, manifest, children, root, deps, settingsFound: deps.settingsFileExists(), phase: "starting", problem: null, bots: new Map(), ollama: null, server: null, serverTarget: null, bringUp: null, stopping: null, botQueue: Promise.resolve(), listenerJoined: null, chatCommands: null };
+  return { settings, manifest, children, root, deps, settingsFound: deps.settingsFileExists(), phase: "starting", problem: null, bots: new Map(), ollama: null, server: null, serverTarget: null, bringUp: null, stopping: null, botQueue: Promise.resolve(), listenerJoined: null, brain: null, brainEnding: Promise.resolve(), brainExits: [], chatCommands: null };
 }
 
 /** Starts what the settings ask for. A service that cannot start ends the start with `state.problem` set and nothing left running. */

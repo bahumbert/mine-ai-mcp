@@ -7,6 +7,7 @@ import { appRoot } from "./paths.ts";
 import { probeServer } from "./install/probe.ts";
 import { ollamaExeFor } from "./install/ollama.ts";
 import { applyPaperSettings, loadPaperSettings } from "./install/paper-settings.ts";
+import type { BrainProcess } from "./stack-brain.ts";
 import type { Manifest } from "./manifest.ts";
 import { freePort } from "./ports.ts";
 import { listProcesses, type ProcessLister } from "./process-list.ts";
@@ -75,6 +76,8 @@ export interface RunningBot {
   readonly username: string;
   hostPort: number;
   status: BotStatus;
+  /** The persona file the brain reads the bot from; set when the bot starts (`stack-brain.ts` `addToBrain` needs it). */
+  personaPath?: string;
 }
 
 /** `failed`: a service could not start (`problem` says which) and nothing runs; the launcher stays up until the console has shown it. */
@@ -105,6 +108,12 @@ export interface StackState {
   botQueue: Promise<unknown>;
   /** The name our chat listener is logged in with while it is joined, else null; the brains must not answer it (`writeOtherAgents`). */
   listenerJoined: string | null;
+  /** The brain process that plays every bot of the stack while it runs (`stack-brain.ts`); null when none runs. */
+  brain: BrainProcess | null;
+  /** The last brain stop: the next brain start waits for its child to end. Resolved when no stop is pending. */
+  brainEnding: Promise<unknown>;
+  /** The monotonic time of each brain end nobody asked for (a crash), for the restart limit (`manifest.brain.restartMax`). */
+  brainExits: number[];
   /** The chat command sources while they run (started when the stack is `running`, stopped first by `stopStack`). */
   chatCommands: ChatCommandsHandle | null;
   /** Called with every line the local Minecraft server prints; the chat command console source sets it. */

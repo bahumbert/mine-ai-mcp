@@ -45,6 +45,11 @@ export const manifestSchema = z.strictObject({
   }),
   brainEnv: z.record(z.string(), z.string()),
   brainModelSlots: positiveInt,
+  /**
+   * The one brain process of the launcher's bots (spec 2026-12-23 D1-D4): seconds between two adds at a start, and how
+   * often the brain may be restarted after a crash (`restartMax` times in `restartWindowMs`).
+   */
+  brain: z.strictObject({ startGapS: positiveInt, restartMax: positiveInt, restartWindowMs: positiveInt }),
   bun: downloadSha256,
   defaultBots: z.array(z.string().min(1)),
   waits: z.strictObject({
@@ -56,6 +61,8 @@ export const manifestSchema = z.strictObject({
     // The longest a model download may send nothing: Bun ends a fetch silent for 360 s with a raw TimeoutError, so the
     // pull turns that limit off and uses this bound, which says what happened and leaves the resume to the next run.
     modelPullIdleMs: positiveInt,
+    // The longest a brain takes to answer an `add` (its model and its host connection) before the launcher gives the bot up.
+    brainAddMs: positiveInt,
   }),
   release: z.strictObject({ latestUrl: httpsUrl }),
   /** `reserveBytes` stays free on each drive a step downloads to, counted once per drive (spec 2026-11-06 D1). */
