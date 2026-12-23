@@ -52,7 +52,7 @@ function globFault(glob: string): string | undefined {
 }
 
 /** The matcher of one well-formed glob. */
-function globMatcher(glob: string): RegExp {
+export function globMatcher(glob: string): RegExp {
   const source = glob
     .replace(/\./gu, "\\.")
     .replace(/\*\*\/|\*\*|\*/gu, (star) => (star === "**/" ? "(?:.*/)?" : star === "**" ? ".*" : "[^/]*"));
@@ -66,7 +66,7 @@ interface Declarations {
 }
 
 /** The declarations of every source file; a malformed line contributes none of its globs. */
-function declarationsIn(sources: ReadonlyMap<string, string>): Declarations {
+export function declarationsIn(sources: ReadonlyMap<string, string>): Declarations {
   const globs = new Map<string, string[]>();
   const malformed: MalformedDeclaration[] = [];
   for (const [file, source] of sources) {

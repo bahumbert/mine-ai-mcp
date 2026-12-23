@@ -102,7 +102,7 @@ test("preload rejects before loading tests and an override permits them", () => 
 // The preload runs from a fixture tree in tmpdir() (tmpfs under WSL via scripts/test-tmpfs.ts), not the checkout:
 // the checkout's disk (9p on /mnt/c) is not the subject (test-writing T3). The inputs are the real sizes, so the hash
 // reads what a run reads. Analysis: .agent/reports/2026-12-02-modules-guard-overhead-analysis.md.
-test("guard preload fresh-process overhead averages under 30 ms", () => {
+test("guard preload fresh-process overhead adds under 30 ms of CPU", () => {
   const root = fixture();
   copyFileSync(join(import.meta.dir, "..", "package.json"), join(root, "package.json"));
   copyFileSync(join(import.meta.dir, "..", "bun.lock"), join(root, "bun.lock"));
@@ -117,17 +117,19 @@ test("guard preload fresh-process overhead averages under 30 ms", () => {
   writeFileSync(empty, "export {};\n");
   writeFileSync(join(root, "case.test.ts"), 'import { test } from "bun:test"; test("fixture", () => {});');
   const options = { cwd: root, env: { ...process.env, RUN_GUARD_OVERRIDE: "" }, stdout: "ignore", stderr: "ignore" } as const;
-  const times = [0, 0];
+  // CPU time of each child, not wall time: time a child spends waiting (a sleep, a lock, a full run queue) is not
+  // the guard's work. CPU time still rises on a loaded machine: measured mean CPU deltas on core 12 under a
+  // 1-minute load of 35 on 24 cores were 4.1, 3.5 and 23.8 ms.
+  const cpuMs = [0, 0];
   for (let i = 0; i < 20; i++) {
     for (const index of i % 2 === 0 ? [0, 1] : [1, 0]) {
-      const start = performance.now();
       const child = Bun.spawnSync(["bun", "test", "--preload", index === 0 ? empty : preload, "case.test.ts"], options);
-      times[index]! += performance.now() - start;
+      cpuMs[index]! += Number(child.resourceUsage!.cpuTime.total) / 1000;
       expect(child.exitCode).toBe(0);
     }
   }
-  const delta = (times[1]! - times[0]!) / 20;
-  console.log(`modules guard fresh-process mean delta: ${delta.toFixed(2)} ms`);
+  const delta = (cpuMs[1]! - cpuMs[0]!) / 20;
+  console.log(`modules guard fresh-process mean CPU delta: ${delta.toFixed(2)} ms`);
   expect(delta).toBeLessThan(30);
   // Control: the copied preload really is the guard. A pass where the guard never ran proves nothing.
   unstampModules(root);

@@ -5,13 +5,13 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import mineflayer from "mineflayer";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import { SqlBotData } from "../bot-data/index.js";
+import { SignMemory, SqlBotData } from "../bot-data/index.js";
 import { tmpfsDirectory } from "../test-support/bot-data.js";
+import { answeredWhileClockMoves } from "../test-support/answered-while-clock-moves.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { plugin as toolPlugin } from "mineflayer-tool";
 import { createFakeBot, createFakeClock, type FakeBotOptions } from "../test-support/fake-bot/index.js";
@@ -104,22 +104,6 @@ function connectedBot(t: TestContext, slots: FakeBotOptions["slots"] = {}) {
     return bot;
   });
   return { bot, clock };
-}
-
-/** A route answering over a real socket gets this much real time (the fake server's own echo comes in the first clock step). */
-const ROUTE_ANSWER_REAL_MS = 5_000;
-
-/** The HTTP exchange runs on real sockets and the server's echo on the fake clock: move the clock 100 ms, give the sockets a real turn, until the answer is in. */
-async function answeredWhileClockMoves<T>(clock: { advance(ms: number): Promise<void> }, pending: Promise<T>): Promise<T> {
-  let settled = false;
-  void pending.then(() => void (settled = true), () => void (settled = true));
-  const deadline = performance.now() + ROUTE_ANSWER_REAL_MS;
-  while (!settled && performance.now() < deadline) {
-    await clock.advance(100);
-    await nextTurn();
-  }
-  assert.ok(settled, `the route did not answer within ${ROUTE_ANSWER_REAL_MS} ms of real time`);
-  return pending;
 }
 
 function failures(error: unknown): unknown[] {
@@ -289,7 +273,11 @@ test("sign flags reach the runtime: a host with --claim-radius 2 claims a 5-wide
   });
   await using _host = await startRuntimeHost(source, options);
   await clock.advance(50);
-  const claim = readSignClaims(bot)?.others("overworld")[0];
+  // The claim is in the memory once the store's thread has answered the load the scan asked for.
+  const claims = readSignClaims(bot);
+  assert.ok(claims instanceof SignMemory);
+  await claims.settled();
+  const claim = claims.others("overworld")[0];
   assert.deepEqual([claim?.min, claim?.max], [{ x: -1, y: -1, z: -3 }, { x: 3, y: 3, z: 1 }]);
 });
 

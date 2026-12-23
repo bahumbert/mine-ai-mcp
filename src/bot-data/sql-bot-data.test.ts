@@ -422,7 +422,10 @@ test("a held commit does not hold this thread", async (t) => {
   const marks: string[] = [];
   flag[0] = 1;
   setTimeout(async () => {
-    marks.push(`timer ${await waitAsync(flag, 1, 0, 10_000).value}`);
+    await waitAsync(flag, 1, 0, 10_000).value;
+    // The timer may run before or after the commit reaches the hold: the commit sets word 1 before it waits on word 0,
+    // and only this callback clears word 0, so both words at 1 mean the commit has not been released (or `maxMs` ran out).
+    marks.push(Atomics.load(flag, 1) === 1 && Atomics.load(flag, 0) === 1 ? "timer in hold" : "timer outside hold");
     Atomics.store(flag, 0, 0);
     Atomics.notify(flag, 0);
   }, 0);
@@ -430,7 +433,7 @@ test("a held commit does not hold this thread", async (t) => {
     sql: "INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z) VALUES ('b', 'held', '', '2026-12-21T00:00:00Z', 'overworld', 0, 0, 0)",
     parameters: [],
   }).then(() => marks.push("committed"));
-  assert.deepEqual(marks, ["timer ok", "committed"]);
+  assert.deepEqual(marks, ["timer in hold", "committed"]);
 });
 
 test("a fresh database has the sky column on frontier_chunk_materials", (t) => {

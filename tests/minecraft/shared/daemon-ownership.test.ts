@@ -15,8 +15,8 @@ import { daemonListens, exchange } from "./daemon-client.ts";
 import { startDaemon, type Daemon, type DaemonOptions } from "./daemon.ts";
 import { FakeFactory } from "./fake-servers.ts";
 import { acquireDaemonOwnership, assertDaemonOwnership, type DaemonOwnership, type OwnershipPorts } from "./daemon-ownership.ts";
+import { daemonLockPath } from "./daemon-launch.ts";
 import { serveSocket, type SocketHandlers } from "./daemon-socket.ts";
-import { settlesWithin } from "./settles-within.ts";
 
 const handlers: SocketHandlers = { submit: () => { throw new Error("no submission"); }, status: () => "ok", requestStop: () => {}, isStopping: () => false, touch: () => {} };
 
@@ -237,6 +237,10 @@ test("a disappeared parent releases the guardian's real lock through pipe EOF", 
     const exited = once(parent, "exit");
     parent.stdin.end();
     await exited;
+    // wall bound: flock release measured 1 to 34 ms (tsp-cores, 2026-12-22); the 10 s only ends a hang.
+    const lockProbe = spawn("flock", ["-w", "10", daemonLockPath(path), "true"]);
+    const [lockCode] = await once(lockProbe, "exit");
+    assert.equal(lockCode, 0, "pipe EOF released the guardian's lock");
     const next = await acquireDaemonOwnership(path);
     await next.release();
   } finally { if (parent.exitCode === null) parent.kill("SIGKILL"); await rm(dir, { recursive: true, force: true }); }
@@ -253,7 +257,6 @@ test("shutdown errors before closure and in the final log close the listener bef
     });
     try {
       const results = Promise.allSettled([daemon.stop(), daemon.stopped]);
-      assert.equal(await settlesWithin(results, 10_000), true, "a shutdown failure settles both stop and stopped");
       for (const result of await results) {
         assert.equal(result.status, "rejected");
         if (result.status === "rejected") assert.equal(result.reason, failure);
