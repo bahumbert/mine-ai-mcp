@@ -904,7 +904,7 @@ test("a farm step refused twice on a stone or water home names no place to try: 
 // the context's areas and into the plot rule; an ordinary row has no flag.
 const VILLAGE_ROW = [1, "Dirk farm", "Dirk", 17, 60, -6, 29, 74, 6, "overworld", "farm", 23, 64, 0, null, 1] as const;
 
-test("the village flag reaches the plot rule and the noted areas; an ordinary row has no flag key", () => {
+test("the village and seen flags reach the plot rule and the noted areas; an ordinary row has no flag key (T4a)", () => {
   const village = protectedAreaOfRow(VILLAGE_ROW);
   const ordinary = protectedAreaOfRow([...VILLAGE_ROW.slice(0, 15), 0]);
   const areas: ProtectedArea[] = [];
@@ -912,4 +912,7 @@ test("the village flag reaches the plot rule and the noted areas; an ordinary ro
   assert.equal(areas[0]?.village, true);
   assert.equal(ruleRow(areas[0]!, DIM).village, true);
   assert.equal("village" in ruleRow(ordinary, DIM), false);
+  const seen = protectedAreaOfRow([...VILLAGE_ROW, 1]);
+  assert.equal(ruleRow(seen, DIM).seen, true);
+  assert.equal("seen" in ruleRow(ordinary, DIM), false);
 });

@@ -68,6 +68,7 @@ export function ruleRow(area: ProtectedArea, dimension: string): LandRow {
     ...(area.plot !== undefined && { plot: area.plot }),
     landId: area.landId ?? null,
     ...(area.village === true && { village: true }),
+    ...(area.seen === true && { seen: true }),
   };
 }
 

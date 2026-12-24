@@ -61,6 +61,8 @@ const areaSchema = z.object({
   landId: z.number().nullish(),
   /** A village row (collaboration S1): the store sends the flag only when it is set. */
   village: z.boolean().optional(),
+  /** A seen row (collaboration S1c): the store sends the flag only when it is set. */
+  seen: z.boolean().optional(),
 });
 export const regionResultSchema = z.object({
   result: z.object({

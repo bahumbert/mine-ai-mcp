@@ -17,7 +17,7 @@ export interface ProtectedArea extends StoredArea {
 export async function regionOutcome(answer: Promise<unknown>): Promise<AreaOutcome> {
   const { result } = regionResultSchema.parse(await answer);
   if (result.status !== "succeeded" || !result.region) return { status: "failed", error: result.error ?? result.status };
-  const { regionId, label, owner, min, max, dimension, plot, landId, village } = result.region;
+  const { regionId, label, owner, min, max, dimension, plot, landId, village, seen } = result.region;
   return {
     status: "succeeded",
     area: {
@@ -26,6 +26,7 @@ export async function regionOutcome(answer: Promise<unknown>): Promise<AreaOutco
       ...(plot !== undefined && { plot: { kind: plot.kind, centre: plot.centre } }),
       ...(landId !== undefined && { landId }),
       ...(village !== undefined && { village }),
+      ...(seen === true && { seen: true }),
     },
     ...(result.created !== undefined && { created: result.created }),
   };
@@ -35,14 +36,15 @@ export async function regionOutcome(answer: Promise<unknown>): Promise<AreaOutco
  * Every protected box this bot created, oldest first (read through query_bot_data). The rows are kept to
  * `created_by_bot_id` = `self`, so another bot's rows are never read (ADR-035 point 6); a name that is not a Minecraft
  * username throws, so nothing is spliced into the statement unchecked. The columns after the first nine are the
- * dimension, the plot (ADR-035), the land and the village flag (collaboration S1).
+ * dimension, the plot (ADR-035), the land, the village flag (collaboration S1) and, last, the seen flag (collaboration
+ * S1c).
  */
 export function ownRegionsSql(self: string): string {
   if (!/^[A-Za-z0-9_]{1,16}$/u.test(self)) throw new TypeError(`not a Minecraft username: ${JSON.stringify(self)}`);
-  return `SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z, dimension, plot_kind, centre_x, centre_y, centre_z, land_id, village FROM protected_regions WHERE created_by_bot_id = '${self}' ORDER BY region_id`;
+  return `SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z, dimension, plot_kind, centre_x, centre_y, centre_z, land_id, village, seen FROM protected_regions WHERE created_by_bot_id = '${self}' ORDER BY region_id`;
 }
 
-/** A row of {@link ownRegionsSql}; a row without the columns after the ninth (an older store) keeps its five fields and its own id as the land; the flag is set only on a village row. */
+/** A row of {@link ownRegionsSql}; a row without the columns after the ninth (an older store) keeps its five fields and its own id as the land; the village and seen flags are set only on a flagged row. */
 export function protectedAreaOfRow(row: readonly (string | number | null)[]): ProtectedArea {
   return {
     regionId: Number(row[0]),
@@ -56,6 +58,7 @@ export function protectedAreaOfRow(row: readonly (string | number | null)[]): Pr
     }),
     ...(row[14] !== undefined && { landId: row[14] === null ? null : Number(row[14]) }),
     ...(Number(row[15]) === 1 && { village: true }),
+    ...(Number(row[16]) === 1 && { seen: true }),
   };
 }
 

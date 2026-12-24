@@ -2,7 +2,7 @@
 // functions of the fake's rows; moved out of testing.ts to keep it within its line budget. The plot rule is the store's
 // own (`src/world/plots.ts`, `decidePlot`).
 import { protectRegionOutcomes } from "../../src/actions/protect-region/contract.ts";
-import { decidePlot, plotBox, type PlotKind } from "../../src/world/plots.ts";
+import { decidePlot, plotBox, plotGap, type PlotKind } from "../../src/world/plots.ts";
 import { describeProtectedRegion } from "../../src/world/protected-regions.ts";
 import { insideColumns, sameOwner } from "../../src/world/plots.ts";
 import { bareDimension, ruleRow, sameCentre, type Plot } from "./land/plots.ts";
@@ -61,10 +61,40 @@ export function villageOwnNameRefusal(request: { readonly village?: true }, owne
   return { status: "failed", error: protectRegionOutcomes.villageOwnName("self") };
 }
 
-/** The store's answer to a plot request: its refusal, the row it already holds, or the row to store (`created`). */
-export function plotAnswer(areas: readonly ProtectedArea[], request: PlotRequest, owner: string, dimension: string, regionId: number, self: string): AreaOutcome {
+/**
+ * The row an existing answer hands back for a plot ask: a seen row is told now (the store sets `seen = 0` on it, Task 1b
+ * step 2; a brain ask never carries `seen`), and a village ask sets the village flag on an unflagged row (setup.ts).
+ */
+function toldRow(row: ProtectedArea, village: boolean): ProtectedArea {
+  const { seen: _seen, ...ordinary } = row;
+  return village && row.village !== true ? { ...ordinary, village: true } : ordinary;
+}
+
+/**
+ * The seen rows a told plot replaces: this dimension's seen rows the plot's box overlaps (`plotGap` -1), as the store
+ * finds them (`decidePlotRow`, Task 1b step 2). Only a plot of an owner other than the bot's own replaces any.
+ */
+function seenReplaced(areas: readonly ProtectedArea[], dimension: string, owner: string, self: string, request: PlotRequest): readonly ProtectedArea[] {
+  if (sameOwner(owner, self)) return [];
+  const askBox = plotBox(request.kind, request.centre);
+  return areas.filter((area) => area.seen === true && inDimension(area, dimension) && plotGap(ruleRow(area, dimension), askBox) === -1);
+}
+
+/**
+ * The store's answer to a plot request (`answer`) and the rows after it (`areas`): the refusal, the row it already holds
+ * (told), or the row to store (`created`, appended). A told plot first removes the seen rows it overlaps, with the land
+ * hand-on, and only when it is created: a refusal changes nothing.
+ */
+export function plotAnswer(
+  areas: readonly ProtectedArea[], request: PlotRequest, owner: string, dimension: string, regionId: number, self: string,
+): { readonly answer: AreaOutcome; readonly areas: readonly ProtectedArea[] } {
   const village = request.village === true;
-  const decision = decidePlot(areas.map((area) => ruleRow(area, dimension)), { dimension, owner, kind: request.kind, centre: request.centre, village, self });
+  const ask = { dimension, owner, kind: request.kind, centre: request.centre, village, self };
+  const rulesOf = (rows: readonly ProtectedArea[]) => rows.map((area) => ruleRow(area, dimension));
+  const first = decidePlot(rulesOf(areas), ask);
+  const replaced = first.kind === "existing" ? [] : seenReplaced(areas, dimension, owner, self, request);
+  const survivors = areas.filter((area) => !replaced.includes(area));
+  const decision = replaced.length === 0 ? first : decidePlot(rulesOf(survivors), ask);
   const stored = (id: number): ProtectedArea => {
     const area = areas.find((known) => known.regionId === id);
     if (area === undefined) throw new Error(`no protected area #${id} in the fake`);
@@ -72,32 +102,33 @@ export function plotAnswer(areas: readonly ProtectedArea[], request: PlotRequest
   };
   switch (decision.kind) {
     case "existing": {
-      // The store sets the flag on an existing unflagged row of the same centre when the ask is a village one (setup.ts).
-      const row = stored(decision.row.regionId);
-      return { status: "succeeded", area: village && row.village !== true ? { ...row, village: true } : row, created: false };
+      const row = toldRow(stored(decision.row.regionId), village);
+      return { answer: { status: "succeeded", area: row, created: false }, areas: areas.map((area) => (area.regionId === row.regionId ? row : area)) };
     }
     case "plot_overlap":
-      return { status: "failed", error: refusalText("PLOT_OVERLAP", request.kind, stored(decision.row.regionId)) };
+      return { answer: { status: "failed", error: refusalText("PLOT_OVERLAP", request.kind, stored(decision.row.regionId)) }, areas };
     case "not_touching":
-      return { status: "failed", error: refusalText("PLOT_NOT_TOUCHING", request.kind) };
+      return { answer: { status: "failed", error: refusalText("PLOT_NOT_TOUCHING", request.kind) }, areas };
     case "limit_reached":
-      return { status: "failed", error: refusalText("LAND_LIMIT_REACHED", request.kind) };
-    case "create":
-      return {
-        status: "succeeded",
-        area: {
-          regionId, label: request.label, owner, min: decision.box.min, max: decision.box.max,
-          plot: { kind: request.kind, centre: request.centre }, landId: decision.landId, dimension,
-          ...(village && { village: true }),
-        },
-        created: true,
+      return { answer: { status: "failed", error: refusalText("LAND_LIMIT_REACHED", request.kind) }, areas };
+    case "create": {
+      const kept = replaced.reduce((rows, removed) => afterRemoval(rows.filter((area) => area.regionId !== removed.regionId), removed), areas);
+      // Decided again on the rows left: a land may have moved to its successor when its head row went (as the store reads).
+      const landed = decidePlot(rulesOf(kept), ask);
+      if (landed.kind !== "create") throw new Error("A plot was refused after its replaced rows were removed.");
+      const area: ProtectedArea = {
+        regionId, label: request.label, owner, min: landed.box.min, max: landed.box.max,
+        plot: { kind: request.kind, centre: request.centre }, landId: landed.landId, dimension,
+        ...(village && { village: true }),
       };
+      return { answer: { status: "succeeded", area, created: true }, areas: [...kept, area] };
+    }
   }
 }
 
-/** The rows of one land as an earlier run left it: the home's plot first (no land id), then its farms and pens; ids from `firstId`. */
+/** The rows of one land as an earlier run left it: the home's plot first (no land id), then its farms and pens; ids from `firstId`. `seen` marks every row seen (collaboration S1c). */
 export function seededLand(
-  land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[] },
+  land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[]; readonly seen?: boolean },
   owner: string,
   dimension: string,
   firstId: number,
@@ -107,7 +138,7 @@ export function seededLand(
   const add = (kind: PlotKind, centre: Position, landId: number | null) => {
     const box = plotBox(kind, centre);
     const regionId = firstId + rows.length;
-    rows.push({ regionId, label: kind, owner, min: box.min, max: box.max, plot: { kind, centre }, landId, dimension });
+    rows.push({ regionId, label: kind, owner, min: box.min, max: box.max, plot: { kind, centre }, landId, dimension, ...(land.seen === true && { seen: true }) });
     plots.push({ regionId, kind, centre, landId: landId ?? regionId, min: box.min, max: box.max });
   };
   add("home", land.home, null);

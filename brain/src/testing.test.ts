@@ -68,6 +68,50 @@ test("the fake peer read refuses a radius the tool refuses", async () => {
   );
 });
 
+test("a told plot ask turns a seen row of the same plot into an ordinary row, as the store's existing answer does (plan 2026-12-23-collab-s1c-zone-known T1b step 2)", async () => {
+  const fake = new FakeRuntime();
+  const home = { x: 0, y: 64, z: 0 };
+  const [plot] = fake.seedLand({ home, owner: "Ayla", seen: true });
+  const stored = async () => (await fake.protectedRegions()).find((area) => area.regionId === plot?.regionId);
+  assert.equal((await stored())?.seen, true, "seeded as seen");
+  const outcome = await fake.protectPlot({ kind: "home", centre: home, owner: "Ayla", label: "Ayla home", reason: "test" });
+  if (outcome.status !== "succeeded") throw new Error(`expected the existing plot, got ${outcome.error}`);
+  assert.equal(outcome.created, false);
+  assert.equal("seen" in outcome.area, false, "the answer has no seen key");
+  assert.equal("seen" in (await stored())!, false, "the stored row lost its seen flag");
+});
+
+test("a told farm one block off a seen farm takes its place, as the store does (T1b step 2)", async () => {
+  const fake = new FakeRuntime();
+  fake.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }], owner: "Kev", seen: true });
+  const told = await fake.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 1 }, owner: "Kev", label: "farm", reason: "test" });
+  assert.equal(told.status === "succeeded" && told.created, true, "the told farm is created");
+  const rows = await fake.protectedRegions();
+  assert.deepEqual(rows.map((row) => [row.plot?.kind, row.seen]), [["home", true], ["farm", undefined]], "the seen farm is gone; one farm, not seen");
+});
+
+test("a told home one block off a seen home takes its place and joins the land of the farm it touches (T1b step 2)", async () => {
+  const fake = new FakeRuntime();
+  fake.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }], owner: "Kev", seen: true });
+  const told = await fake.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 1 }, owner: "Kev", label: "Kev home", reason: "test" });
+  assert.equal(told.status === "succeeded" && told.created, true, "the told home is created");
+  const rows = await fake.protectedRegions();
+  const farm = rows.find((row) => row.plot?.kind === "farm");
+  const home = rows.find((row) => row.plot?.kind === "home");
+  assert.deepEqual(rows.map((row) => [row.plot?.kind, row.seen]), [["farm", true], ["home", undefined]], "the seen home is gone; the farm stays seen");
+  assert.equal(farm?.landId, null, "the farm is handed on as the land's first plot");
+  assert.equal(home?.landId, farm?.regionId, "the told home joins the farm's land");
+});
+
+test("an own plot one block off a seen plot is refused as an overlap, and the seen row stays (T1b step 2)", async () => {
+  const fake = new FakeRuntime();
+  fake.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }], owner: "Kev", seen: true });
+  const own = await fake.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 1 }, label: "farm", reason: "test" });
+  assert.equal(own.status === "failed" && own.error.includes("[PLOT_OVERLAP]"), true, "the own ask is refused");
+  const rows = await fake.protectedRegions();
+  assert.deepEqual(rows.map((row) => [row.plot?.kind, row.seen]), [["home", true], ["farm", true]], "nothing is replaced");
+});
+
 test("the fake peer read answers a radius the tool accepts with the set peers", async () => {
   const fake = new FakeRuntime();
   const peer = { regionId: -1, holder: "Bruno", owner: "Bruno", label: "house", min: { x: 40, y: 60, z: 40 }, max: { x: 44, y: 70, z: 44 } };

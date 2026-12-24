@@ -656,7 +656,7 @@ export class FakeRuntime implements BotRuntime {
 
   /** One land as an earlier run left it: the home's plot first (no land id), then its farms and pens on that land. The
    * rows are stored as they are; the plot rule does not run on them. Returns the plots stored, in that order. */
-  seedLand(land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[]; readonly owner?: string; readonly dimension?: string }): SeededPlot[] {
+  seedLand(land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[]; readonly owner?: string; readonly dimension?: string; readonly seen?: boolean }): SeededPlot[] {
     const seeded = seededLand(land, land.owner ?? "self", bareDimension(land.dimension ?? this.snapshot.dimension), this.nextRegionId);
     this.areas.push(...seeded.rows);
     this.nextRegionId += seeded.rows.length;
@@ -697,15 +697,9 @@ export class FakeRuntime implements BotRuntime {
       this.refusePlot = null;
       return { status: "failed", error: refusalText(code, request.kind) };
     }
-    const answer = plotAnswer(this.areas, request, request.owner ?? "self", bareDimension(this.snapshot.dimension), this.nextRegionId, "self");
-    if (answer.status === "succeeded" && answer.created === true) {
-      this.nextRegionId += 1;
-      this.areas.push(answer.area);
-    } else if (answer.status === "succeeded") {
-      // The stored row answered again: a village ask sets its flag on the row (`plotAnswer`), so the stored row takes it.
-      const index = this.areas.findIndex((known) => known.regionId === answer.area.regionId);
-      if (index !== -1) this.areas[index] = answer.area;
-    }
+    const { answer, areas } = plotAnswer(this.areas, request, request.owner ?? "self", bareDimension(this.snapshot.dimension), this.nextRegionId, "self");
+    this.areas = [...areas];
+    if (answer.status === "succeeded" && answer.created === true) this.nextRegionId += 1;
     return answer;
   }
 

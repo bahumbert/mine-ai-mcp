@@ -23,6 +23,8 @@ export interface ProtectedArea {
   readonly dimension?: string;
   /** A village row (collaboration S1): its plot is touchable by any member's plot; absent on an ordinary row. */
   readonly village?: boolean;
+  /** A seen row (collaboration S1c): the zone pass saw this plot or box, it is not the bot's own claim; absent on an ordinary row. */
+  readonly seen?: true;
 }
 
 export interface AreaRequest {
