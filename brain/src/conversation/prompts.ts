@@ -46,14 +46,18 @@ function offerText(partner: string, offer: readonly { readonly item: string }[])
 }
 
 export function describeOpening(input: OpeningInput, localizedChat?: LocalizedChat): string {
+  // Out of sight and not called over: a partner words carry to (a bot, on a server with no chat distance).
+  const unseen = !input.calling && input.near.every((near) => near.distance === null);
+  const heading = input.calling ? "You want to call over" : unseen ? "You want to talk to" : "Near you";
   const parts = [
-    `${input.calling ? "You want to call over" : "Near you"}:\n${input.near.map(describeNearby).join("\n")}`,
+    `${heading}:\n${input.near.map(describeNearby).join("\n")}`,
+    ...(unseen ? ["You cannot see them; your line still reaches them."] : []),
     `You are doing: ${input.activity}.`,
     ...(input.lately.length === 0 ? [] : [`Lately:\n${input.lately.slice(-3).map((line) => `- ${line}`).join("\n")}`]),
     ...(input.relations === undefined || input.relations.length === 0 ? [] : [`What you know of them:\n${input.relations.map((line) => `- ${line}`).join("\n")}`]),
     ...(input.lastFailed === null ? [] : [`Your last objective "${input.lastFailed.objective}" failed: ${input.lastFailed.reason}.`]),
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
-    input.kind === "social" ? "You chose to go and talk with them." : "You meet them while you work.",
+    input.kind === "social" ? (unseen ? "You chose to talk with them." : "You chose to go and talk with them.") : "You meet them while you work.",
     ...(input.intent === undefined ? [] : [input.intent.want.length === 0 ? offerText("them", input.intent.offer) : `You came to trade: ask for ${input.intent.want.join(", ")}${offerClause(input.intent.offer)}; say what you would give.`]),
   ];
   return parts.join("\n\n");

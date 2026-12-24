@@ -5,6 +5,7 @@ import type { ChatLine, GistPartner, Mind, OpeningInput } from "../mind.ts";
 import type { Persona } from "../persona.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { ConversationBudget } from "./budget.ts";
+import type { EndReason } from "./state.ts";
 
 export type ConversationEvent = Extract<BrainEvent, { kind: "conversation" }>;
 export type ConversationMemory = Extract<Memory, { kind: "conversation" }>;
@@ -17,6 +18,8 @@ export interface ConversationRelations {
   readonly asked: (names: readonly string[], what: string, snapshot: BotSnapshot) => void;
   /** One line per nearby partner for an opening call. */
   readonly openingLines: (names: readonly string[]) => readonly string[];
+  /** A talk ended with a line from her and one from each of these, our bots on a server with no chat distance. */
+  readonly talked: (names: readonly string[]) => void;
   /** The gist's judgment of the members, once a gist call returned them. */
   readonly ended: (partners: readonly GistPartner[]) => void;
 }
@@ -52,6 +55,8 @@ export interface ControllerDeps {
    * Localized Chat distance neither ends a talk with it nor keeps a chance opening from it. Absent: nobody is one.
    */
   readonly isAgent?: (name: string) => boolean;
+  /** Whether a line of that name waits to be read or is being decided; absent: none does. */
+  readonly waitingFrom?: (name: string) => boolean;
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;
 }
@@ -69,6 +74,15 @@ export interface Talk {
   readonly topic: string;
   readonly gist: string;
   /** Wall time: it is stored in the memory as an ISO date and compared with an objective's wall start. */
+  readonly endedAt: number;
+}
+
+/** How the latest talk a partner was in ended: the routine reads whether they ever answered. */
+export interface TalkEnd {
+  readonly reason: EndReason;
+  /** Whether that partner said a line in it. */
+  readonly answered: boolean;
+  /** Wall time, as {@link Talk.endedAt}. */
   readonly endedAt: number;
 }
 

@@ -11,8 +11,11 @@ const NO_FACTS: RelationFacts = { tradesDone: 0, promisesKept: 0, keptLate: 0, p
 
 /** Someone new: the score starts at the character's first impression. */
 export function newRelation(partner: string, now: number, firstImpression: number): Relation {
-  return { partner, score: firstImpression, scoredAt: now, ledger: [], requests: [], lastHurt: null, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
+  return { partner, score: firstImpression, scoredAt: now, ledger: [], requests: [], lastHurt: null, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now, talkedAt: null };
 }
+
+/** Whether she knows them: a bot she has talked with. The one definition: every reader asks it, so another interaction is added here. */
+export const acquaintance = (r: Relation | null): boolean => r?.talkedAt != null;
 
 /** The window a payment held for an ended trade counts in, at `now`. */
 export const heldWindow = (now: number, s: Scoring): HeldWindow => ({ now, ms: s.heldMinutes * MINUTE_MS });
@@ -206,12 +209,12 @@ const MIGRATED_SCORE_PER_FEELING = 30;
 function migrate({ feeling, word, why, ...old }: Omit<z.infer<typeof relationV1>, "v">): Relation {
   const score = Math.max(-100, Math.min(100, feeling * MIGRATED_SCORE_PER_FEELING));
   const earlier = word === "" ? [] : [{ kind: "earlier" as const, delta: 0, why: `${word}: ${why}`, at: old.lastDealt }];
-  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], lastHurt: null };
+  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], lastHurt: null, talkedAt: null };
 }
 
 const relationV2 = z.object({
   ...relationBase, v: z.literal(2), score: z.number(), scoredAt: z.number(), ledger: z.array(scoreEvent),
-  requests: z.array(openRequest).default([]), lastHurt: z.number().nullable().default(null),
+  requests: z.array(openRequest).default([]), lastHurt: z.number().nullable().default(null), talkedAt: z.number().nullable().default(null),
 }).transform(({ v: _version, ...relation }): Relation => relation);
 
 /** A note of either version; the memory recall reads relation notes through this too. */

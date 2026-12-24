@@ -71,6 +71,7 @@ export function createTalks(host: TalkSetupHost, relations: AgentRelations | nul
     memorize: (talk) => host.memorize(talk),
     log: (line) => options.log(line),
     history: () => host.history,
+    waitingFrom: (name) => host.inbox.hasFrom(name),
     isAgent: (name) => isOtherBot(options.otherAgents, name),
     ...(relations !== null && { relations: relations.forConversations() }),
   });

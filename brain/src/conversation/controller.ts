@@ -6,10 +6,10 @@ import { sleepMs } from "../wall-timers.ts";
 import { ConversationBudget, fallbackGist, maxConversations } from "./budget.ts";
 import { addressed, nearby, pastTalk, playersNear } from "./nearby.ts";
 import {
-  addMembers, capReached, checkRange, ending, isMember, lineSaid, manhattan, openConversation, same,
+  addMembers, capReached, checkRange, ending, isListed, isMember, lineSaid, manhattan, openConversation, same,
   type Conversation, type ConversationKind, type EndReason, type Limits,
 } from "./state.ts";
-import type { CarriedIntent, ControllerDeps, ConversationEvent, ConversationMemory, ConversationRelations, OpenFacts, Talk } from "./types.ts";
+import type { CarriedIntent, ControllerDeps, ConversationEvent, ConversationMemory, ConversationRelations, OpenFacts, Talk, TalkEnd } from "./types.ts";
 
 // Every name this module exported before its split stays importable from here.
 export { ConversationBudget, maxConversations };
@@ -42,6 +42,8 @@ export class ConversationController {
   private readonly cooldownFrom = new Map<string, number>();
   /** The latest talk with each partner (lower case), at most {@link PARTNERS_KEPT} partners. */
   private readonly talks = new Map<string, Talk>();
+  /** How the latest talk each partner (lower case) was in ended, noted as it ends (the {@link Talk} waits for its gist). */
+  private readonly ends = new Map<string, TalkEnd>();
   private readonly pending = new Set<Promise<void>>();
   private readonly limits: Limits;
   /** The trade a routine came to ask for: shown to her chat calls in a talk with its partner until a line asks it. */
@@ -56,6 +58,8 @@ export class ConversationController {
   private spoke = new Set<string>();
   /** Lower-case names her own opening of the current record spoke to. */
   private openedTo = new Set<string>();
+  /** Whether she said a line in the current record: with a partner's line too, it was a talk with them. */
+  private iSpoke = false;
   /** Partners whose talk this controller ended as a closing one: their next line does not open a record until it was quiet for `silenceSeconds`, unless they noted an opening. */
   private readonly closed = new Map<string, { at: number; startSeq: number }>();
 
@@ -77,6 +81,23 @@ export class ConversationController {
   }
 
   /**
+   * Whether the talk on is one with `name`: a member, and for one words carry to, one that spoke or her opening spoke to
+   * (a bot only named in another's talk has been told nothing).
+   */
+  holds(name: string): boolean {
+    return this.isMember(name) && (!this.wordsCarryTo(name) || this.engaged(name));
+  }
+
+  /** Whether `name` said a line in the talk on. */
+  hasSpoken(name: string): boolean {
+    return this.record !== null && this.spoke.has(name.toLowerCase());
+  }
+
+  private engaged(name: string): boolean {
+    return this.spoke.has(name.toLowerCase()) || this.openedTo.has(name.toLowerCase());
+  }
+
+  /**
    * Whether words reach `name` at any distance: one of our bots on a server with no chat distance (wild trade, plan
    * 2026-12-24). A player, and every bot with Localized Chat, is heard within the talk range only.
    */
@@ -88,6 +109,11 @@ export class ConversationController {
   lastTalk(name: string): { readonly topic: string; readonly gist: string; readonly endedAt: number } | null {
     const talk = this.talks.get(name.toLowerCase());
     return talk === undefined ? null : { topic: talk.topic, gist: talk.gist, endedAt: talk.endedAt };
+  }
+
+  /** How the latest talk `name` spoke in, or her opening spoke to them, ended; null when none has. */
+  lastEnd(name: string): TalkEnd | null {
+    return this.ends.get(name.toLowerCase()) ?? null;
   }
 
   /** A routine carries a trade intent for `partner`: any talk with them shows it to her chat calls until a line asks it. One at a time. */
@@ -144,13 +170,23 @@ export class ConversationController {
     if (c === null) return;
     const now = this.deps.now();
     // A bot only named by someone's line is not in the talk yet: the range rule holds for it until it speaks.
-    const inTalk = (name: string): boolean => this.wordsCarryTo(name) && (this.spoke.has(name.toLowerCase()) || this.openedTo.has(name.toLowerCase()));
+    const inTalk = (name: string): boolean => this.wordsCarryTo(name) && this.engaged(name);
     for (const member of checkRange(c, this.deps.self, snapshot.position, snapshot.players, this.limits, now, inTalk)) {
       this.deps.log(`conversation: ${member} left (out of range)`);
       this.journal("left", c, { member, why: "out of range" });
     }
     const reason = ending(c, this.deps.self, this.limits, now);
-    if (reason !== null) this.end(reason, signal);
+    if (reason !== null && !(reason === "silence" && this.awaitedLineWaits(c, now))) this.end(reason, signal);
+  }
+
+  /**
+   * Whether the answer a trade ask waits for is on its way: a line of the carried partner, one words carry to, waits to
+   * be read or is being decided. Never past the talk's caps, so a talk cannot stay on for ever.
+   */
+  private awaitedLineWaits(c: Conversation, now: number): boolean {
+    const partner = this.carried?.partner;
+    if (partner === undefined || !this.wordsCarryTo(partner) || !isMember(c, partner) || capReached(c, this.limits, now)) return false;
+    return this.deps.waitingFrom?.(partner) === true;
   }
 
   /** A chance opening: only when every code gate passes, then the chance draw, then one model call. */
@@ -198,7 +234,7 @@ export class ConversationController {
     const deadline = performance.now() + waitMs;
     for (;;) {
       if (signal.aborted) return false;
-      if (this.record !== null && isMember(this.record, partner)) return true;
+      if (this.holds(partner)) return true;
       const blocked = this.openBlocker();
       if (blocked === null) break;
       const left = deadline - performance.now();
@@ -211,8 +247,8 @@ export class ConversationController {
     }
     const wallNow = this.deps.wallNow();
     const away = partnerPosition === null ? null : manhattan(o.snapshot.position, partnerPosition);
-    // A partner words carry to is spoken to from here, however far: there is nothing to call it over for.
-    const calling = !this.wordsCarryTo(partner) && (away === null || away > this.limits.talkRange);
+    // An online partner words carry to is spoken to from here, however far: there is nothing to call it over for.
+    const calling = !(this.wordsCarryTo(partner) && isListed(o.snapshot, partner)) && (away === null || away > this.limits.talkRange);
     const near = [nearby(this.talks, partner, calling ? null : away, wallNow)];
     return this.open("social", near, o, calling, partner, signal);
   }
@@ -264,6 +300,7 @@ export class ConversationController {
     });
     this.begin(c, true);
     this.openedTo = new Set(to.map((name) => name.toLowerCase()));
+    this.iSpoke = true;
     this.deps.budget.noteOpening(this.deps.self, to);
     this.keep(this.deps.self, decision.say, wallNow);
     lineSaid(c, now);
@@ -344,6 +381,7 @@ export class ConversationController {
     }
     this.keepOwnLine(c);
     lineSaid(c, now);
+    this.iSpoke = true;
     if (close) this.end("goodbye", signal);
     else if (afterCap) this.end("cap", signal);
   }
@@ -360,7 +398,17 @@ export class ConversationController {
     this.holdsBudget = false;
     const everyone = [...this.touched];
     this.touched = new Set();
-    for (const name of everyone) if (!same(name, self)) this.cooldownFrom.set(name.toLowerCase(), now);
+    this.noteTalked(everyone);
+    for (const name of everyone) {
+      if (same(name, self)) continue;
+      const key = name.toLowerCase();
+      this.cooldownFrom.set(key, now);
+      const answered = this.spoke.has(key);
+      // A bot only named in a talk was asked nothing: it has left nothing unanswered.
+      if (answered || this.openedTo.has(key)) this.ends.set(key, { reason, answered, endedAt: endedWall });
+    }
+    // Her lines alone, to bots that never said one: there is nothing to sum up, so no gist call.
+    const unanswered = this.iSpoke && everyone.every((name) => same(name, self) || (!this.spoke.has(name.toLowerCase()) && this.wordsCarryTo(name)));
     if (this.closes(reason, c)) for (const name of this.spoke) this.closed.set(name, { at: now, startSeq: this.startSeq });
     const others = (c.members.filter((name) => !same(name, self)).length > 0 ? c.members : everyone).filter((name) => !same(name, self));
     const lines = this.lines;
@@ -372,7 +420,7 @@ export class ConversationController {
       if (gist !== "" || c.topic !== "") this.remember({ with: others, topic: c.topic, gist, endedAt: endedWall });
     };
     const fallback = fallbackGist(c.topic, lines.filter((line) => !same(line.speaker, self)), others);
-    if (c.lines === 0) {
+    if (c.lines === 0 || unanswered) {
       finish(fallback);
       return;
     }
@@ -425,6 +473,16 @@ export class ConversationController {
     this.startSeq = this.deps.budget.position;
     this.spoke = new Set();
     this.openedTo = new Set();
+    this.iSpoke = false;
+  }
+
+  /**
+   * Those of `members` it was a talk with: she said a line and so did they. Noted whatever the gist call gives, and only
+   * for bots words carry to: a player, and every bot with Localized Chat, is kept as before.
+   */
+  private noteTalked(members: readonly string[]): void {
+    const partners = this.iSpoke ? members.filter((name) => this.spoke.has(name.toLowerCase()) && this.wordsCarryTo(name)) : [];
+    if (partners.length > 0) this.deps.relations?.talked(partners);
   }
 
   /**

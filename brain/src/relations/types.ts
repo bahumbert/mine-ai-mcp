@@ -120,6 +120,8 @@ export interface Relation {
   readonly saidHas: readonly SaidItem[];
   readonly saidNeeds: readonly SaidItem[];
   readonly lastDealt: number;
+  /** Wall ms the last talk with them ended, in which each side said a line; null before any. Ask `acquaintance` (record.ts), not this. */
+  readonly talkedAt: number | null;
 }
 
 /** What of my side is already given, and why a due give waits (null: it is not waiting). */

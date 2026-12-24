@@ -38,6 +38,23 @@ test("the opening says who is out of sight and who it never talked with", () => 
   assert.doesNotMatch(text, /- a$/mu);
 });
 
+test("a partner spoken to out of sight is not called near: the line reaches them, and nobody is said to go to them", () => {
+  const unseen: OpeningInput = {
+    persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: null, lastTalk: null }], activity: "trading", lately: [], lastFailed: null, calling: false,
+  };
+  const text = describeOpening(unseen);
+  assert.match(text, /^You want to talk to:\n- Theo, out of sight; never talked\n\nYou cannot see them; your line still reaches them\./u);
+  assert.match(text, /You chose to talk with them\./u);
+  assert.doesNotMatch(text, /Near you|go and talk|out of earshot/u);
+  const seen = describeOpening({ ...unseen, near: [{ username: "Theo", distance: 90, lastTalk: null }] });
+  assert.match(seen, /^Near you:\n- Theo, 90 blocks away/u);
+  assert.match(seen, /You chose to go and talk with them\./u);
+  assert.doesNotMatch(seen, /cannot see/u);
+  const called = describeOpening({ ...unseen, calling: true });
+  assert.match(called, /^You want to call over:/u);
+  assert.doesNotMatch(called, /cannot see/u);
+});
+
 test("the block names the real opener, not the first other member", () => {
   const block = conversationBlock(facts({ iAmOpener: false, planned: null, topic: "", others: ["Theo", "Bruno"], opener: "Bruno" }));
   assert.match(block, /Bruno opened it/u);

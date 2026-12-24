@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { testScoring } from "../testing.ts";
-import { withScoreEvent } from "./score.ts";
-import { describeRelation, forgetOldSaid, newRelation, parseRelationNote, relationNote, withEndedTrade, withSaid, withTrade } from "./record.ts";
+import { openRequest } from "./requests.ts";
+import { withHurt, withScoreEvent } from "./score.ts";
+import { acquaintance, describeRelation, forgetOldSaid, newRelation, parseRelationNote, relationNote, withEndedTrade, withSaid, withTrade } from "./record.ts";
 import { agreeTrade, cancelTrade, creditTrade, failTrade, markGave, settleTrade } from "./trade.ts";
 import { type GiveProgress, type ItemCount, type Relation, SCORE_KINDS, type Trade, type TradeSettings } from "./types.ts";
 
@@ -20,6 +21,21 @@ test("a new relation is empty", () => {
   const r = fresh();
   assert.deepEqual([r.score, r.scoredAt, r.ledger.length, r.requests.length, r.lastHurt, r.trades.length, r.facts.tradesDone, r.lastDealt], [0, t0, 0, 0, null, 0, 0, t0]);
   assert.equal(newRelation("Theo", t0, 15).score, 15, "a new relation starts at the first impression");
+});
+
+test("an acquaintance is one she has talked with: a stranger, a hit, an ask and a trade make none", () => {
+  assert.equal(fresh().talkedAt, null, "a new record has no talk");
+  const others = { stranger: null, fresh: fresh(), hit: withHurt(fresh(), "arrow", t0, scoring), asked: openRequest(fresh(), "bread", t0, true), traded: withTrade(fresh(), deal("me")) };
+  for (const [name, record] of Object.entries(others)) assert.equal(acquaintance(record), false, name);
+  assert.equal(acquaintance({ ...fresh(), talkedAt: t0 }), true);
+});
+
+test("a note keeps the time of the last talk; an old note, of either version, loads with none", () => {
+  const talked = { ...fresh(), talkedAt: t0 + 9 };
+  assert.deepEqual(parseRelationNote(relationNote(talked).note), talked);
+  const { talkedAt: _talkedAt, ...old } = fresh();
+  assert.equal(parseRelationNote(JSON.stringify({ v: 2, ...old }))?.talkedAt, null);
+  assert.equal(parseRelationNote(v1Note())?.talkedAt, null);
 });
 
 test("done after I went first counts a trade done and a promise kept", () => {

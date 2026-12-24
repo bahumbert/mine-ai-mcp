@@ -86,8 +86,8 @@ export class AgentRelations {
     });
   }
 
-  /** A bot of the other-agents list is reached at any distance (task 3b), unless the chat is localized: then it is reached by distance, as a player is. The one rule for the trades, the chat block and the order check. */
-  private reachesAnyDistance(name: string): boolean {
+  /** A bot of the other-agents list is reached at any distance (task 3b), unless the chat is localized: then it is reached by distance, as a player is. The one rule for the trades, the chat block, the order check and who can be asked. */
+  reachesAnyDistance(name: string): boolean {
     return this.deps.isAgent(name) && this.deps.localized !== true;
   }
 
@@ -277,6 +277,7 @@ export class AgentRelations {
       blocksFor: (names) => names.map((name) => ({ name, block: this.book.summaries([name], (id) => this.trades.giveProgress(id))[0] ?? "" })),
       openingLines: (names) => openingRelationLines(names.map((partner) => ({ partner, relation: this.book.get(partner) })), this.deps.lacks(), Date.now(), this.book.scoring),
       asked: (names, what, snapshot) => this.asked(names, what, null, snapshot),
+      talked: (names) => names.forEach((name) => void this.book.update(name, (r) => ({ ...r, talkedAt: this.now() })).catch((error: unknown) => this.deps.log(`could not note a talk with ${name}: ${String(error)}`))),
       ended: (partners) => void this.trades.onConversationEnded(partners).catch((error: unknown) => this.deps.log(`could not note a conversation's judgments: ${String(error)}`)),
     };
   }

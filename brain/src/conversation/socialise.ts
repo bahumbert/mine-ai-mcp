@@ -5,7 +5,7 @@ import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { sleepMs } from "../wall-timers.ts";
 import type { ConversationController, OpenFacts } from "./controller.ts";
-import { manhattan } from "./state.ts";
+import { isListed, manhattan } from "./state.ts";
 
 /** A partner out of earshot is waited for this long after the call (spec 2026-10-18-conversations-design). */
 const CALL_WAIT_MS = 60_000;
@@ -78,9 +78,32 @@ export function positionOf(snapshot: BotSnapshot, partner: string): Position | n
  * talk range or out of sight.
  */
 function spokenToFromAfar(talks: ConversationController, snapshot: BotSnapshot, partner: string, talkRange: number): boolean {
-  if (!talks.wordsCarryTo(partner) || !snapshot.players.some((player) => player.username.toLowerCase() === partner.toLowerCase())) return false;
+  if (!talks.wordsCarryTo(partner) || !isListed(snapshot, partner)) return false;
   const position = positionOf(snapshot, partner);
   return position === null || manhattan(snapshot.position, position) > talkRange;
+}
+
+/**
+ * Whether the talk is held from where the bot stands, with no walk, call wait or follow: the partner is far (see
+ * {@link spokenToFromAfar}), or she came to trade with an online partner words carry to (nobody walks before a deal).
+ */
+function heldFromHere(talks: ConversationController, snapshot: BotSnapshot, partner: string, talkRange: number, trading: boolean): boolean {
+  if (spokenToFromAfar(talks, snapshot, partner, talkRange)) return true;
+  return trading && talks.wordsCarryTo(partner) && isListed(snapshot, partner);
+}
+
+/**
+ * What to report when words carry to `partner` and they said no line since `since`, neither in the talk still on with
+ * them nor in one that ended; null otherwise. A talk an order took over before they answered stops the routine: run
+ * again, it opens anew. `did_not_come` is trading's miss: no answer counts as one, and as a refusal only the second time.
+ */
+function unanswered(talks: ConversationController, partner: string, since: number): SkillResult | null {
+  if (!talks.wordsCarryTo(partner) || talks.hasSpoken(partner)) return null;
+  const end = talks.lastEnd(partner);
+  const over = end !== null && end.endedAt >= since ? end : null;
+  const stillOn = talks.isMember(partner);
+  if (over?.answered === true || (!stillOn && over === null)) return null;
+  return !stillOn && over?.reason === "taken_over" ? { status: "stopped" } : { status: "failed", detail: `${partner} did not answer`, reason: "did_not_come" };
 }
 
 /** Resolves once no conversation is on, the signal aborts or the monotonic `deadline` passes. */
@@ -116,8 +139,8 @@ async function followWhileTalking(deps: SocialiseDeps, clock: Clock, minutes: nu
 /**
  * The `socialising` routine (a code routine like the night shelter: its steps are fixed, a model call per step would
  * only cost latency): call or walk up to the partner, open the conversation, stay with them until it ends. A partner
- * words carry to and too far to stand with is spoken to from here: no walk, no call, no follow (nor once it gets that
- * far during the talk).
+ * words carry to and too far to stand with, or one she came to trade with, is spoken to from here: no walk, no call, no
+ * follow (nor once it gets that far during the talk). Words carry and they never answered: it failed.
  */
 export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const { runtime, signal, partner, talks, context, openFacts, limits, since } = deps;
@@ -125,13 +148,16 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const stopped: SkillResult = { status: "stopped" };
   // Set aside while it talked and back with the conversation over: it talked, it opens nothing new.
   if (talks.current === null) {
-    const earlier = talks.lastTalk(partner);
+    const silent = unanswered(talks, partner, since);
+    if (silent?.status === "failed") return silent;
+    // A talk an order cut before they answered (`silent` "stopped") was not the one it came for.
+    const earlier = silent === null ? talks.lastTalk(partner) : null;
     if (earlier !== null && earlier.endedAt >= since) return talked(earlier, partner);
   }
   let snapshot = await runtime.status();
   let position = positionOf(snapshot, partner);
-  const fromAfar = spokenToFromAfar(talks, snapshot, partner, limits.talkRange);
-  if (fromAfar) {
+  const fromHere = heldFromHere(talks, snapshot, partner, limits.talkRange, openFacts.intent !== undefined);
+  if (fromHere) {
     // Nothing to do first: the opening below reaches it from here.
   } else if (position === null || manhattan(snapshot.position, position) > limits.talkRange) {
     // Out of earshot: the opening line calls them over, then they are waited for.
@@ -157,23 +183,25 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     position = positionOf(snapshot, partner);
   }
   // A far partner hears only what is said to it: a talk with others is waited out by the opening, never stood in for one.
-  const talkOn = talks.current !== null && (!fromAfar || talks.isMember(partner));
+  const talkOn = talks.current !== null && (!fromHere || talks.holds(partner));
   if (talkOn || signal.aborted) {
     // Opened while they came (or by their own line): nothing more to say first.
   } else if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) {
     return signal.aborted ? stopped : noOpening(talks, partner);
   }
   if (signal.aborted) return stopped;
-  // Stay until the conversation ends, at most its minutes cap: beside the partner, then where it stands if the partner is far.
+  // Stay until the conversation ends, at most its minutes cap: beside the partner, or where it stands.
   const minutes = Math.max(1, Math.ceil(limits.maxMinutes));
   const deadline = clock.now() + minutes * 60_000;
-  if (!fromAfar) {
+  if (!fromHere) {
     const result = await followWhileTalking(deps, clock, minutes);
     if (signal.aborted) return stopped;
     if (result.status === "failed" && talks.current !== null) return result;
   }
   await untilTalkOver(talks, clock, signal, deadline);
   if (signal.aborted) return stopped;
+  const silent = unanswered(talks, partner, since);
+  if (silent !== null) return silent;
   // The gist may wait for a model slot for minutes: the routine reports with the topic after a few seconds.
   const waiting = new AbortController();
   await Promise.race([talks.finished(), clock.sleep(GIST_REPORT_MS, AbortSignal.any([signal, waiting.signal]))]);

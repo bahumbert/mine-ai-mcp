@@ -1,16 +1,24 @@
 // Tests of the reach of a trade: a speaker 200 blocks away is not gone to, the reach reason goes back to the chat tier once.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentFor, clockUntil, noChanceTalkSettings, onClock, say, talkOptions } from "./agent-fixtures.test.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import { agentFor, clockUntil, noChanceTalkSettings, onClock, others, say, talkOptions } from "./agent-fixtures.test.ts";
 import { ACCEPT, chatFromFarAgent, failedIronObjective, ORDER, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
-test("F10: with Theo 200 blocks away a failed objective draws no trading and shows no trade-needs line; at 10 blocks it does", onClock(async (clock, t) => {
-  const far = await failedIronObjective(t, {}, 200);
+/** `failedIronObjective` with Theo a player heard lately (no bot of this brain), `x` blocks away. */
+async function failedIronWithPlayer(t: Parameters<typeof failedIronObjective>[0], x: number) {
+  const built = await failedIronObjective(t, { otherAgents: others() }, x);
+  (built.agent as unknown as { lastHeard: Map<string, number> }).lastHeard.set("theo", monotonicNow());
+  return built;
+}
+
+test("F10: with a player 200 blocks away a failed objective draws no trading and shows no trade-needs line; at 10 blocks it does", onClock(async (clock, t) => {
+  const far = await failedIronWithPlayer(t, 200);
   far.planner.reply({ objective: "gather wood" });
   await clockUntil(clock, () => far.planner.requests.length >= 2);
   assert.doesNotMatch(JSON.stringify(far.planner.requests[1]), /trading items with someone|trade for/u);
   assert.ok(!far.runtime.submitted.some((call) => call.tool === "navigate"), "no walk toward the far partner");
-  const near = await failedIronObjective(t, {}, 10);
+  const near = await failedIronWithPlayer(t, 10);
   near.planner.reply({ objective: "gather wood" });
   await clockUntil(clock, () => near.planner.requests.length >= 2);
   assert.match(JSON.stringify(near.planner.requests[1]), /trade for iron_ingot you could not get: ask Theo/u);

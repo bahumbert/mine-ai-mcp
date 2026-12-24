@@ -14,6 +14,7 @@ import { houseBillItems } from "../building/house-facts.ts";
 import { describeHandoff, handoffKey, type Handoff } from "../relations/handoff.ts";
 import { heldKinds } from "../relations/items.ts";
 import type { OwnWork } from "../relations/own-work.ts";
+import { acquaintance } from "../relations/record.ts";
 import { agreedDetail, heardNeeds, partnersInReach, TradeAsks, tradeNeedsFacts, tradePlan, tradeRoutine, tradingShare, withTrading, withoutRefusedTrading } from "../relations/trading.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
@@ -63,10 +64,17 @@ export function partners(host: TradeWorkHost): string[] {
   });
 }
 
-/** How far a partner is sought for a trade: `relations.seekReach`, never beyond what a line carries (the talk range) so the routine can call them. */
-function seekReach(host: TradeWorkHost): number {
+/**
+ * Who it can ask for a trade now: a bot reached at any distance (task 3b's rule) when it is in view or an acquaintance online;
+ * anyone else within `relations.seekReach`, never beyond what a line carries (the talk range) so the routine can call them.
+ */
+function askable(host: TradeWorkHost, snapshot: BotSnapshot): string[] {
   const { persona, localizedChat } = host.options;
-  return Math.min(persona.settings.relations.seekReach, localizedChat?.range ?? persona.settings.conversation.stayingDistance);
+  const reach = Math.min(persona.settings.relations.seekReach, localizedChat?.range ?? persona.settings.conversation.stayingDistance);
+  return partnersInReach(partners(host), snapshot, reach, {
+    anyDistance: (name) => host.relations?.reachesAnyDistance(name) === true,
+    knows: (name) => acquaintance(host.relations?.book.get(name) ?? null),
+  });
 }
 
 /** What the goal draw is given: the chances, the two drawn, and what the opportunities know of trading. */
@@ -88,8 +96,8 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds
   // Trading is not drawn while every partner refused lately: it would only fail "no one to trade with".
   // Nor while it has taken its share of the time since the agent started (relations/trading.ts `MAX_SHARE`).
   const share = tradingShare(hour, Date.now(), host.startedAt());
-  // Nor while no partner is seen within `relations.seekReach` blocks (the talk range): the routine walks to or calls a partner that near.
-  const inReach = partnersInReach(partners(host), snapshot, seekReach(host));
+  // Nor while there is nobody it can ask.
+  const inReach = askable(host, snapshot);
   const available = withoutRefusedTrading(availableActivities(personaSkills(persona, host.memory.farmOffered()), snapshot, partners(host), caringNeeds), partners(host), host.asks, monotonicNow(), share, inReach);
   const chances = activityChances(available, persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   // Getting an item failed lately: trading takes the second place while someone has not refused it yet.
@@ -162,7 +170,7 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   }
   const snapshot = await host.options.runtime.status();
   const others = partners(host);
-  const inReach = partnersInReach(others, snapshot, seekReach(host));
+  const inReach = askable(host, snapshot);
   const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, host.options.persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
   const needs = host.asks.needs.current(monotonicNow(), snapshot.inventory);
   const plan = tradePlan(work.objective.text, needs, others, host.asks, snapshot, monotonicNow(), { inReach, heard, bill: offerBill(host) });

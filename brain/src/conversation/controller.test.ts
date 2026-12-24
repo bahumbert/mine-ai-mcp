@@ -447,7 +447,7 @@ test("two controllers: both openings resolve before either line is heard, one op
 
 test("gist partners reach the book, and the gist prompt carries the records", async () => {
   const ended: GistPartner[][] = [];
-  const t = setup({ history: [{ speaker: "Theo", text: "see you", at: 1_000_001 }], relations: { blocksFor: (names) => names.map((name) => ({ name, block: `You and ${name}: new.` })), openingLines: () => [], asked: () => {}, ended: (partners) => ended.push([...partners]) } });
+  const t = setup({ history: [{ speaker: "Theo", text: "see you", at: 1_000_001 }], relations: { blocksFor: (names) => names.map((name) => ({ name, block: `You and ${name}: new.` })), openingLines: () => [], asked: () => {}, talked: () => {}, ended: (partners) => ended.push([...partners]) } });
   t.chat.reply({ gist: "Talked iron.", partners: [{ name: "Theo", nudge: 3, why: "fair", has: ["iron_ingot"], needs: [] }] });
   t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
   t.clock.now += 5_000;
@@ -461,7 +461,7 @@ test("gist partners reach the book, and the gist prompt carries the records", as
 
 test("a gist with no partners leaves the feelings alone, and the fallback gist never reaches the book", async () => {
   const ended: GistPartner[][] = [];
-  const relations = { blocksFor: () => [], openingLines: () => [], asked: () => {}, ended: (partners: readonly GistPartner[]) => ended.push([...partners]) };
+  const relations = { blocksFor: () => [], openingLines: () => [], asked: () => {}, talked: () => {}, ended: (partners: readonly GistPartner[]) => ended.push([...partners]) };
   const plain = setup({ history: [{ speaker: "Theo", text: "see you", at: 1_000_001 }], relations });
   plain.chat.reply({ gist: "Talked iron." });
   plain.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
@@ -715,7 +715,7 @@ test("two bots at cap 2: after both talks end, a third opening gets a slot", asy
 
 test("an opening that asks someone it speaks to for something tells the relations, those not spoken to excepted", async () => {
   const asked: { names: readonly string[]; what: string }[] = [];
-  const relations = { blocksFor: () => [], openingLines: () => [], asked: (names: readonly string[], what: string) => asked.push({ names, what }), ended: () => {} };
+  const relations = { blocksFor: () => [], openingLines: () => [], asked: (names: readonly string[], what: string) => asked.push({ names, what }), talked: () => {}, ended: () => {} };
   const t = setup({ relations });
   t.chat.reply({ ...OPEN, say: "Theo, could you give me some iron?", asks_of: ["Theo", "Bruno"], asks_what: "some iron" });
   assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(5)), signal), true);
@@ -732,7 +732,7 @@ test("an opening's ask opens its request once the line is said, and none when th
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const asked: string[] = [];
-  const relations = { blocksFor: () => [], openingLines: () => [], asked: (names: readonly string[]) => asked.push(...names), ended: () => {} };
+  const relations = { blocksFor: () => [], openingLines: () => [], asked: (names: readonly string[]) => asked.push(...names), talked: () => {}, ended: () => {} };
   let sent = () => {};
   const t = setup({ relations, sent: new Promise<void>((resolve) => { sent = resolve; }) });
   t.chat.reply({ ...OPEN, say: "Theo, could you give me some iron?", asks_of: ["Theo"], asks_what: "some iron" });
@@ -982,12 +982,12 @@ test("no rest after open: false about a bot within 16, a failed call or an empty
 });
 
 test("openSocial to a bot beyond talk range, seen or not: opened from here, no call and no wait", async () => {
-  for (const [position, where] of [[{ x: 90, y: 64, z: 0 }, "90 blocks away"], [null, "out of sight"]] as const) {
+  for (const [position, heading] of [[{ x: 90, y: 64, z: 0 }, "Near you:\n- Theo, 90 blocks away;"], [null, "You want to talk to:\n- Theo, out of sight;"]] as const) {
     const t = setup({ bots: ["Theo"] });
     t.chat.reply(OPEN);
     assert.equal(await t.controller.openSocial("Theo", position, t.facts(t.snapshotWith([{ username: "Theo", position }])), signal), true);
     const asked = t.chat.requests[0]?.[1]?.content ?? "";
-    assert.match(asked, new RegExp(`Near you:\n- Theo, ${where};`, "u"));
+    assert.match(asked, new RegExp(heading, "u"));
     assert.doesNotMatch(asked, /call over|out of earshot/u);
     assert.equal(t.controller.current?.waitUntil, null);
   }

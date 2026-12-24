@@ -2,7 +2,8 @@
 // trade controller recorded (spec 2026-10-21-trading-activity-design).
 import type { Activity } from "../activities.ts";
 import { monotonicClock, pickPartner, positionOf, socialise, type SocialiseDeps } from "../conversation/socialise.ts";
-import { manhattan } from "../conversation/state.ts";
+import { isListed, manhattan } from "../conversation/state.ts";
+import { reachedBy } from "./checks.ts";
 import { namesWord } from "../llm-mind.ts";
 import type { OpenFacts } from "../conversation/controller.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -243,9 +244,22 @@ export function reachOf(name: string, snapshot: BotSnapshot, reach: number): { r
   return { inReach: away <= reach, away };
 }
 
-/** The partners seen and within reach, in order (the caller leaves itself out of `partners`). */
-export function partnersInReach(partners: readonly string[], snapshot: BotSnapshot, reach: number): string[] {
-  return partners.filter((partner) => reachOf(partner, snapshot, reach).inReach);
+/** Which partners are reached at any distance (`AgentRelations.reachesAnyDistance`), and which are acquaintances. */
+export interface FarBots {
+  anyDistance(name: string): boolean;
+  knows(name: string): boolean;
+}
+
+/**
+ * The partners that can be asked now, in order (the caller leaves itself out of `partners`): those in reach
+ * ({@link reachedBy}: seen within `reach`, one of `bots` reached at any distance wherever it is seen), and such a bot out
+ * of view that is an acquaintance listed online (asked from where the bot stands).
+ */
+export function partnersInReach(partners: readonly string[], snapshot: BotSnapshot, reach: number, bots?: FarBots): string[] {
+  return partners.filter((partner) => {
+    const anyDistance = bots?.anyDistance(partner) === true;
+    return reachedBy(partner, snapshot, reach, anyDistance).inReach || (anyDistance && isListed(snapshot, partner) && bots.knows(partner));
+  });
 }
 
 /** The partners that did not refuse any trade lately. */
@@ -344,9 +358,11 @@ export const agreedDetail = (partner: string, trade: Pick<Trade, "give" | "get">
 /**
  * The `trading` routine: talks like `socialise` with the intent to trade, then reads the trade controller. A trade
  * with the partner proposed since the routine's start and agreed (or further) is done. The partner refused these
- * items for a few minutes when the ask was said (or a trade was declined). A talk that ended before the ask, even
- * after one more try, only counts as a refusal the second time within those minutes ({@link Refusals.missed}); a
- * talk that never took place counts as neither, except a partner who did not come (a miss too).
+ * items for a few minutes when the ask was said (or a trade was declined). A talk that ended before the ask, a silent
+ * bot's too, is tried once more; then it only counts as a refusal the second time within those minutes
+ * ({@link Refusals.missed}); a
+ * talk that never took place counts as neither, except a partner who did not come or, one words carry to, never
+ * answered (a miss too).
  */
 export async function tradeRoutine(deps: TradeRoutineDeps): Promise<SkillResult> {
   const { runtime, signal, partner, asks, trades, talks, since, sinceMonotonic } = deps;
@@ -361,7 +377,7 @@ export async function tradeRoutine(deps: TradeRoutineDeps): Promise<SkillResult>
   talks.carryIntent(partner, intent);
   try {
     const talk = (from: number) => socialise({ ...deps, since: from, openWaitMs: OPENING_WAIT_MS, openFacts: { ...deps.openFacts, intent } });
-    // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come is a miss like one who never let the bot ask; a model with nothing to say is neither.
+    // No talk took place (the reason says so): no refusal is recorded then. A partner who did not come or answer is a miss like one who never let the bot ask; a model with nothing to say is neither.
     const noTalk = (talked: SkillResult & { status: "failed" }): SkillResult => {
       if (talked.reason === "did_not_come") asks.refused.missed(partner, want, now());
       return talked;
@@ -371,13 +387,17 @@ export async function tradeRoutine(deps: TradeRoutineDeps): Promise<SkillResult>
       if (talked.status === "failed" && (talked.reason === "no_talk" || talked.reason === "did_not_come")) return noTalk(talked);
       return null;
     };
-    let ended = unfinished(await talk(since));
+    const first = await talk(since);
+    // A bot that did not answer a talk the ask was never said in (one already on) has not been asked: once more.
+    const unasked = first.status === "failed" && first.reason === "did_not_come" && talks.wordsCarryTo(partner) && !talks.askedSince(partner, sinceMonotonic);
+    let ended = unasked && !signal.aborted ? null : unfinished(first);
     if (ended !== null) return ended;
     asks.resume();
     let trade = trades.latestWith(partner, since);
     if (!(trade !== null && AGREED_STATES.has(trade.state)) && !talks.askedSince(partner, sinceMonotonic)) {
       // The talk was already open (or over) and nothing asked: once more, so a fresh opening carries the ask.
-      ended = unfinished(await talk(wallNow()));
+      // One past now: a talk that ended in this very millisecond is the one before, not this one.
+      ended = unfinished(await talk(wallNow() + 1));
       if (ended !== null) return ended;
       trade = trades.latestWith(partner, since);
     }

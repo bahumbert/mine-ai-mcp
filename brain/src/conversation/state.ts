@@ -86,6 +86,9 @@ export function lineSaid(c: Conversation, now: number): void {
   c.lastLineAt = now;
 }
 
+/** Whether the status lists `name` as online (with or without a position). */
+export const isListed = (snapshot: BotSnapshot, name: string): boolean => snapshot.players.some((player) => same(player.username, name));
+
 export function manhattan(a: Position, b: Position): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.z - b.z);
 }

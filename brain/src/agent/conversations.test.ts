@@ -4,6 +4,10 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { ConversationBudget, type ConversationController } from "../conversation/controller.ts";
+import type { ControllerDeps } from "../conversation/types.ts";
+import type { Inbox } from "../inbox.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
+import { acquaintance, newRelation, parseRelationNote, relationNote } from "../relations/record.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
 import { agentFor, clockedAgentFor, clockUntil, heardOnce, noChanceTalkSettings, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
 
@@ -106,6 +110,68 @@ test("a bot's line after a goodbye gets no chat call, a player's does", async (t
   assert.equal(agent.conversation, null);
   await agent.handle(say("Steve", "Ayla, hi"));
   assert.equal(chat.requests.length, before + 1, "a player's line after the goodbye is answered");
+});
+
+const insideOf = (agent: unknown) => agent as { talks: ConversationController; relations: AgentRelations };
+const talkedWith = (agent: unknown, name: string) => acquaintance(insideOf(agent).relations.book.get(name));
+
+test("a talk with a line from each side makes our bot an acquaintance, also when the gist call fails, and no bot that only stood by", async (t) => {
+  const { agent, chat } = agentFor(t, new FakeRuntime(), {}, talkOptions());
+  insideOf(agent).relations.book.load([{ ...newRelation("Vex", 1, 0), talkedAt: 1 }]);
+  chat.reply({ ...toAyla, say: "Bye, Vex.", close: true }, "no gist");
+  await agent.handle(say("Vex", "Ayla and Bruno, hello"));
+  await insideOf(agent).talks.finished();
+  await until(() => (insideOf(agent).relations.book.get("Vex")?.talkedAt ?? 0) > 1);
+  assert.equal(talkedWith(agent, "Bruno"), false, "Bruno was named and said nothing");
+});
+
+test("an opening of hers that our bot answers is a talk, one it never answers is not", async (t) => {
+  const opening = { open: true, to: ["Vex"], topic: "hello", length: "short", say: "Vex, hi" };
+  const open = async (answered: boolean) => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 10, y: 64, z: 0 } }] };
+    const { agent, chat } = agentFor(t, runtime, {}, talkOptions({ random: () => 0 }));
+    chat.reply(opening, "no gist");
+    await until(() => agent.conversation !== null);
+    const { talks } = insideOf(agent);
+    if (answered) talks.heard("Vex", "hi back", [], "chat");
+    talks.end("silence");
+    await talks.finished();
+    return agent;
+  };
+  const answered = await open(true);
+  await until(() => talkedWith(answered, "Vex"));
+  const unanswered = await open(false);
+  assert.equal(talkedWith(unanswered, "Vex"), false);
+});
+
+test("a talk with a player, or with a bot where Localized Chat limits talk, leaves no acquaintance", async (t) => {
+  for (const [name, options] of [["Steve", {}], ["Vex", { localizedChat: { range: 64 } }]] as const) {
+    const { agent, chat } = agentFor(t, new FakeRuntime(), {}, talkOptions(options));
+    chat.reply({ ...toAyla, say: "Bye.", close: true }, "no gist");
+    await agent.handle(say(name, "Ayla, hi"));
+    await insideOf(agent).talks.finished();
+    assert.equal(talkedWith(agent, name), false, name);
+    assert.equal(insideOf(agent).relations.book.get(name), null, `${name}: no record is written`);
+  }
+});
+
+test("the talk's hold reads the agent's own inbox", (t) => {
+  const { agent } = agentFor(t, new FakeRuntime(), {}, talkOptions());
+  const { talks, inbox } = agent as unknown as { talks: { deps: ControllerDeps }; inbox: Inbox };
+  assert.equal(talks.deps.waitingFrom?.("Vex"), false);
+  inbox.push(say("Vex", "one moment"));
+  assert.equal(talks.deps.waitingFrom?.("Vex"), true);
+});
+
+test("after a restart an acquaintance is one still, and its next line gets the relations block", async (t) => {
+  const { agent, chat } = agentFor(t, new FakeRuntime(), {}, talkOptions());
+  const saved = relationNote({ ...newRelation("Vex", 1, 0), talkedAt: 1 });
+  insideOf(agent).relations.book.load([parseRelationNote(saved.note)!]);
+  assert.equal(talkedWith(agent, "Vex"), true);
+  chat.reply({ ...toAyla, say: "Hi, Vex." });
+  await agent.handle(say("Vex", "Ayla, hi"));
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /You and Vex:/u);
 });
 
 test("an order ends a chance conversation taken_over", async (t) => {

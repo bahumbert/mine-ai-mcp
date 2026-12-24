@@ -51,7 +51,7 @@ class Bot {
       speak: async (text, to) => { world.outbox.push({ from: name, to, text }); },
       journal: (event) => this.journal.push(event), memorize: (memory) => this.memories.push(memory), log: (line) => this.logs.push(line),
       history: () => [], isAgent: (other) => world.isAgent(other), ...(options.localized !== undefined && { localized: options.localized }),
-      ...(options.relations === true && { relations: { blocksFor: () => [], openingLines: () => [], asked: () => {}, ended: (partners) => this.judged.push([...partners]) } }),
+      ...(options.relations === true && { relations: { blocksFor: () => [], openingLines: () => [], asked: () => {}, talked: () => {}, ended: (partners) => this.judged.push([...partners]) } }),
     };
     this.controller = new ConversationController(deps);
   }

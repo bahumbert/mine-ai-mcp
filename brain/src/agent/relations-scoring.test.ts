@@ -5,6 +5,7 @@ import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts
 import type { BrainEvent } from "../brain-log.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { FakeRuntime } from "../testing.ts";
 import { agentFor, clockUntil, heardOnce, noChanceTalkSettings, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
 import { MIN, ORDER, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
@@ -229,13 +230,14 @@ test("a nameless line soon after its speaker named another character does not an
   assert.equal(theoHeard(relations), false);
 }));
 
-/** Ayla (10 bread) with Theo `theoX` blocks away who said, a minute ago, that he needs bread; trading is the only activity she can draw. */
-function heardBreadNeed(t: Scope, theoX: number, talkRange?: number) {
+/** Ayla (10 bread) with Theo `theoX` blocks away who said, a minute ago, that he needs bread; trading is the only activity she can draw. Theo is another of our bots, or with `player` a player heard lately. */
+function heardBreadNeed(t: Scope, theoX: number, talkRange?: number, player = false) {
   const runtime = tradingRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: theoX, y: 64, z: 0 } }] };
   runtime.durations.navigate = 5;
   const events: BrainEvent[] = [];
-  const built = agentFor(t, runtime, { goal: "Forge an iron kit.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Theo"), random: () => 0, ...(talkRange !== undefined && { localizedChat: { range: talkRange } }) }));
+  const built = agentFor(t, runtime, { goal: "Forge an iron kit.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: player ? others() : others("Theo"), random: () => 0, ...(talkRange !== undefined && { localizedChat: { range: talkRange } }) }));
+  if (player) (built.agent as unknown as { lastHeard: Map<string, number> }).lastHeard.set("theo", monotonicNow());
   const relations = (built.agent as unknown as { relations: AgentRelations }).relations;
   relations.book.load([withSaid(newRelation("Theo", Date.now(), 0), [], [{ item: "bread", count: 3 }], Date.now() - MIN)]);
   return { runtime, events, relations, ...built };
@@ -260,8 +262,8 @@ test("a partner 50 blocks away keeps trading in the draw and is planned when tal
   await clockUntil(clock, () => agent.conversation?.kind === "social");
 }));
 
-test("the seek reach never passes the talk range: without Localized Chat (staying distance 32) a partner 50 blocks away is not drawn", onClock(async (clock, t) => {
-  const { planner } = heardBreadNeed(t, 50);
+test("the seek reach never passes the talk range: without Localized Chat (staying distance 32) a player 50 blocks away is not drawn", onClock(async (clock, t) => {
+  const { planner } = heardBreadNeed(t, 50, undefined, true);
   planner.reply({ objective: "gather wood" });
   await clockUntil(clock, () => planner.requests.length >= 1);
   assert.doesNotMatch(JSON.stringify(planner.requests[0]), /you could offer it for something you want/u);

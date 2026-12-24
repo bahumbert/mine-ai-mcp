@@ -70,7 +70,9 @@ test("a trading objective that ends refused is not asked again: the next goal ca
   planner.reply({ objective: "trade Theo for 3 iron ingots", for: "trading" }, { objective: "gather wood" });
   chat.reply({ open: true, to: ["Theo"], topic: "iron", length: "short", say: "Theo, want to swap for iron?" }, { gist: "He said no." });
   await clockUntil(clock, () => agent.conversation?.kind === "social");
-  (agent as unknown as { talks: ConversationController }).talks.end("out_of_range");
+  const { talks } = agent as unknown as { talks: ConversationController };
+  talks.heard("Theo", "no, sorry", [], "chat");
+  talks.end("out_of_range");
   await clockUntil(clock, () => planner.requests.length >= 3);
   assert.ok(events.some((event) => event.kind === "objective" && event.event === "finished" && event.text.startsWith("trade Theo") && event.outcome === "failed"));
   const situation = planner.requests[2]?.[1]?.content ?? "";
@@ -116,6 +118,59 @@ test("an order during a trading objective aborts the routine and runs", onClock(
   await agent.handle(say("Steve", "Ayla, collect 5 dirt"));
   await clockUntil(clock, () => action.requests.length >= 3);
   assert.match(action.requests[2]?.[1]?.content ?? "", /Objective \(asked by Steve\): "collect 5 dirt"/u);
+}));
+
+// Wild trade Task 6: a bot is asked however far once it is an acquaintance (or while in view), and the answer is waited for.
+const tradeFinished = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "objective" && event.event === "finished" && event.text.startsWith("ask ") ? [`${event.outcome}: ${event.detail}`] : []));
+// A walk and a follow are both `navigate` calls.
+const bodySteps = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "navigate");
+
+test("a bot is asked for a trade when it is an acquaintance out of view or in view at 100, never walked to; an unknown one out of view is not", onClock(async (clock, t) => {
+  for (const [name, position, known, asked] of [["acquaintance out of view", null, true, true], ["stranger out of view", null, false, false], ["stranger in view", { x: 100, y: 64, z: 0 }, false, true]] as const) {
+    const { runtime, agent, planner, chat } = await failedIronObjective(t);
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position }] };
+    if (known) (agent as unknown as { relations: AgentRelations }).relations.book.load([{ ...newRelation("Theo", Date.now(), 0), talkedAt: Date.now() }]);
+    planner.reply({ objective: "ask Theo for iron", for: "trading" });
+    chat.reply(OPENING);
+    await clockUntil(clock, () => planner.requests.length >= 2);
+    const prompt = JSON.stringify(planner.requests[1]);
+    if (!asked) {
+      assert.doesNotMatch(prompt, /trade for iron_ingot/u, name);
+      continue;
+    }
+    assert.match(prompt, /trade for iron_ingot you could not get: ask Theo/u, name);
+    await clockUntil(clock, () => agent.conversation?.kind === "social");
+    assert.deepEqual(bodySteps(runtime), [], `${name}: said from where it stands`);
+  }
+}));
+
+test("an ask nobody answers fails as no answer, a miss; the second is a refusal, and another bot is asked next", onClock(async (clock, t) => {
+  const bruno = { username: "Bruno", position: { x: 60, y: 64, z: 0 } };
+  const { agent, events, planner, chat } = await failedIronObjective(t, { otherAgents: others("Theo", "Bruno") }, 30, [bruno]);
+  const { asks } = agent as unknown as { asks: TradeAsks };
+  planner.reply({ objective: "ask Theo for iron", for: "trading" }, { objective: "ask Theo for iron again", for: "trading" }, { objective: "ask Bruno for iron", for: "trading" });
+  chat.reply(OPENING, OPENING, { ...OPENING, to: ["Bruno"], say: "Bruno, want to trade?" });
+  await clockUntil(clock, () => tradeFinished(events).length >= 1, 90_000);
+  assert.deepEqual(tradeFinished(events), ["failed: Theo did not answer"]);
+  assert.equal(asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), false, "one silence is a miss");
+  await clockUntil(clock, () => tradeFinished(events).length >= 2, 90_000);
+  assert.equal(asks.refused.isRefused("Theo", ["iron_ingot"], monotonicNow()), true, "the second is a refusal");
+  await clockUntil(clock, () => agent.conversation?.members.includes("Bruno") === true, 90_000);
+}));
+
+test("an order while an answer is waited for records no refusal: the trade resumes and asks again", onClock(async (clock, t) => {
+  const { runtime, agent, events, planner, chat, action } = await failedIronObjective(t);
+  const { asks } = agent as unknown as { asks: TradeAsks };
+  planner.reply({ objective: "ask Theo for iron", for: "trading" });
+  // Steve's order joins the talk, so it has a gist; then the dirt is reported; then the ask is made again.
+  chat.reply(OPENING, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { gist: "An order came." }, { say: "Got it." }, OPENING);
+  action.reply({ done: "got the dirt" });
+  await clockUntil(clock, () => agent.conversation?.kind === "social");
+  await agent.handle(say("Steve", "Ayla, collect 5 dirt"));
+  assert.equal(agent.conversation, null);
+  await clockUntil(clock, () => runtime.said.filter((line) => line === OPENING.say).length >= 2, 30_000);
+  assert.equal(asks.refused.refusedAnything("Theo", monotonicNow()), false);
+  assert.deepEqual(tradeFinished(events), [], "the trade is still on");
 }));
 
 test("every partner refused lately: the next goal call draws no trading, though a need is set", onClock(async (clock, t) => {
