@@ -256,7 +256,7 @@ test("a point takes the nearest free cell within half a spacing, the one nearest
   const chosen = (spots: Position[]) => planLight(spots, [], 6, 14, 64, one);
   assert.deepEqual(chosen([at(3, 64, 0), at(2, 64, 2)]).uncovered, [at(2, 64, 2)], "2 across and 2 along is nearer than 3");
   assert.deepEqual(chosen([at(3, 64, 0)]).uncovered, [at(3, 64, 0)], "3 away is inside half a spacing");
-  assert.deepEqual(chosen([at(4, 64, 0)]), { uncovered: [], noSpot: 1, points: 1 }, "4 away is not");
+  assert.deepEqual(chosen([at(4, 64, 0)]), { uncovered: [], noSpot: 1, noPlace: [at(0, 64, 0)], points: 1 }, "4 away is not");
   assert.deepEqual(chosen([at(1, 70, 0), at(1, 64, 0)]).uncovered, [at(1, 64, 0)], "the same column: the cell at the door's height");
   assert.deepEqual(chosen([at(1, 64, 0), at(0, 64, 1)]).uncovered, [at(0, 64, 1)], "tie: the lowest x");
   assert.deepEqual(chosen([at(1, 64, 0), at(1, 64, 1)]).uncovered, [at(1, 64, 0)], "the nearer of two");
@@ -267,9 +267,17 @@ test("a chest on the corner of the room moves the torch to the next free cell; a
   const { min, max } = roomBox(HOME);
   const furnished = (cells: readonly Position[]) => readOf(Object.fromEntries(cells.map((cell) => [keyOf(cell), "chest"])), min, max);
   const corner = zoneSpots(await furnished([at(-1, 64, 1)]), roomCells(HOME), HOME, "interior", []);
-  assert.deepEqual(planLight(corner, [], 6, 14, 64, [roomBox(HOME)]), { uncovered: [at(-1, 64, 2)], noSpot: 0, points: 1 });
+  assert.deepEqual(planLight(corner, [], 6, 14, 64, [roomBox(HOME)]), { uncovered: [at(-1, 64, 2)], noSpot: 0, noPlace: [], points: 1 });
   const none = zoneSpots(await furnished(roomCells(HOME)), roomCells(HOME), HOME, "interior", []);
-  assert.deepEqual(planLight(none, [], 6, 14, 64, [roomBox(HOME)]), { uncovered: [], noSpot: 1, points: 1 });
+  assert.deepEqual(planLight(none, [], 6, 14, 64, [roomBox(HOME)]), { uncovered: [], noSpot: 1, noPlace: [at(-1, 64, 1)], points: 1 });
+});
+
+test("a grid point whose ground is a leaf top has no place for a torch: it is in noPlace and counted in noSpot (plan 2026-12-23-collab-s5-walls Task 2)", async () => {
+  const point = at(0, 64, 0);
+  const read = await readOf({ "0,64,0": "air", "0,63,0": "oak_leaves" }, at(-1, 62, -1), at(1, 66, 1));
+  const spots = zoneSpots(read, [point], HOME, "interior", []);
+  assert.deepEqual(spots, [], "no torch stands on a leaf top");
+  assert.deepEqual(planLight(spots, [], 6, 14, 64, [{ min: point, max: point }]), { uncovered: [], noSpot: 1, noPlace: [point], points: 1 });
 });
 
 test("the area asks no light of the home's own footprint, and a replan after its torches are placed has nothing left (a resume)", async () => {
@@ -283,7 +291,7 @@ test("the area asks no light of the home's own footprint, and a replan after its
     assert.equal(first.noSpot, 0, "no point is left without a place by rule");
     assert.ok(first.uncovered.length > 0);
     const placed = first.uncovered.map((spot) => ({ at: spot, emitLight: 14 }));
-    assert.deepEqual(planLight(spots, placed, 6, 14, 64, boxes, [footprint]), { uncovered: [], noSpot: 0, points: first.points });
+    assert.deepEqual(planLight(spots, placed, 6, 14, 64, boxes, [footprint]), { uncovered: [], noSpot: 0, noPlace: [], points: first.points });
   }
 });
 
@@ -310,7 +318,7 @@ test("a grid point stands at the height of the box it lies in: a plot whose cent
   const first = planLight(spots, [], 6, 14, 64, plot);
   assert.equal(first.uncovered.length, 5, "the five points of the open ground");
   const lit = first.uncovered.map((where) => ({ at: where, emitLight: 14 }));
-  assert.deepEqual(planLight(spots, lit, 6, 14, 64, plot), { uncovered: [], noSpot: 0, points: 9 }, "nothing left on the replan");
+  assert.deepEqual(planLight(spots, lit, 6, 14, 64, plot), { uncovered: [], noSpot: 0, noPlace: [], points: 9 }, "nothing left on the replan");
 });
 
 test("a farm plot's 9 x 9 field takes no spot, and its centre point takes the nearest spot of the outer rows however far (review s11 S2)", async () => {
@@ -330,7 +338,7 @@ test("a point takes a spot only if a torch there covers it: a spot in reach on x
   // Point (0, 64, 0); the spot (3, 66, 3) is 3 + 3 across and 2 up: 8 > 7, so a torch there leaves no light at the point.
   const column = [{ min: at(0, 58, 0), max: at(0, 70, 0), height: 64 }];
   const spot = at(3, 66, 3);
-  assert.deepEqual(planLight([spot], [], 6, 14, 64, column), { uncovered: [], noSpot: 1, points: 1 });
+  assert.deepEqual(planLight([spot], [], 6, 14, 64, column), { uncovered: [], noSpot: 1, noPlace: [at(0, 64, 0)], points: 1 });
   assert.deepEqual(planLight([spot, at(3, 64, 3)], [], 6, 14, 64, column).uncovered, [at(3, 64, 3)], "a covering spot in the same reach is taken");
 });
 

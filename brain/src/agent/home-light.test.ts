@@ -1,7 +1,7 @@
 // Tests of the home's light read before goal calls (plan 2026-12-11-l6-light-at-home Task 5, spec D5-D6): its cadence, range, failures, craft clause and cost.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { createFakeClock, flush, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { caringFor } from "./house-opportunities.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -444,4 +444,85 @@ test("lightBlockKept: the persona's light block is the one kept: lantern is kept
   await bot.refresh();
   assert.equal(bot.memory.lightBlockKept(1), "lantern", "the persona's block is kept");
   assert.notEqual(bot.memory.lightBlockKept(1), "torch", "the torch is not kept under a lantern persona");
+});
+
+/** The village's rows of the test home's land: the home (region 1), a village home (region 2) and a farm of the same owner (region 3). */
+function villageRows(): ProtectedArea[] {
+  const row = (regionId: number, kind: PlotKind, centre: Position, owner: string): ProtectedArea => {
+    const box = plotBox(kind, centre);
+    return { regionId, label: kind, owner, min: box.min, max: box.max, plot: { kind, centre }, landId: regionId, dimension: "overworld" };
+  };
+  return [row(1, "home", DOOR, "Ayla"), { ...row(2, "home", at(0, 64, -21), "Dirk"), village: true }, row(3, "farm", at(0, 64, -38), "Ayla")];
+}
+
+/** The `village_unlit` notes the runtime saved, in order, with their lists (plan 2026-12-23-collab-s5-walls Task 2). */
+function unlitNotes(runtime: FakeRuntime): { spots: Position[]; noPlace: Position[] }[] {
+  const prefix = "brain memory: village_unlit ";
+  return runtime.notes.filter(({ context }) => context.startsWith(prefix)).map(({ context }) => JSON.parse(context.slice(prefix.length)) as { spots: Position[]; noPlace: Position[] });
+}
+
+test("village_unlit: a member's area read saves its unlit spots once per change of the lists (plan 2026-12-23-collab-s5-walls Task 2)", async () => {
+  const lights = rig();
+  lights.memory.areas.push(...villageRows());
+  lights.lightRoom();
+  await lights.refresh();
+  await flush();
+  const [first] = unlitNotes(lights.runtime);
+  assert.equal(unlitNotes(lights.runtime).length, 1, "the area read of a member saves one note");
+  assert.equal(first?.spots.length, lights.memory.homeLight()?.areaUncovered, "the note's spots are the uncovered points the area read counted");
+  assert.ok((first?.spots.length ?? 0) > 0, "the plain home's ring has spots with no light");
+  lights.memory.markHomeLightStale();
+  await lights.refresh();
+  await flush();
+  assert.equal(unlitNotes(lights.runtime).length, 1, "the same lists again: no second note");
+  lights.runtime.world.set(keyOf(first!.spots[0]!), "torch");
+  lights.memory.markHomeLightStale();
+  await lights.refresh();
+  await flush();
+  const notes = unlitNotes(lights.runtime);
+  assert.equal(notes.length, 2, "a torch on a spot changes the lists: a second note");
+  assert.ok(!notes[1]!.spots.some((spot) => keyOf(spot) === keyOf(first!.spots[0]!)), "the second note no longer lists the spot the torch took");
+});
+
+test("village_unlit: a home off every village's land saves no note; its area is read all the same", async () => {
+  const lights = rig();
+  lights.lightRoom();
+  await lights.refresh();
+  assert.deepEqual(lights.reads(), { interior: 1, area: 1 }, "the area is read");
+  assert.deepEqual(unlitNotes(lights.runtime), [], "no village, no note");
+});
+
+test("village_unlit: a failed area read saves nothing and keeps the last result (plan 2026-12-23-collab-s5-walls Task 2)", async () => {
+  const lights = rig();
+  lights.memory.areas.push(...villageRows());
+  lights.lightRoom();
+  await lights.refresh();
+  await flush();
+  assert.equal(unlitNotes(lights.runtime).length, 1);
+  const kept = lights.memory.homeLight();
+  const good = lights.runtime.blocksIn.bind(lights.runtime);
+  lights.runtime.blocksIn = async (min, max) => { if (!isRoomBox(min, max)) throw new Error("view_blocks is busy"); return good(min, max); };
+  lights.memory.markHomeLightStale();
+  await lights.refresh();
+  await flush();
+  assert.equal(unlitNotes(lights.runtime).length, 1, "the failed read saves no note");
+  assert.deepEqual(lights.memory.homeLight(), kept, "and keeps the last result");
+});
+
+test("village_unlit: a member's area read with a cell not loaded saves no note and leaves the area count unread (plan 2026-12-23-collab-s5-walls Task 2)", async () => {
+  const lights = rig();
+  lights.memory.areas.push(...villageRows());
+  lights.lightRoom();
+  const good = lights.runtime.blocksIn.bind(lights.runtime);
+  // The area's read answers one cell fewer than its box holds: a chunk the game did not load (the counting reads it as unread).
+  lights.runtime.blocksIn = async (min, max) => {
+    const read = await good(min, max);
+    if (isRoomBox(min, max)) return read;
+    return { ...read, blocks: new Map([...read.blocks].slice(1)) };
+  };
+  await lights.refresh();
+  await flush();
+  assert.ok(lights.logs.some((line) => /1 cells of the area are not loaded/u.test(line)), "the read is refused by the unread count, not by the zone read");
+  assert.equal(lights.memory.homeLight()?.areaUncovered, null, "the area with an unloaded cell is not counted");
+  assert.deepEqual(unlitNotes(lights.runtime), [], "no note for an area that was not read whole");
 });

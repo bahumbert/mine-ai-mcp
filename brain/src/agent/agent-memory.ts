@@ -10,11 +10,12 @@ import { resumeStep, templateOfHouse } from "../building/templates.ts";
 import { temporaryRoles } from "../building/materials.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
-import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-plan.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
+import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, placeKey, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
@@ -56,19 +57,6 @@ export const HOME_AREA_READ_MS = 300_000;
 
 /** The per-farm intervals since its last tend; never persisted across a restart. */
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
-/** What the light read of the home found: the uncovered points of its room and of its area (null: not read yet), when each was read, and what the craft clause was worked out for. */
-interface LightRead {
-  interior: number | null;
-  area: number | null;
-  interiorAt: number;
-  areaAt: number;
-  failing: boolean;
-  /** The light block carried at the last goal call. */
-  carried: number;
-  craft: { readonly need: number; readonly text: string } | null;
-  /** Whether the last goal call found the bot in the home's dimension and within {@link HOME_LIGHT_RANGE} of the door, or (room lit) of the home's land. */
-  inRange: boolean;
-}
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
 interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean; light: LightRead }
 
@@ -77,8 +65,6 @@ const chestsKey = (home: HomeRecord, chests: readonly KnownContainer[]): string 
   const { chests: count, room } = homeChestRoom(home, chests);
   return `${count}|${room}`;
 };
-
-const unreadLight = (): LightRead => ({ interior: null, area: null, interiorAt: Number.NEGATIVE_INFINITY, areaAt: Number.NEGATIVE_INFINITY, failing: false, carried: 0, craft: null, inRange: false });
 
 export class AgentMemory {
   readonly stay = new StayWatch();
@@ -249,19 +235,24 @@ export class AgentMemory {
   private async readLightZone(runtime: BotRuntime, home: HomeRecord, light: LightRead, zone: LightZone, standing: Position): Promise<void> {
     const name = this.options.persona.settings.light.block;
     const counting = countingUnreadCells(runtime);
+    let plan: LightPlan | null = null;
     try {
       const emitLight = await this.emitLightOf(runtime, name);
       const spacing = lightSpacing(emitLight);
       if (spacing < 1) throw new Error(`${name} gives light ${emitLight}: too little to light a zone`);
-      const plan = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing, standing);
+      const read = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing, standing);
       if (counting.unread() > 0) throw new Error(`${counting.unread()} cells of the ${zone} are not loaded`);
-      if (zone === "interior") light.interior = plan.uncovered.length;
-      else light.area = plan.uncovered.length;
+      if (zone === "interior") light.interior = read.uncovered.length;
+      else light.area = read.uncovered.length;
       light.failing = false;
+      plan = read;
     } catch (error) {
       if (!light.failing) this.options.log(`could not read the light of your home: ${String(error)}`);
       light.failing = true;
     }
+    // A member's area read saves its unlit spots (plan 2026-12-23-collab-s5-walls Task 2); a non-member's saves none.
+    // Not awaited: the save queues behind the survival reflexes (up to 30 s), and the goal call must not wait for it.
+    if (plan !== null && zone === "area" && onVillageLand(this.areas, this.options.persona.username, home.dimension, home.door)) void noteUnlit(light, plan, (memory) => this.memorize(memory));
   }
 
   /** The light a block gives (the game's data), asked of the runtime once per block name. */

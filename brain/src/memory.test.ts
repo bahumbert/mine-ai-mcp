@@ -391,6 +391,16 @@ test("a shelter note says the hole in a sentence and in data, and never reaches 
   assert.doesNotMatch(recallQuery("Ayla", LIMITS), /shelter/u);
 });
 
+test("a village_unlit note says its spots in a sentence and in data, and never reaches the memory a prompt is built from (plan 2026-12-23-collab-s5-walls Task 2)", () => {
+  const memory = { kind: "village_unlit" as const, spots: [{ x: 4, y: 64, z: 2 }], noPlace: [{ x: 0, y: 64, z: 0 }, { x: 6, y: 64, z: 0 }], at: "2026-12-24T09:00:00.000Z" };
+  const { note, context } = memoryNote(memory);
+  assert.equal(note, "Unlit ground in my village: 1 spots for a torch, 2 points with no place for one.");
+  assert.equal(context, `brain memory: village_unlit ${JSON.stringify(memory)}`);
+  const recalled = recall([context], LIMITS);
+  assert.deepEqual([recalled.places, recalled.lately, recalled.farms, recalled.times, recalled.unfinished], [[], [], [], [], null]);
+  assert.doesNotMatch(recallQuery("Ayla", LIMITS), /village_unlit/u);
+});
+
 test("all but the newest shelter note are found to forget, whatever other notes lie between", () => {
   const row = (id: number, x: number) => [id, memoryNote({ kind: "shelter", hole: { x, y: 64, z: 0, depth: 3, roofed: true, at: "2026-11-07T21:04:00.000Z" } }).context] as const;
   const rows = [row(9, 3), [8, "not a memory"], row(7, 2), row(4, 1)];

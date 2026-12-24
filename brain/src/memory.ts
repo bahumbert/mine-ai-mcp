@@ -11,7 +11,7 @@ import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
 import { position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
-import { describeVillageNote, haulNoteSchema, helpNoteSchema, type HaulNote, type HelpNote } from "./village/notes.ts";
+import { describeVillageNote, haulNoteSchema, helpNoteSchema, unlitNoteSchema, type HaulNote, type HelpNote, type UnlitNote } from "./village/notes.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -167,7 +167,9 @@ export type Memory =
   /** Per activity, who covered the bot's work of it: the newest note wins (see notes.ts). */
   | HelpNote
   /** What the bot hauls from its old base, and what it released there (see notes.ts). */
-  | HaulNote;
+  | HaulNote
+  /** Monitor only: the unlit ground of a member's village area, written when a list changes (see notes.ts). */
+  | UnlitNote;
 
 export interface PastConversation {
   readonly id: string;
@@ -362,6 +364,7 @@ const memorySchema = z.discriminatedUnion("kind", [
   villageMemorySchema,
   helpNoteSchema,
   haulNoteSchema,
+  unlitNoteSchema,
   z.object({ kind: z.literal("pen"), pen: penSchema.nullable() }),
   z.object({ kind: z.literal("pens"), pens: z.array(penSchema) }),
 ]);
@@ -431,7 +434,7 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
     }
     case "pen": return memory.pen === null ? "I have no pen any more." : describePen(memory.pen);
     case "pens": return memory.pens.length === 0 ? "I have no pen any more." : memory.pens.map(describePen).join(" ");
-    case "help": case "haul": return describeVillageNote(memory);
+    case "help": case "haul": case "village_unlit": return describeVillageNote(memory);
   }
 }
 

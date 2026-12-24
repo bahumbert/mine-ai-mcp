@@ -255,12 +255,13 @@ export function zoneLights(read: BlockArea, home: HomeRecord, zone: LightZone): 
 
 /**
  * What a zone still needs: `uncovered` are the spots chosen for the grid points no light reaches (each counts as a light
- * of the block's own for the points after it), `noSpot` the uncovered points with no place to stand a torch, `points`
- * all the grid points of the zone.
+ * of the block's own for the points after it), `noPlace` the uncovered grid points with no place to stand a torch (the
+ * points counted in `noSpot`, which is `noPlace.length`), `points` all the grid points of the zone.
  */
 export interface LightPlan {
   readonly uncovered: readonly Position[];
   readonly noSpot: number;
+  readonly noPlace: readonly Position[];
   readonly points: number;
 }
 
@@ -304,7 +305,7 @@ export function planLight(spots: readonly Position[], lights: readonly PlacedLig
   const radius = Math.floor(spacing / 2);
   const shining: PlacedLight[] = [...lights];
   const uncovered: Position[] = [];
-  let noSpot = 0;
+  const noPlace: Position[] = [];
   // Each box's grid starts at its own min corner (a farm beside the home keeps its own corner columns on the grid); a
   // column two boxes share is the grid point of the first box that holds it.
   const grid = zone.flatMap((box) => gridColumns(box, spacing).map((column) => ({ ...column, box })))
@@ -317,8 +318,8 @@ export function planLight(spots: readonly Position[], lights: readonly PlacedLig
     const covers = (cell: Position) => manhattan(cell, point) + spacing <= emitLight - 1;
     const inField = holder.field !== undefined && inColumn(holder.field, x, z);
     const spot = inField ? nearest(spots.filter((cell) => inColumn(holder, cell.x, cell.z) && covers(cell)), point, height) : nearestSpot(byColumn, point, radius, height, covers);
-    if (spot === undefined) noSpot += 1;
+    if (spot === undefined) noPlace.push(point);
     else { uncovered.push(spot); shining.push({ at: spot, emitLight }); }
   }
-  return { uncovered, noSpot, points: grid.length };
+  return { uncovered, noSpot: noPlace.length, noPlace, points: grid.length };
 }

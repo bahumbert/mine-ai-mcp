@@ -37,11 +37,24 @@ export const haulNoteSchema = z.object({
   released: z.object({ doors: z.array(position), centres: z.array(position) }),
 });
 
+/**
+ * The "village_unlit" note (plan 2026-12-23-collab-s5-walls Task 2): the unlit spots of a member's area read and the grid
+ * points with no place for a torch, written when either list changes. Monitor only: recall never reads it (not in `KINDS`).
+ */
+export const unlitNoteSchema = z.object({
+  kind: z.literal("village_unlit"),
+  spots: z.array(position),
+  noPlace: z.array(position),
+  at: z.string(),
+});
+
 export type HelpNote = z.infer<typeof helpNoteSchema>;
 export type HaulNote = z.infer<typeof haulNoteSchema>;
+export type UnlitNote = z.infer<typeof unlitNoteSchema>;
 
 /** One sentence of a village note, as memory's recall reads it. */
-export function describeVillageNote(note: HelpNote | HaulNote): string {
+export function describeVillageNote(note: HelpNote | HaulNote | UnlitNote): string {
+  if (note.kind === "village_unlit") return `Unlit ground in my village: ${note.spots.length} spots for a torch, ${note.noPlace.length} points with no place for one.`;
   if (note.kind === "help") {
     const entries = Object.entries(note.covered).map(([activity, by]) => `${activity} by ${by}`);
     return entries.length === 0 ? "No help covered my work yet." : `Help covered my work: ${entries.join(", ")}.`;
