@@ -27,6 +27,7 @@ test("a yes the roll turns down is sent back and the no is spoken: the model is 
   chat.reply(GIVE_ORDER, NO);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You don't feel like doing what Theo asks right now \(you rate them -8\)\./u);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /A stop is still "stop"\./u, "the line leaves a stop alone");
   assert.match(chat.requests[1]?.at(-1)?.content ?? "", /you decided not to do what Theo asks: "route" is "talk"/u);
   assert.deepEqual([takenObjectives(events), runtime.said, chatRows(events).map((row) => row.unspoken)], [[], ["No, not today."], [undefined]]);
 });
@@ -170,7 +171,8 @@ test("an order the roll lets through is taken, and the model is told nothing", a
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   await until(() => runtime.submitted.some((call) => call.tool === "drop_item"));
   assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
-  assert.deepEqual(takenObjectives(events), ["Theo: give Theo 5 bread"]);});
+  assert.deepEqual(takenObjectives(events), ["Theo: give Theo 5 bread"]);
+});
 
 test("three identical orders from a refused speaker: one roll, three 'not taken', the own work goes on", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
@@ -450,6 +452,33 @@ test("a bot's order its roll turns down, handled long after it arrived: the aske
   assert.deepEqual([theo.requests, theo.ledger.map((entry) => entry.kind), theo.score], [[], ["request_refused"], -3]);
   assert.ok(giving.logs.some((line) => line.startsWith("not taken: Ayla rated -8")), giving.logs.join("\n"));
 }));
+
+// What a bot asker hears of a yes (plan 2026-12-23-relation-score-range-a7 Task 34): left unspoken, it is told "refused" once, whatever refuses the order.
+const SURE = { spoken_to: ["Ayla"], say: "Sure!", route: "act", request: "give Ayla 5 bread", type: "request", work: "none" };
+const UNAFFORDABLE = { action: "propose", give: [{ item: "bread", count: 50 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" };
+// Nothing to cancel: no trade comes of the line, which stays spoken, and only the order's own refusal answers.
+const CANCEL_OF_NOTHING = { action: "cancel", give: [], get: [], first: "me" };
+const YES_TO_AN_ASKER = [
+  { name: "a bot's ask the mood turns down is told 'refused' once", reply: SURE, away: 2, bot: true, said: [], told: ["refused"] },
+  { name: "a bot's ask whose trade was dropped twice is told 'refused'", reply: { ...SURE, trade: UNAFFORDABLE }, away: 2, bot: true, said: [], told: ["refused"] },
+  { name: "a bot's trade errand out of reach, turned down, is told 'refused'", reply: { ...SURE, request: "trade 5 bread with Ayla", work: "trading" }, away: 60, bot: true, said: [], told: ["refused"] },
+  { name: "a bot's ask refused after a spoken yes is told 'refused' once", reply: { ...SURE, work: "mining", trade: CANCEL_OF_NOTHING }, away: 2, bot: true, said: ["Sure!"], told: ["refused"] },
+  { name: "a player's unspoken yes is told to no board", reply: SURE, away: 2, bot: false, said: [], told: [] },
+];
+for (const { name, reply, away, bot, said, told } of YES_TO_AN_ASKER) {
+  test(name, onClock(async (clock, t) => {
+    const board = new TradeBoard();
+    const answers = answersTo(board, "Ayla");
+    const runtime = breadNear("Ayla");
+    runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Ayla", position: { x: away, y: 64, z: 0 } }] };
+    // Preferences: without them the reply's "work" is dropped, and neither the errand nor the activity is read.
+    const theo = moodyAgent(t, runtime, -8, REFUSING_ROLL, { id: "theo", username: "Theo", preferences: PREFS }, talkOptions({ tradeBoard: board, otherAgents: others(bot ? "Ayla" : "Vex") }));
+    theo.chat.reply(reply, reply);
+    await theo.agent.handle(say("Ayla", ASK_LINE("Theo")));
+    await clock.advance(2_000);
+    assert.deepEqual([runtime.said, answers], [said, told], theo.logs.join("\n"));
+  }));
+}
 
 test("a line that asks nothing, turned down by the roll seconds after an ask, scores nothing on the asker's record", onClock(async (clock, t) => {
   const board = new TradeBoard();

@@ -33,6 +33,8 @@ interface LineOutcome {
   readonly lineDecision: ChatDecision;
   readonly routed: "act" | "later";
   readonly tradeId: string | null;
+  /** A turned-down yes left unsaid: a bot asker was told "refused" then. */
+  readonly unspoken: boolean;
 }
 
 /**
@@ -87,6 +89,8 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const whisperTo = message.channel === "whisper" ? message.username : null;
   // An unspoken yes is no line of hers: it opens no request and counts for nothing in the talk; its goodbye still ends it.
   const spoken = unspoken ? { ...decision, say: "" } : decision;
+  // The silence is all a bot asker gets, so it is told "refused" here, whatever then refuses the order (review 2026-12-24).
+  if (unspoken && isOtherAgent(host, message.username)) host.relations?.askAnswered(message.username, message.message, "refused");
   const said = host.speak(spoken.say, heard?.readAt ?? heardAt, [message.username], whisperTo, decision.shout === true); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
   openRequestsOnceSaid(host, said, spoken, whisperTo, snapshot);
   // A stop with a request stops the work before `decided`: the give the line's own trade pushes is no work to stop (spec 2026-11-07-gift-asked-for D4).
@@ -107,7 +111,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
     return;
   }
   if (routed !== "act" && routed !== "later") return tellAskerOfTalkedNo(host, message, lineDecision);
-  takeRequest(host, message, { decision, lineDecision, routed, tradeId }, whisperTo, checked ?? snapshot);
+  takeRequest(host, message, { decision, lineDecision, routed, tradeId, unspoken }, whisperTo, checked ?? snapshot);
 }
 
 /** Whether the roll made for the speaker's line turned their orders down (never for a name in `authority`) and decides this line: an open trade decides its own (`tradeDecides`). */
@@ -127,7 +131,7 @@ function isTurnedDownYes(host: HandleHost, speaker: string, line: ChatDecision):
 
 /**
  * Another bot whose request she turns down in words (a "talk" reply to a line read as a request, no trade) is told
- * "refused", as `takeRequest` tells it for a yes the roll turns down. While she holds an order of theirs, nothing: the
+ * "refused", as for a yes the roll turns down. While she holds an order of theirs, nothing: the
  * words may be about it (a talk carries no request to compare), and a refusal would close the agreed ask.
  */
 function tellAskerOfTalkedNo(host: HandleHost, message: PlayerMessage, line: ChatDecision): void {
@@ -175,7 +179,7 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   const repeated = repeatsOrder(orderTextsOf(host.stack, message.username), asked.text);
   if (verdict.kind === "refused") {
     // A repeat the roll turns down refuses nothing new: the order it repeats was agreed to.
-    if (verdict.byMood === true && fromBot && !repeated) host.relations?.askAnswered(message.username, message.message, "refused");
+    if (verdict.byMood === true && fromBot && !repeated && !line.unspoken) host.relations?.askAnswered(message.username, message.message, "refused");
     return void log(verdict.log);
   }
   if (repeated) return void log(`already on "${asked.text}" for ${asked.requester}`);

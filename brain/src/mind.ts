@@ -145,7 +145,7 @@ export interface ChatInput {
   /** For a line to everyone that asks nothing: true for the one bot that answers it (the nearest the speaker); absent: none does. */
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
-  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The roll turned the speaker's orders down: a reply that takes a new one on goes back once. */ readonly refusing?: true; /** Set with `refusing` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true;/** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The roll turned the speaker's orders down: a reply that takes a new one on goes back once. */ readonly refusing?: true; /** Set with `refusing` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
 }
 
 /** The chat tier's trade decision on a line: propose, accept, decline or cancel a swap; sides are item ids with counts. */
