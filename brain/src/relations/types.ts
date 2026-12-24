@@ -1,5 +1,6 @@
 // Shapes of the relations and trading feature (no logic): a relationship record per partner and the trades in it.
 import type { Persona } from "../persona.ts";
+import type { Position } from "../runtime-client.ts";
 
 export interface ItemCount {
   readonly item: string;
@@ -165,6 +166,8 @@ export interface TradeEvent {
   readonly get: readonly ItemCount[];
   readonly first: "me" | "them";
   readonly note: string;
+  /** The partner's place as its lines told it, when it was held at the event (task 8b; the monitor reads it). */
+  readonly place?: Position;
 }
 
 /** Journal row for an event that moved a score (read by the monitor). */

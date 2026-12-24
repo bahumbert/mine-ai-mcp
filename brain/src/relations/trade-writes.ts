@@ -21,7 +21,9 @@ export async function recordTrade(host: HandoffHost, given: Trade, ...events: Tr
   } else {
     await host.deps.book.update(trade.partner, (r) => withTrade(r, trade, host.heldWindow()));
   }
-  for (const event of events) host.deps.journal({ kind: "trade", event, partner: trade.partner, tradeId: trade.id, give: trade.give, get: trade.get, first: trade.first, note: trade.note });
+  // The partner's told place, while it is held (task 8b), goes on each row of the trade.
+  const place = host.deps.told?.(trade.partner) ?? null;
+  for (const event of events) host.deps.journal({ kind: "trade", event, partner: trade.partner, tradeId: trade.id, give: trade.give, get: trade.get, first: trade.first, note: trade.note, ...(place !== null && { place }) });
   if (!ended) return;
   host.ledgers.tradeEnded(trade, host.deps.now());
   host.nobodyGave.delete(trade.id);

@@ -1,4 +1,5 @@
 // The place a trade line carries: the speaker's block, added by code, and the places told in a trade, kept only while it lasts (plan 2026-12-24-wild-trade Task 8a).
+import { WALK_BLOCKS_PER_SECOND } from "../shelter/spot.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Position } from "../runtime-client.ts";
 
@@ -14,7 +15,33 @@ const NEVER_LIVE_MS = 90_000;
 
 /** `line` ending with the block `at` is in. */
 export function withPlaceSaid(line: string, at: Position): string {
-  return `${line} (I am at ${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)})`;
+  return `${line} (I am at ${placeAt(at)})`;
+}
+
+/** A place as the lines write it: `x y z`, whole blocks. */
+export function placeAt(at: Position): string {
+  return `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}`;
+}
+
+/** Who gives first, as the sentence says it: `you` is me, the reader; `they` is the bot that spoke. */
+export type Giver = "you" | "they";
+
+/** A walk of `blocks` at the walking speed, said as the sentence says it: `about 40 seconds`, or `about 2.3 minutes` from 60 seconds on. */
+export function walkTime(blocks: number): string {
+  const seconds = Math.round(blocks / WALK_BLOCKS_PER_SECOND);
+  return seconds < 60 ? `about ${seconds} seconds` : `about ${(seconds / 60).toFixed(1)} minutes`;
+}
+
+/**
+ * The sentence that says how far a bot is by the place it told (task 8b): `Vex is 40 blocks away (at 40 64 0).`, then who gives
+ * first and the walk. `offer` (an offer that waits for my answer) adds the sentence that weighs the walk.
+ */
+export function distanceSentence(name: string, blocks: number, at: Position, first: Giver, offer = false): string {
+  const whole = Math.ceil(blocks);
+  const head = `${name} is ${whole} blocks away (at ${placeAt(at)}).`;
+  if (first === "they") return `${head} They give first, so they would walk to you: ${walkTime(whole)}.`;
+  const walk = `${head} You give first, so you would walk there: ${walkTime(whole)} each way.`;
+  return offer ? `${walk} Weigh that walk against what you get.` : walk;
 }
 
 /** The place a line ends with, else null. */
@@ -26,6 +53,13 @@ export function placeSaid(text: string): Position | null {
 /** `text` without any place at its end. */
 export function withoutPlaceSaid(text: string): string {
   return text.replace(PLACES_AT_END, "");
+}
+
+const PLACES_ANYWHERE = new RegExp(String.raw`\s*${PLACE}`, "gu");
+
+/** `text` without every place in it, wherever it stands: lines joined into one burst may each end with one, so one stands mid-text. */
+export function withoutAnyPlaceSaid(text: string): string {
+  return text.replace(PLACES_ANYWHERE, "");
 }
 
 /**

@@ -637,13 +637,20 @@ test("F10 partnersInReach keeps the seen partners at most the reach away, in ord
 });
 
 test("a bot reached at any distance is asked in view, or as an acquaintance listed online: not a stranger out of view, not an offline acquaintance", () => {
-  const acquainted = { anyDistance: () => true, knows: () => true };
-  const stranger = { anyDistance: () => true, knows: () => false };
+  const acquainted = { anyDistance: () => true, knows: () => true, told: () => false };
+  const stranger = { anyDistance: () => true, knows: () => false, told: () => false };
   const unseen = reachSnapshot([{ username: "Theo", position: null }]);
   assert.deepEqual(partnersInReach(["Theo"], reachSnapshot(theoAt(300)), 32, stranger), ["Theo"]);
   assert.deepEqual(partnersInReach(["Theo"], unseen, 32, stranger), []);
   assert.deepEqual(partnersInReach(["Theo"], unseen, 32, acquainted), ["Theo"]);
   assert.deepEqual(partnersInReach(["Theo"], reachSnapshot([]), 32, acquainted), []);
+});
+
+test("8b: a bot whose place is held is asked out of view, listed online or not; a player with a held place is not", () => {
+  const placed = { anyDistance: () => true, knows: () => false, told: () => true };
+  const player = { anyDistance: () => false, knows: () => false, told: () => true };
+  assert.deepEqual(partnersInReach(["Theo"], reachSnapshot([]), 32, placed), ["Theo"]);
+  assert.deepEqual(partnersInReach(["Theo"], reachSnapshot([]), 32, player), []);
 });
 
 test("F10 withoutRefusedTrading drops trading when no partner is within reach; socialising stays; no partners at all is availableActivities' call", () => {

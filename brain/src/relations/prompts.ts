@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
 import type { BoardOffer } from "./board.ts";
 import { sideText } from "./items.ts";
+import type { Giver } from "./places.ts";
 import { describeRelation } from "./record.ts";
 import type { Relation, Scoring } from "./types.ts";
 
@@ -54,13 +55,24 @@ function youCarry(hold: OfferHold, count: number): string {
 /**
  * The chat input's line for an offer a speaker made me on the board, still waiting for my answer: what each side gives and who
  * goes first. `hold` is what I hold of an item now (the decision check's count, `holdsOf`): each item I would give says what I
- * carry of it, and when something is short the last sentence says I cannot pay this now.
+ * carry of it, and when something is short the last sentence says I cannot pay this now. `away` (task 8b) is the sentence that
+ * says how far the speaker is by the place it told, when it told one: it goes after the last sentence.
  */
-export function offerLine(speaker: string, offer: BoardOffer, hold: (item: string) => OfferHold): string {
+export function offerLine(speaker: string, offer: BoardOffer, hold: (item: string) => OfferHold, away?: string): string {
   const youGive = offer.get.length === 0 ? "nothing" : offer.get.map(({ item, count }) => `${count} ${item} (${youCarry(hold(item), count)})`).join(", ");
   const short = offer.get.some(({ item, count }) => hold(item).free < count);
   const last = short ? 'You cannot pay this now. Put your answer in "trade": decline, or propose your own.' : 'Put your answer in "trade": accept, decline, or propose your own.';
-  return `${speaker} has offered you a trade that waits for your answer: they give ${sideText(offer.give) || "nothing"}, you give ${youGive}, ${offer.first === "me" ? "they" : "you"} first. ${last}`;
+  return `${speaker} has offered you a trade that waits for your answer: they give ${sideText(offer.give) || "nothing"}, you give ${youGive}, ${offerGiver(offer)} first. ${last}${away === undefined ? "" : ` ${away}`}`;
+}
+
+/** Who gives first in an offer on the board: its `first` is from the proposer's view, so `me` is the speaker. */
+export function offerGiver(offer: BoardOffer): Giver {
+  return offer.first === "me" ? "they" : "you";
+}
+
+/** Who gives first in my trade: its `first` is from my view, so `me` is me, the reader. */
+export function tradeGiver(first: "me" | "them"): Giver {
+  return first === "me" ? "you" : "they";
 }
 
 const entry = z.object({ item: z.string().min(1), count: z.number().int().min(1).max(MAX_COUNT) });

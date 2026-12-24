@@ -3,12 +3,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent, AgentOptions } from "../agent.ts";
+import type { BrainEvent } from "../brain-log.ts";
 import type { Inbox } from "../inbox.ts";
 import type { ChatLine } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { placeSaid, withPlaceSaid } from "../relations/places.ts";
 import { agentFor, clockUntil, noChanceTalkSettings, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
+import { takeMessage } from "./chat-routing.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import { ACCEPT, chatFromFarAgent, failedIronObjective, ORDER, PREFS, savedRelations, takenObjectives, THEO_OFFER, tradingRuntime } from "./trade-fixtures.test.ts";
 
@@ -274,4 +276,205 @@ test("8a: the places stay while the wait for a bot's payment runs, are gone 5 s 
   await clockUntil(clock, () => runtime.said.length > said);
   assert.equal(runtime.said.at(-1), "Hi again.");
   assert.deepEqual([places.of("Vex"), places.mine("Vex")], [null, null]);
+}));
+
+/** The place a bot's line ends with, as the bot writes it when it says where it is. */
+const VEX_HERE = " (I am at 100 64 0)";
+
+test("8a2: a bot's line that ends with its place tells it: an unseen bot's request says where it said it is, a player's line tells none", onClock(async (clock, t) => {
+  const bot = chatFromFarAgent(t, 100);
+  bot.runtime.snapshot = { ...bot.runtime.snapshot, players: [] };
+  bot.chat.reply({ ...ORDER, request: "build a hut", work: "building", place: "speaker" });
+  await bot.agent.handle(say("Vex", `Ayla, build a hut${VEX_HERE}`));
+  await clockUntil(clock, () => takenObjectives(bot.events).length > 0);
+  assert.deepEqual(takenObjectives(bot.events), ["Vex: build a hut (at 100 64 0, where Vex said they are)"]);
+  const player = chatFromFarAgent(t, 100);
+  player.runtime.snapshot = { ...player.runtime.snapshot, players: [] };
+  player.chat.reply({ ...ORDER, request: "build a hut", work: "building", place: "speaker" });
+  await player.agent.handle(say("Theo", `Ayla, build a hut${VEX_HERE}`));
+  await clockUntil(clock, () => takenObjectives(player.events).length > 0);
+  assert.deepEqual(takenObjectives(player.events), ["Theo: build a hut (where Theo is; you cannot see them from here)"]);
+}));
+
+test("8a2: a line read from the chat tells its place before it joins the inbox (the production path, not handle)", onClock(async (_clock, t) => {
+  const { agent } = placesAgent(t);
+  takeMessage((agent as unknown as { chatHost: Parameters<typeof takeMessage>[0] }).chatHost, say("Vex", "Ayla, hello (I am at 40 64 9)"));
+  assert.deepEqual(tradePlaces(agent).places.of("Vex"), { x: 40, y: 64, z: 9 });
+}));
+
+test("8a2: a bot's line keeps its place in the chat call's own message, but not in the next input's history or the talk's lines", onClock(async (clock, t) => {
+  const { agent, chat, runtime } = placesAgent(t);
+  chat.reply(reply("Hi."), reply("Yes, go on."), { gist: "Said hello." });
+  await agent.handle(say("Vex", "Ayla, hello (I am at 40 64 9)"));
+  await clockUntil(clock, () => runtime.said.length === 1);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /I am at 40 64 9/u, "the chat call's message keeps the place");
+  await agent.handle(say("Vex", "Ayla, what are you doing?"));
+  await clockUntil(clock, () => runtime.said.length === 2);
+  assert.doesNotMatch(chat.requests[1]?.[1]?.content ?? "", /I am at 40 64 9/u, "the next input's history holds none of it");
+  await clockUntil(clock, () => agent.conversation === null, 200_000);
+  assert.equal(chat.requests.length, 3, "two replies and the gist call of the talk's end, all made");
+  assert.ok(chat.requests.slice(1).every((request) => !/I am at 40 64 9/u.test(request[1]?.content ?? "")), "no later call holds the place");
+}));
+
+/** A bot or player out of sight of Ayla, its agent with the journal and the log kept; Vex is the speaker the tests use. */
+function outOfSight(t: Scope, tradeBoard?: TradeBoard) {
+  const events: BrainEvent[] = [];
+  const logs: string[] = [];
+  const built = placesAgent(t, { journal: (event) => events.push(event), log: (line) => logs.push(line), ...(tradeBoard !== undefined && { tradeBoard }) });
+  built.runtime.snapshot = { ...built.runtime.snapshot, players: [] };
+  return { ...built, events, logs };
+}
+
+test("8a2 next action: 5 s after the trade closes the told place is gone, and an unseen bot's line without one says it cannot be seen", onClock(async (clock, t) => {
+  const { agent, chat, runtime, events } = outOfSight(t);
+  const { places } = tradePlaces(agent);
+  chat.reply(reply("Deal, you first.", "accept", "them"), { gist: "Agreed." });
+  await agent.handle(say("Vex", "Ayla, bread for iron? (I am at 300 64 0)"));
+  await clockUntil(clock, () => runtime.said.length === 1);
+  await clockUntil(clock, () => agent.conversation === null, 200_000);
+  await clock.advance(61_000);
+  assert.deepEqual(places.of("Vex"), { x: 300, y: 64, z: 0 }, "held while the wait for its payment runs");
+  chat.reply(reply("Never mind then.", "cancel"), { gist: "Dropped it." });
+  await agent.handle(say("Vex", "Ayla, forget it"));
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades[0]?.state === "cancelled");
+  await clock.advance(6_000);
+  assert.equal(places.of("Vex"), null);
+  // The words are today's again: a request from the unseen bot with no place says so.
+  chat.reply({ ...ORDER, request: "build a hut", work: "building", place: "speaker" });
+  await agent.handle(say("Vex", "Ayla, build a hut"));
+  await clockUntil(clock, () => takenObjectives(events).some((line) => line.startsWith("Vex:")));
+  assert.deepEqual(takenObjectives(events).filter((line) => line.startsWith("Vex:")), ["Vex: build a hut (where Vex is; you cannot see them from here)"]);
+}));
+
+test("8b: a bot out of sight 300 blocks away whose line tells its place has its proposal accepted, and the trade row carries the place; with no place it is refused", onClock(async (clock, t) => {
+  const told = outOfSight(t);
+  told.chat.reply(ACCEPT);
+  await told.agent.handle(say("Vex", "Ayla, bread for iron? (I am at 300 64 0)"));
+  await clockUntil(clock, () => savedRelations(told.runtime)[0]?.trades.length === 1);
+  assert.ok(!told.logs.some((line) => line.includes("trade refused")), told.logs.join("\n"));
+  const rows = told.events.flatMap((event) => (event.kind === "trade" ? [event] : []));
+  assert.ok(rows.length > 0, "a trade row is journalled");
+  assert.ok(rows.every((row) => row.place?.x === 300 && row.place.z === 0), JSON.stringify(rows));
+  const unplaced = outOfSight(t);
+  unplaced.chat.reply(ACCEPT);
+  await unplaced.agent.handle(say("Vex", "Ayla, bread for iron?"));
+  await clock.advance(50);
+  assert.equal(savedRelations(unplaced.runtime)[0]?.trades.length ?? 0, 0, unplaced.logs.join("\n"));
+  assert.ok(unplaced.logs.some((line) => line.includes("trade refused")), unplaced.logs.join("\n"));
+}));
+
+test("8b: an offer from a bot 40 blocks away, its place told, says where it is after the offer's last sentence", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const { agent, chat } = outOfSight(t, board);
+  board.post({ ...THEO_OFFER, proposer: "Vex", id: "Vex-Ayla-1" });
+  tradePlaces(agent).places.told("Vex", { x: 40, y: 64, z: 0 });
+  chat.reply(reply("Let me see."), { gist: "Read an offer." });
+  await agent.handle(say("Vex", "Ayla, my offer stands"));
+  await clockUntil(clock, () => chat.requests.length > 0);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Vex is 40 blocks away \(at 40 64 0\)\. They give first, so they would walk to you: about 9 seconds\.$/mu);
+}));
+
+test("8b: an offer from a bot 600 blocks away, which I give first to, says I walk there and weigh it, after the offer's last sentence", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const { agent, chat, runtime } = outOfSight(t, board);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 100, y: 64, z: -42 } };
+  board.post({ ...THEO_OFFER, first: "them", proposer: "Vex", id: "Vex-Ayla-1" });
+  tradePlaces(agent).places.told("Vex", { x: 700, y: 64, z: -42 });
+  chat.reply(reply("Let me see."), { gist: "Read an offer." });
+  await agent.handle(say("Vex", "Ayla, my offer stands"));
+  await clockUntil(clock, () => chat.requests.length > 0);
+  assert.match(
+    chat.requests[0]?.[1]?.content ?? "",
+    /Vex is 600 blocks away \(at 700 64 -42\)\. You give first, so you would walk there: about 2\.3 minutes each way\. Weigh that walk against what you get\.$/mu,
+  );
+}));
+
+test("8b: an offer from a bot in view says the distance from where it stands, not from its told place", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const { agent, chat } = placesAgent(t, { tradeBoard: board });
+  board.post({ ...THEO_OFFER, first: "them", proposer: "Vex", id: "Vex-Ayla-1" });
+  tradePlaces(agent).places.told("Vex", { x: 40, y: 64, z: 0 });
+  chat.reply(reply("Let me see."), { gist: "Read an offer." });
+  await agent.handle(say("Vex", "Ayla, my offer stands"));
+  await clockUntil(clock, () => chat.requests.length > 0);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Vex is 100 blocks away \(at 100 64 0\)\. You give first, so you would walk there: about 23 seconds each way\. Weigh that walk against what you get\.$/mu);
+}));
+
+test("8b: the distance is said in whole blocks from a position between blocks", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const { agent, chat, runtime } = outOfSight(t, board);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.3, y: 64, z: 0.7 } };
+  board.post({ ...THEO_OFFER, proposer: "Vex", id: "Vex-Ayla-1" });
+  tradePlaces(agent).places.told("Vex", { x: 40, y: 64, z: 0 });
+  chat.reply(reply("Let me see."), { gist: "Read an offer." });
+  await agent.handle(say("Vex", "Ayla, my offer stands"));
+  await clockUntil(clock, () => chat.requests.length > 0);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Vex is 41 blocks away \(at 40 64 0\)\./u);
+}));
+
+test("8b: a trading order from a bot out of sight is taken when it told its place, and refused without one", onClock(async (clock, t) => {
+  const told = outOfSight(t);
+  told.chat.reply(ORDER);
+  await told.agent.handle(say("Vex", `Ayla, come to me and trade iron${VEX_HERE}`));
+  await clockUntil(clock, () => takenObjectives(told.events).length > 0);
+  assert.deepEqual(takenObjectives(told.events), ["Vex: bring 5 iron_ingot to Vex"]);
+  const unplaced = outOfSight(t);
+  unplaced.chat.reply(ORDER);
+  await unplaced.agent.handle(say("Vex", "Ayla, come to me and trade iron"));
+  await clock.advance(50);
+  assert.deepEqual(takenObjectives(unplaced.events), []);
+  assert.ok(unplaced.logs.some((line) => line.startsWith('not taken: Vex is too far away to trade with ("bring 5 iron_ingot to Vex")')), unplaced.logs.join("\n"));
+}));
+
+test("8b: a bot out of sight and unlisted is offered as a trade partner for a failed objective when it told its place, and not without", onClock(async (clock, t) => {
+  const askedFor = async (told: boolean) => {
+    const built = await failedIronObjective(t, { otherAgents: others("Theo") }, 200);
+    built.runtime.snapshot = { ...built.runtime.snapshot, players: [] };
+    (built.agent as unknown as { lastHeard: Map<string, number> }).lastHeard.set("theo", monotonicNow());
+    if (told) tradePlaces(built.agent).places.told("Theo", { x: 200, y: 64, z: 0 });
+    built.planner.reply({ objective: "gather wood" });
+    await clockUntil(clock, () => built.planner.requests.length >= 2);
+    return JSON.stringify(built.planner.requests[1]);
+  };
+  assert.match(await askedFor(true), /ask Theo/u);
+  assert.doesNotMatch(await askedFor(false), /ask Theo/u);
+}));
+
+test("8b: an agreed trade with a far bot whose place is told says how far it is in the block, once it is agreed", onClock(async (clock, t) => {
+  const { agent, chat, runtime } = outOfSight(t);
+  chat.reply(ACCEPT);
+  await agent.handle(say("Vex", "Ayla, bread for iron? (I am at 300 64 0)"));
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades.length === 1);
+  chat.reply(reply("Soon."), { gist: "Waiting." });
+  await agent.handle(say("Vex", "Ayla, still on?"));
+  await clockUntil(clock, () => chat.requests.length >= 2);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /Vex is 300 blocks away \(at 300 64 0\)\. You give first, so you would walk there: about 1\.2 minutes each way\.$/mu, "the reader gives first in ACCEPT: no weighing line");
+}));
+
+test("8b next action: a decline of a far bot's offer takes the offer away with no score event", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const { agent, chat, events } = outOfSight(t, board);
+  board.post({ ...THEO_OFFER, proposer: "Vex", id: "Vex-Ayla-1" });
+  tradePlaces(agent).places.told("Vex", { x: 300, y: 64, z: 0 });
+  chat.reply(reply("No thanks.", "decline"), { gist: "Declined." });
+  await agent.handle(say("Vex", "Ayla, my offer stands"));
+  await clockUntil(clock, () => board.offerFrom("Vex", "Ayla") === undefined);
+  assert.equal(events.filter((event) => event.kind === "relation").length, 0);
+}));
+
+test("8b next action: a cancel of a far bot's agreed trade with nothing given ends her book cancelled, with no score event and no give or hand-off after it (Vex's book is not read)", onClock(async (clock, t) => {
+  const { agent, chat, runtime, events, logs } = outOfSight(t);
+  const gives = () => logs.filter((line) => /hand over|the give for/u.test(line));
+  chat.reply(ACCEPT);
+  await agent.handle(say("Vex", "Ayla, bread for iron? (I am at 300 64 0)"));
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades.length === 1);
+  await clockUntil(clock, () => gives().length > 0, 30_000);
+  assert.ok(gives().length > 0, "the give was attempted before the cancel (it is due, Vex is out of sight)");
+  chat.reply(reply("Forget it, then.", "cancel"), { gist: "Dropped it." });
+  await agent.handle(say("Vex", "Ayla, forget it"));
+  await clockUntil(clock, () => savedRelations(runtime)[0]?.trades[0]?.state === "cancelled");
+  const atCancel = gives().length;
+  await clock.advance(6_000);
+  assert.equal(events.filter((event) => event.kind === "relation").length, 0);
+  assert.equal(gives().length, atCancel, logs.join("\n"));
 }));

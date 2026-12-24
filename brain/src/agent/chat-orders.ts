@@ -11,7 +11,7 @@ import { placedLine } from "../relations/places.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import type { BotSnapshot, PlayerMessage, Position } from "../runtime-client.ts";
 import type { Heard } from "../inbox.ts";
-import { decideHeard, isOtherAgent, namedIn, supersededBy, type ChatRoutingHost } from "./chat-routing.ts";
+import { decideHeard, isOtherAgent, lineKept, namedIn, supersededBy, type ChatRoutingHost } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
 import type { TradePlaces } from "./talk-setup.ts";
 import type { Work } from "./work.ts";
@@ -47,7 +47,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const heardAt = monotonicNow();
   host.lastHeard.set(message.username.toLowerCase(), heardAt);
   const { persona, log } = host.options;
-  const line = host.remember(message.username, message.message);
+  const line = host.remember(message.username, lineKept(host, message));
   const talkedTo = host.whoWasNamed.note(message, heardAt);
   const named = namedIn(host, message);
   const chat = await decideHeard(host, message, heard, heardAt, talkedTo, named);
@@ -132,9 +132,11 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   const { log, persona } = host.options;
   const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }) };
   // No trade errand across the map: a bot out of reach is told to come (relations block); players are obeyed at any distance.
-  // A bot of this brain in view is reached at any distance (task 3b), unless the chat is localized.
+  // A bot of this brain in view is reached at any distance (task 3b), unless the chat is localized; a bot whose place it
+  // told (8b) is reached too, from where Ayla stands.
   const otherAgent = isOtherAgent(host, message.username);
-  if (asked.purpose === "trading" && otherAgent && !reachedBy(message.username, world, persona.settings.relations.tradeReach, host.options.localizedChat === undefined).inReach) {
+  const told = host.tradePlaces.places.of(message.username) !== null;
+  if (asked.purpose === "trading" && otherAgent && !reachedBy(message.username, world, persona.settings.relations.tradeReach, host.options.localizedChat === undefined, told).inReach) {
     log(`not taken: ${message.username} is too far away to trade with (${JSON.stringify(decision.request)})`);
     return;
   }

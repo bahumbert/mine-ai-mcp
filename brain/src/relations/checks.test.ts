@@ -13,13 +13,19 @@ const snapshotWithTheoAt = (x: number | null): BotSnapshot => ({
   players: x === null ? [] : [{ username: "Theo", position: { x, y: 64, z: 0 } }],
 });
 const openTrade = (over: Partial<Trade> = {}): Trade => ({ id: "Ayla-Theo-1", partner: "Theo", give: [], get: [], first: "me", state: "proposed", createdAt: 1, agreedAt: null, receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [], ...over });
-const check = (d: TradeDecision, theoAt: number | null, over: { trades?: Trade[]; maxOpenTrades?: number; agent?: boolean } = {}) =>
-  checkTradeDecision({ decision: d, speaker: "Theo", snapshot: snapshotWithTheoAt(theoAt), trades: over.trades ?? [], maxOpenTrades: over.maxOpenTrades ?? 3, reach: 32, agent: over.agent ?? false });
+const check = (d: TradeDecision, theoAt: number | null, over: { trades?: Trade[]; maxOpenTrades?: number; agent?: boolean; told?: boolean } = {}) =>
+  checkTradeDecision({ decision: d, speaker: "Theo", snapshot: snapshotWithTheoAt(theoAt), trades: over.trades ?? [], maxOpenTrades: over.maxOpenTrades ?? 3, reach: 32, agent: over.agent ?? false, told: over.told ?? false });
 
 test("3b an agent of this brain seen at 100 blocks passes the reach check; unseen it is refused out of sight; a player at 100 is refused with the distance", () => {
   assert.equal(check(decision(), 100, { agent: true }), null);
   assert.match(check(decision(), null, { agent: true }) ?? "", /^Theo is too far away to trade with \(out of sight\): no trade from here; say they can come to you$/u);
   assert.match(check(decision(), 100, { agent: false }) ?? "", /^Theo is too far away to trade with \(100 blocks away\)/u);
+});
+
+test("8b an agent of this brain unseen but with a told place passes the reach check; without one it is refused out of sight, and a player with one is too", () => {
+  assert.equal(check(decision(), null, { agent: true, told: true }), null);
+  assert.match(check(decision(), null, { agent: true, told: false }) ?? "", /^Theo is too far away to trade with \(out of sight\)/u);
+  assert.match(check(decision(), null, { agent: false, told: true }) ?? "", /^Theo is too far away to trade with \(out of sight\)/u);
 });
 
 test("F10 a propose from a speaker 40 blocks away is refused with the distance; unseen, with 'out of sight'", () => {

@@ -76,6 +76,7 @@ function askable(host: TradeWorkHost, snapshot: BotSnapshot): string[] {
   return partnersInReach(partners(host), snapshot, reach, {
     anyDistance: (name) => host.relations?.reachesAnyDistance(name) === true,
     knows: (name) => acquaintance(host.relations?.book.get(name) ?? null),
+    told: (name) => (host.relations?.toldPlaceOf(name) ?? null) !== null,
   });
 }
 

@@ -4,6 +4,7 @@ import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type 
 import { othersNamed } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
 import { relationReplyFields } from "./relations/prompts.ts";
+import { placeAt } from "./relations/places.ts";
 
 export const chatReplySchema = z.object({
   // Asked first in every reply; one without it is read as saying nothing about who (the check below then passes).
@@ -100,8 +101,13 @@ function withPlace(request: string, place: Place | undefined, input: ChatInput):
   if (place !== "speaker") return request;
   const speaker = input.snapshot.players.find((player) => player.username.toLowerCase() === input.message.username.toLowerCase());
   const at = speaker?.position;
-  if (at === undefined || at === null) return `${request} (where ${input.message.username} is; you cannot see them from here)`;
-  const spot = `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}`;
+  if (at === undefined || at === null) {
+    // A bot that said where it is in its line, when it cannot be seen from here (task 8a2): the place it said, not a guess.
+    const told = input.heardPlace;
+    if (told !== undefined) return `${request} (at ${placeAt(told)}, where ${input.message.username} said they are)`;
+    return `${request} (where ${input.message.username} is; you cannot see them from here)`;
+  }
+  const spot = placeAt(at);
   const others = othersNamed(input, request);
   if (others.length === 0) return `${request} (at ${spot}, where ${input.message.username} stands)`;
   return `${request} (${input.message.username} said this at ${spot}: "here" is there, not where ${others.join(" or ")} is)`;

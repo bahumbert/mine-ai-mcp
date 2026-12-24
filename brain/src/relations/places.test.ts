@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { placedLine, placeSaid, ToldPlaces, withoutPlaceSaid, withPlaceSaid, type PlaceHold } from "./places.ts";
+import { distanceSentence, placedLine, placeSaid, ToldPlaces, walkTime, withoutPlaceSaid, withPlaceSaid, type PlaceHold } from "./places.ts";
 
 const HOME = { x: 12, y: 64, z: -5 };
 const AWAY = { x: -340, y: 71, z: 8 };
@@ -119,4 +119,42 @@ test("a newer place replaces the older, is told anew for the talk, and keeps the
   await pruneAt(100_500);
   await pruneAt(105_500);
   assert.equal(places.of("Theo"), null, "gone 5 s after, not after 90 s");
+});
+
+const FAR = { x: 700, y: 64, z: -42 };
+
+test("an offer from a far bot whose place is told: the reader gives first, so the reader walks, and the weighing sentence follows", () => {
+  assert.equal(
+    distanceSentence("Vex", 600, FAR, "you", true),
+    "Vex is 600 blocks away (at 700 64 -42). You give first, so you would walk there: about 2.3 minutes each way. Weigh that walk against what you get.",
+  );
+});
+
+test("an offer from a far bot whose place is told: the speaker gives first, so the speaker walks and no weighing sentence follows", () => {
+  assert.equal(
+    distanceSentence("Vex", 600, FAR, "they", true),
+    "Vex is 600 blocks away (at 700 64 -42). They give first, so they would walk to you: about 2.3 minutes.",
+  );
+});
+
+test("an agreed trade with a far bot: the reader gives first, and the sentence has no weighing line", () => {
+  assert.equal(
+    distanceSentence("Vex", 600, FAR, "you"),
+    "Vex is 600 blocks away (at 700 64 -42). You give first, so you would walk there: about 2.3 minutes each way.",
+  );
+});
+
+test("an agreed trade with a far bot: the speaker gives first, and the sentence has no weighing line", () => {
+  assert.equal(
+    distanceSentence("Vex", 600, FAR, "they"),
+    "Vex is 600 blocks away (at 700 64 -42). They give first, so they would walk to you: about 2.3 minutes.",
+  );
+});
+
+test("the walk time is said in seconds under 60 and in minutes with one decimal from 60 on, by the rounded seconds", () => {
+  assert.equal(walkTime(255), "about 59 seconds", "59 s after rounding: seconds");
+  assert.equal(walkTime(258), "about 1.0 minutes", "60 s after rounding: minutes");
+  assert.equal(walkTime(250), "about 58 seconds");
+  assert.equal(walkTime(300), "about 1.2 minutes");
+  assert.equal(walkTime(600), "about 2.3 minutes");
 });

@@ -1,5 +1,6 @@
 // What a trade controller is given: who it is, its book and settings, its two clocks, and where it sends hand-offs, journal rows and log lines.
 import type { Persona } from "../persona.ts";
+import type { Position } from "../runtime-client.ts";
 import type { RelationBook } from "./book.ts";
 import type { TradeBoard } from "./board.ts";
 import type { Handoff } from "./handoff.ts";
@@ -22,4 +23,6 @@ export interface TradeControllerDeps {
   readonly board?: TradeBoard;
   /** Whether a speaker is a bot of this brain that is reached at any distance (task 3b of plan 2026-12-24-wild-trade): the other-agents list, unless the chat is localized. */
   readonly anyDistance?: (name: string) => boolean;
+  /** The place a partner told in its lines and that is still held, if any (task 8b): an agent unseen with one is in reach, and its agreed trade's block says how far. */
+  readonly told?: (name: string) => Position | null;
 }

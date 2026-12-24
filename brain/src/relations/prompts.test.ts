@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chatSystemPrompt } from "../llm-mind.ts";
 import { testPersona, testScoring } from "../testing.ts";
-import { type OfferHold, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeInstructions } from "./prompts.ts";
+import { type OfferHold, offerGiver, offerLine, openingRelationLines, parseGistPartners, parseTrade, relationReplyFields, relationsBlock, tooFarLine, tradeGiver, tradeInstructions } from "./prompts.ts";
 import { newRelation, withSaid } from "./record.ts";
 
 const good = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
@@ -183,4 +183,11 @@ test("offerLine reads a free count below 0 as 0", () => {
 test("offerLine says nothing for a side with no entry", () => {
   assert.equal(offerLine("Bruno", { ...offerFromBruno, give: [] }, carrying({ cobblestone: 0 })), `Bruno has offered you a trade that waits for your answer: they give nothing, you give 10 cobblestone (you carry 0, not enough), you first. ${CANNOT_PAY}`, "a gift from them");
   assert.equal(offerLine("Bruno", { ...offerFromBruno, get: [] }, carrying({})), offerText("nothing", ANSWER), "a gift to them: no bracket, and nothing is short");
+});
+
+test("who gives first: an offer's proposer view and a trade's own view map to the reader or the speaker", () => {
+  assert.equal(offerGiver({ ...offerFromBruno, first: "them" }), "you", "the proposer's 'them' is the reader");
+  assert.equal(offerGiver({ ...offerFromBruno, first: "me" }), "they", "the proposer's 'me' is the speaker");
+  assert.equal(tradeGiver("me"), "you", "a trade's 'me' is me, the reader");
+  assert.equal(tradeGiver("them"), "they", "a trade's 'them' is the partner");
 });

@@ -3,12 +3,12 @@ import type { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
 import type { ConversationRelations } from "../conversation/controller.ts";
 import { manhattan } from "../conversation/state.ts";
-import { monotonicClock, realClock, type Clock } from "../conversation/socialise.ts";
+import { monotonicClock, positionOf, realClock, type Clock } from "../conversation/socialise.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { memoryNote, relationContextPrefix, relationNotesQuery, type Memory, type Recalled } from "../memory.ts";
 import type { ChatDecision, ChatInput, Mind } from "../mind.ts";
 import type { Persona } from "../persona.ts";
-import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, HurtBy, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
@@ -17,9 +17,10 @@ import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
-import { notObeyingLine, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
+import { notObeyingLine, offerGiver, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import { type DecisionSeen, reachedBy } from "./checks.ts";
+import { distanceSentence } from "./places.ts";
 import { newRelation } from "./record.ts";
 import { drifted, newScoredRows, scoringOf, withHurt } from "./score.ts";
 import type { ItemCount, Relation, RelationEvent, TradeEvent } from "./types.ts";
@@ -63,6 +64,8 @@ export interface AgentRelationsDeps {
   readonly waitingFrom: (name: string) => boolean;
   /** The random source of the roll on whether an order is taken (its own, so no other draw moves it); `Math.random` unless a test scripts it. */
   readonly obeyRandom?: () => number;
+  /** The place a name told in its lines and that is still held (task 8b): `ToldPlaces.of`, when the brain keeps told places. */
+  readonly told?: (name: string) => Position | null;
 }
 
 export class AgentRelations {
@@ -82,13 +85,18 @@ export class AgentRelations {
     this.book = new RelationBook({ save: (memory) => this.queue(() => this.saveNote(memory)), remove: (context) => this.queue(() => this.forgetNotes(context)), now: () => this.now(), log, scoring: scoringOf(persona.settings.relations) });
     this.trades = new TradeController({
       self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => Date.now(),
-      takeHandoff: deps.takeHandoff, journal: deps.journal, log, anyDistance: (name) => this.reachesAnyDistance(name), ...(deps.board !== undefined && { board: deps.board }),
+      takeHandoff: deps.takeHandoff, journal: deps.journal, log, anyDistance: (name) => this.reachesAnyDistance(name), told: (name) => this.toldPlaceOf(name), ...(deps.board !== undefined && { board: deps.board }),
     });
   }
 
   /** A bot of the other-agents list is reached at any distance (task 3b), unless the chat is localized: then it is reached by distance, as a player is. The one rule for the trades, the chat block, the order check and who can be asked. */
   reachesAnyDistance(name: string): boolean {
     return this.deps.isAgent(name) && this.deps.localized !== true;
+  }
+
+  /** The place the name told in its lines and that is still held (task 8b), or null. */
+  toldPlaceOf(name: string): Position | null {
+    return this.deps.told?.(name) ?? null;
   }
 
   /** Wall time: the book's, and what the requests' times are compared with. */
@@ -110,7 +118,8 @@ export class AgentRelations {
 
   /** The relations block and the trade field for a chat request: the speaker's record, the other members', what the objective lacks, that an agent speaker out of reach cannot be gone to, and that the roll turned the speaker's orders down. */
   chatBlock(speaker: string, others: readonly string[], snapshot: BotSnapshot): NonNullable<ChatInput["relations"]> {
-    const { inReach, away } = reachedBy(speaker, snapshot, this.deps.persona.settings.relations.tradeReach, this.reachesAnyDistance(speaker));
+    const toldAt = this.toldPlaceOf(speaker);
+    const { inReach, away } = reachedBy(speaker, snapshot, this.deps.persona.settings.relations.tradeReach, this.reachesAnyDistance(speaker), toldAt !== null);
     // Another agent out of reach (out of view, or far in a localized chat): it is told not to offer a walk to them (a player is gone to at any distance).
     const tooFar = this.deps.isAgent(speaker) && !inReach ? tooFarLine(speaker, away) : "";
     const mine = this.book.get(speaker);
@@ -122,7 +131,11 @@ export class AgentRelations {
     // The conversation lists the speaker too: each name once (any case), so the speaker's summary is not printed twice.
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
     // The offer the speaker made me on the board: shown after the trade block, so the model answers it in its "trade" field.
-    const shownOffer = offer === undefined || this.deps.localized ? "" : offerLine(speaker, offer, this.trades.freeOf(speaker, snapshot));
+    // A bot that told its place is said to be this far (task 8b), from where it stands when it is in view (N3), else from the told
+    // place; a player tells none, so its offer line is as before.
+    const seenAt = toldAt === null ? null : positionOf(snapshot, speaker) ?? toldAt;
+    const awayLine = seenAt === null || offer === undefined ? undefined : distanceSentence(speaker, manhattan(snapshot.position, seenAt), seenAt, offerGiver(offer), true);
+    const shownOffer = offer === undefined || this.deps.localized ? "" : offerLine(speaker, offer, this.trades.freeOf(speaker, snapshot), awayLine);
     if (shownOffer !== "") this.deps.log(`trade: offer of ${speaker} shown`);
     return {
       block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), shownOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),

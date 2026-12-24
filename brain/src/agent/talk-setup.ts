@@ -45,7 +45,7 @@ function placeHold(host: TalkSetupHost, relations: AgentRelations | null, talks:
 /** The relations, the conversations and the told places, which the first two feed and hold. */
 export function createTalkParts(host: TalkSetupHost): { readonly relations: AgentRelations | null; readonly talks: ConversationController | null; readonly tradePlaces: TradePlaces } {
   const places = new ToldPlaces();
-  const relations = createRelations(host);
+  const relations = createRelations(host, places);
   const talks = createTalks(host, relations, places);
   return { relations, talks, tradePlaces: { places, live: (name) => placeHold(host, relations, talks, name) } };
 }
@@ -56,7 +56,7 @@ function isOtherBot(otherAgents: { names(): readonly string[] }, name: string): 
 }
 
 /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
-function createRelations(host: TalkSetupHost): AgentRelations | null {
+function createRelations(host: TalkSetupHost, places: ToldPlaces): AgentRelations | null {
   const { options, state } = host;
   const { persona, localizedChat } = options;
   if (!persona.settings.relations.enabled) return null;
@@ -64,6 +64,7 @@ function createRelations(host: TalkSetupHost): AgentRelations | null {
     persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
     isAgent: (name) => isOtherBot(options.otherAgents, name),
     localized: localizedChat !== undefined,
+    told: (name) => places.of(name),
     hearingRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     isOnline: (name) => state.onlineNames.some((online) => online.toLowerCase() === name.toLowerCase()),
     waitingFrom: (name) => host.inbox.hasFrom(name),

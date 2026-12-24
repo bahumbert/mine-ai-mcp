@@ -16,7 +16,8 @@ import { TradeLedgers } from "./ledgers.ts";
 import { boardPeerHandlers } from "./peer.ts";
 import { OwnProposals } from "./proposals.ts";
 import { PartnerRecord } from "./partner-record.ts";
-import { type OfferHold, relationsBlock } from "./prompts.ts";
+import { distanceSentence } from "./places.ts";
+import { type OfferHold, relationsBlock, tradeGiver } from "./prompts.ts";
 import { heldAwaits, heldOwed } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, settleOpenTrades } from "./trade-writes.ts";
@@ -94,7 +95,8 @@ export class TradeController implements BoardPeer {
   /** Null when a propose or accept can become a trade, else the reason that is sent back to the chat tier once. */
   checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot): string | null {
     const agent = this.deps.anyDistance?.(speaker) === true;
-    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), ...this.holdsInput(speaker, snapshot), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, agent });
+    const told = (this.deps.told?.(speaker) ?? null) !== null;
+    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), ...this.holdsInput(speaker, snapshot), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, agent, told });
   }
 
   /** What the decision check counts as mine, per item, for an offer of the speaker: the offer line shows it (`offerLine`), so both read one count. */
@@ -352,9 +354,23 @@ export class TradeController implements BoardPeer {
 
   /** The relations block of a chat request: the records of those in it, trades nobody started, and what the objective lacks. */
   block(partners: readonly string[], lacks: readonly string[]): string {
-    const idle = [...this.nobodyGave].map((id) => this.find(id)).filter((t): t is Trade => t !== undefined)
-      .map((t) => `Nobody has given yet on your agreed trade with ${t.partner} (you give ${sideText(t.give) || "nothing"}, they give ${sideText(t.get) || "nothing"}): you may go first, ask them to, or cancel it.`);
-    return relationsBlock([...this.deps.book.summaries(partners, (id) => this.giveProgress(id)), ...idle], lacks);
+    const idleTrades = [...this.nobodyGave].map((id) => this.find(id)).filter((t): t is Trade => t !== undefined);
+    const idle = idleTrades.map((t) => `Nobody has given yet on your agreed trade with ${t.partner} (you give ${sideText(t.give) || "nothing"}, they give ${sideText(t.get) || "nothing"}): you may go first, ask them to, or cancel it.${this.awaySentence(t)}`);
+    // An open agreed trade's partner gets the sentence on its summary, once: an idle one already has it on its own line (task 8b).
+    const idlePartners = new Set(idleTrades.map((t) => t.partner));
+    const agreed = new Map(this.deps.book.trades().filter((t) => t.state === "agreed").map((t) => [t.partner, t] as const));
+    const summaries = this.deps.book.summaries(partners, (id) => this.giveProgress(id)).map((summary, i) => {
+      const trade = agreed.get(partners[i] ?? "");
+      return trade !== undefined && !idlePartners.has(trade.partner) ? `${summary}${this.awaySentence(trade)}` : summary;
+    });
+    return relationsBlock([...summaries, ...idle], lacks);
+  }
+
+  /** `<partner> is <N> blocks away (at x y z). ...` for a partner that told its place and is held (task 8b), else ""; from where I stand, when I know it. Who gives first is the agreed trade's own (`first`). */
+  private awaySentence(trade: Trade): string {
+    const at = this.deps.told?.(trade.partner) ?? null;
+    if (at === null || this.position === null) return "";
+    return ` ${distanceSentence(trade.partner, manhattan(this.position, at), at, tradeGiver(trade.first))}`;
   }
 
   /** Resolves when the background steps started so far are over (the agent's shutdown, the tests). */

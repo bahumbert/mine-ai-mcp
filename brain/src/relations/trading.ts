@@ -248,17 +248,20 @@ export function reachOf(name: string, snapshot: BotSnapshot, reach: number): { r
 export interface FarBots {
   anyDistance(name: string): boolean;
   knows(name: string): boolean;
+  /** The bot's place was told in its line and held (task 8b): it is reached at any distance with that place. */
+  told(name: string): boolean;
 }
 
 /**
  * The partners that can be asked now, in order (the caller leaves itself out of `partners`): those in reach
  * ({@link reachedBy}: seen within `reach`, one of `bots` reached at any distance wherever it is seen), and such a bot out
- * of view that is an acquaintance listed online (asked from where the bot stands).
+ * of view that is an acquaintance listed online (asked from where the bot stands), or a bot whose place it told
+ * (`bots.told`: the place it said it is, reached from where Ayla stands).
  */
 export function partnersInReach(partners: readonly string[], snapshot: BotSnapshot, reach: number, bots?: FarBots): string[] {
   return partners.filter((partner) => {
     const anyDistance = bots?.anyDistance(partner) === true;
-    return reachedBy(partner, snapshot, reach, anyDistance).inReach || (anyDistance && isListed(snapshot, partner) && bots.knows(partner));
+    return reachedBy(partner, snapshot, reach, anyDistance, bots?.told(partner) === true).inReach || (anyDistance && isListed(snapshot, partner) && bots.knows(partner));
   });
 }
 
