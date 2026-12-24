@@ -2,6 +2,7 @@
 // which picks the spot a wish names. The plot rows and lands are `plots.ts`, the farm's land and whose it is `farm-land.ts`;
 // the reservation is `reserve.ts`.
 import { PLOT_CONTACT, plotBox, plotHalf, sameOwner, sharedSide, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
 import { claimsOver, describeClaimBlocker } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
@@ -18,8 +19,10 @@ import {
   homeLand,
   homePlotClash,
   horizontal,
+  knownBases,
   landNear,
   nearestPlot,
+  nearOthersZone,
   ownPlots,
   PLOT_SIDES,
   sameCentre,
@@ -116,6 +119,8 @@ export function plotPlaces(kind: PlotKind, land: readonly LandPlot[], areas: rea
   const anchor = nearestPlot(land, standing);
   if (anchor === undefined) return [];
   const half = plotHalf(kind);
+  const bases = knownBases(areas, self);
+  const landBoxes = land.map((other) => plotBox(other.kind, other.centre));
   const places: PlotPlace[] = [];
   for (const plot of land.filter((other) => !isMemberHome(other)).sort(byRegionId)) {
     const groups = new Map<PlotSide, Position[]>();
@@ -123,6 +128,7 @@ export function plotPlaces(kind: PlotKind, land: readonly LandPlot[], areas: rea
       const centre: Position = { x, y: anchor.centre.y, z };
       const box = plotBox(kind, centre);
       if (sharedSide(box, plot) < PLOT_CONTACT || blocked(areas, self, box)) continue;
+      if (kind !== "home" && nearOthersZone(bases, box, landBoxes).length > 0) continue;
       const side = sideOf(plot, centre);
       groups.set(side, [...(groups.get(side) ?? []), centre]);
     }
@@ -138,14 +144,20 @@ export function plotPlaces(kind: PlotKind, land: readonly LandPlot[], areas: rea
 export interface RoomBlockers {
   readonly areas: readonly ProtectedArea[];
   readonly boxes: readonly PlotBox[];
+  /** The bases (another's plot or seen row) whose zone keeps a box out, where no overlapping row blocks it (spec D8). */
+  readonly zones: readonly ProtectedArea[];
 }
 
 /** {@link RoomBlockers} of a land, read as {@link plotPlaces} reads its places: an own row in the way is the bot's to move, and is not named. */
 export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: readonly ProtectedArea[], standing: Position, self: string): RoomBlockers {
   const anchor = nearestPlot(land, standing);
   const found = new Map<number, ProtectedArea>();
+  const zoned = new Map<number, ProtectedArea>();
   const boxes: PlotBox[] = [];
-  if (anchor === undefined) return { areas: [], boxes };
+  const bases = knownBases(areas, self);
+  const landBoxes = land.map((other) => plotBox(other.kind, other.centre));
+  const byRegion = (left: ProtectedArea, right: ProtectedArea): number => left.regionId - right.regionId;
+  if (anchor === undefined) return { areas: [], boxes, zones: [] };
   for (const plot of land.filter((other) => !isMemberHome(other))) {
     for (const { x, z } of faceCentres(plot, plotHalf(kind))) {
       const box = plotBox(kind, { x, y: anchor.centre.y, z });
@@ -153,9 +165,15 @@ export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: reado
       const others = areas.filter((area) => !sameOwner(area.owner, self) && blocked([area], self, box));
       if (others.length > 0) boxes.push(box);
       for (const area of others) found.set(area.regionId, area);
+      if (others.length > 0 || kind === "home") continue;
+      for (const base of nearOthersZone(bases, box, landBoxes)) zoned.set(base.regionId, base);
     }
   }
-  return { areas: [...found.values()].sort((left, right) => left.regionId - right.regionId), boxes };
+  return {
+    areas: [...found.values()].sort(byRegion),
+    boxes,
+    zones: [...zoned.values()].sort(byRegion),
+  };
 }
 
 /**
@@ -164,10 +182,17 @@ export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: reado
  * and the ground check names it). No `ignore_claims` is offered: it would not lift the area.
  */
 export function noRoomWhy(self: string | undefined, inTheWay: RoomBlockers, claims: readonly SignClaimFact[]): string {
-  if (inTheWay.areas.length === 0) return "";
-  const claimed = claims.filter((claim) => inTheWay.boxes.some((box) => claimsOver([claim], box).length > 0));
-  const named = [`protected area${inTheWay.areas.length === 1 ? "" : "s"} ${inTheWay.areas.map((area) => areaNamed(area, self)).join(", ")}`, ...claimed.map(describeClaimBlocker)];
-  return `; in the way beside your land: ${named.join(" and ")}`;
+  const parts: string[] = [];
+  if (inTheWay.areas.length > 0) {
+    const claimed = claims.filter((claim) => inTheWay.boxes.some((box) => claimsOver([claim], box).length > 0));
+    const named = [`protected area${inTheWay.areas.length === 1 ? "" : "s"} ${inTheWay.areas.map((area) => areaNamed(area, self)).join(", ")}`, ...claimed.map(describeClaimBlocker)];
+    parts.push(`in the way beside your land: ${named.join(" and ")}`);
+  }
+  if (inTheWay.zones.length > 0) {
+    const owners = [...new Set(inTheWay.zones.map((base) => base.owner))].map((owner) => `${JSON.stringify(owner)}'s land`);
+    parts.push(`too close to ${owners.join(" and ")} (a new farm or pen keeps ${ZONE_KEEP_DISTANCE} free blocks from it)`);
+  }
+  return parts.length === 0 ? "" : `; ${parts.join("; ")}`;
 }
 
 /** The order places are named and taken in: least work first, ties in the list's order, unread last. */

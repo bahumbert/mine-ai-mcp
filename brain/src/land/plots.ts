@@ -1,12 +1,13 @@
 // The brain's land (ADR-035): the plots a bot keeps and the rows they are kept in: which are its own, which lie near it, and
 // which stored row a home plot's door clashes with. The plot rule itself is the store's (`src/world/plots.ts`); this file only
 // asks it. Where a plot may go is `places.ts`, its reservation `reserve.ts`, its levelling `build-level.ts`.
-import { decidePlot, insideColumns, plotGap, sameOwner, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { decidePlot, insideColumns, PLOT_CONTACT, plotGap, sameOwner, sharedSide, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { HOME_LIGHT_RANGE } from "./light-range.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { isLevelingMargin } from "../skills/protected-areas.ts";
 import { placeText } from "../../../src/world/place-text.ts";
+import { ZONE_KEEP_DISTANCE } from "../engine-settings.ts";
 
 /** The eight sectors, clockwise from north (north is -z): the one list of side words; `PlotSide` and the step schemas take it. */
 export const PLOT_SIDES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"] as const;
@@ -160,5 +161,32 @@ export function blocked(areas: readonly ProtectedArea[], self: string, box: Plot
     if (plotGap(area, box) !== -1) return false;
     if (area.plot !== undefined || !sameOwner(area.owner, self)) return true;
     return !contains(area, box) && !isLevelingMargin(area);
+  });
+}
+
+/**
+ * The bases a new farm or pen keeps its distance from (spec D8): the rows of others that are a plot row or a seen row. Not a
+ * village row (a village's own land is not a zone), not a row sharing a side of at least PLOT_CONTACT blocks with a village
+ * row or with the bot's own home plot (that land is the row's own), and not a plain unseen box or a levelling margin.
+ */
+export function knownBases(areas: readonly ProtectedArea[], self: string): readonly ProtectedArea[] {
+  return areas.filter((area) => !sameOwner(area.owner, self) && area.village !== true && (area.seen === true || area.plot !== undefined) && !touchesKeptLand(area, areas, self));
+}
+
+/** Whether `area` shares PLOT_CONTACT blocks of a side with a village row, or with the bot's own home plot row. */
+function touchesKeptLand(area: ProtectedArea, areas: readonly ProtectedArea[], self: string): boolean {
+  return areas.some((other) => other !== area && (other.village === true || (other.plot?.kind === "home" && sameOwner(other.owner, self))) && sharedSide(other, area) >= PLOT_CONTACT);
+}
+
+/**
+ * The bases whose zone keeps the candidate box `box` out (spec D8): a base nearer than `ZONE_KEEP_DISTANCE` free blocks, and
+ * nearer to the box than any box of `land` already is (a land that comes that close to a base already keeps the sides that
+ * come no closer). With `land` empty the limit is the constant alone. An overlap of a land box and a base (-1) keeps nothing out.
+ */
+export function nearOthersZone(bases: readonly ProtectedArea[], box: PlotBox, land: readonly PlotBox[] = []): ProtectedArea[] {
+  return bases.filter((base) => {
+    const gap = plotGap(base, box);
+    const limit = land.reduce((least, own) => Math.min(least, plotGap(base, own)), ZONE_KEEP_DISTANCE);
+    return gap < limit;
   });
 }

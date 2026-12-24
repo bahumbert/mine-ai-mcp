@@ -13,6 +13,9 @@ export const ENOUGH_FOOD_POINTS = 20;
 /** The longest window an untrusted speaker's gives are counted over: a day; the tally forgets anything older. */
 export const UNTRUSTED_WINDOW_MAX_MINUTES = 1_440;
 
+/** Free blocks a new farm or pen keeps from another's land (a plot row or a seen row) that it would come nearer to than the land already is (spec D8, `plots.ts` `nearOthersZone`). Changed here only. */
+export const ZONE_KEEP_DISTANCE = 60;
+
 /** The points one kind of relations event moves a score by: a whole number, -100 to 100. */
 const scoreAmount = (fallback: number) => z.number().int().min(-100).max(100).default(fallback);
 
