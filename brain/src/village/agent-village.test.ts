@@ -198,7 +198,7 @@ test("after an agreement and the house sign, no second move of either side is of
   ayla.chat.reply({ spoken_to: ["Tom"], say: "Sure.", route: "talk", request: "", village: { action: "accept" } });
   ayla.runtime.inbox.push(early);
   await until(() => villageEvents(ayla).includes("refused"));
-  assert.ok(ayla.events.some((event) => event.kind === "village" && event.detail === "you are waiting on another move: answer or end it first"));
+  assert.ok(ayla.events.some((event) => event.kind === "village" && "partner" in event && event.detail === "you are waiting on another move: answer or end it first"));
   // Dirk's house is built and signed beside Ayla's: Ayla sees the sign, and neither side is offered a move again.
   const door = { x: 21, y: 64, z: 0 };
   ayla.runtime.claims = [{ owner: "Dirk", kind: "structure", pending: false, dimension: ayla.runtime.snapshot.dimension, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 }, sign: { x: 19, y: 65, z: 0 }, lines: ["Dirk"], door }];

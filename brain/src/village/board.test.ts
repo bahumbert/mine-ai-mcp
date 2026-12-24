@@ -239,15 +239,18 @@ function needBoard() {
   return { b, clock, journal };
 }
 
-/** A member on the board: it records the needs it is told to expect and the ends it hears of, and stands at `at`. */
+/** A member on the board: it records the needs it is told to expect, the ends it hears of and the need lines of its journal, and stands at `at`. */
 function member(at: Position | null = null) {
   const ended: { id: string; why: NeedEnd }[] = [];
   const expected: string[] = [];
-  const fake: VillagePeer & { ended: typeof ended; expected: string[] } = {
+  const lines: NeedJournalEvent[] = [];
+  const fake: VillagePeer & { ended: typeof ended; expected: string[]; lines: NeedJournalEvent[] } = {
     ended,
     expected,
+    lines,
     needEnded: (need: Need, why: NeedEnd) => { ended.push({ id: need.id, why }); },
     expect: (need: Need) => { expected.push(need.id); },
+    needJournal: (event: NeedJournalEvent) => { lines.push(event); },
     position: () => at,
   };
   return fake;
@@ -565,33 +568,23 @@ test("the taker's first give is the first step, also when the poster reported th
   assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "past startMs after the yes: still open");
 });
 
-test("a taker that leaves ends its need at once, and rejoining does not restore it", () => {
+test("a taker that leaves ends its need at once: the poster gets one need_over lapsed, the taker is told nothing, and rejoining does not restore it", () => {
   const { b } = needBoard();
   const finn = member();
   b.join("Finn", finn);
-  b.join("Ayla", member());
-  b.join("Theo", member());
-  b.postNeed(needDraft());
-  b.whispered("need-1", ["Ayla", "Theo"]);
-  b.takeNeed("need-1", "Theo");
-  b.leave("Theo");
-  assert.deepEqual(finn.ended, [{ id: "need-1", why: "lapsed" }], "over at once, before any later read");
-  b.join("Theo", member());
-  assert.equal(b.openNeed("Finn", "woodcutting"), null);
-  assert.equal(b.heldBy("Theo"), 0);
-});
-
-test("a poster that leaves ends its need at once: the taker is told", () => {
-  const { b } = needBoard();
-  b.join("Finn", member());
   b.join("Ayla", member());
   const theo = member();
   b.join("Theo", theo);
   b.postNeed(needDraft());
   b.whispered("need-1", ["Ayla", "Theo"]);
   b.takeNeed("need-1", "Theo");
-  b.leave("Finn");
-  assert.deepEqual(theo.ended, [{ id: "need-1", why: "lapsed" }]);
+  b.leave("Theo");
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "lapsed" }], "over at once, before any later read");
+  assert.deepEqual(finn.lines.filter((event) => event.event === "need_over").map((event) => event.why), ["lapsed"]);
+  assert.deepEqual(theo.ended, [], "the leaver is not told its need ended");
+  b.join("Theo", member());
+  assert.equal(b.openNeed("Finn", "woodcutting"), null);
+  assert.equal(b.heldBy("Theo"), 0);
 });
 
 test("when every member in `to` declines, the need ends declined and the poster is told", () => {
@@ -780,6 +773,29 @@ test("a need's post, take, decline and end are each journalled once, with the ne
   assert.deepEqual(journal.map((event) => event.event), ["need", "need_taken", "need_over", "need", "need_declined", "need_over"]);
   assert.deepEqual(journal.filter((event) => event.event === "need_over").map((event) => event.why), ["cancelled", "declined"]);
   assert.deepEqual(journal.map((event) => event.id), ["need-1", "need-1", "need-1", "need-2", "need-2", "need-2"]);
+});
+
+test("a poster's report before any yes is no report: the need stays open and records nothing", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla"]);
+  assert.equal(b.givenNeed("need-1", "poster", "spruce_log", 64), "open");
+  assert.deepEqual(b.openNeed("Finn", "woodcutting")?.received, [], "64 given before any yes is not recorded");
+});
+
+test("needFor gives a member the newest untaken need asked of it, and the older one once the newest is taken", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla"]);
+  b.postNeed(needDraft({ id: "need-2", activity: "mining", to: ["Ayla"] }));
+  b.whispered("need-2", ["Ayla"]);
+  assert.equal(b.needFor("Ayla", "Finn")?.id, "need-2", "the newest, the one just whispered");
+  b.takeNeed("need-2", "Ayla");
+  assert.equal(b.needFor("Ayla", "Finn")?.id, "need-1");
 });
 
 const overworld = "minecraft:overworld";

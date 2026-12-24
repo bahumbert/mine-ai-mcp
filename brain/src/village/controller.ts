@@ -14,9 +14,11 @@ import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
-import type { VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
+import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
 import { VillageKnowledge } from "./knowledge.ts";
 import { villageMembers } from "./land.ts";
+import type { NeedEnd, Need } from "./need.ts";
+import type { NeedJournalEvent } from "./notes.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
 import { moveHouse } from "./move.ts";
 import { acceptRefusal, defaultMover, type VillageOffer } from "./offer.ts";
@@ -94,6 +96,8 @@ export class VillageController implements VillagePeer {
   private knownMembers: Set<string> | null = null;
   /** The start told the bots of the board this bot's card: from then on it greets a newcomer with it. */
   private started = false;
+  /** Why each need this bot posted or took ended, by the need's id (`endedWhy`). */
+  private readonly endings = new Map<string, NeedEnd>();
   private readonly knows: VillageKnowledge;
   private readonly rows: VillageRows;
 
@@ -117,7 +121,7 @@ export class VillageController implements VillagePeer {
 
   /** The village field of a chat call answering `speaker`: absent when nothing about a move is to be said to them. */
   chatInput(speaker: string, snapshot: BotSnapshot): ChatInput["village"] {
-    this.see(snapshot);
+    this.saw(snapshot);
     if (!this.knows.isBot(speaker)) return undefined;
     const offer = this.deps.board.offerBetween(this.deps.self, speaker);
     if (offer !== null && sameOwner(offer.partner, this.deps.self)) return this.offeredInput(offer, snapshot);
@@ -171,7 +175,7 @@ export class VillageController implements VillagePeer {
 
   /** The village facts of the goal tier: the agreed move (hidden while the partner is offline), else the best friend to talk to. */
   opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
-    this.see(snapshot);
+    this.saw(snapshot);
     const pending = this.state.pending;
     if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role, ...(this.builtForMove(snapshot.dimension) && { built: true }) } } : undefined;
     const partner = this.knows.offerPartner();
@@ -192,7 +196,7 @@ export class VillageController implements VillagePeer {
   async answer(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): Promise<void> {
     const action = decision.village?.action;
     if ((action !== "accept" && action !== "refuse") || seenOfferId === undefined) return;
-    this.see(snapshot);
+    this.saw(snapshot);
     const offer = this.deps.board.offerBetween(this.deps.self, speaker);
     if (offer === null || offer.id !== seenOfferId || !sameOwner(offer.partner, this.deps.self)) {
       this.deps.log(`village: ${speaker}'s offer changed since it was read: the ${action} is not applied`);
@@ -228,7 +232,7 @@ export class VillageController implements VillagePeer {
     const action = decision.village?.action;
     const plain: VillageLine = { say: decision.say, whisper: false };
     if (action === undefined || decision.say.trim() === "" || !this.knows.isBot(speaker)) return plain;
-    this.see(snapshot);
+    this.saw(snapshot);
     if (action === "cancel") {
       this.cancel(speaker);
       return plain;
@@ -319,6 +323,26 @@ export class VillageController implements VillagePeer {
     if (this.started) this.told([newcomer]);
   }
 
+  /** A need this bot posted or took ended: the reason is kept by the need's id. */
+  needEnded(need: Need, why: NeedEnd): void {
+    this.endings.set(need.id, why);
+  }
+
+  /** A need line of a need this bot posted: it goes to the bot's journal. */
+  needJournal(event: NeedJournalEvent): void {
+    this.deps.journal(event);
+  }
+
+  /** Why a need of this bot ended, by its id, or null when it has not ended (or no end was told). */
+  endedWhy(id: string): NeedEnd | null {
+    return this.endings.get(id) ?? null;
+  }
+
+  /** Where the bot stood at its last status, with the dimension it was in; null before the first status. */
+  position(): MemberPosition | null {
+    return this.lastPosition === null ? null : { ...this.lastPosition, dimension: this.dimension };
+  }
+
   // --- the pending move ---
 
   private notePending(role: VillageMove["role"], partner: string): void {
@@ -362,7 +386,7 @@ export class VillageController implements VillagePeer {
    * longer counts the host a friend, and the members' and partner's told cards are written in their dimension.
    */
   atStatus(snapshot: BotSnapshot): Promise<void> {
-    this.see(snapshot);
+    this.saw(snapshot);
     const pending = this.state.pending;
     if (pending?.role === "host" && villageMembers(this.deps.memory.areas, this.deps.self).some((member) => sameOwner(member, pending.partner))) {
       this.save({ ...this.state, pending: null });
@@ -413,7 +437,8 @@ export class VillageController implements VillagePeer {
     if (JSON.stringify(this.knows.ownPlots()) !== this.toldPlots) this.tellMembers();
   }
 
-  private see(snapshot: BotSnapshot): void {
+  /** Reads a status: the players online, the position and the dimension, as the offers and the facts are shown. */
+  saw(snapshot: BotSnapshot): void {
     this.online = new Set(snapshot.players.map((player) => player.username.toLowerCase()));
     this.lastPosition = snapshot.position;
     this.dimension = snapshot.dimension;
@@ -424,7 +449,7 @@ export class VillageController implements VillagePeer {
     void this.deps.memory.memorize({ kind: "village", ...note });
   }
 
-  private journal(event: Extract<BrainEvent, { kind: "village" }>["event"], partner: string, detail?: string): void {
+  private journal(event: Extract<BrainEvent, { kind: "village"; partner: string }>["event"], partner: string, detail?: string): void {
     this.deps.journal({ kind: "village", event, partner, ...(detail !== undefined && { detail }) });
   }
 }

@@ -32,12 +32,14 @@ export interface VillagePeer {
   offerClosed?(offer: VillageOffer, outcome: VillageOutcome): void;
   /** The other side of an agreed move ended it (the offer is gone from the board by then). */
   moveEnded?(by: string): void;
-  /** The need ended: its poster and its taker are told, once. */
+  /** The need ended: its poster and its taker are told, once (not a bot that is leaving the board). */
   needEnded?(need: Need, why: NeedEnd): void;
-  /** A member whose whisper was not refused is asked to take the need. */
+  /** A member whose whisper was not refused is asked to take the need: told by each whisper, never after a take; no rule reads it (a listener reads `needFor`). */
   expect?(need: Need): void;
-  /** Where the bot stands now (null when it does not say). */
-  position?(): Position | null;
+  /** One line of a need the bot posted, for its own journal (the board calls the poster's peer; a taker gets none). */
+  needJournal?(event: NeedJournalEvent): void;
+  /** Where the bot stands now, with its dimension when it knows it (null when it does not say). */
+  position?(): MemberPosition | null;
   /** The members its land holds, the bot itself included: a vote's voters are read from its owner's (`openVote`). */
   members?(): string[];
   /** One answer to a vote this bot asked. */
@@ -49,6 +51,9 @@ export interface VillagePeer {
   /** A bot joined the board: a peer whose own start is over tells it its card. */
   greet?(newcomer: string): void;
 }
+
+/** A member's position on the board: its block, and the dimension it is in when it says. */
+export type MemberPosition = Position & { dimension?: string };
 
 export interface VillageBoardOptions {
   /** A move unanswered for longer than this lapses (relation settings `startMinutes`). */
@@ -163,13 +168,16 @@ export class VillageBoard {
   }
 
   /**
-   * A bot leaves: each open move it is in ends (the other bot is told, as `end` does), the board forgets its peer, and each
-   * need it posted or takes ends at once (spec D4: "taker or poster leaves the game: over at once"), and the wall columns
-   * it claimed are freed (`releaseColumns`).
+   * A bot leaves: each open move it is in ends (the other bot is told, as `end` does), each need it posted or takes ends
+   * at once, lapsed (spec D4: "taker or poster leaves the game: over at once"; the leaver is not told, its journal still
+   * gets the line), the board forgets its peer, and the wall columns it claimed are freed (`releaseColumns`).
    */
   leave(name: string): void {
     for (const offer of [...this.offers.values()]) {
       if (same(offer.proposer, name) || same(offer.partner, name)) this.end(offer.id, name, "cancelled");
+    }
+    for (const need of [...this.needs.values()]) {
+      if (same(need.poster, name) || (need.taker !== null && same(need.taker, name))) this.endNeed(need.id, "lapsed", this.now(), name);
     }
     this.releaseColumns(name);
     this.peers.delete(key(name));
@@ -255,13 +263,14 @@ export class VillageBoard {
     return null;
   }
 
-  /** The untaken need a member was asked to take by a poster, or null. */
+  /** The newest untaken need a member was asked to take by a poster, or null. The needs are kept in posting order, so the last match is the newest. */
   needFor(reader: string, poster: string): Need | null {
     this.lapse();
+    let newest: Need | null = null;
     for (const need of this.needs.values()) {
-      if (need.taker === null && same(need.poster, poster) && need.to.some((name) => same(name, reader))) return need;
+      if (need.taker === null && same(need.poster, poster) && need.to.some((name) => same(name, reader))) newest = need;
     }
-    return null;
+    return newest;
   }
 
   /**
@@ -321,12 +330,13 @@ export class VillageBoard {
    * count. Once a taker is in, only a report that raises that side's count is a step: the taker's can be the errand's first
    * step, the poster's receipt counts from the first step on, and a new high of the total restarts the quiet clock. Returns
    * "done" when this report covers every item and the need ends delivered; "open" otherwise, and when the need is already over.
+   * A report before any yes records nothing: the need is not yet being given.
    */
   givenNeed(id: string, side: "taker" | "poster", item: string, count: number): "open" | "done" {
     const now = this.now();
     this.lapse(now);
     const need = this.needs.get(id);
-    if (need === undefined || !need.items.some((wanted) => wanted.item === item)) return "open";
+    if (need === undefined || need.taker === null || !need.items.some((wanted) => wanted.item === item)) return "open";
     const reported = side === "taker"
       ? { ...need, taken: raiseCount(need, need.taken, item, count) }
       : { ...need, received: raiseCount(need, need.received, item, count) };
@@ -335,20 +345,25 @@ export class VillageBoard {
       return "done";
     }
     const raised = countOf(side === "taker" ? reported.taken : reported.received, item) > countOf(side === "taker" ? need.taken : need.received, item);
-    const isStep = raised && need.taker !== null && (side === "taker" || need.startedAt !== null);
+    const isStep = raised && (side === "taker" || need.startedAt !== null);
     this.needs.set(id, isStep ? reachStep(reported, givenTotal(reported), reported.holding, now) : reported);
     return "open";
   }
 
-  /** Ends a need: the poster and the taker are told once, the poster's activity records it (`endedLately`), and the journal writes it. */
-  endNeed(id: string, why: NeedEnd, at: number = this.now()): void {
+  /**
+   * Ends a need: the poster and the taker are told once, the poster's activity records it (`endedLately`), and the journal
+   * writes it. `leaving` is a bot leaving the board: it is not told (its journal line still is).
+   */
+  endNeed(id: string, why: NeedEnd, at: number = this.now(), leaving?: string): void {
     const need = this.needs.get(id);
     if (need === undefined) return;
     this.needs.delete(id);
     this.ends.set(endKey(need.poster, need.activity), { at, lately: why !== "delivered" && !(why === "lapsed" && partGiven(need)) });
     this.journalNeed("need_over", need, { why });
     const names = need.taker === null || same(need.taker, need.poster) ? [need.poster] : [need.poster, need.taker];
-    for (const name of names) this.telling(name, "telling of an ended need", (peer) => peer.needEnded?.(need, why));
+    for (const name of names) {
+      if (leaving === undefined || !same(name, leaving)) this.telling(name, "telling of an ended need", (peer) => peer.needEnded?.(need, why));
+    }
   }
 
   /** How many open needs a member holds as taker. */
@@ -368,13 +383,16 @@ export class VillageBoard {
     return end !== undefined && end.lately && this.now() - end.at <= withinMs;
   }
 
-  /** The position a member gave the board, or null when it is not on the board or does not say. */
-  positionOf(name: string): Position | null {
+  /** The position a member gave the board, with its dimension, or null when it is not on the board or does not say. */
+  positionOf(name: string): MemberPosition | null {
     return this.peers.get(key(name))?.position?.() ?? null;
   }
 
+  /** Writes a need line to the board's journal and to its poster's own journal (the taker's gets none). */
   private journalNeed(event: NeedJournalEvent["event"], need: NeedDraft, detail: NeedJournalDetail = {}): void {
-    this.journal({ kind: "village", event, id: need.id, poster: need.poster, activity: need.activity, ...detail });
+    const line: NeedJournalEvent = { kind: "village", event, id: need.id, poster: need.poster, activity: need.activity, ...detail };
+    this.journal(line);
+    this.telling(need.poster, "journalling a need", (peer) => peer.needJournal?.(line));
   }
 
   /** Runs one peer's call; a call that throws is logged, never left to end the board's work. */

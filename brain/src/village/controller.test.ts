@@ -6,6 +6,7 @@ import type { ChatDecision } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { Position } from "../runtime-client.ts";
 import { answerOnly } from "./controller.ts";
+import type { NeedDraft } from "./need.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 
 test("chatInput offers the village to the best friend only: not the second friend, not a player outside the board", () => {
@@ -337,4 +338,46 @@ test("three bots on one land: each member's house is told the card once, when it
   const first = pairs.map(({ reader, owner }) => world.board.cardOf(reader.name, owner.name));
   for (const bot of bots) await bot.controller.atStatus(bot.snapshot());
   pairs.forEach(({ reader, owner }, index) => assert.equal(world.board.cardOf(reader.name, owner.name), first[index], `${reader.name}'s card of ${owner.name} is not told again`));
+});
+
+/** A need of `poster` for 4 spruce logs, asked of `to`, with the bounds of the relation settings' defaults. */
+const needOf = (poster: string, to: readonly string[]): NeedDraft => ({
+  id: "need-1", poster, items: [{ item: "spruce_log", count: 4 }], activity: "woodcutting", to, bounds: { answerMs: 2 * MINUTE, startMs: 10 * MINUTE, quietMs: 15 * MINUTE },
+});
+
+test("a need's posted, taken and over lines reach the poster's journal, not the taker's; its end is told to both by id, and null before it ends or for a need that did not end", () => {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
+  world.board.postNeed(needOf("Ayla", ["Dirk"]));
+  world.board.whispered("need-1", ["Dirk"]);
+  world.board.takeNeed("need-1", "Dirk");
+  assert.equal(ayla.controller.endedWhy("need-1"), null, "not ended yet");
+  world.board.endNeed("need-1", "cancelled");
+  assert.deepEqual(ayla.needs.map((event) => event.event), ["need", "need_taken", "need_over"]);
+  assert.deepEqual(dirk.needs, [], "the taker's journal has no need line");
+  assert.equal(ayla.controller.endedWhy("need-1"), "cancelled");
+  assert.equal(dirk.controller.endedWhy("need-1"), "cancelled");
+  assert.equal(ayla.controller.endedWhy("need-2"), null);
+});
+
+test("a poster that leaves gets its need_over once and is told no end, and the taker is told lapsed and keeps the reason", () => {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
+  world.board.postNeed(needOf("Ayla", ["Dirk"]));
+  world.board.whispered("need-1", ["Dirk"]);
+  world.board.takeNeed("need-1", "Dirk");
+  world.board.leave("Ayla");
+  assert.deepEqual(ayla.needs.filter((event) => event.event === "need_over").map((event) => event.why), ["lapsed"]);
+  assert.equal(ayla.controller.endedWhy("need-1"), null, "the leaver is not told its need ended");
+  assert.equal(dirk.controller.endedWhy("need-1"), "lapsed");
+});
+
+test("position gives the bot's last status position with its dimension, and null before any status", () => {
+  const world = new World(["Ayla"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR });
+  assert.equal(ayla.controller.position(), null);
+  ayla.controller.saw({ ...ayla.snapshot(), position: { x: 5, y: 70, z: -2 }, dimension: "minecraft:the_nether" });
+  assert.deepEqual(ayla.controller.position(), { x: 5, y: 70, z: -2, dimension: "minecraft:the_nether" });
 });

@@ -164,7 +164,7 @@ test("a cancel with the move's house half built leaves an ordinary house: the ne
   const cancelled = () => dirk.events.find((event) => event.kind === "village" && event.event === "cancelled");
   await clockUntil(clock, () => cancelled() !== undefined, HANG_MS);
   const cancel = cancelled();
-  assert.ok(cancel?.kind === "village");
+  assert.ok(cancel?.kind === "village" && "partner" in cancel);
   assert.match(cancel.detail ?? "", /the house is finished as an ordinary house/u);
 
   const calls = dirk.action.requests.length;

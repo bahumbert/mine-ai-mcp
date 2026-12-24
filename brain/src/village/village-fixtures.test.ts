@@ -9,12 +9,13 @@ import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
 import { VillageController } from "./controller.ts";
+import type { NeedJournalEvent } from "./notes.ts";
 
 export const DIM = "minecraft:overworld";
 export const AYLA_DOOR: Position = { x: 0, y: 64, z: 0 };
 export const DIRK_DOOR: Position = { x: 100, y: 64, z: 0 };
 export const MINUTE = 60_000;
-type VillageEvent = Extract<BrainEvent, { kind: "village" }>;
+type VillageEvent = Extract<BrainEvent, { kind: "village"; partner: string }>;
 
 /** A signed home of the small house at `door`; `materials` with a role makes it a temporary house. */
 export function homeAt(door: Position, materials: HomeRecord["house"]["materials"] = {}): HomeRecord {
@@ -61,6 +62,8 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const notes: Memory[] = [];
   const told: string[] = [];
   const events: VillageEvent[] = [];
+  /** The need lines of the bot's journal (the poster's own, from the board's calls to its peer). */
+  const needs: NeedJournalEvent[] = [];
   const logs: string[] = [];
   const memory = {
     areas: [...runtime.areas],
@@ -73,12 +76,12 @@ export function villager(world: World, name: string, spec: Spec = {}) {
   const controller = new VillageController({
     self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
-    journal: (event) => events.push(event), log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
+    journal: (event) => { if ("partner" in event) events.push(event); else needs.push(event); }, log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
   });
   const snapshot = (): BotSnapshot => runtime.snapshot;
   const note = () => controller.note();
   const villageRows = (): ProtectedArea[] => memory.areas.filter((area) => area.village === true);
-  return { name, controller, runtime, memory, notes, told, events, logs, snapshot, note, villageRows };
+  return { name, controller, runtime, memory, notes, told, events, needs, logs, snapshot, note, villageRows };
 }
 
 export type Villager = ReturnType<typeof villager>;
