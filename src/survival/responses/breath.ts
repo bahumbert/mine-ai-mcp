@@ -3,6 +3,7 @@ import { horizontalControlsToward, longestBreakDurationMs, nativeDigTicks, SWIM_
 import { selectHarvestTool } from "../../navigation/mineflayer/movement-policy.js";
 import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { foreignRegionAt } from "../../world/protected-regions.js";
 import { airSupplyPoints, FULL_AIR_POINTS, isInWater } from "../perception/body.js";
 import { routeVerticalControls, swimmingRoof } from "../positioning/swim-escape.js";
@@ -18,7 +19,8 @@ const DROWNING_DAMAGE = 2;
 
 /**
  * What became of the roof over a drowning swimmer in one surfacing: none to dig, dug, too slow to start, or inside another
- * owner's protected region (ADR-012: not dug; the stalled ways are tried again, as after a slow roof).
+ * owner's protected region or a block another owner guards (`guardedBreak`: a chest, sign, door or its sign's block) (ADR-012:
+ * not dug; the stalled ways are tried again, as after a slow roof).
  */
 export type RoofDig = "none" | "dug" | "too_slow" | "refused";
 
@@ -125,7 +127,7 @@ export async function surface(bot: Bot, signal: AbortSignal, budgets: Budgets, m
  * server or Mineflayer refused or that `stop` cut: the loop yields a tick and looks again.
  */
 async function digRoof(bot: Bot, roof: Roof, stop: AbortSignal): Promise<"dug" | "too_slow" | "refused" | "failed"> {
-  if (foreignRegionAt(bot, roof.position) !== null) return "refused";
+  if (foreignRegionAt(bot, roof.position) !== null || guardedBreak(bot, roof.position) !== null) return "refused";
   const tool = selectHarvestTool(bot, roof);
   if (!roofDigFits(bot, roof, tool?.type ?? null)) return "too_slow";
   let digging = false;

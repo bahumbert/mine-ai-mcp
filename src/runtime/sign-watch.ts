@@ -100,12 +100,22 @@ function seenLongAgo(stored: StoredSign, scan: Scan): boolean {
 const rowNewerThanClaim = (stored: StoredSign, held: StoredClaim) => Date.parse(stored.observedAt) > Date.parse(held.checkedAt);
 
 /**
+ * A held `structure` of the same owner is kept when the recompute finds only an `area` (spec 2026-12-23-collab-s2a-chests
+ * D2): a hole in the wall does not shrink the room, and the sign it hangs on still holds it. The kept claim keeps the held
+ * box and takes the door this recompute found (the owner may have moved it). Any other recompute stands.
+ */
+function keepHeldStructure(claim: SignClaim | null, held: StoredClaim | undefined): SignClaim | null {
+  if (claim === null || claim.kind !== "area" || held === undefined || held.kind !== "structure" || held.owner !== claim.owner) return claim;
+  return { owner: held.owner, kind: "structure", pending: false, min: held.min, max: held.max, door: claim.door };
+}
+
+/**
  * What to write for a sign read now: its claim (or null, the claim's removal), or undefined when the row stands. A new,
  * changed, long-unseen or pending one is written with its claim computed again; an unchanged one gains a claim a door
  * added since gives, and loses its claim when the door beside it is gone.
  */
 function claimToWrite(scan: Scan, reading: SignReading, stored: StoredSign | null, held: StoredClaim | undefined): SignClaim | null | undefined {
-  const compute = () => claimOfSign(scan.bot, reading, scan.settings.claim);
+  const compute = () => keepHeldStructure(claimOfSign(scan.bot, reading, scan.settings.claim), held);
   if (stored === null || changedSince(stored, reading) || seenLongAgo(stored, scan)) return compute();
   if (held !== undefined && (held.pending || rowNewerThanClaim(stored, held))) return compute();
   if (held === undefined) return compute() ?? undefined;

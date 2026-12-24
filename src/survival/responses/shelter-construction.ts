@@ -5,6 +5,7 @@ import { selectHarvestTool } from "../../navigation/mineflayer/movement-policy.j
 import { nativeDigTicks } from "../../navigation/index.js";
 import { monotonicNow } from "../../utils/index.js";
 import { findPlacementSupport } from "../../world/index.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { occupiedCell } from "../../world/placement.js";
 import { foreignRegionAt, regionRefusalText } from "../../world/protected-regions.js";
 import { MS_PER_ON_TIME_TICK } from "../../world/world-age.js";
@@ -107,18 +108,20 @@ function shaftAlreadyDug(build: ShelterBuild): string {
 }
 
 /**
- * The failure that stops the shaft before a cell inside another owner's protected region, or null (ADR-012; the bot's own
+ * The failure that stops the shaft before a cell inside another owner's protected region, or before a container, sign or
+ * door another owner guards (`guardedBreak`, spec 2026-12-23-collab-s2a-chests D2), or null (ADR-012; the bot's own
  * regions never refuse). Like a slow cell, skipping the cell leaves no shelter: the hide ends here, with the cells already
  * dug named, and the decision answers with the next response.
  */
 function foreignRegionShaftFailure(build: ShelterBuild, block: DigBlock): StepFailure | null {
   const region = foreignRegionAt(build.bot, block.position);
-  if (region === null) return null;
+  const reason = region !== null ? `it is ${regionRefusalText(region)}` : guardedBreak(build.bot, block.position);
+  if (reason === null) return null;
   const { x, y, z } = block.position;
   return {
     kind: "failed",
     error:
-      `shaft cell ${block.name} at (${x}, ${y}, ${z}) is ${regionRefusalText(region)}${shaftAlreadyDug(build)}. ` +
+      `shaft cell ${block.name} at (${x}, ${y}, ${z}): ${reason}${shaftAlreadyDug(build)}. ` +
       `Another spot or ${WALL_IN_BLOCKS} blocks to wall in with would let the hide finish.`,
   };
 }

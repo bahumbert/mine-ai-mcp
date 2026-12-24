@@ -276,7 +276,49 @@ test("a read_signs sighting since the claim's check gets the claim recomputed, s
   readSignsWrites(w, ["Tom", "", "", ""], minutes(9));
   w.wall.at = minutes(9.5);
   (await w.scan());
-  assert.equal(w.claims()[0]?.kind, "area", "the row was written after the claim's check: recomputed, the room now open");
+  assert.equal(w.claims()[0]?.kind, "structure", "the row was written after the claim's check: recomputed as an area, the held structure of the same owner stays");
+  assert.equal(w.memory.claims()[0]?.checkedAt, minutes(9.5).toISOString(), "the claim was checked again");
+});
+
+test("a structure recomputed after a wall block is gone stays a structure with its box: a hole in the wall does not shrink the room", async (t) => {
+  const w = watched(t);
+  w.putSign(SIGN, ["Tom", "", "", ""]);
+  (await w.scan());
+  w.harness.world.setCell(new Vec3(2, 2, 2), "air");
+  w.wall.at = minutes(1);
+  readSignsWrites(w, ["Tom", "", "", ""], minutes(1));
+  (await w.scan());
+  assert.equal(w.claims()[0]?.kind, "structure");
+  assert.deepEqual(w.memory.others("overworld").map(({ min, max }) => ({ min, max })), [HOUSE_BOX]);
+  assert.equal(w.memory.claims()[0]?.claimedAt, START.toISOString(), "the same claim, not a new one");
+});
+
+test("a held structure takes the door found at the recompute: the owner's moved door is the guarded one", async (t) => {
+  const w = watched(t);
+  w.putSign(SIGN, ["Tom", "", "", ""]);
+  (await w.scan());
+  w.harness.world.setCell(new Vec3(2, 2, 2), "air");
+  w.harness.world.setCell(new Vec3(0, 1, 0), "oak_planks");
+  w.harness.world.setCell(new Vec3(0, 2, 0), "oak_planks");
+  for (const [cell, block] of Object.entries(door(1, 1, 0))) {
+    const [x, y, z] = cell.split(",").map(Number) as [number, number, number];
+    w.harness.world.setCell(new Vec3(x, y, z), block);
+  }
+  w.wall.at = minutes(11);
+  (await w.scan());
+  assert.equal(w.memory.claims()[0]?.kind, "structure");
+  assert.deepEqual(w.memory.claims()[0]?.door, { x: 1, y: 1, z: 0 });
+});
+
+test("a changed owner line with the wall gone replaces the held structure with the new owner's area", async (t) => {
+  const w = watched(t);
+  w.putSign(SIGN, ["Tom", "", "", ""]);
+  (await w.scan());
+  w.harness.world.setCell(new Vec3(2, 2, 2), "air");
+  w.putSign(SIGN, ["Ann", "", "", ""]);
+  w.wall.at = minutes(2);
+  (await w.scan());
+  assert.deepEqual(w.claims().map((claim) => [claim.owner, claim.kind]), [["Ann", "area"]]);
 });
 
 test("the cap reads the nearest 16 of 40 signs", async (t) => {
@@ -386,7 +428,7 @@ test("a door added later gives the claim at the next sighting", async (t) => {
   assert.deepEqual(w.claims(), [{ key: key(SIGN), owner: "Tom", kind: "structure", pending: 0 }]);
 });
 
-test("walls removed turn the claim into an area at the refresh", async (t) => {
+test("walls removed keep the claim a structure at the refresh: the recompute is an area, the held structure of the same owner stays", async (t) => {
   const w = watched(t);
   w.putSign(SIGN, ["Tom", "", "", ""]);
   (await w.scan());
@@ -395,7 +437,8 @@ test("walls removed turn the claim into an area at the refresh", async (t) => {
   assert.equal(w.claims()[0]?.kind, "structure", "before the refresh the claim stands");
   w.wall.at = minutes(11);
   (await w.scan());
-  assert.equal(w.claims()[0]?.kind, "area");
+  assert.equal(w.claims()[0]?.kind, "structure");
+  assert.deepEqual(w.memory.others("overworld").map(({ min, max }) => ({ min, max })), [HOUSE_BOX]);
 });
 
 test("a pending claim is recomputed at the next sighting", async (t) => {
