@@ -352,7 +352,7 @@ test("chat, goal and narrate worst prompts fit with every longest preference", (
     { tier: "goal" as const, system: goalSystemPrompt(goalInput.persona, DRAWABLE_ACTIVITIES), parts: goalParts(goalInput) },
     { tier: "narrate" as const, system: narrateSystemPrompt(narrateInput.persona), parts: narrateParts(narrateInput, news, tell) },
   ];
-  const sentence = "You love digging out a cellar, a pond or a tunnel and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
+  const sentence = "You love digging dirt, sand, gravel and clay and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
   for (const { tier, system, parts } of cases) {
     assert.ok(system.includes(sentence), tier);
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], room(tier), 3.4);
