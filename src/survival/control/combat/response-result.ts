@@ -52,6 +52,8 @@ export type EvadeResponseResult = EncounterEvidence & {
   readonly response: "evade";
   /** Footing recoveries inside this attempt; absent in legacy receipts and seated responses. */
   readonly knocks?: number;
+  /** Times this evade took up a route a knock or a stop kept, without a search (a take refused or stopped before its first step counts too); absent when none. */
+  readonly routesCarried?: number;
   readonly elapsedMs: number;
   /** Server ticks the on-foot evade spent (its budget is 300); null before any world age was heard and for the seated evade. */
   readonly elapsedTicks: number | null;

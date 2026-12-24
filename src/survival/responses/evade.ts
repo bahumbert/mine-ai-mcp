@@ -323,6 +323,7 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     return { ...encounterBaseline(bot, { ...request, threats: observed.threats() }, healthBefore),
       response: "evade" as const, ...melee, combatStyles: melee.attacks ? ["melee" as const] : [],
       shieldRaisedSwings: 0, projectileGuards: flight.projectileGuards, explosions, knocks: flight.knocks,
+      ...(flight.carry.taken ? { routesCarried: flight.carry.taken } : {}),
       elapsedMs: monotonicNow() - observed.startedAtMs, elapsedTicks: clock.elapsedTicks(), startPosition: observed.startPosition,
       goalRefreshes: observed.goalRefreshes, ends: observed.ends() };
   };

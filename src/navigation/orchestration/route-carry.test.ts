@@ -65,6 +65,7 @@ test("a remainder starts at the step the body stands on and keeps what the route
   const carry = holding(plan);
   const taken = takeCarried(carry, resolved(EAST), node(1), flatWorld(), WALKING);
   assert.ok(taken);
+  assert.equal(carry.taken, 1, "a taken route is counted on the holder");
   assert.deepEqual(taken.plan.steps.map((step) => step.from.x), [1, 2]);
   assert.deepEqual(taken.plan.start, { x: 1, y: 63, z: 0 });
   assert.notEqual(taken.plan.id, "planned");
@@ -82,6 +83,7 @@ test("a body knocked off the route takes nothing and the holder is emptied", () 
   const carry = holding(routePlan(walks()));
   assert.equal(takeCarried(carry, resolved(EAST), { ...node(1), feet: { x: 1, y: 63, z: 2 } }, flatWorld(), WALKING), null);
   assert.equal(carry.held, undefined);
+  assert.equal(carry.taken, undefined, "a refused take counts nothing");
 });
 
 test("an empty or absent holder takes nothing", () => {
@@ -302,6 +304,7 @@ test("a second knock before the first carried step keeps the route", async () =>
   f.events.length = 0;
   assert.equal((await f.run()).status, "completed");
   assert.equal(f.count("search_started"), 0);
+  assert.equal(f.carry.taken, 2, "each take of a kept route counts");
   f.nothingLeft();
 });
 

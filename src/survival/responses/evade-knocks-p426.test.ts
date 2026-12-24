@@ -117,16 +117,20 @@ test("the route calls around a knock share one holder, and another evade gets it
   f.navigation.navigate = async (options) => {
     holders.push(options.routeCarry);
     if (holders.length === 1) f.clock.after(100, f.knock);
+    // The route double walks nothing: it records on the holder a taken kept route (see route-carry.test.ts).
+    if (holders.length === 2) options.routeCarry!.taken = 1;
     return await navigate(options);
   };
   const result = await f.run();
   assert.equal(result.knocks, 1);
+  assert.equal(result.routesCarried, 1, "the record marks the kept route");
   const [before, after] = holders;
   assert.equal(typeof before, "object");
   assert.equal(after, before, "the route stopped by the knock is left where the next call looks");
   const calls = holders.length;
   f.bot.entities[7]!.position.x = f.bot.entity.position.x - 9;
-  await f.run();
+  const second = await f.run();
+  assert.equal(second.routesCarried, undefined, "another evade counts its own");
   assert.ok(holders.length > calls, "the second evade routes");
   assert.notEqual(holders[calls], before, "a route never outlives its evade");
 });

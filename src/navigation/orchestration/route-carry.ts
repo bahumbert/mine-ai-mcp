@@ -9,6 +9,8 @@ import type { ActiveGoal } from "./search-answers.js";
 /** A caller hands one holder to several runs of one attempt: each stopped run leaves its committed route there. */
 export interface RouteCarry {
   held?: { readonly plan: RoutePlan; readonly plannedGoal: ActiveGoal };
+  /** Routes `takeCarried` handed to a run through this holder: the record of a walk on without a search. */
+  taken?: number;
 }
 
 /** A broken cell is air (state 0): water, a plant or any other block in it is not a finished dig. */
@@ -80,6 +82,7 @@ export function takeCarried(carry: RouteCarry | undefined, latest: ActiveGoal, n
     return null;
   const steps = [first, ...plan.steps.slice(from + 1)];
   if (turnedUnsafe(steps, movements, world)) return null;
+  if (carry) carry.taken = (carry.taken ?? 0) + 1;
   return {
     plannedGoal,
     plan: { ...plan, id: `${plan.id}:carried`, start: node.feet, steps, totalCost: steps.reduce((sum, step) => sum + step.cost.total, 0) },
