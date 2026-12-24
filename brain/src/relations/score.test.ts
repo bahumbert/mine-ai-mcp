@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HurtBy } from "../runtime-events.ts";
+import { WORD_SETTINGS } from "../engine-settings.ts";
 import { testPersona } from "../testing.ts";
 import { newRelation } from "./record.ts";
 import { band, drifted, hitCount, killerOf, scoredRow, withHit, withKill, withScoreEvent, withSettle, withStrike } from "./score.ts";
@@ -128,7 +129,7 @@ test("late payment dated before its broken promise takes back no more than the p
   assert.equal(paid.ledger.at(-1)?.delta, 23);
 });
 
-function scoreAfterSixInARow(kind: "gift_received" | "trade_done", why: string): number[] {
+function scoreAfterSixInARow(kind: "gift_received" | "trade_done" | "request_helped", why: string): number[] {
   const s = scoringOf({ forgiveness: 0, gratitude: 0 });
   let r = at(0);
   const scores: number[] = [];
@@ -145,6 +146,10 @@ test("six gifts in a row give +12, +6, +3, +2, +1, +0", () => {
 
 test("six trades in a row give +8, +4, +2, +1, +1, +0", () => {
   assert.deepEqual(scoreAfterSixInARow("trade_done", "paid"), [8, 12, 14, 15, 16, 16]);
+});
+
+test("six helps in a row give +6, +3, +2, +1, +0, +0", () => {
+  assert.deepEqual(scoreAfterSixInARow("request_helped", "helped"), [6, 9, 11, 12, 12, 12]);
 });
 
 test("a repeat 29 min 59 s later still halves; 30 min later is full", () => {
@@ -463,4 +468,66 @@ test("the revenge refund and the drift are not scaled by trust", () => {
   assert.deepEqual(settle(2), [-50, 10, 5, -45]);
   assert.deepEqual(settle(0.5), [-80, 40, 20, -60]);
   for (const trustfulness of [0.5, 1, 2]) assert.equal(drifted(at(-40), t0 + 2 * H, scoringOf({ forgiveness: 5, trustfulness }).temperament).score, -30, `trust ${trustfulness}`);
+});
+
+// Asking costs (plan 2026-12-23-relation-score-range-a3 Task 12): an order and a stock gift cost the score, and repeats halve.
+const steady = scoringOf({ forgiveness: 0, gratitude: 0 });
+const order: ScoreInput = { kind: "order_followed", why: "x" };
+const helped: ScoreInput = { kind: "request_helped", why: "x" };
+const stock = (share: number): ScoreInput => ({ kind: "stock_given", why: "x", share });
+
+/** The score move of each of `count` events of `input` from a neutral record, one a minute (no drift, so moves are whole). */
+function movesOf(input: ScoreInput, count: number, s: Scoring = steady): number[] {
+  let r = at(0);
+  return Array.from({ length: count }, (_, i) => {
+    const before = r.score;
+    r = withScoreEvent(r, input, t0 + i * MIN, s);
+    return r.score - before;
+  });
+}
+
+test("an order costs 2, then 1, then nothing inside the repeat window; a cost that applies 0 adds no ledger line", () => {
+  assert.deepEqual(movesOf(order, 4), [-2, -1, 0, 0]);
+  assert.deepEqual(withScoreEvent(at(-100), order, t0, steady).ledger, []);
+});
+
+test("a stock gift costs by its share: 0.1 gives -1, 0.25 and 0.5 give -2, 1 gives -4; a share past 0..1 is held there; without a finite share nothing", () => {
+  assert.deepEqual([0.1, 0.25, 0.5, 1, 1.5, -1].map((share) => movesOf(stock(share), 1)[0]), [-1, -2, -2, -4, -4, -1]);
+  const r = at(0);
+  assert.equal(withScoreEvent(r, { kind: "stock_given", why: "x" }, t0, steady), r);
+  for (const share of [Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(withScoreEvent(r, stock(share), t0, steady), r);
+});
+
+test("trustfulness scales the two costs as it scales a gain: an order gives -1 and a stock gift at share 0.5 gives -1 and -2 at 0.5 and 0.7", () => {
+  const trusting = (trustfulness: number) => scoringOf({ forgiveness: 0, gratitude: 0, trustfulness });
+  assert.deepEqual([0.5, 0.7].map((trustfulness) => movesOf(order, 1, trusting(trustfulness))[0]), [-1, -1]);
+  assert.deepEqual([0.5, 0.7].map((trustfulness) => movesOf(stock(0.5), 1, trusting(trustfulness))[0]), [-1, -2]);
+});
+
+test("for every trustfulness word, a help, an order and a stock gift of the same repeat number sum to at least 0, above 0 at repeat 0", () => {
+  for (const { number: trustfulness } of Object.values(WORD_SETTINGS.trustfulness.words)) {
+    const s = scoringOf({ forgiveness: 0, gratitude: 0, sensitivity: 1, trustfulness });
+    assert.ok(movesOf(order, 1, s)[0] < 0 && movesOf(stock(0.5), 1, s)[0] < 0, `trust ${trustfulness}: both costs apply`);
+    for (let n = 0; n <= 4; n += 1) {
+      const sum = movesOf(helped, n + 1, s)[n] + movesOf(order, n + 1, s)[n] + movesOf(stock(0.5), n + 1, s)[n];
+      assert.ok(sum >= 0, `trust ${trustfulness}, repeat ${n}: ${sum}`);
+      if (n === 0) assert.ok(sum > 0, `trust ${trustfulness} at repeat 0: ${sum}`);
+    }
+  }
+});
+
+test("two orders leave one order_followed line; a third applies 0 and adds none; a stock gift replaces the older stock line; a promise_broken line stays; a late payment still takes its broken promise back", () => {
+  let r = withScoreEvent(at(0), { kind: "promise_broken", why: "x", tradeId: "T1" }, t0, steady);
+  r = withScoreEvent(r, order, t0 + MIN, steady);
+  r = withScoreEvent(r, order, t0 + 2 * MIN, steady);
+  assert.deepEqual(r.ledger.filter((e) => e.kind === "order_followed").map((e) => e.delta), [-1]);
+  r = withScoreEvent(r, order, t0 + 3 * MIN, steady);
+  assert.deepEqual(r.ledger.map((e) => e.kind), ["promise_broken", "order_followed"]);
+  r = withScoreEvent(r, stock(0.5), t0 + 4 * MIN, steady);
+  r = withScoreEvent(r, stock(1), t0 + 5 * MIN, steady);
+  // The second stock gift is a repeat inside the window: -4 halved once, to -2, and it replaces the first line.
+  assert.deepEqual(r.ledger.filter((e) => e.kind === "stock_given").map((e) => e.delta), [-2]);
+  assert.ok(r.ledger.some((e) => e.kind === "promise_broken"));
+  const paid = withScoreEvent(r, { kind: "kept_late", why: "x", tradeId: "T1" }, t0 + 3 * MIN, steady);
+  assert.equal(paid.ledger.at(-1)?.delta, 23);
 });

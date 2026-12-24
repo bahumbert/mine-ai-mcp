@@ -283,7 +283,7 @@ test("relations settings default", () => {
     obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
     temperament: { defaultOpinion: 0, sensitivity: 1, forgiveness: 5, gratitude: 5, trustfulness: 1 },
     score: {
-      amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5 }, repeat: { minutes: 30, share: 0.5 },
+      amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5, orderFollowed: -2, stockGivenLeast: -1, stockGivenMost: -4 }, repeat: { minutes: 30, share: 0.5 },
       hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 },
       nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 }, requestAnswerMinutes: 2,
     },
@@ -406,7 +406,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 71);
+  assert.equal(paths.length, 74);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {

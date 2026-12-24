@@ -1,4 +1,4 @@
-// The score of a partner: drift back to the default opinion (forgiveness below it, gratitude above it), events scaled by temperament (sensitivity; trustfulness multiplies gains and divides losses), what a fight costs and gives back, and the words of a band.
+// The score of a partner: drift back to the default opinion (forgiveness below it, gratitude above it), events scaled by temperament (sensitivity; trustfulness multiplies gains and the costs of asking and divides losses), what a fight costs and gives back, and the words of a band.
 import type { Persona } from "../persona.ts";
 import type { HurtBy } from "../runtime-events.ts";
 import { type Band, MINUTE_MS, type Relation, type Repeats, type ScoreEvent, type ScoreInput, type RelationEvent, type ScoreKind, type ScoreSettings, type Scoring, type Temperament } from "./types.ts";
@@ -9,7 +9,7 @@ const MIN_SCORE = -100;
 export const MAX_SCORE = 100;
 
 /** The kinds with a fixed base amount: a nudge brings its own, a hit, a kill and a settling are worked out from the fight, "earlier" is an old note's. */
-type AmountKind = Exclude<ScoreKind, "nudge" | "earlier" | "hurt" | "killed" | "settled">;
+type AmountKind = Exclude<ScoreKind, "nudge" | "earlier" | "hurt" | "killed" | "settled" | "order_followed" | "stock_given">;
 
 /** The setting that holds the base amount of each such kind. */
 const AMOUNT_OF: Record<AmountKind, keyof ScoreSettings["amounts"]> = {
@@ -52,9 +52,13 @@ function takenBack(r: Relation, tradeId: string | undefined, now: number, forgiv
   return plain(Math.round(Math.max(0, Math.abs(broken.delta) - (forgiveness * Math.max(0, now - broken.at)) / HOUR_MS)));
 }
 
-/** The kinds that halve on a repeat (their times are kept in `Relation.repeats`). */
+/** The kinds that halve on a repeat (their times are kept in `Relation.repeats`): the trades, gifts and asks scored, and the two costs of asking. */
 type RepeatedKind = keyof Repeats;
-const isRepeated = (kind: ScoreKind): kind is RepeatedKind => kind === "trade_done" || kind === "gift_received";
+const REPEATED_KINDS: readonly ScoreKind[] = ["trade_done", "gift_received", "request_helped", "order_followed", "stock_given"];
+const isRepeated = (kind: ScoreKind): kind is RepeatedKind => REPEATED_KINDS.includes(kind);
+
+/** The kinds that keep one ledger line each (the newest): an applied 0 adds none (the two costs of asking, `order_followed` and `stock_given`). */
+const ONE_LINE_KINDS: readonly ScoreKind[] = ["order_followed", "stock_given"];
 
 /** The times of the repeatable events of `kind` still inside the repeat window at `now`. */
 function recentRepeats(r: Relation, kind: RepeatedKind, now: number, s: Scoring): readonly number[] {
@@ -63,11 +67,33 @@ function recentRepeats(r: Relation, kind: RepeatedKind, now: number, s: Scoring)
 
 /** `repeats` with `kind`'s times replaced. */
 function withRepeatTimes(repeats: Repeats, kind: RepeatedKind, times: readonly number[]): Repeats {
-  return kind === "trade_done" ? { ...repeats, trade_done: times } : { ...repeats, gift_received: times };
+  return { ...repeats, [kind]: times };
 }
 
 /** The ledger with one more line, the newest `ledgerSize` kept. */
 const appended = (ledger: readonly ScoreEvent[], line: ScoreEvent, s: Scoring): readonly ScoreEvent[] => [...ledger, line].slice(-s.score.ledgerSize);
+
+/**
+ * The base cost of a stock gift by its share of the stock: `stockGivenLeast` for a share of 0, `stockGivenMost` for all of
+ * it, straight between (the share clamped to 0..1); null when the share is missing or not finite.
+ */
+function stockCostBase(share: number | undefined, amounts: ScoreSettings["amounts"]): number | null {
+  if (share === undefined || !Number.isFinite(share)) return null;
+  const along = Math.max(0, Math.min(1, share));
+  return amounts.stockGivenLeast + (amounts.stockGivenMost - amounts.stockGivenLeast) * along;
+}
+
+/**
+ * The delta of a cost of asking (`order_followed`, `stock_given`): its base times sensitivity and trustfulness (as a gain),
+ * halved by each repeat inside the window, rounded at the end; null when a stock cost has no share.
+ */
+function costDelta(kind: "order_followed" | "stock_given", share: number | undefined, drift: Relation, now: number, s: Scoring): number | null {
+  const { sensitivity, trustfulness } = s.temperament;
+  const base = kind === "order_followed" ? s.score.amounts.orderFollowed : stockCostBase(share, s.score.amounts);
+  if (base === null) return null;
+  const repeats = recentRepeats(drift, kind, now, s).length;
+  return plain(Math.round(base * sensitivity * trustfulness * s.score.repeat.share ** repeats));
+}
 
 /** The delta an input asks for before clamping to the score range; null when it cannot be scored. */
 function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): number | null {
@@ -78,6 +104,7 @@ function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): n
     const limited = Math.max(-max, Math.min(max, Math.round(e.nudge)));
     return plain(Math.round(trusted(limited * sensitivity, trustfulness)));
   }
+  if (e.kind === "order_followed" || e.kind === "stock_given") return costDelta(e.kind, e.share, drift, now, s);
   if (!hasAmount(e.kind)) return null;
   if (isRepeated(e.kind)) {
     const repeats = recentRepeats(drift, e.kind, now, s).length;
@@ -89,7 +116,7 @@ function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): n
 
 /**
  * Drifts the score to `now`, then applies one event: scaled by sensitivity and trustfulness, clamped to -100..100, the applied delta kept in the ledger.
- * A repeatable event (a trade, a gift) also keeps its time; a repeat that applies 0 keeps the time and no ledger line.
+ * A repeatable event (`REPEATED_KINDS`: a trade, a gift, a help, the two costs of asking) also keeps its time; a repeat that applies 0 keeps the time and no ledger line.
  */
 export function withScoreEvent(r: Relation, e: ScoreInput, now: number, s: Scoring): Relation {
   const drift = drifted(r, now, s.temperament);
@@ -100,9 +127,11 @@ export function withScoreEvent(r: Relation, e: ScoreInput, now: number, s: Scori
   const repeated = isRepeated(e.kind) ? e.kind : null;
   const priorRepeats = repeated === null ? [] : recentRepeats(drift, repeated, now, s);
   const next = repeated === null ? drift : { ...drift, repeats: withRepeatTimes(drift.repeats, repeated, [...priorRepeats, now]) };
-  if (priorRepeats.length > 0 && delta === 0) return { ...next, score };
+  const oneLine = ONE_LINE_KINDS.includes(e.kind);
+  if (delta === 0 && (priorRepeats.length > 0 || oneLine)) return { ...next, score };
   const event: ScoreEvent = { kind: e.kind, delta, why: e.why, at: now, ...(e.tradeId !== undefined && { tradeId: e.tradeId }) };
-  return { ...next, score, ledger: appended(next.ledger, event, s) };
+  const kept = oneLine ? next.ledger.filter((line) => line.kind !== e.kind) : next.ledger;
+  return { ...next, score, ledger: appended(kept, event, s) };
 }
 
 /** A thorns hit is my own swing coming back, so it is no hit of theirs. */

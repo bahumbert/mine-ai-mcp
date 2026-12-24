@@ -239,10 +239,13 @@ test("heard round-trips", () => {
 });
 
 test("repeat times survive a note round trip; a note without them parses with none", () => {
-  const r: Relation = { ...fresh(), repeats: { trade_done: [t0 + 1], gift_received: [t0 + 2, t0 + 3] } };
+  const r: Relation = { ...fresh(), repeats: { trade_done: [t0 + 1], gift_received: [t0 + 2, t0 + 3], order_followed: [t0 + 4], stock_given: [], request_helped: [t0 + 5] } };
   assert.deepEqual(parseRelationNote(relationNote(r).note)?.repeats, r.repeats);
   const { repeats: _repeats, ...old } = r;
-  assert.deepEqual(parseRelationNote(JSON.stringify({ v: 2, ...old }))?.repeats, { trade_done: [], gift_received: [] });
+  assert.deepEqual(parseRelationNote(JSON.stringify({ v: 2, ...old }))?.repeats, { trade_done: [], gift_received: [], order_followed: [], stock_given: [], request_helped: [] });
+  // A note written before this change holds only the two keys it had: the three new ones default to none.
+  const stored = { trade_done: [t0 + 1], gift_received: [] };
+  assert.deepEqual(parseRelationNote(JSON.stringify({ v: 2, ...old, repeats: stored }))?.repeats, { ...stored, order_followed: [], stock_given: [], request_helped: [] });
 });
 
 test("every score kind round-trips through relationSchema", () => {

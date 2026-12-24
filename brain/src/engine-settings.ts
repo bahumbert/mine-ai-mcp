@@ -210,6 +210,10 @@ export const engineSettingsSchema = z.strictObject({
       amounts: z.strictObject({
         tradeDone: scoreAmount(8), keptLate: scoreAmount(3), promiseBroken: scoreAmount(-20), giftReceived: scoreAmount(12),
         requestHelped: scoreAmount(6), requestRefused: scoreAmount(-3), requestIgnored: scoreAmount(-5),
+        /** An order taken costs this much (before the repeat halving, sensitivity and trustfulness). */
+        orderFollowed: scoreAmount(-2),
+        /** A stock gift costs `stockGivenLeast` at a share of 0 and `stockGivenMost` at 1, between them by the share. */
+        stockGivenLeast: scoreAmount(-1), stockGivenMost: scoreAmount(-4),
       }).prefault({}),
       /** A hit, a kill and their settling: the score goes with the health taken, not with a count of hits. */
       hit: z.strictObject({
