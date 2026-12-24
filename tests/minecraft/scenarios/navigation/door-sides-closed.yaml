@@ -1,0 +1,69 @@
+template: ../../templates/flat-single-action.yaml
+
+name: door-sides-closed
+tags: [regression]
+description: >-
+  Plan 2026-12-24-door-first-a2 Task 9: walks past, into and out of a closed door that stands with no wall beside it, as every
+  new house's door does for minutes. The door faces north with its hinge left, so the closed panel is on the cell's south side
+  and opens to the west side. A case is ok when its walk succeeds and ends on its cell; going round the door is always
+  possible. The driver (door-sides.ts) says what each line of its detail holds.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # A door broken by the last run's fill lies loose, and in a shared lane it spoiled later runs.
+  - "kill @e[type=item,x=-16,y=-59,z=-16,dx=36,dy=19,dz=32]"
+
+geometry:
+  # The floor around the door, and the far pad where the walk that forgets the last case's failed edges is made.
+  - fill: { block: bedrock, from: [-5, -56, -5], to: [5, -56, 5] }
+  - fill: { block: bedrock, from: [-12, -56, -1], to: [-10, -56, 3] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/door-sides.ts]
+
+params:
+  # Arena-local cells; north is -z. "w" is from 3 cells west; a corner case cuts past the door's corner.
+  door: { x: 0, y: -55, z: 0 }
+  open: false
+  pad: { x: -11, y: -55, z: 0 }
+  cases:
+    - { name: through-we, from: { x: -3, y: -55, z: 0 }, to: { x: 3, y: -55, z: 0 } }
+    - { name: through-ew, from: { x: 3, y: -55, z: 0 }, to: { x: -3, y: -55, z: 0 } }
+    - { name: through-ns, from: { x: 0, y: -55, z: -3 }, to: { x: 0, y: -55, z: 3 } }
+    - { name: through-sn, from: { x: 0, y: -55, z: 3 }, to: { x: 0, y: -55, z: -3 } }
+    - { name: in-w, from: { x: -3, y: -55, z: 0 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-w, from: { x: 0, y: -55, z: 0 }, to: { x: -3, y: -55, z: 0 } }
+    - { name: in-e, from: { x: 3, y: -55, z: 0 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-e, from: { x: 0, y: -55, z: 0 }, to: { x: 3, y: -55, z: 0 } }
+    - { name: in-n, from: { x: 0, y: -55, z: -3 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-n, from: { x: 0, y: -55, z: 0 }, to: { x: 0, y: -55, z: -3 } }
+    - { name: in-s, from: { x: 0, y: -55, z: 3 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-s, from: { x: 0, y: -55, z: 0 }, to: { x: 0, y: -55, z: 3 } }
+    - { name: in-nw, from: { x: -2, y: -55, z: -2 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-nw, from: { x: 0, y: -55, z: 0 }, to: { x: -2, y: -55, z: -2 } }
+    - { name: in-ne, from: { x: 2, y: -55, z: -2 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-ne, from: { x: 0, y: -55, z: 0 }, to: { x: 2, y: -55, z: -2 } }
+    - { name: in-sw, from: { x: -2, y: -55, z: 2 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-sw, from: { x: 0, y: -55, z: 0 }, to: { x: -2, y: -55, z: 2 } }
+    - { name: in-se, from: { x: 2, y: -55, z: 2 }, to: { x: 0, y: -55, z: 0 } }
+    - { name: out-se, from: { x: 0, y: -55, z: 0 }, to: { x: 2, y: -55, z: 2 } }
+    - { name: corner-nw, from: { x: -1, y: -55, z: 0 }, to: { x: 0, y: -55, z: -1 } }
+    - { name: corner-ne, from: { x: 1, y: -55, z: 0 }, to: { x: 0, y: -55, z: -1 } }
+
+# Measured 2026-12-24 (plan door-first-a2 Task 9), 15 trials a rate on the code with no panel-side rule: the longest trial took
+# 45.1 s at 20 tps (902 server ticks) and 47.3 s at 10 tps (473). timeout (game seconds; the budget is timeout x 20 server
+# ticks) is 2 x 902 ticks, rounded up to a second. The scene does not wait on purpose, so the joined 520-tick still guard stays (S1).
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 91
+  goals:
+    - { kind: completion, who: Actor }

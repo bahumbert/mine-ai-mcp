@@ -10,39 +10,8 @@ import type { StepField } from "../step-field.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { WELL_FED, flatWorld, observation, planningStart } from "../../test-support/navigation.js";
+import { type Cell, type GenerateOptions, generateFrom } from "../../test-support/generate-movements.js";
 
-type Cell = { x: number; y: number; z: number };
-
-interface GenerateOptions {
-  readonly scaffolds?: number;
-  readonly policy?: Parameters<typeof createMovementPolicy>[0];
-  readonly player?: GenerationContext["player"];
-  readonly onGround?: boolean;
-  readonly protectedFeet?: GenerationContext["protectedFeet"];
-  readonly stepField?: StepField | null;
-  readonly routeFeet?: ReadonlySet<number>;
-  readonly refusedDrop?: GenerationContext["refusedDrop"];
-  readonly hurtDrops?: 0 | 1;
-}
-
-/** Everything the catalogue offers from `feet`, under the default policy unless the test says otherwise. */
-function generateFrom(world: MemoryWorld, feet: Cell, options: GenerateOptions = {}): GeneratedMovement[] {
-  return createMovementCatalogue()
-    .generate(
-      { ...planningStart(feet, options.scaffolds ?? 0), node: { ...planningStart(feet, options.scaffolds ?? 0).node, ...(options.hurtDrops && { hurtDrops: options.hurtDrops }) } },
-      {
-        world,
-        policy: createMovementPolicy(options.policy),
-        player: options.player ?? WELL_FED,
-        protectedFeet: options.protectedFeet,
-        stepField: options.stepField ?? null,
-        refusedDrop: options.refusedDrop,
-      },
-      { submergedAtEyes: false, onGround: options.onGround ?? true, aquaAffinity: false, effects: {} },
-      options.routeFeet,
-    )
-    .toArray();
-}
 
 const ORIGIN: Cell = { x: 0, y: 63, z: 0 };
 const to = (x: number, y: number, z: number) => (movement: GeneratedMovement) =>

@@ -18,6 +18,7 @@ import { canOccupyWater } from "./water-admission.js";
 import { type CellRole, ExpansionCells, type FarmlandRefusals, FEET, HEAD, NO_CELL, policyPenalty, refusesFarmlandLanding } from "./expansion-cells.js";
 import { type GeneratedMovements, MovementCandidates } from "./movement-candidates.js";
 import { GAP_SPANS, panelInColumn } from "./gap-jump-spans.js";
+import { diagonalClear, panelBars, takeoffBars } from "./panel-sides.js";
 /**
  * The movement catalogue: every transition search may consider from one
  * planning state, priced and with its world effects predicted.
@@ -676,20 +677,6 @@ function bridgePlacement(
   return true;
 }
 
-/** Both corners of a diagonal must be open at feet and head, or the box catches on one of them. */
-function diagonalClear(context: MovementGenerationContext, dx: number, dz: number): boolean {
-  const from = context.state.node.feet;
-  for (const [x, z] of [
-    [from.x + dx, from.z],
-    [from.x, from.z + dz],
-  ] as const) {
-    if (!isPassable(look(context, x, from.y, z))) return false;
-    if (!isHeadPassable(look(context, x, from.y + 1, z))) return false;
-    if (context.cells.stepPenalty(x, from.y, z, context.policy) === null) return false;
-  }
-  return true;
-}
-
 // ── Gap jumps ─────────────────────────────────────────────────────────────────────────────
 
 function gapJump(
@@ -943,9 +930,12 @@ export function createMovementCatalogue(): MovementCatalogue {
       };
       movements.begin(context);
       for (const direction of CARDINALS) {
-        const column = approach.aim(context, direction.x, direction.z);
-        ascend(context, column, movements);
-        if (!traverse(context, column, movements)) {
+        const { x: dx, z: dz } = direction;
+        const column = approach.aim(context, dx, dz);
+        // A panel on the side this move crosses bars it: no step up, no walk, no drop, no gap jump off that side.
+        if (!cells.openPanelNear ||!panelBars(cells, feet, dx, dz, 1)) ascend(context, column, movements);
+        const barred = cells.openPanelNear && panelBars(cells, feet, dx, dz, 0);
+        if (!barred && !traverse(context, column, movements)) {
           const floating = swim(context, column, movements);
           if (!floating) bridge(context, column, movements);
           // Floating at the surface and stepping onto a shallow floor are
@@ -954,14 +944,15 @@ export function createMovementCatalogue(): MovementCatalogue {
             fall(context, column, movements);
           }
         }
-        descend(context, direction.x, direction.z, movements);
-        gapJumps(context, direction.x, direction.z, movements);
+        if (!barred && (!cells.openPanelNear ||!panelBars(cells, feet, dx, dz, -1))) descend(context, dx, dz, movements);
+        if (!cells.openPanelNear ||!takeoffBars(cells, feet, dx, dz)) gapJumps(context, dx, dz, movements);
       }
       for (const direction of DIAGONALS) {
         if (generation.policy.dive && waterOccupancy(view.blockAt, feet.x, feet.y, feet.z) === "submerged") continue;
         if (!diagonalClear(context, direction.x, direction.z)) continue;
+        if (cells.openPanelNear && panelBars(cells, feet, direction.x, direction.z, 0)) continue;
         const column = approach.aim(context, direction.x, direction.z);
-        ascend(context, column, movements);
+        if (!cells.openPanelNear ||!panelBars(cells, feet, direction.x, direction.z, 1)) ascend(context, column, movements);
         if (!traverse(context, column, movements) && !swim(context, column, movements)) {
           bridge(context, column, movements);
         }

@@ -1,6 +1,7 @@
-import { blockClass, isSwimWater, MineflayerWorldView, observeMineflayerBlock, opensByHand } from "./world.js";
+import { blockClass, isSwimWater, liveBlockReader, MineflayerWorldView, observeMineflayerBlock, opensByHand, stateObservation } from "./world.js";
 import { WATER_ONLY_BLOCKS } from "../world/deep-water.js";
 import { isOpenablePanel, isSolid, isWater } from "../world/block-geometry.js";
+import type { BlockObservation } from "../world/world.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
@@ -49,6 +50,40 @@ test("both growing and terminal Nether vine blocks are climbable", () => {
   for (const name of ["weeping_vines", "weeping_vines_plant", "twisting_vines", "twisting_vines_plant"]) {
     assert.equal(observeMineflayerBlock(realBlock(name)).traits.climbable, true, name);
   }
+});
+
+/**
+ * Plan 2026-12-24-door-first-a2 Task 10, the bed-in-next-room regression: a planned door opening took the closed door's
+ * boxes, so a panel that is not there barred the walk out of the door. The opened form is the registry's own open state.
+ */
+/**
+ * Plan 2026-12-24-door-first-a2 Task 10, the bed-in-next-room regression: a planned door opening took the closed door's
+ * boxes, so a panel that is not there barred the walk out of the door. The opened form is the registry's own open state,
+ * and each way runtime code reads a closed door carries it: by state id, through the navigator's view, or live.
+ */
+test("a closed openable block's opened form carries the boxes and state id of its open state, however it is read", () => {
+  const properties = { facing: "east", half: "lower", hinge: "left", powered: false };
+  const closed = realBlock("oak_door", { ...properties, open: false });
+  const open = realBlock("oak_door", { ...properties, open: true });
+  const boxes = observeMineflayerBlock(open).collisionShapes;
+  assert.notDeepEqual(observeMineflayerBlock(closed).collisionShapes, boxes, "the fixture's closed and open boxes differ");
+  const { bot } = createFakeBot({
+    cells: { "0,64,0": { name: "oak_door", properties: { ...properties, open: false } } },
+    groundY: null,
+    loadedColumns: [[0, 0]],
+  });
+  const view = new MineflayerWorldView(bot);
+  const readings: Array<[string, BlockObservation]> = [
+    ["by state id", stateObservation(registryBot, closed.stateId)],
+    ["through the navigator's view", view.blockAt(0, 64, 0)],
+    ["live", liveBlockReader(bot)(0, 64, 0)],
+  ];
+  for (const [how, observed] of readings) {
+    assert.equal(observed.kind === "loaded" && observed.opened?.stateId, open.stateId, how);
+    assert.deepEqual(observed.kind === "loaded" ? observed.opened?.collisionShapes : undefined, boxes, how);
+    assert.equal(observed.kind === "loaded" && observed.opened?.traits.open, true, how);
+  }
+  view.close();
 });
 
 /** Facts `fire-lava-escape.md` "Lava over sugar cane and a structure void" (T7e5a): lava does not enter these two blocks, the rest it enters or is held by another trait. */
