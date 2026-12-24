@@ -9,7 +9,7 @@ import mineflayer from "mineflayer";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
-import { SqlBotData } from "../bot-data/index.js";
+import { SignMemory, SqlBotData } from "../bot-data/index.js";
 import { tmpfsDirectory } from "../test-support/bot-data.js";
 import { answeredWhileClockMoves } from "../test-support/answered-while-clock-moves.js";
 import { captureStderr } from "../test-support/stderr.js";
@@ -273,10 +273,11 @@ test("sign flags reach the runtime: a host with --claim-radius 2 claims a 5-wide
   });
   await using _host = await startRuntimeHost(source, options);
   await clock.advance(50);
+  // The claim is in the memory once the store's thread has answered the load the scan asked for.
   const claims = readSignClaims(bot);
-  // The scan's write is answered by the store's thread: the memory shows the earlier rows until then.
-  await claims?.settled();
-  const claim = claims?.others("overworld")[0];
+  assert.ok(claims instanceof SignMemory);
+  await claims.settled();
+  const claim = claims.others("overworld")[0];
   assert.deepEqual([claim?.min, claim?.max], [{ x: -1, y: -1, z: -3 }, { x: 3, y: 3, z: 1 }]);
 });
 

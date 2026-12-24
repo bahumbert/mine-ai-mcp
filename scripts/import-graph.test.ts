@@ -288,7 +288,7 @@ test("a test loading a module from a string path in an --eval probe reaches it (
 
 test("a test naming a sibling file relative to itself reaches it", () => {
   const result = reached(
-    { "src/x/a.test.ts": 'const url = new URL("./fixture.ts", import.meta.url);', "src/x/fixture.ts": "export const f = 1;" },
+    { "src/x/a.test.ts": 'const path = "./fixture.ts";', "src/x/fixture.ts": "export const f = 1;" },
     ["src/x/fixture.ts"],
   );
   expect(testNames(result)).toEqual(["src/x/a.test.ts"]);
@@ -365,4 +365,43 @@ test("stringPathTargets: root, test-relative and backtick forms; a .js string or
   const known = new Set(["src/a.ts", "src/d/e.ts", "src/x/c.tsx", "src/x/g.ts", "src/x/h h.ts"]);
   const source = 'const r = ["./src/a.ts", "../d/e.ts", `./src/x/c.tsx`, "./src/x/g.js", "./src/x/h h.ts"];';
   expect(importGraph.stringPathTargets("src/x/t.test.ts", source, known)).toEqual(["src/a.ts", "src/d/e.ts", "src/x/c.tsx"]);
+});
+
+test("a worker file named by new URL(..., import.meta.url) is reached from the file that starts it, at depth 2", () => {
+  const files = {
+    "src/s.ts": 'import { fileURLToPath } from "node:url";\nexport const w = new Worker(fileURLToPath(new URL("./w.ts", import.meta.url)));',
+    "src/w.ts": "export const w = 1;",
+    "src/s.test.ts": 'import { w } from "./s.js";\nconsole.log(w);',
+  };
+  const result = reached(files, ["src/w.ts"], 2);
+  expect(result.tests).toEqual([{ file: "src/s.test.ts", depth: 2, from: "src/w.ts" }]);
+});
+
+test("a URL literal is an importers edge for the exact file only: the .ts arm of a conditional, never .js, a folder or an index.ts", () => {
+  const graph = graphOf({
+    "src/s.ts": 'export const u = new URL(\n  import.meta.url.endsWith(".ts") ? "./w.ts" : "./w.js",\n  import.meta.url,\n);\nexport const a = new URL("./dir", import.meta.url);\nexport const b = new URL("./dir/", import.meta.url);',
+    "src/w.ts": "export const w = 1;",
+    "src/dir/index.ts": "export const d = 1;",
+  });
+  expect([...(graph.importers.get("src/w.ts") ?? [])]).toEqual(["src/s.ts"]);
+  expect(graph.typeImporters.get("src/w.ts")).toBeUndefined();
+  for (const target of ["src/w.js", "src/dir/index.ts", "src/dir", "src/dir/"]) expect(graph.importers.get(target)).toBeUndefined();
+});
+
+test("urlSpecifiers reads every ./ and ../ literal of the first argument, multi-line, one nested level", () => {
+  expect(
+    importGraph.urlSpecifiers(
+      'new URL(\n  pick(".ts", "./a.ts", "../b.ts"),\n  import.meta.url,\n); new URL("node:x", import.meta.url); new URL("x", import.meta.url);',
+    ),
+  ).toEqual(["./a.ts", "../b.ts"]);
+});
+
+test("an unresolved relative import is listed as unresolved; a package import is not", () => {
+  const graph = graphOf({
+    "src/broken.ts": 'import { x } from "./missing.js";\nexport const y = x;',
+    "src/alias.ts": 'import { a } from "#src/missing.js";\nexport const b = a;',
+    "src/pkg.ts": 'import { z } from "vec3";\nexport const q = z;',
+    "src/url.ts": 'export const u = new URL("./nothing.ts", import.meta.url);',
+  });
+  expect([...graph.unresolved]).toEqual(["src/broken.ts", "src/alias.ts"]);
 });

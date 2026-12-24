@@ -12,7 +12,7 @@ import { MinecraftServer, scenarioSchema, spawnClientAhead, loadScenario, type C
 import { runScenario, runScenarioTrial, runVerificationTrial } from "../../../node_modules/mine-labs/src/trial/run.ts";
 import { createFakeClock, createFakeServer } from "../../../src/test-support/fake-bot/index.js";
 import { startDaemon } from "./daemon.ts";
-import { FakeFactory } from "./fake-servers.ts";
+import { FakeFactory, healthyResidentMb } from "./fake-servers.ts";
 import { loadScenarioServerConfig } from "./config.ts";
 import { observeResidualTerminal } from "../drivers/residual-terminal.ts";
 import { rejectTerminalEvidence } from "../terminal-rejection.ts";
@@ -152,7 +152,8 @@ async function fixture(options: FixtureOptions = {}) {
     async dispose() { observer.close(); participant?.close(); await reading; assert.equal(observerError, undefined); if (!options.retain) await rm(root, { recursive: true, force: true }); } };
 }
 
-test("native cleanup settles close and host rejection without trial cancellation at both rates", async () => {
+// limit: 13.0–19.7 s over 15 runs at 10 % CPU duty at load 14–18 of 24 cores, 1.4–1.8 s on one core; two real client-host children (WSL, 2026-12-22). 3 × 19.70 s = 59.1 s.
+test("native cleanup settles close and host rejection without trial cancellation at both rates", { timeout: 59_100 }, async () => {
   for (const rate of [20, 10]) for (const rejection of ["close", "host"]) {
     const rig = await fixture({ rejection, rate, ...(rejection === "close" ? { fault: "stop" } : {}) });
     const clock = createFakeClock({ mode: "mocked" }), server = createFakeServer(clock, { ticksPerSecond: rate });
@@ -337,7 +338,7 @@ test("real submit exits INFRA 3 after exactly two native rejections or finalizat
   const directories: string[] = [];
   const daemon = await startDaemon({ socketPath, generationRoot: join(root, "generations"), config, stateDir: join(root, "state"), portBlock: { first: 25200, last: 25239 },
     log: () => {}, factory: new FakeFactory(), machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }) },
-    residentMbOf: async () => 0, runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async (_dir, result) => { results.push(result.outcome); } },
+    residentMbOf: healthyResidentMb, runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async (_dir, result) => { results.push(result.outcome); } },
     runTrial: async input => {
       const rig = await fixture({ ...(rejected ? { rejection: "expected missing input", retain: true } : { fault: "final-rename" }), runDir: input.runDir });
       directories.push(input.runDir);

@@ -6,14 +6,15 @@
  * branch. A changed data file (a scenario YAML...) counts as a change
  * of the module declaring that it reads it (`// check-reads: <glob>`, `scripts/data-readers.ts`): its importers' tests run.
  * A test that names a changed file in a string (an `--eval` probe, a spawned driver) counts as its importer too, never
- * as an import: it adds tests and never drops one the imports select.
+ * as an import: it adds tests and never drops one the imports select. The quick check runs one `bun test` for up to 15
+ * non-serial test files; from 16 (on 8 cores or more) the files run as parts side by side (`checkParts`).
  * `bun run test` (`--all`): every project present in this checkout (the monitor is not in every one); arguments after
  * `--all` go to its `bun test` call (`bun run test -- --coverage`). It queues for the unit slot as `test:fast` does
- * (the same lock; `--no-slot` skips the queue).
+ * (the same lock; `--no-slot` skips the queue). `--types-only` runs its typechecks alone, `--tests-only` its suite alone.
  * `bun run check --wide`: the same selection, run side by side: the typechecks a few at a time (memory allowing), then
  * the test files in parts (`runShards`, `test-fast.ts`), then the `*.serial.test.ts` files alone; each phase starts
  * after the one before it. Its own lock (`MINE_AI_CHECK_WIDE_LOCK`, else `~/.cache/mine-ai/check-wide.lock`), never the
- * `test:fast` one. The test-fast module loads only on this path.
+ * `test:fast` one.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import * as os from "node:os";
@@ -24,7 +25,8 @@ import { dataReadReport, malformedReport, planDataReads, unmatchedReport, type D
 import { configFiles, configTypechecks, TSCONFIG_FILE, tsconfigExtends } from "./tsconfig-selection.js";
 import { DEFAULT_TEST_TIMEOUT_MS } from "./test-limit.js";
 import { needsSlot, releaseHolder, runInSlot, slotLockPath, TEST_FAST_SLOT, writeHolder, type SlotNames } from "./test-fast-slot.js";
-import { WIDE_RUNS_DIR, WIDE_SLOT, WIDE_TIMES_FILE, availableGb, runWideChecks, wideLockPath } from "./check-wide.js";
+import { WIDE_RUNS_DIR, WIDE_SLOT, WIDE_TIMES_FILE, availableGb, checkParts, killableStart, runTestParts, runWideChecks, wideLockPath } from "./check-wide.js";
+import { readTimes, SERIAL_TEST_FILE, startToLog } from "./test-fast.js";
 
 export const PROJECTS: readonly { readonly dir: string; readonly typecheck: string; readonly tests: readonly string[] }[] = [
   { dir: "src/", typecheck: "typecheck", tests: ["./src"] },
@@ -129,9 +131,18 @@ function git(...args: string[]): string[] {
   return result.stdout.toString().split("\n").map((line) => line.replace(/\r$/u, "")).filter((line) => line.length > 0);
 }
 
-function run(command: string[]): boolean {
+function run(command: string[], env?: Record<string, string>): boolean {
   console.log(`$ ${command.join(" ")}`);
-  return Bun.spawnSync(command, { stdout: "inherit", stderr: "inherit" }).success;
+  // A copy of the live environment: Bun passes the startup environment when `env` is missing, so a deleted variable would reach the child.
+  return Bun.spawnSync(command, { stdout: "inherit", stderr: "inherit", env: env ?? { ...process.env } as Record<string, string> }).success;
+}
+
+/** The environment of `--all`'s typechecks: TypeScript 6, as CI runs them (`scripts/tsc.ts`). */
+export function allTypecheckEnv(base: Record<string, string | undefined> = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(base)) if (value !== undefined) env[name] = value;
+  env.MINE_AI_TSC = "6";
+  return env;
 }
 
 function inProject(file: string): boolean {
@@ -261,22 +272,49 @@ export function importerTestCommand(testFiles: readonly string[]): string[] {
   return bunTestCommand(testFiles.map((file) => `./${file}`), []);
 }
 
-/** What `check` runs: the quick loop, or `--all` (`bun run test`) with its own `--no-slot`; the other arguments go to `bun test`. */
-export type CheckRun = { readonly mode: "quick" } | { readonly mode: "all"; readonly slot: boolean; readonly testArgs: readonly string[] };
+/** The part of `--all` a run does: every typecheck and the suite (`all`), only the typechecks (`types`), only the suite (`tests`). */
+export type CheckPhase = "all" | "types" | "tests";
 
+/** What `check` runs: the quick loop, or `--all` (`bun run test`) with its own `--no-slot`; the other arguments go to `bun test`. */
+export type CheckRun =
+  | { readonly mode: "quick" }
+  | { readonly mode: "all"; readonly slot: boolean; readonly phase: CheckPhase; readonly testArgs: readonly string[] };
+
+/** Throws on `--types-only` with `--tests-only`, and on `--types-only` with a test argument (it would reach nothing). */
 export function checkRun(argv: readonly string[]): CheckRun {
   if (argv[0] !== "--all") return { mode: "quick" };
   const rest = argv.slice(1);
-  return { mode: "all", slot: !rest.includes("--no-slot"), testArgs: rest.filter((arg) => arg !== "--no-slot") };
+  const typesOnly = rest.includes("--types-only");
+  const testsOnly = rest.includes("--tests-only");
+  if (typesOnly && testsOnly) throw new Error("check: --types-only and --tests-only together run nothing");
+  const testArgs = rest.filter((arg) => !["--no-slot", "--types-only", "--tests-only"].includes(arg));
+  if (typesOnly && testArgs.length > 0) throw new Error(`check: --types-only takes no ${testArgs[0]}`);
+  const phase: CheckPhase = typesOnly ? "types" : testsOnly ? "tests" : "all";
+  return { mode: "all", slot: !rest.includes("--no-slot"), phase, testArgs };
 }
 
-/** `--all` in this process: every typecheck, then every test path; 1 at the first failure. */
-function runAllHere(testArgs: readonly string[]): number {
-  const present = PROJECTS.filter((project) => existsSync(project.dir));
-  for (const project of present) {
-    if (!run(["bun", "run", "--silent", project.typecheck])) return 1;
+/** The command that runs `--all` in the slot: this script again, with the same arguments (a queued run has no `--no-slot`). */
+export function queuedAllCommand(argv: readonly string[]): string[] {
+  return [process.execPath, import.meta.path, ...argv];
+}
+
+/**
+ * `--all` in this process: every typecheck (`types`, `all`), then the suite (`tests`, `all`); 1 at the first failure.
+ * `step` runs each command with its environment (`run` by default).
+ */
+export function runAllHere(
+  testArgs: readonly string[],
+  phase: CheckPhase,
+  step: (command: string[], env?: Record<string, string>) => boolean = run,
+): number {
+  if (phase !== "tests") {
+    const present = PROJECTS.filter((project) => existsSync(project.dir));
+    for (const project of present) {
+      if (!step(typecheckCommand(project.typecheck), allTypecheckEnv())) return 1;
+    }
+    if (phase === "types") return 0;
   }
-  return run(suiteTestCommand(suiteTestPaths(), testArgs)) ? 0 : 1;
+  return step(suiteTestCommand(suiteTestPaths(), testArgs)) ? 0 : 1;
 }
 
 export interface AllRunSlot {
@@ -378,10 +416,46 @@ function finalLine(selection: Selection, testCount: number, ok: boolean): string
   return `check: ${selection.changedCount} changed file(s), ${testCount} test file(s): ${ok ? "OK" : "FAILED"}`;
 }
 
-/** The quick loop's commands in order: each typecheck (`bun run --silent <script>`), then the one `bun test` over the selected test files. */
-export function quickCommands(selection: Pick<Selection, "typechecks" | "tests">): string[][] {
-  const typechecks = selection.typechecks.map((check) => ["bun", "run", "--silent", check.script]);
-  return selection.tests.length === 0 ? typechecks : [...typechecks, importerTestCommand(selection.tests)];
+/**
+ * One typecheck script's command. No build info: with `--incremental` TypeScript does not check again a file that uses a
+ * changed global without importing its declaring file, so a red could show as OK (facts `test-speed-and-load.md`, "No build info in any check").
+ */
+export function typecheckCommand(script: string): string[] {
+  return ["bun", "run", "--silent", script];
+}
+
+/** The quick check's typecheck commands, in order: one `typecheckCommand` per selected project. */
+export function quickTypecheckCommands(typechecks: Selection["typechecks"]): string[][] {
+  return typechecks.map((check) => typecheckCommand(check.script));
+}
+
+/** The test parts of a plain check's selected files: `checkParts` over the non-serial ones (1 runs the one `bun test`). */
+export function plainTestParts(tests: readonly string[], cores: number): number {
+  return checkParts(tests.filter((file) => !SERIAL_TEST_FILE.test(file)).length, cores);
+}
+
+/** The plain check's test files in `parts` parts (`runTestParts`), each part its own process group; true when green. */
+async function runPlainTests(root: string, tests: readonly string[], parts: number, typechecksOk: boolean): Promise<boolean> {
+  mkdirSync(join(root, WIDE_RUNS_DIR), { recursive: true });
+  const stop = { stopped: false };
+  const killable = killableStart(console.log, stop);
+  try {
+    const result = await runTestParts({
+      root,
+      runDir: mkdtempSync(join(root, WIDE_RUNS_DIR, "run-")),
+      tests: tests.map((file) => `./${file}`),
+      times: readTimes(join(root, WIDE_TIMES_FILE)),
+      timesPath: join(root, WIDE_TIMES_FILE),
+      parts,
+      typechecksOk,
+      stop,
+      start: killable.start,
+      say: console.log,
+    });
+    return result.ok;
+  } finally {
+    killable.release();
+  }
 }
 
 /** The line a run with no test file prints, unless the config pointer already said why. */
@@ -400,18 +474,17 @@ async function runWideHere(args: ParsedCheckArgs, root: string): Promise<number>
   if (selection === undefined) return 0;
   selection.typechecks.forEach(sayReason);
   if (selection.tests.length === 0) noTestsSay(selection);
-  const fast = await import("./test-fast.js");
   mkdirSync(join(root, WIDE_RUNS_DIR), { recursive: true });
   const result = await runWideChecks({
     root,
     runDir: mkdtempSync(join(root, WIDE_RUNS_DIR, "run-")),
     typechecks: selection.typechecks,
     tests: selection.tests.map((file) => `./${file}`),
-    times: fast.readTimes(join(root, WIDE_TIMES_FILE)),
+    times: readTimes(join(root, WIDE_TIMES_FILE)),
     cores: os.availableParallelism(),
     freeGb: availableGb(),
-    start: fast.startToLog,
-    typecheckArgv: (script) => ["bun", "run", "--silent", script],
+    start: startToLog,
+    typecheckArgv: typecheckCommand,
     say: console.log,
     timesPath: join(root, WIDE_TIMES_FILE),
   });
@@ -422,14 +495,22 @@ async function runWideHere(args: ParsedCheckArgs, root: string): Promise<number>
 async function main(): Promise<never> {
   if (!enforceModules(resolve(import.meta.dir, ".."))) process.exit(1);
   const root = join(import.meta.dir, "..");
-  const allRun = checkRun(process.argv.slice(2));
+  let allRun: CheckRun;
+  try {
+    allRun = checkRun(process.argv.slice(2));
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(1);
+  }
   if (allRun.mode === "all") {
     const lock = slotLockPath(process.env, os.homedir());
-    const here = holdingSlot(lock, root, allRun.slot, TEST_FAST_SLOT, () => runAllHere(allRun.testArgs));
+    const here = holdingSlot(lock, root, allRun.slot, TEST_FAST_SLOT, () => runAllHere(allRun.testArgs, allRun.phase));
     process.exit(
-      await runAllInSlot({ slot: allRun.slot, names: TEST_FAST_SLOT, env: process.env, lock, say: console.log, queued: [process.execPath, import.meta.path, "--all", ...allRun.testArgs], here }),
+      await runAllInSlot({ slot: allRun.slot, names: TEST_FAST_SLOT, env: process.env, lock, say: console.log, queued: queuedAllCommand(process.argv.slice(2)), here }),
     );
   }
+  // The quick loop and `--wide` typecheck with TypeScript 7 (the default): a MINE_AI_TSC set in the shell is dropped here.
+  delete process.env.MINE_AI_TSC;
   const args = parsedArgsOrExit();
   if (args.wide) {
     const lock = wideLockPath(process.env, os.homedir());
@@ -441,11 +522,17 @@ async function main(): Promise<never> {
   const selection = selectChecks(args);
   if (selection === undefined) process.exit(0);
   let ok = true;
-  // The typechecks come first in the list, so a typecheck's reason prints just before its own command.
-  for (const [index, command] of quickCommands(selection).entries()) {
+  // The typechecks come first, so a typecheck's reason prints just before its own command.
+  for (const [index, command] of quickTypecheckCommands(selection.typechecks).entries()) {
     const typecheck = selection.typechecks[index];
     if (typecheck !== undefined) sayReason(typecheck);
     ok = run(command) && ok;
+  }
+  if (selection.tests.length > 0) {
+    const parts = plainTestParts(selection.tests, os.availableParallelism());
+    // One part is the one `bun test` as before; more run as parts side by side. A red typecheck still runs the tests.
+    ok =
+      parts === 1 ? run(importerTestCommand(selection.tests)) && ok : (await runPlainTests(root, selection.tests, parts, ok)) && ok;
   }
   if (selection.tests.length === 0) noTestsSay(selection);
   console.log(finalLine(selection, selection.tests.length, ok));

@@ -1,3 +1,4 @@
+// Waits for an answer over a real socket while a test's fake clock is moved, bounded in real time.
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 

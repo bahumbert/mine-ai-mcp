@@ -5,8 +5,8 @@
  * overrides). Its pass count compares one to one with a plain `bun test` junit report. Arguments after `--` go to every
  * shard's `bun test` (write `bun run test:fast --shards 2 -- -t name`: `bun run` takes the first `--` itself; a `-t`
  * run passes when some shard ran a match and fails when none did). Each run keeps its folder `.tmp/test-fast/run-<id>/`
- * (shard reports and logs) and reads and rewrites `.tmp/test-fast/times.json`, the seconds each file took in the last
- * run, to plan the next run's shards; a `-t` run leaves it as it was (its skipped cases would time every file at ~0 s).
+ * (shard reports and logs) and reads and rewrites `.tmp/test-fast/times.json`, the seconds each file took when it last
+ * ran (a file a run did not run keeps its old time), to plan the next run's shards; a `-t` run leaves it as it was (its skipped cases would time every file at ~0 s).
  * One run at a time per machine: a run queues for the unit slot (`flock` on `MINE_AI_TEST_SLOT_LOCK`, else
  * `~/.cache/mine-ai/test-fast.lock`) and says whom it waits for; `--no-slot` skips the queue.
  * A `*.serial.test.ts` file (one that runs a host program, such as ISCC) is left to `bun run test`: under the parallel
@@ -37,6 +37,7 @@ export interface JunitCase {
   readonly name: string;
   readonly time: number;
   readonly failed: boolean;
+  readonly skipped: boolean;
 }
 
 export interface JunitReport {
@@ -52,6 +53,18 @@ export interface ShardResult {
   readonly report: JunitReport | null;
   readonly logFile: string;
   readonly logTail: string;
+  /** The test files this shard was given (its bin). */
+  readonly files: readonly string[];
+}
+
+/**
+ * What a caller decides around a run. `before` gets the files found, the arguments after `--` and `--no-store`, and
+ * returns the files to run (it runs with the unit slot held); `after` gets the shards and returns lines to print after
+ * the summary (an empty run prints only these).
+ */
+export interface RunHooks {
+  before(files: string[], passThrough: string[], noStore: boolean): { run: string[] };
+  after(shards: readonly ShardResult[]): { lines: string[] };
 }
 
 const TEST_FILE = /(\.test|_test|\.spec|_spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/u;
@@ -153,6 +166,7 @@ export function readJunit(xml: string): JunitReport {
       name: unescapeXml(attrs.name ?? ""),
       time: Number(attrs.time ?? "0"),
       failed: /<(failure|error)\b/u.test(match[2] ?? ""),
+      skipped: /<skipped\b/u.test(match[2] ?? ""),
     });
   }
   return {
@@ -257,33 +271,35 @@ export function defaultShardCount(parallelism: number): number {
   return Math.max(1, Math.min(12, Math.floor(parallelism / 2)));
 }
 
-const RUNS_DIR = ".tmp/test-fast";
+export const RUNS_DIR = ".tmp/test-fast";
 const TIMES_FILE = `${RUNS_DIR}/times.json`;
 const LOG_TAIL_LINES = 40;
 
 /**
- * `--shards N` (a whole number of 1 or more) and `--no-slot` before `--`; the arguments after `--` go to every shard's
- * `bun test`. `slot` is false with `--no-slot`: the run does not queue for the unit slot.
+ * `--shards N` (a whole number of 1 or more), `--no-slot` and `--no-store` before `--`; the arguments after `--` go to
+ * every shard's `bun test`. `slot` is false with `--no-slot`: the run does not queue for the unit slot. `noStore` is
+ * true with `--no-store`, which a caller's `before` hook reads.
  */
 export function parseArgs(
   argv: readonly string[],
   parallelism: number,
-): { shards: number; passThrough: string[]; slot: boolean } {
+): { shards: number; passThrough: string[]; slot: boolean; noStore: boolean } {
   const dash = argv.indexOf("--");
   const before = dash < 0 ? argv : argv.slice(0, dash);
   const passThrough = dash < 0 ? [] : argv.slice(dash + 1);
   const slot = !before.includes("--no-slot");
-  const own = before.filter((arg) => arg !== "--no-slot");
+  const noStore = before.includes("--no-store");
+  const own = before.filter((arg) => arg !== "--no-slot" && arg !== "--no-store");
   const at = own.indexOf("--shards");
   if (at < 0) {
     if (own.length > 0) throw new Error(`test:fast: unknown argument ${own[0]} (use --shards N, then -- for bun test)`);
-    return { shards: defaultShardCount(parallelism), passThrough, slot };
+    return { shards: defaultShardCount(parallelism), passThrough, slot, noStore };
   }
   const value = Number(own[at + 1]);
   if (own.length !== 2 || !Number.isInteger(value) || value < 1) {
     throw new Error(`test:fast: --shards takes a whole number of 1 or more, got "${own[at + 1] ?? ""}"`);
   }
-  return { shards: value, passThrough, slot };
+  return { shards: value, passThrough, slot, noStore };
 }
 
 /** Whether the arguments for `bun test` hold a test-name filter: `-t name`, `-t=name`, `-tname` (Bun reads all three), `--test-name-pattern name` or `=name`. */
@@ -304,17 +320,18 @@ export function shardArguments(passThrough: readonly string[]): string[] {
 
 /**
  * The times to keep after a run. A filtered run times only the cases it ran: every other case is skipped at ~0 s, so
- * its times would plan the next run on one shard; it leaves the old times.
+ * its times would plan the next run on one shard; it leaves the old times. Any other run keeps the old time of each
+ * file it did not run (a `before` hook may run fewer files than there are).
  */
 export function nextTimes(
   old: Record<string, number>,
   cases: readonly { readonly file: string; readonly time: number }[],
   filtered: boolean,
 ): Record<string, number> {
-  return filtered ? old : fileTimes(cases);
+  return filtered ? old : { ...old, ...fileTimes(cases) };
 }
 
-/** The seconds per file of the last run (`{}` when there is none or it cannot be read). */
+/** The seconds per file kept in `times.json` (`{}` when there is none or it cannot be read). */
 export function readTimes(path: string): Record<string, number> {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
@@ -323,6 +340,11 @@ export function readTimes(path: string): Record<string, number> {
   } catch {
     return {};
   }
+}
+
+/** The times whose file is still in the tree: a deleted or renamed file's time would plan the next run for a file that is gone. */
+function existingTimes(root: string, times: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(times).filter(([file]) => existsSync(join(root, file))));
 }
 
 export function writeTimes(path: string, times: Record<string, number>): void {
@@ -343,7 +365,7 @@ export type StartJob = (argv: readonly string[], logFile: string, cwd: string) =
 export async function startToLog(argv: readonly string[], logFile: string, cwd: string): Promise<number> {
   const log = openSync(logFile, "w");
   try {
-    return await Bun.spawn([...argv], { cwd, stdout: log, stderr: log }).exited;
+    return await Bun.spawn([...argv], { cwd, stdout: log, stderr: log, env: { ...process.env } as Record<string, string> }).exited;
   } finally {
     closeSync(log);
   }
@@ -402,18 +424,79 @@ export async function runShards(options: ShardsOptions): Promise<ShardsRun> {
       report: existsSync(report) ? readJunit(readFileSync(report, "utf8")) : null,
       logFile: log,
       logTail: logTail(log),
+      files: bin,
     };
   });
   return { shards, wallMs };
 }
 
-/** One run: the shards in parallel, each a `bun test` with a junit report, then the summary and the times. */
-export async function main(argv: readonly string[]): Promise<number> {
+/** One run under `root` over the files of `testPaths`: what `main` runs once it holds the slot. */
+export interface SelectedRun {
+  readonly root: string;
+  readonly testPaths: readonly string[];
+  readonly args: { readonly shards: number; readonly passThrough: readonly string[]; readonly noStore: boolean };
+  readonly hooks?: RunHooks;
+  readonly start?: StartJob;
+  /** The seconds this run waited for the unit slot, for its summary line. */
+  readonly slotWait?: number;
+}
+
+/** Prints each line with console.log. */
+function printAll(lines: readonly string[]): void {
+  for (const line of lines) console.log(line);
+}
+
+/**
+ * One run, the caller holding the unit slot: `hooks.before` picks the files (none run: `hooks.after` prints, exit 0),
+ * the shards run them in parallel, each a `bun test` with a junit report, then the summary, the hook's lines and the
+ * times, which keep the old time of each file not run that is still in the tree.
+ */
+export async function runSelected(run: SelectedRun): Promise<number> {
+  const { root, args, hooks } = run;
+  const files = testFiles(root, run.testPaths);
+  const serial = serialFiles(root, run.testPaths);
+  if (files.length === 0) {
+    console.log("test:fast: no test file under the projects present");
+    return 1;
+  }
+  const chosen = hooks === undefined ? files : hooks.before(files, [...args.passThrough], args.noStore).run;
+  if (chosen.length === 0) {
+    printAll(hooks?.after([]).lines ?? []);
+    return 0;
+  }
+  const oldTimes = readTimes(join(root, TIMES_FILE));
+  const filtered = isFiltered(args.passThrough);
+  mkdirSync(join(root, RUNS_DIR), { recursive: true });
+  const runDir = mkdtempSync(join(root, RUNS_DIR, "run-"));
+  const load = os.loadavg()[0];
+  const { shards, wallMs } = await runShards({
+    root,
+    files: chosen,
+    shards: args.shards,
+    passThrough: args.passThrough,
+    runDir,
+    times: oldTimes,
+    start: run.start,
+  });
+  const { lines, ok } = summaryLines(shards, wallMs, load, filtered, run.slotWait, serial);
+  printAll(lines);
+  console.log(`test:fast: run folder ${runDir}`);
+  printAll(hooks?.after(shards).lines ?? []);
+  writeTimes(join(root, TIMES_FILE), existingTimes(root, nextTimes(oldTimes, shards.flatMap((shard) => shard.report?.cases ?? []), filtered)));
+  return ok ? 0 : 1;
+}
+
+/**
+ * `test:fast` as a command: the slot, then `runSelected` over the test paths of the projects present. `hooks` and
+ * `self` serve a caller that wraps it: `self` is the file that `runInSlot` starts again, which must call `main` with the
+ * same hooks, since a run that queued for the slot goes on in that child.
+ */
+export async function main(argv: readonly string[], hooks?: RunHooks, self = import.meta.path): Promise<number> {
   const root = join(import.meta.dir, "..");
   const options = parseArgs(argv, os.availableParallelism());
   const lock = slotLockPath(process.env, os.homedir());
   if (needsSlot(options.slot, process.env)) {
-    return runInSlot([process.execPath, import.meta.path, ...argv], lock, process.env, console.log);
+    return runInSlot([process.execPath, self, ...argv], lock, process.env, console.log);
   }
   if (process.env.MINE_AI_TEST_SLOT_HELD === "1") {
     if (!parentAlive(process.env.MINE_AI_TEST_SLOT_PARENT)) {
@@ -423,33 +506,9 @@ export async function main(argv: readonly string[]): Promise<number> {
     writeHolder(lock, root);
     process.once("exit", () => releaseHolder(lock));
   }
-  const slotWait = slotWaitSeconds(process.env);
   const present = PROJECTS.filter((project) => existsSync(join(root, project.dir)));
   const testPaths = present.flatMap((project) => project.tests);
-  const files = testFiles(root, testPaths);
-  const serial = serialFiles(root, testPaths);
-  if (files.length === 0) {
-    console.log("test:fast: no test file under the projects present");
-    return 1;
-  }
-  const oldTimes = readTimes(join(root, TIMES_FILE));
-  const filtered = isFiltered(options.passThrough);
-  mkdirSync(join(root, RUNS_DIR), { recursive: true });
-  const runDir = mkdtempSync(join(root, RUNS_DIR, "run-"));
-  const load = os.loadavg()[0];
-  const { shards, wallMs } = await runShards({
-    root,
-    files,
-    shards: options.shards,
-    passThrough: options.passThrough,
-    runDir,
-    times: oldTimes,
-  });
-  const { lines, ok } = summaryLines(shards, wallMs, load, filtered, slotWait, serial);
-  for (const line of lines) console.log(line);
-  console.log(`test:fast: run folder ${runDir}`);
-  writeTimes(join(root, TIMES_FILE), nextTimes(oldTimes, shards.flatMap((shard) => shard.report?.cases ?? []), filtered));
-  return ok ? 0 : 1;
+  return runSelected({ root, testPaths, args: options, hooks, slotWait: slotWaitSeconds(process.env) });
 }
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2)));

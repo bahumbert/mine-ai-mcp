@@ -21,7 +21,7 @@ import type { SubmitMessage } from "./protocol.ts";
 import type { SubmissionSpec, SubmissionSummary } from "./scheduler-types.ts";
 import { startDaemon } from "./daemon.ts";
 import { loadScenarioServerConfig } from "./config.ts";
-import { FakeFactory, freshGameruleReply } from "./fake-servers.ts";
+import { FakeFactory, freshGameruleReply, healthyResidentMb } from "./fake-servers.ts";
 import { settingsOf } from "../arena/settings.ts";
 
 // check-reads: tests/minecraft/contract/scenarios/air-supply-under-water.yaml, tests/minecraft/templates/**/*.yaml
@@ -55,7 +55,7 @@ test("real submit keeps terminal acquisition on originals and the bench canary k
   const seen: { terminal: string | undefined; evidence: string | undefined; source: string | undefined; trace: string | undefined }[] = [];
   const daemon = await startDaemon({ socketPath, generationRoot: join(root, "generations"), config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
     stateDir: join(root, "state"), portBlock: { first: 24900, last: 24939 }, log: () => {}, factory,
-    machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }) }, residentMbOf: async () => 0,
+    machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }) }, residentMbOf: healthyResidentMb,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
     runTrial: async input => {
       const env = input.scenario.client.env;
