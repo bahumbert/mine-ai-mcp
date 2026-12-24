@@ -34,7 +34,7 @@ export const DEFAULT_SIGN_SETTINGS: SignSettings = Object.freeze({
   scanCap: 16,
   scanMove: 4,
   refreshMinutes: 10,
-  claim: Object.freeze({ radius: 4, scanSide: 16, scanCells: 4096 }),
+  claim: Object.freeze({ radius: 9, scanSide: 16, scanCells: 4096 }),
 });
 
 /** World ticks between two scans: two time packets, so a server at 10 tps scans as often per game time as one at 20. */

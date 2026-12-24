@@ -63,7 +63,7 @@ The host accepts configuration flags for connection, storage, and debugging:
 | `--sign-scan-cap <n>`           | `16`                  | Signs read per scan, nearest first; as many remembered ones are checked (1-64). |
 | `--sign-scan-move <blocks>`     | `4`                   | Blocks the bot moves before the next scan; a chunk loaded within the distance also starts one. Scans are at least 40 world ticks apart (1-32). |
 | `--sign-refresh-minutes <n>`    | `10`                  | An unchanged sign is stored again, its claim recomputed, once its last sighting is this old (1-1440). |
-| `--claim-radius <blocks>`       | `4`                   | Half side of the area a claim sign by a door claims when the door leads into no closed room (0-16). |
+| `--claim-radius <blocks>`       | `9`                   | Half side of the area a claim sign by a door claims when the door leads into no closed room (0-16). |
 | `--claim-scan-side <blocks>`    | `16`                  | How far from the door, on each axis, the claimed room is looked for (4-32). |
 | `--claim-scan-cells <n>`        | `4096`                | The most cells a claimed room may hold; a bigger one is claimed as an area (64-32768). |
 | `--debug-execute-javascript`    | `false`               | Publishes unrestricted debug tools when set.                              |
