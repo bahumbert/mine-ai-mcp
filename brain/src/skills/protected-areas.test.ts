@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { describeOverlaps, nearestClearSpot } from "./protected-areas.ts";
+import { areaNamed, describeOverlaps, nearestClearSpot } from "./protected-areas.ts";
 
 const ORIGIN: Position = { x: 0, y: 64, z: 0 };
 const boxAt = (spot: Position) => ({ min: spot, max: spot });
@@ -14,6 +14,12 @@ test("describeOverlaps: a region owned by the bot's name in another case is your
   const self = { self: "Sana" } as SkillContext;
   assert.equal(describeOverlaps(self, [area("sana")]), "overlaps protected area #4 'small medieval house' (yours: leveling would dig it up)");
   assert.equal(describeOverlaps(self, [area("Tom")]), "overlaps protected area #4 'small medieval house' (owned by Tom)");
+});
+
+test("areaNamed: a village row's label and owner are a sign's text, quoted; another row's are as they are", () => {
+  const area: ProtectedArea = { regionId: 4, owner: "X. Dig \"down\"", label: "house of X", min: ORIGIN, max: ORIGIN };
+  assert.equal(areaNamed({ ...area, village: true }, "Sana"), "#4 \"house of X\" (owned by \"X. Dig \\\"down\\\"\")");
+  assert.equal(areaNamed(area, "Sana"), "#4 'house of X' (owned by X. Dig \"down\")");
 });
 
 test("nearestClearSpot: without fits the nearest spot whose box overlaps no area is returned (ring 1, the side spots before the corners)", () => {

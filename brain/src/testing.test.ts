@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
+import { MAX_CELLS, viewBlocksInputSchema } from "#src/actions/view-blocks/contract.ts";
 import { FakeRuntime } from "./testing.ts";
 
 test("a scripted partial keeps its evidence and runs its effect exactly once", async () => {
@@ -46,6 +47,14 @@ test("planCoverExit reports the exit only while report_open_sky is on, as the ru
   assert.equal(await fake.setReportOpenSky(true, "r1"), true);
   fake.planCoverExit(at);
   assert.deepEqual((await fake.status()).coverExit, { at, plannedAt: "2026-11-09T00:00:00.000Z", reached: true });
+});
+
+test("the fake refuses more cells in one read than view_blocks takes", async () => {
+  const cells = Array.from({ length: MAX_CELLS + 1 }, (_, x) => ({ x, y: 64, z: 0 }));
+  assert.equal(viewBlocksInputSchema.safeParse({ cells }).success, false, "the tool refuses them");
+  const runtime = new FakeRuntime();
+  await assert.rejects(runtime.cellsAt(cells), /at most 32 cells/u);
+  assert.equal((await runtime.cellsAt(cells.slice(1))).length, MAX_CELLS);
 });
 
 test("the fake peer read refuses a radius the tool refuses", async () => {

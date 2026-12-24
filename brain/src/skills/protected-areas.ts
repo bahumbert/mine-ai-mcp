@@ -14,9 +14,14 @@ export function isLevelingMargin(area: { readonly label: string }): boolean {
   return area.label.startsWith(LEVELING_LABEL);
 }
 
-/** "#2 'farm' (yours)", "#1 'home' (owned by Tom)": an area named by its id, its label and whose it is (`self` is the bot's name). */
+/**
+ * "#2 'farm' (yours)", "#1 'home' (owned by Tom)": an area named by its id, its label and whose it is (`self` is the bot's
+ * name). A village row's label and owner are a sign's text: quoted, as the prompt's area lines quote them.
+ */
 export function areaNamed(area: ProtectedArea, self: string | undefined): string {
-  return `#${area.regionId} '${area.label}' (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${area.owner}`})`;
+  const label = area.village === true ? JSON.stringify(area.label) : `'${area.label}'`;
+  const owner = area.village === true ? JSON.stringify(area.owner) : area.owner;
+  return `#${area.regionId} ${label} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${owner}`})`;
 }
 
 /** {@link describeAreas}, with the bot's own rows told as yours whatever the case of the owner's name. */

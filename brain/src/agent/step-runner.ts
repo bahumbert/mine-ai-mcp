@@ -31,6 +31,7 @@ import { censusNow } from "./pen-census.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import { LandSurvey } from "../land/survey.ts";
 import { penForStep } from "../skills/pen-choice.ts";
+import type { VillageMoveState } from "../village/move.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
@@ -65,6 +66,8 @@ interface StepRunnerHost {
   readonly relations: AgentRelations | null;
   /** Its part in a village move: after a farm step the members are told a farm or pen it added or released. */
   readonly village?: { tellIfPlotsChanged(): void } | null;
+  /** Its village agreement, whose pending move a build and a claim read (`village/move.ts`); null or absent: none. */
+  readonly villageMove?: VillageMoveState | null;
   /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
   startStep(work: Work, controller: AbortController, step: Step): void;
   /** The step's yields wait for the ticks that see the inventory after the step (and one more). */
@@ -334,7 +337,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...(options.chestBoard !== undefined && { chestBoard: options.chestBoard }),
+      ...(options.chestBoard !== undefined && { chestBoard: options.chestBoard }), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       homeLightStale: () => memory.markHomeLightStale(),

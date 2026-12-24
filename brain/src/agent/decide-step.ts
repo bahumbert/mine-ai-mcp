@@ -2,7 +2,8 @@
 import { ModelUnavailable } from "../chat-model.ts";
 import type { ObjectiveEnd, WorkDecision, WorkInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
+import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
@@ -22,6 +23,8 @@ export interface DecideStepHost {
   readonly stack: readonly Work[];
   readonly memory: AgentMemory;
   readonly failedSteps: FailedSteps;
+  /** Its village agreement, whose pending move the work prompt names (`village/move.ts`); null or absent: none. */
+  readonly villageMove?: VillageMoveState | null;
   settled(): Promise<void>;
   /** A night or bedtime question is open: its answer decides first, so no call is made. */
   questionOpen(): boolean;
@@ -35,6 +38,16 @@ export interface DecideStepHost {
   runSignal(): AbortSignal;
   resetModelFailures(): void;
   finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void;
+}
+
+/** The work input's village move: the places for the house while a move is to be made; no field with none to show. */
+function moveInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove"> {
+  const { memory, options } = host;
+  const villageMove = villageMoveLines(host.villageMove ?? undefined, {
+    areas: memory.areas, claims, self: options.persona.username, dimension: snapshot.dimension,
+    position: snapshot.position, home: memory.home, unfinished: memory.building.unfinished,
+  });
+  return villageMove === undefined ? {} : { villageMove };
 }
 
 /**
@@ -59,7 +72,7 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
-    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
+    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...moveInput(host, snapshot, claims), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();

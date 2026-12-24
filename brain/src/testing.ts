@@ -14,6 +14,7 @@ import { UNKNOWN_BOX_KIND } from "./testing-block-facts.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
 import type { FightRecord } from "./fight-record.ts";
 import { parseViewProtectedRegionsRequest } from "#src/actions/view-protected-regions/contract.ts";
+import { MAX_CELLS } from "#src/actions/view-blocks/contract.ts";
 import { peerRegionsInput } from "./runtime-regions.ts";
 
 export { vanillaItemFamilies };
@@ -467,6 +468,7 @@ export class FakeRuntime implements BotRuntime {
   readonly cellsRead: (readonly Position[])[] = [];
 
   async cellsAt(positions: readonly Position[]): Promise<readonly BlockCell[]> {
+    if (positions.length > MAX_CELLS) throw new Error(`view_blocks takes at most ${MAX_CELLS} cells in one read, not ${positions.length}`);
     this.cellsRead.push(positions);
     return positions.map(({ x, y, z }) => {
       const key = `${x},${y},${z}`;
@@ -637,10 +639,8 @@ export class FakeRuntime implements BotRuntime {
     this.refusePlot = code;
   }
 
-  /**
-   * One land as an earlier run left it: the home's plot first (no land id), then its farms and pens on that land. The
-   * rows are stored as they are; the plot rule does not run on them. Returns the plots stored, in that order.
-   */
+  /** One land as an earlier run left it: the home's plot first (no land id), then its farms and pens on that land. The
+   * rows are stored as they are; the plot rule does not run on them. Returns the plots stored, in that order. */
   seedLand(land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[]; readonly owner?: string; readonly dimension?: string }): SeededPlot[] {
     const seeded = seededLand(land, land.owner ?? "self", bareDimension(land.dimension ?? this.snapshot.dimension), this.nextRegionId);
     this.areas.push(...seeded.rows);
