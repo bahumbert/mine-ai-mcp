@@ -434,7 +434,7 @@ test("the work tier's coordinates rule has no axes line: its failed bench gate r
 test("the init prompt says whom the character trusts with what it has; trusting everybody says nothing", () => {
   const prompt = personaPrompt(untrustingPersona({ authority: ["Server"] }));
   // The wording is `describeTrust`'s (order-consent.test.ts); here its place: the end of the authority paragraph.
-  assert.match(prompt, /in character\. You trust Server with what you have\. With anyone else it goes by how you rate them: [^\n]* house not built for them\. Chatting never stops your work\./u);
+  assert.match(prompt, /You trust Server with what you have\. For anyone else your stock is traded: [^\n]* house not built for them\. Chatting never stops your work\./u);
   const trustsAll = personaPrompt(testPersona({ authority: ["Server"] }));
   assert.doesNotMatch(trustsAll, /You trust/u);
   assert.match(trustsAll, /in character\. Chatting never stops your work\./u, "no sentence, no extra space");

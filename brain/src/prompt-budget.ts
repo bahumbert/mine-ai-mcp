@@ -69,7 +69,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The temperament words as traits (plan 2026-12-23-temperament-words Task 7): the worst persona (`bigPersona`) carries the longest phrase of each
   // word setting, seven phrases on the Traits line: the death-trip facts line is red at 10510 and green from 10511 (estimate 10511; a scan in steps of 1
   // from 9000, 2026-12-24); raise 10446 -> 10511, the smallest budget that keeps it whole.
-  work: 10511,
+  // The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3: the stock rule in words, the friend band and the top
+  // from the settings): the death-trip facts line is red at 10526 and green from 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24); raise
+  // 10511 -> 10527, the smallest budget that keeps it whole.
+  work: 10527,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
@@ -87,7 +90,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // case measured 3772 at level 0 (3762 shrinks the steps), raise 3740 -> 3772 (the smallest budget with no cut, not rounded).
   // 3836 for the order check (plan 2026-12-23-temperament-words Task 7, the worst persona's seven Traits phrases): the worst case is 3836 at level 0
   // (3835 shrinks the steps), raise 3772 -> 3836 (the smallest budget with no cut, not rounded; a scan in steps of 1 from 3000, 2026-12-24).
-  check: 3836,
+  // 3853 for the order check (plan 2026-12-23-relation-score-range-a2 Task 3, the trust line's stock rule in words): the smallest budget at which the
+  // worst case shrinks nothing is 3853 (3852 cuts the steps; a scan in steps of 1 from 3700 to 4200, 2026-12-24); raise 3836 -> 3853.
+  check: 3853,
 };
 
 /** Window kept for the reply, its thinking and up to six repair rounds (measured growth max 874 tokens). */

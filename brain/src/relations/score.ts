@@ -5,7 +5,8 @@ import { type Band, MINUTE_MS, type Relation, type Repeats, type ScoreEvent, typ
 
 const HOUR_MS = 3_600_000;
 const MIN_SCORE = -100;
-const MAX_SCORE = 100;
+/** The highest score of a relation. */
+export const MAX_SCORE = 100;
 
 /** The kinds with a fixed base amount: a nudge brings its own, a hit, a kill and a settling are worked out from the fight, "earlier" is an old note's. */
 type AmountKind = Exclude<ScoreKind, "nudge" | "earlier" | "hurt" | "killed" | "settled">;
@@ -220,14 +221,6 @@ export function band(score: number, bands: ScoreSettings["bands"]): Band {
   if (score < bands.like) return "neutral";
   if (score < bands.friend) return "like";
   return "friend";
-}
-
-/**
- * The share of each item kind a requester rated `score` may take from the character: 0 at the `dislike` band and below,
- * 1 at `friend` and above, straight between (the score rounded, as the prompt shows it).
- */
-export function takeShare(score: number, bands: ScoreSettings["bands"]): number {
-  return Math.min(1, Math.max(0, (Math.round(score) - bands.dislike) / (bands.friend - bands.dislike)));
 }
 
 /**

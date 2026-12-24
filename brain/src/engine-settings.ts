@@ -241,7 +241,7 @@ export const engineSettingsSchema = z.strictObject({
       nudgeMax: z.number().int().min(0).max(50).default(10),
       /** Events kept in a relation's ledger. */
       ledgerSize: z.number().int().min(3).max(30).default(10),
-      /** Words for the score in prompts ("you dislike him"); `friend` also sets the trust checks (`orderShare`, `isFriend` in `score.ts`); `dislike` caps a settled score and starts `takeShare` (the trust text of `describeTrust`). */
+      /** Words for the score in prompts ("you dislike him"); `friend` also sets the trust checks (`orderShare`, `isFriend` in `score.ts`); `dislike` caps a settled score. */
       bands: z.strictObject({
         enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
         like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),

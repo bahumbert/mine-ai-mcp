@@ -408,9 +408,10 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // persona prompt) moved the edge up 40 tokens, from 10406 to 10446 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
 // budget rose to the edge, 10446.
 // The temperament words as traits (plan 2026-12-23-temperament-words Task 7) moved the edge up 65 tokens, from 10446 to 10511 (a scan in steps of 1 from 9000, 2026-12-24).
-const DEATH_TRIP_FACTS_EDGE = 10511;
+// The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3) moved the edge up 16 tokens, from 10511 to 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24).
+const DEATH_TRIP_FACTS_EDGE = 10527;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10511);
+  assert.equal(PROMPT_BUDGET.work, 10527);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

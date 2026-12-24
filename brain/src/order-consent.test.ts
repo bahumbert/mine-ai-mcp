@@ -5,8 +5,7 @@ import type { Objective } from "./mind.ts";
 import { consentRefusal, describeTrust, isStockRefusal, isTrusted, LetGoTally, letGo, NOT_TRUSTED, trustedNames, withoutSayHint, type ConsentInput } from "./order-consent.ts";
 import { personaSchema, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
-import { ENGINE_SETTINGS } from "./engine-settings.ts";
-import { orderShare, takeShare } from "./relations/score.ts";
+import { orderShare } from "./relations/score.ts";
 
 const MINUTE = 60_000;
 
@@ -275,23 +274,18 @@ test("letGo counts what a give or drop took out, less what the order's work had 
   assert.deepEqual(letGo(drop, stacks(["oak_log", 6], ["dirt", 9]), stacks(["dirt", 7]), none), [{ item: "oak_log", count: 6 }, { item: "dirt", count: 2 }]);
 });
 
-test("describeTrust words whom the character trusts, and the shares at the points it names, from the bands", () => {
-  const bands = ENGINE_SETTINGS.relations.score.bands;
-  assert.equal(takeShare(-20, bands), 0, "none at -20 or below");
-  assert.equal(takeShare(0, bands), 0.25, "a quarter at 0");
-  assert.equal(takeShare(20, bands), 0.5, "half at 20");
-  assert.equal(takeShare(60, bands), 1, "anything at 60 or above");
+test("describeTrust words whom the character trusts, the friend band, and the stock shares at the friend band and at 100", () => {
   const two = describeTrust(persona(["Server"], { trusted: ["Server", "Tom"] }));
-  assert.equal(two, "You trust Server and Tom with what you have. With anyone else it goes by how you rate them: you give or drop none of an item at -20 or below, up to a quarter at 0, up to half at 20, more the higher it is, and anything at 60 or above; only at 60 or above may they have you release a protected area that is not theirs or give up a house not built for them.");
-  assert.match(describeTrust(persona(["Server"], { trusted: [] })), /^You trust Server with what you have\. With anyone else it goes by how you rate them: /u, "the authority's names are trusted with an empty list");
+  assert.equal(two, "You trust Server and Tom with what you have. For anyone else your stock is traded: whoever you do not count a friend (below 60) gets none of it for nothing, and a friend's order may get up to a quarter of each kind, up to half at 100; what you fetch from the world for an order is theirs. Only at 60 or above may they have you release a protected area that is not theirs or give up a house not built for them.");
+  assert.match(describeTrust(persona(["Server"], { trusted: [] })), /^You trust Server with what you have\. For anyone else your stock is traded: /u, "the authority's names are trusted with an empty list");
   assert.equal(describeTrust(persona(["Server"], { trusted: ["*"] })), "");
   // A parse always adds Server to authority, so the no-names persona is built by hand: authority and the trusted list empty.
-  assert.match(describeTrust({ ...persona([], { trusted: [] }), authority: [] }), /^With anyone it goes by how you rate them: you give or drop none of an item at -20 or below, /u, "no names: the line starts at its anyone clause");
+  assert.match(describeTrust({ ...persona([], { trusted: [] }), authority: [] }), /^For anyone your stock is traded: whoever you do not count a friend \(below 60\) gets none of it for nothing, /u, "no names: the line starts at its stock clause");
 });
 
 // T1b review item 1: owner Q1 lets the player a house is built for have it given up; the line must not forbid it.
 test("the trust line forbids giving up only a house not built for the speaker, as the guard does", () => {
   const line = describeTrust(persona(["Server", "*"]));
-  assert.match(line, /only at 60 or above may they have you release a protected area that is not theirs or give up a house not built for them\.$/u);
+  assert.match(line, /Only at 60 or above may they have you release a protected area that is not theirs or give up a house not built for them\.$/u);
   assert.equal(consentRefusal(input({ step: { skill: "abandon_house" }, houseOwner: "Mia" })), null, "Mia's own house, as the line says");
 });

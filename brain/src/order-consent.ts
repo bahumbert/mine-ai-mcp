@@ -6,7 +6,7 @@ import { carried, type Stacks } from "./gathering/stacks.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
-import { isFriend, orderShare, takeShare } from "./relations/score.ts";
+import { isFriend, MAX_SCORE, orderShare } from "./relations/score.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
@@ -227,19 +227,17 @@ export function letGo(step: Step, before: Stacks, after: Stacks, gained: (item: 
 
 /**
  * The prompt's line on whom the character trusts with what it has, as the guard does (`trustedNames`; none when it
- * trusts everybody). The shares are words by points, each computed by `takeShare` from the bands: a share moves with
- * every point, so a level word would disagree with the guard. The points named are the bands' and the score 0 and the
- * like band; the line says nothing of the rest of the range.
+ * trusts everybody). It says the stock rule of `orderShare`: nothing below the friend band, then the shares of
+ * `take.atFriend` and `take.atTop` (words), the friend band and the top from the settings. A stranger's relation line
+ * shows a band word and no number, so the friend band is named by its word too. Each clause keeps its owner, as the
+ * guard does: the model must not refuse a player their own area or house (owner Q1).
  */
 export function describeTrust(persona: Persona): string {
   const names = trustedNames(persona);
   if (names.includes(EVERYBODY)) return "";
-  const bands = persona.settings.relations.score.bands;
-  const who = names.length === 0 ? "With anyone it goes by" : `You trust ${namesWords(names, "and")} with what you have. With anyone else it goes by`;
-  const share = (score: number) => shareWords(takeShare(score, bands));
-  // The score 0 is the line's own point; the like band is its second. Each clause keeps its owner, as the guard does: the
-  // model must not refuse a player their own area or house (owner Q1).
-  return `${who} how you rate them: you give or drop none of an item at ${bands.dislike} or below, up to ${share(0)} at 0, up to ${share(bands.like)} at ${bands.like}, more the higher it is, and anything at ${bands.friend} or above; only at ${bands.friend} or above may they have you release a protected area that is not theirs or give up a house not built for them.`;
+  const { bands, take } = persona.settings.relations.score;
+  const who = names.length === 0 ? "For anyone your stock is traded:" : `You trust ${namesWords(names, "and")} with what you have. For anyone else your stock is traded:`;
+  return `${who} whoever you do not count a friend (below ${bands.friend}) gets none of it for nothing, and a friend's order may get up to ${shareWords(take.atFriend)} of each kind, up to ${shareWords(take.atTop)} at ${MAX_SCORE}; what you fetch from the world for an order is theirs. Only at ${bands.friend} or above may they have you release a protected area that is not theirs or give up a house not built for them.`;
 }
 
 /** A share as the prompt says it: "a quarter", "half", else a percentage. */
