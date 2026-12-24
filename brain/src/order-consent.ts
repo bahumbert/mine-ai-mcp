@@ -6,7 +6,7 @@ import { carried, type Stacks } from "./gathering/stacks.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
-import { isFriend, takeShare } from "./relations/score.ts";
+import { isFriend, orderShare, takeShare } from "./relations/score.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
@@ -100,10 +100,20 @@ export function consentRefusal(input: ConsentInput): string | null {
   if (refusal === null) return null;
   const rated = Math.round(input.score);
   const bot = lowerCased(input.otherAgents).has(requester.toLowerCase());
-  const lead = bot
+  const lead = isStockStep(input.step) ? stockLead(requester, rated, bot) : bot
     ? `${requester} is another bot of this world and you do not trust it enough (you rate it ${rated})`
     : `you do not trust ${requester} enough for that (you rate them ${rated})`;
   return `${NOT_TRUSTED} ${lead}: ${refusal}`;
+}
+
+/** A give or drop: the step takes from the stock, whose refusal has its own lead. */
+const isStockStep = (step: Step): boolean => step.skill === "give_item" || step.skill === "drop_item";
+
+/** The lead of a give or drop refused on an untrusted word: the requester may not take that much of the stock. */
+function stockLead(requester: string, rated: number, bot: boolean): string {
+  return bot
+    ? `${requester} is another bot of this world and may not take that much of your stock (you rate it ${rated})`
+    : `${requester} may not take that much of your stock (you rate them ${rated})`;
 }
 
 /** What the step would do that an untrusted requester may not have it do, else null (a step that lets nothing go included). */
@@ -164,17 +174,18 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
     ...(trusted.length > 0 && over.some((kind) => kind.count <= kind.held) ? [`ask ${namesWords(trusted, "or")}`] : []),
     ...(over.some((kind) => kind.allowed > 0) ? [`${verb} fewer`] : []),
   ];
-  return `on their word you may give or drop ${limits} for now (${hints.length > 0 ? hints.join(", or ") : "tell them no"})`;
+  const hintText = hints.length > 0 ? ` (${hints.join(", or ")})` : "";
+  return `on their word you may give or drop ${limits} for now${hintText}. What you fetch from the world for this order you may hand over; your stock they can trade for`;
 }
 
 /**
  * How many of `item` the requester's orders may still take: what the order's own work fetched (`free`), plus the share
- * the requester's score gives (`takeShare`) of the rest and of what went to them in the window, less what went:
+ * the requester's score gives (`orderShare`) of the rest and of what went to them in the window, less what went:
  * `free + max(0, floor(share × (own + before)) − before)`.
  */
 function allowedToLetGo(input: ConsentInput, requester: string, item: string): number {
   const { untrustedWindowMinutes } = input.persona.settings.safety;
-  const share = takeShare(input.score, input.persona.settings.relations.score.bands);
+  const share = orderShare(input.score, input.persona.settings.relations.score);
   const held = carried(input.inventory, item);
   const free = Math.min(Math.max(0, input.gained(item)), held);
   const before = input.tally.inWindow(requester, item, input.now, untrustedWindowMinutes * MINUTE_MS);

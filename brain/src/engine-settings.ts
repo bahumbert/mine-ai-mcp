@@ -145,7 +145,7 @@ export const engineSettingsSchema = z.strictObject({
     /** The most requests (orders on its stack, later ones included) it holds for one player at a time. */
     openOrdersPerRequester: z.number().int().min(1).max(20).default(3),
   }).prefault({}),
-  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`takeShare`). */
+  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`orderShare`). */
   safety: z.strictObject({
     untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
   }).prefault({}),
@@ -239,11 +239,15 @@ export const engineSettingsSchema = z.strictObject({
       nudgeMax: z.number().int().min(0).max(50).default(10),
       /** Events kept in a relation's ledger. */
       ledgerSize: z.number().int().min(3).max(30).default(10),
-      /** Words for the score in prompts ("you dislike him"); `dislike` and `friend` also set the trust checks (`takeShare`, `isFriend` in `score.ts`). */
+      /** Words for the score in prompts ("you dislike him"); `friend` also sets the trust checks (`orderShare`, `isFriend` in `score.ts`); `dislike` caps a settled score and starts `takeShare` (the trust text of `describeTrust`). */
       bands: z.strictObject({
         enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
         like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),
       }).refine((b) => b.enemy < b.dislike && b.dislike < b.like && b.like < b.friend, "bands must rise: enemy < dislike < like < friend").prefault({}),
+      /** The share of each item kind an order may take from the stock (owner 2026-12-23): `atFriend` where the friend band starts, `atTop` at score 100, straight between, nothing below the band. */
+      take: z.strictObject({
+        atFriend: z.number().min(0).max(1).default(0.25), atTop: z.number().min(0).max(1).default(0.5),
+      }).refine((t) => t.atFriend <= t.atTop, "take must not fall: atFriend <= atTop").prefault({}),
       /** Minutes a request waits for any answer before it counts as ignored. */
       requestAnswerMinutes: z.number().min(0.5).max(60).default(2),
     }).prefault({}),

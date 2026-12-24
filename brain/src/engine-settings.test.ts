@@ -20,7 +20,7 @@ test("the fixed values are the ones every character ran on", () => {
       score: {
         amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5 }, repeat: { minutes: 30, share: 0.5 },
         hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 },
-        nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2,
+        nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 }, requestAnswerMinutes: 2,
       },
     },
   });
@@ -55,6 +55,12 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ relations: { score: { bands: { enemy: -10, dislike: -20 } } } }), false);
   assert.equal(ok({ relations: { score: { bands: { like: 70 } } } }), false);
   assert.equal(ok({ relations: { score: { bands: { enemy: -80, dislike: -30, like: 10, friend: 50 } } } }), true);
+  assert.equal(ok({ relations: { score: { take: { atFriend: 0.6, atTop: 0.5 } } } }), false, "the friend share may not be above the top share");
+  assert.equal(ok({ relations: { score: { take: { atFriend: 0.2, atTop: 0.5 } } } }), true);
+  assert.equal(ok({ relations: { score: { take: { atFriend: 0.5, atTop: 0.5 } } } }), true, "equal shares are allowed");
+  assert.equal(ok({ relations: { score: { take: { atFriend: 0, atTop: 1 } } } }), true, "the whole 0 to 1 range is allowed");
+  assert.equal(ok({ relations: { score: { take: { atFriend: -0.01 } } } }), false);
+  assert.equal(ok({ relations: { score: { take: { atTop: 1.01 } } } }), false);
   assert.equal(ok({ relations: { score: { ledgerSize: 2 } } }), false);
   assert.equal(ok({ relations: { score: { amounts: { hurt: -101 } } } }), false);
   assert.equal(ok({ relations: { score: { repeat: { share: 1.5 } } } }), false);

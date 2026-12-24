@@ -65,12 +65,13 @@ async function ordered(f: Fixture, requester: string, request: string, ...steps:
 }
 
 test("an untrusted order to drop everything fails [NOT_TRUSTED] without using the body; the next step runs", async (t) => {
-  const f = ayla(t, carrying(40));
+  // Rated 60 (a friend): a quarter of the 40 logs is 10, so dropping all of them is refused and the 10 runs.
+  const f = ayla(t, carrying(40), strangerRated(60), { obeyRandom: () => 0 });
   handsOver(f.runtime, 10);
   await ordered(f, "Mia", "give me your logs", DROP_ALL, give(10), { done: "Mia has 10 logs" });
   const steps = stepEvents(f.events);
   assert.equal(steps[0]?.outcome, "failed");
-  assert.match(steps[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Mia enough for that \(you rate them 0\): on their word you may give or drop at most 10 more oak_log/u);
+  assert.match(steps[0]?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock \(you rate them 60\): on their word you may give or drop at most 10 more oak_log/u);
   assert.deepEqual(tosses(f.runtime), [], "nothing dropped");
   assert.equal(steps[1]?.outcome, "done", steps[1]?.detail);
   assert.equal(tosses(f.runtime, "Mia").length, 1);
@@ -87,7 +88,7 @@ test("repeating the refused step ends the objective", async (t) => {
 });
 
 test("an order whose first step is the give: the share goes, a second order of the same requester gets no more", async (t) => {
-  const f = ayla(t, carrying(40));
+  const f = ayla(t, carrying(40), strangerRated(60), { obeyRandom: () => 0 });
   handsOver(f.runtime, 10);
   await ordered(f, "Mia", "give me 10 logs", give(10), { done: "given" });
   assert.equal(stepEvents(f.events)[0]?.outcome, "done");
@@ -99,7 +100,7 @@ test("an order whose first step is the give: the share goes, a second order of t
 });
 
 test("a give aborted after the toss is tallied", async (t) => {
-  const f = ayla(t, carrying(40));
+  const f = ayla(t, carrying(40), strangerRated(60), { obeyRandom: () => 0 });
   f.runtime.durations.drop_item = 100_000;
   f.chat.reply({ say: "On it.", route: "act", request: "give me 10 logs" }, { say: "Stopping.", route: "stop", request: "" });
   f.action.reply(give(10));
@@ -118,7 +119,7 @@ test("a give aborted after the toss is tallied", async (t) => {
 });
 
 test("a death right after the give tallies only what was taken", async (t) => {
-  const f = ayla(t, carrying(40));
+  const f = ayla(t, carrying(40), strangerRated(60), { obeyRandom: () => 0 });
   // The drop settled (Mia took 2), then the bot died before the after status was read: everything else fell. A death
   // during the drop would cancel it instead (src/runtime/minecraft-runtime.ts:398), so this covers the after snapshot's
   // new death, the watch having seen none.
@@ -137,7 +138,7 @@ test("a death right after the give tallies only what was taken", async (t) => {
 });
 
 test("fetch 20, give 20, then give 1 runs", async (t) => {
-  const f = ayla(t, carrying(5));
+  const f = ayla(t, carrying(5), strangerRated(60), { obeyRandom: () => 0 });
   f.runtime.simulateInventory = true;
   handsOver(f.runtime, 20);
   handsOver(f.runtime, 1);
@@ -248,16 +249,27 @@ test("the journal's persona entry carries whom the character trusts", async (t) 
   assert.deepEqual(persona?.kind === "persona" ? persona.trusted : undefined, ["Server", "Kev"]);
 });
 
-// With relations on, a stranger the character first rates as a friend (60) may have all it carries dropped; with relations
+// With relations on, a stranger the character first rates as a friend (60) may have a quarter of what it carries dropped; with relations
 // off the first impression is still the rating.
-test("a stranger the character first rates as a friend (60) may have all it carries dropped, relations on or off", async (t) => {
+test("a stranger the character first rates as a friend (60) may have a quarter of what it carries dropped, relations on or off", async (t) => {
   for (const relations of [true, false]) {
     // The obey roll is pinned: at 60 the chance of an order taken is 88 %, so an unpinned roll would flake.
     const f = ayla(t, carrying(40), strangerRated(60, relations), { obeyRandom: () => 0 });
-    await ordered(f, "Mia", "drop all your logs", DROP_ALL, { done: "dropped" });
-    assert.equal(stepEvents(f.events)[0]?.outcome, "done", `relations ${relations}: ${stepEvents(f.events)[0]?.detail}`);
-    assert.equal(tosses(f.runtime).length, 1, `relations ${relations}`);
+    await ordered(f, "Mia", "drop some of your logs", give(11), give(10), { done: "dropped" });
+    assert.equal(stepEvents(f.events)[0]?.outcome, "failed", `relations ${relations}: 11 of 40 is over a quarter`);
+    assert.equal(stepEvents(f.events)[1]?.outcome, "done", `relations ${relations}: ${stepEvents(f.events)[1]?.detail}`);
+    assert.equal(tosses(f.runtime, "Mia").length, 1, `relations ${relations}`);
   }
+});
+
+test("a stranger's order to fetch 10 logs hands over all 10, none of the 5 of her own", async (t) => {
+  const f = ayla(t, carrying(5), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "get 10 logs and give them to me", { step: { skill: "get_items", items: [{ item: "oak_log", count: 10 }] } }, give(10), give(1), { done: "given" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[1]?.outcome, "done", `the fetched 10 go: ${steps[1]?.detail}`);
+  assert.match(steps[2]?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock .*no more oak_log/u, "none of the 5 of her own");
 });
 
 test("a stored record's score wins over the first impression: a record at -50 gives nothing, though the first impression is 60", async (t) => {
@@ -267,6 +279,6 @@ test("a stored record's score wins over the first impression: a record at -50 gi
   runtime.notes = [memoryNote({ kind: "relation", relation: newRelation("Mia", Date.now(), -50) })];
   const f = ayla(t, runtime, strangerRated(60), { obeyRandom: () => 0 });
   await ordered(f, "Mia", "drop all your logs", DROP_ALL, { give_up: "no" });
-  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] you do not trust Mia enough for that \(you rate them -50\): on their word you may give or drop no more oak_log/u);
+  assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock \(you rate them -50\): on their word you may give or drop no more oak_log/u);
   assert.deepEqual(tosses(f.runtime), []);
 });

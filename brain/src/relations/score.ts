@@ -230,6 +230,19 @@ export function takeShare(score: number, bands: ScoreSettings["bands"]): number 
   return Math.min(1, Math.max(0, (Math.round(score) - bands.dislike) / (bands.friend - bands.dislike)));
 }
 
+/**
+ * The share of each item kind an order may take from the stock, by the requester's score (owner 2026-12-23): nothing
+ * below the friend band, `take.atFriend` where the band starts, `take.atTop` at 100, straight between (the score rounded,
+ * as the prompt shows it). A friend band of 100 gives `take.atTop` at 100.
+ */
+export function orderShare(score: number, { bands, take }: Pick<ScoreSettings, "bands" | "take">): number {
+  const rounded = Math.round(score);
+  if (rounded < bands.friend) return 0;
+  if (bands.friend >= MAX_SCORE) return take.atTop;
+  const along = Math.min(1, (rounded - bands.friend) / (MAX_SCORE - bands.friend));
+  return take.atFriend + along * (take.atTop - take.atFriend);
+}
+
 /** Whether the score is in the `friend` band (the release of another's area, a house not built for them). */
 export function isFriend(score: number, bands: ScoreSettings["bands"]): boolean {
   return band(Math.round(score), bands) === "friend";
