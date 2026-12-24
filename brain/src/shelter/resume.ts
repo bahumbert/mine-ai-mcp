@@ -149,10 +149,27 @@ export function retryBusy(context: ShelterContext, act: ShelterAct): ShelterAct 
   };
 }
 
-/** The hold at a return, asked again after each change from where she is then; never from her own hole's column. */
+/**
+ * Her feet are where her shelter dug: the shaft down to the depth reached (or to the cells already open, when deeper), or
+ * the bed pocket. Narrower than `isInHole`, which takes any depth under the surface cell.
+ */
+export function inDugShaft(position: Position, spot: ShelterSpot, depth: number): boolean {
+  return isInShaft(position, spot, Math.max(depth, spot.dug)) || isInPocket(position, spot);
+}
+
+/**
+ * She stands in a closed cell that is not of her hole as dug (a reflex's hide under it): it is the shelter now, so no dig
+ * or walk may open it.
+ */
+export async function heldBelow(context: ShelterContext, spot: ShelterSpot, depth: number): Promise<boolean> {
+  const { position } = await context.runtime.status();
+  return !inDugShaft(position, spot, depth) && await closedAt(context.runtime, position) !== null;
+}
+
+/** The hold at a return, asked again after each change from where she is then; never from her hole as dug. */
 async function holdAwayFromHole(context: ShelterContext, act: ShelterAct, state: ShelterProgress): Promise<SkillResult | null> {
   for (;;) {
-    if (isInHole((await context.runtime.status()).position, state.spot)) return null;
+    if (inDugShaft((await context.runtime.status()).position, state.spot, state.depth)) return null;
     const held = await holdIfClosed(context, act, state);
     if (held !== "changed") return held;
   }
@@ -161,10 +178,10 @@ async function holdAwayFromHole(context: ShelterContext, act: ShelterAct, state:
 type ResumeResult = "returned" | "search" | "end" | SkillResult;
 
 /** What to do once the resumes are spent, from where she is: out of the hole, stay in a walled cell, else dig elsewhere. */
-async function giveUpHint(context: ShelterContext, spot: ShelterSpot, position: Position): Promise<string> {
-  if (isInHole(position, spot)) return leaveHint(spot);
+async function giveUpHint(context: ShelterContext, spot: ShelterSpot, position: Position, depth: number): Promise<string> {
+  if (inDugShaft(position, spot, depth)) return leaveHint(spot);
   if (await closedAt(context.runtime, position) !== null) return "you are in a walled cell here: call dig_shelter again, do not walk out";
-  return "go_to another place and dig in there";
+  return isInHole(position, spot) ? leaveHint(spot) : "go_to another place and dig in there";
 }
 
 /** One way back after an interruption: a closed cell held elsewhere, a new search from too far, or the walk to the floor reached. */
@@ -194,7 +211,7 @@ export async function resumeShelter(context: ShelterContext, act: ShelterAct, st
     if (context.signal.aborted) return stopped;
     if (state.causes.length >= MAX_RESUMES) {
       const { position } = await context.runtime.status();
-      const hint = await giveUpHint(context, state.spot, position);
+      const hint = await giveUpHint(context, state.spot, position, state.depth);
       return { status: "failed", detail: `${what}: ${cause}; gave up after ${MAX_RESUMES} resumes; now at ${cellOf(position)}; ${hint}` };
     }
     state.causes.push(cause.slice(0, 80));
@@ -225,10 +242,13 @@ export async function roofFromFloor(context: ShelterContext, act: ShelterAct, st
   const unchanged = state.roof ?? NOT_PLACED;
   if (state.roof?.placed === true || state.depth < DEPTH) return unchanged;
   if (context.signal.aborted || await context.dayCame()) return unchanged;
+  // Held in a closed cell under the hole: no walk back up to its floor, sent once or again after a busy body.
+  const isHeld = () => heldBelow(context, state.spot, state.depth);
+  if (await isHeld()) return unchanged;
   const floor = { x: state.spot.x, y: state.spot.y - state.depth, z: state.spot.z };
   const isOnFloor = async () => cellOf((await context.runtime.status()).position) === cellOf(floor);
   if (!await isOnFloor()) {
-    const moved = await act("navigate", { ...floor, range: 0 });
+    const moved = await act("navigate", { ...floor, range: 0 }, isHeld);
     if (moved.status !== "succeeded" || !await isOnFloor()) return unchanged;
   }
   state.landed = true;

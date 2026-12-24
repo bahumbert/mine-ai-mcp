@@ -4,8 +4,8 @@ import { bedtimeActive } from "../agent/situations.ts";
 import type { ActOutcome } from "../body.ts";
 import type { BlockKind, BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { digIn, digShelterFlow, endAfterDig, reachASpot, reportOpenHole, searchShelter, tellHole, waitForDay, WHY, type DayWait, type ShelterSpent } from "./dig-in.ts";
-import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
+import { digIn, digShelterFlow, digUnlessHeldBelow, endAfterDig, reachASpot, reportOpenHole, searchShelter, tellHole, waitForDay, WHY, type DayWait, type ShelterSpent } from "./dig-in.ts";
+import { cellOf, finishShelter, heldBelow, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 import { DEPTH, describeNoSpot, isInHole, pocketCells, type ShelterSpot } from "./spot.ts";
 
 /** What a `sleep` call told: whether it reached the morning, and what the model is told. */
@@ -100,7 +100,7 @@ async function digPocket(context: ShelterContext, act: ShelterAct, spot: Shelter
   const { cells, unread } = await cellsToDig(context.runtime, pocketCells(spot));
   for (const cell of cells) {
     if (context.signal.aborted || await context.dayCame()) return null;
-    const outcome = await act("raw_action", { operation: "dig", x: cell.x, y: cell.y, z: cell.z });
+    const outcome = await digUnlessHeldBelow(context, act, { spot, depth: DEPTH }, cell);
     // An unread cell whose block did not change was most likely open already (`raw-action.ts` fails a dig of air).
     const alreadyOpen = unread && outcome.code === "RAW_DIG_NOT_OBSERVED";
     if (outcome.status !== "succeeded" && !alreadyOpen) return { cell, outcome };
@@ -174,9 +174,16 @@ async function roofAgain(context: ShelterContext, act: ShelterAct, state: BedPro
  */
 async function sleepFromFloor(context: ShelterContext, act: ShelterAct, state: BedProgress): Promise<BedNight | Interruption | "open" | null> {
   const floor = { x: state.spot.x, y: state.spot.y - DEPTH, z: state.spot.z };
+  // Held in a closed cell under the hole: no walk down to its floor and no bed there, sent once or again after a busy
+  // body; the resume holds her.
+  const heldInCell: Interruption = { cause: "left the shaft floor", what: "could not sleep in my bed" };
+  let held = false;
+  const isHeld = async () => (held = await heldBelow(context, state.spot, DEPTH));
+  if (await isHeld()) return heldInCell;
   if (cellOf((await context.runtime.status()).position) !== cellOf(floor)) {
-    const moved = await act("navigate", { ...floor, range: 0 });
+    const moved = await act("navigate", { ...floor, range: 0 }, isHeld);
     if (await context.dayCame()) return null;
+    if (held) return heldInCell;
     if (moved.status !== "succeeded") return { cause: moved.error ?? moved.status, what: "could not step to the shaft floor" };
   }
   await roofAgain(context, act, state);
@@ -189,8 +196,9 @@ async function sleepFromFloor(context: ShelterContext, act: ShelterAct, state: B
   // A busy body at the roof try is waited out, and the reflex may have moved her off the floor read above.
   const { position } = await context.runtime.status();
   if (cellOf(position) !== cellOf(floor)) return { cause: `left the shaft floor, now at ${cellOf(position)}`, what: "could not sleep in my bed" };
-  const outcome = await act("sleep", {});
-  // `retryBusy` gives a busy refusal back only once the shelter is over.
+  const outcome = await act("sleep", {}, isHeld);
+  if (held) return heldInCell;
+  // `retryBusy` gives a busy refusal back otherwise only once the shelter is over.
   if (isBusy(outcome)) return null;
   const night = noteSleep(state, outcome);
   if (isAnswer(outcome)) {

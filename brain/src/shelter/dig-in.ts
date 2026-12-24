@@ -7,7 +7,7 @@ import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
 import { closedAt, holdIfClosed } from "./closed-cell.ts";
 import { shelterHealthWords } from "./health-words.ts";
-import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
+import { cellOf, finishShelter, heldBelow, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 
 export type { ShelterContext, ShelterHole, ShelterTimings } from "./resume.ts";
 
@@ -91,6 +91,22 @@ async function dropIntoFirstCell(context: ShelterContext, act: ShelterAct, spot:
   return { status: "failed", detail: `could not drop into the hole at ${spot.x} ${spot.y - 1} ${spot.z} (feet at ${feet}); go_to a spot a few blocks away and dig in there` };
 }
 
+/** A dig not sent because she is held in a closed cell under her hole: a failure, so the flow resumes and holds her. */
+const LEFT_THE_HOLE: ActOutcome = { status: "failed", error: "left the hole", code: null, preempted: false };
+
+/**
+ * Digs `cell` of her hole, `depth` cells of its shaft dug so far. After the first, not once she is held in a closed cell
+ * under it (`heldBelow`), whose roof the cell may be: asked before the dig and again before a busy body's dig is sent
+ * again. {@link LEFT_THE_HOLE} then.
+ */
+export async function digUnlessHeldBelow(context: ShelterContext, act: ShelterAct, hole: { readonly spot: ShelterSpot; readonly depth: number }, cell: Position): Promise<ActOutcome> {
+  let held = false;
+  const isHeld = async () => (held = hole.depth > 0 && await heldBelow(context, hole.spot, hole.depth));
+  if (await isHeld()) return LEFT_THE_HOLE;
+  const dug = await act("raw_action", { operation: "dig", x: cell.x, y: cell.y, z: cell.z }, isHeld);
+  return held ? LEFT_THE_HOLE : dug;
+}
+
 /**
  * Digs down one cell at a time and waits for the fall after each (a cell already open is only waited for). The day
  * coming stops the digging at the depth reached. `landed` is whether she was seen on the lowest cell dug: below the
@@ -102,7 +118,7 @@ export async function digIn(context: ShelterContext, act: ShelterAct, spot: Shel
   for (let depth = startDepth + 1; depth <= DEPTH; depth += 1) {
     if (await context.dayCame()) return { depth: depth - 1, landed };
     if (depth > spot.dug) {
-      const dug = await act("raw_action", { operation: "dig", x: spot.x, y: spot.y - depth, z: spot.z });
+      const dug = await digUnlessHeldBelow(context, act, { spot, depth: depth - 1 }, { x: spot.x, y: spot.y - depth, z: spot.z });
       // A cell that is open is a hole of this depth, whatever comes next (a fall, an order): `reached` keeps it when the digging stops.
       if (dug.status === "succeeded") reached?.(depth);
       if (context.signal.aborted) return stopped;

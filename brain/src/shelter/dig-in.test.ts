@@ -1277,3 +1277,70 @@ test("a death in the slice before the second roof try: no second place, the sear
   assert.ok(r.calls("dig").some((dig) => !isNearOldCell(dig)), "the search runs at the respawn");
   assert.equal(result.status, "done", detailOf(result));
 });
+
+/**
+ * Run set 64, Dara r64b 14.0: a reflex's hide dug down from her hole and capped itself in. She is four cells under the
+ * surface cell 0 64 0, in a closed cell whose roof (62) is a cell the shelter has dug or has still to dig.
+ */
+function hideUnderTheHole(r: ReturnType<typeof rig>) {
+  for (const y of [60, 61]) r.runtime.world.set(`0,${y},0`, "air");
+  r.runtime.world.set("0,62,0", "dirt");
+  r.moveTo(0.5, 60, 0.5);
+}
+
+/**
+ * The hide comes at the second dig: it cuts the dig (`hit`), holds the body as the dig is sent (`busy`), or comes just
+ * after the cell was dug (`dug`). Returns the height of every dig asked of the body.
+ */
+function hideAtSecondDig(r: ReturnType<typeof rig>, fate: "hit" | "busy" | "dug"): number[] {
+  const asked: number[] = [];
+  let hidden = false;
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "dig") return null;
+    asked.push(Number(input.y));
+    if (hidden || input.y !== 62 || fate === "dug") return null;
+    hidden = true; hideUnderTheHole(r);
+    return fate === "busy" ? failed("ACTION_BUSY: reflex", "refused") : failed("[HOSTILE_CONTACT] a zombie hit me");
+  });
+  if (fate === "dug") {
+    const dug = r.runtime.succeedEffects.raw_action!;
+    r.runtime.succeedEffects.raw_action = (input) => { dug(input); if (input.operation === "dig" && input.y === 62) hideUnderTheHole(r); };
+  }
+  return asked;
+}
+
+for (const [fate, cause] of [["hit", "[HOSTILE_CONTACT] a zombie hit me"], ["busy", "left the hole"], ["dug", "left the hole"]] as const) {
+  test(`hidden under her hole at the second dig (${fate}): no further dig and no walk, she waits there, and so does the next shelter`, async () => {
+    const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+    const r = rig();
+    const asked = hideAtSecondDig(r, fate);
+    const result = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(12) }), 500, 20);
+    assert.deepEqual(asked, [63, 62]);
+    assert.deepEqual(r.walks(), []);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.match(detailOf(result), /waited in the closed cell I already stood in at 0 60 0/u);
+    assert.ok(detailOf(result).includes(`resumes: 1 (${cause})`), detailOf(result));
+    // Next action from that cell.
+    const next = await clock.settle(digShelterFlow({ ...r.context, dayCame: dayAtCheck(6) }), 500, 20);
+    assert.match(detailOf(next), /waited in the closed cell I already stood in at 0 60 0/u);
+    assert.deepEqual([asked, r.walks()], [[63, 62], []]);
+  });
+}
+
+test("a roof refused on the full-depth hole, then hidden under it: no walk back up to its floor", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _installed = clock.install();
+  const r = rig({ timings: { landingMs: 0, waitSliceMs: SLICE_MS }, dayCame: async () => clock.now() >= DAY_AT_MS });
+  let places = 0;
+  intercept(r, (tool, input) => {
+    if (tool !== "raw_action" || input.operation !== "place") return null;
+    places += 1;
+    return failed(STILL_AIR);
+  });
+  const flow = digShelterFlow(r.context);
+  await clock.advance(5_000);
+  hideUnderTheHole(r);
+  const result = await clock.settle(flow, DAY_AT_MS + 60_000, 1_000);
+  assert.equal(places, 1, "no roof try from under the hole");
+  assert.deepEqual(r.walks(), [CLIMB_WALK], "only the climb out at day");
+  assert.equal(result.status, "done", detailOf(result));
+});
