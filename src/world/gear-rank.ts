@@ -99,11 +99,6 @@ export function outclassedHeld(index: FamilyIndex, data: GearData, pieces: reado
   return [...kinds.values()].sort((a, b) => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0));
 }
 
-/** The names of the kinds `outclassedHeld` lists: the carried or worn pieces the bot has no use for one more of. */
-export function outclassedGear(index: FamilyIndex, data: GearData, pieces: readonly Item[]): string[] {
-  return outclassedHeld(index, data, pieces).map((kind) => kind.item);
-}
-
 /** An armour slot takes a piece only when it protects: measured armor or toughness above 0, or unmeasured (kept). Other slots always pass. */
 export function armourProtects(data: GearData, item: string, slot: GearSlot): boolean {
   if (slot === "hand" || slot === "off-hand") return true;

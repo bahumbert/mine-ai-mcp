@@ -4,7 +4,7 @@ import type { Item } from "prismarine-item";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
 import { createFakeBot, itemOf } from "../test-support/fake-bot/index.js";
 import { itemAttack } from "./combat-data.js";
-import { bestGear, compareGear, type GearData, gearDataFor, meleeCooldownTicks, outclassedGear, outclassedHeld } from "./gear-rank.js";
+import { bestGear, compareGear, type GearData, gearDataFor, meleeCooldownTicks, outclassedHeld } from "./gear-rank.js";
 import { familyIndexOf } from "./item-families.js";
 
 const VERSION = "1.21.4";
@@ -25,6 +25,9 @@ const ARMOUR: Armour = {
 /** A stack of `name` with `used` durability spent. */
 const stack = (bot: { registry: Parameters<typeof itemOf>[0] }, name: string, used = 0): Item =>
   Object.assign(itemOf(bot.registry, name), { durabilityUsed: used });
+
+/** The names of the kinds `outclassedHeld` lists. */
+const outclassedGear = (...held: Parameters<typeof outclassedHeld>): string[] => outclassedHeld(...held).map((kind) => kind.item);
 
 test("melee: a diamond axe beats a stone sword, and an iron sword beats a diamond axe", () => {
   const clock = createFakeClock({ mode: "mocked" });
