@@ -186,13 +186,15 @@ test("every frontier reader stays within its CPU budget over 31 355 seen chunks"
   // Budgets in ms of CPU time. The nearest-frontier read was measured at 39 to 74 ms at load 12 to 22 (2026-12-22):
   // its budget is twice that worst, 150 ms. frontier_navigation (26 to 48 ms) takes the same 150 ms because both heavy
   // readers scan `is_frontier` for every chunk, so they share one budget: twice the worst reading of the pair.
-  // The other six stay under 25 ms in every reading; their budget is 50 ms.
+  // The frontier start reads every material and the chunk count at once: 32 to 35 ms alone, 30 to 55 ms in full suites at
+  // load 9 to 24 (2026-12-24, 6 readings); its budget is twice that worst, 110 ms.
+  // The other five stay under 25 ms in every reading; their budget is 50 ms.
   const readers: ReadonlyArray<readonly [string, number, () => unknown]> = [
     ["nearest frontier", 150, () => querySqlQuery(data, nearestFrontierQuery.bind({ botId: "bot1", dimension: DIMENSION }))],
     ["frontier_navigation", 150, () => data.read("SELECT * FROM frontier_navigation WHERE bot_id = 'bot1' AND dimension = 'overworld' ORDER BY distance_blocks LIMIT 20")],
     // The session reads its counts once, at its start, and keeps them in memory: this read stands where each
     // `countChunksWithMaterial` and the observed-chunk count stood (the start reads every material and the chunk count).
-    ["frontier start (material counts)", 50, () => data.run(frontierStartOperation, undefined)],
+    ["frontier start (material counts)", 110,() => data.run(frontierStartOperation, undefined)],
     ["recordedBoundary", 50, () => recordedBoundary(data, DIMENSION, { x: 1, z: 0 })],
     ["observedChunks count", 50, () => data.read("SELECT COUNT(*) AS count FROM frontier_chunks")],
     ["view-frontier bounds", 50, () => querySqlQuery(data, frontierMapBoundsQuery.bind({ dimension: DIMENSION }))],
