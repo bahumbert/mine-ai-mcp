@@ -1,5 +1,5 @@
-// ask_chest: one bot of this brain asks another for items out of its chest. The asker whispers the owner, posts the ask on
-// the chest board and does not wait: the owner answers through its own chat, and the asker reads the answer later
+// ask_chest: one bot of this brain asks another for items out of its chest. The asker posts the ask on the chest board,
+// whispers the owner and does not wait: the owner answers through its own chat, and the asker reads the answer later
 // (spec 2026-12-23-collab-s2a-chests D3-D6).
 import type { ItemCount } from "../relations/types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -13,7 +13,17 @@ export interface AskChestStep {
   readonly say: string;
 }
 
+/** The most of one item a grant holds (the `chest_access` tool's own limit). */
+const MAX_ITEM_COUNT = 64;
+
 const itemsText = (items: readonly ItemCount[]): string => items.map((entry) => `${entry.count} ${entry.item}`).join(" and ");
+
+/** One row for each item asked for, a repeated item's counts added up to {@link MAX_ITEM_COUNT}: a grant names an item once. */
+function onceEach(items: readonly ItemCount[]): ItemCount[] {
+  const totals = new Map<string, number>();
+  for (const { item, count } of items) totals.set(item, Math.min(MAX_ITEM_COUNT, (totals.get(item) ?? 0) + count));
+  return [...totals].map(([item, count]) => ({ item, count }));
+}
 
 /** Asks `owner` for items out of its chest: refused before any whisper when the owner is no bot of this brain, claims no chest the bot knows, is already asked and still waiting, or is not in the game. */
 export async function askChest(context: SkillContext, step: AskChestStep): Promise<SkillResult> {
@@ -26,8 +36,17 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
   if (board.state(owner, asker, monotonicNow()) === "waiting") return { status: "failed", detail: `you already asked "${owner}": no answer yet` };
   const snapshot = await context.runtime.status();
   if (findPlayer(snapshot, owner) === undefined) return { status: "failed", detail: `"${owner}" is not in the game` };
-  const said = await context.runtime.say(step.say, owner);
-  if (said.status !== "succeeded") return { status: "failed", detail: `could not ask "${owner}": ${said.error ?? said.status}` };
-  board.post({ owner, asker, items: step.items, say: step.say, postedAt: monotonicNow() });
-  return { status: "done", detail: `asked "${owner}" to take ${itemsText(step.items)}: no answer yet` };
+  const items = onceEach(step.items);
+  // Posted before the whisper: the owner's chat may read the line before the send returns, and it must find the ask then.
+  board.post({ owner, asker, items, say: step.say, postedAt: monotonicNow(), dimension: snapshot.dimension });
+  let sent = false;
+  try {
+    const said = await context.runtime.say(step.say, owner);
+    if (said.status !== "succeeded") return { status: "failed", detail: `could not ask "${owner}": ${said.error ?? said.status}` };
+    sent = true;
+  } finally {
+    if (!sent) board.withdraw(owner, asker);
+  }
+  context.recordOwnWhisper?.(step.say, owner);
+  return { status: "done", detail: `asked "${owner}" to take ${itemsText(items)}: no answer yet` };
 }

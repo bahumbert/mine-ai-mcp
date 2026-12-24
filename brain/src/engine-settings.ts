@@ -121,6 +121,8 @@ export const engineSettingsSchema = z.strictObject({
     tradeReach: z.number().int().min(1).max(256).default(32),
     /** A trade partner is sought (drawn, planned, walked to or called) when seen and at most this many blocks away (Manhattan): the Localized Chat talk range, so a partner who hears the bot counts. The hand-over terms keep `tradeReach`. */
     seekReach: z.number().int().min(1).max(256).default(64),
+    /** Minutes what a bot lends another from its chests stays open (spec 2026-12-23-collab-s2a-chests D3). */
+    chestGrantMinutes: z.number().int().min(1).max(60).default(10),
     /** Whether an order is taken is a roll on the speaker's score (owner 2026-10-31): the chance is logistic, 50 % at `halfAt`; a name in the persona's `authority` is not rolled. */
     obey: z.strictObject({
       /** The score with a 50 % chance of taking an order. */

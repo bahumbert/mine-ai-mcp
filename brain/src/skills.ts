@@ -114,6 +114,8 @@ export interface SkillContext {
   readonly self?: string;
   /** The asks of the bots of this brain for items out of their chests (spec 2026-12-23-collab-s2a-chests D4); absent: no bot of the brain is asked. */
   readonly chestBoard?: ChestBoard;
+  /** A line a skill whispered itself (`ask_chest`, not through the agent's speech): it enters the chat history as its own, said to `to`. */
+  readonly recordOwnWhisper?: (text: string, to: string) => void;
   /**
    * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
    * `true` (a body stopped a build) and `{ now: true }` (a fact that asks something of a player) are narrated at once

@@ -9,6 +9,7 @@ import { AgentRelations } from "../relations/agent-relations.ts";
 import { describeLacks } from "../relations/chat-trade.ts";
 import type { Handoff } from "../relations/handoff.ts";
 import type { AgentOptions } from "./agent-options.ts";
+import { rememberOwnLine } from "./chat-history.ts";
 import type { TalkState } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
@@ -18,7 +19,7 @@ export interface TalkSetupHost {
   readonly options: AgentOptions;
   readonly body: Body;
   readonly inbox: Inbox;
-  readonly history: readonly ChatLine[];
+  readonly history: ChatLine[];
   readonly stack: readonly Work[];
   readonly state: TalkState;
   takeHandoff(handoff: Handoff): void;
@@ -40,6 +41,8 @@ export function createRelations(host: TalkSetupHost): AgentRelations | null {
     lacks: (inventory) => describeLacks(topWork(host.stack)?.wanted ?? [], inventory ?? state.lastLook?.inventory ?? []),
     journal: (event) => options.journal?.(event), log: (line) => options.log(line),
     ...(options.tradeBoard !== undefined && { board: options.tradeBoard }),
+    ...(options.chestBoard !== undefined && { chestBoard: options.chestBoard }),
+    recordOwnWhisper: (text, to) => rememberOwnLine(host.history, persona.username, text, [to]),
     ...(options.obeyRandom !== undefined && { obeyRandom: options.obeyRandom }),
   });
 }

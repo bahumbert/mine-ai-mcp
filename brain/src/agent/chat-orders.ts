@@ -49,11 +49,12 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const chat = await decideHeard(host, message, heard, heardAt, talkedTo, named);
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
-  const { decision, snapshot, checked, conversation, seenOfferId, villageSeenOfferId } = chat;
+  const { decision, snapshot, checked, conversation, seenOfferId, villageSeenOfferId, chestAsk } = chat;
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
-  // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer.
+  // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer or chest ask.
   await host.relations?.answered(decision, message.username);
   await host.village?.answer(decision, message.username, villageSeenOfferId, snapshot);
+  if (decision.lend !== undefined) await host.relations?.chests?.answer(message.username, decision.lend, chestAsk, snapshot);
   const { route } = decision;
   const request = route === "act" || route === "later" ? ` ${JSON.stringify(decision.request)}` : "";
   log(`${message.username}: ${JSON.stringify(message.message)} -> ${route}${request}, say ${JSON.stringify(decision.say)}${decision.type === undefined ? "" : ` (${decision.type})`}`);
@@ -94,7 +95,8 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const tradeId = lineDecision.trade === undefined ? null : await host.relations?.decided(lineDecision, message.username, snapshot, { ...seen, asked: routed === "act" || routed === "later" }) ?? null;
   // A trade proposed to the bot (or agreed with it) ends the pause of its own trading objectives.
   if (tradeId !== null) host.asks.resume();
-  if (conversation !== undefined) spokeInConversation(host, spoken, message.username);
+  // A reply to the chest ask of a bot outside the running talk is no line of that talk: the talk stays as it was (spec 2026-12-23-collab-s2a-chests D4).
+  if (conversation !== undefined && (chestAsk === undefined || host.talks?.isMember(message.username) === true)) spokeInConversation(host, spoken, message.username);
   // Its speaker went on during the trade decision (a stop word, say): the line answers a state that is gone, its order is not taken (the stop route below still stops).
   if ((routed === "act" || routed === "later") && supersededBy(host, message, heard)) return void log("  superseded during the trade decision: no order taken");
   // A stop ends the speaker's work and the character's own goals only, the other players' queued orders stay, with or

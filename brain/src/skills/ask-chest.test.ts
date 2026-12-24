@@ -60,7 +60,7 @@ test("a bot of this brain that claims no chest the bot knows is refused", async 
 test("a second ask of the same owner while the first is open is refused", async () => {
   const runtime = world();
   const chestBoard = boardWith("Theo", "Ayla");
-  chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "earlier", postedAt: monotonicNow() });
+  chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "earlier", postedAt: monotonicNow(), dimension: "minecraft:overworld" });
   const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
   assert.deepEqual(result, { status: "failed", detail: 'you already asked "Ayla": no answer yet' });
   assert.deepEqual(runtime.submitted, []);
@@ -98,9 +98,58 @@ for (const end of ["no answer", "refused", "lent"] as const) {
     const runtime = world();
     const chestBoard = boardWith("Theo", "Ayla");
     const now = monotonicNow();
-    chestBoard.post({ owner: "Ayla", asker: "Theo", items: [], say: "earlier", postedAt: end === "no answer" ? now - 3 * 60_000 : now });
+    chestBoard.post({ owner: "Ayla", asker: "Theo", items: [], say: "earlier", postedAt: end === "no answer" ? now - 3 * 60_000 : now, dimension: "minecraft:overworld" });
     if (end !== "no answer") chestBoard.answer("Ayla", "Theo", end === "lent" ? { lend: "yes", places: [] } : { lend: "no" }, now);
     const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
     assert.equal(result.status, "done");
   });
 }
+
+/** The asker's own lines, as the step context's hook takes them. */
+function lineRecorder(): { readonly lines: [string, string][]; recordOwnWhisper(text: string, to: string): void } {
+  const lines: [string, string][] = [];
+  return { lines, recordOwnWhisper: (text, to) => { lines.push([text, to]); } };
+}
+
+test("a sent ask is recorded once as the asker's own line to the owner", async () => {
+  const recorder = lineRecorder();
+  const context = contextFor(world(), { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardWith("Theo", "Ayla"), recordOwnWhisper: recorder.recordOwnWhisper });
+  await runStep(askStep, context);
+  assert.deepEqual(recorder.lines, [["Could I take 3 bread from your chest, Ayla?", "Ayla"]]);
+});
+
+test("an ask whose whisper failed is not recorded as a line", async () => {
+  const runtime = world();
+  Object.assign(runtime, { say: async () => ({ status: "failed", error: "chat is closed" }) });
+  const recorder = lineRecorder();
+  await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardWith("Theo", "Ayla"), recordOwnWhisper: recorder.recordOwnWhisper }));
+  assert.deepEqual(recorder.lines, []);
+});
+
+test("the ask is on the board before its whisper goes out, so the owner who hears it at once finds it", async () => {
+  const runtime = world();
+  const chestBoard = boardWith("Theo", "Ayla");
+  let atSay: string | null = null;
+  Object.assign(runtime, { say: async () => { atSay = chestBoard.state("Ayla", "Theo", monotonicNow()); return { status: "succeeded", error: null }; } });
+  await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
+  assert.equal(atSay, "waiting");
+});
+
+test("a whisper that throws (a body that is down) leaves no ask on the board", async () => {
+  const runtime = world();
+  Object.assign(runtime, { say: async () => { throw new Error("[RUNTIME_EXITED] gone"); } });
+  const chestBoard = boardWith("Theo", "Ayla");
+  await assert.rejects(runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard })), /RUNTIME_EXITED/u);
+  assert.equal(chestBoard.ask("Ayla", "Theo"), undefined);
+});
+
+test("the ask keeps the asker's dimension, and an item named twice is asked for once", async () => {
+  const runtime = world();
+  runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+  const chestBoard = boardWith("Theo", "Ayla");
+  const twice = stepSchema.parse({ skill: "ask_chest", owner: "Ayla", op: "take", items: [{ item: "bread", count: 40 }, { item: "bread", count: 50 }], say: "Bread?" });
+  const result = await runStep(twice, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
+  assert.deepEqual(result, { status: "done", detail: 'asked "Ayla" to take 64 bread: no answer yet' });
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.items, [{ item: "bread", count: 64 }]);
+  assert.equal(chestBoard.ask("Ayla", "Theo")?.dimension, "minecraft:the_nether");
+});

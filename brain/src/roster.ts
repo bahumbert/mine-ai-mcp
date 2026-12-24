@@ -35,7 +35,7 @@ export interface RosterDeps {
 /** What every bot of the process shares (`main.ts` builds it once, before the first bot). */
 export interface RosterShared {
   readonly tradeBoard: TradeBoard;
-  /** The chest board: a bot joins it on start (its Agent gets the board too); no leave yet (chest slice Task 10). */
+  /** The chest board: a bot joins it on start (its Agent gets the board too) and leaves it on remove, like the trade board. */
   readonly chestBoard?: ChestBoard;
   /** The village board: a bot joins it on start and leaves it on remove, like the trade board. */
   readonly village: VillageBoard;
@@ -226,12 +226,13 @@ export class BrainRoster {
     return true;
   }
 
-  /** Takes the bot's name off the boards: its open trades and moves end, its lines to everyone are forgotten. */
+  /** Takes the bot's name off the boards: its open trades, moves and chest asks end, its lines to everyone are forgotten. */
   private leaveBoards(entry: Entry): void {
     // A bot of the roster that holds this name now (added while this remove was ending) keeps its place.
     const name = entry.username.toLowerCase();
     if (name === "" || [...this.entries.values()].some((other) => other.username.toLowerCase() === name)) return;
     this.shared.tradeBoard.leave(entry.username);
+    this.shared.chestBoard?.leave(entry.username);
     this.shared.everyone.leave(entry.username);
     this.shared.village.leave(entry.username);
   }

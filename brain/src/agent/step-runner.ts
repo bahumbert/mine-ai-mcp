@@ -94,6 +94,14 @@ function wireShelter(running: NonNullable<Work["running"]>): Pick<SkillContext, 
   };
 }
 
+/** What `ask_chest` needs of the brain: the chest board and where its whisper is recorded. Left out with relations off: no bot could be answered. */
+function chestContext(host: StepRunnerHost): Pick<SkillContext, "chestBoard" | "recordOwnWhisper"> {
+  const { chestBoard } = host.options;
+  if (chestBoard === undefined || host.relations === null) return {};
+  const { recordOwnWhisper } = host.relations;
+  return { chestBoard, ...(recordOwnWhisper !== undefined && { recordOwnWhisper }) };
+}
+
 /**
  * Puts the running step on the body: no action but a memory note is sent once the bot has died during the step, and
  * every action is told to both watches and timed. The returned release clears only what is still this step's: a newer
@@ -337,7 +345,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...(options.chestBoard !== undefined && { chestBoard: options.chestBoard }), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
+      ...chestContext(this.host), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       homeLightStale: () => memory.markHomeLightStale(),

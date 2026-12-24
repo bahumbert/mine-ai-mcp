@@ -15,7 +15,7 @@ test("the fixed values are the ones every character ran on", () => {
     },
     relations: {
       enabled: true, payBackMinutes: 10, startMinutes: 3, helpQuietMinutes: 15, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3,
-      tradeReach: 32, seekReach: 64,
+      tradeReach: 32, seekReach: 64, chestGrantMinutes: 10,
       obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
       score: {
         amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 },
@@ -50,6 +50,9 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ conversation: { gistLines: 200 } }), true);
   assert.equal(ok({ relations: { payBackMinutes: 0 } }), false);
   assert.equal(ok({ relations: { payBackMinutes: 20 } }), true);
+  for (const [minutes, accepted] of [[0, false], [1, true], [60, true], [61, false], [2.5, false]] as const) {
+    assert.equal(ok({ relations: { chestGrantMinutes: minutes } }), accepted, `chestGrantMinutes ${minutes}`);
+  }
   assert.equal(ok({ relations: { helpQuietMinutes: 0 } }), false);
   assert.equal(ok({ relations: { helpQuietMinutes: 1 } }), true);
   assert.equal(ok({ relations: { helpQuietMinutes: 60 } }), true);

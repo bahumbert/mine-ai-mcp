@@ -12,6 +12,8 @@ import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
+import { ChestAsks } from "./chest-asks.ts";
+import type { ChestBoard } from "./chest-board.ts";
 import { resendRefusedTrade, restatedLine, withoutTrade, type CheckedTrade } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
@@ -21,7 +23,7 @@ import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
 import { newRelation } from "./record.ts";
-import { drifted, newScoredRows, scoringOf, withHurt } from "./score.ts";
+import { drifted, newScoredRows, scoringOf, withHurt, withScoreEvent } from "./score.ts";
 import { reachOf } from "./trading.ts";
 import type { ItemCount, Relation, RelationEvent, TradeEvent } from "./types.ts";
 
@@ -54,6 +56,10 @@ export interface AgentRelationsDeps {
   readonly monotonic?: () => number;
   /** The brain's trade board, when the characters of one process trade with each other. */
   readonly board?: TradeBoard;
+  /** The brain's chest board, when the characters of one process ask each other for items out of their chests. */
+  readonly chestBoard?: ChestBoard;
+  /** Records a line a skill whispered to `to` itself, as the agent records its own lines. */
+  readonly recordOwnWhisper?: (text: string, to: string) => void;
   /** Blocks (Manhattan) my talk carries: Localized Chat's range when the server has it, else the staying distance. */
   readonly hearingRange: number;
   /** Whether the player is in the game now (at the agent's last look). */
@@ -67,6 +73,9 @@ export interface AgentRelationsDeps {
 export class AgentRelations {
   readonly book: RelationBook;
   readonly trades: TradeController;
+  /** Its side of the chest board; null when the brain has none. */
+  readonly chests: ChestAsks | null;
+  readonly recordOwnWhisper: AgentRelationsDeps["recordOwnWhisper"];
   /** Note writes run one after the other in the background: the book never waits for the body's queue. */
   private writes: Promise<unknown> = Promise.resolve();
   private looking = false;
@@ -82,6 +91,12 @@ export class AgentRelations {
     this.trades = new TradeController({
       self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => Date.now(),
       takeHandoff: deps.takeHandoff, journal: deps.journal, log, ...(deps.board !== undefined && { board: deps.board }),
+    });
+    this.recordOwnWhisper = deps.recordOwnWhisper;
+    this.chests = deps.chestBoard === undefined ? null : new ChestAsks({
+      self: persona.username, board: deps.chestBoard, runtime: deps.runtime, grantMinutes: persona.settings.relations.chestGrantMinutes,
+      now: () => this.monotonicNow(), isOnline: deps.isOnline, log,
+      score: (partner, kind, why) => this.scoredUpdate(partner, (r) => withScoreEvent(r, { kind, why }, this.now(), this.book.scoring)),
     });
   }
 
@@ -291,7 +306,10 @@ export class AgentRelations {
    */
   look(ownStepYields: ReadonlySet<string>, onStack: ReadonlySet<string>, signal: AbortSignal, ownWork = false): LookAnswer {
     const now = this.monotonicNow();
-    if (!signal.aborted) this.expireOpenRequests();
+    if (!signal.aborted) {
+      this.expireOpenRequests();
+      this.chests?.settle().catch((error: unknown) => this.deps.log(`could not act on my chest asks: ${String(error)}`));
+    }
     if (signal.aborted || !this.trades.busy()) {
       this.trades.forgetSeen();
       return "idle";

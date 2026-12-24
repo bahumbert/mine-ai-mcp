@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { VIEW_PROTECTED_REGIONS } from "#src/actions/view-protected-regions/contract.ts";
 import { readBlockBox } from "./building/read-block-box.ts";
 import { bodyDownIfSupervisor, supervisorFailureOf } from "./body-down.ts";
@@ -16,12 +14,14 @@ import { readEventPages, type RuntimeEvents } from "./runtime-events.ts";
 import { foregroundState } from "./runtime-foreground.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
 import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
-import { callOffFightSchema, craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
+import { craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
 import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 import { ownChests, readChestFacts } from "./chest-facts.ts";
+import { callOffFight, writeChestAccess, type ChestAccess, type SideCallsRuntime } from "./runtime-side-calls.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
+import { newToolClient } from "./runtime-tool-client.ts";
 import { readSurface, type ColumnCorner, type SurfaceReadsRuntime } from "./runtime-surface.ts";
 import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds as CoreCraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool as CoreForegroundTool, ItemCount, PlayerMessage as CorePlayerMessage, PlotRequest, Position, SmeltingKnowledge, SurfaceArea, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
@@ -35,6 +35,7 @@ export { errorCode } from "./runtime-errors.ts";
 export type { HurtBy, RuntimeEvents } from "./runtime-events.ts";
 export type { KnowledgeRead, SeenBlock } from "./runtime-query.ts";
 export type { ProtectedArea } from "./runtime-regions.ts";
+export { newToolClient };
 export { parsePlaceSign, viewBoxSchema, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
 export { signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
 export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
@@ -66,7 +67,7 @@ export interface CraftingNeeds extends CoreCraftingNeeds {
 const UNLOADED_CELL = "unloaded";
 
 /** What a brain needs from one bot. Implemented over MCP ({@link McpBotRuntime}) and by fakes in tests. */
-export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
+export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, SideCallsRuntime {
   setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome>;
   status(): Promise<BotSnapshot>;
   /** The stop the body met (a call threw it), until a call is answered; null while the body runs. */
@@ -143,11 +144,6 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime {
   /** The blocks routes may place as scaffolding (runtime survival policy `navigation.scaffold_blocks`). */
   setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean>;
   /**
-   * Drops the foe mark on a player and ends a running `fight_player` against them (`call_off_fight`, a control action
-   * that runs beside the fight, so it never waits for the body). Throws when the runtime cannot take it.
-   */
-  callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }>;
-  /**
    * The values the runtime's contract lets input `property` of `tool` take (its schema's enum: the liquids `use_bucket`
    * fills); none when the tool or property is unknown or has no enum.
    */
@@ -191,26 +187,6 @@ export const BOX_HALF_HEIGHT = 3;
 
 /** The runtime contract's longest rationale (`rationaleSchema` in src/server/mcp.ts); a longer one fails the whole call. */
 const MAX_RATIONALE = 200;
-
-/**
- * An output-schema validator that accepts every reply. The SDK client builds one AJV validator per listed tool's
- * output schema at `listTools` (`client/index.js:535`, used only by `callTool`, `:108`): ~1.2 GB and 13 s per Client for
- * the runtime's catalog (spec 2026-10-25-memory-per-bot, measured with `.agent/scripts/ops/mcp-tools-mem.ts`). The
- * server already checks each output against its schema (`McpServer.validateToolOutput`, `sdk/dist/esm/server/mcp.js:132,185`)
- * and the brain reads every reply through its own zod schemas (`callOnce` and each method's schema). The SDK's other
- * check, a tool with an output schema answering without structured content, does not use the validator and stays.
- * `src/server/mcp-client-options.ts` holds the same three lines for `src/` (the brain imports nothing from there).
- */
-const ACCEPT_ANY_OUTPUT: jsonSchemaValidator = {
-  getValidator<T>(): JsonSchemaValidator<T> {
-    return (input) => ({ valid: true, data: input as T, errorMessage: undefined });
-  },
-};
-
-/** The MCP client every brain connection uses (a first connection and each reconnect): no output-schema validators. */
-export function newToolClient(clientName: string): Client {
-  return new Client({ name: clientName, version: "0.1.0" }, { jsonSchemaValidator: ACCEPT_ANY_OUTPUT });
-}
 
 /** {@link BotRuntime} over one mine-ai-mcp host's Streamable HTTP endpoint (ADR-002: one MCP connection per bot). */
 /** The part of the MCP client the runtime client uses; tests give a fake. */
@@ -326,12 +302,6 @@ export class McpBotRuntime implements BotRuntime {
     };
   }
 
-  async callOffFight(player: string): Promise<{ readonly wasMarked: boolean; readonly fightEnded: boolean }> {
-    const { result } = callOffFightSchema.parse(await this.call("call_off_fight", { player }, `Call off the fight with ${player}.`));
-    if (result.status !== "succeeded") throw new Error(result.error ?? `call_off_fight ${result.status}`);
-    return { wasMarked: result.wasMarked, fightEnded: result.fightEnded };
-  }
-
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
     const { result } = smeltingRecipesSchema.parse(await this.call("view_smelting_recipes", { items: [...items] }, "Work out what a furnace can make."));
     const smelting = result.smelting;
@@ -436,6 +406,8 @@ export class McpBotRuntime implements BotRuntime {
     const row = sql === null ? undefined : (await this.queryBotData(sql))[0];
     return row === undefined ? null : { x: Number(row[0]), z: Number(row[1]) };
   }
+  readonly callOffFight = (player: string) => callOffFight((name, args, why) => this.call(name, args, why), player);
+  readonly chestAccess = (access: ChestAccess) => writeChestAccess((name, args, why) => this.call(name, args, why), access);
   readonly foods = createFoodsReader((name, args, why) => this.call(name, args, why));
   readonly mobWhereabouts = (mobs: readonly string[]) => readMobWhereabouts((name, args, why) => this.call(name, args, why), mobs);
   readonly nameFacts = (names: readonly string[]) => readNameFacts((name, args, why) => this.call(name, args, why), names);

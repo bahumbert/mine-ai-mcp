@@ -4,6 +4,7 @@ import { type KnowledgeRead } from "./runtime-client.ts";
 import type { SurfaceArea } from "./runtime-types.ts";
 import { fakeSurface } from "./test-support/fake-surface.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
+import type { ChestAccess } from "./runtime-side-calls.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, HurtBy, ItemCount, PlayerMessage, PlotRequest, Position, RuntimeEvents, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading, SignClaimFact } from "./runtime-client.ts";
 import { bareDimension } from "./land/plots.ts";
 import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, villageOwnNameRefusal, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
@@ -337,6 +338,20 @@ export class FakeRuntime implements BotRuntime {
     if (this.callOffHangs) await new Promise<never>(() => undefined);
     if (this.callOffFails !== null) throw new Error(this.callOffFails);
     return this.callOffAnswers.shift() ?? { wasMarked: false, fightEnded: false };
+  }
+
+  /** Every `chestAccess` call, in order (the ones that throw too). */
+  readonly chestAccesses: ChestAccess[] = [];
+  /** `chestAccess` throws these, one a call, as the client does when the runtime is down; none left: it answers. */
+  readonly chestAccessFails: string[] = [];
+  /** `chestAccess` answers `failed` with this error while set (a refusal the runtime returns). */
+  chestAccessRefusal: string | null = null;
+
+  async chestAccess(access: ChestAccess): Promise<{ readonly status: "succeeded" | "failed"; readonly error: string | null }> {
+    this.chestAccesses.push(access);
+    const thrown = this.chestAccessFails.shift();
+    if (thrown !== undefined) throw new Error(thrown);
+    return this.chestAccessRefusal === null ? { status: "succeeded", error: null } : { status: "failed", error: this.chestAccessRefusal };
   }
 
   /** The `fight` evidence a successful `fight_player` settles with (`src/actions/fight-player/contract.ts` `fightEvidenceSchema`); none: a bare success. */

@@ -16,7 +16,7 @@ function board(): ChestBoard {
 }
 
 function askOf(chestBoard: ChestBoard, owner: string, asker: string, now = t0): void {
-  chestBoard.post({ owner, asker, items: bread, say: "could I take 3 bread from your chest?", postedAt: now });
+  chestBoard.post({ owner, asker, items: bread, say: "could I take 3 bread from your chest?", postedAt: now, dimension: "minecraft:overworld" });
 }
 
 test("a new board knows no bot to ask and holds no ask; a joined name is a bot whatever its case", () => {
@@ -85,4 +85,89 @@ test("a report is kept for its owner, oldest first, and no other owner sees it",
   chestBoard.report("Ayla", second);
   assert.deepEqual(chestBoard.reportsOf("Ayla"), [first, second]);
   assert.deepEqual(chestBoard.reportsOf("Finn"), []);
+});
+
+const GRANT_MS = 10 * MINUTE_MS;
+
+/** Ayla lends Theo (or `asker`) 3 bread at `t0 + 1`. */
+function lentBoard(asker = "Theo"): ChestBoard {
+  const chestBoard = board();
+  chestBoard.join("Ayla");
+  chestBoard.join(asker);
+  askOf(chestBoard, "Ayla", asker);
+  assert.equal(chestBoard.answer("Ayla", asker, { lend: "yes", places: [door] }, t0 + 1), true);
+  return chestBoard;
+}
+
+test("a yes opens a loan for the grant's minutes, a no opens none", () => {
+  const chestBoard = lentBoard();
+  const loan = chestBoard.loan("ayla", "THEO", t0 + 2, GRANT_MS);
+  assert.deepEqual(loan?.ask.items, bread);
+  assert.equal(loan?.lentAt, t0 + 1);
+  assert.ok(chestBoard.loan("Ayla", "Theo", t0 + 1 + GRANT_MS - 1, GRANT_MS) !== undefined, "one millisecond short is still open");
+  assert.equal(chestBoard.loan("Ayla", "Theo", t0 + 1 + GRANT_MS, GRANT_MS), undefined, "open for the grant's minutes, not after");
+  assert.deepEqual(chestBoard.loansTo("Theo"), [loan]);
+  assert.deepEqual(chestBoard.loansTo("Ayla"), []);
+  const refused = board();
+  askOf(refused, "Ayla", "Theo");
+  refused.answer("Ayla", "Theo", { lend: "no" }, t0 + 1);
+  assert.equal(refused.loan("Ayla", "Theo", t0 + 2, GRANT_MS), undefined);
+  assert.deepEqual(refused.loansTo("Theo"), []);
+  // The asks of one asker, whatever the case of its name: not those another bot made of it.
+  askOf(refused, "Finn", "Theo");
+  askOf(refused, "Theo", "Ayla");
+  assert.deepEqual(refused.asksBy("theo").map((ask) => ask.owner), ["Ayla", "Finn"]);
+});
+
+test("an owner's stop ends the loan for its prompt and the asker's state, and leaves it for the asker to revoke", () => {
+  const chestBoard = lentBoard();
+  assert.equal(chestBoard.stop("Ayla", "Theo"), true);
+  assert.equal(chestBoard.loan("Ayla", "Theo", t0 + 2, GRANT_MS), undefined);
+  assert.equal(chestBoard.state("Ayla", "Theo", t0 + 2), null, "a taken-back yes is no longer lent");
+  assert.equal(chestBoard.loansTo("Theo")[0]?.stopped, true);
+  assert.equal(chestBoard.stop("Ayla", "Theo"), false, "a second stop finds no open loan");
+  assert.equal(chestBoard.stop("Ayla", "Finn"), false);
+  const askedAgain = lentBoard();
+  askOf(askedAgain, "Ayla", "Theo", t0 + 5);
+  askedAgain.stop("Ayla", "Theo");
+  assert.equal(askedAgain.state("Ayla", "Theo", t0 + 6), "waiting", "a newer ask of the same pair stays");
+});
+
+test("ending a loan clears its yes, and a loan a newer yes replaced ends nothing", () => {
+  const chestBoard = lentBoard();
+  const first = chestBoard.loansTo("Theo")[0]!;
+  chestBoard.endLoan(first);
+  assert.deepEqual(chestBoard.loansTo("Theo"), []);
+  assert.equal(chestBoard.ask("Ayla", "Theo"), undefined);
+  assert.equal(chestBoard.state("Ayla", "Theo", t0 + 2), null);
+  askOf(chestBoard, "Ayla", "Theo", t0 + 5);
+  chestBoard.answer("Ayla", "Theo", { lend: "yes", places: [] }, t0 + 6);
+  chestBoard.endLoan(first);
+  assert.equal(chestBoard.loansTo("Theo").length, 1, "the newer loan stays");
+  assert.equal(chestBoard.state("Ayla", "Theo", t0 + 7), "lent");
+});
+
+test("an owner who leaves the brain cannot answer, its unanswered asks are marked for the asker, and a loan it made runs on", () => {
+  const chestBoard = lentBoard("Finn");
+  chestBoard.join("Theo");
+  askOf(chestBoard, "Ayla", "Theo");
+  chestBoard.leave("Ayla");
+  assert.equal(chestBoard.isLocal("Ayla"), false);
+  assert.equal(chestBoard.pending("Ayla", "Theo", t0 + 2), undefined);
+  assert.equal(chestBoard.answer("Ayla", "Theo", { lend: "no" }, t0 + 2), false);
+  assert.equal(chestBoard.state("Ayla", "Theo", t0 + 2), null, "nothing to wait for");
+  assert.equal(chestBoard.ask("Ayla", "Theo")?.ownerLeft, true, "the asker is told by this mark");
+  assert.equal(chestBoard.loansTo("Finn").length, 1, "a yes already given stays");
+});
+
+test("an asker who leaves the brain has its asks and loans dropped, the others' stay", () => {
+  const chestBoard = lentBoard("Theo");
+  chestBoard.join("Finn");
+  askOf(chestBoard, "Finn", "Theo");
+  askOf(chestBoard, "Ayla", "Finn");
+  chestBoard.leave("Theo");
+  assert.equal(chestBoard.isLocal("Theo"), false);
+  assert.deepEqual(chestBoard.asksBy("Theo"), []);
+  assert.deepEqual(chestBoard.loansTo("Theo"), []);
+  assert.equal(chestBoard.state("Ayla", "Finn", t0 + 2), "waiting");
 });

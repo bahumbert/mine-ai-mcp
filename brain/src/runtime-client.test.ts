@@ -5,6 +5,7 @@ import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamable
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { CHEST_GRANTS_CAPABILITY, parseChestAccessRequest } from "#src/actions/chest-access/contract.ts";
 import { viewProtectedRegionsResultSchema } from "#src/actions/view-protected-regions/contract.ts";
 import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
 import { conditionLine } from "./condition.ts";
@@ -246,6 +247,40 @@ test("callOffFight calls call_off_fight with the player and reads wasMarked and 
   assert.equal(sent[0]?.arguments?.player, "Tom");
   await assert.rejects(runtime.callOffFight("Tom"), /\[ACTION_FAILED\] the fight registry is gone/u);
   await assert.rejects(runtime.callOffFight("Tom"), /call_off_fight cancelled/u);
+});
+
+test("chestAccess sends a grant or a revoke in the tool's own shape and reads its status and error", async () => {
+  const answers: unknown[] = [
+    { result: { status: "succeeded" } },
+    { result: { status: "failed", error: "[ACTION_FAILED] nothing to revoke" } },
+  ];
+  const sent: { name: string; arguments?: Record<string, unknown> }[] = [];
+  const client: ToolClient = {
+    callTool: async (input) => {
+      sent.push(input);
+      return { structuredContent: { response: { format: "json", data: answers.shift() } } };
+    }, close: async () => {},
+  };
+  const runtime = runtimeOver(client);
+  assert.deepEqual(await runtime.chestAccess({ operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 }), { status: "succeeded", error: null });
+  assert.deepEqual(await runtime.chestAccess({ operation: "revoke", owner: "Theo" }), { status: "failed", error: "[ACTION_FAILED] nothing to revoke" });
+  const [grant, revoke] = sent.map(({ name, arguments: args }) => {
+    const { rationale: _rationale, response_format: _format, ...input } = args!;
+    return { name, input };
+  });
+  assert.deepEqual(grant, { name: "chest_access", input: { operation: "grant", owner: "Theo", kind: "take", items: [{ item_name: "bread", count: 3 }], minutes: 10 } });
+  assert.deepEqual(revoke, { name: "chest_access", input: { operation: "revoke", owner: "Theo" } });
+  for (const { input } of [grant!, revoke!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
+});
+
+test("the brain's MCP client declares the chest-grants capability, so chest_access is served to it", async (t) => {
+  const server = new Server({ name: "capability-server", version: "1" }, { capabilities: {} });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = newToolClient("capability-test");
+  t.after(() => client.close());
+  await client.connect(clientTransport);
+  assert.ok(server.getClientCapabilities()?.experimental?.[CHEST_GRANTS_CAPABILITY] !== undefined);
 });
 
 test("peerRegions calls view_protected_regions with a floored center, the radius and peers_only, and maps its rows", async () => {

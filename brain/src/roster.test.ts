@@ -181,6 +181,19 @@ test("bots prepared before they start count as each other's others, the trade bo
   assert.ok(h.lines.some((line) => line.includes("started Vex (+1.0s after the previous")), "the next start is logged with its gap");
 }));
 
+test("a removed bot leaves the chest board: no bot can ask it, and an ask made to it is ended for its asker", onClock(async (clock, scope) => {
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  const h = harness(clock, scope, { chestBoard });
+  await add(h, "Ayla");
+  await add(h, "Vex");
+  chestBoard.post({ owner: "Ayla", asker: "Vex", items: [{ item: "bread", count: 1 }], say: "Bread?", postedAt: monotonicNow(), dimension: "minecraft:overworld" });
+  assert.equal(await clock.settle(h.roster.remove("Ayla"), 10_000), true);
+  assert.equal(chestBoard.isLocal("Ayla"), false);
+  assert.equal(chestBoard.pending("Ayla", "Vex", monotonicNow()), undefined);
+  assert.equal(chestBoard.state("Ayla", "Vex", monotonicNow()), null);
+  await clockUntil(clock, () => h.lines.some((line) => line.includes("Ayla left the game: my ask")));
+}));
+
 test("five bots added and one removed: the removed one is on no list and its runtime is closed; the other four still answer a line", onClock(async (clock, scope) => {
   const h = harness(clock, scope);
   const ids = ["Ayla", "Vex", "Brea", "Finn", "Mira"];

@@ -235,7 +235,7 @@ test("conversation settings default", () => {
 test("relations settings default", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {
-    enabled: true, payBackMinutes: 10, startMinutes: 3, helpQuietMinutes: 15, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64,
+    enabled: true, payBackMinutes: 10, startMinutes: 3, helpQuietMinutes: 15, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64, chestGrantMinutes: 10,
     obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
     temperament: { firstImpression: 0, sensitivity: 1, forgiveness: 5 },
     score: {
@@ -362,7 +362,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 61);
+  assert.equal(paths.length, 62);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {

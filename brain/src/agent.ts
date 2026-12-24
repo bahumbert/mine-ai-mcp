@@ -50,7 +50,7 @@ import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
 import { newWork, type Work } from "./agent/work.ts";
 import { DEFAULT_POLL_MS, STARTUP_RETRY_MS } from "./agent/loop-limits.ts";
-import { annotateLine, rememberLine } from "./agent/chat-history.ts";
+import { annotateLine, rememberLine, rememberOwnLine } from "./agent/chat-history.ts";
 import { endTalkNow } from "./agent/end-talk.ts";
 import { createVillage, type VillageController } from "./village/controller.ts";
 
@@ -657,8 +657,7 @@ export class Agent {
   /** `since`: when the message being answered was heard (thinking time counts as typing time). Resolves once the line is sent; rejects (after logging) when the runtime threw. A refusal the runtime reports without throwing still resolves (`Body.say` only logs it). */
   private speak(text: string, since = monotonicNow(), to?: readonly string[], whisperTo: string | null = null, shout = false): Promise<void> {
     if (text.trim() === "") return Promise.resolve();
-    const said = rememberLine(this.history, this.options.persona.username, text);
-    if (to !== undefined) annotateLine(this.history, said, to);
+    rememberOwnLine(this.history, this.options.persona.username, text, to);
     this.village?.told([...(to ?? []), ...(whisperTo === null ? [] : [whisperTo])]);
     const sent = this.body.say(text, since, whisperTo ?? undefined, shout);
     sent.catch((error: unknown) => this.options.log(`say failed: ${String(error)}`));

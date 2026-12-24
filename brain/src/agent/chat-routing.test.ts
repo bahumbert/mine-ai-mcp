@@ -13,7 +13,10 @@ import { chatPenLine, decideChat } from "./chat-routing.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil } from "./agent-fixtures.test.ts";
+import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, talkOptions } from "./agent-fixtures.test.ts";
+import { ChestBoard } from "../relations/chest-board.ts";
+import { requestLines } from "../relations/requests.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { callOffFightOnStop } from "./chat-routing.ts";
 
 /** The objective rows that put an order on top (taken), typed so their text and requester read as fields. */
@@ -921,3 +924,217 @@ test("a stop during the pen wait is no lost race: nothing is logged (plan 2026-1
   assert.deepEqual(logs, []);
   assert.equal(clock.pendingGlobalTimers(), 0, "the stop leaves no bound timer");
 });
+
+// Chest asks (spec 2026-12-23-collab-s2a-chests D4): a bot's whisper with a pending ask, through takeMessage and decideHeard.
+const chestAt = (x: number, item: string, count: number) => ({ x, y: 64, z: 1, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item, count }] });
+const askWhisper = { username: "Theo", channel: "whisper" as const, message: "could you help me out?", addressed: false };
+const lendReply = (lend: "yes" | "no" | "stop", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "All right.", route: "talk", request: "", lend, ...extra });
+
+/** Ayla with 10 bread and 5 dirt in two chests of hers, Theo and Vex beside her; `ask`: Theo has asked her for 3 bread. */
+function chestOwner(scope: Parameters<typeof agentFor>[0], ask = true) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 3, y: 64, z: 0 } }, { username: "Vex", position: { x: 4, y: 64, z: 0 } }], inventory: [{ name: "oak_log", count: 10 }] };
+  runtime.containers = [chestAt(1, "bread", 10), chestAt(2, "dirt", 5)];
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  chestBoard.join("Theo");
+  if (ask) chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "Could I have 3 bread?", postedAt: monotonicNow(), dimension: "overworld" });
+  const lines: string[] = [];
+  // random 0.999: no conversation is ever opened by chance, which would spend a scripted reply.
+  const made = journaledAgent(scope, runtime, {}, talkOptions({ otherAgents: others("Theo", "Vex"), chestBoard, log: (line) => lines.push(line), random: () => 0.999 }));
+  return { ...made, runtime, chestBoard, lines };
+}
+
+test("a whisper naming nobody from a bot with a pending ask is heard, and a yes answers with the chests that hold the item", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, agent } = chestOwner(scope);
+  chat.reply(lendReply("yes"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [{ x: 1, y: 64, z: 1 }] });
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /"Theo" asks you for 3 bread; your chests hold 10 bread\./u);
+  assert.equal(agent["talks"]?.isMember("Theo"), false, "the whisper joins no conversation");
+  await clockUntil(clock, () => runtime.said.length === 1);
+  assert.deepEqual(spokenTo(runtime), ["Theo"]);
+}));
+
+test("an owner in a talk with a third bot still hears the ask, and the talk stays as it was", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, agent } = chestOwner(scope);
+  // The answer to Theo says goodbye: it must not end the talk with Vex, of which it is no line.
+  chat.reply({ spoken_to: ["Ayla"], say: "Hi Vex.", route: "talk", request: "" }, lendReply("no", { close: true }));
+  runtime.inbox.push({ username: "Vex", channel: "chat", message: "Ayla, hello", addressed: true, distance: 3 });
+  await clockUntil(clock, () => runtime.said.length === 1);
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 2);
+  assert.equal(agent["talks"]?.isMember("Vex"), true);
+  assert.equal(agent["talks"]?.isMember("Theo"), false);
+}));
+
+test("a whisper naming nobody from a bot with no pending ask, and its public line, are not heard", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope, false);
+  runtime.inbox.push(askWhisper);
+  await clock.advance(5_000);
+  assert.equal(chat.requests.length, 0);
+  chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "Bread?", postedAt: monotonicNow(), dimension: "overworld" });
+  runtime.inbox.push({ ...askWhisper, channel: "chat", distance: 3 });
+  await clock.advance(5_000);
+  assert.equal(chat.requests.length, 0, "a public line naming nobody is not the ask's whisper");
+  assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "waiting");
+}));
+
+test("a reply with lend drops a give order and a trade of the same line, and says so in the log", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, action, lines, events, agent } = chestOwner(scope);
+  const trade = { action: "propose", give: [{ item: "oak_log", count: 5 }], get: [{ item: "bread", count: 3 }], first: "me" };
+  chat.reply(lendReply("yes", { route: "act", request: "give Theo 3 bread", trade }));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent" && runtime.said.length === 1);
+  await clock.advance(5_000);
+  assert.deepEqual(takenOrders(events), []);
+  assert.equal(action.requests.length, 0, "no work call, so nothing is given");
+  assert.deepEqual(agent["relations"]?.book.get("Theo")?.trades ?? [], []);
+  assert.equal(lines.filter((line) => line.includes("answers Theo's chest ask (lend yes)")).length, 1);
+}));
+
+test("a reply sent again after a refused trade loses its order to its lend like a first one", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, events, lines } = chestOwner(scope);
+  // Refused (I hold 10 oak_log, not 50), so the line is asked again; the second reply lends and orders.
+  const tooMuch = { action: "propose", give: [{ item: "oak_log", count: 50 }], get: [{ item: "bread", count: 3 }], first: "me" };
+  chat.reply({ spoken_to: ["Ayla"], say: "A trade?", route: "talk", request: "", trade: tooMuch }, lendReply("yes", { route: "act", request: "give Theo 3 bread" }));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent" && runtime.said.length === 1);
+  await clock.advance(5_000);
+  assert.deepEqual(takenOrders(events), []);
+  assert.equal(lines.filter((line) => line.includes("answers Theo's chest ask (lend yes)")).length, 1);
+}));
+
+test("a yes beside a trade the checks would refuse is not asked again, so it is not lost", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope);
+  const tooMuch = { action: "propose", give: [{ item: "oak_log", count: 50 }], get: [{ item: "bread", count: 3 }], first: "me" };
+  // The second reply is what a send-back would get: it says nothing of lending.
+  chat.reply(lendReply("yes", { trade: tooMuch }), { spoken_to: ["Ayla"], say: "Then no trade.", route: "talk", request: "" });
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => runtime.said.length === 1);
+  assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "lent");
+  assert.equal(chat.requests.length, 1, "the trade is dropped before the checks, so nothing is sent back");
+}));
+
+test("a whisper of the asker that names me joins a conversation", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, agent } = chestOwner(scope);
+  chat.reply(lendReply("no"));
+  runtime.inbox.push({ ...askWhisper, message: "Ayla, could you help me out?", addressed: true });
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
+  assert.equal(agent["talks"]?.isMember("Theo"), true);
+}));
+
+test("the answer to an asker already in the talk is a line of it", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, agent } = chestOwner(scope);
+  chat.reply({ spoken_to: ["Ayla"], say: "Hi Theo.", route: "talk", request: "" }, lendReply("no", { close: true }));
+  runtime.inbox.push({ username: "Theo", channel: "chat", message: "Ayla, hello", addressed: true, distance: 3 });
+  await clockUntil(clock, () => runtime.said.length === 1);
+  assert.equal(agent["talks"]?.isMember("Theo"), true);
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 2);
+  assert.equal(agent["talks"]?.isMember("Theo"), false, "its goodbye ends the talk");
+}));
+
+test("an ask replaced while the reply is being made is not answered by it", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  chat.reply(lendReply("yes"));
+  const release = chat.hold();
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chat.requests.length === 1);
+  chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "dirt", count: 1 }], say: "Or some dirt?", postedAt: monotonicNow(), dimension: "overworld" });
+  release();
+  await clockUntil(clock, () => lines.some((line) => line.includes("chest ask is gone")));
+  assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "waiting");
+  assert.deepEqual(chestBoard.loansTo("Theo"), []);
+}));
+
+test("the chests counted and lent are those of the asker's dimension", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope, false);
+  runtime.containers = [chestAt(1, "bread", 10), { ...chestAt(3, "bread", 4), dimension: "the_nether" }];
+  chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 3 }], say: "Bread?", postedAt: monotonicNow(), dimension: "the_nether" });
+  chat.reply(lendReply("yes"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [{ x: 3, y: 64, z: 1 }] });
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /your chests hold 4 bread\./u);
+}));
+
+test("a line whose chests cannot be read while the body is away waits for it", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  await clockUntil(clock, () => lines.some((line) => line.startsWith("listening as")));
+  const read = runtime.knownContainers.bind(runtime);
+  let away = true;
+  runtime.knownContainers = async (...args) => {
+    if (away) { away = false; throw new Error("[BODY_RESTARTED] the body was restarted"); }
+    return read(...args);
+  };
+  chat.reply(lendReply("yes"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent", 60_000);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /your chests hold 10 bread\./u);
+}));
+
+test("while the grant is open the owner's prompt names it, and a stop takes it back", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope);
+  chat.reply(lendReply("yes"), lendReply("stop"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent" && runtime.said.length === 1);
+  runtime.inbox.push({ ...askWhisper, message: "thanks Ayla", addressed: true });
+  await clockUntil(clock, () => chestBoard.loansTo("Theo")[0]?.stopped === true);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /You lent "Theo" 3 bread/u);
+  assert.equal(chestBoard.loan("Ayla", "Theo", monotonicNow(), 600_000), undefined);
+}));
+
+test("a chest ask is no request of mine: two open requests to the asker are untouched by its answer", onClock(async (clock, scope) => {
+  const { runtime, chat, chestBoard, agent, lines } = chestOwner(scope);
+  const relations = agent["relations"]!;
+  // Only once it listens: the startup recall replaces the book's records.
+  await clockUntil(clock, () => lines.some((line) => line.startsWith("listening as")));
+  relations.asked(["Theo"], "oak logs", null, runtime.snapshot);
+  relations.asked(["Theo"], "a torch", null, runtime.snapshot);
+  await clockUntil(clock, () => relations.book.get("Theo")?.requests.length === 2);
+  chat.reply(lendReply("no"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
+  assert.deepEqual(relations.book.get("Theo")?.requests.map((q) => q.what), ["oak logs", "a torch"]);
+  assert.doesNotMatch(requestLines(relations.book.get("Theo")!, "Theo", Date.now()).join("\n"), /bread/u);
+}));
+
+test("with relations off an ask step asks nobody: no bot could be answered", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Theo", position: { x: 3, y: 64, z: 0 } }] };
+  runtime.claims = [{ owner: "Theo", kind: "area", pending: false, dimension: "overworld", min: { x: 0, y: 60, z: 0 }, max: { x: 10, y: 70, z: 10 }, sign: { x: 0, y: 64, z: 0 }, lines: ["Theo's shop"] }];
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  chestBoard.join("Theo");
+  const persona = testPersona();
+  const settings = { ...persona.settings, relations: { ...persona.settings.relations, enabled: false } };
+  const { chat, action } = journaledAgent(scope, runtime, { settings }, { otherAgents: others("Theo"), chestBoard });
+  chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "ask Theo for 3 bread" });
+  action.reply({ step: { skill: "ask_chest", owner: "Theo", op: "take", items: [{ item: "bread", count: 3 }], say: "Could I have 3 bread, Theo?" } }, { done: "could not ask" });
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "ask Theo for 3 bread", addressed: false });
+  await clockUntil(clock, () => action.requests.length === 2, 60_000);
+  assert.match(action.requests[1]?.[1]?.content ?? "", /is not a bot you can ask/u);
+  assert.equal(chestBoard.ask("Theo", "Ayla"), undefined);
+}));
+
+test("an ask step whispers the owner, keeps the line in the asker's own history, and writes the grant after the owner's yes", onClock(async (clock, scope) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Theo", position: { x: 3, y: 64, z: 0 } }] };
+  runtime.claims = [{ owner: "Theo", kind: "area", pending: false, dimension: "overworld", min: { x: 0, y: 60, z: 0 }, max: { x: 10, y: 70, z: 10 }, sign: { x: 0, y: 64, z: 0 }, lines: ["Theo's shop"] }];
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: 2 });
+  chestBoard.join("Ayla");
+  chestBoard.join("Theo");
+  const { chat, action } = journaledAgent(scope, runtime, {}, { otherAgents: others("Theo"), chestBoard });
+  chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "ask Theo for 3 bread" }, { spoken_to: ["Ayla"], say: "Waiting on Theo.", route: "talk", request: "" });
+  action.reply({ step: { skill: "ask_chest", owner: "Theo", op: "take", items: [{ item: "bread", count: 3 }], say: "Could I have 3 bread, Theo?" } }, { done: "asked Theo" });
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "ask Theo for 3 bread", addressed: false });
+  await clockUntil(clock, () => chestBoard.state("Theo", "Ayla", monotonicNow()) === "waiting", 60_000);
+  chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, monotonicNow());
+  await clockUntil(clock, () => runtime.chestAccesses.length === 1);
+  assert.deepEqual(runtime.chestAccesses[0], { operation: "grant", owner: "Theo", items: [{ item: "bread", count: 3 }], minutes: 10 });
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "how is it going?", addressed: false });
+  await clockUntil(clock, () => chat.requests.length === 2, 60_000);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /Could I have 3 bread, Theo\?/u);
+}));
