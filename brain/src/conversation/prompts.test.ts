@@ -95,6 +95,19 @@ test("the block with a trade intent adds one line after the opener line; without
   assert.equal(conversationBlock(facts({})), plain);
 });
 
+test("a trade intent with nothing to offer has no offer clause in the opening or the block; with one item it has", () => {
+  const input: OpeningInput = { persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 7, lastTalk: null }], activity: "trading", lately: [], lastFailed: null, calling: false };
+  const opening = (offer: { item: string; count: number }[]): string => describeOpening({ ...input, intent: { kind: "trade", want: ["iron_ingot"], offer } }).split("\n").at(-1)!;
+  const block = (offer: { item: string; count: number }[]): string => conversationBlock(facts({ intent: { kind: "trade", partner: "Theo", want: ["iron_ingot"], offer } })).split("\n")[3]!;
+  const bread = [{ item: "bread", count: 1 }];
+  assert.deepEqual([opening([]), opening(bread), block([]), block(bread)], [
+    "You came to trade: ask for iron_ingot; say what you would give.",
+    "You came to trade: ask for iron_ingot, offer some of 1 bread; say what you would give.",
+    "- You came to trade: ask Theo for iron_ingot now; say what you would give.",
+    "- You came to trade: ask Theo for iron_ingot now, offer some of 1 bread; say what you would give.",
+  ]);
+});
+
 test("the gist prompt marks what was known as already counted and asks for this conversation's nudge only", () => {
   const input = { persona: testPersona(), others: ["Theo"], topic: "iron", lines: [], relations: [{ name: "Theo", block: "You and Theo: Lately -5 insulted." }] };
   assert.match(describeGist(input), /before this conversation \(already counted in how you feel; do not count it again\):\nYou and Theo: Lately -5/u);

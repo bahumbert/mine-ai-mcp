@@ -42,7 +42,7 @@ export function createRelations(host: TalkSetupHost): AgentRelations | null {
     hearingRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     isOnline: (name) => state.onlineNames.some((online) => online.toLowerCase() === name.toLowerCase()),
     waitingFrom: (name) => host.inbox.hasFrom(name),
-    lacks: (inventory) => describeLacks(topWork(host.stack)?.wanted ?? [], inventory ?? state.lastLook?.inventory ?? []),
+    lacks: (inventory) => describeLacks([...(topWork(host.stack)?.wanted.keys() ?? [])], inventory ?? state.lastLook?.inventory ?? []),
     journal: (event) => options.journal?.(event), log: (line) => options.log(line),
     ...(options.tradeBoard !== undefined && { board: options.tradeBoard }),
     ...(options.obeyRandom !== undefined && { obeyRandom: options.obeyRandom }),

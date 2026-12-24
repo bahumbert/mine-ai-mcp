@@ -56,38 +56,43 @@ export function wantedItems(objective: string, needs: readonly string[]): string
   return found.length > 0 ? found : [...needs];
 }
 
-/** Up to five of the biggest carried stacks that are not what the bot asks for. */
-export function offerFrom(inventory: Inventory, want: readonly string[]): ItemCount[] {
+/**
+ * Up to five of the biggest carried stacks that are neither what the bot asks for (`wanted`) nor in a house's bill: the
+ * bill's items stay in the bags for the house. The needs' counts and the bill are the bot's own state, the same with any
+ * partner, a player too (only the chat mod's bot, `localizedChat`, keeps none).
+ */
+export function offerFor(inventory: Inventory, wanted: readonly string[], bill: readonly string[] = []): ItemCount[] {
   return inventory
-    .filter((stack) => stack.count > 0 && !want.includes(stack.name))
+    .filter((stack) => stack.count > 0 && !wanted.includes(stack.name) && !bill.includes(stack.name))
     .sort((a, b) => b.count - a.count)
     .slice(0, MAX_OFFER_STACKS)
     .map((stack) => ({ item: stack.name, count: stack.count }));
 }
 
-/** The items the bot could not get, for a few minutes. */
+/** The items the bot could not get, each with the count it wants to carry, for a few minutes. */
 class Needs {
-  private items: readonly string[] = [];
+  private items: readonly ItemCount[] = [];
   private at = 0;
 
-  set(items: readonly string[], now: number): void {
+  set(items: readonly ItemCount[], now: number): void {
     this.items = [...items];
     this.at = now;
   }
 
+  /** The items still wanted: fewer carried than the count needed. */
   current(now: number, inventory: Inventory): string[] {
     if (now - this.at > ASK_MEMORY_MS) this.items = [];
-    this.items = this.items.filter((item) => carriedOf(inventory, item) === 0);
-    return this.items.slice(0, MAX_NEEDS);
+    this.items = this.items.filter((need) => carriedOf(inventory, need.item) < need.count);
+    return this.items.slice(0, MAX_NEEDS).map((need) => need.item);
   }
 
-  /** The same items are set now (a failed objective that wants what is already needed brings nothing new). */
-  sameAs(items: readonly string[]): boolean {
-    return items.length === this.items.length && items.every((item) => this.items.includes(item));
+  /** The same items are set now, by name (a count that changes is the same need: a failed objective that wants what is already needed brings nothing new). */
+  sameAs(items: readonly ItemCount[]): boolean {
+    return items.length === this.items.length && items.every((need) => this.items.some((mine) => mine.item === need.item));
   }
 
   drop(item: string): void {
-    this.items = this.items.filter((kept) => kept !== item);
+    this.items = this.items.filter((kept) => kept.item !== item);
   }
 }
 
@@ -130,9 +135,12 @@ export class TradeAsks {
   private fastFailures: number[] = [];
   private pausedUntil = -Infinity;
 
-  /** An own objective failed: the items it was out to get and does not carry are what it could trade for; a different need ends the pause. */
-  failed(wanted: Iterable<string>, inventory: Inventory, now: number): void {
-    const missing = [...wanted].filter((item) => stackSizeOf(item) !== null && carriedOf(inventory, item) === 0);
+  /**
+   * An own objective failed: the items it was out to get, with the count each wanted to carry (`wanted`: item -> count),
+   * that the bot carries fewer of, are what it could trade for; a different need ends the pause.
+   */
+  failed(wanted: ReadonlyMap<string, number>, inventory: Inventory, now: number): void {
+    const missing = [...wanted].filter(([item]) => stackSizeOf(item) !== null).map(([item, count]) => ({ item, count })).filter((need) => carriedOf(inventory, need.item) < need.count);
     if (missing.length === 0) return;
     if (!this.needs.sameAs(missing)) this.resume();
     this.needs.set(missing, now);
@@ -255,16 +263,27 @@ export function withoutRefusedTrading(available: readonly Activity[], partners: 
   return hopeless ? available.filter((activity) => activity !== "trading") : [...available];
 }
 
-/** The goal tier's trade-needs fact: what is needed, the partners not yet refused for it, and what can be offered. */
-export function tradeNeedsFacts(needs: readonly string[], partners: readonly string[], asks: TradeAsks, inventory: Inventory, now: number): { items: string[]; partners: string[]; offer: ItemCount[] } {
-  return { items: [...needs], partners: partners.filter((partner) => !asks.refused.isRefused(partner, needs, now)), offer: offerFrom(inventory, needs) };
+/** The goal tier's trade-needs fact: what is needed, the partners not yet refused for it, and what can be offered (not the house's `bill`). */
+export function tradeNeedsFacts(needs: readonly string[], partners: readonly string[], asks: TradeAsks, inventory: Inventory, now: number, bill: readonly string[] = []): { items: string[]; partners: string[]; offer: ItemCount[] } {
+  return { items: [...needs], partners: partners.filter((partner) => !asks.refused.isRefused(partner, needs, now)), offer: offerFor(inventory, needs, bill) };
 }
 
 const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
-/** An offer of what a partner in reach said it needs: to the partner the objective names, else to the newest heard need's partner; null when none applies. */
-function offerPlan(objective: string, partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, inReach: readonly string[], heard: readonly HeardNeed[]): { readonly want: never[]; readonly partner: string; readonly offer: string[] } | { readonly failed: string } | null {
-  const offers = heard.filter((need) => carriedOf(snapshot.inventory, need.item) >= 1 && !asks.refused.isRefused(need.partner, [need.item], now));
+/** The partners in reach, the needs partners said, and a house under construction's bill. */
+export interface TradeReach {
+  readonly inReach: readonly string[];
+  readonly heard: readonly HeardNeed[];
+  readonly bill?: readonly string[];
+}
+
+/**
+ * An offer of what a partner in reach said it needs: to the partner the objective names, else to the newest heard need's
+ * partner; null when none applies. An item in the house's `bill` is kept for the house, unless the objective names it.
+ */
+function offerPlan(objective: string, partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, { inReach, heard, bill = [] }: TradeReach): { readonly want: never[]; readonly partner: string; readonly offer: string[] } | { readonly failed: string } | null {
+  const asked = wantedItems(objective, []);
+  const offers = heard.filter((need) => carriedOf(snapshot.inventory, need.item) >= 1 && !asks.refused.isRefused(need.partner, [need.item], now) && (!bill.includes(need.item) || asked.includes(need.item)));
   const named = partners.find((partner) => namesWord(objective, partner));
   const pick = named === undefined ? offers.find((need) => inReach.some((partner) => sameName(partner, need.partner))) : offers.find((need) => sameName(need.partner, named));
   if (pick === undefined) return null;
@@ -275,17 +294,18 @@ function offerPlan(objective: string, partners: readonly string[], asks: TradeAs
 /**
  * What a trading objective sets out to do: the items it asks for and the partner to ask (with nothing to ask for and a
  * partner's `heard` need the bot carries: the item to offer that partner), or why it cannot. `reach` is the partners in
- * reach (omitted: every partner) or `{ inReach, heard }` with the needs partners said. Only `inReach` partners are asked;
- * an objective naming one who is not fails, whoever else is near.
+ * reach (omitted: every partner) or a {@link TradeReach}. Only `inReach` partners are asked; an objective naming one who
+ * is not fails, whoever else is near.
  */
-export function tradePlan(objective: string, needs: readonly string[], partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, reach: readonly string[] | { readonly inReach: readonly string[]; readonly heard: readonly HeardNeed[] } = partners): { readonly want: string[]; readonly partner: string; readonly offer?: string[] } | { readonly failed: string } {
-  const { inReach, heard } = Array.isArray(reach) ? { inReach: reach as readonly string[], heard: [] } : reach as { readonly inReach: readonly string[]; readonly heard: readonly HeardNeed[] };
-  // An item the objective names that it carries is what it offers, not what it asks for.
+export function tradePlan(objective: string, needs: readonly string[], partners: readonly string[], asks: TradeAsks, snapshot: BotSnapshot, now: number, reach: readonly string[] | TradeReach = partners): { readonly want: string[]; readonly partner: string; readonly offer?: string[] } | { readonly failed: string } {
+  const around: TradeReach = Array.isArray(reach) ? { inReach: reach as readonly string[], heard: [] } : reach as TradeReach;
+  const { inReach } = around;
+  // An item the objective names that it carries is what it offers, not what it asks for; a need still short of its count is asked for even when carried.
   const mentioned = wantedItems(objective, []);
-  const named = mentioned.filter((item) => carriedOf(snapshot.inventory, item) === 0);
+  const named = mentioned.filter((item) => needs.includes(item) || carriedOf(snapshot.inventory, item) === 0);
   // Nothing to ask for: a partner who said it needs what the bot carries is offered it (even when the objective names that item).
   if (needs.length === 0 && named.length === 0) {
-    const offer = offerPlan(objective, partners, asks, snapshot, now, inReach, heard);
+    const offer = offerPlan(objective, partners, asks, snapshot, now, around);
     if (offer !== null) return offer;
   }
   // Every item it names is already in the bags: what it carries is the offer, and it asks for the needs.
@@ -308,6 +328,8 @@ export interface TradeRoutineDeps extends Omit<SocialiseDeps, "openFacts"> {
   readonly want: readonly string[];
   /** With no `want`: the items a partner said it needs, offered instead of the bag. */
   readonly offer?: readonly string[];
+  /** The items the offer leaves out (`offerFor`): a house under construction's bill, and the needs still open. */
+  readonly bill?: readonly string[];
   readonly asks: TradeAsks;
   readonly trades: Pick<TradeController, "latestWith">;
   readonly openFacts: Omit<OpenFacts, "snapshot" | "intent">;
@@ -333,7 +355,7 @@ export async function tradeRoutine(deps: TradeRoutineDeps): Promise<SkillResult>
   const now = (): number => (deps.clock ?? monotonicClock).now();
   const wallNow = (): number => (deps.wallNow ?? Date.now)();
   const snapshot = await runtime.status();
-  const offer = deps.want.length === 0 && deps.offer !== undefined ? deps.offer.map((item) => ({ item, count: carriedOf(snapshot.inventory, item) })) : offerFrom(snapshot.inventory, want);
+  const offer = deps.want.length === 0 && deps.offer !== undefined ? deps.offer.map((item) => ({ item, count: carriedOf(snapshot.inventory, item) })) : offerFor(snapshot.inventory, want, deps.bill ?? []);
   const intent: OpenFacts["intent"] = { kind: "trade", want: deps.want, offer };
   // The intent reaches a line whichever way the talk starts: in the opening, or in her reply to a talk already open.
   talks.carryIntent(partner, intent);

@@ -1,5 +1,5 @@
 // One objective on the agent's stack (Work), the step decision and run it is worked with, and the kinds of work that end an objective.
-import type { Step } from "../actions.ts";
+import { type Step, targetItems } from "../actions.ts";
 import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
@@ -59,8 +59,8 @@ export interface Work {
   readonly refused: Map<string, number>;
   /** One-time validation corrections already sent back for this objective. */
   readonly sentBackSteps: Set<string>;
-  /** The items its get_items and craft_item steps went out to obtain: not junk when a full inventory is cleared. */
-  readonly wanted: Set<string>;
+  /** The items its get_items, craft_item, hunt and trade steps went out to obtain, each with the count it wants to carry (`wantFromStep`): not junk when a full inventory is cleared. */
+  readonly wanted: Map<string, number>;
   /** A step of this work has made a farm, a pen or a house: the work turn no longer says the order's place. */
   built: boolean;
   /** The items of a refused build's or improve's bill: kept while the work goes on, cleared when a build or improve is done (a full inventory spares them). */
@@ -143,7 +143,29 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Map(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null };
+}
+
+/**
+ * Records what a step wants to carry, item by item (`Work.wanted`): `get_items`, `hunt` and `craft_item` each ask so many
+ * more, so the want is what `inventory` (the bag at the step's start) holds plus the count. The same item twice in one step
+ * adds up; the latest step's count for an item wins. Not `counted` (a chat mod's bot, `localizedChat`): every item is
+ * wanted one each, as before counts.
+ */
+export function wantFromStep(work: Work, step: Step, inventory: BotSnapshot["inventory"], counted = true): void {
+  const carried = inventoryTotals(inventory);
+  const perItem = new Map<string, number>();
+  for (const { item, count } of targetItems(step)) perItem.set(item, (perItem.get(item) ?? 0) + count);
+  for (const [item, count] of perItem) work.wanted.set(item, counted ? (carried.get(item) ?? 0) + count : 1);
+}
+
+/**
+ * A step done in full has its items: each wanted one, as before counts (a full inventory and a failed objective then say
+ * no more than that). A part-done step (`partly`) has not: its counts stay.
+ */
+export function releaseWanted(work: Work, step: Step, done: { readonly partly?: boolean }): void {
+  if (done.partly === true) return;
+  for (const { item } of targetItems(step)) work.wanted.set(item, 1);
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

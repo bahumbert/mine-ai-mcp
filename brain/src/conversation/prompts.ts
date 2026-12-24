@@ -35,6 +35,11 @@ function describeTalk(talk: PastTalk): string {
   return `${talk.minutesAgo} min ago about ${talk.topic === "" ? "nothing in particular" : talk.topic}: ${talk.gist === "" ? "(no gist)" : talk.gist}`;
 }
 
+/** A trade intent's offer clause; none when there is nothing to offer (only needs and a house's blocks carried). */
+function offerClause(offer: readonly { readonly item: string; readonly count: number }[]): string {
+  return offer.length === 0 ? "" : `, offer some of ${offer.map((o) => `${o.count} ${o.item}`).join(", ")}`;
+}
+
 /** A trade intent with nothing to ask for: the partner said it needs what the bot carries. */
 function offerText(partner: string, offer: readonly { readonly item: string }[]): string {
   return `You came to offer ${partner} your ${offer.map((o) => o.item).join(", ")}: they said they need it; say what you would want for it.`;
@@ -49,7 +54,7 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
     ...(input.lastFailed === null ? [] : [`Your last objective "${input.lastFailed.objective}" failed: ${input.lastFailed.reason}.`]),
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
     input.kind === "social" ? "You chose to go and talk with them." : "You meet them while you work.",
-    ...(input.intent === undefined ? [] : [input.intent.want.length === 0 ? offerText("them", input.intent.offer) : `You came to trade: ask for ${input.intent.want.join(", ")}, offer some of ${input.intent.offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`]),
+    ...(input.intent === undefined ? [] : [input.intent.want.length === 0 ? offerText("them", input.intent.offer) : `You came to trade: ask for ${input.intent.want.join(", ")}${offerClause(input.intent.offer)}; say what you would give.`]),
   ];
   return parts.join("\n\n");
 }
@@ -62,7 +67,7 @@ export function conversationBlock(facts: ConversationFacts): string {
     : `- ${facts.opener} opened it${facts.topic === "" ? "" : ` about ${facts.topic}`}.`);
   if (facts.intent !== undefined) {
     const { partner, want, offer } = facts.intent;
-    lines.push(want.length === 0 ? `- ${offerText(partner, offer)}` : `- You came to trade: ask ${partner} for ${want.join(", ")} now, offer some of ${offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`);
+    lines.push(want.length === 0 ? `- ${offerText(partner, offer)}` : `- You came to trade: ask ${partner} for ${want.join(", ")} now${offerClause(offer)}; say what you would give.`);
   }
   lines.push(`- ${facts.lines} lines so far, ${facts.minutes} min.`);
   if (facts.iAmOpener && facts.planned !== null) {

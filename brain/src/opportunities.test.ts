@@ -405,6 +405,14 @@ test("trade needs come first among the pressing lines, naming the nearest partne
   assert.deepEqual(found.slice(1).filter((line) => line.pressing === true), []);
 });
 
+test("a trade need with nothing to offer says nothing of what is carried; with one item it does", () => {
+  const line = (offer: { item: string; count: number }[]) => findOpportunities(settled({ tradeNeeds: { items: ["oak_log"], partners: ["Theo"], offer } }))[0]?.text;
+  assert.deepEqual([line([]), line([{ item: "bread", count: 1 }])], [
+    "trade for oak_log you could not get: ask Theo what they would want for it",
+    "trade for oak_log you could not get: ask Theo what they would want for it (you carry 1 bread)",
+  ]);
+});
+
 test("without trade needs the opportunities are as before", () => {
   assert.deepEqual(findOpportunities(settled()), []);
   assert.deepEqual(findOpportunities(settled({ tradeNeeds: { items: [], partners: ["Theo"], offer: [] } })), []);

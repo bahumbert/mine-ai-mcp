@@ -10,6 +10,7 @@ import { elapsedSince, monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import { personaSkills } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { houseBillItems } from "../building/house-facts.ts";
 import { describeHandoff, handoffKey, type Handoff } from "../relations/handoff.ts";
 import { heldKinds } from "../relations/items.ts";
 import type { OwnWork } from "../relations/own-work.ts";
@@ -97,7 +98,7 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds
   // A partner in reach said it needs something she carries: a trade to offer, trading takes the second place for it too.
   const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
   const drawn = withTrading(drawTwo(chances, host.options.random ?? Math.random), available, needs, share, heard.length);
-  const tradeNeeds = needs.length > 0 && drawn.includes("trading") ? tradeNeedsFacts(needs, inReach, host.asks, snapshot.inventory, monotonicNow()) : undefined;
+  const tradeNeeds = needs.length > 0 && drawn.includes("trading") ? tradeNeedsFacts(needs, inReach, host.asks, snapshot.inventory, monotonicNow(), offerBill(host)) : undefined;
   return { chances, drawn, time, trading: { ...(tradeNeeds !== undefined && { tradeNeeds }), ...(heard.length > 0 && drawn.includes("trading") && { heardNeeds: heard }) } };
 }
 
@@ -146,6 +147,9 @@ export async function socialiseStep(host: TradeWorkHost, work: Work): Promise<vo
   return routineStep(host, work, "socialising", `chat with ${partner}`, { skill: "socialise", partner }, (base) => socialise({ ...base, partner, openFacts }));
 }
 
+/** What a trade's offer leaves out for a house under construction: its bill, and only for a bot without the chat mod (`localizedChat`). */
+const offerBill = (host: TradeWorkHost): readonly string[] => (host.options.localizedChat === undefined ? houseBillItems(host.memory.building.unfinished) : []);
+
 /** The step of a `trading` objective of its own: relations/trading.ts asks a partner for the items it lacks. */
 export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> {
   const trades = host.relations?.trades;
@@ -160,17 +164,18 @@ export async function tradeStep(host: TradeWorkHost, work: Work): Promise<void> 
   const others = partners(host);
   const inReach = partnersInReach(others, snapshot, seekReach(host));
   const heard = heardNeeds(host.relations?.book.records() ?? [], snapshot.inventory, { now: monotonicNow(), wallNow: Date.now() }, host.options.persona.settings.relations.offersForgetMinutes, { asks: host.asks, partners: inReach });
-  const plan = tradePlan(work.objective.text, host.asks.needs.current(monotonicNow(), snapshot.inventory), others, host.asks, snapshot, monotonicNow(), { inReach, heard });
+  const needs = host.asks.needs.current(monotonicNow(), snapshot.inventory);
+  const plan = tradePlan(work.objective.text, needs, others, host.asks, snapshot, monotonicNow(), { inReach, heard, bill: offerBill(host) });
   if ("failed" in plan) {
     // It failed before any ask: after two in a row trading is not drawn for a while.
     host.asks.failedFast(monotonicNow());
     return host.finish(work, "failed", plan.failed);
   }
   const { want, partner, offer } = plan;
-  // What it asks for is what the chat calls of the talk are told it lacks.
-  for (const item of want) work.wanted.add(item);
+  // What it asks for is wanted (the chat calls' lacks names the uncarried ones); a trade names no count: one each.
+  for (const item of want) if (!work.wanted.has(item)) work.wanted.set(item, 1);
   const openFacts = { activity: host.activity(), lately: [...host.memory.lately], lastFailed: host.lastFailed() };
-  return routineStep(host, work, "trading", `trade with ${partner}`, { skill: "trade", partner }, (base) => tradeRoutine({ ...base, partner, want, ...(offer !== undefined && { offer }), asks: host.asks, trades, openFacts }));
+  return routineStep(host, work, "trading", `trade with ${partner}`, { skill: "trade", partner }, (base) => tradeRoutine({ ...base, partner, want, ...(offer !== undefined && { offer }), bill: [...offerBill(host), ...needs], asks: host.asks, trades, openFacts }));
 }
 
 /** Runs a conversation routine as the objective's step: journals it, counts its time for `activity`, ends the objective with its result. */

@@ -35,7 +35,7 @@ import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 import { noteDone, observe } from "./made-so-far.ts";
-import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, releaseWanted, type StepDecision, type StepRun, type Work, wantFromStep } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
 const BODY_RESTARTED = "[BODY_RESTARTED]";
@@ -146,6 +146,19 @@ export class StepRunner {
     return snapshot;
   }
 
+  /**
+   * Notes what the step wants and reads the status it starts from. The model's snapshot is old by now: a death during its
+   * call is not "during this step", and the bag a fetch counts from may have changed.
+   */
+  private async startReading(work: Work, step: Step, snapshot: BotSnapshot): Promise<{ readonly fresh: BotSnapshot | null; readonly baseline: BotSnapshot["lastDeath"]; readonly pick: PenPick }> {
+    const { options } = this.host;
+    if (step.skill === "collect_block") await this.wantMinedDrops(work, step.block);
+    const fresh = await options.runtime.status().then((current) => this.recordReading(current), () => null);
+    wantFromStep(work, step, (fresh ?? snapshot).inventory, options.localizedChat === undefined);
+    // The step's pen is picked from the status at its start, not from the snapshot the model answered with (spec D3).
+    return { fresh, baseline: fresh === null ? snapshot.lastDeath : fresh.lastDeath, pick: this.pickPen(step, fresh ?? snapshot) };
+  }
+
   /** Runs the step the model chose under a no-gain watch, timing it and the runtime actions and phases it went through. */
   async runChosenStep(work: Work, decision: StepDecision, snapshot: BotSnapshot): Promise<StepRun> {
     const { options, body } = this.host;
@@ -165,13 +178,7 @@ export class StepRunner {
     const actions: ActionTime[] = [];
     // The step runs: its earlier refusals are forgotten (rule 2 counts refusals with no run in between).
     work.refused.delete(stepKey(decision.step));
-    for (const { item } of targetItems(decision.step)) work.wanted.add(item);
-    if (decision.step.skill === "collect_block") await this.wantMinedDrops(work, decision.step.block);
-    // A death during the model call is not "during this step": the baseline is read now, not taken from the decision.
-    const fresh = await options.runtime.status().then((current) => this.recordReading(current), () => null);
-    const baseline = fresh === null ? snapshot.lastDeath : fresh.lastDeath;
-    // The step's pen is picked from the status at its start, not from the snapshot the model answered with (spec D3).
-    const pick = this.pickPen(decision.step, fresh ?? snapshot);
+    const { fresh, baseline, pick } = await this.startReading(work, decision.step, snapshot);
     const life = this.host.memory.stay.life;
     const death = watchDeath({ baseline, controller, status: () => options.runtime.status().then((current) => this.recordReading(current)), log: options.log });
     const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
@@ -434,18 +441,9 @@ export class StepRunner {
     const billed = this.host.neededWork(work).billed;
     if (result.status === "failed" && result.bill !== undefined) for (const { item } of result.bill) billed.add(item);
     if (result.status === "done" && (decision.step.skill === "build" || decision.step.skill === "improve_house")) billed.clear();
+    if (result.status === "done") releaseWanted(work, decision.step, result);
     if (result.status === "done" && result.built === true) work.built = true;
-    // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
-    const owed = this.host.relations?.trades.owed() ?? [];
-    if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {
-      // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
-      const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: snapshot.dimension });
-      const noFreeCell = home !== null && memory.noFreeCellKept() ? { chests: home.chests } : undefined;
-      record = { ...record, detail: `${record.detail}; ${junkHint(room, new Set([...this.neededFor(room, work), ...billed, ...heldKinds(owed, room.inventory)]), storeHintFor({ inventory: room.inventory, chestItem: snapshot.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) }))}` };
-    }
-    // A step that left less of an owed item than is owed says so (a give to the trade's own partner is no such step).
-    const used = room === null ? "" : owedUsed(owed, snapshot.inventory, room.inventory, decision.step.skill === "give_item" ? decision.step.player : undefined);
-    if (used !== "") record = { ...record, detail: `${record.detail}; ${used}` };
+    record = this.withBagNotes(record, { work, step: decision.step, snapshot, room, position, billed });
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
     if (result.status === "failed" && result.noFreeCell === true) memory.keepNoFreeCell();
     // A step that only told (`told`: a place, or items already carried) is an answer: it is no step done, no step tried at this stay, no search and no miss.
@@ -491,15 +489,41 @@ export class StepRunner {
     return restarted ? null : record;
   }
 
+  /**
+   * The record with what the bag after the step (`room`) asks of the next one: what to drop when it is full, sparing
+   * what the work needs and `billed`, and an owed item used up.
+   */
+  private withBagNotes(record: StepRecord, at: Pick<Awaited<ReturnType<GameFacts["activityOf"]>>, "room" | "position"> & { readonly work: Work; readonly step: Step; readonly snapshot: BotSnapshot; readonly billed: ReadonlySet<string> }): StepRecord {
+    const { memory } = this.host;
+    const { work, step, snapshot, room, position, billed } = at;
+    if (room === null) return record;
+    // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
+    const owed = this.host.relations?.trades.owed() ?? [];
+    let { detail } = record;
+    if (record.outcome === "failed" && FULL_INVENTORY.test(detail)) {
+      // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
+      const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: snapshot.dimension });
+      const noFreeCell = home !== null && memory.noFreeCellKept() ? { chests: home.chests } : undefined;
+      detail = `${detail}; ${junkHint(room, new Set([...this.neededFor(room, work), ...billed, ...heldKinds(owed, room.inventory)]), storeHintFor({ inventory: room.inventory, chestItem: snapshot.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) }))}`;
+    }
+    // A step that left less of an owed item than is owed says so (a give to the trade's own partner is no such step).
+    const used = owedUsed(owed, snapshot.inventory, room.inventory, step.skill === "give_item" ? step.player : undefined);
+    return { ...record, detail: used === "" ? detail : `${detail}; ${used}` };
+  }
+
   /** What mining `block` gives is wanted too (game data): the fresh loot is not buried to make room (run 15 N5). */
   private async wantMinedDrops(work: Work, block: string): Promise<void> {
-    work.wanted.add(block);
-    for (const drop of (await this.host.options.runtime.blockDrops([block]).catch(() => ({})))[block] ?? []) work.wanted.add(drop);
+    // A mined block names no count: its drops are wanted one each, unless the work already wants the item with a count (a get_items for 25 logs stays 25).
+    const oneEach = (item: string): void => {
+      if (!work.wanted.has(item)) work.wanted.set(item, 1);
+    };
+    oneEach(block);
+    for (const drop of (await this.host.options.runtime.blockDrops([block]).catch(() => ({})))[block] ?? []) oneEach(drop);
   }
 
   /** The carried items its work needs: tools, armour, stations, foods, the unfinished house's bill and what the objective is out to get. */
   private neededFor(snapshot: Pick<BotSnapshot, "inventory" | "foods">, work: Work): Set<string> {
     const needed = this.host.neededWork(work);
-    return neededItems(snapshot, { houseBill: houseBillItems(this.host.memory.building.unfinished), wanted: needed.wanted, objective: needed.objective.text, lightBlock: this.host.memory.lightBlockKept(caringWeight(this.host.options.persona)) ?? undefined });
+    return neededItems(snapshot, { houseBill: houseBillItems(this.host.memory.building.unfinished), wanted: new Set(needed.wanted.keys()), objective: needed.objective.text, lightBlock: this.host.memory.lightBlockKept(caringWeight(this.host.options.persona)) ?? undefined });
   }
 }

@@ -92,7 +92,7 @@ test("the items an unfinished house needs are its template's bill; one nobody kn
   const site = { door: { x: 5, y: 64, z: 5 }, facing: "north" as const };
   const needed = (unfinished: unknown) => {
     inside.memory.building.unfinished = unfinished;
-    return inside.runner.neededFor({ inventory: [], foods: [] }, { wanted: new Set<string>(), objective: { text: "build" } });
+    return inside.runner.neededFor({ inventory: [], foods: [] }, { wanted: new Map<string, number>(), objective: { text: "build" } });
   };
   const own = templateFor("japanese-small")!.palette.wall!;
   assert.ok(needed({ kind: "small japanese house", template: "japanese-small", site, part: 1 }).has(own), "by its template");

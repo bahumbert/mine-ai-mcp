@@ -7,7 +7,7 @@ import type { Clock } from "../conversation/socialise.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { heardNeeds, offerFrom, partnersInReach, reachOf, TradeAsks, tradePlan, tradeRoutine, tradingPartners, tradingShare, wantedItems, withoutRefusedTrading, withTrading } from "./trading.ts";
+import { heardNeeds, offerFor, partnersInReach, reachOf, TradeAsks, tradePlan, tradeRoutine, tradingPartners, tradingShare, wantedItems, withoutRefusedTrading, withTrading } from "./trading.ts";
 import type { ActivityTime } from "../time-spent.ts";
 import { newRelation, withSaid } from "./record.ts";
 import type { ItemCount, Trade, TradeState } from "./types.ts";
@@ -28,15 +28,28 @@ test("wantedItems finds the item ids an objective names, else the needs", () => 
   assert.deepEqual(wantedItems("", ["bread", "stick"]), ["bread", "stick"]);
 });
 
+/** Needs of one bot's bare names: each wanted while nothing is carried (count 1). */
+const bare = (items: readonly string[]): { item: string; count: number }[] => items.map((item) => ({ item, count: 1 }));
+
 test("TradeAsks.current drops carried needs and old ones, and keeps three", () => {
   const asks = new TradeAsks();
-  asks.needs.set(["iron_ingot", "bread", "stick", "dirt"], 1_000);
+  asks.needs.set(bare(["iron_ingot", "bread", "stick", "dirt"]), 1_000);
   assert.deepEqual(asks.needs.current(1_000, [stack("bread", 2)]), ["iron_ingot", "stick", "dirt"], "carried bread dropped");
-  asks.needs.set(["iron_ingot", "bread", "stick", "dirt"], 1_000);
+  asks.needs.set(bare(["iron_ingot", "bread", "stick", "dirt"]), 1_000);
   assert.equal(asks.needs.current(1_000, []).length, 3, "at most 3");
-  asks.needs.set(["iron_ingot", "bread", "stick", "dirt"], 1_000);
+  asks.needs.set(bare(["iron_ingot", "bread", "stick", "dirt"]), 1_000);
   assert.deepEqual(asks.needs.current(1_000 + 10 * MIN, []), ["iron_ingot", "bread", "stick"], "10 min old still counts");
   assert.deepEqual(asks.needs.current(1_000 + 10 * MIN + 1, []), [], "10 min and 1 ms old does not");
+});
+
+test("the same need with another count is no new need: the pause holds", () => {
+  const asks = new TradeAsks();
+  asks.failed(new Map([["oak_log", 25]]), [], 0);
+  asks.failedFast(MIN);
+  asks.failedFast(2 * MIN);
+  assert.equal(asks.paused(2 * MIN), true, "two fast failures pause trading");
+  asks.failed(new Map([["oak_log", 10]]), [], 3 * MIN);
+  assert.equal(asks.paused(3 * MIN), true, "oak_log again, with 10 not 25: no new need, the pause holds");
 });
 
 test("TradeAsks refusals last 10 minutes and drop a need every partner refused", () => {
@@ -45,7 +58,7 @@ test("TradeAsks refusals last 10 minutes and drop a need every partner refused",
   assert.equal(asks.refused.isRefused("theo", ["iron_ingot"], 5 * MIN), true);
   assert.equal(asks.refused.isRefused("Theo", ["iron_ingot", "bread"], 5 * MIN), false, "a new item is a new ask");
   assert.equal(asks.refused.isRefused("Theo", ["iron_ingot"], 10 * MIN + 1), false);
-  asks.needs.set(["iron_ingot", "bread"], 0);
+  asks.needs.set(bare(["iron_ingot", "bread"]), 0);
   asks.dropRefused(["Theo", "Bruno"], MIN);
   assert.deepEqual(asks.needs.current(MIN, []), ["iron_ingot", "bread"], "Bruno did not refuse");
   asks.refused.add("Bruno", ["iron_ingot"], 0);
@@ -55,9 +68,48 @@ test("TradeAsks refusals last 10 minutes and drop a need every partner refused",
   assert.deepEqual(asks.needs.current(MIN, []), ["bread"], "no partners: nothing dropped");
 });
 
-test("offerFrom lists the five biggest stacks, not the wanted items", () => {
-  const inventory = ["a", "b", "c", "d", "e", "f"].map((n, i) => stack(`oak_${n}`, i + 1)).concat([stack("iron_ingot", 99)]);
-  assert.deepEqual(offerFrom(inventory, ["iron_ingot"]).map((o) => o.item), ["oak_f", "oak_e", "oak_d", "oak_c", "oak_b"]);
+test("offerFor lists the five biggest stacks that are neither wanted nor in the house's bill", () => {
+  const many = ["a", "b", "c", "d", "e", "f"].map((n, i) => stack(`oak_${n}`, i + 1)).concat([stack("iron_ingot", 99)]);
+  assert.deepEqual(offerFor(many, ["iron_ingot"]).map((o) => o.item), ["oak_f", "oak_e", "oak_d", "oak_c", "oak_b"]);
+  const inventory = [stack("cobblestone", 64), stack("iron_ingot", 40), stack("oak_log", 32), stack("bread", 5)];
+  assert.deepEqual(offerFor(inventory, ["iron_ingot"], ["cobblestone"]), [{ item: "oak_log", count: 32 }, { item: "bread", count: 5 }], "the bill's cobblestone is in no offer");
+  assert.deepEqual(offerFor(inventory, ["iron_ingot"]).map((o) => o.item), ["cobblestone", "oak_log", "bread"], "no bill: the stack is offered");
+});
+
+test("a need with a count stays wanted below it, set or left by a failed get: 25 logs asked for with 3 carried, not with 25 or 26; one of 1 goes once carried", () => {
+  const now = monotonicNow();
+  const ways: readonly ((asks: TradeAsks) => void)[] = [
+    (asks) => asks.needs.set([{ item: "oak_log", count: 25 }, { item: "iron_ingot", count: 1 }], now),
+    (asks) => asks.failed(new Map([["oak_log", 25], ["iron_ingot", 1]]), [stack("oak_log", 3)], now),
+  ];
+  for (const way of ways) {
+    const needed = (inventory: ReturnType<typeof stack>[]): string[] => {
+      const asks = new TradeAsks();
+      way(asks);
+      return asks.needs.current(now, inventory);
+    };
+    assert.deepEqual(needed([stack("oak_log", 3)]), ["oak_log", "iron_ingot"]);
+    assert.deepEqual(needed([stack("oak_log", 3), stack("iron_ingot", 1)]), ["oak_log"]);
+    assert.deepEqual(needed([stack("oak_log", 25)]), ["iron_ingot"]);
+    assert.deepEqual(needed([stack("oak_log", 26), stack("iron_ingot", 1)]), []);
+  }
+});
+
+test("a failed objective whose wants are all carried records nothing: the earlier need and the pause stay", () => {
+  const asks = new TradeAsks();
+  asks.failed(new Map([["bucket", 1]]), [], 0);
+  asks.failedFast(MIN);
+  asks.failedFast(2 * MIN);
+  asks.failed(new Map([["oak_log", 25]]), [stack("oak_log", 25)], 3 * MIN);
+  assert.deepEqual([asks.paused(3 * MIN), asks.needs.current(3 * MIN, [])], [true, ["bucket"]]);
+});
+
+test("a trading objective asks for a part-carried need it names, alone or along with another item", () => {
+  const t = setup([{ username: "Cleo", position: { x: 30, y: 64, z: 0 } }]);
+  const now = monotonicNow();
+  const snapshot = { ...t.runtime.snapshot, inventory: [stack("oak_log", 3)] };
+  assert.deepEqual(tradePlan("trade for oak logs with Cleo", ["oak_log"], ["Cleo"], t.asks, snapshot, now), { want: ["oak_log"], partner: "Cleo" }, "not 'already carry'");
+  assert.deepEqual(tradePlan("trade for oak logs and bread with Cleo", ["oak_log"], ["Cleo"], t.asks, snapshot, now), { want: ["oak_log", "bread"], partner: "Cleo" });
 });
 
 function setup(players: FakeRuntime["snapshot"]["players"], startAt = 1_000_000) {
@@ -469,13 +521,13 @@ test("TradeAsks pauses trading after two fast failures within 5 minutes, for 5 m
 test("a paused bot draws other activities and trades again once a new need comes", () => {
   const asks = new TradeAsks();
   const available: Activity[] = ["exploring", "trading"];
-  asks.failed(["bucket"], [], 0);
+  asks.failed(new Map([["bucket", 1]]), [], 0);
   asks.failedFast(MIN);
   asks.failedFast(2 * MIN);
   assert.deepEqual(withTrading(["exploring"], withoutRefusedTrading(available, ["Theo"], asks, 3 * MIN), asks.needs.current(3 * MIN, [])), ["exploring"], "paused: trading is not forced in");
-  asks.failed(["bucket"], [], 3 * MIN);
+  asks.failed(new Map([["bucket", 1]]), [], 3 * MIN);
   assert.deepEqual(withoutRefusedTrading(available, ["Theo"], asks, 3 * MIN), ["exploring"], "the same need again is not a new need");
-  asks.failed(["wheat_seeds"], [], 3 * MIN);
+  asks.failed(new Map([["wheat_seeds", 1]]), [], 3 * MIN);
   assert.deepEqual(withoutRefusedTrading(available, ["Theo"], asks, 3 * MIN), available, "a new need ends the pause");
   assert.deepEqual(withTrading(["exploring"], available, asks.needs.current(3 * MIN, [])), ["exploring", "trading"]);
   asks.failedFast(4 * MIN);
@@ -710,6 +762,18 @@ test("tradePlan offer: the item no longer carried at plan time, an unnamed partn
   assert.deepEqual(tradePlan("trade with Theo", [], ["Theo"], t.asks, snapshot, now, { inReach: [], heard }), { failed: "Theo is too far away to trade with" });
   t.asks.refused.add("Theo", ["bread"], now);
   assert.deepEqual(tradePlan("trade with Theo", [], ["Theo"], t.asks, snapshot, now, { inReach: ["Theo"], heard }), { failed: "nothing to trade for" }, "refused lately");
+});
+
+test("tradePlan offer: a heard need for an item the house's bill keeps is passed over, unless the objective names that item", () => {
+  const t = setup(theoAt(30));
+  const snapshot = { ...t.runtime.snapshot, inventory: BAG };
+  const now = Date.now();
+  const logs = { partner: "Theo", item: "oak_log", carried: 12, saidAt: now - MIN };
+  const bread = { partner: "Theo", item: "bread", carried: 5, saidAt: now - 2 * MIN };
+  const plan = (objective: string, heard: (typeof logs)[]) => tradePlan(objective, [], ["Theo"], t.asks, snapshot, now, { inReach: ["Theo"], heard, bill: ["oak_log"] });
+  assert.deepEqual(plan("trade with Theo", [logs, bread]), { want: [], partner: "Theo", offer: ["bread"] }, "the next heard need");
+  assert.deepEqual(plan("trade with Theo", [logs]), { failed: "nothing to trade for" });
+  assert.deepEqual(plan("offer Theo my oak logs", [logs, bread]), { want: [], partner: "Theo", offer: ["oak_log"] }, "asked for that very item");
 });
 
 test("tradePlan: an own need wins over a heard one", () => {
