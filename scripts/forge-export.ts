@@ -1,8 +1,9 @@
 /**
  * The export the persona forge reads (spec 2026-12-23-persona-forge, part A): the offered persona keys as JSON schema
- * (nested keys marked old or hidden left out), the activity and style lists, the username pattern, the refused names,
- * the packaged personas, and the bundled persona rules (the same `personaSchema` as the brain, its three lists of
- * actions, activities and styles frozen into literals; a leaf module such as risk-score.ts is bundled as it is).
+ * (a top-level key without a description is left out; a key marked old or hidden is left out at any depth), the checkout's commit, changes and
+ * release tag, the activity and style lists, the packaged personas, and the bundled persona rules (the same
+ * `personaSchema` as the brain, its three lists of actions, activities and styles frozen into literals; a leaf module
+ * such as risk-score.ts is bundled as it is).
  *
  * `bun scripts/forge-export.ts` prints the export as JSON; `bun scripts/forge-export.ts --out <dir>` writes
  * `<dir>/export.json` and `<dir>/persona-rules.js`.
@@ -11,7 +12,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BunPlugin } from "bun";
 import { z } from "zod";
-import { ADDRESSEE_WORDS, CONSOLE_NAME, FEELINGS, personaPreferencesSchema, personaSchema } from "../brain/src/persona.ts";
+import { FEELINGS, personaPreferencesSchema, personaSchema } from "../brain/src/persona.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES, describeActivity } from "../brain/src/activities.ts";
 import { SKILL_NAMES } from "../brain/src/actions.ts";
 import { STYLES } from "../brain/src/building/styles.ts";
@@ -26,8 +27,6 @@ export interface ForgeExport {
   schema: { type: "object"; properties: Record<string, JsonProperty>; required: string[]; additionalProperties: false };
   activities: { id: string; words: string }[];
   styles: { id: string; description: string }[];
-  usernamePattern: string;
-  refusedNames: string[];
   personas: Record<string, unknown>[];
 }
 
@@ -59,30 +58,60 @@ const frozen: BunPlugin = {
   },
 };
 
-function git(args: string[]): { ok: boolean; out: string } {
-  const result = Bun.spawnSync(["git", ...args], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+/** The answer of one git command: `ok` is false when it failed (it is never thrown), `out` is its trimmed stdout. */
+export interface GitAnswer {
+  ok: boolean;
+  out: string;
+}
+
+/**
+ * Runs `git --no-optional-locks <args>` in `where.cwd` with `where.env` (this process's when absent). The flag keeps a
+ * read from rewriting `.git/index`; a failed command is answered with ok: false, never thrown.
+ */
+export function git(args: string[], where: { cwd: string; env?: Record<string, string | undefined> } = { cwd: ROOT }): GitAnswer {
+  const result = Bun.spawnSync(["git", "--no-optional-locks", ...args], {
+    cwd: where.cwd,
+    env: where.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   return { ok: result.exitCode === 0, out: result.stdout.toString().trim() };
 }
 
 /**
- * The offered keys: the top-level ones with a description and no deprecated mark, and inside each of them, at any
- * depth, no child marked deprecated or `forge: false` (its name also leaves that object's `required`). Every other
- * member of a property is copied as it is.
+ * The checkout's fields of the export from git's three answers: the head's commit, the status of the exported folders
+ * (any output is a change), the release tag. A failed head or status throws: a failed read is not a clean checkout.
+ */
+export function checkoutStamp(head: GitAnswer, status: GitAnswer, tag: GitAnswer): { commit: string; dirty: boolean; version: string | null } {
+  if (!head.ok) throw new Error("[EXPORT_COMMIT] git rev-parse HEAD failed");
+  if (!status.ok) throw new Error("[EXPORT_STATUS] git status failed");
+  return { commit: head.out, dirty: status.out !== "", version: tag.ok ? tag.out : null };
+}
+
+/** The one test of a hidden key: marked old (`deprecated`) or not offered by the forge (`forge: false`). */
+function isHidden(property: JsonProperty): boolean {
+  return property.deprecated === true || property.forge === false;
+}
+
+/**
+ * The offered keys: the top-level ones with a description and not hidden, and inside each of them, at any depth, no
+ * hidden child (its name also leaves that object's `required`). Every other member of a property is copied as it is.
  */
 export function offeredProperties(all: Record<string, JsonProperty>): Record<string, JsonProperty> {
   const offered: Record<string, JsonProperty> = {};
   for (const [key, property] of Object.entries(all)) {
-    if ("description" in property && property.deprecated !== true) offered[key] = withoutHiddenChildren(property);
+    if ("description" in property && !isHidden(property)) offered[key] = withoutHiddenChildren(property);
   }
   return offered;
 }
 
+/** A copy of the property without its hidden children, at any depth (see offeredProperties). */
 function withoutHiddenChildren(property: JsonProperty): JsonProperty {
   const children = property.properties as Record<string, JsonProperty> | undefined;
   if (children === undefined) return property;
   const kept: Record<string, JsonProperty> = {};
   for (const [key, child] of Object.entries(children)) {
-    if (child.deprecated === true || child.forge === false) continue;
+    if (isHidden(child)) continue;
     kept[key] = withoutHiddenChildren(child);
   }
   const copy: JsonProperty = { ...property, properties: kept };
@@ -135,23 +164,19 @@ function packagedPersonas(): Record<string, unknown>[] {
     });
 }
 
+/** The whole export: the offered schema, the lists, the packaged personas and the checkout's stamp (see checkoutStamp). */
 export function forgeExport(): ForgeExport {
-  const schema = offeredSchema();
-  const usernamePattern = schema.properties.username?.pattern;
-  if (typeof usernamePattern !== "string") throw new Error("[EXPORT_PATTERN] the username schema has no pattern");
-  const head = git(["rev-parse", "HEAD"]);
-  if (!head.ok) throw new Error("[EXPORT_COMMIT] git rev-parse HEAD failed");
-  const version = git(["describe", "--tags", "--exact-match", "--match", "pre-alpha-*"]);
+  const stamp = checkoutStamp(
+    git(["rev-parse", "HEAD"]),
+    git(["status", "--porcelain", "--", "brain", "src", "packaging/personas", "scripts"]),
+    git(["describe", "--tags", "--exact-match", "--match", "pre-alpha-*"]),
+  );
   return {
     format: 2,
-    commit: head.out,
-    dirty: git(["status", "--porcelain", "--", "brain", "src", "packaging/personas", "scripts"]).out !== "",
-    version: version.ok ? version.out : null,
-    schema,
+    ...stamp,
+    schema: offeredSchema(),
     activities: ACTIVITIES.map((id) => ({ id, words: describeActivity(id) })),
     styles: [...STYLES].map(([id, style]) => ({ id, description: style.description })),
-    usernamePattern,
-    refusedNames: [...ADDRESSEE_WORDS, CONSOLE_NAME],
     personas: packagedPersonas(),
   };
 }

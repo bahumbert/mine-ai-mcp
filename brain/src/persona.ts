@@ -173,7 +173,7 @@ export const personaSchema = z.strictObject({
   /** The character's own long-term goal, worked on when nobody gives it an order; none = it waits for orders. */
   goal: z.string().trim().min(1).max(600).optional().meta({ description: "What it works towards when nobody needs it. Without one it waits for requests.", group: "Tastes" }),
   /** Skills this character's body can use at all; default: the whole catalog. */
-  skills: z.array(z.enum(SKILL_NAMES)).min(1).optional().meta({ description: "The only things its body may do. Choose none to allow everything.", group: "Behaviour" }),
+  skills: z.array(z.enum(SKILL_NAMES)).min(1).optional().meta({ description: "The only things it may choose to do. Waiting is always allowed, and building a house also allows looking after it. Choose none to allow everything.", group: "Behaviour" }),
   // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `trusted` and `lightBlock` are read only so that an old file parses or is told why not; the others set something.
   /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
   sociability: sociabilitySchema.optional().meta({ description: "How likely it is to start a conversation, from 0 to 1.", group: "Behaviour" }),
@@ -188,23 +188,15 @@ export const personaSchema = z.strictObject({
   chatSafety: chatSafetySchema.optional().meta({ forge: false }),
   /**
    * Hunger at or under which a bot that carries no food is asked what to do (the hungry situation; 0 asks only at food 0); `HUNGRY_AT_DEFAULT` (6) when absent.
-   * `draw: false`: the forge's Randomize leaves it alone, as a random value makes a character behave oddly and the player cannot tell why.
+   * Not offered by the persona forge: the owner said this should not be a persona property (ADR-038, 2026-12-22: "hungryAt sounds like another property that shouldn't be there"). A file that carries it is still read.
    */
-  hungryAt: hungryAtSchema.optional().meta({
-    description: "When it carries no food and its food bar is down to this many points or fewer, it thinks about what to do next. A full bar is 20 points. From 0 to 12, and 6 when left empty.",
-    group: "Habits",
-    draw: false,
-  }),
+  hungryAt: hungryAtSchema.optional().meta({ forge: false }),
   /**
    * Explores for one target in one own objective that went their whole way and found nothing: at this many the objective
    * ends as failed and the goal tier picks again (spec 2026-12-16-l6-explore-enough D2; 50 never ends one before the step cap). Default 4.
-   * `draw: false`: the forge's Randomize leaves it alone, as a random value makes a character behave oddly and the player cannot tell why.
+   * Not offered by the persona forge: the owner said this should not be a persona property (ADR-038, 2026-12-22: "Same for maxfruitlessexplores obviously"). A file that carries it is still read.
    */
-  maxFruitlessExplores: maxFruitlessExploresSchema.optional().meta({
-    description: "How many times it may go looking for the same thing and find nothing before it gives up on a task it set itself. From 1 to 50, and 4 when left empty.",
-    group: "Habits",
-    draw: false,
-  }),
+  maxFruitlessExplores: maxFruitlessExploresSchema.optional().meta({ forge: false }),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
     /** Fixed for every character (`engine-settings.ts`): the stance it starts on is `balanced`; a file that names one is refused with the reason. */
