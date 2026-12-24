@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadScenario } from "mine-labs";
 import { planTemplate } from "#brain/building/plan.ts";
-import { TEMPLATES, templateFor } from "#brain/building/templates.ts";
+import { nonStarters, TEMPLATES, templateFor } from "#brain/building/templates.ts";
 import { ZERO_ARENA, arenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "#src/survival/policy/contract.ts";
@@ -78,7 +78,7 @@ const CLASSIC_WITH_SCENARIO = ["medieval-small", "japanese-medium"];
 
 test("every regional template and two classic ones have a template-builds scenario", () => {
   const covered = new Set(files.filter((name) => name.startsWith("template-builds-")).map((name) => name.slice("template-builds-".length, -".yaml".length)));
-  assert.deepEqual([...TEMPLATES.values()].filter((template) => template.classic === undefined && !covered.has(template.id)).map((template) => template.id), []);
+  assert.deepEqual(nonStarters(TEMPLATES).filter((template) => template.classic === undefined && !covered.has(template.id)).map((template) => template.id), []);
   assert.deepEqual(CLASSIC_WITH_SCENARIO.filter((id) => !covered.has(id)), []);
 });
 

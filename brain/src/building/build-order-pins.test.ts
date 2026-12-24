@@ -5,7 +5,7 @@ import { skillUsage } from "../actions.ts";
 import type { Facing, WorldCell } from "./blueprint.ts";
 import { projectCells } from "./cells-hash.ts";
 import { catalogueLine, planTemplate, type HousePlan } from "./plan.ts";
-import { familiesOf, housesOf, TEMPLATES, type Template } from "./templates.ts";
+import { familiesOf, housesOf, nonStarters, TEMPLATES, type Template } from "./templates.ts";
 
 const FACINGS: readonly Facing[] = ["north", "south", "east", "west"];
 const DOOR = { x: 0, y: 64, z: 0 };
@@ -153,10 +153,11 @@ const PINNED_CATALOGUE: Readonly<Record<string, string>> = {
   "saltbox": "2ad5663100dcedec732ad2c0c465252f594c9da1dedc6667577d1653400d080c",
 };
 
-const templateIds = [...TEMPLATES.keys()].sort();
+// The starters (small-home-<family>) are not pinned here: small-home.test.ts checks their cells match and their bill. This walk pins the shipped non-starter files.
+const templateIds = nonStarters(TEMPLATES).map((template) => template.id).sort();
 
 test("every shipped template's calls, stages, bills, sign and roof top are pinned at every facing", () => {
-  assert.equal(Object.keys(PINNED_PLANS).length, TEMPLATES.size * 4);
+  assert.equal(Object.keys(PINNED_PLANS).length, templateIds.length * 4);
   for (const id of templateIds) {
     for (const facing of FACINGS) {
       const key = `${id} ${facing}`;
@@ -168,7 +169,7 @@ test("every shipped template's calls, stages, bills, sign and roof top are pinne
 });
 
 test("a house built with other blocks keeps its pinned calls", () => {
-  assert.equal(Object.keys(PINNED_MATERIALS).length, TEMPLATES.size);
+  assert.equal(Object.keys(PINNED_MATERIALS).length, templateIds.length);
   for (const id of templateIds) {
     const plan = planTemplate(TEMPLATES.get(id)!, { door: DOOR, facing: "north" }, { wall: "cobblestone", roof: "cobblestone" }, {});
     assert.ok(id in PINNED_MATERIALS, id);
@@ -177,7 +178,7 @@ test("a house built with other blocks keeps its pinned calls", () => {
 });
 
 /** The shipped houses alone: the pinned build lines are the houses' lines, the walls clause (T10) comes after them. */
-const HOUSES_ONLY: ReadonlyMap<string, Template> = new Map([...TEMPLATES].filter(([, template]) => template.structure === "house"));
+const HOUSES_ONLY: ReadonlyMap<string, Template> = new Map(housesOf(TEMPLATES).map((template): [string, Template] => [template.id, template]));
 
 test("every family's build usage line is pinned", () => {
   const families = familiesOf(TEMPLATES);

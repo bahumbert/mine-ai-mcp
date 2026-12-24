@@ -11,7 +11,7 @@ import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { houseBox } from "./house-site.ts";
 import { planTemplate } from "./plan.ts";
-import { TEMPLATES, type Template } from "./templates.ts";
+import { nonStarters, TEMPLATES, type Template } from "./templates.ts";
 
 type Cell = { x: number; y: number; z: number; block_name: string };
 
@@ -131,11 +131,12 @@ async function buildThrough(template: Template): Promise<string[]> {
 }
 
 test("the folder's templates are all here: houses and walls", () => {
-  assert.ok(TEMPLATES.size >= 17, `${TEMPLATES.size} templates loaded`);
-  assert.ok([...TEMPLATES.values()].some((template) => template.structure !== "house"), "a wall template is loaded");
+  const shipped = nonStarters(TEMPLATES);
+  assert.ok(shipped.length >= 17, `${shipped.length} templates loaded`);
+  assert.ok(shipped.some((template) => template.structure !== "house"), "a wall template is loaded");
 });
 
-for (const template of [...TEMPLATES.values()].sort((left, right) => left.id.localeCompare(right.id))) {
+for (const template of nonStarters(TEMPLATES).sort((left, right) => left.id.localeCompare(right.id))) {
   const what = template.structure === "house" ? "inside its home plot, its box protected, one claim sign" : "its box protected, no plot";
   test(`${template.id} is built stage after stage to its end: ${what}, its note right after each stage and cleared at the end`, async () => {
     assert.deepEqual(await buildThrough(template), []);

@@ -6,7 +6,7 @@ import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { resumeStep } from "../building/templates.ts";
 import { listHouses } from "./list-houses.ts";
 import { catalogueLine } from "../building/plan.ts";
-import { TEMPLATES, templateFor, type Template } from "../building/templates.ts";
+import { nonStarters, TEMPLATES, templateFor, type Template } from "../building/templates.ts";
 import { type BotSnapshot } from "../runtime-client.ts";
 import type { KnownPlace } from "../mind.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
@@ -74,7 +74,7 @@ test("list_houses shows a family's houses: done at once, no body call, the catal
   const result = await runStep(stepSchema.parse({ skill: "list_houses", family: "east-asia" }), contextFor(runtime));
   assert.equal(result.status, "done");
   const detail = result.status === "done" ? result.detail : "";
-  const eastAsia = [...TEMPLATES.values()].filter((template) => template.family === "east-asia");
+  const eastAsia = nonStarters(TEMPLATES).filter((template) => template.family === "east-asia");
   assert.ok(eastAsia.length >= 2, "the classic japanese houses at least");
   assert.equal(detail, eastAsia.map((template) => `${catalogueLine(template)}: {"skill":"build","template":"${template.id}"}`).join("\n"), "the registry's order: its files by name, each line ending with the step that builds it");
   for (const line of detail.split("\n")) assert.ok(stepSchema.safeParse(JSON.parse(line.slice(line.lastIndexOf(': {"skill"') + 2))).success, `${line}: its step parses`);

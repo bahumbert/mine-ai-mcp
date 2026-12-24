@@ -42,6 +42,8 @@ export interface Template {
   readonly stages?: readonly { readonly name: string; readonly top: number }[];
   /** Set by the six classic files only: the style and size they were exported from. */
   readonly classic?: { readonly style: string; readonly size: ClassicSize };
+  /** A starter is the small home a persona builds first: never listed as a house, read or chosen by the model. */
+  readonly starter?: boolean;
 }
 
 const cellKind = z.strictObject({
@@ -69,6 +71,7 @@ const templateFileSchema = z.strictObject({
   layers: z.array(z.array(z.string().min(1)).min(1)).min(1),
   stages: z.array(z.strictObject({ name: z.string().trim().min(1).max(20), top: z.number().int().min(0) })).min(1).optional(),
   classic: z.strictObject({ style: kebabId, size: z.enum(CLASSIC_SIZES) }).optional(),
+  starter: z.boolean().optional(),
 });
 type TemplateFile = z.infer<typeof templateFileSchema>;
 
@@ -180,6 +183,7 @@ function parseTemplateFile(file: string, text: string): Template {
     blueprint, palette: data.palette, variants: data.variants ?? {},
     ...(data.stages !== undefined && { stages: data.stages }),
     ...(data.classic !== undefined && { classic: data.classic }),
+    ...(data.starter !== undefined && { starter: data.starter }),
   };
 }
 
@@ -261,9 +265,20 @@ export interface FirstStepChoices {
   readonly materials?: Materials | readonly string[];
 }
 
-/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall is none of them. */
+/** The templates that are no starter, in map order: what the catalogue, the family list and the walks of the house files read. */
+export function nonStarters(templates: ReadonlyMap<string, Template>): Template[] {
+  return [...templates.values()].filter((template) => template.starter !== true);
+}
+
+/** The starter of `family`; with none for that family, the first starter by id. Undefined when no file is a starter. */
+export function starterFor(family: string, templates: ReadonlyMap<string, Template> = TEMPLATES): Template | undefined {
+  const starters = [...templates.values()].filter((template) => template.starter === true).sort((left, right) => left.id.localeCompare(right.id));
+  return starters.find((template) => template.family === family) ?? starters[0];
+}
+
+/** The house templates of `templates`, in map order: the houses a character lists, builds and reads; a wall and a starter are none of them. */
 export function housesOf(templates: ReadonlyMap<string, Template>): Template[] {
-  return [...templates.values()].filter((template) => template.structure === "house");
+  return nonStarters(templates).filter((template) => template.structure === "house");
 }
 
 /** The families of `templates`' houses, sorted. */

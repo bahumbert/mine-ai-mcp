@@ -9,7 +9,7 @@ import { recipesFor } from "#src/world/smelting.ts";
 import { billOfMaterials, placeBlueprint, STRUCTURAL_ROLES, type Facing, type MaterialCount, type WorldCell } from "./blueprint.ts";
 import { catalogueLine, chooseSite, planTemplate } from "./plan.ts";
 import { supportGroups, TEMPLATE_REGISTRY_VERSION, validateBlueprint } from "./support.ts";
-import { STAGE_STACKS, classicTemplate, familiesOf, housesOf, loadTemplates, resumeStep, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
+import { STAGE_STACKS, classicTemplate, familiesOf, loadTemplates, resumeStep, stagesOf, TEMPLATES, templateFor, templateOfHouse, templateOfKind, type Template } from "./templates.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 
 const PALETTE = { foundation: "cobblestone", floor: "oak_planks", wall: "oak_planks", pillar: "oak_log", trim: "oak_log", roof: "spruce_planks", window: "glass_pane", door: "oak_door" };
@@ -104,7 +104,7 @@ test("a sign cell that is malformed, not beside the doorstep or inside the house
 });
 
 test("every shipped template declares a sign cell beside its doorstep, outside its house, against a solid cell", () => {
-  const houses = housesOf(TEMPLATES);
+  const houses = [...TEMPLATES.values()].filter((template) => template.structure === "house");
   assert.ok(houses.length >= 15, `${houses.length} shipped houses`);
   for (const template of houses) {
     const { blueprint } = template;

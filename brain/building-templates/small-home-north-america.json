@@ -1,0 +1,72 @@
+{
+  "id": "small-home-north-america",
+  "family": "north-america",
+  "name": "small north-america home",
+  "starter": true,
+  "description": "Small home of spruce logs with a flat spruce roof.",
+  "palette": {
+    "floor": "cobblestone",
+    "wall": "spruce_log",
+    "roof": "spruce_planks",
+    "door": "spruce_door"
+  },
+  "sign": {
+    "x": 3,
+    "y": 1,
+    "z": 0,
+    "facing": "north"
+  },
+  "key": {
+    "g": {
+      "role": "floor"
+    },
+    "w": {
+      "role": "wall"
+    },
+    "r": {
+      "role": "roof"
+    },
+    "D": {
+      "role": "door"
+    },
+    "_": {
+      "role": "air"
+    }
+  },
+  "stages": [
+    {
+      "name": "home",
+      "top": 3
+    }
+  ],
+  "layers": [
+    [
+      ".....",
+      "..g..",
+      ".....",
+      ".....",
+      "....."
+    ],
+    [
+      ".....",
+      ".wDw.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".w.w.",
+      "w___w",
+      "w___w",
+      ".www."
+    ],
+    [
+      ".....",
+      ".....",
+      "rrrr.",
+      ".rrr.",
+      "....."
+    ]
+  ]
+}

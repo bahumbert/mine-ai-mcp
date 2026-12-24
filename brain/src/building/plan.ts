@@ -1,5 +1,6 @@
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { anchorOf, billOfMaterials, buildBatches, cellsCountedOnce, describeMaterials, DIG_ROLE, FACING_VECTOR, placeBlueprint, placeSign, turnFacing, type BlockRole, type Facing, type MaterialCount, type Position, type SignSpot, type Variants, type WorldCell } from "./blueprint.ts";
+import { areaKey } from "../runtime-types.ts";
 import { DEFAULT_STYLE, STYLES, type Style } from "./styles.ts";
 import { supportGroups, withStatesItHas } from "./support.ts";
 import { stagesOf, type Stage, type Template } from "./templates.ts";
@@ -102,7 +103,7 @@ export type Materials = Partial<Record<BlockRole, string>>;
  * (live 2026-10-10: cobblestone pillars asked an axis cobblestone has, so the audit never saw them right; a ladder's
  * facing on stone is the same case). A role named with the template's own block is the template's.
  */
-export function planTemplate(template: Template, site: Site, materials: Materials = {}, shapes: Variants = {}, plainRoles: readonly BlockRole[] = []): HousePlan {
+export function planTemplate(template: Template, site: Site, materials: Materials = {}, shapes: Variants = {}, plainRoles: readonly BlockRole[] = [], over: PlanOverride = {}): HousePlan {
   // A role the template has no block for (no cell asks it) is left out: naming one does not make the house temporary.
   const other = Object.fromEntries(Object.entries(materials).filter(([role, block]) => template.palette[role as BlockRole] !== undefined && template.palette[role as BlockRole] !== block)) as Materials;
   // A plain role is full blocks with no stairs, slab or axis, even with the template's own block.
@@ -110,15 +111,36 @@ export function planTemplate(template: Template, site: Site, materials: Material
   const remembered = Object.fromEntries(Object.entries(shapes).filter(([role, variants]) => other[role as BlockRole] !== undefined && !plainRoles.includes(role as BlockRole) && Object.keys(variants).length > 0));
   const variants = { ...Object.fromEntries(Object.entries(template.variants).filter(([role]) => !shapeless(role as BlockRole))), ...remembered };
   const palette = { ...template.palette, ...other };
-  const cells = placeBlueprint(template.blueprint, palette, site.door, site.facing, variants)
+  const placed = placeBlueprint(template.blueprint, palette, site.door, site.facing, variants)
     .map((cell) => !shapeless(cell.role as BlockRole) ? withStatesItHas(cell) : withoutStates(cell, cell.block !== palette[cell.role as BlockRole]));
+  const cells = overriddenCells(placed, over);
   const batches = buildBatches(cells);
   const counted = cellsCountedOnce(batches);
   return {
-    template, site, materials: other, shapes: remembered, plainRoles, cells, bill: billOfMaterials(cells), batches, sign: placeSign(template.blueprint, site.door, site.facing), roofTop: roofTop(cells),
+    template, site, materials: other, shapes: remembered, plainRoles, cells, bill: billOfMaterials(cells), batches, sign: over.sign === false ? null : placeSign(template.blueprint, site.door, site.facing), roofTop: roofTop(cells),
     stages: stagesOf(template, batches, supportGroups(cells).groups, site.door.y),
     stageBill: (stage) => billOfMaterials(counted.slice(stage.first, stage.last + 1).flat()),
   };
+}
+
+/** What a caller changes in a plan: the block of some cells (by `areaKey`: the blocks a starter fills from what it carries), and no door or no sign. */
+export interface PlanOverride {
+  readonly blocks?: ReadonlyMap<string, string>;
+  readonly door?: false;
+  readonly sign?: false;
+}
+
+/**
+ * The cells with the override's blocks as plain full blocks (no state of the palette block). A door the override leaves
+ * out becomes the two dig-clear cells of its doorway, which the house still digs out before the bot walks in.
+ */
+function overriddenCells(cells: readonly WorldCell[], over: PlanOverride): WorldCell[] {
+  const replaced = cells.map((cell) => {
+    const block = over.blocks?.get(areaKey(cell.x, cell.y, cell.z));
+    return block === undefined ? cell : withoutStates({ ...cell, block }, false);
+  });
+  if (over.door !== false) return replaced;
+  return replaced.flatMap((cell): WorldCell[] => cell.role !== "door" ? [cell] : [0, 1].map((dy) => ({ x: cell.x, y: cell.y + dy, z: cell.z, block: DIG_CLEAR_BLOCK, role: DIG_ROLE })));
 }
 
 /** A substituted role's cell without the states of the template's own block: never an axis, and no facing or half unless it is a remembered shape (`shaped`). */
