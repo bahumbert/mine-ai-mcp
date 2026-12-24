@@ -19,6 +19,7 @@ import type { CombatStanceView } from "../combat-stances.ts";
 import { pensLine } from "../caring-finders.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { refreshPen } from "./pen-census.ts";
+import { answerOnly, type VillageController } from "../village/controller.ts";
 
 /** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
 const CHAT_PEN_WAIT_MS = 2_000;
@@ -79,6 +80,8 @@ export interface ChatRoutingHost {
   readonly talks: ConversationController | null;
   /** Its relations and trades; null when `settings.relations.enabled` is false. */
   readonly relations: AgentRelations | null;
+  /** Its part in a village move; null or absent without a village board or relations. */
+  readonly village?: VillageController | null;
   readonly state: TalkState;
   readonly whoWasNamed: WhoWasNamed;
   /** When each player (lower case) last said anything. */
@@ -146,6 +149,8 @@ export interface HeardDecision {
   readonly checked?: BotSnapshot;
   readonly conversation: ConversationFacts | undefined;
   readonly seenOfferId?: string;
+  /** The village offer the call was shown, which alone an accept or a refuse may close. */
+  readonly villageSeenOfferId?: string;
 }
 
 /** Whether the name is another agent of the project (not a player). */
@@ -182,6 +187,8 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly st
   const agent = isOtherAgent(host, message.username);
   // A line naming her makes its speaker a member: whether they already were is what a request of theirs is judged by.
   host.state.memberBeforeLine.set(speaker, host.talks?.isMember(message.username) === true);
+  // The answer to an offer comes by whisper, naming nobody: it is heard, and joins no conversation (collaboration S1).
+  if (message.channel === "whisper" && host.talks?.isMember(message.username) !== true && host.village?.proposedToMe(message.username) === true) return true;
   host.talks?.heard(message.username, message.message, named, message.channel, !agent && withinTalkRange(host, message));
   return !agent || host.talks?.isMember(message.username) === true;
 }
@@ -264,14 +271,17 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
-      const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
+      await host.village?.atStatus(snapshot);
+      const village = host.village?.chatInput(message.username, snapshot);
+      const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot, village?.offered === true) }), ...(village !== undefined && { village }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
+      decision = answerOnly(decision, village, log);
       let checked: BotSnapshot | undefined;
       if (host.relations !== null && decision.trade !== undefined) ({ decision, snapshot: checked } = await host.relations.checkedTrade(decision, input, { speaker: message.username, heardAt: wallTimeOf(heardAt), snapshot, signal: host.runSignal() }));
       host.resetModelFailures();
-      return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }) };
+      return { decision, snapshot, ...(checked !== undefined && { checked }), conversation, ...(input.relations?.seenOfferId !== undefined && { seenOfferId: input.relations.seenOfferId }), ...(village?.seenOfferId !== undefined && { villageSeenOfferId: village.seenOfferId }) };
     } catch (error) {
       if (host.runSignal().aborted) return null;
       if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {

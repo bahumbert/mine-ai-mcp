@@ -91,8 +91,9 @@ export const TRADE_STEP_HOOKS = {
 /**
  * A real step runner and journal without the agent's polling or model loop, with its own body and memory; a step's
  * controller is the work's while it runs. `events` collects the brain's journal; `journal` is also called with each event when given.
+ * `host` adds to what it reads of its agent (the village, say).
  */
-export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void) {
+export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = {}, mind = scriptedMind().mind, journal?: (entry: BrainEvent) => void, host: { readonly village?: { tellIfPlotsChanged(): void } } = {}) {
   const events: BrainEvent[] = [];
   const options: AgentOptions = { runtime, persona: testPersona(persona), mind,
     otherAgents: others(), log: () => {}, journal: (event) => { events.push(event); journal?.(event); } };
@@ -101,7 +102,7 @@ export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = 
   const failedSteps = new FailedSteps();
   const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log),
     failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {},
-    journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
+    journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS, ...host });
   return { runner, body, memory, failedSteps, events };
 }
 

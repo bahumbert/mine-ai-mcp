@@ -142,8 +142,6 @@ export class BrainRoster {
       this.shared.queue.useFile(join(dirname(dirname(dirname(brainLog.path))), MODEL_QUEUE_FILE));
     }
     const others = new OtherAgents(persona.username, otherAgentsFor(persona.username, [], this.shared.extraOthers), this.shared.otherAgentsFile, { log });
-    // The village peer: no best friend yet (the live asking of a move's partner is Task 5b's).
-    this.shared.village.join(persona.username, { bestFriend: () => null });
     this.shared.chestBoard?.join(persona.username);
     const agent = new Agent({
       persona,
@@ -156,6 +154,7 @@ export class BrainRoster {
       speakerBudget: this.shared.speakerBudget,
       stopWords: this.shared.stopWords,
       tradeBoard: this.shared.tradeBoard,
+      villageBoard: this.shared.village,
       ...(this.shared.chestBoard !== undefined && { chestBoard: this.shared.chestBoard }),
       conversations: {
         budget: this.shared.budget,

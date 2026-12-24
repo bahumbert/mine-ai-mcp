@@ -177,6 +177,8 @@ export type BrainEvent =
   /** A step of a trade, and a feeling the model set (spec 2026-10-19-relations-trading-design). */
   | TradeEvent
   | RelationEvent
+  /** A step of a village move (collaboration S1): offered, answered, ended or done, with the other bot. */
+  | { readonly kind: "village"; readonly event: "proposed" | "accepted" | "refused" | "cancelled" | "lapsed" | "moved"; readonly partner: string; readonly detail?: string }
   /** What it is doing now: the stack (top last), the step running, if any. */
   | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null; readonly combatStance?: Pick<CombatStanceView, "name" | "inForce" | "refused"> }
   /** Written once when the brain starts: who the character is (the monitor's character card; the session starts here). */

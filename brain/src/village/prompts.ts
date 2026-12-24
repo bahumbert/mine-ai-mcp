@@ -39,9 +39,10 @@ function landWords(land: VillageLand): string {
  * The agreement's facts line (spec D5 "chat, facts"): the partner's land with the distance, mine, and who moves by default
  * (`defaultMover`, as the one asked sees it: "me" is the one asked). The text states facts; the model answers.
  */
-export function villageFactsText(partner: string, theirs: VillageLand, yours: VillageLand, blocksAway: number, defaultMover: "me" | "them"): string {
+export function villageFactsText(partner: string, theirs: VillageLand, yours: VillageLand, blocksAway: number | null, defaultMover: "me" | "them"): string {
   const mover = defaultMover === "me" ? "you" : partner;
-  return `Living together with ${partner}: their land: ${landWords(theirs)}, ${blocksAway} blocks away. Yours: ${landWords(yours)}. By default the one with less moves: ${mover}. Members share farms; each keeps its own house.`;
+  const away = blocksAway === null ? "" : `, ${blocksAway} blocks away`; // unknown: no home of theirs and not seen
+  return `Living together with ${partner}: their land: ${landWords(theirs)}${away}. Yours: ${landWords(yours)}. By default the one with less moves: ${mover}. Members share farms; each keeps its own house.`;
 }
 
 const villageSchema = z.object({

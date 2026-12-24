@@ -1,0 +1,399 @@
+// One bot's part in a village move (collaboration S1, spec D3-D4): the offer it is shown and its answer, the note of an
+// agreed move, and the land cards it tells and has written. The model chooses to propose, accept, refuse or cancel; this
+// code states facts and checks the conditions. What it knows is knowledge.ts, the rows it writes are rows.ts.
+import { sameOwner } from "../../../src/world/plots.ts";
+import { placeText } from "../../../src/world/place-text.ts";
+import type { AgentOptions } from "../agent.ts";
+import type { AgentMemory } from "../agent/agent-memory.ts";
+import type { BrainEvent } from "../brain-log.ts";
+import type { EngineSettings } from "../engine-settings.ts";
+import type { ChatDecision, ChatInput } from "../mind.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import type { OpportunityFacts } from "../opportunities.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
+import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import type { VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
+import { VillageKnowledge } from "./knowledge.ts";
+import { villageMembers } from "./land.ts";
+import type { VillageMove, VillageNote } from "./memory-note.ts";
+import { acceptRefusal, defaultMover, type VillageOffer } from "./offer.ts";
+import { acceptHint, villageFactsText } from "./prompts.ts";
+import { VillageRows } from "./rows.ts";
+
+/** What the controller reads from the bot it belongs to; it reads no other bot's store or memory (ADR-035 point 6). */
+export interface VillageDeps {
+  readonly self: string;
+  readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
+  readonly board: VillageBoard;
+  readonly runtime: BotRuntime;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "memorize" | "rememberOwnOutcome">;
+  /** How this bot rates another now (its own relation record, drifted). */
+  readonly rating: (name: string) => number;
+  readonly otherAgents: () => readonly string[];
+  readonly journal: (event: Extract<BrainEvent, { kind: "village" }>) => void;
+  readonly log: (line: string) => void;
+  /** Wall clock, for the note's times (kept across restarts). */
+  readonly wallNow?: () => number;
+  /** The board's monotonic clock, which an offer's posting time is compared with. */
+  readonly now?: () => number;
+}
+
+/** The village part of an agent on a board; none without a board or with relations off. */
+export function createVillage(
+  options: Pick<AgentOptions, "villageBoard" | "persona" | "runtime" | "otherAgents" | "journal" | "log">,
+  memory: VillageDeps["memory"],
+  relations: Pick<AgentRelations, "rating"> | null,
+): VillageController | null {
+  if (options.villageBoard === undefined || relations === null) return null;
+  return new VillageController({
+    self: options.persona.username, settings: options.persona.settings.relations, board: options.villageBoard, runtime: options.runtime, memory,
+    rating: (name) => relations.rating(name), otherAgents: () => options.otherAgents.names(),
+    journal: (event) => options.journal?.(event), log: options.log,
+  });
+}
+
+/** The dimension before any status was read: the one a bot with no home is taken to be in. */
+const FIRST_DIMENSION = "minecraft:overworld";
+
+/** What a line being sent says about the move: the words to say (none when it is not sent) and whether it goes by whisper. */
+export interface VillageLine {
+  readonly say: string;
+  readonly whisper: boolean;
+}
+
+/**
+ * The reply to an open offer is an answer, not an order: its `act`/`later` route, the request and the trade are dropped
+ * (logged); its words are sent as any line's. Any other reply is returned as it is.
+ */
+export function answerOnly(decision: ChatDecision, village: ChatInput["village"], log: (line: string) => void): ChatDecision {
+  const action = decision.village?.action;
+  if (village?.offered !== true || village.seenOfferId === undefined || (action !== "accept" && action !== "refuse")) return decision;
+  const order = decision.route === "act" || decision.route === "later";
+  if (!order && decision.trade === undefined && decision.request === "") return decision;
+  log(`the line answers the village offer (${action}): its ${order ? "request" : "trade"} is not taken${decision.request === "" ? "" : ` (${JSON.stringify(decision.request)})`}`);
+  const { trade: _trade, ...rest } = decision;
+  return { ...rest, route: order ? "talk" : decision.route, request: "" };
+}
+
+/** One bot's village part: it joins the board as its peer (see the file's note). */
+export class VillageController implements VillagePeer {
+  private state: VillageNote = { pending: null, refusedBy: null };
+  /** The players the last status listed (lower case), and where the bot stood then. */
+  private online = new Set<string>();
+  private position: Position | null = null;
+  private dimension = FIRST_DIMENSION;
+  /** The own farms and pens last told to the members. */
+  private toldPlots = "";
+  private readonly knows: VillageKnowledge;
+  private readonly rows: VillageRows;
+
+  constructor(private readonly deps: VillageDeps) {
+    this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state }));
+    this.rows = new VillageRows(deps);
+    deps.board.join(deps.self, this);
+  }
+
+  /** The note as it is now (saved as a memory on each change). */
+  note(): VillageNote {
+    return this.state;
+  }
+
+  /** The note recalled at start (null: none was ever noted). */
+  load(note: VillageNote | null): void {
+    this.state = note ?? { pending: null, refusedBy: null };
+  }
+
+  // --- what the chat and goal tiers are shown ---
+
+  /** The village field of a chat call answering `speaker`: absent when nothing about a move is to be said to them. */
+  chatInput(speaker: string, snapshot: BotSnapshot): ChatInput["village"] {
+    this.see(snapshot);
+    if (!this.knows.isBot(speaker)) return undefined;
+    const offer = this.deps.board.offerBetween(this.deps.self, speaker);
+    if (offer !== null && sameOwner(offer.partner, this.deps.self)) return this.offeredInput(offer, snapshot);
+    const pending = this.state.pending;
+    if (pending !== null && sameOwner(pending.partner, speaker)) return { facts: this.pendingLine(pending), offered: false };
+    if (offer === null && !same(this.knows.offerPartner(), speaker)) return undefined;
+    return { facts: this.factsLine(speaker, this.partnerPosition(speaker, snapshot)), offered: false };
+  }
+
+  private offeredInput(offer: VillageOffer, snapshot: BotSnapshot): NonNullable<ChatInput["village"]> {
+    const hint = acceptHint(this.knows.bandOf(offer.proposer), offer.proposer);
+    return {
+      facts: this.factsLine(offer.proposer, this.partnerPosition(offer.proposer, snapshot), true),
+      offered: true,
+      proposer: offer.proposer,
+      mover: offer.mover === "partner" ? "me" : "them",
+      seenOfferId: offer.id,
+      ...(hint !== null && { hint }),
+    };
+  }
+
+  private pendingLine(pending: VillageMove): string {
+    const who = pending.role === "mover" ? "you move beside their land" : "they move beside your land";
+    return `You and ${pending.partner} agreed to live together: ${who}. "village" "cancel" ends it.`;
+  }
+
+  /**
+   * The facts line of spec D5 about `partner`, from its told card (else what a sign tells) and this bot's own land. With an
+   * offer of its own open (`proposed`), who moves by default is read from its side ("equal again: the proposer").
+   */
+  private factsLine(partner: string, fallback: Position | null, proposed = false): string {
+    const theirs = this.knows.landOf(partner);
+    const mine = this.knows.ownLand();
+    const their = this.knows.homeOf(partner) ?? fallback;
+    const from = this.deps.memory.home?.door ?? this.position;
+    const blocks = their === null || from === null ? null : Math.round(Math.hypot(their.x - from.x, their.z - from.z));
+    const side = (land: typeof theirs) => ({ home: land.home, plots: land.farms + land.pens });
+    const mover = !proposed ? defaultMover(side(mine), side(theirs)) : defaultMover(side(theirs), side(mine)) === "me" ? "them" : "me";
+    return villageFactsText(partner, theirs, mine, blocks, mover);
+  }
+
+  private partnerPosition(partner: string, snapshot: BotSnapshot): Position | null {
+    return snapshot.players.find((player) => sameOwner(player.username, partner))?.position ?? null;
+  }
+
+  /** Whether a whisper of `speaker` may be read as part of an offer it made to this bot (it is heard though it names nobody). */
+  proposedToMe(speaker: string): boolean {
+    const offer = this.deps.board.offerBetween(this.deps.self, speaker);
+    return offer !== null && sameOwner(offer.partner, this.deps.self);
+  }
+
+  /** The village facts of the goal tier: the agreed move (hidden while the partner is offline), else the best friend to talk to. */
+  opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
+    this.see(snapshot);
+    const pending = this.state.pending;
+    if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role } } : undefined;
+    const partner = this.knows.offerPartner();
+    if (partner === null || this.deps.board.offerBetween(this.deps.self, partner) !== null) return undefined;
+    return { offered: { partner } };
+  }
+
+  // --- the answers of the chat tier ---
+
+  /** An accept or a refuse of the offer the call was shown (`seenOfferId`); anything else is left alone. */
+  async answer(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): Promise<void> {
+    const action = decision.village?.action;
+    if ((action !== "accept" && action !== "refuse") || seenOfferId === undefined) return;
+    this.see(snapshot);
+    const offer = this.deps.board.offerBetween(this.deps.self, speaker);
+    if (offer === null || offer.id !== seenOfferId || !sameOwner(offer.partner, this.deps.self)) {
+      this.deps.log(`village: ${speaker}'s offer changed since it was read: the ${action} is not applied`);
+      return;
+    }
+    if (action === "refuse") {
+      this.deps.board.end(offer.id, this.deps.self, "refused");
+      this.journal("refused", offer.proposer);
+      return;
+    }
+    this.accept(offer);
+    await this.atStatus(snapshot);
+  }
+
+  /** Accepts the offer when the facts allow it, telling its card first and noting the move before the proposer is told. */
+  private accept(offer: VillageOffer): void {
+    const refusal = acceptRefusal(offer, this.knows.facts(offer.proposer));
+    if (refusal !== null) {
+      this.deps.memory.rememberOwnOutcome(`I did not agree to live together with ${offer.proposer}: ${refusal}.`);
+      this.deps.log(`village: ${offer.proposer}'s offer is refused: ${refusal}`);
+      this.deps.board.end(offer.id, this.deps.self, "refused");
+      this.journal("refused", offer.proposer, refusal);
+      return;
+    }
+    this.told([offer.proposer]);
+    this.notePending(offer.mover === "partner" ? "mover" : "host", offer.proposer);
+    this.journal("accepted", offer.proposer);
+    this.deps.board.accept(offer.id, this.deps.self);
+  }
+
+  /** A propose or a cancel, applied when the line is sent: an empty line was told to nobody, so neither applies. */
+  speaking(decision: ChatDecision, speaker: string, seenOfferId: string | undefined, snapshot: BotSnapshot): VillageLine {
+    const action = decision.village?.action;
+    const plain: VillageLine = { say: decision.say, whisper: false };
+    if (action === undefined || decision.say.trim() === "" || !this.knows.isBot(speaker)) return plain;
+    this.see(snapshot);
+    if (action === "cancel") {
+      this.cancel(speaker);
+      return plain;
+    }
+    if (action === "propose") return this.propose(speaker, decision.village?.mover, decision.say);
+    return seenOfferId === undefined ? plain : { say: decision.say, whisper: true };
+  }
+
+  private propose(partner: string, named: "me" | "them" | undefined, say: string): VillageLine {
+    if (same(this.deps.board.offerBetween(this.deps.self, partner)?.proposer ?? null, partner)) {
+      this.deps.memory.rememberOwnOutcome(`${partner} already proposed living together: answer with "village" "accept" or "refuse".`);
+      return { say, whisper: true };
+    }
+    if (!same(this.knows.offerPartner(), partner)) {
+      this.deps.log(`village: no move can be offered to ${partner} now: the line is a plain one`);
+      return { say, whisper: false };
+    }
+    const mine = this.knows.facts(partner);
+    const theirs = this.knows.landOf(partner);
+    const mover = named ?? defaultMover(mine, { home: theirs.home, plots: theirs.farms + theirs.pens });
+    const offer: VillageOffer = {
+      id: `${this.deps.self}-${partner}-${Math.round(this.knows.wall())}`, proposer: this.deps.self, partner,
+      mover: mover === "me" ? "proposer" : "partner", postedAt: (this.deps.now ?? monotonicNow)(), proposerFacts: mine,
+    };
+    const posted = this.deps.board.propose(offer);
+    if (posted === "not_best_friend") {
+      this.deps.memory.rememberOwnOutcome(`${partner} does not count you as its closest friend, so it cannot move beside you.`);
+      this.save({ ...this.state, refusedBy: { partner, at: new Date(this.knows.wall()).toISOString() } });
+      return { say: "", whisper: false };
+    }
+    if (posted === "posted") this.journal("proposed", partner);
+    return { say, whisper: true };
+  }
+
+  /** Ends the open offer between the two, else the agreed move, telling the other side. */
+  private cancel(partner: string): void {
+    const offer = this.deps.board.offerBetween(this.deps.self, partner);
+    if (offer !== null) {
+      this.deps.board.end(offer.id, this.deps.self, "cancelled");
+      this.journal("cancelled", partner);
+      return;
+    }
+    if (this.state.pending === null || !sameOwner(this.state.pending.partner, partner)) return;
+    this.endPending("cancelled by me");
+    this.deps.board.endMove(this.deps.self, partner);
+  }
+
+  // --- the board's calls (VillagePeer) ---
+
+  bestFriend(): string | null {
+    return this.knows.bestFriend();
+  }
+
+  offerClosed(offer: VillageOffer, outcome: VillageOutcome): void {
+    const mine = sameOwner(offer.proposer, this.deps.self);
+    const other = mine ? offer.partner : offer.proposer;
+    if (outcome === "accepted") {
+      if (mine) this.acceptedByPartner(offer);
+      return;
+    }
+    if (outcome === "refused" && mine) this.save({ ...this.state, refusedBy: { partner: other, at: new Date(this.knows.wall()).toISOString() } });
+    this.journal(outcome, other);
+  }
+
+  /** My offer was accepted: my own facts are checked again before anything is noted; a fact that changed lapses the move. */
+  private acceptedByPartner(offer: VillageOffer): void {
+    const role = offer.mover === "proposer" ? "mover" : "host";
+    const mine = this.knows.facts(offer.partner);
+    const problem = mine.pending ? "waiting on another move"
+      : role === "mover" ? (mine.member ? "a member of a village" : mine.partnerIsBest ? null : "not its closest friend any more")
+        : !mine.signedHome ? "no signed home" : mine.members >= 3 ? "a village of three" : null;
+    if (problem !== null) {
+      this.deps.log(`village: ${offer.partner} accepted, but the move lapses: ${problem}`);
+      this.journal("lapsed", offer.partner, problem);
+      this.deps.board.endMove(this.deps.self, offer.partner);
+      return;
+    }
+    this.notePending(role, offer.partner);
+    this.journal("accepted", offer.partner);
+    this.told([offer.partner]);
+  }
+
+  moveEnded(by: string): void {
+    if (this.state.pending !== null && sameOwner(this.state.pending.partner, by)) this.endPending(`ended by ${by}`);
+  }
+
+  // --- the pending move ---
+
+  private notePending(role: VillageMove["role"], partner: string): void {
+    const own = this.deps.memory.home?.door ?? null;
+    const door = role === "mover" ? this.knows.homeOf(partner) : own;
+    this.save({ ...this.state, pending: { partner, role, door, at: new Date(this.knows.wall()).toISOString(), ...(role === "mover" && { from: own }) } });
+  }
+
+  /** Ends the pending move. Before its home plot is reserved the mover releases the rows written for it that no claim keeps. */
+  private endPending(why: string): void {
+    const pending = this.state.pending;
+    if (pending === null) return;
+    const reserved = pending.role === "mover" && this.rows.homePlotReserved(this.dimension, pending.from ?? null);
+    this.save({ ...this.state, pending: null });
+    this.rows.forget();
+    this.journal("cancelled", pending.partner, reserved ? `${why}; the house is finished as an ordinary house` : why);
+    if (pending.role === "mover" && !reserved) this.rows.releaseMove(this.dimension);
+  }
+
+  /** Ends the mover's note: the claim of its new house is written (the host ends its own from the sign it sees). */
+  moveDone(door: Position): void {
+    const pending = this.state.pending;
+    if (pending?.role !== "mover") return;
+    this.save({ ...this.state, pending: null });
+    this.journal("moved", pending.partner, placeText(door));
+  }
+
+  /** The mover's pending move, partner online or not; null for the host and with no move. `dimension` is the door's, when known. */
+  pendingMove(): { partner: string; door: Position | null; dimension?: string; partnerOnline: boolean } | null {
+    const pending = this.state.pending;
+    if (pending?.role !== "mover") return null;
+    const door = pending.door ?? this.knows.homeOf(pending.partner);
+    const dimension = door === null ? undefined : this.knows.dimensionOf(pending.partner, door);
+    return { partner: pending.partner, door, ...(dimension !== undefined && { dimension }), partnerOnline: this.online.has(pending.partner.toLowerCase()) };
+  }
+
+  // --- at each status, and telling ---
+
+  /**
+   * What the latest status allows: the host's note ends once the mover's home row is here, the mover's ends when it no
+   * longer counts the host a friend, and the members' and partner's told cards are written in their dimension.
+   */
+  atStatus(snapshot: BotSnapshot): Promise<void> {
+    this.see(snapshot);
+    const pending = this.state.pending;
+    if (pending?.role === "host" && villageMembers(this.deps.memory.areas, this.deps.self).some((member) => sameOwner(member, pending.partner))) {
+      this.save({ ...this.state, pending: null });
+      this.deps.log(`village: ${pending.partner}'s house is on the land: the move is done`);
+    }
+    if (pending?.role === "mover" && this.knows.bandOf(pending.partner) !== "friend" && !this.rows.homePlotReserved(this.dimension, pending.from ?? null)) {
+      this.endPending(`I no longer count ${pending.partner} a friend`);
+      this.deps.board.endMove(this.deps.self, pending.partner);
+    }
+    return this.rows.writeCards(snapshot.dimension, () => ({
+      owners: this.knows.friendsOfTheLand(), moveTo: this.state.pending?.role === "mover" ? this.state.pending.partner : null,
+    }));
+  }
+
+  /** The first status of a run: what it allows, and the members are told this bot's land. */
+  async startRun(snapshot: BotSnapshot): Promise<void> {
+    await this.atStatus(snapshot);
+    this.tellMembers();
+  }
+
+  /** Tells each other bot of the board among `names` this bot's card (the card of a line said to it). */
+  told(names: readonly string[]): void {
+    for (const name of new Set(names)) if (this.knows.isBot(name)) this.deps.board.tell(this.deps.self, name, this.knows.card());
+  }
+
+  /** Tells the members and the pending partner this bot's card, whether or not they are on the board yet. */
+  tellMembers(): void {
+    this.toldPlots = JSON.stringify(this.knows.ownPlots());
+    for (const name of this.knows.friendsOfTheLand()) this.deps.board.tell(this.deps.self, name, this.knows.card());
+  }
+
+  /** After a farm step: the members are told again when a farm or pen was added or released. */
+  tellIfPlotsChanged(): void {
+    if (JSON.stringify(this.knows.ownPlots()) !== this.toldPlots) this.tellMembers();
+  }
+
+  private see(snapshot: BotSnapshot): void {
+    this.online = new Set(snapshot.players.map((player) => player.username.toLowerCase()));
+    this.position = snapshot.position;
+    this.dimension = snapshot.dimension;
+  }
+
+  private save(note: VillageNote): void {
+    this.state = note;
+    void this.deps.memory.memorize({ kind: "village", ...note });
+  }
+
+  private journal(event: Extract<BrainEvent, { kind: "village" }>["event"], partner: string, detail?: string): void {
+    this.deps.journal({ kind: "village", event, partner, ...(detail !== undefined && { detail }) });
+  }
+}
+
+function same(found: string | null, name: string): boolean {
+  return found !== null && sameOwner(found, name);
+}

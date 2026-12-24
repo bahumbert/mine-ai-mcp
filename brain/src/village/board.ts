@@ -14,6 +14,8 @@ export interface VillagePeer {
   bestFriend?(): string | null;
   /** The move ended: accepted, refused, cancelled or lapsed. */
   offerClosed?(offer: VillageOffer, outcome: VillageOutcome): void;
+  /** The other side of an agreed move ended it (the offer is gone from the board by then). */
+  moveEnded?(by: string): void;
 }
 
 export interface VillageBoardOptions {
@@ -91,6 +93,15 @@ export class VillageBoard {
     if (!same(offer.proposer, by) && !same(offer.partner, by)) return;
     this.offers.delete(id);
     this.notify([same(offer.proposer, by) ? offer.partner : offer.proposer], offer, why);
+  }
+
+  /** `by` ends an agreed move with `partner`, which is told when it is on this board. */
+  endMove(by: string, partner: string): void {
+    try {
+      this.peers.get(key(partner))?.moveEnded?.(by);
+    } catch (error) {
+      this.log(`village: telling ${partner} that ${by} ended the move failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** A bot leaves: each open move it is in ends (the other bot is told, as `end` does), and the board forgets its peer. */

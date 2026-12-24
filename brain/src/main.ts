@@ -189,7 +189,8 @@ async function main(): Promise<void> {
   const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
   const everyone = new EveryoneLines();
   const tradeBoard = new TradeBoard((line) => console.log(`${new Date().toISOString()} [board] ${line}`));
-  // One village board and one chest board for the process; each bot joins them on start (roster).
+  // One village board and one chest board for the process; each bot joins them on start (roster), the village board
+  // through its agent's village part (village/controller.ts, none with relations off).
   const villageBoard = new VillageBoard({ startMinutes: firstPersona.settings.relations.startMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
   const chestBoard = new ChestBoard({ requestAnswerMinutes: firstPersona.settings.relations.score.requestAnswerMinutes });
   const budget = new ConversationBudget(maxConversations(values["max-conversations"]));

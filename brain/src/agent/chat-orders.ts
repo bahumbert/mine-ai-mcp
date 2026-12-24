@@ -49,10 +49,11 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const chat = await decideHeard(host, message, heard, heardAt, talkedTo, named);
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
-  const { decision, snapshot, checked, conversation, seenOfferId } = chat;
+  const { decision, snapshot, checked, conversation, seenOfferId, villageSeenOfferId } = chat;
   const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
-  // What they said of my requests counts even if the reply below is dropped: it was said.
+  // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer.
   await host.relations?.answered(decision, message.username);
+  await host.village?.answer(decision, message.username, villageSeenOfferId, snapshot);
   const { route } = decision;
   const request = route === "act" || route === "later" ? ` ${JSON.stringify(decision.request)}` : "";
   log(`${message.username}: ${JSON.stringify(message.message)} -> ${route}${request}, say ${JSON.stringify(decision.say)}${decision.type === undefined ? "" : ` (${decision.type})`}`);
@@ -80,17 +81,20 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   const carriesRequest = decision.route === "stop" && decision.request.trim() !== "";
   const routed = carriesRequest ? "act" : decision.route;
   if (routed === "ignore") return;
+  // A proposal to live together goes by whisper to the partner; one that may not be made is not said (collaboration S1).
+  const village = host.village?.speaking(decision, message.username, villageSeenOfferId, snapshot) ?? { say: decision.say, whisper: false };
+  const spoken = { ...decision, say: village.say };
   // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.
-  const whisperTo = message.channel === "whisper" ? message.username : null;
-  const said = host.speak(decision.say, heard?.readAt ?? heardAt, [message.username], whisperTo, decision.shout === true); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
-  openRequestsOnceSaid(host, said, decision, whisperTo, snapshot);
+  const whisperTo = message.channel === "whisper" || village.whisper ? message.username : null;
+  const said = host.speak(spoken.say, heard?.readAt ?? heardAt, [message.username], whisperTo, decision.shout === true); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
+  openRequestsOnceSaid(host, said, spoken, whisperTo, snapshot);
   // A stop with a request stops the work before `decided`: the give the line's own trade pushes is no work to stop (spec 2026-11-07-gift-asked-for D4).
   if (carriesRequest && host.stack.length > 0) host.stopAndRest(message.username);
   const lineDecision = host.relations?.withoutRestatement(decision, message.username, seen.heardAt) ?? decision;
   const tradeId = lineDecision.trade === undefined ? null : await host.relations?.decided(lineDecision, message.username, snapshot, { ...seen, asked: routed === "act" || routed === "later" }) ?? null;
   // A trade proposed to the bot (or agreed with it) ends the pause of its own trading objectives.
   if (tradeId !== null) host.asks.resume();
-  if (conversation !== undefined) spokeInConversation(host, decision, message.username);
+  if (conversation !== undefined) spokeInConversation(host, spoken, message.username);
   // Its speaker went on during the trade decision (a stop word, say): the line answers a state that is gone, its order is not taken (the stop route below still stops).
   if ((routed === "act" || routed === "later") && supersededBy(host, message, heard)) return void log("  superseded during the trade decision: no order taken");
   // A stop ends the speaker's work and the character's own goals only, the other players' queued orders stay, with or

@@ -12,15 +12,16 @@ export interface CardHouse {
   readonly door: Position;
 }
 
-/** A farm or a pen of the card's owner, by its centre. */
+/** A farm or a pen on the card owner's land, by its centre, with the bot it belongs to. */
 export interface CardPlot {
   readonly kind: "farm" | "pen";
   readonly centre: Position;
+  readonly owner: string;
 }
 
 /**
  * A member's card: its owner, the dimension it is in, the door of its home (null when it has none) and whether that home
- * is temporary (a temporary home is not written), the houses it lists, and its farms and pens.
+ * is temporary (a temporary home is not written), the houses it lists, and the farms and pens of its home's land.
  */
 export interface LandCard {
   readonly owner: string;
@@ -32,8 +33,8 @@ export interface LandCard {
 }
 
 /**
- * Writes a card's home (under its owner, before its plots), the listed houses and the plots as village rows. A card in
- * another dimension is kept for later and writes nothing; a card of the bot's own name writes no plot. A plot the rule
+ * Writes a card's home (under its owner, before its plots), the listed houses and the plots as village rows, each under its
+ * owner. A card in another dimension is kept for later and writes nothing; no row of the bot's own name is written. A plot the rule
  * does not take yet (it does not touch the land until another row of the card lands) is tried again in a later pass; the
  * refusals left after the last pass are logged.
  */
@@ -42,7 +43,7 @@ export async function writeCard(writer: LandWriter, card: LandCard): Promise<"ke
   const own = sameOwner(card.owner, writer.self);
   if (!own && card.door !== null && !card.temporary) await writeHome(writer, card.owner, card.door);
   for (const house of card.houses) if (!sameOwner(house.owner, writer.self)) await writeHome(writer, house.owner, house.door);
-  if (!own) await writePlots(writer, card.owner, card.plots);
+  await writePlots(writer, card.plots.filter((plot) => !sameOwner(plot.owner, writer.self)));
   return "written";
 }
 
@@ -53,7 +54,7 @@ async function writeHome(writer: LandWriter, owner: string, door: Position): Pro
 }
 
 /** Passes over the plots until a pass writes none new; the plots left after the last pass are logged with their refusal. */
-async function writePlots(writer: LandWriter, owner: string, plots: readonly CardPlot[]): Promise<void> {
+async function writePlots(writer: LandWriter, plots: readonly CardPlot[]): Promise<void> {
   let pending = plots;
   let added = true;
   const refused = new Map<CardPlot, string>();
@@ -61,7 +62,7 @@ async function writePlots(writer: LandWriter, owner: string, plots: readonly Car
     added = false;
     const next: CardPlot[] = [];
     for (const plot of pending) {
-      const write = await protectPlot(writer, plot.kind, plot.centre, `${owner}'s ${plot.kind}`, `a ${plot.kind} on the village land`, owner, true);
+      const write = await protectPlot(writer, plot.kind, plot.centre, `${plot.owner}'s ${plot.kind}`, `a ${plot.kind} on the village land`, plot.owner, true);
       if ("refused" in write) {
         refused.set(plot, write.refused);
         next.push(plot);
@@ -72,5 +73,5 @@ async function writePlots(writer: LandWriter, owner: string, plots: readonly Car
     }
     pending = next;
   }
-  for (const plot of pending) writer.log(`${owner}'s ${plot.kind} at ${placeText(plot.centre)} is refused: ${refused.get(plot) ?? "no answer"}`);
+  for (const plot of pending) writer.log(`${plot.owner}'s ${plot.kind} at ${placeText(plot.centre)} is refused: ${refused.get(plot) ?? "no answer"}`);
 }

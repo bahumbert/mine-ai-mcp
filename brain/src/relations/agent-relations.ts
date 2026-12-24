@@ -102,15 +102,18 @@ export class AgentRelations {
     this.deps.log(`remembers ${recalled.relations.length} relation(s)`);
   }
 
-  /** The relations block and the trade field for a chat request: the speaker's record, the other members', what the objective lacks, that an agent speaker out of reach cannot be gone to, and that the roll turned the speaker's orders down. */
-  chatBlock(speaker: string, others: readonly string[], snapshot: BotSnapshot): NonNullable<ChatInput["relations"]> {
+  /**
+   * The relations block and the trade field for a chat request: the speaker's record, the other members', what the objective lacks, that an agent speaker out of reach cannot be gone to, and that the roll turned the speaker's orders down.
+   * `answering`: the call shows the speaker's village offer: the roll is made, its order line is left out (accepting is no order).
+   */
+  chatBlock(speaker: string, others: readonly string[], snapshot: BotSnapshot, answering = false): NonNullable<ChatInput["relations"]> {
     const { inReach, away } = reachOf(speaker, snapshot, this.deps.persona.settings.relations.tradeReach);
     // Another agent out of reach: it is told not to offer a walk to them (a player is gone to at any distance).
     const tooFar = this.deps.isAgent(speaker) && !inReach ? tooFarLine(speaker, away) : "";
     const mine = this.book.get(speaker);
     // A name the persona lists in `authority` is never rolled (owner 2026-12-22): `obeys` has nothing for it, so its order is taken.
     const rolled = this.deps.persona.authority.some((name) => same(name, speaker)) ? null : this.rollFor(speaker);
-    const refusing = rolled === null || rolled.mood.obeys ? "" : notObeyingLine(speaker, rolled.current);
+    const refusing = answering || rolled === null || rolled.mood.obeys ? "" : notObeyingLine(speaker, rolled.current);
     const seenOfferId = this.deps.board?.offerFrom(speaker, this.deps.persona.username)?.id;
     // The conversation lists the speaker too: each name once (any case), so the speaker's summary is not printed twice.
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);

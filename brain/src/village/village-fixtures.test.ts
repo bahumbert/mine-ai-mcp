@@ -1,0 +1,107 @@
+// Helpers shared by the village controller tests: each bot is a controller of its own over its own fake runtime, on one
+// shared board.
+import type { BrainEvent } from "../brain-log.ts";
+import type { Memory } from "../memory.ts";
+import type { ChatDecision, HomeRecord } from "../mind.ts";
+import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
+import { FakeRuntime, testPersona } from "../testing.ts";
+import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { VillageBoard } from "./board.ts";
+import { VillageController } from "./controller.ts";
+
+export const DIM = "minecraft:overworld";
+export const AYLA_DOOR: Position = { x: 0, y: 64, z: 0 };
+export const DIRK_DOOR: Position = { x: 100, y: 64, z: 0 };
+export const MINUTE = 60_000;
+type VillageEvent = Extract<BrainEvent, { kind: "village" }>;
+
+/** A signed home of the small house at `door`; `materials` with a role makes it a temporary house. */
+export function homeAt(door: Position, materials: HomeRecord["house"]["materials"] = {}): HomeRecord {
+  const box = plotBox("home", door);
+  return { name: "house", door, facing: "south", dimension: DIM, min: box.min, max: box.max, house: { size: "small", style: "medieval", door, facing: "south", materials, claim: { position: door, facing: "south", attach: "ground", placed: true } } };
+}
+
+/** A stored row for a plot of `kind` at `centre` (box from the rule), owned by `owner`; `village` marks a row written for a member. */
+export function plotRow(regionId: number, kind: PlotKind, centre: Position, owner: string, extra: { readonly village?: true } = {}): ProtectedArea {
+  const box = plotBox(kind, centre);
+  return { regionId, label: kind, owner, min: box.min, max: box.max, plot: { kind, centre }, landId: 1, dimension: "overworld", ...extra };
+}
+
+/** The world of a test: the bots' names in board order, the board on a manual clock, and the wall time. */
+export class World {
+  time = 1_000_000;
+  wall = Date.parse("2026-12-24T12:00:00Z");
+  readonly lines: string[] = [];
+  readonly board: VillageBoard;
+  constructor(readonly names: readonly string[]) {
+    this.board = new VillageBoard({ startMinutes: 3, now: () => this.time, log: (line) => this.lines.push(line) });
+  }
+}
+
+interface Spec {
+  /** Its signed home's door; absent: it has no home. */
+  readonly door?: Position;
+  readonly home?: HomeRecord;
+  /** How it rates the others (by name); 0 when not listed. */
+  readonly rates?: Readonly<Record<string, number>>;
+  /** Plot rows of its own besides the home: farm or pen at a centre. */
+  readonly plots?: readonly { readonly kind: PlotKind; readonly centre: Position }[];
+}
+
+/** One bot: a controller over its own fake runtime, the memory it keeps beside, and what it wrote. */
+export function villager(world: World, name: string, spec: Spec = {}) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: world.names.filter((other) => other !== name).map((username) => ({ username, position: { x: 3, y: 64, z: 3 } })) };
+  const door = spec.door ?? spec.home?.door;
+  if (door !== undefined) runtime.seedLand({ home: door, owner: name });
+  runtime.areas.push(...(spec.plots ?? []).map((plot, index) => plotRow(100 + index, plot.kind, plot.centre, name)));
+  const notes: Memory[] = [];
+  const told: string[] = [];
+  const events: VillageEvent[] = [];
+  const logs: string[] = [];
+  const memory = {
+    areas: [...runtime.areas],
+    claims: [] as Awaited<ReturnType<FakeRuntime["signClaims"]>>[number][],
+    home: spec.home ?? (spec.door === undefined ? null : homeAt(spec.door)),
+    places: [],
+    memorize: async (memory: Memory) => { notes.push(memory); return true; },
+    rememberOwnOutcome: (line: string) => { told.push(line); },
+  };
+  const controller = new VillageController({
+    self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory,
+    rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
+    journal: (event) => events.push(event), log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
+  });
+  const snapshot = (): BotSnapshot => runtime.snapshot;
+  const note = () => controller.note();
+  const villageRows = (): ProtectedArea[] => memory.areas.filter((area) => area.village === true);
+  return { name, controller, runtime, memory, notes, told, events, logs, snapshot, note, villageRows };
+}
+
+export type Villager = ReturnType<typeof villager>;
+
+export const talk = (village: ChatDecision["village"], say = "Let us do that."): ChatDecision => ({ say, route: "talk", request: "", ...(village !== undefined && { village }) });
+export const journaled = (bot: Villager): string[] => bot.events.map((event) => event.event);
+
+/** Ayla and Dirk, best friends at 70, each with a signed home. */
+export function friends(o: { readonly ayla?: Spec; readonly dirk?: Spec } = {}) {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70 }, ...o.ayla });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR, rates: { Ayla: 70 }, ...o.dirk });
+  return { world, ayla, dirk };
+}
+
+/** Ayla proposes to Dirk (her line is told with its card, as the agent does), Dirk sees the offer. */
+export function proposed(world: World, ayla: Villager, dirk: Villager, mover: "me" | "them" = "them") {
+  const said = ayla.controller.speaking(talk({ action: "propose", mover }), "Dirk", undefined, ayla.snapshot());
+  ayla.controller.told(["Dirk"]);
+  const offer = world.board.offerBetween("Ayla", "Dirk");
+  const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
+  return { said, offer, seen };
+}
+
+/** Ayla proposes, Dirk accepts: with `mover: "them"` Dirk moves beside Ayla. */
+export async function agreed(world: World, ayla: Villager, dirk: Villager, mover: "me" | "them" = "them") {
+  const { seen } = proposed(world, ayla, dirk, mover);
+  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+}

@@ -10,6 +10,8 @@ export interface VillageMove {
   readonly role: "mover" | "host";
   readonly door: Position | null;
   readonly at: string;
+  /** The mover's home door when the move was agreed (null: it had none): the home it leaves, not its reserved plot. */
+  readonly from?: Position | null;
 }
 
 /** A refused offer: the partner that refused, wall time (ISO). */
@@ -33,7 +35,7 @@ export const position = z.object({ x: z.number(), y: z.number(), z: z.number() }
 /** The schema of a stored note (memory.ts reads it with the other kinds). */
 export const villageMemorySchema = z.object({
   kind: z.literal("village"),
-  pending: z.object({ partner: z.string().min(1), role: z.enum(["mover", "host"]), door: position.nullable(), at: z.string().min(1) }).nullable(),
+  pending: z.object({ partner: z.string().min(1), role: z.enum(["mover", "host"]), door: position.nullable(), at: z.string().min(1), from: position.nullable().optional() }).nullable(),
   refusedBy: z.object({ partner: z.string().min(1), at: z.string().min(1) }).nullable(),
 });
 

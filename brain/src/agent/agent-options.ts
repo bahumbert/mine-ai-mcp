@@ -11,6 +11,7 @@ import type { ChestBoard } from "../relations/chest-board.ts";
 import type { TradeBoard } from "../relations/board.ts";
 import type { BotRuntime } from "../runtime-client.ts";
 import type { SpeakerBudget } from "../speaker-budget.ts";
+import type { VillageBoard } from "../village/board.ts";
 
 export interface AgentOptions {
   readonly persona: Persona;
@@ -38,6 +39,8 @@ export interface AgentOptions {
   readonly tradeBoard?: TradeBoard;
   /** The chest board of this process: the asks between its bots for items out of their chests. Absent: no bot is asked through it. */
   readonly chestBoard?: ChestBoard;
+  /** The village board of this process: offers to live together and the land cards between its bots. Absent: no move is offered or answered. */
+  readonly villageBoard?: VillageBoard;
   /** The server's Localized Chat, when the brain is told it runs: talk carries its range, and a call may be shouted. */
   readonly localizedChat?: LocalizedChat;
   readonly log: (line: string) => void;

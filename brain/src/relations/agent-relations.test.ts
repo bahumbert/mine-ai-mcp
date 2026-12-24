@@ -566,6 +566,14 @@ mockedTest("the chat block tells the model it does not feel like obeying when th
   assert.equal(yes.relations.obeys("Bruno")?.obeys, true);
 });
 
+// Spec 2026-12-23-collab-s1-move-in D4 "Feeling": a call that shows the speaker's offer carries no order line, the roll is made all the same.
+mockedTest("an answer to an offer leaves the not-obeying line out and keeps the roll for its orders", (timers) => {
+  const h = relationsRating(timers, -15, [0.99]);
+  assert.doesNotMatch(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }), true).block, /don't feel like/u);
+  assert.equal(h.relations.obeys("Bruno")?.obeys, false, "the roll holds: an order of Bruno's is still refused");
+  assert.match(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, MOOD_LINE, "the line is back once no offer is shown");
+});
+
 mockedTest("a retry of the chat call inside the mood window reuses the roll, and the line shows the score as it is now", async (timers) => {
   const h = relationsRating(timers,-15, [0.99, 0]);
   h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));

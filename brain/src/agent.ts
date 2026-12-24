@@ -49,8 +49,10 @@ import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeSte
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
 import { newWork, type Work } from "./agent/work.ts";
-import { DEFAULT_POLL_MS, HISTORY_LINES, STARTUP_RETRY_MS } from "./agent/loop-limits.ts";
+import { DEFAULT_POLL_MS, STARTUP_RETRY_MS } from "./agent/loop-limits.ts";
+import { annotateLine, rememberLine } from "./agent/chat-history.ts";
 import { endTalkNow } from "./agent/end-talk.ts";
+import { createVillage, type VillageController } from "./village/controller.ts";
 
 export type { AgentOptions };
 
@@ -114,6 +116,8 @@ export class Agent {
   private readonly talks: ConversationController | null;
   /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
   private readonly relations: AgentRelations | null;
+  /** Its part in a village move (village/controller.ts); null without a village board or relations. */
+  private readonly village: VillageController | null;
   /** What the steps and hand-offs explain in the bag: their yields and own-work flag, for the relations tick and one more (relations/own-work.ts). */
   private readonly own = new OwnWork();
   /** What an own objective could not get and who refused to trade it, for ten minutes (relations/trading.ts). */
@@ -151,6 +155,7 @@ export class Agent {
     const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout), memorize: (memory) => this.memory.memorize(memory) };
     this.relations = createRelations(setup);
     this.talks = createTalks(setup, this.relations);
+    this.village = createVillage(options, this.memory, this.relations);
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
     this.conversationLook = new ConversationLook({ options, talks: this.talks, state: this.state, memory: this.memory, stack: this.stack, lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal });
     this.chatHost = {
@@ -160,7 +165,7 @@ export class Agent {
       areasToShow: (snapshot) => this.memory.areasToShow(snapshot),
       refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
       talks: this.talks,
-      relations: this.relations,
+      relations: this.relations, village: this.village,
       state: this.state,
       whoWasNamed: this.whoWasNamed,
       lastHeard: this.lastHeard,
@@ -175,8 +180,8 @@ export class Agent {
       fightsEndedBy: (speaker) => fightsEndedBy(this.stack, speaker),
       modelFailed: (error) => this.modelFailures.failed(error), resetModelFailures: () => this.modelFailures.reset(),
       runSignal: () => this.runSignal,
-      remember: (speaker, text) => this.remember(speaker, text),
-      annotate: (line, to) => this.annotate(line, to),
+      remember: (speaker, text) => rememberLine(this.history, speaker, text),
+      annotate: (line, to) => annotateLine(this.history, line, to),
       speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout),
       take: (objective, whisperTo, duringTrade) => this.take(objective, whisperTo, duringTrade),
       queue: (objective, whisperTo, duringTrade) => this.queue(objective, whisperTo, duringTrade),
@@ -209,12 +214,14 @@ export class Agent {
       startStep: (work, controller, step) => this.startStep(work, controller, step),
       endStep: (work, controller) => this.endStep(work, controller),
       combatStance: this.stanceKeeper,
+      village: this.village,
     });
     this.rooms = new RoomSurvey({ survey: this.runner.landSurvey, runtime: options.runtime, self: options.persona.username, soil: this.soil, signal: () => this.runSignal, log: (line) => options.log(line) });
     this.ownObjective = {
       options,
       memory: this.memory,
       facts: this.facts,
+      village: this.village,
       stack: this.stack,
       guards: this.guards,
       situations: this.situations,
@@ -256,6 +263,7 @@ export class Agent {
     if (recalled !== null) {
       this.talks?.recalled(recalled.conversations);
       this.relations?.load(recalled);
+      this.village?.load(recalled.village);
     }
     if (this.memory.combatStance !== null && !this.stanceKeeper.setStart(this.memory.combatStance)) this.options.log(`remembered combat stance ${JSON.stringify(this.memory.combatStance)} is not one of its stances; starts with ${this.stanceKeeper.chosen}`);
     await this.memory.rotateActivityNotes();
@@ -269,6 +277,7 @@ export class Agent {
         const configured = await this.keepSettings(snapshot);
         const stance = configured.combatStance!;
         this.options.journal?.({ kind: "combat_stance", name: stance.name, by: "start", applied: stance.inForce, refused: stance.refused });
+        await this.village?.startRun(configured);
         break;
       } catch (error) {
         if (signal.aborted) return;
@@ -484,6 +493,7 @@ export class Agent {
     this.situations.observe(snapshot);
     if (this.stack.at(-1) !== work) return;
     snapshot = await this.keepSettings(snapshot);
+    await this.village?.atStatus(snapshot);
     if (this.runSignal.aborted || this.stack.at(-1) !== work) return;
     observe(work, snapshot, monotonicNow());
     // A planned step (a situation's, decided when it was raised) runs without a model call, once.
@@ -647,22 +657,11 @@ export class Agent {
   /** `since`: when the message being answered was heard (thinking time counts as typing time). Resolves once the line is sent; rejects (after logging) when the runtime threw. A refusal the runtime reports without throwing still resolves (`Body.say` only logs it). */
   private speak(text: string, since = monotonicNow(), to?: readonly string[], whisperTo: string | null = null, shout = false): Promise<void> {
     if (text.trim() === "") return Promise.resolve();
-    const said = this.remember(this.options.persona.username, text);
-    if (to !== undefined) this.annotate(said, to);
+    const said = rememberLine(this.history, this.options.persona.username, text);
+    if (to !== undefined) annotateLine(this.history, said, to);
+    this.village?.told([...(to ?? []), ...(whisperTo === null ? [] : [whisperTo])]);
     const sent = this.body.say(text, since, whisperTo ?? undefined, shout);
     sent.catch((error: unknown) => this.options.log(`say failed: ${String(error)}`));
     return sent;
-  }
-
-  private remember(speaker: string, text: string): ChatLine {
-    const line = { speaker, text, at: Date.now() };
-    this.history.push(line);
-    if (this.history.length > HISTORY_LINES) this.history.splice(0, this.history.length - HISTORY_LINES);
-    return line;
-  }
-
-  private annotate(line: ChatLine, to: readonly string[]): void {
-    const index = this.history.indexOf(line);
-    if (index !== -1) this.history[index] = { ...line, to };
   }
 }

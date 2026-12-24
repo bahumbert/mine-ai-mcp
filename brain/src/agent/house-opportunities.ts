@@ -30,6 +30,8 @@ export interface OpportunitySource {
   /** The bot's own name: its home plots are its own (the survey drops a site whose home plot another's plot blocks). */
   readonly self: string;
   readonly log: (line: string) => void;
+  /** Its part in a village move: the offer or the agreed move the goal tier is hinted of; absent without one. */
+  readonly village?: { opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] } | null;
 }
 
 /** One site survey per bot: its 60 s cache must not be shared between bots. */
@@ -113,7 +115,8 @@ type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carr
 export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }, trading: Pick<OpportunityFacts, "tradeNeeds" | "heardNeeds"> = {}): Opportunity[] {
   const { memory } = source;
   const pens = memory.pens;
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...caring.houseFacts, ...trading }, drawn, caring.needs);
+  const village = source.village?.opportunityFacts(snapshot);
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), ...caring.houseFacts, ...trading }, drawn, caring.needs);
 }
 
 /**

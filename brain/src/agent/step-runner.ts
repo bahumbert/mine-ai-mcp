@@ -63,6 +63,8 @@ interface StepRunnerHost {
   readonly lastHeard: ReadonlyMap<string, number>;
   /** Its relations and trades; null when `settings.relations.enabled` is false. */
   readonly relations: AgentRelations | null;
+  /** Its part in a village move: after a farm step the members are told a farm or pen it added or released. */
+  readonly village?: { tellIfPlotsChanged(): void } | null;
   /** The step runs: its controller stops it, and the items it is out to get are its own work, never a partner's payment. */
   startStep(work: Work, controller: AbortController, step: Step): void;
   /** The step's yields wait for the ticks that see the inventory after the step (and one more). */
@@ -406,6 +408,7 @@ export class StepRunner {
     const { options, memory } = this.host;
     const { label, result, started, stalled } = run;
     this.tallyLetGo(work, decision.step, run, snapshot);
+    if (decision.step.skill === "farm") this.host.village?.tellIfPlotsChanged();
     const ended = monotonicNow();
     const endedAt = new Date().toISOString();
     const ms = Math.round(ended - started);

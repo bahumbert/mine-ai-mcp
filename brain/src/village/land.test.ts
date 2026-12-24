@@ -178,7 +178,7 @@ test("writeCard: in another dimension the card is kept and no row is written", a
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });
   const writer = writerOf(runtime, [], "minecraft:the_nether");
-  const card = cardOf("Dirk", { plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  const card = cardOf("Dirk", { plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 }, owner: "Dirk" }] });
   const submitted = runtime.submitted.length;
   assert.equal(await writeCard(writer, card), "kept");
   assert.equal(runtime.submitted.length, submitted);
@@ -188,16 +188,17 @@ test("writeCard: each plot and house is written under its own owner", async () =
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });
   const writer = writerOf(runtime);
-  const card = cardOf("Dirk", { houses: [{ owner: "Ayla", door: { x: -21, y: 64, z: 0 } }], plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  // A card lists the village farms of members other than its sender: the farm here is a third member's.
+  const card = cardOf("Dirk", { houses: [{ owner: "Ayla", door: { x: -21, y: 64, z: 0 } }], plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 }, owner: "Tom" }] });
   assert.equal(await writeCard(writer, card), "written");
-  assert.deepEqual(writer.areas.filter((area) => area.village === true).map((area) => area.owner).sort(), ["Ayla", "Dirk"]);
+  assert.deepEqual(writer.areas.filter((area) => area.village === true).map((area) => area.owner).sort(), ["Ayla", "Tom"]);
 });
 
 test("writeCard: the card's home is written under its owner before its plots, so a farm touching only that home is written", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });
   const writer = writerOf(runtime);
-  const card = cardOf("Dirk", { door: { x: 21, y: 64, z: 0 }, plots: [{ kind: "farm", centre: { x: 38, y: 64, z: 0 } }] });
+  const card = cardOf("Dirk", { door: { x: 21, y: 64, z: 0 }, plots: [{ kind: "farm", centre: { x: 38, y: 64, z: 0 }, owner: "Dirk" }] });
   assert.equal(await writeCard(writer, card), "written");
   assert.deepEqual(writer.areas.filter((area) => area.owner === "Dirk" && area.village === true).map((area) => area.plot?.kind).sort(), ["farm", "home"]);
 });
@@ -206,7 +207,7 @@ test("writeCard: a temporary home is not written, its farm is", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });
   const writer = writerOf(runtime);
-  const card = cardOf("Dirk", { door: { x: 21, y: 64, z: 0 }, temporary: true, plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  const card = cardOf("Dirk", { door: { x: 21, y: 64, z: 0 }, temporary: true, plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 }, owner: "Dirk" }] });
   assert.equal(await writeCard(writer, card), "written");
   assert.deepEqual(runtime.plotRequests.map((request) => request.kind), ["farm"]);
   assert.deepEqual(writer.areas.filter((area) => area.owner === "Dirk" && area.village === true).map((area) => area.plot?.kind), ["farm"]);
@@ -218,8 +219,8 @@ test("writeCard: plots are tried again until a pass adds none, so a farm touchin
   const writer = writerOf(runtime);
   const card = cardOf("Dirk", {
     plots: [
-      { kind: "farm", centre: { x: 0, y: 64, z: 30 } },
-      { kind: "farm", centre: { x: 0, y: 64, z: 17 } },
+      { kind: "farm", centre: { x: 0, y: 64, z: 30 }, owner: "Dirk" },
+      { kind: "farm", centre: { x: 0, y: 64, z: 17 }, owner: "Dirk" },
     ],
   });
   await writeCard(writer, card);
@@ -235,8 +236,8 @@ test("writeCard: a row the rule refuses is logged, and the others are written", 
   const writer = writerOf(runtime, notes);
   const card = cardOf("Ayla", {
     plots: [
-      { kind: "farm", centre: { x: 0, y: 64, z: 80 } },
-      { kind: "farm", centre: { x: 0, y: 64, z: 17 } },
+      { kind: "farm", centre: { x: 0, y: 64, z: 80 }, owner: "Ayla" },
+      { kind: "farm", centre: { x: 0, y: 64, z: 17 }, owner: "Ayla" },
     ],
   });
   await writeCard(writer, card);
@@ -248,7 +249,7 @@ test("writeCard: entries under the bot's own name are skipped", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });
   const writer = writerOf(runtime);
-  const card = cardOf("self", { door: { x: 22, y: 64, z: 0 }, houses: [{ owner: "SELF", door: { x: 21, y: 64, z: 0 } }], plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] });
+  const card = cardOf("self", { door: { x: 22, y: 64, z: 0 }, houses: [{ owner: "SELF", door: { x: 21, y: 64, z: 0 } }], plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 }, owner: "self" }] });
   await writeCard(writer, card);
   assert.equal(runtime.plotRequests.length, 0);
 });

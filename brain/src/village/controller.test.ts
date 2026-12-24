@@ -1,0 +1,254 @@
+// Tests of the village controller's offer (collaboration S1, spec D3-D4): what each side is shown, the answers, the
+// refusal, the goal facts and the answer-only rule.
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ChatDecision } from "../mind.ts";
+import type { Position } from "../runtime-client.ts";
+import { answerOnly } from "./controller.ts";
+import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
+
+test("chatInput offers the village to the best friend only: not the second friend, not a player outside the board", () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70, Tom: 65 } });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
+  villager(world, "Tom");
+  dirk.controller.told(["Ayla"]); // the line being answered was told with Dirk's card
+  const offered = ayla.controller.chatInput("Dirk", ayla.snapshot());
+  assert.equal(offered?.offered, false);
+  assert.match(offered!.facts, /^Living together with Dirk: their land: home, 0 farms, 0 pens, \d+ blocks away\. Yours: home, 0 farms, 0 pens\./u);
+  assert.equal(ayla.controller.chatInput("Tom", ayla.snapshot()), undefined);
+  assert.equal(ayla.controller.chatInput("Steve", ayla.snapshot()), undefined);
+});
+
+test("two friends at the same shown score are a tie, broken by the nearer home, not by the drift of their records", () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70.2, Tom: 69.8 } });
+  const dirk = villager(world, "Dirk", { door: { x: 200, y: 64, z: 0 } });
+  const tom = villager(world, "Tom", { door: DIRK_DOOR });
+  dirk.controller.told(["Ayla"]);
+  tom.controller.told(["Ayla"]);
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { offered: { partner: "Tom" } });
+});
+
+test("a proposal posts the offer with the proposer's facts and the partner sees it open, with the mover, the id and the feeling hint", () => {
+  const { world, ayla, dirk } = friends();
+  const { said, offer, seen } = proposed(world, ayla, dirk);
+  assert.deepEqual(said, { say: "Let us do that.", whisper: true });
+  assert.equal(offer?.mover, "partner");
+  assert.deepEqual(offer?.proposerFacts, { signedHome: true, members: 0, pending: false, member: false, partnerIsBest: true, plots: 0, home: "real" });
+  assert.equal(seen?.offered, true);
+  assert.equal(seen?.proposer, "Ayla");
+  assert.equal(seen?.mover, "me");
+  assert.equal(seen?.seenOfferId, offer?.id);
+  assert.equal(seen?.hint, "You feel like accepting: you count Ayla a friend.");
+  assert.deepEqual(journaled(ayla), ["proposed"]);
+  assert.equal(dirk.controller.proposedToMe("Ayla"), true);
+  assert.equal(ayla.controller.proposedToMe("Dirk"), false);
+});
+
+for (const [rating, hint] of [[59.6, "You feel like accepting: you count Ayla a friend."], [-19.6, "You do not feel like accepting: you dislike Ayla."]] as const) {
+  test(`the hint at ${rating} is read on the rounded score`, () => {
+    const rates: Record<string, number> = { Ayla: 70 };
+    const { world, ayla, dirk } = friends({ dirk: { door: DIRK_DOOR, rates } });
+    proposed(world, ayla, dirk, "me");
+    rates.Ayla = rating;
+    assert.equal(dirk.controller.chatInput("Ayla", dirk.snapshot())?.hint, hint);
+  });
+}
+
+test("a proposal that names no mover moves the side with less, stated by the facts line", () => {
+  const { world, ayla, dirk } = friends({ ayla: { plots: [{ kind: "farm", centre: { x: 0, y: 64, z: 17 } }] } });
+  const facts = ayla.controller.chatInput("Dirk", ayla.snapshot())!.facts;
+  assert.match(facts, /By default the one with less moves: Dirk\./u);
+  ayla.controller.speaking(talk({ action: "propose" }), "Dirk", undefined, ayla.snapshot());
+  assert.equal(world.board.offerBetween("Ayla", "Dirk")?.mover, "partner");
+  assert.equal(dirk.controller.chatInput("Ayla", dirk.snapshot())?.mover, "me");
+});
+
+test("a held return posts no offer and leaves an open offer as it is", () => {
+  const { world, ayla, dirk } = friends();
+  assert.deepEqual(ayla.controller.speaking(talk({ action: "propose" }, ""), "Dirk", undefined, ayla.snapshot()), { say: "", whisper: false });
+  assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+  proposed(world, ayla, dirk);
+  assert.deepEqual(ayla.controller.speaking(talk({ action: "cancel" }, "  "), "Dirk", undefined, ayla.snapshot()), { say: "  ", whisper: false });
+  assert.notEqual(world.board.offerBetween("Ayla", "Dirk"), null);
+});
+
+test("a second proposal is answered: the second proposer is told to answer the first", () => {
+  const { world, ayla, dirk } = friends();
+  proposed(world, ayla, dirk);
+  const said = dirk.controller.speaking(talk({ action: "propose" }), "Ayla", undefined, dirk.snapshot());
+  assert.deepEqual(said, { say: "Let us do that.", whisper: true });
+  assert.deepEqual(dirk.told, ["Ayla already proposed living together: answer with \"village\" \"accept\" or \"refuse\"."]);
+  assert.equal(world.board.offerBetween("Ayla", "Dirk")?.proposer, "Ayla");
+});
+
+test("a partner that counts another closer is never asked: the line is not sent, the proposer is told and keeps it as a refusal", () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70 } });
+  villager(world, "Dirk", { door: DIRK_DOOR, rates: { Ayla: 65, Tom: 80 } });
+  villager(world, "Tom");
+  const said = ayla.controller.speaking(talk({ action: "propose", mover: "them" }), "Dirk", undefined, ayla.snapshot());
+  assert.equal(said.say, "");
+  assert.deepEqual(ayla.told, ["Dirk does not count you as its closest friend, so it cannot move beside you."]);
+  assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+  assert.equal(ayla.note().refusedBy?.partner, "Dirk");
+  assert.equal(ayla.controller.chatInput("Dirk", ayla.snapshot()), undefined, "not offered again lately");
+  world.wall += 61 * MINUTE;
+  assert.notEqual(ayla.controller.chatInput("Dirk", ayla.snapshot()), undefined, "forgotten after offersForgetMinutes");
+});
+
+// The offer is Ayla's: `them` moves Dirk, who accepts it; `me` moves Ayla, whose rows are written at its next status.
+for (const mover of ["them", "me"] as const) {
+  test(`an accepted offer ("${mover}" moves) is pending on both sides: the mover writes the host's home and the host nothing from the card's home`, async () => {
+    const temporary = (door: Position) => ({ home: homeAt(door, { wall: "dirt" }) });
+    const { world, ayla, dirk } = friends({ ayla: temporary(AYLA_DOOR), dirk: temporary(DIRK_DOOR) });
+    await agreed(world, ayla, dirk, mover);
+    const [moving, host, door] = mover === "them" ? [dirk, ayla, AYLA_DOOR] : [ayla, dirk, DIRK_DOOR];
+    assert.deepEqual([moving.note().pending?.role, moving.note().pending?.partner, moving.note().pending?.door], ["mover", host.name, door]);
+    assert.deepEqual([host.note().pending?.role, host.note().pending?.partner], ["host", moving.name]);
+    if (mover === "me") await moving.controller.atStatus(moving.snapshot());
+    assert.deepEqual(moving.villageRows().map((area) => [area.owner, area.plot?.kind]), [[host.name, "home"]], "a temporary home is written for the move");
+    await host.controller.atStatus(host.snapshot());
+    assert.deepEqual(host.villageRows(), [], "the host writes no home from a card");
+    assert.deepEqual(journaled(dirk), ["accepted"]);
+    assert.deepEqual(journaled(ayla), ["proposed", "accepted"]);
+    assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+    assert.equal(moving.notes.at(-1)?.kind, "village");
+  });
+}
+
+test("an accept of another offer than the one shown is not applied", async () => {
+  const { world, ayla, dirk } = friends();
+  proposed(world, ayla, dirk);
+  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", "an-older-offer", dirk.snapshot());
+  assert.equal(dirk.note().pending, null);
+  assert.equal(ayla.note().pending, null);
+  assert.notEqual(world.board.offerBetween("Ayla", "Dirk"), null);
+});
+
+test("an accept the facts refuse leaves no note: the host has no signed home", async () => {
+  const { world, ayla, dirk } = friends({ ayla: { home: undefined, door: undefined } });
+  dirk.controller.told(["Ayla"]); // Ayla has no home: it knows of Dirk's from the card Dirk told with a line
+  proposed(world, ayla, dirk);
+  const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
+  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  assert.equal(dirk.note().pending, null);
+  assert.equal(ayla.note().pending, null);
+  assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+  assert.match(dirk.told.at(-1)!, /^I did not agree to live together with Ayla: the host has no signed home/u);
+  assert.deepEqual(journaled(dirk), ["refused"]);
+});
+
+test("a refusal: the proposer keeps it and is not offered that partner for offersForgetMinutes", async () => {
+  const { world, ayla, dirk } = friends();
+  const { seen } = proposed(world, ayla, dirk);
+  await dirk.controller.answer(talk({ action: "refuse" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+  assert.equal(ayla.note().refusedBy?.partner, "Dirk");
+  assert.deepEqual([ayla.controller.pendingMove(), dirk.controller.pendingMove()], [null, null]);
+  assert.deepEqual(journaled(dirk), ["refused"]);
+  assert.deepEqual(journaled(ayla), ["proposed", "refused"]);
+  world.wall += 59 * MINUTE;
+  assert.equal(ayla.controller.chatInput("Dirk", ayla.snapshot()), undefined);
+  world.wall += 2 * MINUTE;
+  assert.notEqual(ayla.controller.chatInput("Dirk", ayla.snapshot()), undefined);
+});
+
+test("an offer that nobody answers lapses after startMinutes, and both journal it", () => {
+  const { world, ayla, dirk } = friends();
+  proposed(world, ayla, dirk);
+  world.time += 3 * MINUTE + 1;
+  assert.equal(world.board.offerBetween("Ayla", "Dirk"), null);
+  assert.deepEqual(journaled(ayla), ["proposed", "lapsed"]);
+  assert.deepEqual(journaled(dirk), ["lapsed"]);
+});
+
+test("the proposer checks its own facts again when its offer is accepted: a member of a village by then lapses it", async () => {
+  const { world, ayla, dirk } = friends();
+  proposed(world, ayla, dirk, "me");
+  ayla.memory.areas.push(plotRow(900, "home", { x: 21, y: 64, z: 0 }, "Tom", { village: true }));
+  const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
+  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  assert.equal(ayla.note().pending, null);
+  assert.equal(dirk.note().pending, null, "the accepter's note is cleared");
+  assert.deepEqual(journaled(ayla), ["proposed", "lapsed"]);
+});
+
+/** Ayla's own card to the accepter is not what decides: its facts are checked again when the offer is accepted. */
+for (const [change, lapses, apply] of [
+  ["two village homes", true, (ayla: Villager) => ayla.memory.areas.push(plotRow(920, "home", { x: 21, y: 64, z: 0 }, "Tom", { village: true }), plotRow(921, "home", { x: -21, y: 64, z: 0 }, "Eve", { village: true }))],
+  ["one village home", false, (ayla: Villager) => ayla.memory.areas.push(plotRow(920, "home", { x: 21, y: 64, z: 0 }, "Tom", { village: true }))],
+  ["no home any more", true, (ayla: Villager) => { ayla.memory.home = null; }],
+  ["another pending move", true, (ayla: Villager) => ayla.controller.load({ pending: { partner: "Tom", role: "host", door: null, at: "2026-12-24T12:00:00.000Z" }, refusedBy: null })],
+] as const) {
+  test(`the host's own offer, accepted with ${change} by then, ${lapses ? "lapses" : "is agreed"}`, async () => {
+    const { world, ayla, dirk } = friends();
+    proposed(world, ayla, dirk, "them");
+    apply(ayla);
+    const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
+    await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+    assert.equal(dirk.note().pending !== null, !lapses);
+    assert.equal(journaled(ayla).at(-1), lapses ? "lapsed" : "accepted");
+  });
+}
+
+for (const [houses, offered] of [[1, true], [2, false]] as const) {
+  test(`a friend whose card lists ${houses} member house${houses === 1 ? "" : "s"} ${offered ? "is" : "is not"} offered a move`, () => {
+    const { world, ayla } = friends();
+    const list = Array.from({ length: houses }, (_, index) => ({ owner: `Member${index}`, door: { x: 121 + 21 * index, y: 64, z: 0 } }));
+    world.board.tell("Dirk", "Ayla", { owner: "Dirk", dimension: DIM, door: DIRK_DOOR, temporary: false, houses: list, plots: [] });
+    assert.equal(ayla.controller.chatInput("Dirk", ayla.snapshot()) !== undefined, offered);
+  });
+}
+
+test("an open offer's facts name the same mover as the offer, from the proposer's side", () => {
+  const { world, ayla, dirk } = friends();
+  dirk.controller.told(["Ayla"]);
+  ayla.controller.speaking(talk({ action: "propose" }), "Dirk", undefined, ayla.snapshot());
+  ayla.controller.told(["Dirk"]);
+  assert.equal(world.board.offerBetween("Ayla", "Dirk")?.mover, "proposer");
+  const seen = dirk.controller.chatInput("Ayla", dirk.snapshot());
+  assert.equal(seen?.mover, "them");
+  assert.match(seen!.facts, /By default the one with less moves: Ayla\./u);
+});
+
+test("a proposer with no home is as far as it stands, and no distance is told when it is not known", () => {
+  const { world, ayla, dirk } = friends({ ayla: { home: undefined, door: undefined } });
+  dirk.controller.told(["Ayla"]);
+  proposed(world, ayla, dirk, "me");
+  assert.match(dirk.controller.chatInput("Ayla", dirk.snapshot())!.facts, /0 pens, 97 blocks away\. Yours:/u);
+  assert.match(dirk.controller.chatInput("Ayla", { ...dirk.snapshot(), players: [] })!.facts, /their land: no home, 0 farms, 0 pens\. Yours:/u);
+});
+
+test("the goal facts: offered to the best friend, pending for each role, hidden while the partner is offline", async () => {
+  const { world, ayla, dirk } = friends();
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { offered: { partner: "Dirk" } });
+  const { seen } = proposed(world, ayla, dirk);
+  assert.equal(ayla.controller.opportunityFacts(ayla.snapshot()), undefined, "an offer already made to the friend is no longer hinted");
+  await dirk.controller.answer(talk({ action: "accept" }), "Ayla", seen?.seenOfferId, dirk.snapshot());
+  assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover" } });
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { pending: { partner: "Dirk", role: "host" } });
+  assert.equal(dirk.controller.opportunityFacts({ ...dirk.snapshot(), players: [] }), undefined);
+});
+
+test("the facts while a move is pending say what was agreed and how to end it", async () => {
+  const { world, ayla, dirk } = friends();
+  await agreed(world, ayla, dirk);
+  assert.equal(dirk.controller.chatInput("Ayla", dirk.snapshot())?.facts, "You and Ayla agreed to live together: you move beside their land. \"village\" \"cancel\" ends it.");
+  assert.equal(ayla.controller.chatInput("Dirk", ayla.snapshot())?.facts, "You and Dirk agreed to live together: they move beside your land. \"village\" \"cancel\" ends it.");
+});
+
+test("the answer to an open offer is an answer: its act or later route, request and trade are dropped, its words kept", () => {
+  const village = { facts: "", offered: true, seenOfferId: "Ayla-Dirk-1" };
+  const give: ChatDecision = { say: "Deal.", route: "act", request: "give Ayla 5 bread", trade: { action: "accept", give: [], get: [], first: "me" }, village: { action: "accept" } };
+  const lines: string[] = [];
+  const answer = answerOnly(give, village, (line) => lines.push(line));
+  assert.deepEqual([answer.say, answer.route, answer.request, answer.trade, answer.village], ["Deal.", "talk", "", undefined, { action: "accept" }]);
+  assert.equal(lines.length, 1);
+  assert.equal(answerOnly({ ...give, route: "later" }, village, () => {}).route, "talk");
+  assert.equal(answerOnly({ ...give, route: "ignore", trade: undefined }, village, () => {}).route, "ignore");
+  assert.equal(answerOnly({ ...give, route: "stop" }, village, () => {}).request, "");
+  assert.deepEqual(answerOnly(give, { ...village, offered: false }, () => {}), give, "no offer shown: an ordinary line");
+  assert.deepEqual(answerOnly({ ...give, village: { action: "propose" } }, village, () => {}).route, "act");
+});
