@@ -293,18 +293,28 @@ test("letGo counts what a give or drop took out, less what the order's work had 
   assert.deepEqual(letGo(drop, stacks(["oak_log", 6], ["dirt", 9]), stacks(["dirt", 7]), none), [{ item: "oak_log", count: 6 }, { item: "dirt", count: 2 }]);
 });
 
-test("describeTrust words whom the character trusts, the friend band, and the stock shares at the friend band and at 100", () => {
+test("describeTrust gives three labelled lines, one subject each; names join with \"and\" in the first and with \"or\" in the last", () => {
   const two = describeTrust(persona(["Server"], { trusted: ["Server", "Tom"] }));
-  assert.equal(two, "You trust Server and Tom with what you have. For anyone else your stock is traded: whoever you do not count a friend (below 60) gets none of it for nothing, and a friend's order may get up to a quarter of each kind, up to half at 100; what you fetch from the world for an order is theirs. Only at 60 or above may they have you release a protected area that is not theirs or give up a house not built for them.");
-  assert.match(describeTrust(persona(["Server"], { trusted: [] })), /^You trust Server with what you have\. For anyone else your stock is traded: /u, "the authority's names are trusted with an empty list");
-  assert.equal(describeTrust(persona(["Server"], { trusted: ["*"] })), "");
+  assert.equal(two, [
+    "What you own, in your bag and your chests: Server and Tom may have all of it. A friend may ask for part of it: a quarter of each kind, up to half as the friendship grows. With anyone else you trade it.",
+    "What you fetch because someone asked: you hand it over to them.",
+    "Your houses and protected areas: only Server, Tom or a friend may ask you to give one up, unless it was made for them.",
+  ].join("\n"), "two names");
+  const one = describeTrust(persona(["Server"], { trusted: [] }));
+  assert.equal(one.split("\n")[0], "What you own, in your bag and your chests: Server may have all of it. A friend may ask for part of it: a quarter of each kind, up to half as the friendship grows. With anyone else you trade it.", "one name: the first line");
+  assert.equal(one.split("\n")[2], "Your houses and protected areas: only Server or a friend may ask you to give one up, unless it was made for them.", "one name: the houses line");
   // A parse always adds Server to authority, so the no-names persona is built by hand: authority and the trusted list empty.
-  assert.match(describeTrust({ ...persona([], { trusted: [] }), authority: [] }), /^For anyone your stock is traded: whoever you do not count a friend \(below 60\) gets none of it for nothing, /u, "no names: the line starts at its stock clause");
+  assert.equal(describeTrust({ ...persona([], { trusted: [] }), authority: [] }), [
+    "What you own, in your bag and your chests: A friend may ask for part of it: a quarter of each kind, up to half as the friendship grows. With anyone else you trade it.",
+    "What you fetch because someone asked: you hand it over to them.",
+    "Your houses and protected areas: only a friend may ask you to give one up, unless it was made for them.",
+  ].join("\n"), "no names: the sentence about all of it is left out");
+  assert.equal(describeTrust(persona(["Server"], { trusted: ["*"] })), "", "everybody trusted: no line");
 });
 
 // T1b review item 1: owner Q1 lets the player a house is built for have it given up; the line must not forbid it.
 test("the trust line forbids giving up only a house not built for the speaker, as the guard does", () => {
-  const line = describeTrust(persona(["Server", "*"]));
-  assert.match(line, /Only at 60 or above may they have you release a protected area that is not theirs or give up a house not built for them\.$/u);
+  const line = describeTrust(persona(["Server"], { trusted: ["Tom"] }));
+  assert.match(line.split("\n")[2], /unless it was made for them\.$/u, "the houses line ends with the made-for-them clause");
   assert.equal(consentRefusal(input({ step: { skill: "abandon_house" }, houseOwner: "Mia" })), null, "Mia's own house, as the line says");
 });

@@ -74,7 +74,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // 10511 -> 10527, the smallest budget that keeps it whole.
   // The Weigh line's boldness part names the five words or the scale (plan 2026-12-23-temperament-words Task 11, `weighBoldness`): the death-trip
   // facts line is red at 10531 and green from 10532 (a scan in steps of 1 from 10527, 2026-12-24); raise 10527 -> 10532, the smallest budget that keeps it whole.
-  work: 10532,
+  // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19): the death-trip facts line is red at 10522 and green from
+  // 10523 (checked at both sides by its test, 2026-12-24); lower 10532 -> 10523, the smallest budget that keeps it whole.
+  work: 10523,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
@@ -94,7 +96,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // (3835 shrinks the steps), raise 3772 -> 3836 (the smallest budget with no cut, not rounded; a scan in steps of 1 from 3000, 2026-12-24).
   // 3853 for the order check (plan 2026-12-23-relation-score-range-a2 Task 3, the trust line's stock rule in words): the smallest budget at which the
   // worst case shrinks nothing is 3853 (3852 cuts the steps; a scan in steps of 1 from 3700 to 4200, 2026-12-24); raise 3836 -> 3853.
-  check: 3853,
+  // The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19): the worst case shrinks nothing from 3844 and cuts the steps
+  // at 3843 (checked at both sides by its test, 2026-12-24); lower 3853 -> 3844.
+  check: 3844,
 };
 
 /** Window kept for the reply, its thinking and up to six repair rounds (measured growth max 874 tokens). */

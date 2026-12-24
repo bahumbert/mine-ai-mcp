@@ -6,7 +6,7 @@ import { carried, type Stacks } from "./gathering/stacks.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
-import { isFriend, MAX_SCORE, orderShare } from "./relations/score.ts";
+import { isFriend, orderShare } from "./relations/score.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
@@ -233,18 +233,24 @@ export function letGo(step: Step, before: Stacks, after: Stacks, gained: (item: 
 }
 
 /**
- * The prompt's line on whom the character trusts with what it has, as the guard does (`trustedNames`; none when it
- * trusts everybody). It says the stock rule of `orderShare`: nothing below the friend band, then the shares of
- * `take.atFriend` and `take.atTop` (words), the friend band and the top from the settings. A stranger's relation line
- * shows a band word and no number, so the friend band is named by its word too. Each clause keeps its owner, as the
- * guard does: the model must not refuse a player their own area or house (owner Q1).
+ * The prompt's three lines on whom the character trusts with what it has, as the guard does (`trustedNames`; none when
+ * it trusts everybody), one subject each: what it owns (all of it for the names, a share for a friend, the shares from
+ * the settings through `shareWords`), what it fetches for an order (handed over to the one who asked), and its houses
+ * and protected areas (given up for the names or a friend; for anyone else only when it was made for them).
+ * The numbers of the friend band and of the top are not said: in chat the relation line names the band, and a
+ * stranger's line shows a band word and no number. Each clause keeps its owner, as the guard does: the model must not
+ * refuse a player their own area or house (owner Q1).
  */
 export function describeTrust(persona: Persona): string {
   const names = trustedNames(persona);
   if (names.includes(EVERYBODY)) return "";
-  const { bands, take } = persona.settings.relations.score;
-  const who = names.length === 0 ? "For anyone your stock is traded:" : `You trust ${namesWords(names, "and")} with what you have. For anyone else your stock is traded:`;
-  return `${who} whoever you do not count a friend (below ${bands.friend}) gets none of it for nothing, and a friend's order may get up to ${shareWords(take.atFriend)} of each kind, up to ${shareWords(take.atTop)} at ${MAX_SCORE}; what you fetch from the world for an order is theirs. Only at ${bands.friend} or above may they have you release a protected area that is not theirs or give up a house not built for them.`;
+  const { take } = persona.settings.relations.score;
+  const owns = names.length === 0 ? "" : ` ${namesWords(names, "and")} may have all of it.`;
+  return [
+    `What you own, in your bag and your chests:${owns} A friend may ask for part of it: ${shareWords(take.atFriend)} of each kind, up to ${shareWords(take.atTop)} as the friendship grows. With anyone else you trade it.`,
+    "What you fetch because someone asked: you hand it over to them.",
+    `Your houses and protected areas: only ${namesWords([...names, "a friend"], "or")} may ask you to give one up, unless it was made for them.`,
+  ].join("\n");
 }
 
 /** A share as the prompt says it: "a quarter", "half", else a percentage. */

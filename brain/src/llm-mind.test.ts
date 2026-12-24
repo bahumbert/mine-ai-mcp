@@ -4,6 +4,7 @@ import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { describeTrust } from "./order-consent.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
 import { describeStep, SKILL_NAMES, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { splitNestedSay } from "./bare-step-answer.ts";
@@ -480,12 +481,14 @@ test("the work tier's coordinates rule has no axes line: its failed bench gate r
 
 // Plan 2026-11-29-destructive-orders-rest T1b step 3: whom the character trusts with what it has, in the authority paragraph.
 test("the init prompt says whom the character trusts with what it has; trusting everybody says nothing", () => {
-  const prompt = personaPrompt(untrustingPersona({ authority: ["Server"] }));
-  // The wording is `describeTrust`'s (order-consent.test.ts); here its place: the end of the authority paragraph.
-  assert.match(prompt, /You trust Server with what you have\. For anyone else your stock is traded: [^\n]* house not built for them\. Chatting never stops your work\./u);
+  const persona = untrustingPersona({ authority: ["Server"] });
+  const prompt = personaPrompt(persona);
+  // The wording is `describeTrust`'s (order-consent.test.ts); here only its place: its lines of their own after "Chatting never stops your work.".
+  assert.notEqual(describeTrust(persona), "", "a line for the named one");
+  assert.ok(prompt.includes(`Chatting never stops your work.\n${describeTrust(persona)}\nYou decide how to do things.`), "the trust lines' place");
   const trustsAll = personaPrompt(testPersona({ authority: ["Server"] }));
-  assert.doesNotMatch(trustsAll, /You trust/u);
-  assert.match(trustsAll, /in character\. Chatting never stops your work\./u, "no sentence, no extra space");
+  assert.doesNotMatch(trustsAll, /What you own/u);
+  assert.match(trustsAll, /in character\. Chatting never stops your work\.\nYou decide how to do things\./u, "no line, no extra space");
 });
 
 test("the init prompt carries the style, the own goal, whom it always obeys, and the freedom to decide", () => {

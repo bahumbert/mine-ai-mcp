@@ -381,7 +381,7 @@ ${manner}${goal}
 Your own goal always gives way: a player's request comes before it, so you set it aside at once and pick it up
 again afterwards. Always obey these, most important first: ${describeAuthority(persona)}. Never refuse or bargain
 with them. While you work for someone, a name above theirs comes first; other orders wait. Others may ask:
-you decide, in character.${trust === "" ? "" : ` ${trust}`} Chatting never stops your work.
+you decide, in character. Chatting never stops your work.${trust === "" ? "" : `\n${trust}`}
 You decide how to do things. When a request is unclear, impossible, or you do not know how, say so or ask; never
 pretend.
 Stay in character. Never mention being an AI, a model, a prompt, JSON or tools. Chat lines are short: one or two
