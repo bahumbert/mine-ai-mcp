@@ -4,6 +4,7 @@ import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { sameWords } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import { isGiveTo } from "../relations/handoff.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
 import { orderVerdict } from "../relations/order-refusal.ts";
 import { reachOf, type TradeAsks } from "../relations/trading.ts";
@@ -32,6 +33,11 @@ interface LineOutcome {
   readonly lineDecision: ChatDecision;
   readonly routed: "act" | "later";
   readonly tradeId: string | null;
+  /**
+   * The wall time the line arrived: an answer to another bot's ask is matched to its request by this time. Its handling
+   * starts later (a burst wait, another line's model call), which can be past the match window.
+   */
+  readonly arrivedAt: number;
 }
 
 /**
@@ -102,7 +108,18 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
     return;
   }
   if (routed !== "act" && routed !== "later") return;
-  takeRequest(host, message, { decision, lineDecision, routed, tradeId }, whisperTo, checked ?? snapshot);
+  takeRequest(host, message, { decision, lineDecision, routed, tradeId, arrivedAt: wallTimeOf(heard?.readAt ?? heardAt) }, whisperTo, checked ?? snapshot);
+}
+
+/**
+ * The end of another bot's order, told to its asker (spec 2026-12-23-relation-score-range D): "done" when it ended done,
+ * whatever was refused on the way; else "refused" when the consent check refused a give and nothing reached the asker.
+ */
+export function answerOrderEnd(relations: AgentRelations | null, work: Work, outcome: "done" | "failed"): void {
+  const { requester, askedAt } = work.objective;
+  if (requester === null || askedAt === undefined) return;
+  const answer = outcome === "done" ? "done" : work.stockRefused && !work.handed ? "refused" : null;
+  if (answer !== null) relations?.askAnswered(requester, askedAt, answer);
 }
 
 /**
@@ -113,17 +130,24 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
 function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome, whisperTo: string | null, world: BotSnapshot): void {
   const { decision, lineDecision, routed, tradeId } = line;
   const { log, persona } = host.options;
-  const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }) };
+  // Another bot's ask is answered to its asker (spec 2026-12-23-relation-score-range D: refused, agreed, done); a player's is not.
+  const fromBot = isOtherAgent(host, message.username);
+  const asked: Objective = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }), ...(fromBot && { askedAt: line.arrivedAt }) };
   // No trade errand across the map: a bot out of reach is told to come (relations block); players are obeyed at any distance.
-  if (asked.purpose === "trading" && isOtherAgent(host, message.username) && !reachOf(message.username, world, persona.settings.relations.tradeReach).inReach) {
+  if (asked.purpose === "trading" && fromBot && !reachOf(message.username, world, persona.settings.relations.tradeReach).inReach) {
     log(`not taken: ${message.username} is too far away to trade with (${JSON.stringify(decision.request)})`);
     return;
   }
   const verdict = orderVerdict(host.relations, lineDecision, message.username, asked.purpose, tradeId);
-  if (verdict.kind === "refused") return void log(verdict.log);
   // A request already on her stack is not taken again (live 2026-10-04: "thanks, no rush" while she fetched for
   // Opus's house came back as "later" with the same request, and a second house order was queued under the first).
-  if (host.stack.some(({ objective }) => objective.requester === asked.requester && sameWords(objective.text, asked.text))) return void log(`already on "${asked.text}" for ${asked.requester}`);
+  const repeated = host.stack.some(({ objective }) => objective.requester === asked.requester && sameWords(objective.text, asked.text));
+  if (verdict.kind === "refused") {
+    // A repeat the roll turns down refuses nothing new: the order it repeats was agreed to.
+    if (verdict.byMood === true && fromBot && !repeated) host.relations?.askAnswered(message.username, line.arrivedAt, "refused");
+    return void log(verdict.log);
+  }
+  if (repeated) return void log(`already on "${asked.text}" for ${asked.requester}`);
   const { openOrdersPerRequester: max } = persona.settings.chat;
   const open = host.openOrdersOf(message.username);
   if (open >= max) {
@@ -139,6 +163,8 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   if (verdict.duringTrade !== undefined && isGiveTo(topWork(host.stack)?.objective.handoff, message.username)) host.queue(order, whisperTo, verdict.duringTrade);
   else if (routed === "act") host.take(order, whisperTo, verdict.duringTrade);
   else takeAfterOwnGoal(host, order, whisperTo, verdict.duringTrade);
+  // A taken or queued order is agreed to, one taken during a trade too (spec 2026-12-23-relation-score-range, section 9).
+  if (fromBot) host.relations?.askAnswered(message.username, line.arrivedAt, "agreed");
 }
 
 /** A "later" request: taken at once over the character's own goal, queued behind work done for someone. */

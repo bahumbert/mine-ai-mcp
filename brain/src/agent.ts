@@ -30,7 +30,7 @@ import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import type { AgentOptions } from "./agent/agent-options.ts";
 import { BodyWait } from "./agent/body-wait.ts";
-import { handleLine, type HandleHost } from "./agent/chat-orders.ts";
+import { answerOrderEnd, handleLine, type HandleHost } from "./agent/chat-orders.ts";
 import { chatPenLine, takeMessage, type TalkState } from "./agent/chat-routing.ts";
 import { ConversationLook } from "./agent/conversation-look.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
@@ -551,7 +551,7 @@ export class Agent {
     const { recorded, progress, reason, label } = endTexts(made, work.doneSteps, outcome, detail);
     this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${reason})`);
     this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome: recorded, ended, detail, made: made === null ? null : { gained: made.gained, used: made.used, doneSteps: made.doneSteps, stepsTaken: made.stepsTaken } });
-    this.journalState(null);
+    this.journalState(null); answerOrderEnd(this.relations, work, outcome);
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
       const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;

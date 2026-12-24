@@ -17,7 +17,7 @@ import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FULL_INVENTORY, junkHint, neededItems, storeHintFor } from "../inventory-room.ts";
 import type { StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { consentRefusal, isTrusted, LetGoTally, letGo, NOT_TRUSTED } from "../order-consent.ts";
+import { consentRefusal, isStockRefusal, isTrusted, LetGoTally, letGo, NOT_TRUSTED } from "../order-consent.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
@@ -355,6 +355,19 @@ export class StepRunner {
     for (const gone of letGo(step, snapshot.inventory, after.inventory, gainedIn(work, snapshot.inventory, this.stock))) this.letGo.record(requester, gone.item, gone.count, now);
   }
 
+  /**
+   * A step's give, as the order's answer and the trade see it: a stock give the consent check refused (`stockRefused`), a give
+   * that reached the requester (`handed`), and a give of an objective but the trade's own hand-off counts for the trade with
+   * that player (B1). Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
+   */
+  private noteGives(work: Work, step: Step, outcome: StepRecord["outcome"], detail: string, result: SkillResult): void {
+    if (isStockRefusal(detail)) work.stockRefused = true;
+    if (step.skill === "give_item" && result.status === "done" && (result.taken ?? 0) > 0 && step.player === work.objective.requester) work.handed = true;
+    if (step.skill !== "give_item" || outcome !== "done" || work.objective.handoff !== undefined) return;
+    const taken = result.status === "done" ? result.taken ?? step.count : 0;
+    if (taken > 0) this.host.relations?.gaveOutside(step.player, step.item, taken);
+  }
+
   /** What a chest gave, what a death pile brought back and what a craft made, told to the stock log (stock-log.ts). */
   private stockReports(): Pick<SkillContext, "tookStock" | "recoveredPile" | "crafted"> {
     return {
@@ -536,12 +549,7 @@ export class StepRunner {
     if (record.outcome === "done" && !told && record.partly !== true) this.host.failedSteps.succeeded(stepKey(decision.step));
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.partly === true && { partly: true }), ...(record.goesOn !== undefined && { goesOn: record.goesOn }), ms, activity, times, purpose, ...(record.told === true && { told: true as const }), ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
-    // A give made by any objective but the trade's own hand-off still counts for the trade with that player (B1).
-    if (decision.step.skill === "give_item" && record.outcome === "done" && work.objective.handoff === undefined) {
-      // Only what the partner took counts; a toss left at their feet is not a give (s1d, F6).
-      const taken = result.status === "done" ? result.taken ?? decision.step.count : 0;
-      if (taken > 0) this.host.relations?.gaveOutside(decision.step.player, decision.step.item, taken);
-    }
+    this.noteGives(work, decision.step, record.outcome, record.detail, result);
     if (work.steps.length > STEP_MEMORY) {
       work.steps.splice(0, work.steps.length - STEP_MEMORY);
       work.carried.splice(0, work.carried.length - STEP_MEMORY);

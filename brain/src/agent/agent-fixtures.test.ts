@@ -5,9 +5,11 @@ import type { BrainEvent } from "../brain-log.ts";
 import { ConversationBudget } from "../conversation/controller.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { Heard } from "../inbox.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { BodyDown } from "../runtime-client.ts";
 import type { PersonaOverrides } from "../testing-model.ts";
 import { OtherAgents } from "../other-agents.ts";
+import type { TradeBoard } from "../relations/board.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -26,7 +28,7 @@ export function others(...names: string[]): OtherAgents {
 
 /** A message the inbox handed out as one line, read now: for tests that call `agent.handle` directly. */
 export function heardOnce(message: Heard["message"]): Heard {
-  return { message, lines: 1, readAt: Date.now(), seq: 0, dropped: 0, lastLine: message.message, heldMs: 0 };
+  return { message, lines: 1, readAt: monotonicNow(), seq: 0, dropped: 0, lastLine: message.message, heldMs: 0 };
 }
 
 /** Who each spoken line went to: a player's name for a whisper, undefined for public chat. */
@@ -105,6 +107,13 @@ export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = 
   return { runner, body, memory, failedSteps, events };
 }
 
+/** A board peer for `name` that records each answer the board tells it (a bot of this brain is not needed to hear them). */
+export function answersTo(board: TradeBoard, name: string): string[] {
+  const answers: string[] = [];
+  board.join(name, { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], askAnswered: async (_by, _heardAt, answer) => { answers.push(answer); } });
+  return answers;
+}
+
 /** A running agent (chat handling and work loop) over a fake runtime; stopped when the test ends. */
 export function agentFor(t: { after(fn: () => Promise<void>): void }, runtime: FakeRuntime, persona: PersonaOverrides = {}, options: Partial<AgentOptions> = {}) {
   const tiers = scriptedMind();
@@ -135,6 +144,20 @@ export function journaledAgent(t: { after(fn: () => Promise<void>): void }, runt
     await running;
   });
   return { agent, events, ...tiers };
+}
+
+/**
+ * A journaled agent that is not running (no work loop): the orders it takes stay on its stack. No trusted list (testPersona
+ * trusts everyone), so a requester who is not the authority is charged for an order.
+ */
+export function restingAgent(runtime: FakeRuntime, openOrdersPerRequester: number, persona: PersonaOverrides = {}, options: Partial<AgentOptions> = {}) {
+  const events: BrainEvent[] = [];
+  const logs: string[] = [];
+  const tiers = scriptedMind();
+  const base = persona.settings ?? testPersona().settings;
+  const settings = { ...base, chat: { ...base.chat, openOrdersPerRequester }, safety: { ...base.safety, trusted: [] } };
+  const agent = new Agent({ persona: testPersona({ ...persona, settings }), runtime, mind: tiers.mind, otherAgents: others(), log: (line) => logs.push(line), typing: INSTANT_TYPING, pollMs: 5, obeyRandom: () => 0, journal: (event) => events.push(event), ...options });
+  return { agent, events, logs, ...tiers };
 }
 
 /** Drive the agent until its observable state changes. */

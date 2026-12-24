@@ -84,6 +84,10 @@ export interface Work {
   stockCost: number;
   /** Whether this order's stock gift is charged already: one charge per order (the first give of stock sets it). */
   stockCharged: boolean;
+  /** A give of stock was refused by the consent check (`NOT_TRUSTED`): an order that does not end done, with `handed` still false, answers its asker refused. */
+  stockRefused: boolean;
+  /** A give of items reached the requester (the partner took some): the order's end then never answers its asker refused. */
+  handed: boolean;
   /** The bag as this work last read it (totals) and the stock log's length then: what arrives after it is found against it (`arrivalsSince`). */
   seen: { readonly totals: ReadonlyMap<string, number>; readonly mark: number } | null;
   /** What arrived of each item between this work's steps (a partner's give, another order's fetch): stock of this work, not its gain. */
@@ -206,7 +210,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, seen: null, arrived: new Map() };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, stockCost: 0, stockCharged: false, stockRefused: false, handed: false, seen: null, arrived: new Map() };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

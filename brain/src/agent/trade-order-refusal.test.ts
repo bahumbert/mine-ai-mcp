@@ -1,11 +1,15 @@
 // Tests of orders a roll or an open trade refuses: mood rolls, orders during a trade not taken, the line re-stating the agreed trade.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { monotonicNow } from "../monotonic-clock.ts";
+import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { obeyChance } from "../relations/obey.ts";
-import { testPersona, until } from "../testing.ts";
-import { clockUntil, onClock, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
+import { HEARD_MATCH_MS } from "../relations/requests.ts";
+import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { FakeRuntime, testPersona, until } from "../testing.ts";
+import { agentFor, answersTo, clockUntil, heardOnce, onClock, others, restingAgent, say, type Scope, talkOptions, toAyla } from "./agent-fixtures.test.ts";
 import { ACCEPT, ACCEPT_THEO, BUILD_ORDER, GIVE_STEPS, moodyAgent, PREFS, savedRelations, takenObjectives, THEO_OFFER, tradingRuntime, withAgreedTrade } from "./trade-fixtures.test.ts";
 
 const GIVE_ORDER = { say: "Fine.", route: "act", request: "give Theo 5 bread" };
@@ -249,4 +253,99 @@ test("a talk line re-stating the agreed trade leaves the trade as it is", async 
   await agent.handle(say("Theo", "Ayla, remember, 5 iron_ingot for your 5 bread"));
   assert.deepEqual(relations.book.trades().map((trade) => [trade.id, trade.state]), [[id, "agreed"]]);
   assert.equal(chat.requests.length, 2, "one chat call for that line");
+});
+
+// Answers between bots (plan 2026-12-23-relation-score-range-a3 Task 16): an order from another bot of this brain is answered on the board,
+// and the asker's record of this bot scores the answer. Two real bots share one board; their lines are handed over by the test.
+const ASK = (doer: string, asker = "Ayla") => ({ spoken_to: [asker], asks: "", language: "English", say: `${doer}, could you give me 5 bread?`, route: "talk", request: "", asks_of: [doer], asks_what: "5 bread" });
+const GIVE_BREAD = (to: string) => ({ spoken_to: [to], say: "On it.", route: "act", request: `give ${to} 5 bread` });
+const GIVE_BREAD_STEPS = (to: string) => [{ step: { skill: "give_item", player: to, item: "bread", count: 5 } }, { done: `${to} has the bread` }] as const;
+/** A runtime with 10 bread and `peer` two blocks away. */
+function breadNear(peer: string): FakeRuntime {
+  const runtime = new FakeRuntime();
+  // Steve is the player who speaks to the asker in these tests: a speaker the snapshot does not list is not heard.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], players: [{ username: peer, position: { x: 2, y: 64, z: 0 } }, { username: "Steve", position: { x: 2, y: 64, z: 0 } }] };
+  return runtime;
+}
+
+/** A bot of this brain on `board`, carrying bread with `peer` near; `persona` adds to its name. */
+function botOn(t: Scope, board: TradeBoard, name: string, peer: string, persona: Partial<Persona> = {}) {
+  const runtime = breadNear(peer);
+  return { name, runtime, ...agentFor(t, runtime, { id: name.toLowerCase(), username: name, ...persona }, talkOptions({ tradeBoard: board, otherAgents: others(peer) })) };
+}
+
+/**
+ * `asking` asks `doing` for 5 bread and `doing` gives it; the line reaches `doing` `heardAgoMs` before it is handled (a busy
+ * inbox). Resolves with the asker's record of the doer once the answer is in.
+ */
+async function askedAndHelped(clock: FakeClock, asking: ReturnType<typeof botOn>, doing: ReturnType<typeof botOn>, heardAgoMs = 0) {
+  const asker = asking.name;
+  const recordOfDoer = () => savedRelations(asking.runtime).find((r) => r.partner === doing.name);
+  asking.chat.reply(ASK(doing.name, asker));
+  // A player asks the asker: a bot's line outside a conversation is not heard by the chat tier.
+  await asking.agent.handle(say("Steve", `${asker}, what do you need?`));
+  await clockUntil(clock, () => recordOfDoer()?.requests.length === 1);
+  if (heardAgoMs > 0) await clock.advance(heardAgoMs);
+  doing.chat.reply(GIVE_BREAD(asker), { say: "There." });
+  doing.action.reply(...GIVE_BREAD_STEPS(asker));
+  const left = () => {
+    const inventory = doing.runtime.snapshot.inventory.map((stack) => (stack.name === "bread" ? { ...stack, count: stack.count - 5 } : stack));
+    doing.runtime.snapshot = { ...doing.runtime.snapshot, inventory };
+  };
+  doing.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true }, effect: left });
+  const line = say(asker, `${doing.name}, could you give me 5 bread?`);
+  await doing.agent.handle(line, { ...heardOnce(line), readAt: monotonicNow() - heardAgoMs });
+  await clockUntil(clock, () => recordOfDoer()?.ledger.some((entry) => entry.kind === "request_helped") === true);
+  return recordOfDoer()!;
+}
+
+test("a bot's order done, its line handled long after it arrived: the asker's record of the doer journals request_helped +6", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const theo = await askedAndHelped(clock, botOn(t, board, "Ayla", "Theo"), botOn(t, board, "Theo", "Ayla"), HEARD_MATCH_MS + 1_000);
+  assert.deepEqual([theo.requests, theo.ledger.map((entry) => entry.kind), theo.score], [[], ["request_helped"], 6]);
+}));
+
+test("two bots that help each other on one board both end above their start, with each order's costs charged", onClock(async (clock, t) => {
+  const { settings } = testPersona();
+  // Friends at the start (60): a give of 5 of 40 bread is within a friend's share. No trusted list: each order and gift is charged.
+  const friend: Partial<Persona> = { settings: { ...settings, safety: { ...settings.safety, trusted: [] }, relations: { ...settings.relations, temperament: { ...settings.relations.temperament, defaultOpinion: 60 } } } };
+  const board = new TradeBoard();
+  const ayla = botOn(t, board, "Ayla", "Theo", friend);
+  const theo = botOn(t, board, "Theo", "Ayla", friend);
+  for (const bot of [ayla, theo]) bot.runtime.snapshot = { ...bot.runtime.snapshot, inventory: [{ name: "bread", count: 40 }] };
+  await askedAndHelped(clock, ayla, theo);
+  await askedAndHelped(clock, theo, ayla);
+  for (const [bot, other] of [[ayla, "Theo"], [theo, "Ayla"]] as const) {
+    const record = () => savedRelations(bot.runtime).find((r) => r.partner === other)!;
+    await clockUntil(clock, () => ["request_helped", "order_followed", "stock_given"].every((kind) => record().ledger.some((entry) => entry.kind === kind)));
+    assert.ok(record().score > 60, `${bot.name} rates ${other} ${record().score}`);
+  }
+}));
+
+test("a bot's order its roll turns down, handled long after it arrived: the asker's record journals request_refused -3 once", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const askerRuntime = breadNear("Theo");
+  const asking = agentFor(t, askerRuntime, { id: "ayla", username: "Ayla" }, { tradeBoard: board, otherAgents: others("Theo") });
+  const giving = moodyAgent(t, breadNear("Ayla"), -8, REFUSING_ROLL, { id: "theo", username: "Theo" }, talkOptions({ tradeBoard: board, otherAgents: others("Ayla") }));
+  asking.chat.reply(ASK("Theo"));
+  await asking.agent.handle(say("Steve", "Ayla, what do you need?"));
+  await clockUntil(clock, () => savedRelations(askerRuntime)[0]?.requests.length === 1);
+  await clock.advance(HEARD_MATCH_MS + 1_000);
+  giving.chat.reply(GIVE_BREAD("Ayla"));
+  const line = say("Ayla", "Theo, could you give me 5 bread?");
+  await giving.agent.handle(line, { ...heardOnce(line), readAt: monotonicNow() - HEARD_MATCH_MS - 1_000 });
+  await clockUntil(clock, () => savedRelations(askerRuntime)[0]?.ledger.length === 1);
+  const theo = savedRelations(askerRuntime)[0]!;
+  assert.deepEqual([theo.requests, theo.ledger.map((entry) => entry.kind), theo.score], [[], ["request_refused"], -3]);
+  assert.ok(giving.logs.some((line) => line.startsWith("not taken: Ayla rated -8")), giving.logs.join("\n"));
+}));
+
+test("a player's order is taken and answered on no board", async () => {
+  const board = new TradeBoard();
+  const answers = answersTo(board, "Mia");
+  const bot = restingAgent(new FakeRuntime(), 1, {}, { tradeBoard: board, otherAgents: others("Theo") });
+  bot.chat.reply({ say: "On it.", route: "act", request: "collect 16 oak_log" });
+  await bot.agent.handle(say("Mia", "Ayla, get me 16 logs"));
+  assert.deepEqual(takenObjectives(bot.events), ["Mia: collect 16 oak_log"]);
+  assert.deepEqual(answers, [], "a player is not a bot of this brain: no answer goes to any board");
 });

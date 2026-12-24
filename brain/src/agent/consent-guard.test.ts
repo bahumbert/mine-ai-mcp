@@ -7,12 +7,14 @@ import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
 import { OtherAgents } from "../other-agents.ts";
 import type { Persona } from "../persona.ts";
+import { TradeBoard } from "../relations/board.ts";
 import { newRelation } from "../relations/record.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { StockEvent } from "../stock-log.ts";
 import { FakeRuntime, testPersona, untrustingPersona, until } from "../testing.ts";
 import type { AgentOptions } from "../agent.ts";
-import { journaledAgent, say, talkOptions } from "./agent-fixtures.test.ts";
+import { answersTo, clockUntil, journaledAgent, onClock, others, restingAgent, say, talkOptions } from "./agent-fixtures.test.ts";
+import { PREFS, THEO_OFFER } from "./trade-fixtures.test.ts";
 import { newWork, noteStepEnd } from "./work.ts";
 
 /** Server is trusted; Mia, Tom and Kev are not (no trusted list: only the names of the authority are trusted). */
@@ -807,3 +809,84 @@ test("an own goal's give of 5 to Mia charges Mia's record with stock_given", asy
   await until(() => stockRows(f.events).length === 1);
   assert.deepEqual(stockRows(f.events).map((event) => [event.partner, event.delta]), [["Mia", -2]]);
 });
+
+// Answers to a bot of this brain (plan 2026-12-23-relation-score-range-a3 Task 16): an order taken is "agreed"; its end is "done" when
+// it ended done, "refused" when the share refused a give and nothing reached the requester; anything else says nothing.
+const LOGS_ORDER = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 20 logs" };
+const DIRT_ORDER = { spoken_to: ["Ayla"], say: "Sure!", route: "act", request: "collect 3 dirt", starts_now: true };
+const BUILD_WITH_WORK = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "build a small shelter", work: "building" };
+const GIVE_UP = { give_up: "no" };
+
+interface AnswerCase {
+  readonly name: string;
+  readonly answers: readonly string[];
+  /** Theo's trade offer to Ayla is on the board. */
+  readonly offer?: boolean;
+  /** One entry per line Theo says: the chat replies to it. */
+  readonly lines?: readonly (readonly object[])[];
+  /** The work tier's replies; with them the agent runs until the order ends, without them it is at rest. */
+  readonly steps?: readonly object[];
+  /** The tosses the runtime answers: `[left the bag, picked up]`. */
+  readonly tosses?: readonly (readonly [number, number])[];
+  /** Ayla's rolls on the orders, in turn (the last one repeats); with a second roll the mood of the first has lapsed. */
+  readonly rolls?: readonly number[];
+  readonly cap?: number;
+  /** How Ayla rates Theo: 60 (a friend, who may take a share of her stock) unless said otherwise. */
+  readonly rated?: number;
+  /** A log line that shows the branch under test ran. */
+  readonly logged?: RegExp;
+}
+
+const ANSWERS_TO_A_BOT: readonly AnswerCase[] = [
+  { name: "a give refused by the share, then a give within it, ends done: done", steps: [give(20, "Theo"), give(10, "Theo"), { done: "given" }], tosses: [[10, 10]], answers: ["agreed", "done"] },
+  { name: "a refused drop_item in an order that ends done: done", steps: [DROP_ALL, { done: "nothing to drop after all" }], answers: ["agreed", "done"] },
+  { name: "three gives refused by the share, then give_up: refused once", steps: [give(20, "Theo"), give(20, "Theo"), give(20, "Theo"), GIVE_UP], answers: ["agreed", "refused"] },
+  { name: "a refused drop_item, then give_up: refused", steps: [DROP_ALL, GIVE_UP], answers: ["agreed", "refused"] },
+  { name: "a refused give, then a toss nobody picks up, then give_up: refused", steps: [give(20, "Theo"), give(10, "Theo"), GIVE_UP], tosses: [[10, 0]], answers: ["agreed", "refused"] },
+  { name: "a refused give, then a give a third player takes, then give_up: refused", steps: [give(20, "Theo"), give(10, "Mia"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed", "refused"] },
+  { name: "a refused give, then a give the asker takes, then give_up: nothing more", steps: [give(20, "Theo"), give(10, "Theo"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed"] },
+  { name: "give_up with no stock refusal: nothing more", steps: [GIVE_UP], answers: ["agreed"] },
+  { name: "a refused release_area is no stock refusal: nothing more", rated: 0, steps: [{ step: { skill: "release_area", area: 4 } }, GIVE_UP], logged: /\[NOT_TRUSTED\] .*release area #4/u, answers: ["agreed"] },
+  { name: "taken during a trade: agreed", offer: true, lines: [[BUILD_WITH_WORK]], logged: /^taken during trade Theo-Ayla-1/u, answers: ["agreed"] },
+  { name: "refused for a trade under way: nothing", offer: true, lines: [[{ ...LOGS_ORDER, work: "none" }]], logged: /^not taken: Theo and I have trade/u, answers: [] },
+  { name: "the same request again: nothing more", lines: [[LOGS_ORDER], [LOGS_ORDER]], logged: /^already on/u, answers: ["agreed"] },
+  { name: "the same request again, refused by the roll: nothing more", lines: [[LOGS_ORDER], [LOGS_ORDER]], rolls: [0, 0.999], logged: /rolled no/u, answers: ["agreed"] },
+  { name: "over the cap of open orders: nothing more", cap: 1, lines: [[LOGS_ORDER], [DIRT_ORDER, DIRT_ORDER]], logged: /^not taken: Theo already holds/u, answers: ["agreed"] },
+];
+
+/** Carrying 40 logs with Theo (a bot of this brain, not on her trusted list) two blocks away, and an area of Kev's. */
+function carryingForTheo(): FakeRuntime {
+  const runtime = carrying(40);
+  runtime.snapshot = { ...runtime.snapshot, players: [...PLAYERS, { username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
+  runtime.areas.push({ regionId: 4, owner: "Kev", label: "the patch", min: { x: 10, y: 60, z: 10 }, max: { x: 14, y: 70, z: 14 } });
+  return runtime;
+}
+
+for (const row of ANSWERS_TO_A_BOT) {
+  test(`a bot's order, ${row.name}`, onClock(async (clock, t) => {
+    const board = new TradeBoard();
+    const answers = answersTo(board, "Theo");
+    if (row.offer === true) board.post(THEO_OFFER);
+    const runtime = carryingForTheo();
+    for (const [left, taken] of row.tosses ?? []) handsOver(runtime, left, taken);
+    let rolled = 0;
+    const rolls = row.rolls ?? [0];
+    const persona: Persona = { ...strangerRated(row.rated ?? 60), preferences: PREFS };
+    const logs: string[] = [];
+    // A bot's line outside a conversation is not heard: both agents take conversations.
+    const options = talkOptions({ tradeBoard: board, otherAgents: others("Theo"), obeyRandom: () => rolls[Math.min(rolled++, rolls.length - 1)]!, log: (line) => logs.push(line) });
+    const lines = row.lines ?? [[LOGS_ORDER]];
+    const bot = row.steps === undefined ? restingAgent(runtime, row.cap ?? 3, persona, options) : journaledAgent(t, runtime, persona, options);
+    bot.action.reply(...(row.steps ?? []));
+    for (const [i, replies] of lines.entries()) {
+      // The mood of a roll is held `moodMinutes`: a second roll needs it to lapse.
+      if (i > 0 && rolls.length > 1) await clock.advance(persona.settings.relations.obey.moodMinutes * 60_000 + 1_000);
+      // Queued line by line: a conversation that ends makes a call of its own, which would take a later line's reply.
+      bot.chat.reply(...replies, { say: "There." });
+      await bot.agent.handle(say("Theo", `Ayla, line ${i + 1}`));
+    }
+    if (row.steps !== undefined) await clockUntil(clock, () => finished(bot.events).length === 1);
+    assert.deepEqual(answers, row.answers, logs.join("\n"));
+    if (row.logged !== undefined) assert.ok(logs.some((line) => row.logged!.test(line)), logs.join("\n"));
+  }));
+}

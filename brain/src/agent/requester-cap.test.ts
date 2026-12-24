@@ -1,24 +1,15 @@
 // Tests of the per-requester open-order cap and of the open orders told to the chat tier.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Agent } from "../agent.ts";
-import type { BrainEvent } from "../brain-log.ts";
-import { INSTANT_TYPING } from "../body.ts";
 import type { Handoff } from "../relations/handoff.ts";
-import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { agentFor, others, say, talk } from "./agent-fixtures.test.ts";
+import { FakeRuntime, until } from "../testing.ts";
+import { agentFor, restingAgent, say, talk } from "./agent-fixtures.test.ts";
 
-/** An agent that is not running (no work loop): the orders it takes stay on its stack, so a test counts them. */
+/** A resting agent whose open orders a test counts and whose hand-offs it starts. */
 function agentAtRest(runtime: FakeRuntime, openOrdersPerRequester = 2, obeyRandom: () => number = () => 0) {
-  const events: BrainEvent[] = [];
-  const logs: string[] = [];
-  const tiers = scriptedMind();
-  const base = testPersona().settings;
-  // No trusted list (testPersona trusts everyone): a requester who is not the authority is charged for an order (its cost).
-  const persona = testPersona({ settings: { ...base, chat: { ...base.chat, openOrdersPerRequester }, safety: { ...base.safety, trusted: [] } } });
-  const agent = new Agent({ persona, runtime, mind: tiers.mind, otherAgents: others(), log: (line) => logs.push(line), typing: INSTANT_TYPING, pollMs: 5, obeyRandom, journal: (event) => events.push(event) });
-  const inside = agent as unknown as { openOrdersOf(name: string): number; takeHandoff(h: Handoff): void };
-  return { agent, events, logs, openOrdersOf: (name: string) => inside.openOrdersOf(name), takeHandoff: (h: Handoff) => inside.takeHandoff(h), ...tiers };
+  const bot = restingAgent(runtime, openOrdersPerRequester, {}, { obeyRandom });
+  const inside = bot.agent as unknown as { openOrdersOf(name: string): number; takeHandoff(h: Handoff): void };
+  return { ...bot, openOrdersOf: (name: string) => inside.openOrdersOf(name), takeHandoff: (h: Handoff) => inside.takeHandoff(h) };
 }
 
 /** The agent holds two of Steve's requests (one taken, one queued behind it). */

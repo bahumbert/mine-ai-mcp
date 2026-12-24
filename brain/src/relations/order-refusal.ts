@@ -20,7 +20,7 @@ export function stepGiveRefusal(relations: AgentRelations | null, objective: Obj
 
 /** An order is refused with the log line saying why, or taken, with a log line and the marks the agent keeps when the trade made it special. */
 export type OrderVerdict =
-  | { readonly kind: "refused"; readonly log: string }
+  | { readonly kind: "refused"; readonly log: string; readonly byMood?: true }
   | { readonly kind: "taken"; readonly log?: string; readonly tradeCameToNothing?: true; readonly duringTrade?: string };
 
 /**
@@ -47,7 +47,7 @@ export function orderVerdict(relations: AgentRelations | null, decision: ChatDec
   }
   const mood = relations.obeys(speaker);
   if (mood !== null && !mood.obeys) {
-    return { kind: "refused", log: `not taken: ${speaker} rated ${Math.round(relations.rating(speaker))}, chance ${Math.round(mood.chance * 100)} %, rolled no (${request})` };
+    return { kind: "refused", log: `not taken: ${speaker} rated ${Math.round(relations.rating(speaker))}, chance ${Math.round(mood.chance * 100)} %, rolled no (${request})`, byMood: true };
   }
   if (came) {
     return { kind: "taken", log: `taken after the line's trade with ${speaker} came to nothing: its gives to ${speaker} are refused (${request})`, tradeCameToNothing: true, duringTrade: "came to nothing" };
