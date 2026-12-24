@@ -190,17 +190,17 @@ test("T4: while a hand-off runs, and on the first look after it, the bot's gains
 
 const PROPOSE_VEX = { ...ORDER, trade: { action: "propose", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" } };
 
-test("A1: a trade errand whose reply came after the partner walked out of reach is not taken: the order is checked on the world after the model call", onClock(async (clock, t) => {
+test("A1: a trade errand whose reply came after the partner walked out of view is not taken: the order is checked on the world after the model call", onClock(async (clock, t) => {
   const { runtime, events, logs, agent, chat } = chatFromFarAgent(t, 10);
   chat.reply(PROPOSE_VEX, ORDER);
   const release = chat.hold();
   const handling = agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clockUntil(clock, () => chat.requests.length === 1);
-  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 200, y: 64, z: 0 } }] };
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 200, y: 64, z: 0 } }] };
   release();
   await clock.settle(handling, 10_000);
   await clock.advance(50);
-  assert.ok(logs.some((line) => line.includes("trade refused: Vex is too far away to trade with (200 blocks away)")), logs.join("\n"));
+  assert.ok(logs.some((line) => line.includes("trade refused: Vex is too far away to trade with (out of sight)")), logs.join("\n"));
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.some((line) => line.startsWith("not taken: Vex is too far away to trade with")), logs.join("\n"));
 }));

@@ -19,10 +19,9 @@ import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
-import type { DecisionSeen } from "./checks.ts";
+import { type DecisionSeen, reachedBy } from "./checks.ts";
 import { newRelation } from "./record.ts";
 import { drifted, newScoredRows, scoringOf, withHurt } from "./score.ts";
-import { reachOf } from "./trading.ts";
 import type { ItemCount, Relation, RelationEvent, TradeEvent } from "./types.ts";
 
 /** With only a player's window open (no trade), the tick runs this often at most: it only watches for a payment tossed before the deal. */
@@ -44,6 +43,8 @@ export interface AgentRelationsDeps {
   readonly takeHandoff: (h: Handoff) => void;
   /** Whether the name is another agent (a bot of the project), not a player. */
   readonly isAgent: (name: string) => boolean;
+  /** The chat is localized (Localized Chat): an agent out of reach is then told so, as a player is (task 3b). */
+  readonly localized?: boolean;
   /** What the running objective lacks, as the chat tier is told; the inventory of the snapshot at hand, else the last one looked at. */
   readonly lacks: (inventory?: BotSnapshot["inventory"]) => readonly string[];
   readonly journal: (e: TradeEvent | RelationEvent) => void;
@@ -81,8 +82,13 @@ export class AgentRelations {
     this.book = new RelationBook({ save: (memory) => this.queue(() => this.saveNote(memory)), remove: (context) => this.queue(() => this.forgetNotes(context)), now: () => this.now(), log, scoring: scoringOf(persona.settings.relations) });
     this.trades = new TradeController({
       self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => Date.now(),
-      takeHandoff: deps.takeHandoff, journal: deps.journal, log, ...(deps.board !== undefined && { board: deps.board }),
+      takeHandoff: deps.takeHandoff, journal: deps.journal, log, anyDistance: (name) => this.reachesAnyDistance(name), ...(deps.board !== undefined && { board: deps.board }),
     });
+  }
+
+  /** A bot of the other-agents list is reached at any distance (task 3b), unless the chat is localized: then it is reached by distance, as a player is. The one rule for the trades, the chat block and the order check. */
+  private reachesAnyDistance(name: string): boolean {
+    return this.deps.isAgent(name) && this.deps.localized !== true;
   }
 
   /** Wall time: the book's, and what the requests' times are compared with. */
@@ -104,8 +110,8 @@ export class AgentRelations {
 
   /** The relations block and the trade field for a chat request: the speaker's record, the other members', what the objective lacks, that an agent speaker out of reach cannot be gone to, and that the roll turned the speaker's orders down. */
   chatBlock(speaker: string, others: readonly string[], snapshot: BotSnapshot): NonNullable<ChatInput["relations"]> {
-    const { inReach, away } = reachOf(speaker, snapshot, this.deps.persona.settings.relations.tradeReach);
-    // Another agent out of reach: it is told not to offer a walk to them (a player is gone to at any distance).
+    const { inReach, away } = reachedBy(speaker, snapshot, this.deps.persona.settings.relations.tradeReach, this.reachesAnyDistance(speaker));
+    // Another agent out of reach (out of view, or far in a localized chat): it is told not to offer a walk to them (a player is gone to at any distance).
     const tooFar = this.deps.isAgent(speaker) && !inReach ? tooFarLine(speaker, away) : "";
     const mine = this.book.get(speaker);
     // A name the persona lists in `authority` is never rolled (owner 2026-12-22): `obeys` has nothing for it, so its order is taken.

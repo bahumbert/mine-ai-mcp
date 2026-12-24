@@ -20,4 +20,6 @@ export interface TradeControllerDeps {
   readonly log: (line: string) => void;
   /** The brain's trade board: a trade with another bot of this brain is made on the proposer's terms. Absent: every partner is treated as outside the brain. */
   readonly board?: TradeBoard;
+  /** Whether a speaker is a bot of this brain that is reached at any distance (task 3b of plan 2026-12-24-wild-trade): the other-agents list, unless the chat is localized. */
+  readonly anyDistance?: (name: string) => boolean;
 }

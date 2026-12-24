@@ -8,6 +8,15 @@ import { isOpen } from "./trade.ts";
 import { reachOf } from "./trading.ts";
 import type { ItemCount, Trade } from "./types.ts";
 
+/**
+ * Whether a speaker counts as in reach (and how far, as `reachOf`): a bot of this brain seen at any distance does (the trade
+ * is made where it stands, by a hand-off: task 3b of plan 2026-12-24-wild-trade); anyone else only at most `reach` blocks away.
+ */
+export function reachedBy(name: string, snapshot: BotSnapshot, reach: number, agent: boolean): { readonly inReach: boolean; readonly away: number | null } {
+  const { inReach, away } = reachOf(name, snapshot, reach);
+  return { inReach: inReach || (agent && away !== null), away };
+}
+
 const MAX_SIDE_ENTRIES = 4;
 const INVENTORY_SLOTS = 36;
 
@@ -17,8 +26,10 @@ export interface CheckInput {
   readonly snapshot: BotSnapshot;
   readonly trades: readonly Trade[];
   readonly maxOpenTrades: number;
-  /** The speaker counts only when seen and at most this many blocks away (`relations.tradeReach`). */
+  /** The speaker counts only when seen and at most this many blocks away (`relations.tradeReach`), unless it is an agent (`reachedBy`). */
   readonly reach: number;
+  /** The speaker is a bot of this brain on the board, and the chat is not localized (`reachedBy`). */
+  readonly agent: boolean;
   /** Items of my side the partner already took (a give outside a hand-off), per item: they count as carried. */
   readonly givenOutside?: ReadonlyMap<string, number>;
   /** Payments held for ended trades (`heldOwed`): kept from every partner but the one they came from, as the give itself keeps them. */
@@ -77,7 +88,7 @@ const unknownItem = (side: readonly ItemCount[]): string | undefined => side.fin
 export function checkTradeDecision(i: CheckInput): string | null {
   const { decision: d } = i;
   if (d.action === "decline" || d.action === "cancel") return null;
-  const { inReach, away } = reachOf(i.speaker, i.snapshot, i.reach);
+  const { inReach, away } = reachedBy(i.speaker, i.snapshot, i.reach, i.agent);
   if (!inReach) return `${i.speaker} is too far away to trade with (${away === null ? "out of sight" : `${away} blocks away`}): no trade from here; say they can come to you`;
   if (d.give.length > MAX_SIDE_ENTRIES || d.get.length > MAX_SIDE_ENTRIES) return `a side has at most ${MAX_SIDE_ENTRIES} entries`;
   const badId = unknownItem(d.give) ?? unknownItem(d.get);

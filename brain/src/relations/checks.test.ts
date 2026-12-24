@@ -13,8 +13,14 @@ const snapshotWithTheoAt = (x: number | null): BotSnapshot => ({
   players: x === null ? [] : [{ username: "Theo", position: { x, y: 64, z: 0 } }],
 });
 const openTrade = (over: Partial<Trade> = {}): Trade => ({ id: "Ayla-Theo-1", partner: "Theo", give: [], get: [], first: "me", state: "proposed", createdAt: 1, agreedAt: null, receivedAt: null, gaveAt: null, received: [], endedAt: null, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [], ...over });
-const check = (d: TradeDecision, theoAt: number | null, over: { trades?: Trade[]; maxOpenTrades?: number } = {}) =>
-  checkTradeDecision({ decision: d, speaker: "Theo", snapshot: snapshotWithTheoAt(theoAt), trades: over.trades ?? [], maxOpenTrades: over.maxOpenTrades ?? 3, reach: 32 });
+const check = (d: TradeDecision, theoAt: number | null, over: { trades?: Trade[]; maxOpenTrades?: number; agent?: boolean } = {}) =>
+  checkTradeDecision({ decision: d, speaker: "Theo", snapshot: snapshotWithTheoAt(theoAt), trades: over.trades ?? [], maxOpenTrades: over.maxOpenTrades ?? 3, reach: 32, agent: over.agent ?? false });
+
+test("3b an agent of this brain seen at 100 blocks passes the reach check; unseen it is refused out of sight; a player at 100 is refused with the distance", () => {
+  assert.equal(check(decision(), 100, { agent: true }), null);
+  assert.match(check(decision(), null, { agent: true }) ?? "", /^Theo is too far away to trade with \(out of sight\): no trade from here; say they can come to you$/u);
+  assert.match(check(decision(), 100, { agent: false }) ?? "", /^Theo is too far away to trade with \(100 blocks away\)/u);
+});
 
 test("F10 a propose from a speaker 40 blocks away is refused with the distance; unseen, with 'out of sight'", () => {
   assert.match(check(decision(), 40) ?? "", /^Theo is too far away to trade with \(40 blocks away\): no trade from here; say they can come to you$/u);
@@ -62,7 +68,7 @@ test("an accept refused for an amount says how many I may propose instead; none 
 
 test("an accept refused for an amount names a held payment apart from the promised ones", () => {
   const heldBread = [{ item: "bread", count: 3, partner: "Mia", tradeId: "h", held: true as const }];
-  const run = (over: { trades?: Trade[]; held?: typeof heldBread }) => checkTradeDecision({ decision: decision({ action: "accept", give: [{ item: "bread", count: 18 }] }), speaker: "Theo", snapshot: snapshotWithTheoAt(5), trades: over.trades ?? [], maxOpenTrades: 3, reach: 32, ...(over.held === undefined ? {} : { held: over.held }) }) ?? "";
+  const run = (over: { trades?: Trade[]; held?: typeof heldBread }) => checkTradeDecision({ decision: decision({ action: "accept", give: [{ item: "bread", count: 18 }] }), speaker: "Theo", snapshot: snapshotWithTheoAt(5), trades: over.trades ?? [], maxOpenTrades: 3, reach: 32, agent: false, ...(over.held === undefined ? {} : { held: over.held }) }) ?? "";
   assert.match(run({ held: heldBread }), /you carry 10 bread, 3 of them Mia handed over for a trade that ended, not given back, not 18: you may propose 7 instead$/u);
   assert.doesNotMatch(run({ held: heldBread }), /promised/u, "a held payment is not a promise");
   const promised = openTrade({ id: "p", partner: "Bo", state: "agreed", give: [{ item: "bread", count: 4 }] });

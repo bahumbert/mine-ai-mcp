@@ -6,7 +6,8 @@ import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import { isGiveTo } from "../relations/handoff.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
 import { orderVerdict } from "../relations/order-refusal.ts";
-import { reachOf, type TradeAsks } from "../relations/trading.ts";
+import { reachedBy } from "../relations/checks.ts";
+import type { TradeAsks } from "../relations/trading.ts";
 import type { BotSnapshot, PlayerMessage } from "../runtime-client.ts";
 import type { Heard } from "../inbox.ts";
 import { decideHeard, isOtherAgent, namedIn, supersededBy, type ChatRoutingHost } from "./chat-routing.ts";
@@ -115,7 +116,9 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   const { log, persona } = host.options;
   const asked = { text: decision.request, requester: message.username, purpose: offeredActivity(decision.work), ...(decision.place !== undefined && { place: decision.place }), ...(decision.placeClause !== undefined && { placeClause: decision.placeClause }) };
   // No trade errand across the map: a bot out of reach is told to come (relations block); players are obeyed at any distance.
-  if (asked.purpose === "trading" && isOtherAgent(host, message.username) && !reachOf(message.username, world, persona.settings.relations.tradeReach).inReach) {
+  // A bot of this brain in view is reached at any distance (task 3b), unless the chat is localized.
+  const otherAgent = isOtherAgent(host, message.username);
+  if (asked.purpose === "trading" && otherAgent && !reachedBy(message.username, world, persona.settings.relations.tradeReach, host.options.localizedChat === undefined).inReach) {
     log(`not taken: ${message.username} is too far away to trade with (${JSON.stringify(decision.request)})`);
     return;
   }

@@ -7,7 +7,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
 import { FakeRuntime } from "../testing.ts";
 import { agentFor, clockUntil, heardOnce, noChanceTalkSettings, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
-import { chatFromFarAgent, MIN, ORDER, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
+import { MIN, ORDER, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("a line that asks for something opens a request, and the answer to it scores", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
@@ -274,8 +274,12 @@ test("a partner beyond the seek reach is not drawn", onClock(async (clock, t) =>
   assert.doesNotMatch(JSON.stringify(planner.requests[0]), /you could offer it for something you want/u);
 }));
 
-test("an order to trade from an agent 50 blocks away is still refused: the agreement reach stays 32 though the seek reach is 64", onClock(async (clock, t) => {
-  const { events, logs, agent, chat } = chatFromFarAgent(t, 50);
+test("an order to trade from an agent 50 blocks away in view of a localized chat is still refused: the agreement reach stays 32 though the seek reach is 64", onClock(async (clock, t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 50, y: 64, z: 0 } }, { username: "Theo", position: { x: 200, y: 64, z: 0 } }] };
+  const events: BrainEvent[] = [];
+  const logs: string[] = [];
+  const { agent, chat } = agentFor(t, runtime, { preferences: PREFS, settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line), localizedChat: { range: 32 } }));
   chat.reply(ORDER);
   await agent.handle(say("Vex", "Ayla, come to me and trade iron"));
   await clock.advance(50);

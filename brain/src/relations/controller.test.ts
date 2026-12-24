@@ -6,6 +6,7 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, scriptedMind, testPersona, testScoring } from "../testing.ts";
 import { RelationBook } from "./book.ts";
+import { type BoardPeer, TradeBoard } from "./board.ts";
 import { TradeController } from "./controller.ts";
 import type { Handoff } from "./handoff.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
@@ -32,7 +33,7 @@ interface Harness {
   readonly state: { now: number; wallOffset: number };
 }
 
-function harness(over: { settings?: Partial<TradeSettings> } = {}): Harness {
+function harness(over: { settings?: Partial<TradeSettings>; board?: TradeBoard; anyDistance?: (name: string) => boolean } = {}): Harness {
   const state = { now: t0, wallOffset: 0 };
   const handoffs: Handoff[] = [];
   const awaits: Handoff[] = [];
@@ -45,6 +46,7 @@ function harness(over: { settings?: Partial<TradeSettings> } = {}): Harness {
     self: "Ayla", persona: testPersona(), book, settings: { ...settings, ...over.settings }, now: () => state.now, wallNow: () => state.now + state.wallOffset,
     takeHandoff: (h) => (h.kind === "await" ? awaits : handoffs).push(h),
     journal: (e) => events.push(e), log: (l) => logs.push(l),
+    ...(over.board !== undefined && { board: over.board }), ...(over.anyDistance !== undefined && { anyDistance: over.anyDistance }),
   });
   return { c, book, handoffs, awaits, events, logs, chat, state };
 }
@@ -1709,6 +1711,81 @@ test("T3: a partner who paid part before my give is still waited for, for the re
   await h.c.tick(withIron(s, 3), new Set(), signal);
   assert.equal(h.awaits.length, 1);
   assert.equal(h.c.awaits(id), true, "2 of 5 are still owed");
+});
+
+// Task 3b (plan 2026-12-24-wild-trade): a bot of the other-agents list in view is traded with at any distance; a player and an
+// unseen agent keep the reach. The one switch is `anyDistance` (the relations' rule: an agent, unless the chat is localized).
+const boardPeer: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {} };
+const at = (x: number): Position => ({ x, y: 64, z: 0 });
+
+/** Theo as a bot of this brain on the board, with his offer to me: his iron for my bread; `first` is the order of his offer. */
+function theoOnBoard(first: "me" | "them" = "them"): TradeBoard {
+  const board = new TradeBoard();
+  board.join("Theo", boardPeer);
+  board.post({ id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: ingots(5), get: bread(5), first, postedAt: 1 });
+  return board;
+}
+
+/** Theo is a bot of the other-agents list: reached at any distance while he is in view. */
+const theoHarness = (first: "me" | "them" = "them"): Harness => harness({ board: theoOnBoard(first), anyDistance: (name) => name === "Theo" });
+
+test("3b an agent of the other-agents list unseen is refused as out of sight; a player seen at 100 is refused with the distance", () => {
+  assert.match(theoHarness().c.checkDecision(decision({ action: "accept" }), "Theo", snapshot({ theo: "absent" })) ?? "", /too far away to trade with \(out of sight\)/u);
+  assert.match(harness().c.checkDecision(decision({ action: "accept" }), "Theo", snapshot({ theo: at(100) })) ?? "", /too far away to trade with \(100 blocks away\)/u);
+});
+
+test("3b next action: an agreed trade whose partner left view fails its give once, and is retried only with the partner near", async () => {
+  const h = theoHarness();
+  const seen = snapshot({ theo: at(100) });
+  const gone = snapshot({ theo: "absent" });
+  assert.equal(h.c.checkDecision(decision(), "Theo", seen), null, "the agreement is reachable: the check passes at 100 blocks");
+  assert.notEqual(await h.c.onDecision(decision(), "Theo", seen), null, h.logs.join("\n"));
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(h.handoffs.length, 1, "my give goes out at once: I go first, with Theo out of view");
+  await h.c.handoffEnded(h.handoffs[0]!.tradeId, "failed", "Theo is out of reach");
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(h.handoffs.length, 1, "not retried while Theo is away");
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  assert.equal(h.handoffs.length, 2, "retried once Theo is near");
+  assert.equal(h.handoffs[1]?.kind, "give");
+});
+
+test("3b next action: an agreed trade whose give failed and whose partner stayed away is closed at pay-back, with no hand-off left", async () => {
+  const h = theoHarness();
+  const seen = snapshot({ theo: at(100) });
+  const gone = snapshot({ theo: "absent" });
+  assert.equal(h.c.checkDecision(decision(), "Theo", seen), null, "the agreement is reachable: the check passes at 100 blocks");
+  await h.c.onDecision(decision(), "Theo", seen);
+  await h.c.tick(gone, new Set(), signal);
+  const tradeId = h.handoffs[0]!.tradeId;
+  await h.c.handoffEnded(tradeId, "failed", "Theo is out of reach");
+  h.state.now += 11 * MIN;
+  h.state.wallOffset += 11 * MIN;
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(theirTrade(h).state, "cancelled");
+  const [gives, waits] = [h.handoffs.length, h.awaits.length];
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  assert.equal(h.handoffs.length, gives, "no give for a closed trade");
+  assert.equal(h.awaits.length, waits, "no wait for a closed trade");
+  assert.equal(h.c.awaits(tradeId), false);
+});
+
+test("3b next action: the side that waits for a partner who left view closes the deal at pay-back and ends its wait", async () => {
+  const h = theoHarness("me");
+  const seen = snapshot({ theo: at(100) });
+  const gone = snapshot({ theo: "absent" });
+  assert.equal(h.c.checkDecision(decision(), "Theo", seen), null, "the agreement is reachable: the check passes at 100 blocks");
+  await h.c.onDecision(decision(), "Theo", seen);
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(h.awaits.length, 1, "I go second: I wait for Theo's payment");
+  const tradeId = h.awaits[0]!.tradeId;
+  assert.equal(h.c.awaits(tradeId), true);
+  h.state.now += 11 * MIN;
+  h.state.wallOffset += 11 * MIN;
+  await h.c.tick(gone, new Set(), signal);
+  assert.equal(theirTrade(h).state, "cancelled");
+  assert.equal(h.c.awaits(tradeId), false);
+  assert.notEqual(h.c.awaitOver(tradeId), null);
 });
 
 // B1 (plan 2026-11-01-trading-tickets-2-6): a board accept with no baseline is claimed at the next tick.

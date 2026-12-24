@@ -39,6 +39,7 @@ export function createRelations(host: TalkSetupHost): AgentRelations | null {
   return new AgentRelations({
     persona, mind: options.mind, runtime: options.runtime, body: host.body, takeHandoff: (h) => host.takeHandoff(h),
     isAgent: (name) => isOtherBot(options.otherAgents, name),
+    localized: localizedChat !== undefined,
     hearingRange: localizedChat?.range ?? persona.settings.conversation.stayingDistance,
     isOnline: (name) => state.onlineNames.some((online) => online.toLowerCase() === name.toLowerCase()),
     waitingFrom: (name) => host.inbox.hasFrom(name),
