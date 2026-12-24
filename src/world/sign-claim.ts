@@ -54,7 +54,7 @@ export function signStandsBeside(door: Vec3Like, sign: Vec3Like): boolean {
 export function doorBeside(bot: Bot, sign: Vec3Like): Vec3 | null {
   let best: { cell: Vec3; distance: number } | null = null;
   for (const offset of DOOR_SEARCH_OFFSETS) {
-    const lower = doorFootAt(bot, new Vec3(sign.x + offset.x, sign.y + offset.y, sign.z + offset.z));
+    const lower = doorFootAt(bot, searchCell(sign, offset));
     // Beside the door's two cells or one above its top (spec D2's prose; its formula read on the upper cell also let a
     // sign one below the door's foot in).
     if (!lower || !signStandsBeside(lower, sign)) continue;
@@ -66,6 +66,13 @@ export function doorBeside(bot: Bot, sign: Vec3Like): Vec3 | null {
 
 /** The cells around a sign a door cell beside it can be in: one block sideways, from one below to two above. */
 const DOOR_SEARCH_OFFSETS: readonly Vec3Like[] = [-1, 0, 1, 2].flatMap((y) => [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((z) => ({ x, y, z }))));
+
+const searchCell = (sign: Vec3Like, offset: Vec3Like): Vec3 => new Vec3(sign.x + offset.x, sign.y + offset.y, sign.z + offset.z);
+
+/** Whether every cell `doorBeside` reads around the sign is loaded: only then does finding no door mean there is none. */
+export function isDoorSearchLoaded(bot: Bot, sign: Vec3Like): boolean {
+  return DOOR_SEARCH_OFFSETS.every((offset) => bot.blockAt(searchCell(sign, offset)) !== null);
+}
 
 /** The lower cell of the door whose half fills `cell`, or null when no door is there. */
 function doorFootAt(bot: Bot, cell: Vec3): Vec3 | null {

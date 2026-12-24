@@ -5,7 +5,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import type { FakeCell } from "../test-support/fake-bot/fake-world.js";
 import type { SignReading } from "../actions/read-signs/index.js";
-import { claimOfSign, doorBeside, type ClaimSettings } from "./sign-claim.js";
+import { claimOfSign, doorBeside, isDoorSearchLoaded, type ClaimSettings } from "./sign-claim.js";
 
 const settings: ClaimSettings = { radius: 4, scanSide: 16, scanCells: 4096 };
 
@@ -141,6 +141,14 @@ test("a claim box is cut to 64 blocks a side, the door kept inside", () => {
   assert.deepEqual(claimOfSign(hall(-32, 32), reading(1, 1, -1), wide), box(-31, 32), "65 wide: cut to 64 around the door");
   assert.deepEqual(claimOfSign(hall(-62, 2), reading(1, 1, -1), wide), box(-61, 2), "the door near the east end: still 64 wide");
   assert.deepEqual(claimOfSign(hall(-2, 62), reading(1, 1, -1), wide), box(-2, 61), "the door near the west end");
+});
+
+test("the door search is loaded only when every cell it reads is", () => {
+  const bot = createFakeBot({ position: new Vec3(8, 1, 8), groundY: 0, loadedColumns: [[0, 0]] }).bot;
+  assert.equal(isDoorSearchLoaded(bot, { x: 14, y: 1, z: 1 }), true, "every cell one block around in the chunk");
+  for (const sign of [{ x: 15, y: 1, z: 1 }, { x: 1, y: 1, z: 0 }, { x: 0, y: 1, z: 1 }, { x: 1, y: 1, z: 15 }]) {
+    assert.equal(isDoorSearchLoaded(bot, sign), false, `sign at ${sign.x},${sign.z}`);
+  }
 });
 
 test("a trapdoor beside the sign is no door", () => {

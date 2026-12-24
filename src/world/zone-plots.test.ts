@@ -823,3 +823,134 @@ test("a released even-width pen is not added under another of its middles", () =
     assert.deepEqual(pass(botIn(ring), { claims: [AYLA], released }).add, [AYLA_HOME, ...expected], name);
   }
 });
+
+/** A sign naming `owner` with no claim read from it. */
+const namedSign = (position: Point, owner: string, placedBy: string | null = null): StoredSign => ({ ...sign(position, [owner, "", "", ""]), placedBy });
+
+test("an owner's door broken, their sign still standing: home, farm and pen stay, and nothing is added", () => {
+  assert.deepEqual(pass(botIn(LAND), { regions: aylaLand(), signs: [signOf(AYLA)] }), NOTHING);
+});
+
+test("a sign beside a stored home with no claim signs for its owner: a new farm beside it is theirs", () => {
+  const cases: [string, ProtectedRegion][] = [
+    ["a seen home", seen(1, "Ayla", p(0, 64, 0))],
+    ["a home she was asked to protect", stored(1, "Ayla", p(0, 64, 0))],
+  ];
+  for (const [name, row] of cases) {
+    const input = { claims: [claim("Tom", p(200, 64, 0))], signs: [signOf(AYLA)] };
+    const result = pass(botIn(farmAt(FARM)), { ...input, regions: [row] });
+    assert.deepEqual(result, { ...NOTHING, add: [field("farm", "Ayla", FARM), home("Tom", p(200, 64, 0))] }, name);
+    assert.deepEqual(pass(botIn(farmAt(FARM)), { ...input, regions: applied([row], result) }), NOTHING, `${name}: the next pass`);
+  }
+});
+
+test("a sign beside a released house signs for its owner; a released farm, or a claim naming a far door, does not", () => {
+  const regions = [seen(2, "Ayla", FARM, "farm")];
+  const release = (kind: ReleasedSeen["kind"], centre: Point): ReleasedSeen[] => [{ dimension: DIMENSION, kind, centre, owner: "Ayla" }];
+  for (const kind of ["home", null] as const) {
+    const result = pass(botIn(farmAt(FARM)), { regions, released: release(kind, p(0, 64, 0)), signs: [signOf(AYLA)] });
+    assert.deepEqual(result, NOTHING, `released ${kind}`);
+  }
+  const byWater = namedSign(p(18, 63, 0), "Ayla");
+  assert.deepEqual(pass(botIn(farmAt(FARM)), { regions, released: release("farm", FARM), signs: [byWater] }), { ...NOTHING, drop: [2] });
+  const moved = { ...claim("Ayla", p(40, 64, 0)), sign: AYLA.sign };
+  const result = pass(botIn(farmAt(FARM)), { regions, released: release("home", p(0, 64, 0)), claims: [moved], signs: [signOf(moved)] });
+  assert.deepEqual(result, { ...NOTHING, drop: [2], add: [home("Ayla", p(40, 64, 0))] });
+});
+
+test("a sign beside a stored farm, and one naming the bot beside its own home, sign for nobody", () => {
+  const byWater = namedSign(p(18, 63, 0), "Ayla");
+  const farm = seen(2, "Ayla", FARM, "farm");
+  assert.deepEqual(pass(botIn(farmAt(FARM)), { regions: [farm], signs: [byWater] }), { ...NOTHING, drop: [2] });
+  const own = stored(1, SELF, p(0, 64, 0));
+  const result = pass(botIn(farmAt(FARM)), { regions: [own, farm], signs: [namedSign(AYLA.sign, SELF)] });
+  assert.deepEqual(result, { ...NOTHING, drop: [2] });
+  // With no stored home either, a sign the bot placed naming itself links no farm to the zone beside it.
+  const tom = claim("Tom", p(-21, 64, 0));
+  const water = p(18, 63, 0);
+  const input = { regions: [seen(3, "Tom", water, "farm")], claims: [tom], signs: [signOf(tom), namedSign(p(0, 64, 0), SELF, SELF)] };
+  assert.deepEqual(pass(botIn(farmAt(water)), input), { ...NOTHING, drop: [3], add: [home("Tom", p(-21, 64, 0))] });
+});
+
+test("a stored home whose owner's sign still stands keeps their farm from going to a neighbour who signs", () => {
+  const bo = claim("Bo", p(-21, 64, 0));
+  const regions = [seen(1, "Ayla", p(0, 64, 0)), seen(2, "Ayla", FARM, "farm")];
+  const result = pass(botIn(farmAt(FARM)), { regions, claims: [bo], signs: [signOf(bo), signOf(AYLA)] });
+  assert.deepEqual(result, { ...NOTHING, add: [home("Bo", p(-21, 64, 0))] });
+});
+
+test("a sign with no claim and no stored home keeps a farm while this bot placed it or a door cell beside it is unloaded", () => {
+  const regions = [seen(1, "Ayla", FARM, "farm")];
+  const at = p(0, 64, 0);
+  const all: [number, number][] = [[-1, -1], [-1, 0], [0, -1], [0, 0], [1, -1], [1, 0]];
+  const cases: [string, StoredSign, [number, number][], number[]][] = [
+    ["placed by the bot", namedSign(at, "Ayla", SELF), all, []],
+    ["placed by another", namedSign(at, "Ayla", "Cy"), all, [1]],
+    ["one door cell unloaded", namedSign(at, "Ayla", "Cy"), all.filter(([x, z]) => x !== -1 || z !== 0), []],
+  ];
+  for (const [name, standing, chunks, drop] of cases) {
+    const result = pass(botWithChunks(chunks, farmAt(FARM)), { regions, signs: [standing] });
+    assert.deepEqual(result, { ...NOTHING, drop }, name);
+  }
+  // One column past the sign's 23 x 23: the farm's box is x 13 to 25, the sign's -11 to 11.
+  const past = p(19, 63, 0);
+  const result = pass(botIn(farmAt(past)), { regions: [seen(1, "Ayla", past, "farm")], signs: [namedSign(at, "Ayla", SELF)] });
+  assert.deepEqual(result, { ...NOTHING, drop: [1] }, "one column past its 23 blocks");
+});
+
+test("a sign with no claim and no stored home writes nothing and gives no new row its owner", () => {
+  const tom = claim("Tom", p(-21, 64, 0));
+  const water = p(18, 63, 0);
+  const result = pass(botIn(farmAt(water)), { claims: [tom], signs: [signOf(tom), namedSign(p(0, 64, 0), "Ayla", SELF)] });
+  assert.deepEqual(result, { ...NOTHING, add: [home("Tom", p(-21, 64, 0))] });
+});
+
+test("a sign beside a seen box's door keeps its owner signing: the farm linked to it stays theirs, door and claim gone", () => {
+  const water = p(29, 63, 0);
+  const bot = botIn(farmAt(water));
+  // Ayla's own farm there is "a seen box is judged by its door" above; only Bo's needs Bo to sign.
+  const regions = [...boxRows(), seen(3, "Bo", water, "farm")];
+  assert.deepEqual(pass(bot, { regions, claims: [AYLA], signs: [signOf(AYLA), signOf(BO)] }), NOTHING, "sign standing");
+  assert.deepEqual(pass(bot, { regions, ...AYLA_SIGNS }), { ...NOTHING, drop: [2, 3] }, "sign forgotten");
+});
+
+test("a home its sign alone signs, released or stored as a box, takes its ground: no farm is added over it", () => {
+  const bo = claim("Bo", p(21, 64, 0));
+  const released: ReleasedSeen[] = [{ dimension: DIMENSION, kind: "home", centre: p(0, 64, 0), owner: "Ayla" }];
+  const result = pass(botIn(farmAt(p(4, 63, 0))), { claims: [bo], released, signs: [signOf(AYLA), signOf(bo)] });
+  assert.deepEqual(result, { ...NOTHING, add: [home("Bo", p(21, 64, 0))] }, "her released house");
+  // Bo's home plot, x 2 to 22 and z -10 to 10, is wider than the box stored for it, z -2 to 4.
+  const boxed = { regions: boxRows(), claims: [AYLA], signs: [signOf(AYLA), signOf(BO)] };
+  assert.deepEqual(pass(botIn(farmAt(p(17, 63, -12))), boxed), NOTHING, "his stored box");
+});
+
+test("a sign in or one block off a told box of its owner signs, and keeps the chain the bot's village", () => {
+  const water = p(29, 63, 0);
+  // A told box keeps no door.
+  const regions = (owner: string) => [
+    stored(1, SELF, p(0, 64, 0)), storedBox(2, owner, p(10, 63, -2), p(14, 67, 4), VILLAGE), seen(3, "Bo", water, "farm", VILLAGE),
+  ];
+  const cases: [string, string, StoredSign, number[]][] = [
+    ["in the box", "Bo", signOf(BO), []],
+    ["one block off", "Bo", namedSign(p(15, 64, 0), "Bo"), []],
+    ["two blocks off", "Bo", namedSign(p(16, 64, 0), "Bo"), [3]],
+    ["a box of another owner", "Tom", signOf(BO), [3]],
+  ];
+  for (const [name, owner, standing, drop] of cases) {
+    assert.deepEqual(pass(botIn(farmAt(water)), { regions: regions(owner), signs: [standing] }), { ...NOTHING, drop }, name);
+  }
+  const moved = { ...claim("Bo", p(60, 64, 0)), sign: BO.sign };
+  const result = pass(botIn(farmAt(water)), { regions: regions("Bo"), claims: [moved], signs: [signOf(moved)] });
+  assert.deepEqual(result, { ...NOTHING, drop: [3], add: [home("Bo", p(60, 64, 0))] }, "its claim names a far door");
+});
+
+test("a told village box's owner signing next door, claim gone, keeps the village, their door chunk unloaded too", () => {
+  const told = storedBox(1, "Bo", p(19, 63, -2), p(23, 67, 2), VILLAGE);
+  const signs = [signOf(AYLA), namedSign(p(22, 64, 0), "Bo")];
+  const regions = [told, seen(2, "Ayla", p(0, 64, 0), "home", VILLAGE)];
+  for (const [name, bot] of [["door gone", botIn()], ["door chunk unloaded", botWithChunks(WITHOUT_X1)]] as const) {
+    assert.deepEqual(pass(bot, { regions, claims: [AYLA], signs }), NOTHING, name);
+    const added = pass(bot, { regions: [told], claims: [AYLA], signs });
+    assert.deepEqual(added.add, [home("Ayla", p(0, 64, 0), VILLAGE)], `${name}: a new row is village at once`);
+  }
+});
