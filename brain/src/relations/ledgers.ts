@@ -64,8 +64,8 @@ export class TradeLedgers {
   /** A tick with no baseline: the bag it saw is the new baseline of every agreed trade. */
   rebase(trades: readonly Trade[], carried: BotSnapshot["inventory"]): void { this.collects.arrivals.rebase(trades, carried); }
 
-  /** The collect fallback's turn of a tick: a watch that ran out reads the bag, and a collect that came due is handed to the agent. */
-  startCollects(view: CollectView, now: number, take: (h: Handoff) => void): void { this.collects.start(view, now, take); }
+  /** The collect fallback's turn of a tick: a collect that came due is handed to the agent (`CollectFallback.start`). */
+  startCollects(view: CollectView, now: number, take: (h: Handoff) => void, ownStepYields: ReadonlySet<string>): void { this.collects.start(view, now, take, ownStepYields); }
 
   /** A wait or collect ended: it reads the bag once and what reached it unseen is credited. */
   collectEnded(tradeId: string): void { this.collects.collectEnded(tradeId); }

@@ -4,12 +4,12 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { manhattan } from "../conversation/state.ts";
 import type { BoardOffer, BoardPeer, TradeEndWhy } from "./board.ts";
 import type { RequestAnswer } from "./requests.ts";
-import { checkTradeDecision, type DecisionSeen, isAskedGift } from "./checks.ts";
+import { checkTradeDecision, type DecisionSeen, isAskedGift, isAwaitedGift, isGiftToMe } from "./checks.ts";
 import type { TradeControllerDeps } from "./controller-deps.ts";
 import { creditArrived, creditGains } from "./credits.ts";
 import { writeGist } from "./gist-nudge.ts";
 import { GiveBook } from "./gives.ts";
-import { awaitKey, type HandoffEnd } from "./handoff.ts";
+import { awaitKey, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { gaveOutside, type HandoffHost, giveIfCovered, handoffEnded, type Seen, startAgreed, startDeferred, tookInHandoff } from "./handoff-lifecycle.ts";
 import { HandoffQueue } from "./handoff-queue.ts";
 import { type OwedItem, sideText } from "./items.ts";
@@ -21,7 +21,7 @@ import { relationsBlock } from "./prompts.ts";
 import { heldAwaits, heldOwed } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, settleOpenTrades } from "./trade-writes.ts";
-import { AGREED_STATES, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, heldPayment, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
+import { AGREED_STATES, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, heldPayment, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameDealTerms, sameTerms } from "./trade.ts";
 import { type Clocks, type GiveProgress, type ItemCount, MINUTE_MS, type Trade, type TradeState } from "./types.ts";
 import type { OutclassedKind } from "./trade-score.ts";
 import { awaitsTheirSide, collectViewOf, creditHostOf, leftToGive, owedBy, payBackLeftMs, type TradeEventName } from "./views.ts";
@@ -68,7 +68,7 @@ export class TradeController implements BoardPeer {
 
   constructor(private readonly deps: TradeControllerDeps) {
     this.gives = new GiveBook(deps.now, deps.wallNow, deps.settings.payBackMinutes * MINUTE_MS);
-    this.queue = new HandoffQueue(this.gives, deps.now, deps.takeHandoff);
+    this.queue = new HandoffQueue(this.gives, deps.now, (h) => this.handOut(h));
     this.ledgers = new TradeLedgers({ gives: this.gives, find: (id) => this.find(id), recordReceived: (trade) => this.recordStep(trade, "received") });
     this.proposals = new OwnProposals({
       self: deps.self, board: deps.board, book: deps.book, gives: this.gives, ledgers: this.ledgers, log: deps.log,
@@ -115,7 +115,11 @@ export class TradeController implements BoardPeer {
 
   /** Null when a propose or accept can become a trade, else the reason that is sent back to the chat tier once. */
   checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot): string | null {
-    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
+    // A gift still to come, said again, makes nothing new: no check refuses it, so the line is never read as a plain order.
+    if (this.awaitedGiftSaid(d, speaker) !== undefined) return null;
+    // Players' gifts count in no one's open trades (`capGifts` bounds them).
+    const trades = this.deps.book.trades().filter((t) => !this.playersGift(t));
+    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), speaker, snapshot, trades, maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
   }
 
   /**
@@ -125,6 +129,8 @@ export class TradeController implements BoardPeer {
    * `afterRefusal` (the checks refused the reply's trade): a trade of another partner counts too when the speaker has no trade or offer with me either way.
    */
   restatement(d: TradeDecision, speaker: string, o: { readonly afterRefusal: boolean; readonly heardAt?: number }): Trade | undefined {
+    // A player's gift said again is `onDecision`'s: taken out of the line here, the line would read as a plain order.
+    if (isGiftToMe(d) && this.deps.board?.isLocal(speaker) !== true) return undefined;
     const nothingOpen = this.openWith(speaker) === undefined && this.offerFromPartner(speaker) === undefined;
     const others = o.afterRefusal && nothingOpen && this.deps.board?.offerFrom(this.deps.self, speaker) === undefined;
     return restatedTrade(this.deps.book.trades(), d, speaker, { others, done: nothingOpen, now: this.clocks().wallNow, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
@@ -150,7 +156,13 @@ export class TradeController implements BoardPeer {
       const now = at.wallNow;
       // The inventory the next tick's gains are counted from, when no tick has been watching.
       this.previous ??= { inventory: snapshot.inventory, partners: new Map(snapshot.players.map((p) => [p.username, p.position])), outclassed: outclassedKinds(snapshot) };
-      const mine = this.openWith(speaker);
+      const gift = this.awaitedGiftSaid(d, speaker);
+      if (gift !== undefined) {
+        this.expectGift(gift);
+        return this.note(gift.id, `trade: ${speaker} says the gift ${gift.id} again: no new trade`);
+      }
+      // A gift still to come is theirs to call off, by a cancel; a decline answers an offer and ends none.
+      const mine = (d.action === "cancel" ? this.calledOffGift(d, speaker) : undefined) ?? this.openWith(speaker);
       const local = this.deps.board?.isLocal(speaker) === true;
       const theirOffer = this.offerFromPartner(speaker);
       if (d.action === "accept" && seen !== undefined && theirOffer?.id !== seen.seenOfferId) {
@@ -162,7 +174,8 @@ export class TradeController implements BoardPeer {
       if (first !== terms.first && (d.action === "propose" || d.action === "accept")) this.deps.log(`trade: a gift has one giver: first set to ${first}`);
       const deal = { self: this.deps.self, partner: speaker, give: terms.give, get: terms.get, first, now };
       const repeated = d.action !== "decline" && d.action !== "cancel" && mine === undefined && theirOffer === undefined ? repeatOfDone(this.deps.book.trades(), speaker, terms, now, seen?.heardAt) : undefined;
-      if (repeated !== undefined) return this.note(null, `trade: a ${d.action} of ${speaker} ignored, it repeats ${repeated.id}, done ${Math.round((now - (repeated.endedAt ?? now)) / 1000)} s ago`);
+      // A player's gift said again keeps the done trade's id: the line is that trade's, no order.
+      if (repeated !== undefined) return this.note(isGiftToMe(d) && !local ? repeated.id : null, `trade: a ${d.action} of ${speaker} ignored, it repeats ${repeated.id}, done ${Math.round((now - (repeated.endedAt ?? now)) / 1000)} s ago`);
       if (d.action === "propose") {
         const id = await this.proposals.propose(deal, at, mine, theirOffer, seen, this.carriedNow(snapshot));
         return isAskedGift(deal, seen, local) ? this.proposals.agreeAsked(id, speaker, at, this.carriedNow(snapshot)) : id;
@@ -180,6 +193,7 @@ export class TradeController implements BoardPeer {
         if (offer !== undefined) this.deps.board?.accept(offer.id, this.deps.self);
         await this.record(agreed, "agreed");
         await startAgreed(this.host, agreed, speaker, at, this.carriedNow(snapshot));
+        await this.capGifts(speaker, now);
         return agreed.id;
       }
       if (theirOffer !== undefined) this.deps.board?.decline(theirOffer.id, this.deps.self, d.action === "decline" ? "declined" : "cancelled");
@@ -338,7 +352,7 @@ export class TradeController implements BoardPeer {
       await creditArrived(creditHostOf(this.host), snapshot.inventory, ownStepYields, at);
       await settleOpenTrades(this.host, at.wallNow);
       await this.shown.claimAll();
-      this.ledgers.startCollects(collectViewOf(this.host), at.now, this.deps.takeHandoff);
+      this.ledgers.startCollects(collectViewOf(this.host), at.now, this.deps.takeHandoff, ownStepYields);
       if (!this.busy()) this.previous = null;
     });
   }
@@ -419,8 +433,44 @@ export class TradeController implements BoardPeer {
     return newestTrade(this.deps.book.trades(), (t) => t.createdAt >= since && AGREED_STATES.has(t.state));
   }
 
-  /** My open trade with the partner, if any. */
-  openWith(partner: string): Trade | undefined { return this.deps.book.trades().find((t) => isOpen(t) && same(t.partner, partner)); }
+  /** My open trade with the partner that something of mine rides on, if any (a player's gift still to come is none). */
+  openWith(partner: string): Trade | undefined { return this.deps.book.trades().find((t) => isOpen(t) && same(t.partner, partner) && !this.playersGift(t)); }
+
+  private playersGift(t: Trade): boolean { return isAwaitedGift(t, (name) => this.deps.board?.isLocal(name) === true); }
+
+  private giftsFrom(partner: string): Trade[] { return this.deps.book.trades().filter((t) => same(t.partner, partner) && this.playersGift(t)); }
+
+  /** The player's gift a cancel calls off: the one with an item it names; with none named and no other open trade with them, their oldest. */
+  private calledOffGift(d: TradeDecision, speaker: string): Trade | undefined {
+    const gifts = this.giftsFrom(speaker);
+    const named = gifts.find((t) => d.give.length === 0 && t.get.some((g) => d.get.some((n) => n.item === g.item)));
+    return named ?? (d.get.length === 0 && this.openWith(speaker) === undefined ? gifts[0] : undefined);
+  }
+
+  /** A player holds at most `maxOpenTrades` gifts still to come: a newer one replaces the oldest. */
+  private async capGifts(partner: string, now: number): Promise<void> {
+    for (const t of this.giftsFrom(partner).slice(0, -this.deps.settings.maxOpenTrades)) await this.record(cancelTrade(t, now, "replaced by a newer gift"), "cancelled");
+  }
+
+  /** The player's gift still to come that this line says again (same items, same counts), if any. */
+  private awaitedGiftSaid(d: TradeDecision, speaker: string): Trade | undefined {
+    if (!isGiftToMe(d)) return undefined;
+    return this.deps.book.trades().find((t) => same(t.partner, speaker) && this.playersGift(t) && sameDealTerms(t, d));
+  }
+
+  /** Hands the agent a hand-off. A player's gift is not waited for (the wait holds my work until they toss): it is collected. */
+  private handOut(h: Handoff): void {
+    const trade = h.kind === "await" ? this.find(h.tradeId) : undefined;
+    if (trade === undefined || !this.playersGift(trade)) return this.deps.takeHandoff(h);
+    this.queue.awaitOver(trade.id);
+    this.expectGift(trade);
+  }
+
+  /** The gift's goods are collected from now, for as long as a start is given (`startMinutes`). */
+  private expectGift(trade: Trade): void {
+    const now = this.deps.now();
+    this.ledgers.collects.expect(trade.id, now, now + this.deps.settings.startMinutes * MINUTE_MS);
+  }
 
   /** Saves the trade in its partner's record (counting an end into the facts) and journals the events (`trade-writes.ts`). */
   private record(given: Trade, ...events: EventName[]): Promise<void> { return recordTrade(this.host, given, ...events); }

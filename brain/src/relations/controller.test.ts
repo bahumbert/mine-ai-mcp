@@ -183,6 +183,52 @@ test("my own step yielding the item is not credited, a collect hand-off is", asy
   assert.equal(theirTrade(h).state, "agreed", "my own mining of iron is not their payment");
 });
 
+/** A gift of theirs to me: nothing from my side. */
+const giftOf = (get: ItemCount[]): TradeDecision => decision({ give: [], get, first: "them" });
+const theirTrades = (h: Harness) => h.book.get("Theo")!.trades;
+
+test("a player's gifts past the most open trades replace the oldest, and none of them holds back another player's trade", async () => {
+  const h = harness();
+  for (let count = 1; count <= settings.maxOpenTrades + 1; count++) {
+    await h.c.onDecision(giftOf(ingots(count)), "Theo", snapshot());
+    h.state.now += 1_000;
+  }
+  assert.deepEqual(theirTrades(h).map((t) => [t.get[0]!.count, t.state]), [[1, "cancelled"], [2, "agreed"], [3, "agreed"], [4, "agreed"]]);
+  assert.equal(h.c.checkDecision(decision(), "Bruno", snapshot()), null);
+});
+
+for (const first of ["me", "them"] as const) {
+  test(`what arrives pays the swap agreed while a gift of the same item is still to come (${first} first)`, async () => {
+    const h = harness();
+    const s = snapshot();
+    await h.c.onDecision(giftOf(ingots(5)), "Theo", s);
+    h.state.now += 1_000;
+    await h.c.onDecision(decision({ first }), "Theo", s);
+    await h.c.tick(s, new Set(), signal);
+    h.state.now += 1_000;
+    await h.c.tick(snapshot({ inventory: [...s.inventory, { name: "iron_ingot", count: 5 }] }), new Set(), signal);
+    assert.deepEqual(theirTrades(h).map((t) => t.received), [[], ingots(5)]);
+  });
+}
+
+test("only a cancel calls a gift off, and the one whose item it names", async () => {
+  const h = harness();
+  await h.c.onDecision(giftOf(ingots(5)), "Theo", snapshot());
+  h.state.now += 1_000;
+  await h.c.onDecision(giftOf(bread(3)), "Theo", snapshot());
+  const states = () => theirTrades(h).map((t) => t.state);
+  await h.c.onDecision(decision({ action: "decline", give: [], get: [] }), "Theo", snapshot());
+  assert.deepEqual(states(), ["agreed", "agreed"], "declining an offer of theirs ends no gift");
+  h.state.now += 1_000;
+  await h.c.onDecision(decision(), "Theo", snapshot());
+  await h.c.onDecision(decision({ action: "cancel", give: [], get: bread(3) }), "Theo", snapshot());
+  assert.deepEqual(states(), ["agreed", "cancelled", "agreed"], "the gift named, not the swap");
+  await h.c.onDecision(decision({ action: "cancel" }), "Theo", snapshot());
+  assert.deepEqual(states(), ["agreed", "cancelled", "cancelled"], "the swap's own sides cancel the swap, though a gift owes the same item");
+  await h.c.onDecision(decision({ action: "cancel", give: [], get: [] }), "Theo", snapshot());
+  assert.deepEqual(states(), ["cancelled", "cancelled", "cancelled"], "a cancel that names no item takes a gift back");
+});
+
 test("collect fallback once: a partner line, no gain in 5 s, one collect", async () => {
   const h = harness();
   const s = snapshot();
@@ -573,6 +619,8 @@ test("a payment picked up 31 s after the partner was last near is not credited",
   const h = harness();
   const near = snapshot({ theo: { x: 3, y: 64, z: 0 } });
   await agreedThemFirst(h, near);
+  // The gift's first collect, taken at agreement, found nothing: a running one would take the partner for near wherever they are.
+  await h.c.handoffEnded(theirTrade(h).id, "failed", "nothing lay there");
   h.state.now += 1_000;
   const gone = snapshot({ theo: "absent" });
   await h.c.tick(gone, new Set(), signal);
@@ -2165,7 +2213,7 @@ test("A5: a gift asked with first: them is agreed with first: me and given", asy
   assert.ok(h.logs.includes("trade: a gift has one giver: first set to me"));
 });
 
-test("A7b: an accept of a received gift with first: me waits for their side", async () => {
+test("A7b: an accept of a received gift with first: me has them give, and their goods are collected with no wait", async () => {
   const h = harness();
   const s = snapshot();
   await h.c.onDecision(decision({ give: [], get: bread(2), first: "me" }), "Theo", s);
@@ -2173,8 +2221,8 @@ test("A7b: an accept of a received gift with first: me waits for their side", as
   assert.equal(theirTrade(h).first, "them");
   assert.deepEqual(h.handoffs, []);
   await h.c.tick(s, new Set(), signal);
-  assert.equal(h.awaits.length, 1);
-  assert.equal(h.awaits[0]?.tradeId, theirTrade(h).id);
+  assert.deepEqual(h.awaits, []);
+  assert.deepEqual(h.handoffs, [{ kind: "collect", tradeId: theirTrade(h).id, items: bread(2) }]);
 });
 
 test("A9: an asked gift replaces my open non-gift proposal and is agreed", async () => {

@@ -70,6 +70,74 @@ test("a credit to another trade is explained for every baseline taken before it"
   assert.deepEqual(a.arrived(newer, bag(5), none), [], "those 5 were credited to the older trade");
 });
 
+/** A gift from Theo still owed, and the view of him two blocks away (or `theoAt`), with the looks taken at each `start`. */
+function giftLooks() {
+  const owed: Trade = { ...trade(5), give: [], state: "agreed", agreedAt: 0 };
+  const pending = new Map<string, "give" | "collect">();
+  const view = { pending, find: () => owed, partners: new Map([["Theo", { x: 2, y: 64, z: 0 }]]), position: { x: 0, y: 64, z: 0 } };
+  const fallback = new CollectFallback();
+  /** Runs a tick's start every second from `from` to `to` (ms); each collect ends before the next second. */
+  const run = (from: number, to: number): number[] => {
+    const at: number[] = [];
+    for (let now = from; now <= to; now += 1_000) fallback.start(view, now, () => { at.push(now); pending.clear(); });
+    return at;
+  };
+  return { owed, view, pending, fallback, run };
+}
+
+test("an awaited gift is collected at once, then 15, 30 and 60 s after the collect before, until its time is up; said again it starts over, until forgotten", () => {
+  // The time is up after the last turn's reading: a turn on it is taken, one past it is not.
+  for (const [until, looks] of [[180_000, [0, 15_000, 45_000, 105_000]], [105_000, [0, 15_000, 45_000, 105_000]], [104_999, [0, 15_000, 45_000]]] as const) {
+    const { owed, fallback, run } = giftLooks();
+    fallback.expect(owed.id, 0, until);
+    assert.deepEqual(run(0, 200_000), looks, `until ${until}`);
+    fallback.expect(owed.id, 300_000, 480_000);
+    assert.deepEqual(run(300_000, 316_000), [300_000, 315_000]);
+    fallback.forget(owed.id);
+    assert.deepEqual(run(317_000, 480_000), []);
+  }
+});
+
+test("a line of the giver's starts a pick-up of their gift each time, during its turns and after them", () => {
+  const { owed, fallback, run } = giftLooks();
+  fallback.expect(owed.id, 0, 180_000);
+  run(0, 1_000);
+  fallback.heard([owed], "Theo", { now: 2_000, wallNow: 2_000 });
+  assert.deepEqual(run(3_000, 10_000), [7_000]);
+  run(11_000, 200_000);
+  fallback.heard([owed], "Theo", { now: 300_000, wallNow: 300_000 });
+  assert.deepEqual(run(301_000, 320_000), [305_000]);
+});
+
+test("what arrived unseen pays a trade I give something in before an older gift of the same item", () => {
+  const a = new Arrivals();
+  const gift: Trade = { ...trade(5), id: "gift", give: [], state: "agreed", agreedAt: 0 };
+  const swap: Trade = { ...trade(5), id: "swap", state: "agreed", agreedAt: 1 };
+  for (const t of [gift, swap]) a.start(t, bag(0));
+  const paid = a.credits([gift, swap], { inventory: bag(5), ownStepYields: none, wallNow: 2, wanted: () => true });
+  assert.deepEqual(paid.map((p) => p.trade.id), ["swap"]);
+});
+
+test("an awaited gift is collected only with its giver near and with no collect of it running", () => {
+  const { owed, view, pending, fallback, run } = giftLooks();
+  view.partners.set("Theo", { x: 40, y: 64, z: 0 });
+  fallback.expect(owed.id, 0, 180_000);
+  assert.deepEqual(run(0, 20_000), [], "too far to have left anything here");
+  view.partners.set("Theo", { x: 2, y: 64, z: 0 });
+  pending.set(owed.id, "collect");
+  fallback.start(view, 21_000, () => assert.fail("one collect of a trade at a time"));
+  pending.clear();
+  assert.deepEqual(run(22_000, 40_000), [22_000, 37_000]);
+});
+
+test("a gift is not collected while her own step is out to get its item, and is as soon as that step is over", () => {
+  const { owed, view, pending, fallback, run } = giftLooks();
+  fallback.expect(owed.id, 0, 180_000);
+  fallback.start(view, 0, () => assert.fail("her step gets iron now"), new Set(["iron_ingot"]));
+  assert.equal(pending.size, 0);
+  assert.deepEqual(run(1_000, 1_000), [1_000]);
+});
+
 // The two clocks (monotonic-clock.ts header): the line's wall time is tested against the stored agreement, the watch runs on the monotonic reading.
 const WALL = 1_700_000_000_000;
 

@@ -4,7 +4,7 @@ import type { CollectFallback, CollectView } from "./collects.ts";
 import { EARLIER_GIVE_MS, type EarlierLedger, type NearLedger } from "./earlier.ts";
 import { sideText } from "./items.ts";
 import { attributeGains, creditTrade, inventoryGains, isOpen, ownGains, settleTrade } from "./trade.ts";
-import { type Clocks, MINUTE_MS, type Trade, type TradeSettings } from "./types.ts";
+import { type Clocks, type ItemCount, MINUTE_MS, type Trade, type TradeSettings } from "./types.ts";
 
 /** What the controller holds that crediting reads and writes. */
 export interface CreditHost {
@@ -21,6 +21,20 @@ export interface CreditHost {
   collectView(): CollectView;
 }
 
+/**
+ * `attributeGains`, run twice: a trade I give something in is paid first, and what it does not take goes to the rest. A
+ * gift to me is owed by nobody, so an older one never takes the payment of a swap that owes the same item.
+ */
+function attributePaymentsFirst(o: Parameters<typeof attributeGains>[0]): Map<string, ItemCount[]> {
+  const owing = (t: Trade): boolean => isOpen(t) && t.give.length > 0;
+  const paid = attributeGains({ ...o, trades: o.trades.filter(owing) });
+  const taken = [...paid.values()].flat();
+  const left = o.gains
+    .map(({ item, count }) => ({ item, count: count - taken.filter((c) => c.item === item).reduce((sum, c) => sum + c.count, 0) }))
+    .filter((g) => g.count > 0);
+  return new Map([...paid, ...attributeGains({ ...o, gains: left, trades: o.trades.filter((t) => !owing(t)) })]);
+}
+
 /** What the bag gained since the last tick goes to the trades it pays (or to the earlier ledger, or to nobody). `at`: the ledgers' windows read `now`, a credit is written on `wallNow`. */
 export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previous: { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null> }, ownStepYields: ReadonlySet<string>, at: Clocks, ownWork: boolean): Promise<void> {
   const gains = inventoryGains(previous.inventory, snapshot.inventory);
@@ -30,8 +44,9 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
   const collecting = trades.filter((t) => host.pending.get(t.id) === "collect");
   const partners = new Map(host.partners);
   for (const t of collecting) partners.set(t.partner, snapshot.position);
-  const mined = ownGains(gains, ownStepYields, ownWork, trades, collecting);
-  const credited = attributeGains({ gains, trades, partners, previous: previous.partners, self: snapshot.position, ownStepYields: mined, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) });
+  // A gift's collect starts only while no step of mine is out for its items (`CollectFallback.start`): a yield seen since is a later step's, so mine.
+  const mined = ownGains(gains, ownStepYields, ownWork, trades, collecting.filter((t) => t.give.length > 0));
+  const credited = attributePaymentsFirst({ gains, trades, partners, previous: previous.partners, self: snapshot.position, ownStepYields: mined, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) });
   const crediting: Trade[] = [];
   for (const [id, items] of credited) {
     const trade = trades.find((t) => t.id === id);

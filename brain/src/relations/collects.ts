@@ -9,6 +9,14 @@ import type { Clocks, ItemCount, Trade } from "./types.ts";
 /** A partner's line after agreement starts this watch for their payment before the collect fallback. */
 export const COLLECT_WATCH_MS = 5_000;
 
+/**
+ * An awaited gift is collected at once, then again this long after the collect before, each wait twice the last: a pick-up
+ * takes only what already lies there, and each one cuts the step she is on (`Agent.takeHandoff`), so they grow rarer.
+ */
+const GIFT_LOOK_AGAIN_MS = 15_000;
+
+/** A gift still to come: when its next collect is due (never, after the last turn), how long the one after waits, and when the turns stop. Monotonic readings. */
+interface GiftLook { readonly at: number; readonly wait: number; readonly until: number }
 
 /**
  * Receipt read from the inventory, not from an action's answer. At agreement each trade notes how much of each owed item
@@ -42,12 +50,14 @@ export class Arrivals {
   }
 
   /**
-   * The open trades (oldest agreement first) the unseen arrivals pay, for those `wanted`: each credit is explained at once,
-   * so a later trade owing the same item shares only what is left.
+   * The open trades the unseen arrivals pay, for those `wanted`: the ones I give something in before the gifts to me (a
+   * gift is owed to nobody), oldest agreement first. Each credit is explained at once, so a later trade owing the same
+   * item shares only what is left.
    */
   credits(trades: readonly Trade[], o: { readonly inventory: BotSnapshot["inventory"]; readonly ownStepYields: ReadonlySet<string>; readonly wallNow: number; readonly wanted: (t: Trade) => boolean }): { trade: Trade; next: Trade; used: readonly ItemCount[] }[] {
     const out: { trade: Trade; next: Trade; used: readonly ItemCount[] }[] = [];
-    const open = trades.filter((t) => isOpen(t) && owedItems(t).length > 0).sort((a, b) => (a.agreedAt ?? a.createdAt) - (b.agreedAt ?? b.createdAt));
+    const open = trades.filter((t) => isOpen(t) && owedItems(t).length > 0)
+      .sort((a, b) => Number(a.give.length === 0) - Number(b.give.length === 0) || (a.agreedAt ?? a.createdAt) - (b.agreedAt ?? b.createdAt));
     for (const trade of open.filter(o.wanted)) {
       const { trade: next, used } = creditTrade(trade, this.arrived(trade, o.inventory, o.ownStepYields), o.wallNow);
       if (used.length === 0) continue;
@@ -92,9 +102,17 @@ export class CollectFallback {
   private readonly collected = new Set<string>();
   /** Trades whose collect ended: the next tick reads the bag for them. */
   private readonly recheck = new Set<string>();
+  /** The gifts collected with no line of the giver's (`expect`), by trade id. */
+  private readonly gifts = new Map<string, GiftLook>();
+
+  /** A gift was agreed, or said again: collected from `now` on, and no more after `until`. */
+  expect(tradeId: string, now: number, until: number): void {
+    this.gifts.set(tradeId, { at: now, wait: GIFT_LOOK_AGAIN_MS, until });
+  }
 
   /**
-   * A line of the partner starts the watch of each agreed trade with them that is still owed and was agreed by then, once.
+   * A line of the partner starts the watch of each agreed trade with them that is still owed and was agreed by then, once
+   * (a gift of theirs: again after each collect).
    * `at.wallNow`: the line's wall time, tested against the stored agreement; `at.now`: the monotonic reading the 5 s watch runs from.
    */
   heard(trades: readonly Trade[], speaker: string, at: Clocks): void {
@@ -112,41 +130,56 @@ export class CollectFallback {
 
   /** The trade ended: everything held for it goes. */
   forget(tradeId: string): void {
-    for (const held of [this.watches, this.collected, this.recheck]) held.delete(tradeId);
+    for (const held of [this.watches, this.collected, this.recheck, this.gifts]) held.delete(tradeId);
     this.arrivals.forget(tradeId);
   }
 
-  /** The trades whose bag is read now: a collect just ended (once), or a watch has run its 5 s with the partner in reach and no hand-off pending. */
+  /** The trades whose bag is read now: a collect just ended (once), or one is due (a watch run its 5 s, a gift's turn) with the partner in reach and no hand-off pending. */
   readNow(view: CollectView, now: number): Set<string> {
     const ids = new Set([...this.recheck, ...this.due(view, now)]);
     this.recheck.clear();
     return ids;
   }
 
-  /** The partner spoke after agreeing and nothing came in 5 s while they stand near: pick up what they may have dropped, once. */
-  start(view: CollectView, now: number, take: (h: Handoff) => void): void {
+  /**
+   * Picks up what the partner may have dropped, with them near: once when they spoke after agreeing and nothing came in
+   * 5 s; a gift also at each of its turns. A trade I give nothing in waits while my own step is out to get an item of it
+   * (`ownStepYields`): a collect of it then, queued behind that step, would pass my own gain for theirs.
+   */
+  start(view: CollectView, now: number, take: (h: Handoff) => void, ownStepYields: ReadonlySet<string> = new Set()): void {
     for (const id of this.due(view, now)) {
       const trade = view.find(id);
       if (trade === undefined) continue;
-      this.watches.delete(id);
-      this.collected.add(id);
+      if (trade.give.length === 0 && owedItems(trade).some((owed) => ownStepYields.has(owed.item))) continue;
+      if (this.watches.delete(id) && !this.gifts.has(id)) this.collected.add(id);
+      this.lookAgain(id, now);
       view.pending.set(id, "collect");
       take({ kind: "collect", tradeId: id, items: owedItems(trade) });
     }
   }
 
-  /** Watches due now; a watch of a closed or fully paid trade is dropped. */
+  /** A collect of a gift starts now: the next one waits, or there is none past its time. */
+  private lookAgain(tradeId: string, now: number): void {
+    const look = this.gifts.get(tradeId);
+    if (look === undefined) return;
+    if (now + look.wait > look.until) this.gifts.set(tradeId, { ...look, at: Infinity });
+    else this.gifts.set(tradeId, { at: now + look.wait, wait: look.wait * 2, until: look.until });
+  }
+
+  /** The trades to collect now; what is held for a closed or fully paid trade is dropped. */
   private due(view: CollectView, now: number): string[] {
+    const ready = (id: string): boolean => now - (this.watches.get(id) ?? Infinity) >= COLLECT_WATCH_MS || now >= (this.gifts.get(id)?.at ?? Infinity);
     const due: string[] = [];
-    for (const [id, since] of this.watches) {
+    for (const id of new Set([...this.watches.keys(), ...this.gifts.keys()])) {
       const trade = view.find(id);
       if (trade === undefined || !isOpen(trade) || owedItems(trade).length === 0) {
         this.watches.delete(id);
+        this.gifts.delete(id);
         continue;
       }
       const there = partnerPosition(view.partners, trade.partner);
       const near = there !== null && view.position !== null && manhattan(view.position, there) <= COLLECT_RADIUS;
-      if (now - since >= COLLECT_WATCH_MS && near && !view.pending.has(id)) due.push(id);
+      if (ready(id) && near && !view.pending.has(id)) due.push(id);
     }
     return due;
   }

@@ -133,6 +133,19 @@ export interface DecisionSeen {
   readonly say?: string;
 }
 
+/**
+ * A player's gift agreed and still to come: nothing of mine rides on it, so it holds back no order and no new trade of
+ * theirs, and it is collected, never waited for. A bot of this brain hands over by itself (the board's trade).
+ */
+export function isAwaitedGift(t: Trade, local: (name: string) => boolean): boolean {
+  return t.state === "agreed" && t.give.length === 0 && !local(t.partner);
+}
+
+/** A propose or accept whose terms give nothing and get something: a gift to me. */
+export function isGiftToMe(d: TradeDecision): boolean {
+  return (d.action === "accept" || d.action === "propose") && d.give.length === 0 && d.get.length > 0;
+}
+
 /** A gift asked for (spec 2026-11-07-gift-asked-for D1): the terms give and ask nothing back, the line was taken as a request, and the partner is no bot of this brain (those keep the board path). */
 export function isAskedGift(deal: Pick<Trade, "give" | "get">, seen: DecisionSeen | undefined, local: boolean): boolean {
   return seen?.asked === true && !local && deal.give.length > 0 && deal.get.length === 0;
