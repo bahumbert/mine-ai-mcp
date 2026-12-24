@@ -841,7 +841,7 @@ test("giveOutsideTrade lets a give run once the trade is done", async (t) => {
 function unforgiving() {
   const base = testPersona();
   const { relations } = base.settings;
-  return testPersona({ settings: { ...base.settings, relations: { ...relations, temperament: { ...relations.temperament, forgiveness: 0 } } } });
+  return testPersona({ settings: { ...base.settings, relations: { ...relations, temperament: { ...relations.temperament, forgiveness: 0, gratitude: 0 } } } });
 }
 
 const hurtEvent = (attacker: string, lost: number, at: number) => ({ kind: "hurt" as const, hurt: hit(attacker, lost, at) });

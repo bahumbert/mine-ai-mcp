@@ -1,4 +1,4 @@
-// The score of a partner: drift back to the default opinion, events scaled by temperament, what a fight costs and gives back, and the words of a band.
+// The score of a partner: drift back to the default opinion (forgiveness below it, gratitude above it), events scaled by temperament (sensitivity; trustfulness multiplies gains and divides losses), what a fight costs and gives back, and the words of a band.
 import type { Persona } from "../persona.ts";
 import type { HurtBy } from "../runtime-events.ts";
 import { type Band, MINUTE_MS, type Relation, type Repeats, type ScoreEvent, type ScoreInput, type RelationEvent, type ScoreKind, type ScoreSettings, type Scoring, type Temperament } from "./types.ts";
@@ -29,11 +29,17 @@ const plain = (n: number) => (n === 0 ? 0 : n);
 /** Held to the score range. */
 const clamped = (score: number) => plain(Math.max(MIN_SCORE, Math.min(MAX_SCORE, score)));
 
-/** The score moved towards the default opinion by `forgiveness` points per hour since `scoredAt`, never past it; fractions kept. */
+/** A gain times `trustfulness`, a loss divided by it (the amount's sign decides); `fightCost`, a loss given as a positive cost, divides itself. */
+const trusted = (amount: number, trustfulness: number): number => (amount > 0 ? amount * trustfulness : amount / trustfulness);
+
+/**
+ * The score moved towards the default opinion since `scoredAt`, never past it; fractions kept. Below the default opinion it
+ * moves `forgiveness` points per hour, above it `gratitude` points per hour.
+ */
 export function drifted(r: Relation, now: number, t: Temperament): Relation {
   if (now < r.scoredAt) return r;
   const gap = t.defaultOpinion - r.score;
-  const step = (t.forgiveness * (now - r.scoredAt)) / HOUR_MS;
+  const step = ((gap > 0 ? t.forgiveness : t.gratitude) * (now - r.scoredAt)) / HOUR_MS;
   const score = Math.abs(gap) <= step ? t.defaultOpinion : r.score + Math.sign(gap) * step;
   return { ...r, score, scoredAt: now };
 }
@@ -64,23 +70,24 @@ const appended = (ledger: readonly ScoreEvent[], line: ScoreEvent, s: Scoring): 
 
 /** The delta an input asks for before clamping to the score range; null when it cannot be scored. */
 function wantedDelta(e: ScoreInput, drift: Relation, now: number, s: Scoring): number | null {
-  const { sensitivity, forgiveness } = s.temperament;
+  const { sensitivity, forgiveness, trustfulness } = s.temperament;
   if (e.kind === "nudge") {
     if (e.nudge === undefined || !Number.isFinite(e.nudge)) return null;
     const max = s.score.nudgeMax;
-    return plain(Math.round(Math.max(-max, Math.min(max, Math.round(e.nudge))) * sensitivity));
+    const limited = Math.max(-max, Math.min(max, Math.round(e.nudge)));
+    return plain(Math.round(trusted(limited * sensitivity, trustfulness)));
   }
   if (!hasAmount(e.kind)) return null;
   if (isRepeated(e.kind)) {
     const repeats = recentRepeats(drift, e.kind, now, s).length;
-    return plain(Math.round(s.score.amounts[AMOUNT_OF[e.kind]] * sensitivity * s.score.repeat.share ** repeats));
+    return plain(Math.round(trusted(s.score.amounts[AMOUNT_OF[e.kind]] * sensitivity * s.score.repeat.share ** repeats, trustfulness)));
   }
-  const base = Math.round(s.score.amounts[AMOUNT_OF[e.kind]] * sensitivity);
+  const base = Math.round(trusted(s.score.amounts[AMOUNT_OF[e.kind]] * sensitivity, trustfulness));
   return e.kind === "kept_late" ? base + takenBack(drift, e.tradeId, now, forgiveness) : base;
 }
 
 /**
- * Drifts the score to `now`, then applies one event: scaled by sensitivity, clamped to -100..100, the applied delta kept in the ledger.
+ * Drifts the score to `now`, then applies one event: scaled by sensitivity and trustfulness, clamped to -100..100, the applied delta kept in the ledger.
  * A repeatable event (a trade, a gift) also keeps its time; a repeat that applies 0 keeps the time and no ledger line.
  */
 export function withScoreEvent(r: Relation, e: ScoreInput, now: number, s: Scoring): Relation {
@@ -107,10 +114,10 @@ function answersMyStrike(r: Relation, at: number, s: Scoring): boolean {
   return r.struckAt !== null && at >= r.struckAt && at - r.struckAt <= s.score.hit.firstStrikeMinutes * MINUTE_MS;
 }
 
-/** `points` as this character feels them: times sensitivity, less when they answer my own strike. */
+/** `points` as this character feels them: times sensitivity, less when they answer my own strike, divided by trustfulness (a loss). */
 function fightCost(r: Relation, points: number, at: number, s: Scoring): number {
   const share = answersMyStrike(r, at, s) ? s.score.hit.startedShare : 1;
-  return Math.round(points * s.temperament.sensitivity * share);
+  return Math.round((points * s.temperament.sensitivity * share) / s.temperament.trustfulness);
 }
 
 /** Drifts the score to `now`, then takes `cost` points off it; what the score range lets through joins the grudge. */

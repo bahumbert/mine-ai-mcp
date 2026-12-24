@@ -4,7 +4,7 @@ import type { HurtBy } from "../runtime-events.ts";
 import { testPersona } from "../testing.ts";
 import { newRelation } from "./record.ts";
 import { band, drifted, hitCount, killerOf, scoredRow, withHit, withKill, withScoreEvent, withSettle, withStrike } from "./score.ts";
-import type { Relation, Scoring } from "./types.ts";
+import type { Relation, ScoreInput, Scoring } from "./types.ts";
 
 const H = 3_600_000;
 const MIN = 60_000;
@@ -25,8 +25,9 @@ test("drift with no event", () => {
   assert.equal(drifted(at(-40), t0 + 4 * H, temperament).scoredAt, t0 + 4 * H);
 });
 
-test("drift with forgiveness 0 keeps the score", () => {
-  assert.equal(drifted(at(-40), t0 + 50 * H, scoringOf({ forgiveness: 0 }).temperament).score, -40);
+test("a speed of 0 keeps the score on its side", () => {
+  assert.equal(drifted(at(-40), t0 + 50 * H, scoringOf({ forgiveness: 0, gratitude: 8 }).temperament).score, -40);
+  assert.equal(drifted(at(40), t0 + 50 * H, scoringOf({ forgiveness: 2, gratitude: 0 }).temperament).score, 40);
 });
 
 test("a clock going back keeps the score and the time", () => {
@@ -128,7 +129,7 @@ test("late payment dated before its broken promise takes back no more than the p
 });
 
 function scoreAfterSixInARow(kind: "gift_received" | "trade_done", why: string): number[] {
-  const s = scoringOf({ forgiveness: 0 });
+  const s = scoringOf({ forgiveness: 0, gratitude: 0 });
   let r = at(0);
   const scores: number[] = [];
   for (let i = 0; i < 6; i += 1) {
@@ -191,7 +192,7 @@ test("a gift at 85 applies the full 12 (red on the old 15, which would reach 100
 });
 
 test("twenty gifts in 30 min: the 21st applies 0 and still counts its time; the trade line stays", () => {
-  const s = scoringOf({ forgiveness: 0 });
+  const s = scoringOf({ forgiveness: 0, gratitude: 0 });
   let r = withScoreEvent(at(0), { kind: "trade_done", why: "paid" }, t0, s);
   for (let i = 1; i <= 20; i += 1) r = withScoreEvent(r, { kind: "gift_received", why: "gave you iron" }, t0 + i * MIN, s);
   assert.equal(r.repeats.gift_received.length, 20);
@@ -218,7 +219,7 @@ const blow = (lost: number | undefined, when = t0, over: Partial<HurtBy> = {}): 
   ({ attacker: "Theo", direct: null, kind: "player_attack", at: when, ...(lost !== undefined && { lost }), ...over });
 
 /** The hits one after the other, each scored at its own time, with no forgiveness so the numbers are the hits' own. */
-function hitBy(r: Relation, hits: readonly HurtBy[], s = scoringOf({ forgiveness: 0 })): Relation {
+function hitBy(r: Relation, hits: readonly HurtBy[], s = scoringOf({ forgiveness: 0, gratitude: 0 })): Relation {
   return hits.reduce((now, hit) => withHit(now, hit, hit.at, s).relation, r);
 }
 
@@ -296,7 +297,7 @@ test("a hit of someone I struck first in the last 5 min costs half", () => {
 });
 
 test("hits are counted over the last 10 minutes of their own times", () => {
-  const s = scoringOf({ forgiveness: 0 });
+  const s = scoringOf({ forgiveness: 0, gratitude: 0 });
   const r = hitBy(at(0), [blow(1, t0), blow(1, t0 + 9 * MIN), blow(1, t0 + 18 * MIN)]);
   assert.equal(hitCount(r, t0 + 18 * MIN, s), 2);
   const one = hitBy(at(0), [blow(1, t0)]);
@@ -365,4 +366,101 @@ test("I struck first when their last hit is older than 5 min, or there was none"
 test("a hit, a kill and a settle cannot be scored as a plain event", () => {
   const r = at(5);
   for (const kind of ["hurt", "killed", "settled"] as const) assert.equal(withScoreEvent(r, { kind, why: "x" }, t0, scoringOf()), r, kind);
+});
+
+const speeds = { forgiveness: 2, gratitude: 8 };
+
+test("forgiveness heals a score under the default opinion, gratitude one above it", () => {
+  const s = scoringOf(speeds).temperament;
+  assert.equal(drifted(at(-40), t0 + 4 * H, s).score, -32);
+  assert.equal(drifted(at(40), t0 + 4 * H, s).score, 8);
+});
+
+test("the default opinion is the line the speed changes at, not 0", () => {
+  const s = scoringOf({ ...speeds, defaultOpinion: 30 }).temperament;
+  assert.equal(drifted(at(10, 30), t0 + H, s).score, 12, "below the default, though positive: forgiveness");
+  assert.equal(drifted(at(50, 30), t0 + H, s).score, 42, "above the default: gratitude");
+});
+
+test("the drift stops at the default opinion, from either side", () => {
+  const s = scoringOf(speeds).temperament;
+  assert.equal(drifted(at(4), t0 + H, s).score, 0);
+});
+
+test("the side follows the score: a fall below the default changes the speed", () => {
+  const s = scoringOf(speeds);
+  assert.equal(drifted(at(5), t0 + H, s.temperament).score, 0, "above the default before the fall: gratitude");
+  const hurt = withHit(at(5), blow(5), t0, s).relation;
+  assert.equal(hurt.score, -5);
+  assert.equal(drifted(hurt, t0 + H, s.temperament).score, -3);
+});
+
+const deltaOf = (input: ScoreInput, trustfulness: number, from = 0): number | undefined =>
+  withScoreEvent(at(from), input, t0, scoringOf({ trustfulness })).ledger.at(-1)?.delta;
+
+test("trust multiplies each gain and divides each loss, the 2 and 0.5 pairs", () => {
+  assert.deepEqual([deltaOf({ kind: "trade_done", why: "x" }, 2), deltaOf({ kind: "trade_done", why: "x" }, 0.5)], [16, 4]);
+  assert.deepEqual([deltaOf({ kind: "gift_received", why: "x" }, 2), deltaOf({ kind: "gift_received", why: "x" }, 0.5)], [24, 6]);
+  assert.deepEqual([deltaOf({ kind: "kept_late", why: "x" }, 2), deltaOf({ kind: "kept_late", why: "x" }, 0.5)], [6, 2]);
+  assert.deepEqual([deltaOf({ kind: "request_helped", why: "x" }, 2), deltaOf({ kind: "request_helped", why: "x" }, 0.5)], [12, 3]);
+  assert.deepEqual([deltaOf({ kind: "promise_broken", why: "x" }, 2), deltaOf({ kind: "promise_broken", why: "x" }, 0.5)], [-10, -40]);
+  assert.deepEqual([deltaOf({ kind: "request_refused", why: "x" }, 2), deltaOf({ kind: "request_refused", why: "x" }, 0.5)], [-1, -6], "-1.5 rounds to -1");
+  assert.deepEqual([deltaOf({ kind: "request_ignored", why: "x" }, 2), deltaOf({ kind: "request_ignored", why: "x" }, 0.5)], [-2, -10]);
+});
+
+test("trust is applied once, after sensitivity, to the unrounded product", () => {
+  const odd = scoringOf({ sensitivity: 1.4, trustfulness: 1.4 });
+  assert.equal(withScoreEvent(at(0), { kind: "trade_done", why: "x" }, t0, odd).score, 16);
+  assert.equal(withScoreEvent(at(0), { kind: "request_helped", why: "x" }, t0, odd).score, 12);
+  assert.equal(withHit(at(0), blow(1), t0, scoringOf({ sensitivity: 1.4, trustfulness: 2 })).delta, -1);
+});
+
+test("trust scales a nudge by its own sign, after the nudge limit", () => {
+  const nudge = (nudgeValue: number, trustfulness: number) => deltaOf({ kind: "nudge", nudge: nudgeValue, why: "x" }, trustfulness);
+  assert.deepEqual([nudge(6, 2), nudge(6, 0.5)], [12, 3]);
+  assert.deepEqual([nudge(-6, 2), nudge(-6, 0.5)], [-3, -12]);
+  assert.equal(nudge(40, 2), 20, "the limit of 10 first, then times 2");
+});
+
+test("trust divides a hit and a kill", () => {
+  const hitDelta = (trustfulness: number) => withHit(at(0), blow(5), t0, scoringOf({ trustfulness })).delta;
+  assert.deepEqual([hitDelta(2), hitDelta(0.5)], [-5, -20]);
+  assert.deepEqual([withKill(at(0), t0, scoringOf({ trustfulness: 2 })).delta, withKill(at(0), t0, scoringOf({ trustfulness: 0.5 })).delta], [-15, -60]);
+});
+
+test("a hit inside the struck-first window halves, then divides", () => {
+  const struck = { ...at(0), struckAt: t0 };
+  const hitDelta = (trustfulness: number) => withHit(struck, blow(5), t0, scoringOf({ trustfulness })).delta;
+  assert.deepEqual([hitDelta(2), hitDelta(0.5)], [-3, -10]);
+});
+
+test("trust with sensitivity 2: a gift 48, a broken promise -20, a hit -10", () => {
+  const s = scoringOf({ sensitivity: 2, trustfulness: 2 });
+  assert.equal(withScoreEvent(at(0), { kind: "gift_received", why: "x" }, t0, s).score, 48);
+  assert.equal(withScoreEvent(at(0), { kind: "promise_broken", why: "x" }, t0, s).score, -20);
+  assert.equal(withHit(at(0), blow(5), t0, s).delta, -10);
+});
+
+test("a late payment at trust 2 takes back the penalty as applied, not multiplied again", () => {
+  const s = scoringOf({ trustfulness: 2 });
+  const broken = withScoreEvent(at(0), { kind: "promise_broken", why: "x", tradeId: "t1" }, t0, s);
+  assert.equal(broken.ledger.at(-1)?.delta, -10);
+  const paid = withScoreEvent(broken, { kind: "kept_late", why: "y", tradeId: "t1" }, t0, s);
+  assert.equal(paid.ledger.at(-1)?.delta, 16, "6 scaled, plus the 10 taken back");
+});
+
+test("the floor holds at trust 0.5 and sensitivity 2: a kill from 0 is -100", () => {
+  const { relation, delta } = withKill(at(0), t0, scoringOf({ sensitivity: 2, trustfulness: 0.5 }));
+  assert.deepEqual([relation.score, delta], [-100, -100]);
+});
+
+test("the revenge refund and the drift are not scaled by trust", () => {
+  const settle = (trustfulness: number) => {
+    const hurt = withHit(at(-40), blow(10), t0, scoringOf({ trustfulness })).relation;
+    const { relation, delta } = withSettle(hurt, t0, scoringOf({ trustfulness }));
+    return [hurt.score, hurt.grudge, delta, relation.score];
+  };
+  assert.deepEqual(settle(2), [-50, 10, 5, -45]);
+  assert.deepEqual(settle(0.5), [-80, 40, 20, -60]);
+  for (const trustfulness of [0.5, 1, 2]) assert.equal(drifted(at(-40), t0 + 2 * H, scoringOf({ forgiveness: 5, trustfulness }).temperament).score, -30, `trust ${trustfulness}`);
 });
