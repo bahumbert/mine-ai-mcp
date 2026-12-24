@@ -85,6 +85,9 @@ const gap = (why: StretchState["gaps"][number]["why"], block?: string) => state(
 /** One column case: the changes to the flat world, and what the survey of the column says. */
 type Case = [name: string, build: (world: Terrain) => unknown, expected: StretchState];
 
+/** Sinks the outside neighbours to `bed` and fills them with a fluid from there up to the flat ground's row. */
+const flooded = (world: Terrain, bed: number, fluid = "water") => OUT.forEach((column) => world.ground(bed, column).put(column, bed + 1, ...Array<string>(GROUND - bed).fill(fluid)));
+
 const HEIGHTS: Case[] = [
   ["flat ground is filled two high", () => {}, fill(64, 65)],
   ["a column one low with the outside two low is filled from its own top", (w) => w.ground(62, AT).ground(61, ...OUT), fill(63, 64, 65)],
@@ -111,6 +114,11 @@ const HEIGHTS: Case[] = [
   ["logs outside are no ground", (w) => OUT.forEach((c) => w.put(c, 64, "oak_log", "oak_log", "oak_log")), fill(64, 65)],
   ["leaves inside are no ground", (w) => IN.forEach((c) => w.put(c, 64, "oak_leaves", "oak_leaves")), fill(64, 65)],
   ["a trunk two high on the column is standing", (w) => w.put(AT, 64, "oak_log", "oak_log"), standing(64, 65)],
+  ["water outside counts at its surface, so the column is filled", (w) => flooded(w, 61), fill(64, 65)],
+  ["an outside of water with no ground in the rows read counts at its surface", (w) => flooded(w, FLOOR - 1), fill(64, 65)],
+  ["water standing above the land outside raises the wall", (w) => w.put(AT, 64, "cobblestone", "cobblestone").put(OUT[1]!, 64, "water"), fill(66)],
+  ["lava outside is no surface, so the column stands over the bed", (w) => flooded(w, 61, "lava"), standing(62, 63)],
+  ["water on the inside neighbours is no ground", (w) => IN.forEach((c) => w.put(c, 64, "water", "water")), fill(64, 65)],
 ];
 
 const CELLS: Case[] = [
@@ -155,6 +163,28 @@ test("a house box's neighbours are left out of the inside ground", async () => {
   const world = new Terrain().ground(66, ...IN);
   // Counted, the roofs would be a drop; left out, the column has no inside neighbour and takes the outside's height.
   assert.deepEqual(await survey(world, { houses: [HOUSE_INSIDE] }), fill(64, 65));
+});
+
+test("a column two below the outside with no inside neighbour is no drop: it is filled four high", async () => {
+  const world = new Terrain().ground(61, AT);
+  assert.deepEqual(await survey(world, { houses: [HOUSE_INSIDE] }), fill(62, 63, 64, 65));
+});
+
+test("the land's outline is computed once for one land array, whatever is surveyed", async () => {
+  let reads = 0;
+  const counted: PlotBox = { max: LAND[0]!.max, get min() { reads += 1; return LAND[0]!.min; } };
+  const land = [counted];
+  const line = wallLine(land);
+  const read = await new Terrain().read(...land);
+  const isLevelAt = () => level(read, AT, land, line, [], []);
+  reads = 0;
+  isLevelAt();
+  const once = reads;
+  assert.ok(once > 0, "the first call reads the land");
+  for (let call = 0; call < 6; call += 1) isLevelAt();
+  surveyStretch(read, one(AT), land, line, [], [], LIGHT);
+  surveyGate(read, AT, land, line, []);
+  assert.equal(reads, once);
 });
 
 const HOUSE: Case[] = [
@@ -276,6 +306,7 @@ const NOT_LEVEL: [name: string, build: (world: Terrain) => unknown, options?: { 
   ["a lower inside neighbour", (w) => w.ground(62, IN_MID)],
   ["a higher outside", (w) => w.ground(64, OUT[0]!)],
   ["a higher column", (w) => w.ground(64, AT)],
+  ["water outside over a lower ground", (w) => flooded(w, 61)],
   ["one free cell only", (w) => w.put(AT, 65, "cobblestone")],
   ["a block in the first cell", (w) => w.put(AT, 64, "torch")],
   ["water in a free cell", (w) => w.put(AT, 65, "water")],
@@ -330,6 +361,10 @@ test("a gate: a column with no ground in the rows read is missing at no row", as
   assert.deepEqual(await gateState((w) => w.ground(FLOOR - 1, AT)), { state: "missing" });
 });
 
+test("a gate: water outside does not stand in for ground, so a gate with no ground outside is missing at no row", async () => {
+  assert.deepEqual(await gateState((w) => flooded(w, FLOOR - 1)), { state: "missing" });
+});
+
 test("a gate: an unloaded or uncovered column is unread", async () => {
   assert.deepEqual(await gateState((w) => w.put(AT, 68, "unloaded")), { state: "unread" });
   assert.deepEqual(await gateState((w) => w.put(IN_MID, 68, "unloaded")), { state: "unread" });
@@ -357,6 +392,11 @@ test("an inner run: a standing old wall is a barrier, both of a double wall", as
   assert.deepEqual(await inner((w) => walled(w, ...RUN)), read("8,3", "8,4"));
   const double = [...RUN, { x: 9, z: 3 }, { x: 9, z: 4 }];
   assert.deepEqual(await inner((w) => walled(w, ...double), double), read("8,3", "8,4", "9,3", "9,4"));
+});
+
+test("an inner run: water lying beside an old wall leaves it a barrier", async () => {
+  const flood = (w: Terrain) => [2, 3, 4, 5].forEach((z) => w.put({ x: 7, z }, 64, "water"));
+  assert.deepEqual(await inner((w) => { walled(w, ...RUN); flood(w); }), read("8,3", "8,4"));
 });
 
 test("an inner run: bare ground and a wall one high are no barrier", async () => {

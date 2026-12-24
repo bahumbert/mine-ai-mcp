@@ -7,7 +7,7 @@ import { isFree } from "../building/pen-site.ts";
 import { LAVA } from "../farming/site.ts";
 import { areaKey, type BlockArea, type Position } from "../runtime-client.ts";
 import type { BlockKind } from "../runtime-blocks.ts";
-import { type Column, columnKey, shapeOf, step, type Stretch } from "./wall-line.ts";
+import { type Column, columnKey, type Shape, shapeOf, step, type Stretch } from "./wall-line.ts";
 
 export type GapWhy = "taken" | "steep" | "roofed" | "house" | "water" | "lava" | "occupied";
 
@@ -50,8 +50,14 @@ type Site = {
   houses: readonly PlotBox[];
 };
 
-/** The lowest inside ground, the highest outside ground and the top of the column's own run of full cubes (spec D2). */
-type Heights = { gIn: number; gOut: number; g0: number };
+/**
+ * The lowest inside ground (`gOut` when there is no inside neighbour), the highest outside height and the top of the
+ * column's own run of full cubes (spec D2).
+ */
+type Heights = { gIn: number; gOut: number; g0: number; hasInside: boolean };
+
+/** The height of a column in the rows read; null when they hold none. */
+type HeightOf = (view: View, column: Column) => number | null;
 
 type Gap = { kind: "gap"; why: GapWhy; block?: string };
 type Verdict = Gap | { kind: "standing"; bottom: number; top: number } | { kind: "fill"; fill: number[]; clear: number[] } | { kind: "unread" };
@@ -88,14 +94,25 @@ function isFull(view: View, column: Column, y: number): boolean {
   return cellAt(view, column, y)?.kind.fullCube === true;
 }
 
-/** The ground of a neighbour column: its topmost full cube that is no leaves and no log; null when the rows hold none. */
-function groundOf(view: View, column: Column): number | null {
+/** The topmost row of a column whose cell `counts`; null when the rows hold none. */
+function topRow(view: View, column: Column, counts: (cell: Cell) => boolean): number | null {
   for (let y = view.top; y >= view.bottom; y -= 1) {
     const cell = cellAt(view, column, y);
-    if (cell?.kind.fullCube === true && !hasTag(cell, "leaves") && !hasTag(cell, "logs")) return y;
+    if (cell !== undefined && counts(cell)) return y;
   }
   return null;
 }
+
+/** A full cube that is no leaves and no log. */
+function isGround(cell: Cell): boolean {
+  return cell.kind.fullCube === true && !hasTag(cell, "leaves") && !hasTag(cell, "logs");
+}
+
+/** The ground of a neighbour column (spec D2). */
+const groundOf: HeightOf = (view, column) => topRow(view, column, isGround);
+
+/** The ground of a column, or the surface of the water standing above it (spec D2); lava is no surface. */
+const groundOrWaterOf: HeightOf = (view, column) => topRow(view, column, (cell) => isGround(cell) || (cell.kind.fluid === true && cell.name !== LAVA));
 
 /** The top of the run of full cubes that starts with the first one at or below `from`; null when the rows hold none. */
 function runTop(view: View, column: Column, from: number): number | null {
@@ -110,28 +127,39 @@ function holds(boxes: readonly PlotBox[], column: Column): boolean {
   return boxes.some((box) => insideColumns({ min: column, max: column }, box));
 }
 
+/** Each land's outline, a flood over the whole land; a changed land is a new array, never the old one edited. */
+const outlines = new WeakMap<readonly PlotBox[], Shape>();
+
+function outlineOf(land: readonly PlotBox[]): Shape {
+  const outline = outlines.get(land) ?? shapeOf(land);
+  outlines.set(land, outline);
+  return outline;
+}
+
 function siteOf(land: readonly PlotBox[], line: readonly Column[], foreign: readonly PlotBox[], houses: readonly PlotBox[]): Site {
-  const { landKeys, outside } = shapeOf(land);
+  const { landKeys, outside } = outlineOf(land);
   return { landKeys, outside, lineKeys: new Set(line.map(columnKey)), foreign, houses };
 }
 
 /**
  * The heights a column of the line is judged by. A house box's columns are no inside neighbour (their top is a roof), and
- * with no inside neighbour the outside's ground stands for both. "steep" when one of the heights lies outside the rows.
+ * with no inside neighbour the outside's height stands for both. `outsideHeight` reads each outside column. "steep" when
+ * one of the heights lies outside the rows.
  */
-function heightsOf(view: View, column: Column, site: Site): Heights | "unread" | "steep" {
+function heightsOf(view: View, column: Column, site: Site, outsideHeight: HeightOf): Heights | "unread" | "steep" {
   const around = AROUND.map((delta) => step(column, delta));
   const inside = around.filter((c) => site.landKeys.has(columnKey(c)) && !site.lineKeys.has(columnKey(c)) && !holds(site.houses, c));
   const outside = around.filter((c) => site.outside.has(columnKey(c)));
   if (![column, ...inside, ...outside].every((c) => isRead(view, c))) return "unread";
   const insideGrounds = inside.map((c) => groundOf(view, c));
-  // An outside column with no ground in the rows is lower than all of them, so the others still give the highest.
-  const outsideGrounds = outside.map((c) => groundOf(view, c)).filter((y) => y !== null);
-  if (outsideGrounds.length === 0 || !insideGrounds.every((y) => y !== null)) return "steep";
-  const gOut = Math.max(...outsideGrounds);
-  const gIn = insideGrounds.length === 0 ? gOut : Math.min(...insideGrounds);
+  // An outside column with no height in the rows is lower than all of them, so the others still give the highest.
+  const outsideHeights = outside.map((c) => outsideHeight(view, c)).filter((y) => y !== null);
+  if (outsideHeights.length === 0 || !insideGrounds.every((y) => y !== null)) return "steep";
+  const gOut = Math.max(...outsideHeights);
+  const hasInside = insideGrounds.length > 0;
+  const gIn = hasInside ? Math.min(...insideGrounds) : gOut;
   const g0 = runTop(view, column, Math.min(gIn, gOut));
-  return g0 === null ? "steep" : { gIn, gOut, g0 };
+  return g0 === null ? "steep" : { gIn, gOut, g0, hasInside };
 }
 
 /** The names of the fluid cells stacked on a column's top, lowest first. */
@@ -145,9 +173,12 @@ function fluidsOn(view: View, column: Column, g0: number): string[] {
   return names;
 }
 
-/** Standing iff a mob meets a step of 2 or more on the way in; a hole with a fluid in it is swum across (unverified), so no drop. */
-function isStanding({ gIn, gOut, g0 }: Heights, fluids: readonly string[]): boolean {
-  return g0 - gOut >= BARRIER_STEP || (fluids.length === 0 && gIn - g0 >= BARRIER_STEP);
+/**
+ * Standing iff a mob meets a step of 2 or more on the way in. No drop without an inside neighbour to drop from, nor in a
+ * hole with a fluid in it, which a mob swims across (unverified).
+ */
+function isStanding({ gIn, gOut, g0, hasInside }: Heights, fluids: readonly string[]): boolean {
+  return g0 - gOut >= BARRIER_STEP || (hasInside && fluids.length === 0 && gIn - g0 >= BARRIER_STEP);
 }
 
 /** Whether a full block, leaves aside, lies above the row `from` in the rows read: a building or an overhang. */
@@ -195,7 +226,7 @@ function fillOf(view: View, column: Column, { gIn, gOut, g0 }: Heights, fluids: 
 /** One column of the line. A foreign row's column is never touched; a house's only stands or is left (owner 2026-12-23). */
 function surveyColumn(view: View, column: Column, site: Site, lightForms: ReadonlySet<string>): Verdict {
   if (holds(site.foreign, column)) return { kind: "gap", why: "taken" };
-  const heights = heightsOf(view, column, site);
+  const heights = heightsOf(view, column, site, groundOrWaterOf);
   if (heights === "unread") return { kind: "unread" };
   const house = holds(site.houses, column);
   if (heights === "steep") return { kind: "gap", why: house ? "house" : "steep" };
@@ -249,7 +280,7 @@ export function surveyGate(read: BlockArea, gate: Column, land: readonly PlotBox
   if (!isRead(view, gate)) return { state: "unread" };
   const standing = gateRow(view, gate);
   if (standing !== null) return { state: "standing", y: standing };
-  const heights = heightsOf(view, gate, siteOf(land, line, [], houses));
+  const heights = heightsOf(view, gate, siteOf(land, line, [], houses), groundOf);
   if (heights === "unread") return { state: "unread" };
   return heights === "steep" ? { state: "missing" } : { state: "missing", y: heights.g0 + 1 };
 }
@@ -281,7 +312,7 @@ export function surveyInner(read: BlockArea, run: readonly Column[], edges: Read
 /** Whether a gate may take a column of the line: flat both ways, two free dry cells, in no house and no foreign row. */
 export function level(read: BlockArea, column: Column, land: readonly PlotBox[], line: readonly Column[], foreign: readonly PlotBox[], houses: readonly PlotBox[]): boolean {
   if (holds(foreign, column) || holds(houses, column)) return false;
-  const heights = heightsOf(viewOf(read), column, siteOf(land, line, foreign, houses));
+  const heights = heightsOf(viewOf(read), column, siteOf(land, line, foreign, houses), groundOf);
   if (typeof heights === "string") return false;
   const { gIn, gOut, g0 } = heights;
   return gIn === g0 && gOut === g0 && [g0 + 1, g0 + 2].every((y) => isFree(read, { x: column.x, y, z: column.z }));
