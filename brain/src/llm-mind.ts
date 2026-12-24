@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
-import { bareStepAnswer } from "./bare-step-answer.ts";
+import { bareStepAnswer, splitNestedSay } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
 import { styleOrDefault } from "./building/plan.ts";
@@ -210,15 +210,20 @@ export class LlmMind implements Mind {
     const offeredUsage = offeredSkillLines(input);
     let say: string | undefined;
     return withSay(await this.ask("work", this.models.action,workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offeredLines(input)), workParts(input), signal, (json) => {
-      const reply = workReplySchema.parse(json); say = replySay(reply.say, input);
-      const ended = endOfWorkReply(reply.step, reply.thought);
+      const reply = workReplySchema.parse(json);
+      // A line written inside "step" is read as the answer's line (bench 2026-12-24: 11 send-backs of 13 unwarned fights);
+      // a line beside the step wins. When a line is kept, the step is read without its string `say`; otherwise it stands as sent.
+      const nested = splitNestedSay(reply.step);
+      say = replySay(reply.say, input) ?? replySay(nested.say, input);
+      const replyStep = say === undefined ? reply.step : nested.step;
+      const ended = endOfWorkReply(replyStep, reply.thought);
       if (ended !== null) return ended.kind === "done" ? this.finishDone(input, ended.summary) : ended;
       // The carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers, plan 2026-12-19-day-dig-in Task 9).
-      const bare = bareStepAnswer(reply.step);
+      const bare = bareStepAnswer(replyStep);
       if (bare !== null) return bare.kind === "done" ? this.finishDone(input, bare.text) : { kind: "give_up", reason: bare.text };
-      if (reply.step !== undefined && reply.step !== null) {
-        const step = stepSchema.safeParse(reply.step);
-        if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error, offeredUsage)}`);
+      if (replyStep !== undefined && replyStep !== null) {
+        const step = stepSchema.safeParse(replyStep);
+        if (!step.success) throw new Error(`step: ${describeStepError(replyStep, step.error, offeredUsage)}`);
         if (!skills.includes(step.data.skill)) throw new Error(`you cannot use ${step.data.skill}: pick one of the listed skills`);
         // A sign dropped from a coordinate (live 2026-10-04: "go to 499 76 109" for a log at -499 76 109 walked Ayla
         // 750 blocks east, over the ocean): far away, yet close once a sign is turned, it goes back once.

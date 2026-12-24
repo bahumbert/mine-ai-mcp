@@ -6,6 +6,7 @@ import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
 import { describeStep, SKILL_NAMES, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { splitNestedSay } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -245,6 +246,52 @@ test("a hit answer's say counts code points, a null say is no field, and a later
   assert.deepEqual(await mind.next(hit, signal), { kind: "done", summary: "carry on", say: "\u{1F600}".repeat(200) });
   assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "Quiet." });
   assert.deepEqual(await mind.next(later, signal), { kind: "step", step: fight, thought: "Later." });
+});
+
+test("a say written inside a work reply's step or done is read as the answer's line, in one call; a line beside wins; a blank one inside is refused unless a line is beside it (plan a5 Task 18)", async () => {
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  const stockRefusal = `[NOT_TRUSTED] Mia may not take that much of your stock (you rate them 0): on their word you may give or drop no more oak_log for now (ask Server). What you fetch from the world for this order you may hand over; your stock they can trade for. Mia does not see this: a "say" in your next answer tells them`;
+  const rows = [
+    { name: "a step", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "  Stay back, Bob.  " } }], want: { kind: "step", step: fight, thought: "He hit first.", say: "Stay back, Bob." }, calls: 1 },
+    { name: "a done", input: hit, replies: [{ step: { done: "carry on", say: "Not now." } }], want: { kind: "done", summary: "carry on", say: "Not now." }, calls: 1 },
+    { name: "a line beside the step wins", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "Inside." }, say: "Outside." }], want: { kind: "step", step: fight, thought: "He hit first.", say: "Outside." }, calls: 1 },
+    { name: "a blank one inside, with a line beside", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "" }, say: "Outside." }], want: { kind: "step", step: fight, thought: "He hit first.", say: "Outside." }, calls: 1 },
+    { name: "a blank one inside, none beside", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "   " } }, { thought: "Quiet.", step: fight }], want: { kind: "step", step: fight, thought: "Quiet." }, calls: 2 },
+    { name: "the order's answer after a stock refusal", input: workInput("give Mia 10 oak_log", { steps: [{ step: "give 10 oak_log", outcome: "failed" as const, detail: stockRefusal }] }), replies: [{ step: { give_up: "No.", say: "Not for free. A trade?" } }], want: { kind: "give_up", reason: "No.", say: "Not for free. A trade?" }, calls: 1 },
+  ];
+  for (const row of rows) {
+    const { action, mind } = scriptedMind();
+    action.reply(...row.replies);
+    assert.deepEqual(await mind.next(row.input, signal), row.want, row.name);
+    assert.equal(action.requests.length, row.calls, `${row.name}: calls`);
+  }
+});
+
+test("an ordinary objective's say inside the step is refused and asked again, as today (a guard: green before and after)", async () => {
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Logs first.", step: { skill: "collect_block", block: "oak_log", count: 5, say: "On it." } }, { thought: "Logs first.", step: { skill: "collect_block", block: "oak_log", count: 5 } });
+  assert.deepEqual(await mind.next(workInput("give Steve 5 oak_log"), signal), { kind: "step", step: { skill: "collect_block", block: "oak_log", count: 5 }, thought: "Logs first." });
+  assert.equal(action.requests.length, 2);
+  assert.match(action.requests[1]?.at(-1)?.content ?? "", /That was not valid \(step: /u);
+});
+
+test("no option of stepSchema has a say field, so a step's say is never a skill's own field (a guard: green before; red shown with a planted field)", () => {
+  for (const option of stepSchema.options) assert.equal("say" in option.shape, false, "a skill schema takes a say field");
+});
+
+test("splitNestedSay takes a string say out of a plain step and returns any other input unchanged, with no say key (plan a5 Task 18)", () => {
+  assert.deepEqual(splitNestedSay({ skill: "go_to", say: "Hi." }), { step: { skill: "go_to" }, say: "Hi." });
+  for (const step of [null, ["go_to"], "go_to", { skill: "go_to" }, { skill: "go_to", say: 3 }]) assert.deepEqual(splitNestedSay(step), { step }, JSON.stringify(step));
+});
+
+test("a retry keeps no stale line: a first answer with a line inside an invalid step, then a valid step with none, has no say (a guard: green before and after)", async () => {
+  const { action, mind } = scriptedMind();
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  action.reply({ thought: "He hit first.", step: { skill: "no_such_skill", say: "Stay back, Bob." } }, { thought: "Quiet.", step: fight });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "Quiet." });
+  assert.equal(action.requests.length, 2);
 });
 
 test("a work reply's say is kept on an order only after a stock refusal is the last step (spec 2026-12-23-relation-score-range-a2 Task 8)", async () => {
