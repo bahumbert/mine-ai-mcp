@@ -132,7 +132,8 @@ export class FakeRuntime implements BotRuntime {
   /**
    * A succeeding `place_sign` with a `sign_item` stands that sign at its cell: the reading holds its block (the sign item's
    * block, reported as the runtime reports the block at the cell, `src/actions/place-sign/place-sign.ts:57`), and one carried
-   * sign of the item is taken. Whether the game takes the item before the placement is confirmed is **(unverified)**.
+   * sign of the item is taken. The game does not take it first: the client sees the sign's block, then the item gone (scene
+   * `small-home-at-hand`, 9 runs at 20 and 9 at 10 ticks a second).
    */
   placesSigns(): void {
     this.standsSigns = true;
