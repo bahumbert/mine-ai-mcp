@@ -13,8 +13,8 @@ import { type TradeEventName, type ViewHost } from "./views.ts";
 /** A give is tried this many times (the second only with the partner in talk range) before it counts as failed. */
 const GIVE_ATTEMPTS = 2;
 
-/** What the last tick saw: my inventory and where each player stood. */
-export interface Seen { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null> }
+/** The bag, the players and the gear the bot has no use for one more of, as the last tick (or the first status read) saw them. */
+export interface Seen { readonly inventory: BotSnapshot["inventory"]; readonly partners: ReadonlyMap<string, Position | null>; readonly outclassed: readonly string[] }
 
 /** The controller's live state a hand-off step reads and writes: each call answers what it holds now, so a step that runs after a tick sees that tick's bag. */
 export interface HandoffHost extends ViewHost {

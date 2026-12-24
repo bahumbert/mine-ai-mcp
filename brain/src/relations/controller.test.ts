@@ -2300,3 +2300,68 @@ test("B6: a gift of two items, one taken, then not taken twice, ends cancelled w
   assert.equal(theirTrade(h).state, "cancelled");
   assert.deepEqual(theirTrade(h).gaveSome, bread(1));
 });
+
+// Plan 2026-12-23-relation-score-range-a3 Task 11: a gift from Theo taken over ticks scores only when a kind of it counts (spec section 8).
+const arrived = (inventory: BotSnapshot["inventory"], outclassed?: string[]): BotSnapshot => ({ ...snapshot({ inventory }), ...(outclassed === undefined ? {} : { gearOutclassed: outclassed }) });
+const doneNote = (h: Harness): string | undefined => h.events.find((e): e is TradeEvent => e.kind === "trade" && e.event === "done")?.note;
+const scoreKinds = (h: Harness): unknown[] => scoredRows(h).map((e) => (e.kind === "relation" && e.event === "scored" ? e.scoreKind : null));
+// Theo speaks to me near me when he offers it, so what he gives beyond the terms is kept for this gift (the earlier ledger needs a recent word).
+async function giftTaken(h: Harness, get: ItemCount[], inventory: BotSnapshot["inventory"], outclassed?: string[]): Promise<void> {
+  h.c.heardLine("Theo", h.state.now + h.state.wallOffset, 1);
+  await h.c.onDecision(decision({ action: "accept", give: [], get, first: "them" }), "Theo", arrived([]), { heardAt: h.state.now });
+  await h.c.tick(arrived([]), new Set(), signal);
+  h.state.now += 1_000;
+  await h.c.tick(arrived(inventory, outclassed), new Set(), signal);
+}
+
+test("10 bread taken in ticks ends done, scores nothing, and the done row says why", async () => {
+  const h = harness();
+  await giftTaken(h, bread(10), [{ name: "bread", count: 10 }]);
+  assert.equal(theirTrade(h).state, "done");
+  assert.deepEqual(scoredRows(h), []);
+  assert.match(doneNote(h) ?? "", /not scored: 10 bread is not a full stack of 64/u);
+});
+
+test("a gift of 10 with 64 arriving in one tick scores: the surplus counts toward the stack", async () => {
+  const h = harness();
+  await giftTaken(h, bread(10), [{ name: "bread", count: 64 }]);
+  assert.equal(theirTrade(h).state, "done");
+  assert.deepEqual(scoreKinds(h), ["gift_received"]);
+});
+
+// A counted gift uses up the kept surplus of its kinds, even when its score applies 0 (the sixth gift of the window writes no row).
+// Each gift is of another item: the same terms again after a done trade are the same trade.
+test("a counted gift whose score applies 0 still uses up the surplus it counted", async () => {
+  const h = harness();
+  const kinds = ["dirt", "iron_ingot", "cobblestone", "oak_log", "sand"];
+  for (const item of kinds) await giftTaken(h, [{ item, count: 10 }], [{ name: item, count: 64 }]);
+  assert.equal(scoredRows(h).length, 5, "five full-stack gifts in the window score");
+  await giftTaken(h, bread(10), [{ name: "bread", count: 64 }]);
+  assert.equal(scoredRows(h).length, 5, "the sixth applies 0: no row");
+  h.state.now += 1_000;
+  await h.c.onDecision(decision({ action: "propose", give: [{ item: "oak_log", count: 1 }], get: bread(20), first: "me" }), "Theo", arrived([{ name: "bread", count: 64 }, { name: "oak_log", count: 1 }]), { heardAt: h.state.now });
+  assert.equal(theirTrade(h).state, "proposed", "the 54 bread the sixth gift counted are not kept for this trade");
+});
+
+// An uncounted gift keeps its surplus: 30 bread kept for Theo cover the 20 bread this trade owes (they_gave: his side is paid).
+test("an uncounted gift keeps its surplus for the next trade with the same partner", async () => {
+  const h = harness();
+  await giftTaken(h, bread(10), [{ name: "bread", count: 40 }]);
+  assert.equal(theirTrade(h).state, "done");
+  assert.deepEqual(scoredRows(h), []);
+  h.state.now += 1_000;
+  await h.c.onDecision(decision({ action: "propose", give: [{ item: "oak_log", count: 1 }], get: bread(20), first: "me" }), "Theo", arrived([{ name: "bread", count: 40 }, { name: "oak_log", count: 1 }]), { heardAt: h.state.now });
+  assert.equal(theirTrade(h).state, "they_gave");
+});
+
+test("a wooden_sword gift whose arriving snapshot lists it in gearOutclassed does not score; with none listed it does", async () => {
+  const sword: ItemCount[] = [{ item: "wooden_sword", count: 1 }];
+  const outclassed = harness();
+  await giftTaken(outclassed, sword, [{ name: "wooden_sword", count: 1 }], ["wooden_sword"]);
+  assert.equal(theirTrade(outclassed).state, "done");
+  assert.deepEqual(scoredRows(outclassed), [], "a sword one better one of its family outclasses is no use");
+  assert.match(doneNote(outclassed) ?? "", /no use for one more wooden_sword/u);
+  const useful = harness();
+  await giftTaken(useful, sword, [{ name: "wooden_sword", count: 1 }], []);
+  assert.deepEqual(scoreKinds(useful), ["gift_received"]);
+});

@@ -127,7 +127,7 @@ export class TradeController implements BoardPeer {
       const at = this.clocks();
       const now = at.wallNow;
       // The inventory the next tick's gains are counted from, when no tick has been watching.
-      this.previous ??= { inventory: snapshot.inventory, partners: new Map(snapshot.players.map((p) => [p.username, p.position])) };
+      this.previous ??= { inventory: snapshot.inventory, partners: new Map(snapshot.players.map((p) => [p.username, p.position])), outclassed: snapshot.gearOutclassed ?? [] };
       const mine = this.openWith(speaker);
       const local = this.deps.board?.isLocal(speaker) === true;
       const theirOffer = this.offerFromPartner(speaker);
@@ -280,7 +280,7 @@ export class TradeController implements BoardPeer {
       const at = this.clocks();
       const previous = this.previous;
       this.partners = new Map(snapshot.players.map((p) => [p.username, p.position]));
-      this.previous = { inventory: snapshot.inventory, partners: this.partners };
+      this.previous = { inventory: snapshot.inventory, partners: this.partners, outclassed: snapshot.gearOutclassed ?? [] };
       this.position = snapshot.position;
       this.ledgers.noteTick(snapshot, this.deps.settings.handoffDistance, at.now);
       await startDeferred(this.host, previous, snapshot, at);

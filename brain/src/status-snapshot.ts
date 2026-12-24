@@ -151,6 +151,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.vitals.burn === undefined ? {} : { burn: situation.vitals.burn }),
     ...(situation.armourWorn == null || situation.armourCarried == null ? {} : { armour: { worn: situation.armourWorn, carried: situation.armourCarried } }),
     ...(situation.gearBetter === undefined ? {} : { gearBetter: situation.gearBetter }),
+    ...(situation.gearOutclassed === undefined ? {} : { gearOutclassed: situation.gearOutclassed }),
     ...(situation.armourNext === undefined ? {} : { armourNext: situation.armourNext }),
     ...(situation.gearCraftable === undefined ? {} : { gearCraftable: situation.gearCraftable }),
     ...(situation.toolUpgrade === undefined ? {} : { toolUpgrade: situation.toolUpgrade }),

@@ -32,6 +32,7 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
   for (const t of collecting) partners.set(t.partner, snapshot.position);
   const mined = ownGains(gains, ownStepYields, ownWork, trades, collecting);
   const credited = attributeGains({ gains, trades, partners, previous: previous.partners, self: snapshot.position, ownStepYields: mined, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) });
+  const crediting: Trade[] = [];
   for (const [id, items] of credited) {
     const trade = trades.find((t) => t.id === id);
     if (trade === undefined) continue;
@@ -41,14 +42,17 @@ export async function creditGains(host: CreditHost, snapshot: BotSnapshot, previ
     earlier.consume(trade.partner, used, at.now);
     collects.arrivals.explain(used);
     collects.paid(id);
-    await host.recordReceived(next);
+    crediting.push(next);
   }
   collects.arrivals.explain(gains.filter((g) => mined.has(g.item)));
+  // The surplus of this tick is kept before any credited trade is written: a gift that ends with it counts what it kept (spec section 8).
   const kept = earlier.keepUnpaidFor({ gains, credited, mined, partners, previous: previous.partners, self: snapshot.position, handoffDistance: host.settings.handoffDistance, recentlyNear: host.near.recently(at.now) }, at.now);
   // A kept payment is another player's (or this partner's later trade): no arrival for any trade open now.
-  if (kept === null) return;
-  collects.arrivals.explain(kept.items);
-  host.log(`trade: ${sideText(kept.items)} picked up while a player talked to me (kept for ${kept.player}), with no trade agreed yet; kept for a trade agreed within ${EARLIER_GIVE_MS / MINUTE_MS} min`);
+  if (kept !== null) {
+    collects.arrivals.explain(kept.items);
+    host.log(`trade: ${sideText(kept.items)} picked up while a player talked to me (kept for ${kept.player}), with no trade agreed yet; kept for a trade agreed within ${EARLIER_GIVE_MS / MINUTE_MS} min`);
+  }
+  for (const next of crediting) await host.recordReceived(next);
 }
 
 /** Credits what reached the bag unseen (walked over after the agreement) to the trades whose collect ended, is about to start, or which the clock ends. */

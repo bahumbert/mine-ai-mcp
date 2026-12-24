@@ -981,6 +981,12 @@ function statusClient(situation: Record<string, unknown>, survivalPolicy?: Recor
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
 }
 
+test("status carries gearOutclassed names, and an older runtime leaves it unset", async () => {
+  const gearOutclassed = ["wooden_sword"];
+  assert.deepEqual((await runtimeOver(statusClient({ gearOutclassed })).status()).gearOutclassed, gearOutclassed);
+  assert.equal("gearOutclassed" in await runtimeOver(statusClient({})).status(), false);
+});
+
 test("status keeps cooksInto and rawFood, and an older runtime leaves both unset", async () => {
   const beef = { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } };
   const rawFood = { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 };
