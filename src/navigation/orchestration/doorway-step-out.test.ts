@@ -87,6 +87,18 @@ for (const rate of [20, 10]) {
     assert.equal(calls, 1, "onArrival is asked once, for the arrival that steps out, not again for the step");
   });
 
+  test(`a walk that steps out reports steppedOut on its navigation result, at ${rate} tps`, async () => {
+    const rig = startDoorNavigation(rate);
+    using _timers = rig.clock.install();
+    stoneWall(rig.world);
+    rig.bot.current = observation(-1, 63, 0);
+    const pending = runNavigation(rig.navigator, { goal: nearGoal({ x: 2, y: 63, z: 0 }, 1), movements: rig.policy });
+    const result = await rig.clock.settle(pending, 60_000);
+    if (result.status !== "completed") return assert.fail(`the walk ${result.status} instead of completing`);
+    assert.equal(result.steppedOut, true);
+    assert.equal(doorOpen(rig.world), false, "the door is shut behind it");
+  });
+
   for (const [beyond, lower, upper] of [
     ["stone", { stateId: 1 }, { stateId: 1 }],
     ["a second open door", { stateId: 3, traits: { activationGroup: "oak_door", openable: true, open: true, upperHalf: false } },
@@ -243,6 +255,7 @@ for (const rate of [20, 10]) {
     assert.deepEqual(feetOf(rig.bot), { x: 1, y: 63, z: 0 });
     assert.equal(rig.bot.uses, 1, "no close was sent after the failed step");
     assert.equal(outcome.evidence.unrestoredPassages.length, 1);
+    assert.equal(outcome.evidence.steppedOut, undefined, "a step that failed is not a walked step out");
   });
 
   test(`a step that moves the body out of the goal and fails walks back, and completes inside the goal, at ${rate} tps`, async () => {
@@ -321,6 +334,7 @@ for (const rate of [20, 10]) {
     if (result.status !== "completed") return assert.fail(`the walk ${result.status} instead of completing`);
     assert.equal(rig.bot.uses, 2, "the close was sent before the timeout");
     assert.deepEqual(feetOf(rig.bot), { x: 2, y: 63, z: 0 }, "the step out happened before the timeout");
+    assert.equal(result.steppedOut, true, "a step walked before the timeout is still a step out");
     assert.match(result.openDoorways ?? "", /Closing was issued but has not been confirmed/u);
     await assertNothingLeft(rig, 2);
   });
@@ -391,6 +405,7 @@ for (const rate of [20, 10]) {
       });
       const outcome = await runTo(rig, nearGoal({ x: 2, y: 63, z: 0 }, 1));
       assert.equal(outcome.kind, "completed");
+      assert.equal(outcome.evidence.steppedOut, undefined, "a step cut short in the doorway is not a walked step out");
       assert.equal(step.attempts, 1);
       assert.equal(rig.bot.uses, 1, "no close was sent");
       assert.equal(doorOpen(rig.world), true);
@@ -524,6 +539,7 @@ for (const rate of [20, 10]) {
     assert.equal(rig.bot.uses, 1);
     assert.equal(priced, pricedAtArrival, "no dig is priced for the step");
     assert.equal(recoveries, 0, "the caller's calculation-failure recovery is not asked for the step");
+    assert.equal(outcome.evidence.steppedOut, undefined, "no step was walked: the search found no plan");
   });
 }
 

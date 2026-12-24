@@ -88,6 +88,8 @@ export interface NavigationEvidence {
   readonly unrestoredPassages: readonly UnrestoredPassage[];
   /** How many doors an earlier run left open that this run closed before its first step or its own route. */
   readonly inheritedClosed?: number;
+  /** Set when the one-step walk out of a doorway this run opened completed (`doorway-step-out.ts`); absent otherwise. */
+  readonly steppedOut?: true;
   readonly cleanup: {
     readonly listeners: number;
     readonly controls: number;

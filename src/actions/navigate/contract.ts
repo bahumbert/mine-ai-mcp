@@ -207,6 +207,14 @@ export const navigationEvidenceSchema = z.strictObject({
     .array(z.strictObject({ heldBy: z.string(), regionId: z.number().int().nullable(), owner: z.string(), peer: z.boolean() }))
     .optional()
     .describe("The protected regions not its own that shut the bot in and that it dug or built through, for one leg, to leave them (peer: stored by another bot; regionId null for a peer's region, its id belongs to another file); absent when none."),
+  steppedOut: z
+    .literal(true)
+    .optional()
+    .describe("The walk stepped on beyond a doorway it had opened, from clear footing; openDoorways says whether the close is still owed. Absent when it did not."),
+  held: z
+    .literal(true)
+    .optional()
+    .describe("Some route of the action was held: its search stayed within five blocks of its start, so the bot stood where it was; absent when no route was."),
 });
 
 export const navigateResultSchema = actionResultSchema({

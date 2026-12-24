@@ -49,7 +49,9 @@ export type NavigationResult =
   | { readonly status: "completed"; readonly elapsedMs: number; readonly escapeRelaxed?: readonly string[];
       readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"]; readonly farmlandLanding?: BlockPosition;
       /** The doorways the arrival left open that a later run can still shut, each with why; absent when none. */
-      readonly openDoorways?: string }
+      readonly openDoorways?: string;
+      /** Set when the walk stepped on beyond a doorway it had opened (`steppedOut` of the run's evidence); `openDoorways` says whether the close is still owed. */
+      readonly steppedOut?: true }
   | {
       readonly status: "stopped";
       readonly reason: string;
@@ -253,7 +255,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
   if (outcome.kind === "completed") {
     // A doorway whose cell another block took is never shut by a later run, so it is not one the arrival leaves to shut.
     const openDoorways = doorwayText(outcome.evidence.unrestoredPassages.filter((passage) => !passage.gone));
-    return { status: "completed", elapsedMs, ...escapeEvidence, ...(openDoorways && { openDoorways }) };
+    return { status: "completed", elapsedMs, ...escapeEvidence, ...(openDoorways && { openDoorways }), ...(outcome.evidence.steppedOut && { steppedOut: true as const }) };
   }
   const failedBreak = failedBreakOf(outcome);
   return {

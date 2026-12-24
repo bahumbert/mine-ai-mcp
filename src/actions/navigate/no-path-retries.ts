@@ -7,12 +7,12 @@
  * with them refused. Once per leg of the call; the result says what was opened.
  */
 import type { Bot } from "mineflayer";
-import { outsideRegionsGoal, type Goal, type MovementPolicy, type NavigationResult } from "../../navigation/index.js";
+import { outsideRegionsGoal, type Goal, type MovementPolicy, type Navigate, type NavigationResult } from "../../navigation/index.js";
 import type { MineflayerMovementPolicyOptions } from "../../navigation/mineflayer/movement-policy.js";
 import { openRegionKey } from "../../navigation/mineflayer/movement-policy.js";
 import { navigationFeet } from "../../navigation/world/block-geometry.js";
 import { protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
-import { describeOpenedRegion, navigateOutcomes, type NavigateRequest, type OpenedRegion } from "./contract.js";
+import { describeOpenedRegion, navigateOutcomes, type NavigateRequest, type NavigateResult, type OpenedRegion } from "./contract.js";
 import type { ScaffoldFallback } from "../../navigation/mineflayer/movement-policy-options.js";
 import { keptScaffoldOption, logsStepFor, scaffoldFallbackFor } from "./keep-items.js";
 
@@ -37,6 +37,22 @@ const openedByCall = new WeakMap<AbortSignal, readonly OpenedRegion[]>();
  */
 export function regionsOpenedBy(lifetime: AbortSignal): readonly OpenedRegion[] {
   return openedByCall.get(lifetime) ?? [];
+}
+
+const heldByCall = new WeakSet<AbortSignal>();
+
+/** `navigate` noting the held routes of one navigate call (by its lifetime): every route of its legs, a swim to land included. */
+export function recordingHeldRoutes(navigate: Navigate, lifetime: AbortSignal): Navigate {
+  return async (options) => {
+    const route = await navigate(options);
+    if (route.status === "stopped" && route.held === true) heldByCall.add(lifetime);
+    return route;
+  };
+}
+
+/** The call's result with `held` when one of its routes was held, whichever leg or stop it came from (as `regionsOpenedBy`). */
+export function withHeldMark(result: NavigateResult, lifetime: AbortSignal): NavigateResult {
+  return heldByCall.has(lifetime) ? { ...result, navigation: { ...result.navigation, held: true as const } } : result;
 }
 
 /**

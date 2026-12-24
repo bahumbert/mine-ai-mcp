@@ -8,7 +8,7 @@
  */
 import { CHANGE_COUNTER, type Counters } from "./run-counters.js";
 import { OpenedPassages } from "../execution/opened-passages.js";
-import { DoorwayStepOut } from "./doorway-step-out.js";
+import { DoorwayStepOut, stepOutCompleted } from "./doorway-step-out.js";
 import { RouteProgress } from "./route-progress.js";
 import { RouteExecutor, type StepDecision } from "../execution/route-executor.js";
 import type { PlanningNode } from "../goals/goal.js";
@@ -497,7 +497,7 @@ export class NavigationRun {
     const planning = await this.#planFromHere(goal, node, reason);
     if (planning.kind === "plan" && this.#stepOut.walks(planning.plan)) {
       const execution = await this.#executePlan(planning.plannedGoal, planning.plan);
-      if (execution.kind === "outcome" && execution.outcome.kind === "completed") return execution.outcome;
+      if (execution.kind === "outcome" && execution.outcome.kind === "completed") return stepOutCompleted(execution.outcome, this.#observedNode(this.context.bot.observe()).feet, planning.plan.steps[0]!.to);
     }
     this.#stepOut.end();
     return this.#arrivedHere() ? { kind: "completed", evidence: this.#evidence() } : null;

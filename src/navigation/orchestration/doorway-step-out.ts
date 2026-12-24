@@ -6,6 +6,17 @@ import type { MovementPolicy } from "../movements/policy.js";
 import { standsOnDryGround } from "../world/block-geometry.js";
 import { samePosition, type BlockPosition, type NavigationObservation, type WorldView } from "../world/world.js";
 import type { ActiveGoal } from "./search-answers.js";
+import type { NavigationOutcome } from "./outcome.js";
+
+/**
+ * A completed outcome of a walk that was the step out, marked `steppedOut` in its evidence (kept by every wrapper it passes).
+ * Only when the bot stands on the step's arrival cell (`target`) at its end: a walk cut short in the doorway, or ended by an
+ * abort that the goal met there, did not step out and keeps the outcome as it is.
+ */
+export function stepOutCompleted(outcome: NavigationOutcome & { readonly kind: "completed" }, feet: BlockPosition, target: BlockPosition): NavigationOutcome {
+  if (!samePosition(feet, target)) return outcome;
+  return { kind: "completed", evidence: { ...outcome.evidence, steppedOut: true } };
+}
 
 /** Whether the feet block is a loaded openable one: a door or gate the step must not end in. */
 function isOpenable(world: WorldView, feet: BlockPosition): boolean {

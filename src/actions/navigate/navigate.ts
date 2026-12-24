@@ -23,7 +23,7 @@ import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
 import { hasItemFamily } from "../../world/item-families.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
-import { regionsOpenedBy, requestMovementOptions, retryAfterNoPath, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
+import { recordingHeldRoutes, regionsOpenedBy, requestMovementOptions, retryAfterNoPath, withHeldMark, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeRefusedDrop } from "./describe-escape.js";
@@ -124,7 +124,7 @@ export async function navigate(
 ): Promise<NavigateResult> {
   const lifetime = new AbortController();
   try {
-    return settleToolsLost(bot, await beginNavigate(bot, request, dependencies, lifetime.signal)(context), toolLossObservers.get(lifetime.signal) ?? null);
+    return settleToolsLost(bot, withHeldMark(await beginNavigate(bot, request, dependencies, lifetime.signal)(context), lifetime.signal), toolLossObservers.get(lifetime.signal) ?? null);
   } finally {
     lifetime.abort("Navigation request settled.");
   }
@@ -203,7 +203,7 @@ function startLeg(
   const leg: NavigateLeg = {
     bot,
     request,
-    dependencies: { ...dependencies, navigate: recordingFarmlandLandings(dependencies.navigate, lifetime) },
+    dependencies: { ...dependencies, navigate: recordingFarmlandLandings(recordingHeldRoutes(dependencies.navigate, lifetime), lifetime) },
     lifetime,
     crossings: options.crossings ?? 0,
     climbed: options.climbed ?? false,
@@ -639,7 +639,7 @@ export function createNavigateAction(
     parse: parseNavigateRequest,
     begin: (request, lifetime, observe) => {
       const run = beginNavigate(bot, request, { ...dependencies, events: navigation }, lifetime, { observe });
-      return async (context) => settleToolsLost(bot, await run(context), toolLossObservers.get(lifetime) ?? null);
+      return async (context) => settleToolsLost(bot, withHeldMark(await run(context), lifetime), toolLossObservers.get(lifetime) ?? null);
     },
   });
 }

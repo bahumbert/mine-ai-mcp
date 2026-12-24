@@ -8,6 +8,7 @@ export function noteRouteEvidence(evidence: NavigationEvidence, route: Navigatio
   if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
   if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
   if (route.status === "completed" && route.openDoorways) evidence.openDoorways = route.openDoorways;
+  if (route.status === "completed" && route.steppedOut) evidence.steppedOut = true;
 }
 
 /** The navigate result's lines for what the route set aside, dropped, and left open. */

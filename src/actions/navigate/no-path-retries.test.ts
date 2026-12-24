@@ -4,7 +4,7 @@ import type { Bot } from "mineflayer";
 import type { createMovements, NavigationResult } from "../../navigation/index.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
-import { parseNavigateRequest } from "./contract.js";
+import { navigateResultSchema, parseNavigateRequest } from "./contract.js";
 import { formatNavigateResult, navigate, type NavigateDependencies } from "./navigate.js";
 
 /** Tom's region of the room around the start cell (0, 64, 0): x and z -1 to 1, y 64 to 66, built for "Someone". */
@@ -131,6 +131,62 @@ test("the opened regions stay on the result when the call goes on through a furt
   assert.equal(calls.length, 6, "asked, leg A, leg B, asked (stalled), climb, the way on");
   assert.deepEqual(result.navigation.regionsOpened, [{ heldBy: "Tom", regionId: null, owner: "Someone", peer: true }]);
   assert.match(formatNavigateResult(result), /Shut in: opened Tom's protected area/);
+});
+
+test("a route that stepped out marks the navigate evidence, and the text it reads is the same without the mark", async () => {
+  const { run } = shutIn([], (_call, bot) => {
+    bot.entity.position.set(9.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 5, steppedOut: true };
+  });
+  const result = await run();
+  assert.equal(result.status, "succeeded", errorOf(result));
+  assert.equal(navigateResultSchema.parse(result).navigation.steppedOut, true, "the schema keeps the mark");
+  assert.equal(result.navigation.steppedOut, true);
+  const plain = { ...result, navigation: { ...result.navigation, steppedOut: undefined } };
+  assert.equal(formatNavigateResult(result), formatNavigateResult(plain), "no text shows the mark");
+});
+
+/** Deep under the target (y 40 under y 64): the asked route after leg B stalls, a climb out follows, then the way on (`climbOutFirst`). */
+function climbAfterStall(stall: NavigationResult) {
+  const deepRoom: ProtectedRegion = { ...room, min: { x: -1, y: 40, z: -1 }, max: { x: 1, y: 42, z: 1 } };
+  return shutIn([deepRoom], (_call, bot, index) => {
+    if (index < 2) return NO_PATH;
+    if (index === 3) return stall;
+    const ends = { 2: [2.5, 40], 4: [2.5, 64], 5: [9.5, 64] } as Record<number, [number, number]>; // out of the room, up the column, on
+    bot.entity.position.set(ends[index]![0], ends[index]![1], 0.5);
+    return { status: "completed", elapsedMs: 5 };
+  }, { startY: 40 });
+}
+
+test("the call's held mark follows the stop through the climb after it, and the schema keeps it; a stop that is not held leaves it off", async () => {
+  for (const held of [true, undefined] as const) {
+    const { calls, run } = climbAfterStall({ status: "stopped", reason: "stalled", elapsedMs: 1, ...(held && { held, calculationFailed: true }) });
+    const result = await run();
+    assert.equal(result.status, "succeeded", errorOf(result));
+    assert.equal(calls.length, 6, "asked, leg A, leg B, asked (stalled), climb, the way on");
+    assert.equal(navigateResultSchema.parse(result).navigation.held, held, "the schema keeps the mark");
+    assert.equal(result.navigation.held, held, "the call's held mark outlives the route that set it");
+  }
+});
+
+test("a held route of a climb that fails still marks the call's result held", async () => {
+  const { run } = shutIn([], (_call, _bot, index) => (index === 0 ? { status: "stopped", reason: "stalled", elapsedMs: 1 } : HELD_NO_PATH), { startY: 40 });
+  const result = await run();
+  assert.equal(result.status, "failed");
+  assert.equal(result.navigation.held, true, "the failed further leg keeps the call's held mark");
+});
+
+test("a held no-path that the logs attempt replaces keeps held on the call's result", async () => {
+  const { calls, run } = shutIn([], (_call, bot, index) => {
+    if (index === 0) return HELD_NO_PATH;
+    bot.entity.position.set(9.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 5 };
+  }, { carried: LOGS });
+  const result = await run();
+  assert.equal(result.status, "succeeded", errorOf(result));
+  assert.deepEqual(scaffoldOf(calls), [undefined, "with_logs"]);
+  assert.equal(result.navigation.held, true, "the held route the retry replaced still marks the call");
+  assert.doesNotMatch(formatNavigateResult(result), /held/u, "no text says held");
 });
 
 // The merge with main's #20 (2026-12-14): a lost tool no longer stops the route; `settleToolsLost` reports it once the
