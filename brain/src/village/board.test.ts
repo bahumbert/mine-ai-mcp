@@ -767,3 +767,58 @@ test("a need's post, take, decline and end are each journalled once, with the ne
   assert.deepEqual(journal.filter((event) => event.event === "need_over").map((event) => event.why), ["cancelled", "declined"]);
   assert.deepEqual(journal.map((event) => event.id), ["need-1", "need-1", "need-1", "need-2", "need-2", "need-2"]);
 });
+
+const overworld = "minecraft:overworld";
+
+test("an overlapping claim by another bot is refused with the holder, and records none of its columns", () => {
+  const { b } = board();
+  b.claimColumns(overworld, [{ x: 1, z: 2 }], "Finn");
+  assert.deepEqual(b.claimColumns(overworld, [{ x: 5, z: 5 }, { x: 1, z: 2 }], "Ayla"), { holder: "Finn" });
+  assert.deepEqual(b.heldColumns(overworld), [{ x: 1, z: 2, by: "Finn" }], "the refused claim holds nothing, not even (5,5)");
+});
+
+test("disjoint claims by two bots are both held", () => {
+  const { b } = board();
+  assert.deepEqual(b.claimColumns(overworld, [{ x: 1, z: 2 }], "Finn"), { ok: true });
+  assert.deepEqual(b.claimColumns(overworld, [{ x: 3, z: 4 }], "Ayla"), { ok: true });
+  assert.deepEqual(b.heldColumns(overworld), [{ x: 1, z: 2, by: "Finn" }, { x: 3, z: 4, by: "Ayla" }]);
+});
+
+test("the holder's own repeat claim is ok, and each column is held once", () => {
+  const { b } = board();
+  b.claimColumns(overworld, [{ x: 1, z: 2 }, { x: 1, z: 3 }], "Finn");
+  assert.deepEqual(b.claimColumns(overworld, [{ x: 1, z: 2 }, { x: 4, z: 4 }], "finn"), { ok: true }, "the holder's name is compared without case");
+  assert.deepEqual(b.heldColumns(overworld), [{ x: 1, z: 2, by: "Finn" }, { x: 1, z: 3, by: "Finn" }, { x: 4, z: 4, by: "Finn" }]);
+  assert.deepEqual(b.heldColumns(overworld).map(({ x, z }) => [x, z]), [[1, 2], [1, 3], [4, 4]], "each column is held once, in claim order");
+});
+
+test("a release by a bot that holds nothing frees no column; the holder's release frees its own", () => {
+  const { b } = board();
+  b.claimColumns(overworld, [{ x: 1, z: 2 }], "Finn");
+  b.releaseColumns("Ayla");
+  assert.deepEqual(b.heldColumns(overworld), [{ x: 1, z: 2, by: "Finn" }], "Ayla cannot release Finn's column");
+  assert.deepEqual(b.claimColumns(overworld, [{ x: 1, z: 2 }], "Ayla"), { holder: "Finn" });
+  b.releaseColumns("FINN");
+  assert.deepEqual(b.heldColumns(overworld), []);
+  assert.deepEqual(b.claimColumns(overworld, [{ x: 1, z: 2 }], "Ayla"), { ok: true }, "a released column can be claimed");
+});
+
+test("a bot that leaves the board loses its claims", () => {
+  const { b } = board();
+  b.join("Finn", peer());
+  b.join("Ayla", peer());
+  b.claimColumns(overworld, [{ x: 1, z: 2 }], "Finn");
+  b.leave("Finn");
+  assert.deepEqual(b.heldColumns(overworld), []);
+  assert.deepEqual(b.claimColumns(overworld, [{ x: 1, z: 2 }], "Ayla"), { ok: true });
+});
+
+test("the same column in another dimension is not held, and the dimension's prefix does not matter", () => {
+  const { b } = board();
+  b.claimColumns(overworld, [{ x: 1, z: 2 }], "Finn");
+  assert.deepEqual(b.claimColumns("minecraft:the_nether", [{ x: 1, z: 2 }], "Ayla"), { ok: true });
+  assert.deepEqual(b.heldColumns(overworld), [{ x: 1, z: 2, by: "Finn" }]);
+  assert.deepEqual(b.heldColumns("minecraft:the_nether"), [{ x: 1, z: 2, by: "Ayla" }]);
+  assert.deepEqual(b.heldColumns("overworld"), [{ x: 1, z: 2, by: "Finn" }], "the prefix is not part of the dimension");
+  assert.deepEqual(b.claimColumns("overworld", [{ x: 1, z: 2 }], "Theo"), { holder: "Finn" }, "overworld and minecraft:overworld are one dimension");
+});

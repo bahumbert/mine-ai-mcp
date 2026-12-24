@@ -1,14 +1,22 @@
 // The village board (collaboration S1 and S2b, spec D4): the open moves between bots of this process, the land cards each
 // bot told the others, the needs posted for items of an activity, and the lapse of a move or a need nobody answers. One
 // board per brain process, beside the trade board; a restart loses its open moves, its needs and its cards (the village
-// rows and notes stay, spec D4 "restart").
+// rows and notes stay, spec D4 "restart"). The wall columns a bot claims (`claimColumns`) are in memory too: a restart frees them.
 import type { Activity } from "../activities.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { bareDimension } from "../land/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import { clockLapsed, countOf, covered, givenTotal, partGiven, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageOffer } from "./offer.ts";
 import type { NeedJournalEvent } from "./notes.ts";
+import { columnKey, type Column } from "./wall-line.ts";
+
+/** A wall column held by a bot, in one dimension (`claimColumns`). */
+export interface ColumnClaim extends Column {
+  readonly by: string;
+}
 
 export type VillageOutcome = "accepted" | "refused" | "cancelled" | "lapsed";
 export type Proposed = "posted" | "answer_theirs" | "not_best_friend";
@@ -46,6 +54,8 @@ export class VillageBoard {
   private readonly offers = new Map<string, VillageOffer>();
   private readonly cards = new Map<string, LandCard>();
   private readonly needs = new Map<string, Need>();
+  /** The wall columns a bot is building on, keyed by dimension and column (`claimColumns`). */
+  private readonly claims = new Map<string, { readonly dimension: string; readonly column: Column; readonly by: string }>();
   /** The latest end of each poster's need per activity: when, and whether it counts as lately ended (`endedLately`). */
   private readonly ends = new Map<string, { at: number; lately: boolean }>();
   private readonly startMs: number;
@@ -124,14 +134,47 @@ export class VillageBoard {
 
   /**
    * A bot leaves: each open move it is in ends (the other bot is told, as `end` does), the board forgets its peer, and each
-   * need it posted or takes ends at once (spec D4: "taker or poster leaves the game: over at once").
+   * need it posted or takes ends at once (spec D4: "taker or poster leaves the game: over at once"), and the wall columns
+   * it claimed are freed (`releaseColumns`).
    */
   leave(name: string): void {
     for (const offer of [...this.offers.values()]) {
       if (same(offer.proposer, name) || same(offer.partner, name)) this.end(offer.id, name, "cancelled");
     }
+    this.releaseColumns(name);
     this.peers.delete(key(name));
     this.lapse();
+  }
+
+  /**
+   * Holds the columns of a wall for `by` in `dimension`. Refused, with the holder's name, when a column is held by another
+   * bot; a refused claim holds none of its columns. A bot's repeat claim of its own columns is ok.
+   */
+  claimColumns(dimension: string, columns: readonly Column[], by: string): { ok: true } | { holder: string } {
+    for (const column of columns) {
+      const held = this.claims.get(claimKey(dimension, column));
+      if (held !== undefined && !same(held.by, by)) return { holder: held.by };
+    }
+    // The holder keeps the name it first claimed under: a repeat claim in another case stores nothing new.
+    const holder = columns.map((column) => this.claims.get(claimKey(dimension, column))?.by).find((name) => name !== undefined) ?? by;
+    for (const column of columns) this.claims.set(claimKey(dimension, column), { dimension, column, by: holder });
+    return { ok: true };
+  }
+
+  /** Frees every column `by` holds; the columns of other bots stay held. */
+  releaseColumns(by: string): void {
+    for (const [mapKey, claim] of this.claims) {
+      if (same(claim.by, by)) this.claims.delete(mapKey);
+    }
+  }
+
+  /** The columns held in `dimension`, each with its holder. */
+  heldColumns(dimension: string): ColumnClaim[] {
+    const held: ColumnClaim[] = [];
+    for (const claim of this.claims.values()) {
+      if (sameDimension(claim.dimension, dimension)) held.push({ x: claim.column.x, z: claim.column.z, by: claim.by });
+    }
+    return held;
   }
 
   /** The owner's card, told to the reader: it is kept for that reader only. */
@@ -335,6 +378,10 @@ function same(a: string, b: string): boolean {
 
 function endKey(poster: string, activity: Activity): string {
   return `${key(poster)}\u0000${activity}`;
+}
+
+function claimKey(dimension: string, column: Column): string {
+  return `${bareDimension(dimension)}\u0000${columnKey(column)}`;
 }
 
 function cardKey(reader: string, owner: string): string {
