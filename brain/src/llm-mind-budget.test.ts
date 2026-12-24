@@ -349,26 +349,29 @@ test("the worst chat prompt with a pen line fits the chat room and keeps the lin
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
 });
 
-test("the worst chat prompt with an ask and a grant, 16-character names and 21-character items at two items, fits the chat room and keeps both lines whole", () => {
+test("the worst chat prompt with village facts, an offer, both chest lines and a need of two long items fits the chat room of 6000 with each of those lines whole (16-character names, 21-character items)", () => {
+  const speaker = "Ayla_the_builder";
   const twoItems = [{ item: "stripped_dark_oak_log", count: 64 }, { item: "stripped_dark_oak_log", count: 64 }];
+  const facts = villageFactsText(speaker, { home: "temporary", farms: 9, pens: 9 }, { home: "temporary", farms: 9, pens: 9 }, 99_999, "them");
+  const hint = acceptHint("enemy", speaker) ?? "";
   const base = chatWorst();
-  const input = { ...base, message: { ...base.message, username: "Player_sixteen_x" }, chest: { asked: { list: twoItems, held: twoItems }, lentOpen: { list: twoItems } } };
-  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
-  assert.ok(fitted.text.includes(chestLines(input.message.username, input.chest)), "both chest lines are not cut");
-  assert.match(fitted.text, /asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log; your chests hold 64 stripped_dark_oak_log, 64 stripped_dark_oak_log\./u, "the ask line is whole");
-  assert.match(fitted.text, /You lent "Player_sixteen_x" 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from your chests, not yet taken/u, "the grant line is whole");
-  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
-});
-
-test("the longest chat prompt with village facts, an open offer and the enemy hint fits the chat room", () => {
-  const proposer = "Ayla_the_builder";
-  const hint = acceptHint("enemy", proposer) ?? "";
-  const facts = villageFactsText(proposer, { home: "temporary", farms: 9, pens: 9 }, { home: "temporary", farms: 9, pens: 9 }, 99_999, "them");
-  const input = { ...chatWorst(), village: { facts, offered: true, proposer, mover: "them" as const, hint } };
+  const input: ChatInput = {
+    ...base,
+    message: { ...base.message, username: speaker },
+    village: { facts, offered: true, proposer: speaker, mover: "them", hint },
+    chest: { asked: { list: twoItems, held: twoItems }, lentOpen: { list: twoItems } },
+    need: { from: speaker, list: twoItems, work: "woodcutting", theirs: "dislikes", mine: "likes", held: 9 },
+  };
+  const line = `"${speaker}" asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log (woodcutting: they dislike it, you like it). You hold 9 such requests. Say in "help": "yes" or "no".`;
   const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, false, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
-  assert.ok(fitted.text.includes(`${openOfferLine(proposer, "them")}\n${hint}`), "the offer and its hint are not cut");
-  assert.ok(fitted.text.includes(facts), "the facts line is not cut");
+  assert.equal(PROMPT_BUDGET.chat, 6000);
+  assert.ok(fitted.text.includes(line), "the need line is whole");
+  assert.ok(fitted.text.includes(facts) && fitted.text.includes(`${openOfferLine(speaker, "them")}\n${hint}`), "the village facts, offer and hint are whole");
+  assert.ok(fitted.text.includes(chestLines(speaker, input.chest)), "both chest lines are whole");
+  assert.match(fitted.text, /asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log; your chests hold 64 stripped_dark_oak_log, 64 stripped_dark_oak_log\./u, "the chest ask line's wording");
+  assert.match(fitted.text, /You lent "Ayla_the_builder" 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from your chests, not yet taken/u, "the grant line's wording");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+  console.log(`chat worst with village, both chest lines and a need: ${fitted.estimated}/${room("chat")}, shrunk ${fitted.shrunk.join(", ") || "nothing"}`);
 });
 
 test("a chat with village state offers the village field, and the reply's decision comes back on the chat decision", async () => {

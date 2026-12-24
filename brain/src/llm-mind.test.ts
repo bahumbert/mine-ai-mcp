@@ -2296,3 +2296,30 @@ test("a line left alone still carries the owner's lend answer", async () => {
   const decision = await mind.chat({ ...chatInput("can I have some bread?", false), chest: askedChest }, signal);
   assert.deepEqual({ route: decision.route, lend: decision.lend }, { route: "ignore", lend: "yes" });
 });
+
+const askedNeed: ChatInput["need"] = { from: "Steve", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 0 };
+/** A need's whisper naming nobody, as the chat tier reads it when the need is shown. */
+const needWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "could someone fetch me some wood?", addressed: false }, need: askedNeed });
+
+test("a chat with a need shows its line in the user message only and the reply's help comes back on the decision; with no need shown the help is dropped", async () => {
+  const { chat, mind } = scriptedMind();
+  const reply = { spoken_to: "Ayla", route: "talk", say: "sure", help: "yes" };
+  chat.reply(reply, reply);
+  const { need: _need, ...bare } = needWhisper();
+  const asked = await mind.chat(needWhisper(), signal);
+  const unasked = await mind.chat(bare, signal);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /"Steve" asks you for 64 spruce_log \(woodcutting: they hate it, you love it\)\. You hold 0 such requests\. Say in "help": "yes" or "no"\./u);
+  assert.equal(chat.requests[0]?.[0]?.content, chat.requests[1]?.[0]?.content, "the need leaves the system prompt as it was");
+  assert.doesNotMatch(chat.requests[1]?.[1]?.content ?? "", /"help"/u);
+  assert.equal(asked.help, "yes");
+  assert.equal(unasked.help, undefined, "help is dropped with no need shown");
+});
+
+test("a help answer on a reply held as for someone else comes back on the held reading", async () => {
+  const { chat, mind } = scriptedMind();
+  const held = { spoken_to: ["Player3"], say: "On it.", route: "act", request: "fetch wood", starts_now: true, help: "no" };
+  chat.reply(held, held);
+  const input = needWhisper();
+  const decision = await mind.chat({ ...input, message: { ...input.message, message: "Ayla, can you fetch me some wood?", addressed: true } }, signal);
+  assert.deepEqual([decision.route, decision.to, decision.help], ["ignore", ["Player3"], "no"]);
+});

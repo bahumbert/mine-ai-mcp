@@ -11,7 +11,7 @@ import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { askFieldsInstructions, chestLines, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
-import { villageFactsLine, villageInstructions, villageOfferBlock } from "./village/prompts.ts";
+import { needLine, villageFactsLine, villageInstructions, villageOfferBlock } from "./village/prompts.ts";
 import { moveUsage, withMoveRoom } from "./village/move.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -589,6 +589,8 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("unread-lines", input.unreadLines === undefined || input.unreadLines <= 0 ? "" : unreadLinesNote(input.unreadLines, message.username)),
     fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
     fixed("village-offer", villageOfferBlock(input.village)),
+    // A member's need, by the message as the open offer is (spec 2026-12-23-collab-s2b-needs D5).
+    fixed("need", needLine(input.need)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
     // 2026-10-07).
     { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },

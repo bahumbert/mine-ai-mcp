@@ -14,7 +14,7 @@ import type { PenBill } from "./building/pen-parts.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
-import type { Persona } from "./persona.ts";
+import type { Feeling, Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
 import type { ItemCount } from "./relations/types.ts";
 import type { BotSnapshot, PlayerMessage, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
@@ -159,6 +159,8 @@ export interface ChatInput {
   readonly village?: { readonly facts: string; readonly offered: boolean; /** The proposer of the open offer, whose name its line shows. */ readonly proposer?: string; /** Who moves in the open offer, as the one asked sees it: "me" (it moves) or "them" (the proposer moves); its line needs it. */ readonly mover?: "me" | "them"; /** The id of the offer shown, so an answer closes only that one. */ readonly seenOfferId?: string; /** The feeling line under the open-offer line (`acceptHint`); absent when neutral. */ readonly hint?: string };
   /** The speaker's chest ask to this bot and the grant open to it (spec 2026-12-23-collab-s2a-chests D4): `asked` when an ask is pending (what it asks, what this bot's chests hold of it), `lentOpen` when a grant is open (what is left of it). Absent when neither. */
   readonly chest?: { readonly asked?: { readonly list: readonly ItemCount[]; readonly held: readonly ItemCount[] }; readonly lentOpen?: { readonly list: readonly ItemCount[] } };
+  /** A need the speaker asks of this character and nobody has taken (spec 2026-12-23-collab-s2b-needs D5): who asks, the items, their activity, how the asker (`theirs`) and this character (`mine`) feel about it, and the needs it already holds. Present only then: its line asks for "help". */
+  readonly need?: { readonly from: string; readonly list: readonly ItemCount[]; readonly work: Activity; readonly theirs: Feeling | "neutral"; readonly mine: Feeling | "neutral"; readonly held: number };
 }
 
 /** The chat tier's village decision on a line: propose a move beside the other, accept or refuse an open offer, or cancel one; `mover` names who moves. */
@@ -208,6 +210,8 @@ export interface ChatDecision {
   readonly village?: VillageDecision;
   /** The owner's answer on the speaker's chest: "yes" or "no" to an ask shown, "stop" to take an open grant back; only read when `ChatInput.chest` shows it. */
   readonly lend?: "yes" | "no" | "stop";
+  /** The answer to the speaker's need; only read when `ChatInput.need` shows it. */
+  readonly help?: "yes" | "no";
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */

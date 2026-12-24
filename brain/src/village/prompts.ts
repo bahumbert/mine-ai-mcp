@@ -1,7 +1,10 @@
 // The village lines of the chat tier (collaboration S1, spec D4-D5): the open offer and the feeling about it, the facts
-// line, the reply field `village` and its instructions. The code states facts and reads the field; the model answers.
+// line, the reply field `village` and its instructions; and a member's need (collaboration S2b, spec D5) with the reply
+// field `help`. The code states facts and reads the fields; the model answers.
 import { z } from "zod";
 import type { ChatDecision, ChatInput, VillageDecision } from "../mind.ts";
+import { quotedSignText } from "../prompt-parts.ts";
+import { sideText } from "../relations/items.ts";
 import { bandWords } from "../relations/record.ts";
 import type { Band } from "../relations/types.ts";
 
@@ -64,6 +67,26 @@ export function villageReplyFields(input: Pick<ChatInput, "village">, reply: { r
   if (input.village === undefined) return {};
   const village = parseVillage(reply.village);
   return village === null ? {} : { village };
+}
+
+/** A feeling about the work as `who` has it ("they hate it", "you love it"); null when neutral: nothing to say. */
+function feelingWords(who: "they" | "you", feeling: NonNullable<ChatInput["need"]>["mine"]): string | null {
+  return feeling === "neutral" ? null : `${who} ${feeling.slice(0, -1)} it`;
+}
+
+/** The line of a member's need (spec S2b D5): who asks, what, the work and how both feel about it, the needs already held, and the "help" answer; "" when none is shown. */
+export function needLine(need: ChatInput["need"]): string {
+  if (need === undefined) return "";
+  const feelings = [feelingWords("they", need.theirs), feelingWords("you", need.mine)].filter((words) => words !== null).join(", ");
+  const work = `${need.work}${feelings === "" ? "" : `: ${feelings}`}`;
+  const asks = `${quotedSignText(need.from)} asks you for ${sideText(need.list)} (${work}).`;
+  return `${asks} You hold ${need.held} such request${need.held === 1 ? "" : "s"}. Say in "help": "yes" or "no".`;
+}
+
+/** The answer to a need, "yes" or "no", read only when the chat input shows one (as `villageReplyFields`); anything else is no answer. */
+export function helpReplyFields(input: Pick<ChatInput, "need">, reply: { readonly help?: unknown }): Pick<ChatDecision, "help"> {
+  if (input.need === undefined) return {};
+  return reply.help === "yes" || reply.help === "no" ? { help: reply.help } : {};
 }
 
 /** The agreement's facts line, as the controller wrote it; none when the village field is absent or has no facts. */
