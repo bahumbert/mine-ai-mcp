@@ -34,11 +34,12 @@ import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../world/block-visibility.js";
 import { familyIndexOf } from "../../world/item-families.js";
-import { isAir, placeBlock } from "../../world/index.js";
+import { isAir, placeBlock, type BlockPlacement } from "../../world/index.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
-import { describeProtectedRegion, protectedRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
+import { describeProtectedRegion, protectedRegionAt, readProtectedRegions, readWallCell, type ProtectedRegion } from "../../world/protected-regions.js";
+import { scanSigns } from "../../world/claim-provider.js";
 import { ownKeepRegion, regionKeep } from "./keep-region.js";
 import {
   buildStructureAnnotations,
@@ -87,6 +88,8 @@ export function productionPhysics(
   const ownBlockCells = new Set(request.cells.filter((cell) => cell.blockName !== DIG_CLEAR_BLOCK).map((cell) => packKey(cell.x, cell.y, cell.z)));
   // Blocks the caller keeps for a later stage, by count: a spare above it may still bridge.
   const reserved = request.reserveItems && { reservedScaffoldCounts: request.reserveItems };
+  // A village wall's cells, which alone pass a member's plot edge; absent for any other build.
+  const wallCells = request.villageWall ? new Set(request.cells.map((cell) => packKey(cell.x, cell.y, cell.z))) : undefined;
   return {
     // What the structure is made of must not be spent building scaffold to reach it.
     movements: (protectedCells) =>
@@ -97,6 +100,7 @@ export function productionPhysics(
         // The build is the deliberate edit of its own house: pillaring up to a roof needs scaffold inside it.
         ignoreRegionsOwnedBy: bot.username,
         protectedScaffoldNames: [...structureBlockNames(request)],
+        ...(wallCells && { villageWallCells: wallCells }),
         ...reserved,
       }),
     // The refill pass digs nothing and never reopens the bot's own regions, so it cannot make a hole to fill.
@@ -120,8 +124,14 @@ export function productionPhysics(
       const eye = { x: standing.x, y: standing.y + STANDING_EYE_HEIGHT, z: standing.z };
       return visibleBlockAim(bot.world, eye, target, DIG_REACH, observeMineflayerBlock(block).collisionShapes) !== null;
     },
-    place: (placement) => placeBlock(bot, placement),
+    place: (placement) => placeBlock(bot, asWallPlacement(placement, wallCells)),
   };
+}
+
+/** The placement marked as a village wall cell's when every cell it fills is one the build names (`wallCells`). */
+function asWallPlacement(placement: BlockPlacement, wallCells: ReadonlySet<number> | undefined): BlockPlacement {
+  const named = wallCells !== undefined && placement.expectedCells.every(({ x, y, z }) => wallCells.has(packKey(x, y, z)));
+  return named ? { ...placement, villageWall: true } : placement;
 }
 
 /** The physics with every placement it confirms also remembered when the block is a container the bot just put down. */
@@ -383,8 +393,9 @@ function requestRefusal(run: BuildRun): BuildStructureResult | null {
   }
   // Someone else's protected build is not this bot's to change, whoever asked (ADR-012).
   const regions = readProtectedRegions(bot);
+  const wallCell = request.villageWall ? readWallCell(bot) : undefined;
   const foreign = request.cells.flatMap((cell) => {
-    const region = protectedRegionAt(regions, dimension, cell.x, cell.y, cell.z, bot.username);
+    const region = protectedRegionAt(regions, dimension, cell.x, cell.y, cell.z, bot.username, wallCell);
     return region === null ? [] : [region];
   });
   if (foreign[0] !== undefined) {
@@ -465,7 +476,11 @@ export function beginBuildStructure(
     checkpoint: { phase: "building", correct: correct(), requested: request.cells.length, remaining: request.cells.length - correct(), placed: run.progress.placed },
     completion: { kind: "current", observed: correct() === request.cells.length, owes: "All requested cells currently contain their specified blocks." },
   }));
-  return async (context) => requestRefusal(run) ?? buildAttempt(run, context);
+  return async (context) => {
+    // A house is private: the signs in sight are read before a wall cell is judged.
+    if (request.villageWall) await scanSigns(bot);
+    return requestRefusal(run) ?? buildAttempt(run, context);
+  };
 }
 
 export async function buildStructure(

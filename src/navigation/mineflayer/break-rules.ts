@@ -172,6 +172,9 @@ export function createBreakRules(
   regionRefusal: RegionRefusal,
 ) {
   const { stateBreak, refusedAtCell, unloaded, prohibited } = createStateBreaks(bot, options, protectedNames);
+  /** The region or sealed pit refusing a break here; a build's village wall cell passes a member's plot edge. */
+  const refusedByPlace = ({ x, y, z }: BlockPosition): PolicyDecision | null =>
+    regionRefusal(x, y, z, options.villageWallCells?.has(packKey(x, y, z))) ?? sealedPitRefusal(bot, x, y, z);
   return {
     priceBreak: (observation: BlockObservation): BreakEvaluation =>
       observation.kind === "unloaded" ? unloaded : stateBreak(observation),
@@ -180,7 +183,7 @@ export function createBreakRules(
       if (refusedAtCell(observation, position)) return prohibited.decision;
       const owned = guardedBreak(bot, position);
       if (owned !== null) return { kind: "prohibited", reason: owned };
-      const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
+      const refused = refusedByPlace(position);
       if (refused !== null) return refused;
       if (liquidAt(world, position.x, position.y + 1, position.z) !== null) return UNDER_WATER;
       return opensIntoLiquid(world, position.x, position.y, position.z) ? OPENS_INTO_LIQUID : ALLOWED_STEP;
@@ -195,7 +198,7 @@ export function createBreakRules(
       if (refusedAtCell(observation, position)) return prohibited;
       const owned = guardedBreak(bot, position);
       if (owned !== null) return { decision: { kind: "prohibited", reason: owned }, tool: verdict.tool };
-      const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
+      const refused = refusedByPlace(position);
       if (refused !== null) return { decision: refused, tool: verdict.tool };
       if (verdict.decision.kind === "prohibited" && verdict.decision.cause === "unharvestable") return verdict;
       if (liquidAt(world, position.x, position.y + 1, position.z) !== null) return { decision: UNDER_WATER, tool: verdict.tool };

@@ -4,6 +4,7 @@
  * per-bot provider, like the navigation policy, so every route, collect and automatic response obeys the same list.
  */
 import type { Bot } from "mineflayer";
+import { readSignClaims } from "./claim-provider.js";
 import { sameOwner, type PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 
@@ -179,9 +180,39 @@ export const regionHolds = (region: ProtectedRegion, x: number, y: number, z: nu
 };
 
 /**
+ * A cell a build names as part of a village wall (`village_wall`): another member's village plot does not refuse it on the
+ * plot's outer columns, except in a column of `houses` (a member's house is private, owner 2026-12-23).
+ */
+export interface WallCell {
+  readonly houses: readonly Pick<ProtectedRegion, "min" | "max">[];
+}
+
+/** What a wall cell keeps out of as the bot knows it now: the boxes of others' `structure` sign claims in this dimension. */
+export function readWallCell(bot: Bot): WallCell {
+  const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
+  return { houses: claims.filter((claim) => claim.kind === "structure" && !claim.own) };
+}
+
+/**
+ * Whether the row is a village plot this bot stored for a member and the cell lies on its outer columns, where the
+ * village wall stands. A village row with no plot is a house box.
+ */
+export function onVillageRing(region: Pick<ProtectedRegion, "village" | "plot" | "peer" | "min" | "max">, cell: Pick<BlockCorner, "x" | "z">): boolean {
+  const { min, max } = region;
+  return region.village === true && region.plot !== undefined && !region.peer
+    && (cell.x === min.x || cell.x === max.x || cell.z === min.z || cell.z === max.z);
+}
+
+/** Whether a wall cell passes this row at the cell's column; false for a cell that is no wall cell. */
+function opensToWall(region: ProtectedRegion, x: number, z: number, wallCell: WallCell | undefined): boolean {
+  return wallCell !== undefined && onVillageRing(region, { x, z })
+    && !wallCell.houses.some(({ min, max }) => x >= min.x && x <= max.x && z >= min.z && z <= max.z);
+}
+
+/**
  * The first region of this dimension holding the cell, in array order, skipping the regions of `exemptOwner` that this
- * bot stored itself. Above `REGION_INDEX_THRESHOLD` regions a per-array chunk-column index answers it (the same region
- * as the linear walk).
+ * bot stored itself and, for a `wallCell`, a village plot's outer columns. Above `REGION_INDEX_THRESHOLD` regions a
+ * per-array chunk-column index answers it (the same region as the linear walk).
  */
 export function protectedRegionAt(
   regions: readonly ProtectedRegion[],
@@ -190,8 +221,9 @@ export function protectedRegionAt(
   y: number,
   z: number,
   exemptOwner?: string,
+  wallCell?: WallCell,
 ): ProtectedRegion | null {
-  return firstRegionAt(regions, dimension, x, y, z, (region) => exempt(region, exemptOwner));
+  return firstRegionAt(regions, dimension, x, y, z, (region) => exempt(region, exemptOwner) || opensToWall(region, x, z, wallCell));
 }
 
 /** The first region of this dimension holding the cell that `skip` does not skip: the one walk behind every reader. */
@@ -253,11 +285,11 @@ export function describeProtectedRegion(region: DescribedRegion): string {
 
 /**
  * A region of someone else holding the cell, or null; the bot's own regions never refuse, nor a village farm plot
- * (`isCommunity`). Read at each call.
+ * (`isCommunity`), nor for a `wallCell` a village plot's outer columns. Read at each call.
  */
-export function foreignRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
+export function foreignRegionAt(bot: Bot, cell: BlockCorner, wallCell?: WallCell): ProtectedRegion | null {
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => exempt(region, bot.username) || isCommunity(region));
+    (region) => exempt(region, bot.username) || isCommunity(region) || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */
@@ -287,7 +319,8 @@ export function blockingRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion |
 
 /**
  * The region that refuses a route's dig or placement at the cell: the first not owned by `exemptOwner`. With
- * `openOwnPlots` and no owner exempt, the first that blocks the bot (`blockingRegionAt`: its own plots do not).
+ * `openOwnPlots` and no owner exempt, the first that blocks the bot (`blockingRegionAt`: its own plots do not). A
+ * `wallCell` also passes a village plot's outer columns.
  */
 export function routeRefusingRegion(
   bot: Bot,
@@ -295,9 +328,11 @@ export function routeRefusingRegion(
   cell: BlockCorner,
   exemptOwner: string | undefined,
   openOwnPlots: boolean | undefined,
+  wallCell?: WallCell,
 ): ProtectedRegion | null {
   return firstRegionAt(regions, bot.game.dimension, cell.x, cell.y, cell.z, (region) =>
-    openOwnPlots && exemptOwner === undefined ? isOwnPlot(region, bot.username) : exempt(region, exemptOwner));
+    (openOwnPlots && exemptOwner === undefined ? isOwnPlot(region, bot.username) : exempt(region, exemptOwner))
+    || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** The bot's own home plot holding the cell, or null. */
@@ -317,9 +352,9 @@ export function regionRefusalText(region: ProtectedRegion): string {
  * change (outside every region, in the bot's own, or in a village farm plot). The one wording every world change outside navigation's routes
  * uses (plan 2026-11-07-p4-06a-threat T5b), so a model reads the same words wherever the change was refused.
  */
-export function regionChangeRefusal(bot: Bot, cell: BlockCorner, change: "dig" | "placement"): string | null {
+export function regionChangeRefusal(bot: Bot, cell: BlockCorner, change: "dig" | "placement", wallCell?: WallCell): string | null {
   if (change === "dig" && isRecordedLifeSavingBlock(bot, cell)) return null;
-  const region = foreignRegionAt(bot, cell);
+  const region = foreignRegionAt(bot, cell, wallCell);
   if (region === null) return null;
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) is ${regionRefusalText(region)}`;
   return change === "dig"

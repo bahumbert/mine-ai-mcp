@@ -12,7 +12,7 @@ import { HOLE_LEFT_REASONS } from "../../navigation/processes/building/build-end
 export { DIG_CLEAR_BLOCK } from "./dig-clear.js";
 export const BUILD_STRUCTURE = "build_structure" as const;
 export const BUILD_STRUCTURE_DESCRIPTION =
-  "Build a structure given as cells, each an absolute x, y, z and a carried block name, or air for a cell to dig clear, or as a nether portal frame using 10 obsidian and 4 cobblestone corner supports at an interior corner with its interior kept clear. Places every cell it can reach from where the bot stands, walks within reach of the rest lowest first, never builds itself in, and reports what was placed, dug, and short, and why each cell still wrong was left: holding another block, nothing to place against, its block not carried, would seal the bot in, or refused. Required tool-tier loss stops with partial progress by default; on_tool_loss=continue keeps the same build running. Sending the same structure again resumes or audits it. Works inside protected regions this bot owns; a request with a cell in anyone else's protected region is refused before any block is touched. A door may ask its hinge side and a door, trapdoor or gate to stand open (used by hand once placed); a slab cell may ask half double; stair corners follow the facings of the stairs beside them.";
+  "Build a structure given as cells, each an absolute x, y, z and a carried block name, or air for a cell to dig clear, or as a nether portal frame using 10 obsidian and 4 cobblestone corner supports at an interior corner with its interior kept clear. Places every cell it can reach from where the bot stands, walks within reach of the rest lowest first, never builds itself in, and reports what was placed, dug, and short, and why each cell still wrong was left: holding another block, nothing to place against, its block not carried, would seal the bot in, or refused. Required tool-tier loss stops with partial progress by default; on_tool_loss=continue keeps the same build running. Sending the same structure again resumes or audits it. Works inside protected regions this bot owns; a request with a cell in anyone else's protected region is refused before any block is touched. village_wall says the cells are a village wall, so a village member's plot does not refuse one on its outer columns, except inside a signed house's room. A door may ask its hinge side and a door, trapdoor or gate to stand open (used by hand once placed); a slab cell may ask half double; stair corners follow the facings of the stairs beside them.";
 
 /** How many cells one build may describe; a portal preset is twenty and a small shelter under a hundred. */
 export const MAX_STRUCTURE_CELLS = 256;
@@ -104,6 +104,10 @@ export const buildStructureInputSchema = z.strictObject({
     .optional()
     .describe("The id of this bot's own protected region the structure stands in: routes dig no block standing inside it except this call's own cells and the scaffold its routes placed, so what earlier calls built stays without listing it in keep."),
   reserve_items: reserveItemsInputSchema,
+  village_wall: z
+    .boolean()
+    .default(false)
+    .describe("The cells are a village wall: a village member's plot does not refuse one on its outer columns, except inside a signed house's room."),
 });
 
 export interface StructureCell {
@@ -146,6 +150,8 @@ export interface BuildStructureRequest {
   readonly keepRegion?: number;
   /** Counts the routes keep back of a scaffold item (blocks kept for later work): placed only above the count. Absent: none. */
   readonly reserveItems?: ReadonlyMap<string, number>;
+  /** The cells are a village wall: a village plot does not refuse one on its outer columns (`WallCell`). */
+  readonly villageWall?: boolean;
 }
 
 /**
@@ -209,6 +215,7 @@ export function parseBuildStructureRequest(input: unknown): BuildStructureReques
     refillRouteDigs: value.refill_route_digs ?? false,
     ...(value.keep_region !== undefined && { keepRegion: value.keep_region }),
     ...(value.reserve_items.length > 0 && { reserveItems: reserveCountsOf(value.reserve_items) }),
+    ...(value.village_wall && { villageWall: true }),
   };
 }
 

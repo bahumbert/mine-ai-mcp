@@ -41,6 +41,8 @@ export interface MineflayerMovementPolicyOptions {
   readonly ignoreRegionsOwnedBy?: string;
   /** Regions (`openRegionKey`) this policy may dig and scaffold in: those shutting the bot in, for its leg out (`no-path-retries.ts`). */
   readonly openRegions?: ReadonlySet<string>;
+  /** A build's village wall cells: a route may dig them on a member's plot edge (`WallCell`), never scaffold in them. */
+  readonly villageWallCells?: CellKeys;
   /** No once-per-run reopening of the bot's own regions after a no-path search started inside one. */
   readonly ownRegionsShut?: boolean;
   readonly openOwnPlots?: boolean; // Its own plots, not the boxes on them, open from the first search (shelter climb).

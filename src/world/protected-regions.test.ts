@@ -9,7 +9,10 @@ import {
   homePlotAt,
   describeProtectedRegion,
   foreignRegionAt,
+  onVillageRing,
   protectedRegionAt,
+  readWallCell,
+  REGION_INDEX_THRESHOLD,
   regionChangeRefusal,
   regionIndexSize,
   regionRefusalText,
@@ -18,7 +21,9 @@ import {
   setProtectedRegionsProvider,
   withoutOwnPlots,
   type ProtectedRegion,
+  type WallCell,
 } from "./protected-regions.js";
+import { setSignClaimsProvider, type SignClaimsReader } from "./claim-provider.js";
 
 const house: ProtectedRegion = {
   regionId: 1, dimension: "overworld", min: { x: 0, y: 63, z: 0 }, max: { x: 6, y: 70, z: 4 }, owner: "Ayla", label: "small medieval house",
@@ -427,4 +432,77 @@ test("the village opening is the farm plot only: a village pen, home or plain bo
   assert.equal(foreignRegionAt(bot, farmCell), builtBox, "a box built inside a village farm is refused");
   assert.equal(blockingRegionAt(bot, farmCell), builtBox);
   assert.equal(safeZoneRegionAt(bot, farmCell), builtBox);
+});
+
+// A wall may stand on the edge of another member's village plot (collaboration S5 Task 23): the walk skips such a row for
+// the cells a build names as wall cells, unless their column lies in a house box.
+const villageHome: ProtectedRegion = {
+  regionId: 20, dimension: "overworld", min: { x: 14, y: 58, z: -6 }, max: { x: 26, y: 72, z: 6 }, owner: "Dirk", label: "Dirk's home",
+  plot: { kind: "home", centre: { x: 20, y: 62, z: 0 } }, landId: 20, village: true,
+};
+/** One cell on each edge of `villageHome`, and a corner. */
+const ringCells = [{ x: 14, y: 64, z: 0 }, { x: 26, y: 64, z: 0 }, { x: 20, y: 64, z: -6 }, { x: 20, y: 64, z: 6 }, { x: 14, y: 64, z: -6 }];
+/** One block inside each edge. */
+const inwardCells = [{ x: 15, y: 64, z: 0 }, { x: 25, y: 64, z: 0 }, { x: 20, y: 64, z: -5 }, { x: 20, y: 64, z: 5 }];
+const noHouses = { houses: [] };
+
+test("onVillageRing: the outer columns of a village plot row, and no other row's", () => {
+  for (const cell of ringCells) assert.equal(onVillageRing(villageHome, cell), true, `${cell.x},${cell.z} is on the ring`);
+  for (const cell of inwardCells) assert.equal(onVillageRing(villageHome, cell), false, `${cell.x},${cell.z} is one block inward`);
+  const edge = ringCells[0]!;
+  assert.equal(onVillageRing({ ...villageHome, village: undefined }, edge), false, "no village flag");
+  assert.equal(onVillageRing({ ...villageHome, plot: undefined }, edge), false, "a village row with no plot is a house box");
+  assert.equal(onVillageRing({ ...villageHome, peer: true }, edge), false, "a peer's row");
+});
+
+test("with a wall cell, the three readers skip a village plot row on its outer columns only", () => {
+  const bot = botWith([villageHome], { username: "Ayla" });
+  const readers = (cell: { x: number; y: number; z: number }, wallCell?: WallCell) => ({
+    held: protectedRegionAt([villageHome], "overworld", cell.x, cell.y, cell.z, "Ayla", wallCell),
+    foreign: foreignRegionAt(bot, cell, wallCell),
+    route: routeRefusingRegion(bot, [villageHome], cell, undefined, false, wallCell),
+  });
+  const all = (region: ProtectedRegion | null) => ({ held: region, foreign: region, route: region });
+  for (const cell of ringCells) {
+    assert.deepEqual(readers(cell, noHouses), all(null), `${cell.x},${cell.z} opens to the wall`);
+    assert.deepEqual(readers(cell), all(villageHome), `${cell.x},${cell.z} stays refused without a wall cell`);
+  }
+  for (const cell of inwardCells) assert.deepEqual(readers(cell, noHouses), all(villageHome), `${cell.x},${cell.z} is inside the plot`);
+});
+
+test("with a wall cell, a house box keeps exactly its own columns, at any height", () => {
+  const bot = botWith([villageHome], { username: "Ayla" });
+  const box = (x0: number, x1: number) => ({ min: { x: x0, y: 63, z: -2 }, max: { x: x1, y: 66, z: 2 } });
+  const held = (signed: ReturnType<typeof box>, y: number, z: number) => foreignRegionAt(bot, { x: 14, y, z }, { houses: [signed] });
+  for (const z of [-2, 2]) assert.equal(held(box(12, 14), 70, z), villageHome, `z ${z} is the house's`);
+  for (const z of [-3, 3]) assert.equal(held(box(12, 14), 64, z), null, `z ${z} is beside it`);
+  assert.equal(held(box(14, 16), 64, 0), villageHome, "x at its low side");
+  for (const signed of [box(11, 13), box(15, 17)]) assert.equal(held(signed, 64, 0), null, `beside x ${signed.min.x}..${signed.max.x}`);
+});
+
+test("with a wall cell, a second row on the same edge cell still refuses it, past the index threshold too", () => {
+  const strangersShed: ProtectedRegion = {
+    ...villageHome, regionId: 21, label: "shed", owner: "Zed", village: undefined, plot: undefined,
+    min: { x: 14, y: 63, z: -1 }, max: { x: 14, y: 66, z: 1 },
+  };
+  const peerHome: ProtectedRegion = { ...villageHome, regionId: 22, peer: true, village: undefined, heldBy: "Theo" };
+  const far = Array.from({ length: REGION_INDEX_THRESHOLD }, (_, index): ProtectedRegion =>
+    ({ ...house, regionId: 100 + index, min: { x: 400 + index * 32, y: 63, z: 0 }, max: { x: 401 + index * 32, y: 66, z: 1 } }));
+  for (const regions of [[villageHome, strangersShed], [villageHome, strangersShed, ...far]]) {
+    assert.equal(protectedRegionAt(regions, "overworld", 14, 64, 0, "Ayla", noHouses), strangersShed);
+    assert.equal(protectedRegionAt(regions, "overworld", 20, 64, 6, "Ayla", noHouses), null, "the plot's own edge is open");
+  }
+  assert.equal(protectedRegionAt([peerHome], "overworld", 14, 64, 0, "Ayla", noHouses), peerHome);
+});
+
+test("the houses a wall keeps out of are others' signed rooms of this dimension, not areas nor this bot's own", () => {
+  const bot = botWith([], { username: "Ayla" });
+  assert.deepEqual(readWallCell(bot), { houses: [] }, "no sign memory, no house");
+  const claim = (owner: string, kind: "structure" | "area", x: number, dimension = "overworld") =>
+    ({ owner, kind, dimension, min: { x, y: 63, z: 0 }, max: { x: x + 2, y: 66, z: 2 } });
+  const claims = [claim("Dirk", "structure", 0), claim("Dirk", "area", 10), claim("ayla", "structure", 20), claim("Dirk", "structure", 30, "the_nether")];
+  setSignClaimsProvider(bot, () => ({
+    all: (dimension: string) => claims.filter((held) => held.dimension === dimension).map((held) => ({ ...held, own: held.owner === "ayla" })),
+  }) as unknown as SignClaimsReader);
+  assert.deepEqual(readWallCell(bot).houses.map((held) => held.min.x), [0]);
 });

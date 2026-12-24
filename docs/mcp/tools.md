@@ -503,7 +503,8 @@ on that land and must lie in its plot's columns. Each side is at most 64 blocks 
 most 64 lands exist; a built box takes no land. `owner` is whose build it is (a player's
 name; omitted, the bot's own).
 `build_structure` still works inside regions its own bot owns and refuses a request
-with cells in anyone else's (`[BUILD_PROTECTED_REGION]`). With the host option
+with cells in anyone else's (`[BUILD_PROTECTED_REGION]`), except a village wall's
+cells on a village plot's outer columns (its `village_wall` input). With the host option
 `--share-regions` (off by default) every bot of the same world
 also respects the regions the other bots stored (read from their bot-data files every
 5 s, named "<bot>'s protected area" with no id), whoever the `owner` is. The same box for the same
@@ -685,7 +686,14 @@ the structure stands in: the call's routes dig no block standing inside it excep
 the call's own cells and the scaffold they placed, so a house built part by part
 names its region instead of listing its earlier parts. A region of another owner,
 another bot's or another dimension is refused before any block with
-`[BUILD_KEEP_REGION]`. The call's own correct cells are always kept. `reserve_items` lists up to 64 `{item, count}` entries (count
+`[BUILD_KEEP_REGION]`. The call's own correct cells are always kept.
+`village_wall` (default `false`) says the call's cells are a village wall: a
+village member's plot (a region with the `village` flag and a plot kind) no
+longer refuses a cell on its own outermost columns, for placing, for clearing an
+`air` cell and for the routes' digging of the named cells; routes put no scaffold
+there. A column inside a signed house's room stays refused, as do the plot's
+inner cells, a village row with no plot (a house box), a row with no village flag
+and another bot's row. `place_block` and `collect_block` are not opened. `reserve_items` lists up to 64 `{item, count}` entries (count
 1 to 2304): scaffold blocks the call's routes place only while they carry more
 than `count` of them, kept for a later stage of the structure. The action is
 a thin contract over the navigation library's build process, which is

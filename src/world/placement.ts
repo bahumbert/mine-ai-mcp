@@ -8,7 +8,7 @@ import { carriedCount, settleInventoryCount } from "./inventory-count.js";
 import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForServerAnswer } from "./world-age.js";
 import { recordCombatResourceReceipt } from "../runtime/combat-resource-receipts.js";
 import { recordLifeSavingPlacement } from "./life-saving-placements.js";
-import { regionChangeRefusal } from "./protected-regions.js";
+import { readWallCell, regionChangeRefusal } from "./protected-regions.js";
 import type { BlockHalf } from "./block-states.js";
 
 export type WorldBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
@@ -86,6 +86,8 @@ export interface BlockPlacement {
    * placement is then recorded in the life-saving ledger so the block can be taken out again (T5c).
    */
   readonly lifeSaving?: true;
+  /** A village wall cell of a build (`village_wall`): another member's village plot does not refuse it on its outer columns (`WallCell`). */
+  readonly villageWall?: true;
 }
 
 /**
@@ -117,8 +119,9 @@ export type BlockPlacementResult =
 /** The refusal for a cell inside someone else's region (ADR-012), unless a life-saving reflex places it. */
 function regionRefusal(bot: Bot, placement: BlockPlacement): BlockPlacementResult | null {
   if (placement.lifeSaving) return null;
+  const wallCell = placement.villageWall ? readWallCell(bot) : undefined;
   for (const cell of placement.expectedCells) {
-    const refusal = regionChangeRefusal(bot, cell, "placement");
+    const refusal = regionChangeRefusal(bot, cell, "placement", wallCell);
     if (refusal !== null) return { kind: "failed", error: refusal, cause: "policy" };
   }
   return null;
