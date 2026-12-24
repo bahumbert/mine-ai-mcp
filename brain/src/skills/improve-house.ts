@@ -11,6 +11,7 @@ import { withMaterialsKept, type Release } from "../gathering/gather-materials.t
 import type { KnownPlace } from "../mind.ts";
 import { billShortfall } from "../relations/items.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { smallOf } from "../land/plots.ts";
 import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { walkKeeping } from "../walks.ts";
 import { noted } from "./build-house.ts";
@@ -75,7 +76,7 @@ async function improveOnSite(context: SkillContext, { place, house, template, ro
   const atHome = home !== null && home !== undefined && isHomeHouse(home, house.door, house.dimension);
   const reason = `Keep my own digging out of the ${kind} I am improving.`;
   const box = houseBox(after.batches.flat());
-  const reserved = atHome ? await protectPlot(context, "home", house.door, kind, `Keep my home plot of the ${kind} I am improving.`, context.self) : undefined;
+  const reserved = atHome ? await protectPlot(context, "home", house.door, kind, `Keep my home plot of the ${kind} I am improving.`, context.self, smallOf(template)) : undefined;
   const { outcome: protection, noPlot } = await protectHouseBox(context, reserved, box, kind, reason, context.self);
   if (protection.status === "failed") {
     // A plot this step made, with no box in it, is given back (an improve keeps what stands).

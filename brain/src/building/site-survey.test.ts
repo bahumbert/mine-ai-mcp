@@ -286,3 +286,16 @@ for (const [cx, cz] of [[5, 5], [-5, -5]] as const) {
     });
   }
 }
+
+test("a survey site 15 blocks off a home is kept for a small home and dropped for a normal one (spec 2026-12-24-small-homes D7)", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 0, z: 0 });
+  const runtime = surveyRuntime(data);
+  const door = { x: 8, y: 64, z: 5 };
+  // A normal home's 21 x 21 plot centred 15 blocks west of the site's door: the two plots overlap for a normal home, only touch for a small one.
+  const centre = { x: door.x - 15, y: door.y, z: door.z };
+  const home: ProtectedArea = { regionId: 1, label: "home", owner: "self", min: plotBox("home", centre).min, max: plotBox("home", centre).max, plot: { kind: "home", centre }, landId: null };
+  const has = (sites: readonly HomeSite[]) => sites.some((site) => site.door.x === door.x && site.door.z === door.z);
+  assert.ok(has(await homeSites(runtime, runtime.snapshot, [home], style, "self", 3, true)), "the small home keeps the site");
+  assert.ok(!has(await homeSites(runtime, runtime.snapshot, [home], style, "self", 3)), "the normal home drops it");
+});

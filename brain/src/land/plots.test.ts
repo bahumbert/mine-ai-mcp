@@ -11,7 +11,7 @@ import { PLOT_CONTACT, plotBox, sharedSide, type PlotKind } from "../../../src/w
 import { buildLevel } from "./build-level.ts";
 import { findPlot, plotName, plotPlaces, ROOM_PLACES, roomLine, sideOf, unreadWork, type PlotWish } from "./places.ts";
 import { protectBuilt, protectPlot, releasePlot } from "./reserve.ts";
-import { landNear, ownPlots, PLOT_SIDES, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
+import { homePlotClash, landNear, ownPlots, PLOT_SIDES, type Plot, type PlaceWork, type PlotPlace, type PlotSide } from "./plots.ts";
 import { LandSurvey } from "./survey.ts";
 import { TillFacts } from "../farming/site.ts";
 
@@ -952,5 +952,53 @@ test("a farm step refused twice on a stone or water home names no place to try: 
       assert.ok("refused" in result, name);
       assert.doesNotMatch(result.refused, /room for a farm/u, `${name}, step ${step}`);
     }
+  }
+});
+
+/** A small starter home's 9 x 9 plot row at `centre`, as the store keeps it (spec 2026-12-24-small-homes D7). */
+function smallHomeRow(regionId: number, owner: string, centre: Position): ProtectedArea {
+  const box = plotBox("home", centre, true);
+  return { regionId, label: "home", owner, min: box.min, max: box.max, plot: { kind: "home", centre }, landId: null, dimension: DIM };
+}
+
+// The east reach of a farm or pen beside a plot: the plot's half, the kind's half, one block between (farm beside small: 4 + 6 + 1).
+const EAST_REACH_CASES = [
+  { name: "a farm beside a small home's plot", kind: "farm" as const, areas: [smallHomeRow(1, "Ayla", ORIGIN)], reach: 11 },
+  { name: "a pen beside a small home's plot", kind: "pen" as const, areas: [smallHomeRow(1, "Ayla", ORIGIN)], reach: 12 },
+  { name: "a farm beside a normal home's plot, as before", kind: "farm" as const, areas: [plotRow(1, "home", ORIGIN, "Ayla")], reach: 17 },
+];
+
+test("a farm or pen beside a plot reaches by that plot's own half: 11 and 12 beside a small home, 17 beside a normal one", () => {
+  for (const row of EAST_REACH_CASES) {
+    const spots = plotPlaces(row.kind, ownPlots(row.areas, "Ayla", DIM), row.areas, ORIGIN, "Ayla").flatMap((place) => place.spots);
+    assert.equal(Math.max(...spots.map((spot) => spot.x)), row.reach, row.name);
+  }
+});
+
+test("a small home's 9 x 9 plot overlaps a normal home's plot 14 blocks off and touches it at 15; a normal home 15 blocks off still overlaps that plot", () => {
+  const areas = [plotRow(1, "home", ORIGIN, "Ayla")];
+  const door = (x: number): Position => ({ x, y: 64, z: 0 });
+  assert.ok(homePlotClash(areas, "Ayla", DIM, door(14), true), "a small home 14 blocks off overlaps the normal plot");
+  assert.equal(homePlotClash(areas, "Ayla", DIM, door(15), true), undefined, "a small home 15 blocks off only touches it");
+  assert.ok(homePlotClash(areas, "Ayla", DIM, door(15)), "a normal home 15 blocks off overlaps the normal plot");
+});
+
+/** A starter house (`small-home-europe`) on `door`: the home record an old home keeps for it. */
+function starterHomeAt(door: Position): HomeRecord {
+  const home = homeAt(door);
+  return { ...home, house: { template: "small-home-europe", family: "europe", door, facing: "north", materials: {} } };
+}
+
+const OLD_HOME_ASK_CASES = [
+  { name: "an old starter home with no plot asks for its 9 x 9 plot", home: starterHomeAt(DOOR), small: true as const },
+  { name: "an old classic home with no plot asks for the normal 21 x 21 plot, as before", home: homeAt(DOOR), small: undefined },
+];
+
+test("an old home with no plot asks for its door's plot: 9 x 9 for a starter house, the normal one for any other", async () => {
+  for (const row of OLD_HOME_ASK_CASES) {
+    const runtime = new FakeRuntime();
+    await findPlot(contextFor(runtime, { home: () => row.home }), "farm", {}, firstSpot);
+    assert.equal(runtime.plotRequests[0]?.kind, "home", row.name);
+    assert.equal(runtime.plotRequests[0]?.small, row.small, row.name);
   }
 });

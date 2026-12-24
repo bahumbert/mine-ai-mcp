@@ -20,7 +20,7 @@ import type { KnownContainer, ProtectedArea } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from "../testing.ts";
 import { contextFor, GLASS_RECIPES, MEDIEVAL_SMALL_RECORD, SIGNED_TEMPLATES, STEVE_IN_OVERWORLD, builds, refusedBuild, repeatedStep } from "./skill-fixtures.test.ts";
-import { detailOf } from "./unfinished-note-fixtures.test.ts";
+import { detailOf, refill } from "./unfinished-note-fixtures.test.ts";
 
 /** A small medieval house at door 0 64 2 facing north, temporary in wall and roof, as `build` remembers it. */
 const TEMPORARY_HOUSE: KnownPlace = {
@@ -476,6 +476,32 @@ test("a second house 15 blocks away is refused before gathering, and names the n
   assert.equal(detail, "the site of a small medieval house (door at x=15 y=64 z=2): its home plot would overlap your home #1: build at least 21 blocks from that door, or improve that house; the nearest site clear of them has its door 21 blocks east, at x=21 y=64 z=2: build there with those coordinates, or ask whoever asked you");
   assert.doesNotMatch(detail, /missing /u, "the refusal comes before the shortfall of the bill");
   assert.equal(runtime.submitted.length, before, "nothing is walked to, fetched or protected");
+});
+
+test("a starter house 14 blocks from your unfinished house's 21 x 21 plot is refused: 15 blocks is the clearance, and the nearest clear site is at least 15 blocks off (spec 2026-12-24-small-homes D7)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, owner: "Ayla" });
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [] };
+  // The unfinished house stands at the home's door: its 21 x 21 plot is the home plot the starter is refused by.
+  const unfinished = { ...RESUMED_SITE, site: { door: { x: 0, y: 64, z: 0 }, facing: "north" as const } } as UnfinishedHouse;
+  const context = contextFor(runtime, { style: "medieval", self: "Ayla", areas: [], building: { unfinished } });
+  const detail = failedDetail(await runStep({ skill: "build", structure: "house", template: "small-home-europe", x: 14, y: 64, z: 2 }, context));
+  const named = /its home plot would overlap your home #1: build at least 15 blocks from that door, or improve that house; the nearest site clear of them has its door .* at x=(-?\d+) y=64 z=(-?\d+): build there/u.exec(detail);
+  assert.ok(named, `the refusal names the 15-block clearance and a clear site: ${detail}`);
+  assert.ok(Math.max(Math.abs(Number(named[1])), Math.abs(Number(named[2]))) >= 15, `the named site is 15 blocks or more from the home: ${detail}`);
+});
+
+test("a starter house reserves a 9 x 9 home plot, a classic house its 21 x 21 one (spec 2026-12-24-small-homes D7)", async () => {
+  const starter = new FakeRuntime();
+  refill(starter);
+  starter.snapshot = { ...starter.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  await runStep({ skill: "build", structure: "house", template: "small-home-europe" }, contextFor(starter, { style: "medieval", self: "Ayla", areas: [] }));
+  assert.equal(starter.plotRequests[0]?.kind, "home", "the starter's first request is its home plot");
+  assert.equal(starter.plotRequests[0]?.small, true, "a starter's home plot is 9 x 9");
+  const classic = new FakeRuntime();
+  classic.snapshot = { ...classic.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  assert.equal((await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(classic, { style: "medieval", self: "Ayla", areas: [] }))).status, "done");
+  assert.equal(classic.plotRequests[0]?.small, undefined, "a classic house's home plot is 21 x 21");
 });
 
 test("a second house 40 blocks away gets its own home plot", async () => {

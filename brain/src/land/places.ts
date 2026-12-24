@@ -1,6 +1,6 @@
 // Where a new farm or pen plot goes: the places beside each plot of a land, their judged work and the room line, and `findPlot`,
 // which picks the spot a wish names. The plot rows and lands are `plots.ts`; the reservation is `reserve.ts`.
-import { PLOT_CONTACT, plotBox, plotHalf, sameOwner, sharedSide, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { PLOT_CONTACT, plotBox, plotHalf, plotHalfOf, sameOwner, sharedSide, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { claimsOver, describeClaimBlocker } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
@@ -20,6 +20,7 @@ import {
   ownPlots,
   PLOT_SIDES,
   sameCentre,
+  starterPlot,
   sameDimension,
   spotKey,
   type PlaceWork,
@@ -101,9 +102,9 @@ export function plotName(plot: Plot, land: readonly Plot[]): string {
   return sameKind.length === 1 ? plot.kind : `${plot.kind} ${sameKind.findIndex((other) => other.regionId === plot.regionId) + 1}`;
 }
 
-/** The centres a plot of half-width `half` has on the four faces of `plot`, one block beyond both halves (corners included). */
+/** The centres a plot of half-width `half` has on the four faces of `plot`, one block beyond both halves (corners included). The stored plot's half is its own box's (a small home's is 4). */
 function faceCentres(plot: Plot, half: number): { readonly x: number; readonly z: number }[] {
-  const reach = plotHalf(plot.kind) + half + 1;
+  const reach = plotHalfOf(plot) + half + 1;
   const centres: { readonly x: number; readonly z: number }[] = [];
   for (let x = plot.centre.x - reach; x <= plot.centre.x + reach; x += 1) {
     centres.push({ x, z: plot.centre.z - reach }, { x, z: plot.centre.z + reach });
@@ -330,9 +331,11 @@ export async function findPlot(
   const homeHere = home !== null && sameDimensionName(home.dimension, status.dimension) ? home : null;
   // A pen goes on this home's land, never another house's: its home gets a plot first, whatever other land the bot has.
   if (homeHere !== null && (kind === "pen" ? homeLand(own, homeHere.door).length === 0 : own.length === 0)) {
-    const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON, context.self);
+    // A starter house's plot is its own 9 x 9 (spec 2026-12-24-small-homes D7): asked for small, and its clash judged so.
+    const small = starterPlot(homeHere.house, context.templates);
+    const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON, context.self, small);
     if ("refused" in reserved) {
-      const wayOut = homeWayOut(homePlotClash(areas, self, status.dimension, homeHere.door), self);
+      const wayOut = homeWayOut(homePlotClash(areas, self, status.dimension, homeHere.door, small), self, small);
       return { refused: `your home has no plot: ${reserved.refused}${wayOut === null ? "" : `; ${wayOut}`}` };
     }
     areas = await context.runtime.protectedRegions();

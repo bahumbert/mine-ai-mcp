@@ -12,7 +12,7 @@ import { billFrom, buildAgain, callWorks, missingForStage, scaffoldNeed, scaffol
 import { classicTemplate, familiesOf, housesOf, templateFor, templateOfHouse, templateOfKind, TEMPLATES, type FirstStepChoices, type Template } from "../building/templates.ts";
 import { remadeClause } from "../building/tool-loss.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
-import { homePlotClash, type Plot } from "../land/plots.ts";
+import { homeClearance, homePlotClash, smallOf, type Plot } from "../land/plots.ts";
 import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
@@ -89,12 +89,14 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const untracked = unfinished === null || unfinished === undefined ? "" : newSiteNote(unfinished, describeWay(plan.site.door, unfinished.site.door), context.self, template.structure, context.templates);
     // Others' sign claims are kept clear of too unless the step says otherwise.
     const claims = claimsToKeepOff(context, step.ignore_claims);
-    // The home plot (21 x 21 around the door) of a house must not overlap another home plot of the same bot; a house built
+    // The home plot (21 x 21 around the door, 9 x 9 for a starter) of a house must not overlap another home plot of the same bot; a house built
     // for another player and a wall reserve none, so they clash with none. The plot rule runs on the rows of her own
     // store, as the store runs it when the plot is reserved: an area another bot holds is no row of it (the site check
     // above the plot's keeps the house clear of those).
     const stored = areas.filter((area) => area.holder === undefined);
-    const homeClash = (door: Position): ProtectedArea | undefined => !homed(own, template) || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door);
+    // A starter house's home plot is 9 x 9 (spec 2026-12-24-small-homes D7): its clash and its clearance are its own.
+    const small = smallOf(template);
+    const homeClash = (door: Position): ProtectedArea | undefined => !homed(own, template) || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door, small);
     const fits = (door: Position) => homeClash(door) === undefined;
     // A site over a finished house of her own is told as that house, with the swap of its temporary parts (no claim in the way: it would name them).
     // Among the rows of her own store only: an area another bot holds is never hers, whoever it was made for.
@@ -104,18 +106,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, facing: step.facing, fits });
     if (refused !== null) return refused;
     const clashing = homeClash(plan.site.door);
-    if (clashing !== undefined) {
-      const near = nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, step.facing, fits);
-      const clear = near === null ? null : await groundedDoor(context.runtime, near);
-      const where = clear === null
-        ? `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
-        : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${placeText(clear)}: build there with those coordinates, or ask whoever asked you`;
-      // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5).
-      const overlapping = clashing.plot?.kind === "home" && context.self !== undefined && sameOwner(clashing.owner, context.self)
-        ? `your home #${clashing.regionId}: build at least 21 blocks from that door, or improve that house`
-        : areaNamed(clashing, context.self);
-      return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}): its home plot would overlap ${overlapping}; ${where}` };
-    }
+    if (clashing !== undefined) return homeClashRefusal(context, { template, plan, what, areas, claims, toward, facing: step.facing, fits, clashing, small, position: snapshot.position });
     // Only what the first stage needs, named as the step that fetches it: get_items adds to what she carries, so asking
     // for the whole bill fetched it twice and filled her inventory (live 2026-10-02).
     // And what it needs to stand on, when some of its cells are out of reach of the ground (the whole bill is kept off the scaffold list while the house is built).
@@ -157,6 +148,27 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const previous = resumed === null ? previousOfReplaced(context, plan, identity.dimension, unfinished) : resumed.previous ?? null;
   const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, resumed, house, remaining, replaced, replacedWhenBuilt, identity, again, previous, release })).then(said);
   return result.status === "stopped" ? result : { ...result, site };
+}
+
+/** What {@link homeClashRefusal} is told: a site's check (`siteRefusal`'s own) and the stored plot its home plot overlaps. */
+type ClashSite = Omit<Parameters<typeof siteRefusal>[1], "unfinished" | "untracked"> & { clashing: ProtectedArea; small: true | undefined; position: Position };
+
+/**
+ * The refusal of a site whose home plot overlaps a stored one: the nearest clear site, and over her own home the clearance
+ * to build at (spec 2026-12-24-small-homes D7: a starter's plot is 9 x 9, so its clearance is its own).
+ */
+async function homeClashRefusal(context: SkillContext, site: ClashSite): Promise<SkillResult> {
+  const { template, plan, what, areas, claims, toward, facing, fits, clashing, small, position } = site;
+  const near = nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, facing, fits);
+  const clear = near === null ? null : await groundedDoor(context.runtime, near);
+  const where = clear === null
+    ? `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
+    : `the nearest site clear of them has its door ${describeWay(position, clear)}, at ${placeText(clear)}: build there with those coordinates, or ask whoever asked you`;
+  // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5).
+  const overlapping = clashing.plot?.kind === "home" && context.self !== undefined && sameOwner(clashing.owner, context.self)
+    ? `your home #${clashing.regionId}: build at least ${homeClearance(clashing, small)} blocks from that door, or improve that house`
+    : areaNamed(clashing, context.self);
+  return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}): its home plot would overlap ${overlapping}; ${where}` };
 }
 
 /** Whether a build makes land: only a house of the bot's own reserves a home plot (a house for another player and a wall reserve none). */
@@ -342,7 +354,7 @@ function unfinishedNote({ house: { plan, namedDoor }, identity, previous }: Pick
 }
 
 /**
- * {@link build} from the protection of the site to the end. The home plot (21 x 21 around the door, ADR-035) is the bot's
+ * {@link build} from the protection of the site to the end. The home plot (21 x 21 around the door, ADR-035; 9 x 9 for a starter) is the bot's
  * own house's only: a house built for another player and a wall reserve none, and their box is protected alone. A home
  * plot another home of hers overlaps is refused for a new house (before gathering); an unfinished house that is resumed is
  * still finished, with its box alone and the answer saying it has no plot (live 2026-12-21).
@@ -351,7 +363,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   const { resumed, house: { plan }, own } = sitePlan;
   const { kind } = plan.template;
   const what = `a ${kind}`;
-  const reserved = homed(own, plan.template) ? await protectPlot(context, "home", plan.site.door, kind, `Keep my home plot of the ${kind} I am building.`, context.self) : undefined;
+  const reserved = homed(own, plan.template) ? await protectPlot(context, "home", plan.site.door, kind, `Keep my home plot of the ${kind} I am building.`, context.self, smallOf(plan.template)) : undefined;
   if (reserved !== undefined && "refused" in reserved && resumed === null) return { status: "failed", detail: `could not reserve the home plot of ${what}: ${reserved.refused}` };
   const before = resumed === null ? context.building?.unfinished ?? null : null;
   const held: Held = { plot: reserved !== undefined && !("refused" in reserved) ? reserved : undefined, standing: resumed?.part ?? 0, before, previous: sitePlan.previous, dimension: sitePlan.identity.dimension, givenUp: false };
