@@ -55,6 +55,21 @@ export function fromChestsSince(since: readonly StockEvent[], item: string): num
   return total;
 }
 
+/**
+ * What arrived in the bag of each item between a read (`seen`) and now, outside the stock log's events since that read: the
+ * rise of the count less the takes and piles already logged in `since` (they are stock, counted already); above 0 only.
+ * Named apart from `arrivals` (two whole bags, the single action's gain).
+ */
+export function arrivalsSince(seen: ReadonlyMap<string, number>, now: ReadonlyMap<string, number>, since: readonly StockEvent[]): ReadonlyMap<string, number> {
+  const arrived = new Map<string, number>();
+  for (const [item, count] of now) {
+    const logged = since.reduce((sum, event) => (event.kind !== "died" && event.item === item ? sum + event.count : sum), 0);
+    const rise = count - (seen.get(item) ?? 0) - logged;
+    if (rise > 0) arrived.set(item, rise);
+  }
+  return arrived;
+}
+
 /** What the bag gained of each item between two reads (`after` against `before`), only the items with a count above 0. */
 export function arrivals(before: Stacks, after: Stacks): { readonly item: string; readonly count: number }[] {
   const names = new Set([...before, ...after].map((stack) => stack.name));

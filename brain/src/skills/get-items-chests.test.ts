@@ -323,6 +323,47 @@ test("an abort during the withdraw clears the heading it set (the watch is not l
   assert.deepEqual(headings, [{ x: 10, z: 0 }, null]);
 });
 
+// Stock reports (plan 2026-12-23-relation-score-range-a2 Task 4): what a withdraw gives is told once as stock, not as fetched work.
+test("a 20 oak_log take reports 20 once through tookStock", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const took: { item: string; count: number }[][] = [];
+  const result = await runStep(GET(20), contextFor(runtime, { tookStock: (taken) => took.push([...taken]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(took, [[{ item: "oak_log", count: 20 }]]);
+});
+
+test("a partial withdraw reports the 3 it moved", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_INCOMPLETE] Observed withdraw transfer 3/20.", status: "partial", effect: () => runtime.addItem("oak_log", 3) };
+  const took: { item: string; count: number }[][] = [];
+  const result = await runStep(GET(20), contextFor(runtime, { tookStock: (taken) => took.push([...taken]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(took, [[{ item: "oak_log", count: 3 }]]);
+});
+
+test("a failed withdraw reports nothing", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  runtime.failNext.use_container = { error: "[CONTAINER_TRANSFER_FAILED] Could not withdraw: the chest holds none now" };
+  const took: { item: string; count: number }[][] = [];
+  const result = await runStep(GET(20), contextFor(runtime, { tookStock: (taken) => took.push([...taken]) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(took, []);
+});
+
+test("a withdraw that moves 3 and is then aborted: stopped, and the 3 are reported once", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const controller = new AbortController();
+  runtime.succeedEffects.use_container = () => {
+    runtime.addItem("oak_log", 3);
+    controller.abort();
+  };
+  const took: { item: string; count: number }[][] = [];
+  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal, tookStock: (taken) => took.push([...taken]) }));
+  assert.equal(result.status, "stopped", JSON.stringify(result));
+  assert.deepEqual(took, [[{ item: "oak_log", count: 3 }]]);
+  assert.deepEqual(calls(runtime, "collect_block"), []);
+});
+
 test("a withdraw whose status cannot be read after it says no `took`, and reports the asked count as stock", async () => {
   const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
   // One read fails, the one right after the withdraw (the walk's own reads are not this stop's).

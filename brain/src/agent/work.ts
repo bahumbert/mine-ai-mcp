@@ -4,7 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { type StockEvent, stockLevels } from "../stock-log.ts";
+import { arrivalsSince, type StockEvent, stockLevels } from "../stock-log.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
@@ -80,6 +80,10 @@ export interface Work {
   startInventory: ReadonlyMap<string, number> | null;
   /** How many events of the bot's stock log came before this objective's start: the log after it is this work's (stock-log.ts). */
   stockMark: number;
+  /** The bag as this work last read it (totals) and the stock log's length then: what arrives after it is found against it (`arrivalsSince`). */
+  seen: { readonly totals: ReadonlyMap<string, number>; readonly mark: number } | null;
+  /** What arrived of each item between this work's steps (a partner's give, another order's fetch): stock of this work, not its gain. */
+  readonly arrived: Map<string, number>;
   /** The explores of this objective that found nothing, by target; filled for an own objective only (an order or a situation never counts one). */
   readonly misses: Misses;
   /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`) and the items a get_items already told (`get_items:<item>`): each is told once, a new objective tells it again. */
@@ -135,12 +139,41 @@ export function carriedOf(snapshot: BotSnapshot): string {
   return [...inventoryTotals(snapshot.inventory)].map(([name, count]) => `${name}:${count}`).sort().join(",");
 }
 
+/**
+ * Reads the bag before one of this work's steps: what arrived since its last read, outside the stock log, is not its work
+ * (`arrived`); a death since then lost what arrived before it. The read becomes `seen`.
+ */
+export function readBagBeforeStep(work: Work, inventory: BotSnapshot["inventory"], stock: readonly StockEvent[]): void {
+  const now = inventoryTotals(inventory);
+  if (work.seen !== null) {
+    const since = stock.slice(work.seen.mark);
+    // A death lost the bag that was read before it: only what came after the last death is measured, from an empty bag.
+    const died = since.findLastIndex((event) => event.kind === "died");
+    const base = died < 0 ? work.seen.totals : new Map<string, number>();
+    if (died >= 0) work.arrived.clear();
+    for (const [item, count] of arrivalsSince(base, now, since.slice(died + 1))) work.arrived.set(item, (work.arrived.get(item) ?? 0) + count);
+  }
+  work.seen = { totals: now, mark: stock.length };
+}
+
+/**
+ * Closes one step of this work: its carried count is kept, and the bag after a step whose status was read (a stopped one
+ * included) becomes `seen`: what the step brought is its own, not arrived. A death during the step lost what had arrived.
+ */
+export function noteStepEnd(work: Work, carried: Work["carried"][number], after: BotSnapshot | null, stock: readonly StockEvent[]): void {
+  work.carried.push(carried);
+  if (after === null) return;
+  if (stock.slice(work.seen?.mark ?? stock.length).some((event) => event.kind === "died")) work.arrived.clear();
+  work.seen = { totals: inventoryTotals(after.inventory), mark: stock.length };
+}
+
 /** How many of an item `inventory` holds above what the objective started with: what its own work fetched (none before its first step). */
 export function gainedIn(work: Work, inventory: BotSnapshot["inventory"], stock: readonly StockEvent[]): (item: string) => number {
   const now = inventoryTotals(inventory);
-  // What the bag holds above the stock it started with: a take from a chest or a death pile is stock, not gained (stock-log.ts).
+  // What the bag holds above the stock it started with: a take from a chest or a death pile is stock, not gained (stock-log.ts);
+  // so is what arrived between its steps from someone else (`arrived`).
   const levels = work.startInventory === null ? null : stockLevels(work.startInventory, stock.slice(work.stockMark));
-  return (item) => levels === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (levels.get(item) ?? 0));
+  return (item) => levels === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (levels.get(item) ?? 0) - (work.arrived.get(item) ?? 0));
 }
 
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
@@ -148,7 +181,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0 };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0, seen: null, arrived: new Map() };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

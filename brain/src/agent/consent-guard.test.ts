@@ -8,9 +8,12 @@ import { memoryNote } from "../memory.ts";
 import { OtherAgents } from "../other-agents.ts";
 import type { Persona } from "../persona.ts";
 import { newRelation } from "../relations/record.ts";
+import { snapshotWith } from "../prompt-fixtures.ts";
+import type { StockEvent } from "../stock-log.ts";
 import { FakeRuntime, testPersona, untrustingPersona, until } from "../testing.ts";
 import type { AgentOptions } from "../agent.ts";
 import { journaledAgent, say, talkOptions } from "./agent-fixtures.test.ts";
+import { newWork, noteStepEnd } from "./work.ts";
 
 /** Server is trusted; Mia, Tom and Kev are not (no trusted list: only the names of the authority are trusted). */
 const UNTRUSTING: Persona = untrustingPersona({ authority: ["Server"] });
@@ -524,4 +527,101 @@ test("a stored record's score wins over the first impression: a record at -50 gi
   await ordered(f, "Mia", "drop all your logs", DROP_ALL, { give_up: "no" });
   assert.match(stepEvents(f.events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock \(you rate them -50\): on their word you may give or drop no more oak_log/u);
   assert.deepEqual(tosses(f.runtime), []);
+});
+
+test("logs that arrive between two of a stranger's steps are not her gain: after Tom's collect of 5 her give of 5 fails no more oak_log", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  f.runtime.durations.navigate = 100_000;
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "walk over and give me 5 logs" });
+  f.action.reply({ thought: "Walk over.", step: { skill: "go_to", x: 2, y: 64, z: 0 } });
+  void f.agent.handle(say("Mia", "Ayla, walk over and give me 5 logs"));
+  await until(() => f.runtime.submitted.some((call) => call.tool === "navigate"));
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 logs" }, { say: "There." });
+  f.action.reply({ step: { skill: "collect_block", block: "oak_log", count: 5 } }, { done: "collected" }, give(5), { done: "given" });
+  await f.agent.handle(say("Tom", "Ayla, collect 5 logs"));
+  await until(() => finished(f.events).length >= 2);
+  const gives = stepEvents(f.events).filter((event) => event.step.startsWith("give "));
+  assert.equal(gives.length, 1, "one give of the run");
+  assert.equal(gives[0]?.requester, "Mia");
+  assert.equal(gives[0]?.outcome, "failed", gives[0]?.detail ?? "no detail");
+  assert.match(gives[0]?.detail ?? "", /no more oak_log/u);
+  assert.deepEqual(tosses(f.runtime), []);
+});
+
+test("after Tom's collect of 5 a stranger's own collect of 5 is her gain: her give of 5 runs", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  f.runtime.durations.navigate = 100_000;
+  handsOver(f.runtime, 5);
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "walk over, collect 5 logs and give them to me" });
+  f.action.reply({ thought: "Walk over.", step: { skill: "go_to", x: 2, y: 64, z: 0 } });
+  void f.agent.handle(say("Mia", "Ayla, walk over, collect 5 logs and give them to me"));
+  await until(() => f.runtime.submitted.some((call) => call.tool === "navigate"));
+  // The give walks to Mia first (a navigate): it must not share the set-aside walk's long duration.
+  f.runtime.durations.navigate = 0;
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 logs" }, { say: "There." });
+  f.action.reply({ step: { skill: "collect_block", block: "oak_log", count: 5 } }, { done: "collected" }, { step: { skill: "collect_block", block: "oak_log", count: 5 } }, give(5), { done: "given" });
+  await f.agent.handle(say("Tom", "Ayla, collect 5 logs"));
+  await until(() => finished(f.events).length >= 2);
+  const gives = stepEvents(f.events).filter((event) => event.step.startsWith("give "));
+  assert.equal(gives.length, 1, "one give of the run");
+  assert.equal(gives[0]?.requester, "Mia");
+  assert.equal(gives[0]?.outcome, "done", gives[0]?.detail ?? "no detail");
+  assert.deepEqual(tosses(f.runtime, "Mia").length, 1);
+});
+
+test("10 logs held by a stranger, her order set aside, another order's step dies and 5 logs arrive after it: her give of 5 fails no more oak_log", async (t) => {
+  const f = ayla(t, carrying(10), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  f.runtime.durations.navigate = 100_000;
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "walk over and give me 5 logs" });
+  f.action.reply({ thought: "Walk over.", step: { skill: "go_to", x: 2, y: 64, z: 0 } });
+  void f.agent.handle(say("Mia", "Ayla, walk over and give me 5 logs"));
+  await until(() => f.runtime.submitted.some((call) => call.tool === "navigate"));
+  // The other order's collect dies (the bag of 10 is lost), then 5 logs arrive: they are not Mia's stock.
+  f.runtime.succeedEffects.collect_block = () => {
+    f.runtime.die("zombie", { cancelRunning: false });
+    f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [] };
+    f.runtime.addItem("oak_log", 5);
+  };
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 logs" }, { say: "There." });
+  f.action.reply({ step: { skill: "collect_block", block: "oak_log", count: 5 } }, { done: "collected" }, give(5), { done: "given" });
+  await f.agent.handle(say("Tom", "Ayla, collect 5 logs"));
+  await until(() => finished(f.events).length >= 2);
+  const gives = stepEvents(f.events).filter((event) => event.step.startsWith("give "));
+  assert.equal(gives.length, 1, "one give of the run");
+  assert.equal(gives[0]?.requester, "Mia");
+  assert.equal(gives[0]?.outcome, "failed", gives[0]?.detail ?? "no detail");
+  assert.match(gives[0]?.detail ?? "", /no more oak_log/u);
+  assert.deepEqual(tosses(f.runtime), []);
+});
+
+test("a death during a step drops what arrived before it: the step's own bag after it is her gain, not arrived", () => {
+  const work = newWork({ text: "collect 5 logs", requester: "Mia", purpose: null });
+  work.seen = { totals: new Map([["oak_log", 0]]), mark: 0 };
+  work.arrived.set("oak_log", 5);
+  const stock: StockEvent[] = [{ kind: "died", deathAt: undefined }];
+  noteStepEnd(work, "collected 5 oak_log", snapshotWith([{ name: "oak_log", count: 5 }]), stock);
+  assert.equal(work.arrived.get("oak_log") ?? 0, 0);
+  assert.equal(work.seen?.mark, 1);
+});
+
+test("a stranger's collect set aside part way keeps what it brought: after it resumes her give of 3 runs", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  f.runtime.durations.collect_block = 100_000;
+  handsOver(f.runtime, 3);
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 3 logs" });
+  f.action.reply({ step: { skill: "collect_block", block: "oak_log", count: 3 } });
+  void f.agent.handle(say("Mia", "Ayla, give me 3 logs"));
+  await until(() => f.runtime.submitted.some((call) => call.tool === "collect_block"));
+  // The collect brings 3 while it runs; then another order takes the step's place.
+  setLogs(f.runtime, 3);
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "walk over" }, { say: "There." });
+  f.action.reply({ thought: "Walk over.", step: { skill: "go_to", x: 2, y: 64, z: 0 } }, { done: "walked" }, give(3), { done: "given" });
+  await f.agent.handle(say("Tom", "Ayla, walk over"));
+  await until(() => finished(f.events).length >= 2);
+  const gives = stepEvents(f.events).filter((event) => event.step.startsWith("give "));
+  assert.equal(gives[0]?.outcome, "done", gives[0]?.detail ?? "no detail");
 });

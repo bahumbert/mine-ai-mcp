@@ -36,7 +36,7 @@ import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 import { noteDone, observe } from "./made-so-far.ts";
-import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, noteStepEnd, readBagBeforeStep, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
 const BODY_RESTARTED = "[BODY_RESTARTED]";
@@ -314,6 +314,7 @@ export class StepRunner {
       work.startInventory = inventoryTotals(snapshot.inventory);
       work.stockMark = this.stock.length;
     }
+    readBagBeforeStep(work, snapshot.inventory, this.stock);
     // The requester's rating: the relations' drifted score, or with relations off the first impression of a stranger.
     const { requester } = work.objective;
     const score = (requester === null ? undefined : this.host.relations?.rating(requester))
@@ -506,7 +507,7 @@ export class StepRunner {
       life: this.lives.get(run) ?? memory.stay.life });
     observe(work, run.after, monotonicNow());
     if (record.outcome === "done" && !told) noteDone(work, label);
-    work.carried.push(carried);
+    noteStepEnd(work, carried, run.after, this.stock);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
     const explored = result.status === "stopped" ? undefined : result.explored;
     // A step a death or the no-gain watch ended is no search. The misses that end an objective are an own objective's only (orders and situations keep today's rules).
