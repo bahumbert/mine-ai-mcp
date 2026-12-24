@@ -357,3 +357,52 @@ test("an unconfirmed placement fails the confirmation check", async () => {
   });
   assert.equal((await run(context)).status, "failed");
 });
+
+// The server takes a block away with its own command: the bot never digs it (a door's half, in the scenario).
+for (const ticksPerSecond of [20, 10]) test(`remove clears the block by the server's command and waits for the air at ${ticksPerSecond} TPS`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const world = createFakeBot({ clock, server: { ticksPerSecond }, cells: { "0,-60,0": "cobblestone" } });
+  const commands: string[] = [];
+  world.bot.chat = (command) => {
+    commands.push(command);
+    clock.after(2 * 1_000 / ticksPerSecond, () => world.world.setCell(new Vec3(0, -60, 0), "air"));
+  };
+  const context = setup([{ remove: { x: 0, y: -60, z: 0 } }], async (action) => answer(action, { status: "succeeded" }));
+  const outcome = await clock.settle(run({ ...context, bot: world.bot }), 20_000);
+  assert.equal(outcome.status, "succeeded", outcome.detail ?? "");
+  assert.deepEqual(commands, ["/setblock 0 -60 0 air"]);
+  assert.equal(world.bot.blockAt(new Vec3(0, -60, 0))?.name, "air");
+});
+
+// A refused command (the actor is not op) leaves the block and moves the server's clock: the answer ticks run out.
+// A stopped server moves no clock: the stall bound ends the step instead.
+for (const [name, ticksPerSecond, stopped, detail] of [
+  ["a server that answers nothing at 20 TPS", 20, false, /did not clear/u],
+  ["a server that answers nothing at 10 TPS", 10, false, /did not clear/u],
+  ["a stopped server", 20, true, /clock stood still/u],
+] as const) test(`remove fails on ${name}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const world = createFakeBot({ clock, server: { ticksPerSecond }, cells: { "0,-60,0": "cobblestone" } });
+  world.bot.chat = () => {};
+  if (stopped) world.server.stop();
+  const context = setup([{ remove: { x: 0, y: -60, z: 0 } }], async (action) => answer(action, { status: "succeeded" }));
+  const outcome = await clock.settle(run({ ...context, bot: world.bot }), 40_000);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail ?? "", detail);
+  assert.equal(world.bot.blockAt(new Vec3(0, -60, 0))?.name, "cobblestone");
+});
+
+test("remove refuses a cell that is already air, and sends nothing", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const world = createFakeBot({ clock, cells: { "0,-60,0": "air" } });
+  const commands: string[] = [];
+  world.bot.chat = (command) => { commands.push(command); };
+  const context = setup([{ remove: { x: 0, y: -60, z: 0 } }], async (action) => answer(action, { status: "succeeded" }));
+  const outcome = await clock.settle(run({ ...context, bot: world.bot }), 20_000);
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.detail ?? "", /already air/u);
+  assert.deepEqual(commands, []);
+});

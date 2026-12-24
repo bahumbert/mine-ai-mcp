@@ -1,6 +1,7 @@
 // Execute sign scenario steps and check their observed results.
 import { z } from "zod";
 import type { ClientCompletion } from "mine-labs/client";
+import { Vec3 } from "vec3";
 import { nearestClearSite, siteBox } from "#brain/building/house-site.ts";
 import { FACINGS } from "#brain/building/blueprint.ts";
 import { planTemplate, siteAt } from "#brain/building/plan.ts";
@@ -10,6 +11,7 @@ import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "#brain/runt
 import { arenaActionInput, type ArenaFrame } from "../arena/frame.ts";
 import { arenaCell } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioCall } from "../scenario.ts";
+import { SERVER_ANSWER_TICKS } from "../../../src/world/world-age.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 import { buildInput, partInputs } from "./template-build.ts";
 
@@ -32,6 +34,7 @@ const stepSchemaFor = (frame: ArenaFrame) => z.union([
   z.strictObject({ check: z.literal("signLines"), at: inputSchema, front: z.array(z.string()), back: z.array(z.string()).optional() }),
   z.strictObject({ check: z.literal("claim"), sign: arenaCell(frame), owner: z.string(), kind: z.enum(["structure", "area"]), min: arenaCell(frame), max: arenaCell(frame) }),
   z.strictObject({ check: z.literal("noClaim"), sign: arenaCell(frame) }),
+  z.strictObject({ remove: arenaCell(frame) }),
   z.strictObject({ check: z.literal("siteKeepsOff"), owner: z.string(), template: z.string().min(1), door: arenaCell(frame), facing: z.enum(FACINGS).default("north") }),
 ]);
 type Step = z.output<ReturnType<typeof stepSchemaFor>>;
@@ -195,6 +198,20 @@ async function checkSiteKeepsOff(context: ScenarioContext, step: { owner: string
   return null;
 }
 
+/**
+ * The server takes the block at `cell` away with its own command (`/setblock air`), so the bot never digs it; the step
+ * ends when the bot's copy of the world shows air, a server answer read as a state, bounded by the server's answer ticks.
+ */
+async function removeByServer(context: ScenarioContext, cell: Cell): Promise<string | null> {
+  const { bot } = context;
+  const at = new Vec3(cell.x, cell.y, cell.z);
+  if (bot.blockAt(at)?.name === "air") return `${cellText(cell)} is already air: there is nothing for the server to remove`;
+  bot.chat(`/setblock ${cellText(cell)} air`);
+  const waited = await waitServerTicks(bot, SERVER_ANSWER_TICKS, { until: () => bot.blockAt(at)?.name === "air" });
+  if (waited === "stalled") return `The server's clock stood still while ${cellText(cell)} was cleared`;
+  return bot.blockAt(at)?.name === "air" ? null : `The server did not clear ${cellText(cell)} within its answer ticks`;
+}
+
 /** Run the claim checks; undefined for a step that is not one. */
 async function claimStep(context: ScenarioContext, step: Step): Promise<string | null | undefined> {
   if (!("check" in step)) return undefined;
@@ -218,6 +235,11 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
       const input = arenaActionInput(resolveSavedReferences(step.input, saved) as Record<string, unknown>, context.arena);
       const error = await cancelSign(context, step.cancel, input);
       if (error) return { status: "failed", detail: error };
+      continue;
+    }
+    if ("remove" in step) {
+      const failure = await removeByServer(context, step.remove);
+      if (failure !== null) return { status: "failed", detail: failure };
       continue;
     }
     const claimFailure = await claimStep(context, step);

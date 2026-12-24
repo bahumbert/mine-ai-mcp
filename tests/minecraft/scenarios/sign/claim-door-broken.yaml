@@ -2,8 +2,9 @@ template: ../../templates/flat-single-action.yaml
 name: claim-door-broken
 tags: [acceptance]
 description: >-
-  A claim lasts only while its door stands. The bot learns Tom's house claim from the sign by its door, then breaks
-  that door itself and walks on; the next scan drops the claim but keeps the sign (plan 2026-11-25-sign-claims T8).
+  A claim lasts only while its door stands. The bot learns Tom's house claim from the sign by its door; its own break of
+  that door is refused (another owner's door is left), the server then takes the door away and the bot walks on: the
+  next scan drops the claim but keeps the sign (plan 2026-11-25-sign-claims T8; plan 2026-12-23-collab-s2a-chests T2b).
 
 # Same house as claim-of-another (floor -61, roof -57, door 0 -60 0, sign 1 -60 -1); the reset clears it and lays the
 # flat floor again. The actor starts 39 blocks from the sign, inside the watch's 64-block scan, so the sign is read at the
@@ -23,6 +24,7 @@ setup:
 
 players:
   - name: Actor
+    op: true # the driver removes the door by the server's /setblock sent as chat: a chat command needs op.
     pos: [0.5, -60, -39.5]
     inventory:
       - { item: iron_axe, count: 1 }
@@ -35,7 +37,10 @@ params:
     - { check: signLines, at: { x: 1, y: -60, z: -1 }, front: [Tom, keep out, "", ""] }
     - { call: navigate, input: { x: 3, y: -60, z: -3 } }
     - { check: claim, sign: { x: 1, y: -60, z: -1 }, owner: Tom, kind: structure, min: { x: -2, y: -61, z: 0 }, max: { x: 2, y: -57, z: 4 } }
-    - { call: collect_block, input: { block_name: oak_door, x: 0, y: -60, z: 0 } }
+    - { call: collect_block, input: { block_name: oak_door, x: 0, y: -60, z: 0 }, expect: { status: failed, errorContains: 'it is "Tom"''s oak_door: leave it' } }
+    # The refusal leaves the door standing: the server's removal refuses an air cell, so it clears the lower half only
+    # when the door was still there; the game takes the upper half away with it (a door's neighbour update).
+    - { remove: { x: 0, y: -60, z: 0 } }
     # 9 blocks on from the first walk's end: past the watch's 4-block move even from the last scan's spot.
     - { call: navigate, input: { x: 3, y: -60, z: -12 } }
     - { check: noClaim, sign: { x: 1, y: -60, z: -1 } }
