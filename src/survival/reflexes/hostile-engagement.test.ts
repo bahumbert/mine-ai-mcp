@@ -750,9 +750,11 @@ for (const ticksPerSecond of [20, 10]) {
   test(`a requested engagement's approach is never refused (${ticksPerSecond} tps)`, async () => {
     await using fixture = coverWalk(ticksPerSecond, "skeleton", true);
     using _clock = fixture.clock.install();
-    // The goal is in the skeleton's sight: with no engagement this is the refusal above. A fight the model asked for walks to it.
-    const output = await fixture.walk({ x: 12, y: 64, z: 3 });
+    // The goal is in sight and the route there starts in cover, so the engagement must hold at a step boundary too (each
+    // check waives only a shooter that sees its own start). No digging: this fixture's server answers no dig (2026-12-22).
+    const output = await fixture.walk({ x: 12, y: 64, z: -4 }, undefined, { dig: false, scaffold: false });
     assert.doesNotMatch(JSON.stringify(output.result), /COVER_ROUTE_REFUSED/);
+    assert.equal(output.result.status, "succeeded", JSON.stringify(output.result));
     assert.equal(refusals(fixture.events).length, 0);
     const resumed = fixture.resumedCalls();
     assert.ok(resumed.length > 0, "the request asked for a route after the evade");
