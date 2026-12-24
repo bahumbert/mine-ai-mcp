@@ -79,7 +79,7 @@ export interface OpportunityFacts {
   /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
   /** The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). */
-  readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host" } };
+  readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true } };
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -100,10 +100,18 @@ export function villageMoveHint(partner: string): string {
   return `move beside "${partner}" as you agreed: build your house next to their land`;
 }
 
-/** The village move she is in: the agreed move as the mover builds beside the partner; an offer is a hint to socialise. */
+/** The pressing hint once the mover's house stands unsigned: the move is done when its claim is written (spec D4, D5). */
+function villageSignHint(partner: string): string {
+  return `your house beside "${partner}" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`;
+}
+
+/** The village move she is in: the agreed move as the mover builds (or signs) beside the partner; an offer is a hint to socialise. */
 function villageHints(facts: OpportunityFacts): Opportunity[] {
   const village = facts.village;
-  if (village?.pending?.role === "mover") return [{ activities: ["building"], text: villageMoveHint(village.pending.partner) }];
+  if (village?.pending?.role === "mover") {
+    const hint = village.pending.built === true ? villageSignHint : villageMoveHint;
+    return [{ activities: ["building"], text: hint(village.pending.partner) }];
+  }
   if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
   return [];
 }

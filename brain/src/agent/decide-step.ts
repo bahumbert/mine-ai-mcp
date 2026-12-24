@@ -3,6 +3,7 @@ import { ModelUnavailable } from "../chat-model.ts";
 import type { ObjectiveEnd, WorkDecision, WorkInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
+import { ownHousesOf } from "../skills/set-home.ts";
 import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -45,7 +46,7 @@ function moveInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly
   const { memory, options } = host;
   const villageMove = villageMoveLines(host.villageMove ?? undefined, {
     areas: memory.areas, claims, self: options.persona.username, dimension: snapshot.dimension,
-    position: snapshot.position, home: memory.home, unfinished: memory.building.unfinished,
+    position: snapshot.position, houses: ownHousesOf(memory.places, memory.home), unfinished: memory.building.unfinished,
   });
   return villageMove === undefined ? {} : { villageMove };
 }

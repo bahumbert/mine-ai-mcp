@@ -13,6 +13,7 @@ import { ROOM_PLACES, sideOf } from "../land/places.ts";
 import type { Plot } from "../land/plots.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { overlapsBox } from "../protected-areas.ts";
+import { placeText } from "../../../src/world/place-text.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { contextFor, SIGNED_TEMPLATES } from "../skills/skill-fixtures.test.ts";
@@ -221,13 +222,14 @@ test("moveOfHouse: a house is the move's from 4 blocks of shared side, or lying 
 // ---- the move through `build` ----------------------------------------------------------------------------------------
 
 /** A mover ready to build a signed house: its state, its home record and the places it remembers, and what the sign was told. */
-function mover(options: { sign?: boolean; online?: boolean } = {}) {
+function mover(options: { sign?: boolean; online?: boolean; rows?: readonly ProtectedArea[] } = {}) {
   const homes: HomeRecord[] = [];
   const places: KnownPlace[] = [];
   const told: string[] = [];
   const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   const world = scene({
     online: options.online,
+    rows: options.rows,
     extra: {
       building, templates: SIGNED_TEMPLATES, home: () => homes.at(-1) ?? null, setHome: (home) => void homes.push(home),
       remember: (place) => void places.push(place), ownHouses: () => places,
@@ -243,6 +245,72 @@ const homePlotsOf = (world: ReturnType<typeof mover>, owner: string) =>
   world.runtime.areas.filter((area) => area.plot?.kind === "home" && area.owner === owner);
 const built = (world: ReturnType<typeof mover>) => world.runtime.submitted.some((call) => call.tool === "build_structure");
 
+/** The claim visit of `place`, the bot on its door with one sign. */
+async function visit(world: ReturnType<typeof mover>, place: KnownPlace) {
+  world.runtime.snapshot = { ...world.runtime.snapshot, position: { ...place.house!.door }, inventory: [{ name: "oak_sign", count: 1 }] };
+  const context = fresh(world.context);
+  return new ClaimVisits().check(context, visitHouses(context, [place]), await world.runtime.status());
+}
+
+/** An own house of Dirk from before the move: its home plot touches Ayla's village farm, west of her home. */
+const OLD_DOOR: Position = { x: 26, y: 64, z: 0 };
+const OLD: KnownPlace = { name: "the old house", detail: "door 26 64 0 facing north", own: true, house: { size: "small", style: "medieval", door: OLD_DOOR, facing: "north", materials: {}, owner: "Dirk", dimension: DIM } };
+const OLD_HOME: HomeRecord = { name: OLD.name, door: OLD_DOOR, facing: "north", dimension: DIM, min: { x: 22, y: 63, z: -1 }, max: { x: 30, y: 70, z: 8 }, house: OLD.house! };
+const AYLA_FARM = villageRow(PARTNER, "farm", { x: 43, y: 64, z: 0 }, 102);
+const OLD_ROWS = [villageRow(PARTNER), AYLA_FARM, { ...villageRow("Dirk", "home", OLD_DOOR, 103), village: undefined }];
+
+/** A mover that already has `OLD`, its home, beside the partner's land. */
+function moverWithOlderHouse(options: { sign?: boolean } = {}) {
+  const world = mover({ ...options, rows: OLD_ROWS });
+  world.places.push(OLD);
+  world.homes.push(OLD_HOME);
+  return world;
+}
+
+test("a claim visit to an older house beside the partner's land ends no move; build then builds the move's house", async () => {
+  const world = moverWithOlderHouse();
+  const materials = world.runtime.snapshot.inventory;
+  assert.match((await visit(world, OLD)) ?? "", /^claim visit: placed/u);
+  assert.deepEqual(world.move.done, [], "no house was built for the move yet");
+  assert.deepEqual(world.homes.at(-1)?.door, OLD_DOOR);
+  assert.equal(world.homes.at(-1)?.moved, undefined);
+
+  world.runtime.snapshot = { ...world.runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: materials };
+  const result = await runStep(BUILD, fresh(world.context));
+  assert.equal(result.status, "done", detailOf(result));
+  const home = world.homes.at(-1)!;
+  assert.equal(home.moved, true);
+  assert.notDeepEqual(home.door, OLD_DOOR);
+  assert.ok([plotBox("home", HOST), AYLA_FARM].some((land) => sharedSide(plotBox("home", home.door), land) >= PLOT_CONTACT), JSON.stringify(home.door));
+  assert.deepEqual(world.move.done, [home.door]);
+});
+
+test("set_home back to the older house before the sign: build names the move's house, and only its claim ends the move", async () => {
+  const world = moverWithOlderHouse({ sign: false });
+  const first = await runStep(BUILD, world.context);
+  assert.equal(first.status, "done", detailOf(first));
+  assert.match(detailOf(first), /no claim sign yet: no_sign/u);
+  assert.equal(world.homes.at(-1)?.moved, true);
+  const moved = world.places.at(-1)!;
+  const door = moved.house!.door;
+  assert.notDeepEqual(door, OLD_DOOR);
+  assert.deepEqual(world.move.done, [], "no claim written: still pending");
+  // What set_home writes for a home gone back to after a moved one.
+  world.homes.push({ ...OLD_HOME, moved: true });
+
+  const submitted = world.runtime.submitted.length;
+  const again = await runStep(BUILD, fresh(world.context));
+  assert.equal(again.status, "failed");
+  assert.ok(detailOf(again).startsWith(`your house beside Ayla already stands, its door at ${placeText(door)}:`), detailOf(again));
+  assert.match(detailOf(again), /claim sign/u);
+  assert.equal(world.runtime.submitted.slice(submitted).some((call) => call.tool === "build_structure"), false, "no second house");
+  await visit(world, OLD);
+  assert.deepEqual(world.move.done, [], "the older house's claim ends nothing");
+  await visit(world, moved);
+  assert.deepEqual(world.move.done, [door]);
+  assert.equal(world.told.at(-1), "the small medieval house you built, living with Ayla");
+});
+
 test("build: the mover's house goes beside the partner's land, becomes a moved home whatever home stood, its sign told the partner, and the claim ends the move", async () => {
   const world = mover();
   const old: HomeRecord = { name: "old", door: { x: -200, y: 64, z: 0 }, facing: "north", dimension: DIM, min: { x: -204, y: 63, z: -1 }, max: { x: -196, y: 70, z: 8 }, house: { size: "small", style: "medieval", door: { x: -200, y: 64, z: 0 }, facing: "north", materials: {}, dimension: DIM } };
@@ -252,29 +320,10 @@ test("build: the mover's house goes beside the partner's land, becomes a moved h
   const [mine] = homePlotsOf(world, "Dirk");
   assert.ok(mine !== undefined && sharedSide(mine, plotBox("home", HOST)) >= PLOT_CONTACT, "the home plot touches the partner's");
   assert.equal(world.homes.at(-1)?.moved, true);
+  assert.equal(world.places.at(-1)?.house?.forMove, true, "the house is marked as the move's");
   assert.deepEqual(world.homes.at(-1)?.door, mine.plot?.centre);
   assert.deepEqual(world.move.done, [mine.plot?.centre]);
   assert.deepEqual(world.told, ["a small medieval house, living with Ayla"]);
-});
-
-test("build: with no sign the move stays pending, a second house is refused, and the later claim visit ends it", async () => {
-  const world = mover({ sign: false });
-  const result = await runStep(BUILD, world.context);
-  assert.equal(result.status, "done", detailOf(result));
-  assert.match(detailOf(result), /no claim sign yet: no_sign/u);
-  assert.deepEqual(world.move.done, [], "no claim written: still pending");
-  assert.equal(world.homes.at(-1)?.moved, true);
-  const door = world.homes.at(-1)!.door;
-  const builds = world.runtime.submitted.length;
-  const again = await runStep(BUILD, fresh(world.context));
-  assert.equal(again.status, "failed");
-  assert.match(detailOf(again), /your house beside Ayla already stands.*sign/u);
-  assert.equal(world.runtime.submitted.slice(builds).some((call) => call.tool === "build_structure"), false);
-
-  world.runtime.snapshot = { ...world.runtime.snapshot, position: { ...door }, inventory: [{ name: "oak_sign", count: 1 }] };
-  await new ClaimVisits().check(fresh(world.context), visitHouses(world.context, world.places), await world.runtime.status());
-  assert.deepEqual(world.move.done, [door]);
-  assert.equal(world.told.at(-1), "the small medieval house you built, living with Ayla");
 });
 
 test("build: x y z builds there; a house away from the partner's land keeps the move pending and is no moved home", async () => {
@@ -283,6 +332,7 @@ test("build: x y z builds there; a house away from the partner's land keeps the 
   assert.equal(result.status, "done", detailOf(result));
   assert.deepEqual(world.move.done, []);
   assert.equal(world.homes.at(-1)?.moved, undefined);
+  assert.equal(world.places.at(-1)?.house?.forMove, undefined, "no house of the move");
   assert.deepEqual(world.homes.at(-1)?.door, { x: 0, y: 64, z: 40 });
   assert.deepEqual(world.told, ["a small medieval house"]);
 });
@@ -363,8 +413,8 @@ test("build: a wait aborted on the walk to the partner's land builds nothing", a
 
 // ---- what the work prompt reads ---------------------------------------------------------------------------------------
 
-const facts = (world: ReturnType<typeof scene>, extra: { home?: HomeRecord | null; claims?: readonly SignClaimFact[]; unfinished?: UnfinishedHouse | null } = {}) =>
-  ({ areas: world.runtime.areas, claims: extra.claims ?? [], self: "Dirk", dimension: DIM, position: world.runtime.snapshot.position, home: extra.home ?? null, unfinished: extra.unfinished });
+const facts = (world: ReturnType<typeof scene>, extra: { houses?: readonly KnownPlace[]; claims?: readonly SignClaimFact[]; unfinished?: UnfinishedHouse | null } = {}) =>
+  ({ areas: world.runtime.areas, claims: extra.claims ?? [], self: "Dirk", dimension: DIM, position: world.runtime.snapshot.position, houses: extra.houses ?? [], unfinished: extra.unfinished });
 
 test("villageMoveLines: nothing while the move's house stands half built: build goes back to it", async () => {
   const { world } = await stoppedMidBuild();
@@ -382,12 +432,12 @@ test("villageMoveLines: the partner and the places for your house, at most ROOM_
   assert.deepEqual(villageMoveLines(world.move, facts(world, { claims: [everywhere] })), { partner: PARTNER, room: null });
 });
 
-test("villageMoveLines: nothing with no pending move, a partner away, or the house already standing beside them", () => {
+test("villageMoveLines: nothing with no pending move, a partner away, or the move's house already standing beside them", () => {
   const world = scene();
   assert.equal(villageMoveLines(undefined, facts(world)), undefined);
   assert.equal(villageMoveLines(moveState({ online: false }), facts(world)), undefined);
-  const door = { x: 81, y: 64, z: 0 };
-  const home: HomeRecord = { name: "h", door, facing: "north", dimension: DIM, min: door, max: door, house: { door, facing: "north", materials: {}, dimension: DIM }, moved: true };
-  assert.equal(villageMoveLines(world.move, facts(world, { home })), undefined);
-  assert.notEqual(villageMoveLines(world.move, facts(world, { home: { ...home, moved: undefined } })), undefined, "an old home is no house of this move");
+  const house = { door: { x: 81, y: 64, z: 0 }, facing: "north" as const, materials: {}, dimension: DIM };
+  const standing: KnownPlace = { name: "h", detail: "beside Ayla", own: true, house: { ...house, forMove: true } };
+  assert.equal(villageMoveLines(world.move, facts(world, { houses: [standing] })), undefined);
+  assert.notEqual(villageMoveLines(world.move, facts(world, { houses: [{ ...standing, house }] })), undefined, "an older house is no house of this move");
 });

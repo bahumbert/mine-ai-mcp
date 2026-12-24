@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activityNotesQuery, memoryNote, recall, recallQuery, recallShelter, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
-import type { HomeRecord } from "./mind.ts";
+import type { HomeRecord, KnownPlace } from "./mind.ts";
+import { visitHouses } from "./agent/claim-visit.ts";
+import type { Position } from "./runtime-client.ts";
+import { contextFor } from "./skills/skill-fixtures.test.ts";
+import { FakeRuntime } from "./testing.ts";
 import { newRelation } from "./relations/record.ts";
 import type { Relation } from "./relations/types.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
@@ -73,6 +77,37 @@ test("a home that was moved to keeps its mark through the memory", () => {
   const { context } = memoryNote({ kind: "home", home: moved });
   assert.deepEqual(recall([context], LIMITS).home, moved);
   assert.equal(recall([memoryNote({ kind: "home", home: HOME }).context], LIMITS).home?.moved, undefined, "a home never moved has no mark");
+});
+
+/** A place note of an own house at `door`. */
+function houseNote(door: Position, extra: Partial<NonNullable<KnownPlace["house"]>> = {}, detail = "built"): KnownPlace {
+  return { name: "the small medieval house you built", detail, own: true, house: { ...HOME.house, door, dimension: "overworld", ...extra } };
+}
+
+/** What the next brain recalls of these place notes, given newest first. */
+const recalledPlaces = (...places: readonly KnownPlace[]) => recall(places.map((place) => memoryNote({ kind: "place", place }).context), LIMITS).places;
+
+test("a house built for a village move keeps its mark through the memory, as a place and as the home", () => {
+  const place = houseNote({ x: 0, y: 64, z: 2 }, { forMove: true });
+  assert.deepEqual(recalledPlaces(place), [place]);
+  const home: HomeRecord = { ...HOME, house: { ...HOME.house, forMove: true } };
+  assert.deepEqual(recall([memoryNote({ kind: "home", home }).context], LIMITS).home, home);
+});
+
+test("two houses of one name at two doors are two places after a restart, and both are visited for their claim", () => {
+  const first = houseNote({ x: 0, y: 64, z: 2 });
+  const second = houseNote({ x: 40, y: 64, z: 2 });
+  const places = recalledPlaces(second, first);
+  assert.deepEqual(places, [first, second]);
+  assert.deepEqual(visitHouses(contextFor(new FakeRuntime(), { self: "Dirk" }), places).map((house) => house.door), [first.house!.door, second.house!.door]);
+});
+
+test("after a restart the newer of two notes counts: of one door for a house, of one name for any other place", () => {
+  const older = houseNote({ x: 0, y: 64, z: 2 });
+  const newer = houseNote({ x: 0, y: 64, z: 2 }, { dimension: "minecraft:overworld" }, "improved");
+  assert.deepEqual(recalledPlaces(newer, older), [newer], "one door, whichever way its dimension is written");
+  const field: KnownPlace = { name: "the field", detail: "north" };
+  assert.deepEqual(recalledPlaces({ ...field, detail: "south" }, field), [{ ...field, detail: "south" }]);
 });
 
 test("house claim metadata accepts absent or one-character owner/dimension and skips empty strings", () => {

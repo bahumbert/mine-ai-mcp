@@ -2,7 +2,7 @@
 // shared board.
 import type { BrainEvent } from "../brain-log.ts";
 import type { Memory } from "../memory.ts";
-import type { ChatDecision, HomeRecord } from "../mind.ts";
+import type { ChatDecision, HomeRecord, KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
@@ -63,7 +63,7 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     areas: [...runtime.areas],
     claims: [] as Awaited<ReturnType<FakeRuntime["signClaims"]>>[number][],
     home: spec.home ?? (spec.door === undefined ? null : homeAt(spec.door)),
-    places: [],
+    places: [] as KnownPlace[],
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };

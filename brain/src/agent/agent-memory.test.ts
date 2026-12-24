@@ -840,6 +840,15 @@ test("a finished home is no house to improve: the temporary own house is", () =>
   assert.equal(memory.hasOwnHome(), true);
 });
 
+test("an improved house does not hide a temporary one of its name at another door", () => {
+  const memory = memoryWith();
+  const temporary: KnownPlace = { ...placeB, name: "the hut you built", house: { ...MEDIEVAL, door: DOOR_B, materials: { wall: "dirt" }, dimension: "overworld" } };
+  const improved: KnownPlace = { ...temporary, house: { ...MEDIEVAL, door: { ...DOOR_B, x: 40 }, materials: {}, dimension: "overworld" } };
+  memory.learnPlace(temporary);
+  memory.learnPlace(improved);
+  assert.deepEqual(memory.temporaryHouse(), temporary);
+});
+
 test("a learned copy of the home's door is the home's place only in the home's dimension", () => {
   const memory = memoryWith();
   const sameDimension: KnownPlace = { name: "the old copy", detail: "door 0 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_A, materials: {}, dimension: "minecraft:overworld" } };

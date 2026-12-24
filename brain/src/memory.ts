@@ -6,7 +6,7 @@ import { STRUCTURE_IDS, STRUCTURE_WORDS } from "./building/structures.ts";
 import { CLASSIC_SIZES, templateOfHouse, TEMPLATES, type Template } from "./building/templates.ts";
 import type { EndReason } from "./conversation/state.ts";
 import { describeStage } from "./farming/growth.ts";
-import type { HomeRecord, KnownPlace } from "./mind.ts";
+import { placeKey, type HomeRecord, type KnownPlace } from "./mind.ts";
 import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
@@ -286,7 +286,7 @@ const unfinishedFields = {
   ...claimFields,
 };
 /** A house built: by its template, or (an older note) by its classic size and style; a classic one carries both. */
-const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials, shapes: shapes.optional(), plainRoles: plainRoles.optional(), ...claimFields });
+const houseSchema = z.object({ template: z.string().min(1).optional(), family: z.string().min(1).optional(), size: z.enum(CLASSIC_SIZES).optional(), style: z.string().min(1).optional(), door: position, facing, materials, shapes: shapes.optional(), plainRoles: plainRoles.optional(), forMove: z.literal(true).optional(), ...claimFields });
 const memorySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("place"), place: z.object({ name: z.string().min(1), detail: z.string(), own: z.boolean().optional(), house: houseSchema.optional() }) }),
   z.object({ kind: z.literal("own_objective"), outcome: z.string().min(1) }),
@@ -488,7 +488,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "home" && home === undefined) home = memory.home;
     if (memory.kind === "village" && village === undefined) village = { pending: memory.pending, refusedBy: memory.refusedBy };
-    if (memory.kind === "place" && !places.has(memory.place.name) && places.size < limits.places) places.set(memory.place.name, memory.place);
+    if (memory.kind === "place" && !places.has(placeKey(memory.place)) && places.size < limits.places) places.set(placeKey(memory.place), memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
       const { house } = memory;

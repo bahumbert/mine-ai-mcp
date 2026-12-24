@@ -158,7 +158,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
   // The note this house keeps of the one it replaces (one level).
   const previous = resumed === null ? previousOfReplaced(context, plan, identity.dimension, unfinished) : resumed.previous ?? null;
-  // Read before the claim sign, whose writing ends the move.
+  // Whether this is the house of the pending move: it is then marked, and its claim ends the move.
   const moving = homed(own, template) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
   const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, plan, remaining, replaced, replacedWhenBuilt, identity, again, previous, release })).then(said);
   return result.status === "stopped" ? result : { ...result, site };
@@ -468,13 +468,13 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
 /**
  * Remembers a finished house as a place; the first own house it knows (no home record, no own house learned before:
  * an older memory's nearest own house is already its home) is also its home, the choice of `set_home` coming later. The
- * house of a village move is the home whatever stood, marked `moved`, and with its claim written it ends the move.
+ * house of a village move is the home whatever stood, marked `moved` and `forMove`, and its written claim ends the move.
  */
 async function rememberHouse(context: SkillContext, { own, moving, plan, identity }: Pick<SitePlan, "own" | "moving" | "plan" | "identity">, name: string, { record: claim, written }: { readonly record: NonNullable<ClaimResult["claim"]> | undefined; readonly written: boolean }): Promise<void> {
   const { template } = plan;
   const { door, facing } = plan.site;
   const roof = plan.roofTop;
-  const memory = { door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }) };
+  const memory = { door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }), ...(moving && { forMove: true as const }) };
   // A classic file is remembered by its size and style as before; any other template by its id and family.
   const house: NonNullable<KnownPlace["house"]> = template.classic === undefined
     ? { template: template.id, family: template.family, ...memory }

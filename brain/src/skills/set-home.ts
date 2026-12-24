@@ -1,7 +1,7 @@
 // Making one of its own houses the home (set_home): the house it stands in, else the nearest door within reach.
 import { SET_HOME_RANGE } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import type { HomeRecord, KnownPlace } from "../mind.ts";
+import { placeKey, type HomeRecord, type KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { boxOfHouse } from "./build-house.ts";
@@ -37,7 +37,7 @@ export function ownHousesOf(places: readonly KnownPlace[], home: HomeRecord | nu
   for (const place of places) {
     const house = place.house;
     if (place.own !== true || house === undefined || isHomeHouse(home, house.door, house.dimension)) continue;
-    byDoor.set(`${house.dimension?.replace(/^minecraft:/u, "") ?? ""} ${house.door.x} ${house.door.y} ${house.door.z}`, place);
+    byDoor.set(placeKey(place), place);
   }
   const { x, y, z } = home?.door ?? { x: 0, y: 0, z: 0 };
   const homeHouse: KnownPlace[] = home === null ? [] : [{ name: home.name, detail: `door ${x} ${y} ${z} facing ${home.facing}`, own: true, house: { ...home.house, dimension: home.dimension } }];

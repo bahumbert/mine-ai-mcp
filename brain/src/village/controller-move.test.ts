@@ -2,8 +2,9 @@
 // another writes.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
-import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, plotRow, talk, villager, World } from "./village-fixtures.test.ts";
+import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, plotRow, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
 
 const BESIDE_AYLA: Position = { x: 0, y: 64, z: 21 };
 const BESIDE_DIRK: Position = { x: 121, y: 64, z: 0 };
@@ -124,6 +125,46 @@ test("moveDone ends the mover's note and journals the move once", async () => {
   assert.deepEqual(journaled(dirk), ["accepted", "moved"]);
   ayla.controller.moveDone(BESIDE_AYLA);
   assert.equal(ayla.note().pending?.role, "host", "moveDone is the mover's alone");
+});
+
+/** An own house at `door`; `forMove` marks the one built for the move. */
+function ownHouse(door: Position, mark: { readonly forMove?: true } = {}, dimension = DIM): KnownPlace {
+  return { name: "house", detail: "built", own: true, house: { size: "small", style: "medieval", door, facing: "south", materials: {}, dimension, ...mark } };
+}
+
+const MARK = { forMove: true } as const;
+
+/** Where Dirk's houses are after the agreement, and the dimension it stands in. */
+const STANDING: readonly { readonly when: string; readonly arrange: (dirk: Villager) => void }[] = [
+  { when: "the home", arrange: (dirk) => { dirk.memory.home = { ...homeAt(BESIDE_AYLA), house: ownHouse(BESIDE_AYLA, MARK).house! }; } },
+  { when: "another place, the home kept elsewhere", arrange: (dirk) => { dirk.memory.places.push(ownHouse(BESIDE_AYLA, MARK)); } },
+  {
+    when: "a place, seen from the Nether",
+    arrange: (dirk) => {
+      dirk.memory.places.push(ownHouse(BESIDE_AYLA, MARK));
+      dirk.runtime.snapshot = { ...dirk.runtime.snapshot, dimension: "minecraft:the_nether" };
+    },
+  },
+];
+
+for (const { when, arrange } of STANDING) {
+  test(`the goal tier hears the move's house stands, as ${when}; once claimed it hears no move`, async () => {
+    const { world, ayla, dirk } = friends();
+    await agreed(world, ayla, dirk);
+    assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover" } }, "no house yet");
+    arrange(dirk);
+    assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover", built: true } });
+    dirk.controller.moveDone(BESIDE_AYLA);
+    assert.equal(dirk.controller.opportunityFacts(dirk.snapshot()), undefined);
+  });
+}
+
+test("a moved home whose house was not built for the move does not stand for it", async () => {
+  const { world, ayla, dirk } = friends();
+  await agreed(world, ayla, dirk);
+  dirk.memory.home = { ...homeAt(BESIDE_AYLA), moved: true };
+  dirk.memory.places.push(ownHouse(BESIDE_AYLA));
+  assert.deepEqual(dirk.controller.opportunityFacts(dirk.snapshot()), { pending: { partner: "Ayla", role: "mover" } });
 });
 
 for (const end of ["band drop", "cancel"] as const) {

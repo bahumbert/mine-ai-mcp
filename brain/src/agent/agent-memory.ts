@@ -16,7 +16,7 @@ import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
-import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
+import { FAILED_STEP_MINUTES, placeKey, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
 import { memoryNote, recall, recallQuery, recallShelter, shelterNotesQuery, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -369,12 +369,12 @@ export class AgentMemory {
     return this.temporaryHouse();
   }
 
-  /** Its latest own house that still has temporary parts: the latest note of each place name counts, an improved one no longer. */
+  /** Its latest own house that still has temporary parts: the latest note of each house counts ({@link placeKey}), an improved one no longer. */
   temporaryHouse(): KnownPlace | null {
     const record = this.home;
     const latest = new Map<string, KnownPlace>();
     // The home record's own house is the home, never a temporary house of its own: its learned copy is left out.
-    for (const place of this.places) if (record === null || !isHomePlace(place, record)) latest.set(place.name, place);
+    for (const place of this.places) if (record === null || !isHomePlace(place, record)) latest.set(placeKey(place), place);
     return [...latest.values()].reverse().find((place) => place.own === true && Object.keys(place.house?.materials ?? {}).length > 0) ?? null;
   }
 

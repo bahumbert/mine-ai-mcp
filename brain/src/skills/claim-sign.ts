@@ -267,15 +267,14 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
   try {
     if (context.signal.aborted) return { status: "stopped", detail: "Claim stopped before the read.", claim: null };
     const baseline = options.at ?? await context.runtime.status();
-    // The house of a pending village move: its sign is told whom the bot lives with, and a written claim ends the move.
+    // A house beside the partner of a pending village move: its sign is told whom the bot lives with.
     const move = await moveOfHouse(context, house);
     const claimed = move === null ? house : { ...house, what: `${house.what}, living with ${move.partner}` };
     run = { context, house: claimed, baseline, record: options.knownClaim?.placed && sameCell(options.knownClaim.position, house.spot.position) ? options.knownClaim : null };
     if (!canAct(run, baseline)) return result(run, "stopped", "Claim stopped; return to this house in its dimension before trying again.");
     const outcome = await claimFromReading(run, options);
-    // While the house is unfinished the move goes on (a later build goes back to it): `build` ends it then.
-    const building = context.building?.unfinished?.site.door;
-    if (move !== null && claimWritten(outcome) && !(building !== undefined && sameCell(building, house.door!))) context.villageMove?.moveDone(house.door!);
+    // Only the claim of the house built for the move ends it; while it is being built it is not remembered yet, and `build` ends it.
+    if (move !== null && claimWritten(outcome) && context.ownHouses?.().some((own) => own.house?.forMove === true && sameCell(own.house.door, house.door!))) context.villageMove?.moveDone(house.door!);
     return outcome;
   } catch (error) {
     return { status: context.signal.aborted ? "stopped" : "failed", detail: `${String(error)}; inspect the claim cell on the next visit.`, claim: run?.record ?? null };

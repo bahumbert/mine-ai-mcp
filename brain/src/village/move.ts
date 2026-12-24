@@ -11,7 +11,7 @@ import { namesPlot, placesLine, plotName, plotPlaces, ROOM_PLACES, unreadWork } 
 import { horizontal, landOutOfReach, nearestPlot, plotOf, sameDimension, spotKey, type Plot, type PlotPlace, type PlotSide } from "../land/plots.ts";
 import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, overlapsOf, type Box } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
-import type { HomeRecord } from "../mind.ts";
+import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
 import { walkKeeping } from "../walks.ts";
@@ -199,8 +199,7 @@ function inTheWay(known: MoveFacts, plan: HousePlan, places: readonly PlotPlace[
   const found = places.flatMap((place) => place.spots).map((spot) => blockersOf(known, columnsOf(siteAtDoor(plan, spot))));
   const areas = [...new Set(found.flatMap((blockers) => blockers.areas))];
   const claims = [...new Set(found.flatMap((blockers) => blockers.claims))];
-  // A village row's label and owner are a sign's text: quoted.
-  const named = [...areas.map((area) => area.village === true ? `${JSON.stringify(area.label)} of ${JSON.stringify(area.owner)}` : areaNamed(area, known.self)), ...claims.map(describeClaimBlocker)];
+  const named = [...areas.map((area) => areaNamed(area, known.self)), ...claims.map(describeClaimBlocker)];
   if (named.length === 0) return "";
   const more = named.length > ROOM_PLACES ? `, and ${named.length - ROOM_PLACES} more` : "";
   return `; in the way: ${named.slice(0, ROOM_PLACES).join(", ")}${more}${areas.length === 0 ? ignoreClaimsClause("build") : ""}`;
@@ -262,9 +261,12 @@ function besideLand(move: PendingVillageMove, known: MoveFacts, door: Position):
   return partnerLand(move, known)?.plots.some((plot) => sharedSide(box, plot) >= PLOT_CONTACT || plotGap(box, plot) === -1) === true;
 }
 
-/** Whether the house of the move already stands: the home is a moved one beside the partner. */
-export function moveHouseStands(move: PendingVillageMove, known: MoveFacts, home: HomeRecord | null): boolean {
-  return home?.moved === true && sameDimensionName(home.dimension, known.dimension) && besideLand(move, known, home.door);
+/**
+ * The house built for the move that already stands, whatever became the home since: the first of `houses` with its mark
+ * whose home plot is beside the partner's land, judged in its own dimension (a bot away from it hears the same); else null.
+ */
+export function moveHouse(move: PendingVillageMove, known: MoveFacts, houses: readonly KnownPlace[]): NonNullable<KnownPlace["house"]> | null {
+  return houses.find(({ house }) => house?.forMove === true && house.dimension !== undefined && besideLand(move, { ...known, dimension: house.dimension }, house.door))?.house ?? null;
 }
 
 /**
@@ -311,9 +313,9 @@ export async function moveBuildSite(
   const status = await context.runtime.status();
   const areas = await context.runtime.protectedRegions();
   const claims = claimsToKeepOff(context, step.ignore_claims);
-  const home = context.home?.() ?? null;
-  if (moveHouseStands(move, { areas, claims, self: context.self ?? "", dimension: status.dimension }, home)) {
-    return refused(`your house beside ${move.partner} already stands, its door at ${placeText(home!.door)}: it still needs its claim sign; carry a sign and walk back to it from farther off: it is claimed when you arrive if the sign's spot is free`);
+  const standing = moveHouse(move, { areas, claims, self: context.self ?? "", dimension: status.dimension }, context.ownHouses?.() ?? []);
+  if (standing !== null) {
+    return refused(`your house beside ${move.partner} already stands, its door at ${placeText(standing.door)}: it still needs its claim sign; carry a sign and walk back to it from farther off: it is claimed when you arrive if the sign's spot is free`);
   }
   const site = await moveSite(context, step, house.plan, areas, claims);
   if (context.signal.aborted) return { status: "stopped" };
@@ -342,9 +344,9 @@ export function withMoveRoom<T extends { readonly room?: string; readonly villag
  * with no row and no claim in them; the ground is judged by the build). Undefined with no move to show: none pending,
  * the partner away, the house already standing, or begun (`unfinished`: a `build` then goes back to it).
  */
-export function villageMoveLines(state: VillageMoveState | undefined, facts: MoveFacts & { readonly position: Position; readonly home: HomeRecord | null; readonly unfinished?: UnfinishedHouse | null | undefined }): MoveLines | undefined {
+export function villageMoveLines(state: VillageMoveState | undefined, facts: MoveFacts & { readonly position: Position; readonly houses: readonly KnownPlace[]; readonly unfinished?: UnfinishedHouse | null | undefined }): MoveLines | undefined {
   const move = state?.pendingMove() ?? null;
-  if (move === null || !move.partnerOnline || moveHouseStands(move, facts, facts.home)) return undefined;
+  if (move === null || !move.partnerOnline || moveHouse(move, facts, facts.houses) !== null) return undefined;
   const begun = facts.unfinished;
   if (begun?.owner !== undefined && sameOwner(begun.owner, facts.self) && begun.dimension !== undefined && sameDimensionName(begun.dimension, facts.dimension) && besideLand(move, facts, begun.site.door)) return undefined;
   const land = partnerLand(move, facts);

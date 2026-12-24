@@ -76,6 +76,14 @@ test("a move agreed as the mover is a pressing building hint; as the host it giv
   assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "host" } } }), []);
 });
 
+test("while the move's house stands the mover's hint says to sign it, not to build one", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { pending: { partner: "Ayla", role: "mover", built: true } } }), [{
+    activities: ["building"],
+    text: `your house beside "Ayla" still needs its claim sign: carry a sign and walk back to it from farther off, if the sign's spot is free`,
+    pressing: true,
+  }]);
+});
+
 test("a move agreed as the mover is the village hint, ahead of an open offer", () => {
   const both = { ...settled(), village: { offered: { partner: "Theo" }, pending: { partner: "Ayla", role: "mover" as const } } };
   assert.deepEqual(findOpportunities(both).map((found) => found.text), [villageMoveHint("Ayla")]);

@@ -63,12 +63,24 @@ async function agreed(clock: FakeClock, scope: Scope) {
 
 type Resident = Awaited<ReturnType<typeof resident>>;
 
-/** Steve orders a house of Dirk, whose work model sends `steps` in turn and then ends; returns once the order ends. */
+const ordersEnded = (dirk: Resident) => dirk.events.filter((event) => event.kind === "objective" && event.event === "finished").length;
+
+/** Steve orders a house of Dirk, whose work model sends `steps` in turn and then ends; returns once this order ends. */
 async function orderedToBuild(clock: FakeClock, dirk: Resident, ...steps: readonly object[]) {
+  const ended = ordersEnded(dirk);
   dirk.chat.reply({ spoken_to: ["Dirk"], say: "Building it.", route: "act", request: "build your house" }, { lines: [] });
   dirk.action.reply(...steps.map((step) => ({ step })), { done: "built the house" });
   dirk.runtime.inbox.push(say("Steve", "Dirk, build your house"));
-  await clockUntil(clock, () => dirk.events.some((event) => event.kind === "objective" && event.event === "finished"), HANG_MS);
+  await clockUntil(clock, () => ordersEnded(dirk) > ended, HANG_MS);
+}
+
+/** The house's second part fails once: it is left half built, its plot reserved and its claim sign placed. */
+function failSecondPart(dirk: Resident): void {
+  const submit = dirk.runtime.submit.bind(dirk.runtime);
+  dirk.runtime.submit = (tool, input) => {
+    if (tool === "build_structure" && builds(dirk) === 1) dirk.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+    return submit(tool, input);
+  };
 }
 
 /** What Dirk's work model read at its `call`-th call. */
@@ -130,15 +142,39 @@ for (const { when, change, refusal } of NOT_NOW) {
 
 test("a move's house left half built ends no move, and the next work call says to finish it instead of naming places", onClock(async (clock, scope) => {
   const { dirk } = await agreed(clock, scope);
-  const submit = dirk.runtime.submit.bind(dirk.runtime);
-  dirk.runtime.submit = (tool, input) => {
-    if (tool === "build_structure" && builds(dirk) === 1) dirk.runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
-    return submit(tool, input);
-  };
+  failSecondPart(dirk);
   await orderedToBuild(clock, dirk, BESIDE);
   assert.match(workPrompt(dirk, 0), ROOM);
   assert.equal(builds(dirk), 2, stepDetails(dirk).join("\n"));
   assert.match(workPrompt(dirk, 1), /your unfinished small medieval house[^\n]*walks there and goes on with it/u);
   assert.doesNotMatch(workPrompt(dirk, 1), MOVE_LINES);
   assert.equal(moves(dirk).length, 0);
+}));
+
+test("a cancel with the move's house half built leaves an ordinary house: the next build finishes it where it stands", onClock(async (clock, scope) => {
+  const { dirk } = await agreed(clock, scope);
+  const memory = dirk.agent["memory"];
+  failSecondPart(dirk);
+  await orderedToBuild(clock, dirk, BESIDE);
+  const door = memory.building.unfinished?.site.door;
+  assert.ok(door, stepDetails(dirk).join("\n"));
+
+  dirk.chat.reply({ spoken_to: ["Dirk"], say: "All right, we stay apart.", route: "talk", request: "", village: { action: "cancel" } });
+  dirk.runtime.inbox.push(say("Ayla", "Dirk, let us not live together after all."));
+  const cancelled = () => dirk.events.find((event) => event.kind === "village" && event.event === "cancelled");
+  await clockUntil(clock, () => cancelled() !== undefined, HANG_MS);
+  const cancel = cancelled();
+  assert.ok(cancel?.kind === "village");
+  assert.match(cancel.detail ?? "", /the house is finished as an ordinary house/u);
+
+  const calls = dirk.action.requests.length;
+  await orderedToBuild(clock, dirk, HOUSE);
+  assert.equal(memory.building.unfinished, null, stepDetails(dirk).join("\n"));
+  assert.match(stepDetails(dirk).at(-1) ?? "", /resumed your unfinished/u);
+  assert.equal(dirk.runtime.areas.filter((area) => area.plot?.kind === "home" && area.village !== true).length, 1);
+  assert.deepEqual(memory.home?.door, door);
+  assert.equal(memory.home?.moved, undefined);
+  assert.equal(moves(dirk).length, 0);
+  for (let call = calls; call < dirk.action.requests.length; call += 1) assert.doesNotMatch(workPrompt(dirk, call), MOVE_LINES);
+  assert.ok(dirk.action.requests.length > calls, "the second order was worked on");
 }));

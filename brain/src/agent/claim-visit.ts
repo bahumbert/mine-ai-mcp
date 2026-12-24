@@ -4,7 +4,7 @@ import { unfinishedHousePlan } from "../building/house-facts.ts";
 import { planTemplate, type HousePlan, type Materials, type Site } from "../building/plan.ts";
 import { templateOfHouse } from "../building/templates.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import type { KnownPlace } from "../mind.ts";
+import { placeKey, type KnownPlace } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, UnfinishedHouse } from "../skills.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
@@ -34,15 +34,15 @@ function ownerOfNote(context: SkillContext, place: KnownPlace): string | undefin
 }
 
 /**
- * One visit per house: the newest note of each dimension and door, as `ownHousesOf` keys them (two houses of one
- * template share a name). Legacy ownership is safe only for an explicitly own house.
+ * One visit per house: the newest note of each dimension and door ({@link placeKey}: two houses of one template share a
+ * name). Legacy ownership is safe only for an explicitly own house.
  */
 export function visitHouses(context: SkillContext, places: readonly KnownPlace[]): VisitHouse[] {
   const newest = new Map<string, KnownPlace>();
   for (const place of places) {
     const house = place.house;
     if (house?.dimension === undefined || ownerOfNote(context, place) === undefined) continue;
-    newest.set(`${house.dimension.replace(/^minecraft:/u, "")} ${house.door.x} ${house.door.y} ${house.door.z}`, place);
+    newest.set(placeKey(place), place);
   }
   const houses: VisitHouse[] = [];
   for (const place of newest.values()) {

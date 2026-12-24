@@ -12,10 +12,12 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import { ownHousesOf } from "../skills/set-home.ts";
 import type { VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
 import { VillageKnowledge } from "./knowledge.ts";
 import { villageMembers } from "./land.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
+import { moveHouse } from "./move.ts";
 import { acceptRefusal, defaultMover, type VillageOffer } from "./offer.ts";
 import { acceptHint, villageFactsText } from "./prompts.ts";
 import { VillageRows } from "./rows.ts";
@@ -163,10 +165,17 @@ export class VillageController implements VillagePeer {
   opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
     this.see(snapshot);
     const pending = this.state.pending;
-    if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role } } : undefined;
+    if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role, ...(this.builtForMove(snapshot.dimension) && { built: true }) } } : undefined;
     const partner = this.knows.offerPartner();
     if (partner === null || this.deps.board.offerBetween(this.deps.self, partner) !== null) return undefined;
     return { offered: { partner } };
+  }
+
+  /** Whether the mover's house for the move stands: it only needs its claim sign. False for the host. */
+  private builtForMove(dimension: string): boolean {
+    const move = this.pendingMove();
+    const { areas, claims, places, home } = this.deps.memory;
+    return move !== null && moveHouse(move, { areas, claims, self: this.deps.self, dimension }, ownHousesOf(places, home)) !== null;
   }
 
   // --- the answers of the chat tier ---

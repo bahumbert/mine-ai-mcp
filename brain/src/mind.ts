@@ -88,7 +88,15 @@ export interface KnownPlace {
     readonly owner?: string;
     readonly dimension?: string;
     readonly claim?: NonNullable<ClaimResult["claim"]>;
+    /** Built for a village move: only its claim ends the move. */
+    readonly forMove?: true;
   };
+}
+
+/** What tells one kept place from another: a house by its dimension and door (two of one template share a name), any other place by its name. */
+export function placeKey({ name, house }: KnownPlace): string {
+  if (house === undefined) return `name ${name}`;
+  return `house ${house.dimension?.replace(/^minecraft:/u, "") ?? ""} ${house.door.x} ${house.door.y} ${house.door.z}`;
 }
 
 /**
