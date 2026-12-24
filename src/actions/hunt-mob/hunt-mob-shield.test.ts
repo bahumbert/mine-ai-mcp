@@ -1,6 +1,7 @@
 // hunt_mob: the shield gate of a hostile hunt.
 import minecraftData from "minecraft-data";
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NavigationRuntime } from "../../navigation/index.js";
@@ -278,6 +279,36 @@ test("the shield refusal counts mixed planks toward the recipe", () => {
   carriedCountField(harnesses.get(bot)!, "birch_planks").count = 3;
   const error = shieldRefusal(bot, huntRequest("zombie"), () => true) ?? "";
   assert.match(error, /needs iron_ingot x1 \(carried:/);
+});
+
+test("the shield refusal names the one planks kind carried, with what else would do", () => {
+  const bot = huntBot([], { count: 0 });
+  carriedCountField(harnesses.get(bot)!, "oak_planks").count = 1;
+  const error = shieldRefusal(bot, huntRequest("zombie"), () => true) ?? "";
+  assert.match(error, /a shield needs oak_planks x5 \(any planks do\), iron_ingot x1 \(carried: oak_planks x1\)/);
+});
+
+test("the shield refusal lists each planks kind carried with its own count, most first", () => {
+  const bot = huntBot([], { count: 0 });
+  carriedCountField(harnesses.get(bot)!, "oak_planks").count = 2;
+  carriedCountField(harnesses.get(bot)!, "birch_planks").count = 1;
+  const error = shieldRefusal(bot, huntRequest("zombie"), () => true) ?? "";
+  assert.match(error, /a shield needs oak_planks x3 \(any planks do\), iron_ingot x1 \(carried: oak_planks x2, birch_planks x1\)/);
+});
+
+test("with no planks carried, the shield refusal names the planks of the log loaded nearby", () => {
+  const bot = huntBot([], { count: 0 });
+  harnesses.get(bot)!.world.setCell(new Vec3(4, 64, 0), "birch_log");
+  const error = shieldRefusal(bot, huntRequest("zombie"), () => true) ?? "";
+  assert.match(error, /a shield needs birch_planks x6 \(any planks do\), iron_ingot x1 \(carried: none\)/);
+  assert.doesNotMatch(error, /pale_oak/);
+});
+
+test("with no planks carried and no log near, the shield refusal names the first planks kind, never pale oak", () => {
+  const bot = huntBot([], { count: 0 });
+  const error = shieldRefusal(bot, huntRequest("zombie"), () => true) ?? "";
+  assert.match(error, /a shield needs oak_planks x6 \(any planks do\), iron_ingot x1 \(carried: none\)/);
+  assert.doesNotMatch(error, /pale_oak/);
 });
 
 test("a carried, permitted shield admits the hostile hunt without the override", async () => {
