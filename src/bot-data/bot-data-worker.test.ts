@@ -13,7 +13,7 @@ import { storeState as stateOf } from "../test-support/bot-data.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
 import { defineBotDataOperation } from "./bot-data-operations.js";
-import { defaultBotDataTimers } from "./bot-data-timers.js";
+import { globalBotDataTimers } from "./bot-data-timers.js";
 import { BotDataWorkerLost } from "./bot-data-worker-lost.js";
 import { BotDataWorkerClient } from "./bot-data-worker.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
@@ -336,6 +336,31 @@ test("close resolves after closeWaitMs though the held commit never lets the wor
   await exited; // the exit is the proof the thread is gone
 });
 
+test("an installed fake clock does not cut the close wait short: close waits for the thread's answer", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const flag = heldFlag();
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root: tmpRoot(t) },
+    identity,
+    ...quiet,
+    // Longer than the hold (10 s real, the bound the advance must stay under): only an answer or the fake clock can end close.
+    closeWaitMs: 20_000,
+    commitHold: { flag, maxMs: 10_000 },
+  });
+  const write = data.run(sqlWrite, insert("held")).then(() => "committed", (error: Error) => error.message);
+  let closed = false;
+  const closing = data.close().then(() => void (closed = true));
+  try {
+    await clock.advance(20_001, 1_000);
+    assert.equal(closed, false, "close still waits: the thread is inside its commit");
+  } finally {
+    release(flag);
+  }
+  await closing;
+  assert.equal(await write, "committed");
+});
+
 test("close commits every post still queued before it", async (t) => {
   const root = tmpRoot(t);
   const data = await SqlBotData.open({ storage: { kind: "persistent", root }, identity, ...quiet });
@@ -354,6 +379,7 @@ test("nothing is left after close: the close wait is armed only while it waits, 
     storage: { kind: "persistent", root: tmpRoot(t) },
     identity,
     ...quiet,
+    timers: globalBotDataTimers,
     onWorker: (worker) => census.push(listenersAddedSince(worker)),
   });
   assert.equal(BOT_DATA_CLOSE_WAIT_MS, 2_000);
@@ -378,7 +404,7 @@ test("a worker that lacks a named operation refuses the open, and its thread is 
       metadata: new Map(),
       closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
       replacementWaitMs: 6_000,
-      timers: defaultBotDataTimers,
+      timers: globalBotDataTimers,
       operationNames: ["no-such-op"],
       onWorker: (worker: Worker) => {
         exited = once(worker, "exit");
@@ -398,7 +424,7 @@ test("a worker whose connection cannot open refuses the open with its message", 
       metadata: new Map(),
       closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
       replacementWaitMs: 6_000,
-      timers: defaultBotDataTimers,
+      timers: globalBotDataTimers,
       operationNames: [],
     }),
     /bot-data worker did not open/,
@@ -494,7 +520,7 @@ test("a call whose message cannot be posted rejects, leaves nothing pending, and
     metadata: new Map(),
     closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
     replacementWaitMs: 6_000,
-    timers: defaultBotDataTimers,
+    timers: globalBotDataTimers,
     operationNames: [],
     onWorker: (worker: Worker) => workers.push(worker),
   });
@@ -521,6 +547,7 @@ test("a worker that dies while close waits for it settles close at once: the clo
     identity,
     ...quiet,
     commitHold: { flag, maxMs: 10_000 },
+    timers: globalBotDataTimers,
     onWorker: (worker) => workers.push(worker),
   });
   const held = data.run(sqlWrite, insert("held")).catch((error: unknown) => error);

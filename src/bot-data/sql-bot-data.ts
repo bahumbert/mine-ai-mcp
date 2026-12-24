@@ -14,7 +14,7 @@ import type { SqlWorldData } from "./sql-world-data.js";
 import {
   BOT_DATA_CLOSE_WAIT_MS,
   BOT_DATA_REPLACEMENT_WAIT_MS,
-  defaultBotDataTimers,
+  realBotDataTimers,
   type BotDataTimers,
   type CallLimitClock,
 } from "./bot-data-timers.js";
@@ -71,7 +71,7 @@ export interface SqlBotDataOpenOptions extends SqlBotDataOptions {
   readonly closeWaitMs?: number;
   /** How long a replacement worker may take to open (real time) before the store stops. */
   readonly replacementWaitMs?: number;
-  /** The timers `close()` waits with; read at each call from the globals by default. */
+  /** The timers `close()` waits with: real time by default, never the fake clock's. */
   readonly timers?: BotDataTimers;
   /** The timers of the bounds of a first open and of a replacement's open: real time by default, never the fake clock's. */
   readonly replacementTimers?: BotDataTimers;
@@ -167,7 +167,7 @@ export class SqlBotData {
       commitHold: options.commitHold,
       closeWaitMs: options.closeWaitMs ?? BOT_DATA_CLOSE_WAIT_MS,
       replacementWaitMs: options.replacementWaitMs ?? BOT_DATA_REPLACEMENT_WAIT_MS,
-      timers: options.timers ?? defaultBotDataTimers,
+      timers: options.timers ?? realBotDataTimers,
       replacementTimers: options.replacementTimers,
       callLimitClock: options.callLimitClock,
       onWorker: options.onWorker,

@@ -9,7 +9,7 @@ import type { Worker } from "node:worker_threads";
 import { commitGate, persistentBotData, storeState, tmpfsDirectory } from "../test-support/bot-data.js";
 import { createFakeClock, type FakeClock } from "../test-support/fake-bot/fake-clock.js";
 import { captureStderr } from "../test-support/stderr.js";
-import { BOT_DATA_CLOSE_WAIT_MS, type BotDataTimers, defaultBotDataTimers, STORE_CALL_LIMIT_MS } from "./bot-data-timers.js";
+import { BOT_DATA_CLOSE_WAIT_MS, type BotDataTimers, globalBotDataTimers, STORE_CALL_LIMIT_MS } from "./bot-data-timers.js";
 import { BotDataWorkerClient, type BotDataWorkerOptions } from "./bot-data-worker.js";
 import { BotDataWorkerLost, SqlBotData, sqlWrite, type SqlBotDataOpenOptions } from "./sql-bot-data.js";
 
@@ -211,7 +211,7 @@ function firstOpenOptions(root: string, file: string, replacementTimers: BotData
     metadata: new Map(),
     closeWaitMs: BOT_DATA_CLOSE_WAIT_MS,
     replacementWaitMs: 6_000,
-    timers: defaultBotDataTimers,
+    timers: globalBotDataTimers,
     replacementTimers,
     operationNames: [],
     onWorker,
