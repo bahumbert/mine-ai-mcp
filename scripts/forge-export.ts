@@ -1,7 +1,8 @@
 /**
- * The export the persona forge reads (spec 2026-12-23-persona-forge, part A): the offered persona keys as JSON schema,
- * the activity and style lists, the boldness values, the username pattern, the refused names, the packaged personas,
- * and the bundled persona rules (the same `personaSchema` as the brain, its four lists frozen into literals).
+ * The export the persona forge reads (spec 2026-12-23-persona-forge, part A): the offered persona keys as JSON schema
+ * (nested keys marked old or hidden left out), the activity and style lists, the username pattern, the refused names,
+ * the packaged personas, and the bundled persona rules (the same `personaSchema` as the brain, its three lists of
+ * actions, activities and styles frozen into literals; a leaf module such as risk-score.ts is bundled as it is).
  *
  * `bun scripts/forge-export.ts` prints the export as JSON; `bun scripts/forge-export.ts --out <dir>` writes
  * `<dir>/export.json` and `<dir>/persona-rules.js`.
@@ -14,7 +15,6 @@ import { ADDRESSEE_WORDS, CONSOLE_NAME, FEELINGS, personaPreferencesSchema, pers
 import { ACTIVITIES, NEUTRAL_ACTIVITIES, describeActivity } from "../brain/src/activities.ts";
 import { SKILL_NAMES } from "../brain/src/actions.ts";
 import { STYLES } from "../brain/src/building/styles.ts";
-import { BOLDNESS } from "../src/world/risk-score.ts";
 
 export type JsonProperty = Record<string, unknown>;
 
@@ -26,7 +26,6 @@ export interface ForgeExport {
   schema: { type: "object"; properties: Record<string, JsonProperty>; required: string[]; additionalProperties: false };
   activities: { id: string; words: string }[];
   styles: { id: string; description: string }[];
-  boldness: string[];
   usernamePattern: string;
   refusedNames: string[];
   personas: Record<string, unknown>[];
@@ -34,23 +33,26 @@ export interface ForgeExport {
 
 const ROOT = resolve(import.meta.dir, "..");
 const PERSONAS_DIRECTORY = join(ROOT, "packaging", "personas");
+const PERSONA_RULES_ENTRY = join(ROOT, "brain", "src", "persona.ts");
 const RULES_LIMIT_BYTES = 2_000_000;
 
-/** The four modules whose values the bundle carries as literals, built from the values the real modules export. */
+/**
+ * The three modules whose values the bundle carries as literals, built from the values the real modules export: they
+ * import the runtime, which the bundle must not carry. A leaf module (no import of the runtime) is bundled as it is.
+ */
 const FROZEN: ReadonlyMap<string, string> = new Map([
   [join(ROOT, "brain", "src", "actions.ts"), `export const SKILL_NAMES = ${JSON.stringify(SKILL_NAMES)};\n`],
   [
     join(ROOT, "brain", "src", "activities.ts"),
     `export const ACTIVITIES = ${JSON.stringify(ACTIVITIES)};\nexport const NEUTRAL_ACTIVITIES = new Set(${JSON.stringify([...NEUTRAL_ACTIVITIES])});\n`,
   ],
-  [join(ROOT, "src", "world", "risk-score.ts"), `export const BOLDNESS = ${JSON.stringify(BOLDNESS)};\n`],
   [join(ROOT, "brain", "src", "building", "styles.ts"), `export const STYLES = new Map(${JSON.stringify([...STYLES])});\n`],
 ]);
 
 const frozen: BunPlugin = {
   name: "frozen",
   setup(build) {
-    build.onLoad({ filter: /\/(actions|activities|risk-score|styles)\.ts$/u }, (args) => {
+    build.onLoad({ filter: /\/(actions|activities|styles)\.ts$/u }, (args) => {
       const contents = FROZEN.get(resolve(args.path));
       return contents === undefined ? undefined : { contents, loader: "js" };
     });
@@ -63,19 +65,44 @@ function git(args: string[]): { ok: boolean; out: string } {
 }
 
 /**
- * The export's schema: the offered keys of the persona schema (those with a description and no deprecated mark),
- * the lists the export owns set explicitly.
+ * The offered keys: the top-level ones with a description and no deprecated mark, and inside each of them, at any
+ * depth, no child marked deprecated or `forge: false` (its name also leaves that object's `required`). Every other
+ * member of a property is copied as it is.
+ */
+export function offeredProperties(all: Record<string, JsonProperty>): Record<string, JsonProperty> {
+  const offered: Record<string, JsonProperty> = {};
+  for (const [key, property] of Object.entries(all)) {
+    if ("description" in property && property.deprecated !== true) offered[key] = withoutHiddenChildren(property);
+  }
+  return offered;
+}
+
+function withoutHiddenChildren(property: JsonProperty): JsonProperty {
+  const children = property.properties as Record<string, JsonProperty> | undefined;
+  if (children === undefined) return property;
+  const kept: Record<string, JsonProperty> = {};
+  for (const [key, child] of Object.entries(children)) {
+    if (child.deprecated === true || child.forge === false) continue;
+    kept[key] = withoutHiddenChildren(child);
+  }
+  const copy: JsonProperty = { ...property, properties: kept };
+  if (Array.isArray(property.required)) {
+    copy.required = (property.required as string[]).filter((name) => kept[name] !== undefined);
+  }
+  return copy;
+}
+
+/**
+ * The export's schema: the offered keys of the persona schema (see offeredProperties), the lists the export owns set
+ * explicitly.
  */
 function offeredSchema(): ForgeExport["schema"] {
   const full = z.toJSONSchema(personaSchema, { io: "input", unrepresentable: "any" }) as {
     properties: Record<string, JsonProperty>;
     required?: string[];
   };
-  const offered = Object.keys(full.properties).filter(
-    (key) => "description" in full.properties[key]! && full.properties[key]!.deprecated !== true,
-  );
-  const properties: Record<string, JsonProperty> = {};
-  for (const key of offered) properties[key] = full.properties[key]!;
+  const properties = offeredProperties(full.properties);
+  const offered = Object.keys(properties);
   const preferences = properties.preferences as { properties: Record<string, JsonProperty> };
   const slotValues = ACTIVITIES.filter((activity) => !NEUTRAL_ACTIVITIES.has(activity));
   for (const slot of FEELINGS) {
@@ -123,25 +150,32 @@ export function forgeExport(): ForgeExport {
     schema,
     activities: ACTIVITIES.map((id) => ({ id, words: describeActivity(id) })),
     styles: [...STYLES].map(([id, style]) => ({ id, description: style.description })),
-    boldness: [...BOLDNESS],
     usernamePattern,
     refusedNames: [...ADDRESSEE_WORDS, CONSOLE_NAME],
     personas: packagedPersonas(),
   };
 }
 
-/** Bundles the brain's persona rules into one file, the four lists frozen (see FROZEN). */
-export async function buildPersonaRules(outFile: string): Promise<void> {
+/** The messages of a failed build: Bun throws an error holding `errors`, a failed result holds `logs`. */
+function buildMessages(source: unknown): string {
+  const record = source as { errors?: unknown[]; logs?: unknown[]; message?: string };
+  const items = record.errors ?? record.logs ?? [];
+  const messages = items.map((item) => (item as { message?: string }).message ?? String(item));
+  return messages.length > 0 ? messages.join("; ") : String(record.message ?? source);
+}
+
+/** Bundles the brain's persona rules (or the given entry) into one file, the three lists frozen (see FROZEN). */
+export async function buildPersonaRules(outFile: string, entrypoint = PERSONA_RULES_ENTRY): Promise<void> {
   const result = await Bun.build({
-    entrypoints: [join(ROOT, "brain", "src", "persona.ts")],
+    entrypoints: [entrypoint],
     target: "bun",
     format: "esm",
     plugins: [frozen],
     minify: { whitespace: true },
+  }).catch((error: unknown) => {
+    throw new Error(`[RULES_BUILD] ${buildMessages(error)}`);
   });
-  if (!result.success) {
-    throw new Error(`[RULES_BUILD] ${result.logs.map((log) => log.message).join("; ")}`);
-  }
+  if (!result.success) throw new Error(`[RULES_BUILD] ${buildMessages(result)}`);
   const text = await result.outputs[0]!.text();
   if (Buffer.byteLength(text) > RULES_LIMIT_BYTES) {
     throw new Error(`[RULES_TOO_BIG] the bundled rules are over ${RULES_LIMIT_BYTES} bytes`);

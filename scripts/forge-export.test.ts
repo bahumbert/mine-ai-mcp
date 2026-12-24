@@ -8,7 +8,7 @@ import { ADDRESSEE_WORDS, CONSOLE_NAME, FEELINGS, personaPreferencesSchema, pers
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "../brain/src/activities.ts";
 import { HUNGRY_AT_DEFAULT } from "../brain/src/agent/hunger-watch.ts";
 import { STYLES } from "../brain/src/building/styles.ts";
-import { buildPersonaRules, forgeExport } from "./forge-export.ts";
+import { buildPersonaRules, forgeExport, offeredProperties } from "./forge-export.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -114,8 +114,11 @@ test("a habit's sentence states the schema's bounds and the brain's default", ()
   }
 });
 
-test("the export is format 2", () => {
-  expect(forgeExport().format).toBe(2);
+test("the export is format 2 and has no boldness list", () => {
+  const exported = forgeExport();
+  expect(exported.format).toBe(2);
+  expect("boldness" in exported).toBe(false);
+  expect(exported.schema.properties.boldness).toBeDefined();
 });
 
 test("the exported personas hold each feeling as a list", () => {
@@ -238,3 +241,77 @@ test("the bundle is the same from any working folder", async () => {
     rmSync(other, { recursive: true, force: true });
   }
 });
+
+test("a nested old or hidden key is not offered, and a word-or-number key is copied whole", () => {
+  const word = z.union([z.enum(["low", "high"]), z.number().min(0).max(4)]);
+  const fixture = z.strictObject({
+    drive: word.meta({ words: { low: 1, high: 3 }, byDefault: "low" }).optional().meta({ description: "d", group: "g" }),
+    box: z
+      .strictObject({
+        mood: word.optional().meta({ description: "m" }),
+        was: z.number().optional().meta({ deprecated: true }),
+        off: z.number().meta({ forge: false }),
+        keep: word.meta({ description: "k" }),
+        inner: z.strictObject({ gone: z.number().meta({ forge: false }), stay: z.number() }),
+      })
+      .optional()
+      .meta({ description: "b", group: "g" }),
+    plain: z.number().optional(),
+  });
+  const schema = z.toJSONSchema(fixture, { io: "input", unrepresentable: "any" }) as JsonObject;
+  const offered = offeredProperties(propertiesOf(schema));
+  expect(Object.keys(offered).sort()).toEqual(["box", "drive"]);
+  expect(offered.drive).toEqual({
+    description: "d",
+    group: "g",
+    words: { low: 1, high: 3 },
+    byDefault: "low",
+    anyOf: [
+      { type: "string", enum: ["low", "high"] },
+      { type: "number", minimum: 0, maximum: 4 },
+    ],
+  });
+  const box = offered.box as JsonObject;
+  expect(Object.keys(propertiesOf(box))).toEqual(["mood", "keep", "inner"]);
+  expect(box.required).toEqual(["keep", "inner"]);
+  const inner = propertiesOf(box).inner as JsonObject;
+  expect(Object.keys(propertiesOf(inner))).toEqual(["stay"]);
+  expect(inner.required).toEqual(["stay"]);
+});
+
+/** Builds a bundle from a one-line entry module written to a temporary folder, then runs `use` on the result. */
+async function withEntry<T>(prefix: string, line: string, use: (dir: string, entry: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    const entry = join(dir, "entry.ts");
+    await Bun.write(entry, line);
+    return await use(dir, entry);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the bundle takes all a leaf module exports", async () => {
+  const riskScore = join(import.meta.dir, "..", "src", "world", "risk-score.ts");
+  const line = `export { CAUTION_CURVE_VERSION } from ${JSON.stringify(riskScore)};\n`;
+  const exported = await withEntry("forge-export-leaf-", line, async (dir, entry) => {
+    await buildPersonaRules(join(dir, "rules.js"), entry);
+    return (await import(pathToFileURL(join(dir, "rules.js")).href)).CAUTION_CURVE_VERSION;
+  });
+  expect(exported).toBe("overworld-v1");
+});
+
+test("a name a frozen module lacks is named", async () => {
+  const activities = join(import.meta.dir, "..", "brain", "src", "activities.ts");
+  const line = `export { NOT_THERE, ALSO_MISSING } from ${JSON.stringify(activities)};\n`;
+  const failure = await withEntry("forge-export-missing-", line, (dir, entry) =>
+    buildPersonaRules(join(dir, "rules.js"), entry).then(
+      () => "built",
+      (error: Error) => error.message,
+    ),
+  );
+  expect(failure).toContain("[RULES_BUILD]");
+  expect(failure).toContain("NOT_THERE");
+  expect(failure).toContain("ALSO_MISSING");
+});
+
