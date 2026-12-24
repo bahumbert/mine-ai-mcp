@@ -249,6 +249,33 @@ test("sociability takes a word or a number at the top level and in its old place
   }
 });
 
+test("the words a file writes give wordTraits: their phrases, in the table's order; defaults, numbers and boldness give none", () => {
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
+  const traitsOf = (written: Record<string, unknown>) => personaSchema.parse({ ...base, ...written }).wordTraits;
+  assert.deepEqual(traitsOf({ temperament: { forgiveness: "resentful" } }), ["slow to forgive a wrong"]);
+  assert.deepEqual(traitsOf({ temperament: { forgiveness: 3, gratitude: 5 } }), []);
+  assert.deepEqual(traitsOf({ temperament: { gratitude: "devoted", forgiveness: "resentful" } }), ["slow to forgive a wrong", "remembers a kindness for a very long time"]);
+  assert.deepEqual(traitsOf({ boldness: "reckless" }), [], "boldness prints its own phrase in the prompt, never here");
+  assert.deepEqual(traitsOf({ sociability: 0.6, temperament: { sensitivity: 1.4 } }), []);
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { relations: { temperament: { forgiveness: "resentful", gratitude: "devoted" } }, conversation: { sociability: "talkative" } } }).wordTraits,
+    ["slow to forgive a wrong", "remembers a kindness for a very long time", "talkative"], "the old places give the same list");
+  for (const [name, setting] of Object.entries(WORD_SETTINGS)) {
+    if (name === "boldness") continue;
+    const written = (word: string) => (name === "sociability" ? { sociability: word } : { temperament: { [name]: word } });
+    for (const [word, entry] of Object.entries(setting.words)) {
+      assert.deepEqual(traitsOf(written(word)), entry.phrase === null ? [] : [entry.phrase], `${name}: "${word}"`);
+    }
+    assert.deepEqual(traitsOf(written(setting.byDefault)), [], `${name}: its default word gives none`);
+  }
+});
+
+test("the trait phrases follow the table's order of settings, whatever order the file writes its words in", () => {
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
+  const written = { sociability: "talkative", temperament: { defaultOpinion: "like", gratitude: "devoted", forgiveness: "resentful", sensitivity: "intense", trustfulness: "wary" } };
+  assert.deepEqual(personaSchema.parse({ ...base, ...written }).wordTraits,
+    ["slow to trust", "takes everything to heart", "slow to forgive a wrong", "remembers a kindness for a very long time", "likes a stranger from the start", "talkative"]);
+});
+
 test("relations settings default", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {

@@ -15,9 +15,18 @@ import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPerson
 import { hitSituation } from "./prompt-fixtures.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
+import { personaSchema } from "./persona.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 const signal = new AbortController().signal;
+
+test("the Traits line joins the boldness phrase, the words' phrases and the free traits, in that order; none when all are empty", () => {
+  const traitLine = (prompt: string) => prompt.split("\n").find((line) => line.startsWith("Traits: "));
+  assert.equal(traitLine(personaPrompt(testPersona({ boldness: "steady" }))), undefined, "a steady persona without words or traits has no Traits line");
+  assert.equal(traitLine(personaPrompt(testPersona({ boldness: "cautious", wordTraits: ["slow to trust"], traits: ["dry"] }))), "Traits: cautious about danger, slow to trust, dry.");
+  const parsed = personaSchema.parse({ username: "Xena", stance: "companion", description: "d", voice: "v", boldness: "cautious" });
+  assert.equal(traitLine(personaPrompt({ ...parsed, boldness: "bold" })), "Traits: bold in danger.", "a copied persona prints its own boldness word");
+});
 
 test("the work prompt has no farm line while farming is not offered", () => {
   const persona = testPersona();

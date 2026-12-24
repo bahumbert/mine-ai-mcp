@@ -139,6 +139,19 @@ function temperamentNumbers({ firstImpression, defaultOpinion, sensitivity, forg
     trustfulness: wordNumber(WORD_SETTINGS.trustfulness, trustfulness),
   };
 }
+
+/** The word tables whose words print a trait: every table but `boldness`, which `personaPrompt` phrases from `persona.boldness` itself (plan 2026-12-23-temperament-words Task 6). */
+const TRAIT_SETTINGS: ReadonlyArray<readonly [string, WordSetting]> = Object.entries(WORD_SETTINGS).filter(([name]) => name !== "boldness");
+
+/** The phrases of the words a file wrote, in the tables' order: a number, an absent key or a default word prints none. */
+function wordTraitsOf(written: Readonly<Record<string, string | number | undefined>>): readonly string[] {
+  return TRAIT_SETTINGS.flatMap(([name, setting]) => {
+    const value = written[name];
+    const phrase = typeof value === "string" ? setting.words[value]?.phrase : null;
+    return phrase ? [phrase] : [];
+  });
+}
+
 /** Whether the family-safe rule is on. */
 const chatSafetySchema = z.boolean();
 /** The hunger at or under which a bot that carries no food is asked what to do. */
@@ -343,6 +356,9 @@ export const personaSchema = z.strictObject({
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
   const hunger = hungryAt ?? settings.hungryAt;
+  // The character's own values: the top-level key, else its old place (a top-level key replaces the old place whole).
+  const writtenTemperament = temperament ?? settings.relations.temperament ?? {};
+  const writtenSociability = sociability ?? settings.conversation.sociability;
   return {
     ...persona,
     // The file's food reserve is dropped: the parsed type keeps `foodReserve?: number` for the readers, never set by a parse.
@@ -360,9 +376,10 @@ export const personaSchema = z.strictObject({
       ...(hunger === undefined ? {} : { hungryAt: hunger }),
       // `trusted` is gone: a parse never sets it (the names in `authority` are the trusted ones).
       safety: { ...safety, ...({} as { trusted?: string[] }) },
-      conversation: { ...conversation, ...settings.conversation, sociability: wordNumber(WORD_SETTINGS.sociability, sociability ?? settings.conversation.sociability) },
-      relations: { ...relations, ...settings.relations, temperament: temperamentNumbers(temperament ?? settings.relations.temperament ?? {}) },
+      conversation: { ...conversation, ...settings.conversation, sociability: wordNumber(WORD_SETTINGS.sociability, writtenSociability) },
+      relations: { ...relations, ...settings.relations, temperament: temperamentNumbers(writtenTemperament) },
     },
+    wordTraits: wordTraitsOf({ ...writtenTemperament, sociability: writtenSociability }),
   };
 });
 

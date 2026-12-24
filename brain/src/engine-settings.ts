@@ -1,5 +1,6 @@
 // The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the stance a character starts on, the goal-call cap, the food reserve, the light block, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
 import { z } from "zod";
+import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
 
 /**
  * The engine values every character runs on: a persona file sets none of them (it may repeat some as they are:
@@ -18,9 +19,10 @@ export type WordSetting = { readonly byDefault: string; readonly min: number; re
 
 /**
  * The one place of each setting's words (spec 2026-12-23-temperament-words sections 1 and 5): a new word is one entry.
- * The key order is the order on the `Traits:` line. `boldness` has its own table in `src/world/risk-score.ts`.
+ * The key order is the order on the `Traits:` line. `boldness`'s entries are in `src/world/risk-score.ts` (`src/` does not import `brain/`).
  */
 export const WORD_SETTINGS = {
+  boldness: BOLDNESS_SETTING,
   trustfulness: {
     byDefault: "measured", min: 0.2, max: 3,
     words: {

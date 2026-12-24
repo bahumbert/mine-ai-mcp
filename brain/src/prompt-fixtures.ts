@@ -190,8 +190,8 @@ export function goalP50(): GoalInput {
  * The persona of the worst cases: a description long enough for a `personaPrompt` of 1800 characters or more, and no
  * trusted list of its own, so its prompt carries the trust line (`describeTrust`) as a shipped persona's does.
  */
-function bigPersona() {
-  return untrustingPersona({ goal: "build yourself a base", description: filler(1900, "persona") });
+export function bigPersona() {
+  return untrustingPersona({ goal: "build yourself a base", description: filler(1900, "persona"), wordTraits: ["very timid about danger", "trusts far too easily", "takes everything to heart", "takes a very long time to forgive a wrong", "remembers a kindness for a very long time", "likes a stranger from the start", "keeps to oneself"] });
 }
 
 /** Eight of the longest activity descriptions within the persona preference limits. */

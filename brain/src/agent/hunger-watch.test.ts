@@ -15,12 +15,18 @@ function hungry(food: number, inventory: BotSnapshot["inventory"] = [], extra: P
   return { ...base, food, health: 20, lastDeath: null, inventory, clock: { phase: "day", timeOfDay: 6_000, minutesUntilChange: null, sleeping: false }, ...extra };
 }
 
+/** A test persona written as its file: the parsed `wordTraits` are derived from the file's words, so the file schema never takes them. */
+function personaFile(settings?: Record<string, unknown>): Record<string, unknown> {
+  const { wordTraits, ...file } = testPersona();
+  return settings === undefined ? file : { ...file, settings };
+}
+
 /** Only I/O is replaced: the real watch reads snapshots and records what the host is asked. `queue` makes a raise open its question, as the real host does. */
 function fixture(hungryAt?: number) {
   const raised: { info: SituationInfo; snapshot: BotSnapshot }[] = [];
   const ended: { kind: SituationKind; detail: string; keepRunning: boolean | undefined }[] = [];
   const state = { busy: [] as SituationKind[], answer: null as ReturnType<SituationHost["answeringNight"]>, sleepRunning: false, gettingFood: false, covered: false };
-  const persona = hungryAt === undefined ? testPersona() : personaSchema.parse({ ...testPersona(), settings: { hungryAt } });
+  const persona = hungryAt === undefined ? testPersona() : personaSchema.parse(personaFile({ hungryAt }));
   const host: SituationHost = {
     persona, random: () => 0, status: async () => hungry(20),
     underCover: async () => state.covered, busy: () => state.busy, answeringNight: () => state.answer,
@@ -116,10 +122,10 @@ test("hungryAt 0 asks only at food 0; hungryAt 12 asks at 12, and its schema bou
   assert.equal(count(twelve), 0);
   await twelve.watch.observe(hungry(12));
   assert.equal(count(twelve), 1);
-  const schema = (hungryAt: number) => personaSchema.safeParse({ ...testPersona(), settings: { hungryAt } }).success;
+  const schema = (hungryAt: number) => personaSchema.safeParse(personaFile({ hungryAt })).success;
   assert.deepEqual([schema(-1), schema(0), schema(12), schema(13), schema(6.5)], [false, true, true, false, false]);
   assert.equal(hungryAtOf(testPersona()), 6, "a persona that sets none");
-  assert.equal(hungryAtOf(personaSchema.parse({ ...testPersona(), settings: { hungryAt: 9 } })), 9);
+  assert.equal(hungryAtOf(personaSchema.parse(personaFile({ hungryAt: 9 }))), 9);
 });
 
 test("a question that was stopped or whose work changed is asked again at the next observation; a carry-on is not", async () => {

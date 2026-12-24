@@ -18,6 +18,7 @@ export function testPersona(overrides: PersonaOverrides = {}): Persona {
     stance: "companion",
     description: "A test companion.",
     traits: [],
+    wordTraits: [],
     voice: "Plain.",
     boldness: "steady",
     authority: ["Server"],

@@ -1,8 +1,10 @@
 // The word tables of the persona settings (spec 2026-12-23-temperament-words sections 1 and 5): every word has its number and its phrase, and a file's word or number parses to the number (plan 2026-12-23-temperament-words Task 2).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { WORD_SETTINGS, type WordSetting } from "./engine-settings.ts";
 import { personaSchema } from "./persona.ts";
+import { bigPersona } from "./prompt-fixtures.ts";
 
 const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 
@@ -107,4 +109,19 @@ test("a word or number outside its setting is refused at its key with the words 
     assert.deepEqual(refusalOf({ [key]: value }), [{ path: ["temperament", key], message: REFUSALS[key] }], `${key}=${value}`);
   }
   assert.deepEqual(refusalOf({ firstImpression: "friend" }).map((issue) => issue.path), [["temperament", "firstImpression"]], "a word under the old key is refused at the old key");
+});
+
+// check-reads: brain/README.md
+test("brain/README.md names every word of every setting, defaults included, in backticks", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  for (const [name, setting] of Object.entries(WORD_SETTINGS)) {
+    for (const word of Object.keys(setting.words)) assert.ok(readme.includes(`\`${word}\``), `${name}: \`${word}\` is named in brain/README.md`);
+  }
+});
+
+test("the budget fixture's worst persona carries the longest phrase of each word setting, boldness included", () => {
+  const longest = Object.values(WORD_SETTINGS).map((setting) =>
+    Object.values(setting.words).map((word) => word.phrase).filter((phrase): phrase is string => phrase !== null).reduce((a, b) => (b.length > a.length ? b : a)),
+  );
+  assert.deepEqual(bigPersona().wordTraits, longest);
 });

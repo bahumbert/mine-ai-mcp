@@ -2,6 +2,7 @@ import { z } from "zod";
 import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { bareStepAnswer } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
+import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { TEMPLATES } from "./building/templates.ts";
 import type { ChatModel } from "./chat-model.ts";
@@ -349,6 +350,9 @@ function requestParts(text: string): PromptPart[] {
   return [{ key: "request", maxLevel: 0, render: () => text }];
 }
 
+/** The trait phrase of the persona's `boldness` word (null: the default word, or a number, which prints none); read at each call, so a copied persona prints its own word. */
+const boldnessPhrase = (persona: Persona): string | null => typeof persona.boldness === "string" ? BOLDNESS_SETTING.words[persona.boldness].phrase : null;
+
 const describeAuthority = (persona: Persona): string => persona.authority.map((name) => name.toLowerCase() === CONSOLE_NAME.toLowerCase() ? "Server (the world's operator)" : name).join(", then ");
 
 /**
@@ -356,7 +360,8 @@ const describeAuthority = (persona: Persona): string => persona.authority.map((n
  * freedom to decide. Shared by every tier (same prefix helps provider prompt caching).
  */
 export function personaPrompt(persona: Persona, includeFeelings = true, includeSafety = true): string {
-  const traits = persona.traits.length > 0 ? `\nTraits: ${persona.traits.join(", ")}.` : "";
+  const traitPhrases = [boldnessPhrase(persona), ...persona.wordTraits, ...persona.traits].filter((phrase): phrase is string => phrase !== null);
+  const traits = traitPhrases.length > 0 ? `\nTraits: ${traitPhrases.join(", ")}.` : "";
   const feelings = includeFeelings ? describePreferences(persona) : "";
   const safety = includeSafety ? chatSafetyRule(persona) : "";
   const preferences = feelings === "" ? "" : `\n${feelings}`;
