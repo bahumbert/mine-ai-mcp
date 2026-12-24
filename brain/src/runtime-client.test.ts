@@ -36,7 +36,8 @@ test("knowledge reads retain query completeness before mapping for both kinds", 
         : await runtime.readProtectedRegions();
       assert.equal(read.complete, !truncated, `${count} rows, truncated=${truncated}`);
       assert.equal(read.values.length, count);
-      assert.deepEqual(requests.map(({ name }) => name), ["query_bot_data"]);
+      // A cut-short page of the own rows asks for the next one; this store repeats the page, which ends the read.
+      assert.deepEqual(requests.map(({ name }) => name), kind === "protected" && truncated && count > 0 ? ["query_bot_data", "query_bot_data"] : ["query_bot_data"]);
       if (count > 0) assert.deepEqual(read.values[0], kind === "seen"
         ? { dimension: "overworld", x: 300, z: 8, waterShare: 0.1 }
         : { regionId: 1, label: "home", owner: "Alex", min: { x: 292, y: 0, z: 0 }, max: { x: 308, y: 80, z: 16 } });

@@ -46,6 +46,11 @@ function surveyFor(source: OpportunitySource): HomeSurvey {
   return created;
 }
 
+/** Forgets the home survey of this runtime's bot: a row written or dropped changes the sites, so the next hint reads them again. */
+export function dropHomeSurvey(runtime: BotRuntime): void {
+  surveys.delete(runtime);
+}
+
 /** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;

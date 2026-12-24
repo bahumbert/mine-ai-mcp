@@ -57,7 +57,8 @@ test("the next decision's input holds her own areas and another bot's near her; 
     settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
   };
   const own = { regionId: 4, label: "the patch", owner: "Ayla", min: { x: 0, y: 60, z: 0 }, max: { x: 9, y: 80, z: 8 } };
-  memory.areas.push(own);
+  // Her own area is a stored row: the brain re-reads the store before each decision, so a row only in memory would go.
+  runtime.areas = [own];
   const first = await runtime.status();
   const { x, y, z } = first.position;
   runtime.peers = [{ regionId: -1, holder: "Tom", label: "Tom's house", owner: "Tom", min: { x: x + 1, y, z: z - 2 }, max: { x: x + 7, y: y + 4, z: z + 2 } }];

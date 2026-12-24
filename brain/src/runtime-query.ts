@@ -61,8 +61,23 @@ export async function readSeenPlaces(query: ReadQuery, block: string, from: Posi
   };
 }
 
-/** Map the protected boxes `self` created (never another bot's rows) while preserving whether every box was returned. */
+/** The region id of a page's last row; NaN, which is past no id, for a page with no row. */
+const lastRegionId = (page: QueryRead): number => Number(page.values.at(-1)?.[0]);
+
+/**
+ * Map the protected boxes `self` created (never another bot's rows) while preserving whether every box was returned. A
+ * store answer holds 100 rows at most, so the next page is read after the last id while an answer is cut short. Only the
+ * first page's failure rejects: a later page that fails, or brings no new row, leaves the read not complete.
+ */
 export async function readProtectedRegions(query: ReadQuery, self: string): Promise<KnowledgeRead<ProtectedArea>> {
-  const read = await query(ownRegionsSql(self));
-  return { complete: read.complete, values: read.values.map(protectedAreaOfRow) };
+  let page = await query(ownRegionsSql(self));
+  const rows = [...page.values];
+  for (let after = 0; !page.complete && lastRegionId(page) > after;) {
+    after = lastRegionId(page);
+    const next = await query(ownRegionsSql(self, after)).catch(() => null);
+    if (next === null) break;
+    page = next;
+    rows.push(...page.values.filter((row) => Number(row[0]) > after));
+  }
+  return { complete: page.complete, values: rows.map(protectedAreaOfRow) };
 }

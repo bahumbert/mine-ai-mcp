@@ -26,6 +26,8 @@ test("ownRegionsSql reads only the rows one bot created, from a file the other b
     { regionId: 1, label: "Ayla's patch", owner: "Kev" },
     { regionId: 3, label: "Ayla's house", owner: "Ayla" },
   ]);
+  const later = database.prepare(ownRegionsSql("Ayla", 1)).all().map((row) => Object.values(row)[0]);
+  assert.deepEqual(later, [3], "a later page takes the own rows after an id, that id left out");
 });
 
 test("ownRegionsSql reads the village and seen flags: a flagged row carries its flag, an ordinary row has no flag key (plan 2026-12-23-collab-s1c-zone-known T4a)", () => {

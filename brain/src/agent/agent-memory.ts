@@ -14,6 +14,7 @@ import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-pl
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
+import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
 import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
@@ -107,9 +108,9 @@ export class AgentMemory {
   /** The last claim read failed: the next failure is not logged again until a read works. */
   private claimsReadFailing = false;
   private readonly farmNearTime = new Map<KnownFarm, FarmNearTime>();
-  private lastPosition: FarmReading | null = null;
+  private lastPosition: FarmReading | null = null; private readonly areaRefresh: AreaRefresh;
 
-  constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body) {}
+  constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body, onAreasChanged: () => void = () => undefined) { this.areaRefresh = new AreaRefresh(options.log, onAreasChanged); }
 
   /** The persona's Minecraft username: the name its own builds are told by (an unfinished house for another player names him). */
   get username(): string {
@@ -479,7 +480,6 @@ export class AgentMemory {
   async areasToShow(snapshot: BotSnapshot): Promise<ProtectedArea[]> {
     return withPeerAreas(this.areas, this.options.runtime, snapshot.position);
   }
-
   /** The areas protected in this world's bot data, so the models know them from the first prompt. */
   async recallAreas(): Promise<void> {
     try {
@@ -492,9 +492,10 @@ export class AgentMemory {
 
   /**
    * Reads others' claims around where `snapshot` stands (one SQL read through the runtime), before each decision that
-   * shows them. A failed read keeps the last list and is logged once until a read works again. Never rejects.
+   * shows them, after its own protected rows are read again ({@link AreaRefresh}). A failed read keeps the last list and is logged once until a read works again. Never rejects.
    */
   async refreshClaims(snapshot: BotSnapshot): Promise<readonly SignClaimFact[]> {
+    await this.areaRefresh.refresh(this.options.runtime, this.areas);
     try {
       const read = await this.options.runtime.signClaims(this.options.persona.username, { position: snapshot.position, dimension: snapshot.dimension });
       this.claims.splice(0, this.claims.length, ...read);

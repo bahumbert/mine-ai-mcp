@@ -112,6 +112,25 @@ test("writeHouses: the same door under another owner replaces the row, and no ot
   assert.equal(writer.areas.filter((area) => area.owner === "self" && area.plot?.kind === "home").length, 1);
 });
 
+test("writeHouses: a row already gone from the list when its release answers takes no other row with it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const writer = writerOf(runtime);
+  const house = { door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } };
+  await writeHouses(writer, [{ owner: "Dirk", ...house }]);
+  await runtime.protectRegion({ min: { x: 60, y: 64, z: 60 }, max: { x: 62, y: 70, z: 62 }, owner: "Ayla", label: "last box", reason: "test" });
+  writer.areas.splice(0, writer.areas.length, ...runtime.areas);
+  const release = runtime.unprotectRegion.bind(runtime);
+  runtime.unprotectRegion = async (regionId) => {
+    const outcome = await release(regionId);
+    // The brain's read of its rows lands while the release is out: the released row has left the list already.
+    writer.areas.splice(0, writer.areas.length, ...runtime.areas);
+    return outcome;
+  };
+  await writeHouses(writer, [{ owner: "Ayla", ...house }]);
+  assert.ok(writer.areas.some((area) => area.label === "last box"), "the last row of the list stays");
+});
+
 test("writeHouses: a member's house over a seen home of the same door is written as a plot and the row is told: not kept, not seen", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });

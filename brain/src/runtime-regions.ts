@@ -37,11 +37,11 @@ export async function regionOutcome(answer: Promise<unknown>): Promise<AreaOutco
  * `created_by_bot_id` = `self`, so another bot's rows are never read (ADR-035 point 6); a name that is not a Minecraft
  * username throws, so nothing is spliced into the statement unchecked. The columns after the first nine are the
  * dimension, the plot (ADR-035), the land, the village flag (collaboration S1) and, last, the seen flag (collaboration
- * S1c).
+ * S1c). `after` is the last id of the page before: a store answer holds only so many rows.
  */
-export function ownRegionsSql(self: string): string {
+export function ownRegionsSql(self: string, after = 0): string {
   if (!/^[A-Za-z0-9_]{1,16}$/u.test(self)) throw new TypeError(`not a Minecraft username: ${JSON.stringify(self)}`);
-  return `SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z, dimension, plot_kind, centre_x, centre_y, centre_z, land_id, village, seen FROM protected_regions WHERE created_by_bot_id = '${self}' ORDER BY region_id`;
+  return `SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z, dimension, plot_kind, centre_x, centre_y, centre_z, land_id, village, seen FROM protected_regions WHERE created_by_bot_id = '${self}' AND region_id > ${after} ORDER BY region_id`;
 }
 
 /** A row of {@link ownRegionsSql}; a row without the columns after the ninth (an older store) keeps its five fields and its own id as the land; the village and seen flags are set only on a flagged row. */

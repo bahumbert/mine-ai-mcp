@@ -203,7 +203,8 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
       writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: ${outcome.error}`);
       return "refused";
     }
-    writer.areas.splice(writer.areas.findIndex((known) => known.regionId === area.regionId), 1);
+    const at = writer.areas.findIndex((known) => known.regionId === area.regionId);
+    if (at !== -1) writer.areas.splice(at, 1);
   }
   const home = plotBox("home", house.door);
   const clash = writer.areas.some((area) => area.seen !== true && sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
