@@ -7,7 +7,6 @@ import type { LastDeath } from "../last-death.ts";
 import type { KnownPlace } from "../mind.ts";
 import { SKILL_NAMES } from "../actions.ts";
 import { situationEventPart } from "../prompt-parts.ts";
-import { personaSchema } from "../persona.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { SituationWatch, inOverworld, lowHealthAt, minutesToDay, nightFor, restsOnLand, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
@@ -549,20 +548,13 @@ test("the Nether keeps respawn and low health", async () => {
   assert.equal(f.reads.length, 0);
 });
 
-test("the threshold follows the runtime; a persona overrides it", async () => {
+test("the threshold follows the runtime", async () => {
   const f = fixture();
   const policy = { revision: "1", digStraightDown: false, criticalHealth: 12 };
   await f.watch.observe(snapshot(6_000, { health: 11.5, policy }));
   assert.equal(f.raised[0]?.info.kind, "low_health");
-  const cautious = personaSchema.parse({ ...testPersona(), settings: { lowHealthAt: 6 } });
-  assert.equal(lowHealthAt(snapshot(6_000, { policy }), cautious), 6);
-  const other = fixture();
-  Object.assign(other.host, { persona: cautious });
-  await other.watch.observe(snapshot(6_000, { health: 11.5, policy }));
-  assert.equal(other.raised.length, 0);
-  await other.watch.observe(snapshot(6_000, { health: 5.5, policy }));
-  assert.equal(other.raised.length, 1);
-  assert.equal(lowHealthAt(snapshot(), testPersona()), 8);
+  assert.equal(lowHealthAt(snapshot(6_000, { policy })), 12);
+  assert.equal(lowHealthAt(snapshot()), 8);
 });
 
 for (const [healths, prefixes] of [
@@ -674,11 +666,6 @@ test("nightFor includes both boundaries; minutesToDay at 23458 is under one minu
   assert.equal(inOverworld(snapshot(0)), true);
   assert.equal(inOverworld(snapshot(0, { clock: undefined })), false);
   assert.equal(inOverworld(snapshot(0, { clock: { phase: null, minutesUntilChange: null } })), false);
-});
-
-test("lowHealthAt schema accepts its boundaries and rejects values outside them", () => {
-  for (const value of [1, 19, 7.5]) assert.equal(personaSchema.parse({ ...testPersona(), settings: { lowHealthAt: value } }).settings.lowHealthAt, value);
-  for (const value of [0.9, 19.1]) assert.equal(personaSchema.safeParse({ ...testPersona(), settings: { lowHealthAt: value } }).success, false);
 });
 
 // One night question at a time (plan 2026-12-13-l6fix-nightfall T1, spec D1). Dusk point 12000 (random 0), exposed, a bed carried.

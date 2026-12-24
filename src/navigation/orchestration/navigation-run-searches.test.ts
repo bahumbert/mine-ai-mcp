@@ -48,25 +48,63 @@ test("physical search resolves its goal and root pose from one fresh observation
   }
 });
 
+/** Waits for `work`, or returns when `signal` aborts; the abort listener is removed when the wait ends. */
+async function untilSettledOrAborted(work: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return work;
+  if (signal.aborted) return;
+  let onAbort = () => {};
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 test("plan-ahead never receives an observed pose while its future root matches the moving body", async () => {
-  const bot = new FakeNavigationBot();
+  // A walk step waits for the look-ahead that is running, so the body moves only after the look-ahead has taken its root.
+  let lookAhead: Promise<void> | null = null;
+  let lookAheadId = "";
+  let endLookAhead = () => {};
+  class WaitsForLookAheadBot extends FakeNavigationBot {
+    override async prepareMovement(...args: Parameters<FakeNavigationBot["prepareMovement"]>) {
+      if (lookAhead) await untilSettledOrAborted(lookAhead, args[2]);
+      return super.prepareMovement(...args);
+    }
+  }
+  const bot = new WaitsForLookAheadBot();
   bot.current = observation(-5);
   let ahead = false;
   let speculative = 0;
+  let observedInLookAhead = 0;
   const goal = nearGoal({ x: 5, y: 63, z: 0 }, 0);
   const outcome = await settle(createNavigator({ world: flatWorld(), bot, telemetry: onEvent((event) => {
-    if (event.kind === "search_started") ahead = event.reason === "segment_continuation";
+    if (event.kind === "search_started") {
+      // One search runs at a time, so an earlier look-ahead is over: a wait it left open ends here, not at the 30 s limit.
+      endLookAhead();
+      ahead = event.reason === "segment_continuation";
+      if (ahead) {
+        lookAheadId = event.searchId;
+        lookAhead = new Promise<void>((resolve) => { endLookAhead = resolve; });
+      }
+    }
+    if (event.kind === "search_finished" && event.searchId === lookAheadId) endLookAhead();
   }) }), { goal: { resolve: (at) => {
     const resolved = goal.resolve(at);
     return resolved.kind === "invalid" ? resolved : { ...resolved, finish: (state, _context, _dig, actual) => {
       if (ahead) {
         bot.current = observation(state.node.feet.x, state.node.feet.y, state.node.feet.z);
         speculative++;
-        assert.equal(actual, undefined);
+        // Counted, not asserted here: a throw inside a look-ahead emits no search_finished and would hang the walk.
+        if (actual !== undefined) observedInLookAhead++;
       }
       return null;
     } };
   } }, policy: walking(), searchLimits: EARLY_COMMIT });
+  assert.equal(observedInLookAhead, 0);
   assert.equal(outcome.kind, "completed");
   assert.ok(speculative > 0);
 });

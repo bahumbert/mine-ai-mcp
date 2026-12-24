@@ -23,7 +23,7 @@ export interface ImportAliases {
 }
 
 export interface ReverseGraph {
-  /** Target file -> files importing it at runtime (type-only imports are not edges). */
+  /** Target file -> files importing it at runtime or naming it in `new URL(<literal>, import.meta.url)` (type-only imports are not edges). */
   readonly importers: ReadonlyMap<string, ReadonlySet<string>>;
   /** Target file -> files importing it at runtime or for its types only, re-exports included (for the typecheck). */
   readonly typeImporters: ReadonlyMap<string, ReadonlySet<string>>;
@@ -33,6 +33,8 @@ export interface ReverseGraph {
   readonly reexportOnly: ReadonlySet<string>;
   /** Files the transpiler could not scan (mid-edit syntax error): their imports are not followed. */
   readonly unparsed: readonly string[];
+  /** Files with a runtime import of a relative or `#alias` specifier that resolves to no file (URL literals never count). */
+  readonly unresolved: ReadonlySet<string>;
 }
 
 export interface ReachedTest {
@@ -125,6 +127,20 @@ function staticSpecifiers(source: string): string[] {
   return [...source.matchAll(statementLines)].map((match) => (match[1] ?? match[2])!);
 }
 
+const URL_CALL = /new\s+URL\(((?:[^()]|\([^()]*\))*?),\s*import\.meta\.url\s*,?\s*\)/gu;
+
+/**
+ * The `./` and `../` string literals in the first argument of each `new URL(<first>, import.meta.url)` of `source`
+ * (multi-line, a trailing comma, one level of nested parentheses): a worker file or a data file the code loads by path.
+ */
+export function urlSpecifiers(source: string): string[] {
+  const specifiers: string[] = [];
+  for (const call of source.matchAll(URL_CALL)) {
+    for (const literal of call[1]!.matchAll(/["'`](\.{1,2}\/[^"'`]*)["'`]/gu)) specifiers.push(literal[1]!);
+  }
+  return specifiers;
+}
+
 /** Records `file` as an importer of each resolved target of `specifiers`. */
 function addEdges(
   edges: Map<string, Set<string>>,
@@ -165,7 +181,7 @@ const RUNTIME_IMPORT_KINDS = new Set(["import-statement", "dynamic-import", "req
 const TRANSPILERS = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Transpiler({ loader: "tsx" }) };
 
 /** The runtime specifiers of one file; throws on a syntax error. `scanImports` also throws on a `#!` line, so it goes first. */
-function runtimeSpecifiers(file: string, source: string): string[] {
+export function runtimeSpecifiers(file: string, source: string): string[] {
   const transpiler = file.endsWith(".tsx") ? TRANSPILERS.tsx : TRANSPILERS.ts;
   const withoutShebang = source.startsWith("#!") ? source.slice(source.indexOf("\n") + 1) : source;
   return transpiler
@@ -187,6 +203,7 @@ export function buildReverseGraph(
   const stringImporters = new Map<string, Set<string>>();
   const reexportOnly = new Set<string>();
   const unparsed: string[] = [];
+  const unresolved = new Set<string>();
   for (const [file, source] of sources) {
     addEdges(typeImporters, file, staticSpecifiers(source), options);
     if (isTestFile(file)) {
@@ -204,8 +221,17 @@ export function buildReverseGraph(
     addEdges(importers, file, specifiers, options);
     // A runtime load is a type dependency too (a `require` or dynamic import the line scan does not see).
     addEdges(typeImporters, file, specifiers, options);
+    for (const specifier of specifiers) {
+      const local = specifier.startsWith(".") || options.aliases.prefixes.some((entry) => specifier.startsWith(entry.alias));
+      if (local && localSpecifierTarget(file, specifier, options.known, options.aliases) === undefined) unresolved.add(file);
+    }
+    // A URL literal is a runtime edge to the importers only: the exact joined path must be a known file, no guessing.
+    for (const specifier of urlSpecifiers(source)) {
+      const target = posix.join(posix.dirname(file), specifier);
+      if (target !== file && options.known.has(target)) addFileEdge(importers, target, file);
+    }
   }
-  return { importers, typeImporters, stringImporters, reexportOnly, unparsed };
+  return { importers, typeImporters, stringImporters, reexportOnly, unparsed, unresolved };
 }
 
 function addFileEdge(edges: Map<string, Set<string>>, target: string, file: string): void {

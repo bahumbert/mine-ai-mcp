@@ -85,7 +85,7 @@ export interface HousePlan {
   readonly stageBill: (stage: Stage) => MaterialCount[];
 }
 
-/** Falls back to the default style when the name is unknown (a persona may name a style not shipped yet). */
+/** The named style, else the default one: no name (a persona without a style) or a name not shipped (an old record); a persona's own name is checked at load. */
 export function styleOrDefault(name: string | undefined): Style {
   const style = (name === undefined ? undefined : STYLES.get(name)) ?? STYLES.get(DEFAULT_STYLE);
   if (style === undefined) throw new Error(`[STYLE_MISSING] default style ${DEFAULT_STYLE} is not shipped`);

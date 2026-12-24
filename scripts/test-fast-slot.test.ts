@@ -322,7 +322,7 @@ test("a queued run with an unreaped dead requester starts nothing and frees the 
   await waitUntil(() => hasExited(waiter!), "the queued waiter to exit", DRAIN_MS);
   expect(existsSync(join(fixture.dir, "started"))).toBe(false);
   expect(readText(fixture.err)).toContain("the run that asked for the slot is gone, nothing run");
-  expect(lockStatus(fixture)).toBe(0);
+  await waitUntil(() => lockStatus(fixture) === 0, "the freed lock", DRAIN_MS);
   expect(readText(fixture.trace)).not.toContain("command ");
 });
 

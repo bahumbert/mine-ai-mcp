@@ -1,12 +1,13 @@
 /**
  * `bun run check --wide` (plan 2026-12-21-check-side-by-side): the quick loop's typechecks a few at a time (memory
  * allowing), then its test files in parts (`runShards`, `test-fast.ts`), then the `*.serial.test.ts` files alone. check.ts
- * selects the files and calls `runWideChecks`; this module holds the run, so each file stays under 600 lines.
+ * selects the files and calls `runWideChecks`; this module holds the run, so each file stays under 600 lines. It also holds
+ * the plain check's parts (`checkParts`, `runTestParts`, `killableStart`), which check.ts runs.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { basename, dirname, join, relative } from "node:path";
-import type { SlotNames } from "./test-fast-slot.js";
+import { pidAlive, type SlotNames } from "./test-fast-slot.js";
 import type { ShardResult, StartJob, SummaryNames } from "./test-fast.js";
 
 /** The unit slot of `--wide`: its own lock (`wideLockPath`) and its own flag, never the `test:fast` ones. */
@@ -68,7 +69,7 @@ export interface WideOptions {
   readonly timesPath: string;
 }
 
-interface StopFlag {
+export interface StopFlag {
   stopped: boolean;
 }
 
@@ -166,7 +167,7 @@ function withoutAnchor(shard: ShardResult): ShardResult {
 /** One phase of test files: `shards` parts (or 1 for the serial files) in `dir`; a red part's log is printed after it. */
 async function testPhase(
   fast: FastModule,
-  options: WideOptions,
+  options: Pick<WideOptions, "root" | "say" | "times">,
   files: readonly string[],
   shards: number,
   dir: string,
@@ -185,48 +186,146 @@ async function testPhase(
   return results;
 }
 
-/** Deletes the run folders beyond the newest `keep` (names starting `run-`). */
+/** The most test parts of a plain check. */
+export const CHECK_PARTS_MAX = 4;
+/** The test parts of a plain check: 1 per `WIDE_FILES_PER_PART` files and `WIDE_CORES_PER_PART` cores, at most `CHECK_PARTS_MAX`. */
+export function checkParts(testFiles: number, cores: number): number {
+  return Math.max(1, Math.min(CHECK_PARTS_MAX, Math.floor(testFiles / WIDE_FILES_PER_PART), Math.floor(cores / WIDE_CORES_PER_PART)));
+}
+
+/** Whether the run whose folder holds `pid` (its `pid` file) is still a live process: its folder is not pruned. */
+function runIsLive(path: string): boolean {
+  let pid: number;
+  try {
+    pid = Number(readFileSync(join(path, "pid"), "utf8"));
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  return pidAlive(pid);
+}
+
+/** Deletes the run folders beyond the newest `keep` (names starting `run-`), but never a folder of a live run. */
 function pruneRedRuns(parent: string, keep: number): void {
+  // A folder another check removes between the listing and the stat is skipped, not a crash.
   const runs = readdirSync(parent)
     .filter((name) => name.startsWith("run-"))
-    .map((name) => ({ path: join(parent, name), time: statSync(join(parent, name)).mtimeMs }))
+    .flatMap((name) => {
+      const path = join(parent, name);
+      const stat = statSync(path, { throwIfNoEntry: false });
+      return stat ? [{ path, time: stat.mtimeMs }] : [];
+    })
     .sort((a, b) => b.time - a.time);
-  for (const run of runs.slice(keep)) rmSync(run.path, { recursive: true, force: true });
+  for (const run of runs.slice(keep)) if (!runIsLive(run.path)) rmSync(run.path, { recursive: true, force: true });
+}
+
+/** The test half of a run: `parts` parts of the test files, then the serial files alone, in `runDir`, and its verdict. */
+export interface TestPartsOptions extends Omit<WideOptions, "typechecks" | "typecheckArgv" | "cores" | "freeGb"> {
+  /** The test parts of the non-serial files (`checkParts` or `wideSchedule`). */
+  readonly parts: number;
+  /** Whether the typechecks passed (a red one makes the run red, not the tests skipped). */
+  readonly typechecksOk: boolean;
+  readonly stop: StopFlag;
+}
+
+/** Creates the run folder and writes its pid, so pruning by another check skips it from its first moment. */
+function markRunLive(runDir: string): void {
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "pid"), String(process.pid));
+}
+
+/**
+ * The test files of a run: the parts, then the serial files alone; the serial files start only after the last part
+ * ended. The run's pid goes in `runDir/pid` so pruning skips it while it lives. Green removes the run folder; a red
+ * one stays (the newest `WIDE_RED_RUNS_KEPT`, never a live one). A stop ends the run and nothing starts after it.
+ */
+export async function runTestParts(options: TestPartsOptions): Promise<{ ok: boolean }> {
+  markRunLive(options.runDir);
+  const fast = await import("./test-fast.js");
+  const start = announced(options.start, options.say);
+  const files = options.tests.filter((file) => !fast.SERIAL_TEST_FILE.test(file));
+  const serial = options.tests.filter((file) => fast.SERIAL_TEST_FILE.test(file));
+  const startedAt = performance.now();
+  const parts = await testPhase(fast, options, files, options.parts, join(options.runDir, "tests"), start, options.stop);
+  const serialRun = await testPhase(fast, options, serial, 1, join(options.runDir, "serial"), start, options.stop);
+  const shards = [...parts, ...serialRun];
+  const tested = shards.length > 0;
+  const summary = fast.summaryLines(shards, performance.now() - startedAt, os.loadavg()[0], false, undefined, [], CHECK_NAMES);
+  if (tested) for (const line of summary.lines) options.say(line);
+  const ok = options.typechecksOk && (!tested || summary.ok) && !options.stop.stopped;
+  if (!options.stop.stopped) {
+    mkdirSync(dirname(options.timesPath), { recursive: true });
+    const cases = shards.flatMap((shard) => shard.report?.cases ?? []);
+    fast.writeTimes(options.timesPath, { ...options.times, ...fast.fileTimes(cases) });
+  }
+  if (ok) rmSync(options.runDir, { recursive: true, force: true });
+  else pruneRedRuns(dirname(options.runDir), WIDE_RED_RUNS_KEPT);
+  return { ok };
 }
 
 /**
  * `--wide`: the typechecks (`schedule.typecheckSlots` at once), then the test parts, then the serial files alone; each
- * phase starts only after the one before it ends, and a red typecheck does not stop the tests. Green removes the run
- * folder; a red one stays (the newest `WIDE_RED_RUNS_KEPT`). A signal stops the run and nothing starts after it.
+ * phase starts only after the one before it ends, and a red typecheck does not stop the tests. A signal stops the run
+ * and nothing starts after it.
  */
 export async function runWideChecks(options: WideOptions): Promise<{ ok: boolean }> {
-  mkdirSync(options.runDir, { recursive: true });
-  const fast = await import("./test-fast.js");
+  markRunLive(options.runDir);
   const stop: StopFlag = { stopped: false };
   const unbind = stopOnSignal(stop, options.say);
   try {
-    const start = announced(options.start, options.say);
-    const files = options.tests.filter((file) => !fast.SERIAL_TEST_FILE.test(file));
-    const serial = options.tests.filter((file) => fast.SERIAL_TEST_FILE.test(file));
-    const schedule = wideSchedule({ testFiles: files.length, cores: options.cores, freeGb: options.freeGb });
-    const typecheckOk = await typecheckPhase(options, schedule.typecheckSlots, start, stop);
-    const startedAt = performance.now();
-    const parts = await testPhase(fast, options, files, schedule.testParts, join(options.runDir, "tests"), start, stop);
-    const serialRun = await testPhase(fast, options, serial, 1, join(options.runDir, "serial"), start, stop);
-    const shards = [...parts, ...serialRun];
-    const tested = shards.length > 0;
-    const summary = fast.summaryLines(shards, performance.now() - startedAt, os.loadavg()[0], false, undefined, [], CHECK_NAMES);
-    if (tested) for (const line of summary.lines) options.say(line);
-    const ok = typecheckOk && (!tested || summary.ok) && !stop.stopped;
-    if (!stop.stopped) {
-      mkdirSync(dirname(options.timesPath), { recursive: true });
-      const cases = shards.flatMap((shard) => shard.report?.cases ?? []);
-      fast.writeTimes(options.timesPath, { ...options.times, ...fast.fileTimes(cases) });
-    }
-    if (ok) rmSync(options.runDir, { recursive: true, force: true });
-    else pruneRedRuns(dirname(options.runDir), WIDE_RED_RUNS_KEPT);
-    return { ok };
+    const fast = await import("./test-fast.js");
+    const testFiles = options.tests.filter((file) => !fast.SERIAL_TEST_FILE.test(file)).length;
+    const schedule = wideSchedule({ testFiles, cores: options.cores, freeGb: options.freeGb });
+    const typecheckOk = await typecheckPhase(options, schedule.typecheckSlots, announced(options.start, options.say), stop);
+    return await runTestParts({ ...options, parts: schedule.testParts, typechecksOk: typecheckOk, stop });
   } finally {
     unbind();
   }
+}
+
+/** The signals that stop a plain check's parts. */
+export const KILLABLE_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * The starter of a plain check's test parts: each part is its own process group (`detached`), so a stop kills the part
+ * and what it started (the grandchildren of `bun test`). SIGINT, SIGTERM and SIGHUP set `stop` and kill every live
+ * group; `release` removes the three handlers once the run ends. SIGKILL cannot be caught: it leaves the parts running.
+ */
+export function killableStart(say: (line: string) => void, stop: StopFlag): { start: StartJob; release: () => void } {
+  const live = new Set<number>();
+  const onSignal = (signal: string): void => {
+    const again = stop.stopped;
+    if (!again) say(`check: ${signal} received: nothing more starts`);
+    stop.stopped = true;
+    for (const pid of live) {
+      try {
+        process.kill(-pid, again ? "SIGKILL" : "SIGTERM");
+      } catch {
+        // the group has already ended
+      }
+    }
+  };
+  const handlers = KILLABLE_SIGNALS.map((signal) => [signal, () => onSignal(signal)] as const);
+  for (const [signal, handler] of handlers) process.on(signal, handler);
+  const start: StartJob = async (argv, logFile, cwd) => {
+    if (stop.stopped) return 1;
+    const log = openSync(logFile, "w");
+    try {
+      const child = Bun.spawn([...argv], { cwd, stdout: log, stderr: log, detached: true, env: { ...process.env } as Record<string, string> });
+      live.add(child.pid);
+      try {
+        return await child.exited;
+      } finally {
+        live.delete(child.pid);
+      }
+    } finally {
+      closeSync(log);
+    }
+  };
+  return {
+    start,
+    release: () => {
+      for (const [signal, handler] of handlers) process.off(signal, handler);
+    },
+  };
 }

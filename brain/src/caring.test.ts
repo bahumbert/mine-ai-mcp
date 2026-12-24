@@ -20,7 +20,7 @@ test("the answer vocabulary reads the named families, so each family is written 
 });
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { FakeRuntime, testPersona, vanillaItemFamilies } from "./testing.ts";
-import { personaSchema, preferencesSchema, type PreferenceInput } from "./persona.ts";
+import { preferencesSchema, type PreferenceInput } from "./persona.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 test("ranged sources preserve available recipes and likely mob drops when one lookup fails", async () => {
@@ -88,7 +88,7 @@ test("feelings and multiplier overrides produce finite weights including zero ne
 });
 
 test("tiny valid neutral multiplier keeps weights finite and urgency ordering intact", () => {
-  const parsed = personaSchema.parse({ ...defaultPersona, preferences, settings: { feelingMultipliers: { neutral: 1e-309, loves: 2 } } });
+  const parsed = { ...defaultPersona, preferences: preferencesSchema.parse(preferences), settings: { ...defaultPersona.settings, feelingMultipliers: { ...defaultPersona.settings.feelingMultipliers, neutral: 1e-309, loves: 2 } } };
   const weight = caringWeight(parsed);
   assert.ok(Number.isFinite(weight));
   const snapshot = { ...snapshotWith([]), armour: { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] } };

@@ -9,19 +9,17 @@ code gives basic functions, settings and safety checks, the models decide.
 
 1. **Init prompt** (`personaPrompt`, from the persona file): identity, traits, its `preferences` (ADR-015: one
    activity it loves, one it likes, one it dislikes, one it hates, as "You love farming and like building; you dislike
-   fighting monsters and hate mining…": a feeling, never a switch), voice, stance as a disposition, its
-   building style, its own `goal`, and its `authority` order (e.g. `["Server", "Tom", "*"]`: whose requests come
-   first). Its own goal always gives way to any player's request; the authority order only ranks players against
-   whoever it is already working for. It decides how to do things and may say a request is unclear, impossible, or
+   fighting monsters and hate mining…": a feeling, never a switch), its `description` (how it talks and how it treats
+   players and other characters), its building style, its own `goal`, and its `authority` (names whose orders it always carries out, most important first; the server console is always one, a file adds names, e.g. `["Tom"]`; an old `*` in the list is ignored). Its own goal always gives way to any player's request; the order of those names ranks them against whoever it is already working for. Those names are never turned down by the roll on whether an order is taken; the trade checks still apply, the names are trusted: they may have it give or drop what it carries, release an area or give up its house, and the model still decides what to say and do. Anyone else may ask and is answered in character. It decides how to do things and may say a request is unclear, impossible, or
    that it does not know how.
    `boldness` (`cautious`, `steady` or `bold`; default `steady`; spec 2026-11-15-p4-18 D7) is not in the init prompt: the
    model reads it only as a fact in a situation event's `Weigh` line, beside its gear and whose work, and decides.
-2. **Chat tier** (fast model, in character): hears every chat line from players it listens to, answers right away,
+2. **Chat tier** (fast model, in character): hears every player's chat line (another agent's only inside a conversation), answers right away,
    and routes it: `ignore` (clearly for someone else — a message naming nobody is for it), `talk`, `stop`, `act`
    (it takes the request on now) or `later` (only when the player says it can wait, or while it works for someone
    ranked above them), restating what the player asked in one standalone
    sentence. Whether to accept, and when, is its call, guided by the init prompt. Lines of one player less than
-   `settings.chatBurstMs` apart (default 1500; 0 reads each alone) are read together as one message; a reply whose
+   1.5 seconds apart (`chatBurstMs` in `src/engine-settings.ts`, fixed) are read together as one message; a reply whose
    speaker said something more while the model thought is dropped unspoken and the newest lines are read next. A
    whisper is answered by whisper (and so is the order it gives); an answer over 256 characters goes out as two lines.
    The code gives the model facts about the chat (who the speaker just spoke to) before the call and sends a reply
@@ -29,22 +27,22 @@ code gives basic functions, settings and safety checks, the models decide.
 3. **Objective stack**: what it takes on now goes on top; whatever was running is set aside (its step stops) and
    resumes afterwards; `later` goes just below the top, but only behind work done for someone: over its own goal a
    player's request always goes on top (owner rule; the model answered `later` anyway once). `stop` clears the stack and it rests
-   `settings.restAfterStopSeconds` before its own goal again.
+   60 seconds (`restAfterStopSeconds`, fixed) before its own goal again.
 4. **Work tier** (action model): one step at a time towards the top objective. Each call sees the situation, the
    objective and who asked, what was set aside, and the last steps with their outcomes; it answers a step, `done`
    or `give_up` (why). Code runs the step and feeds the result back; the chat tier narrates how an order ended. The
-   same step ending the same way `settings.maxSameStepInARow` times in a row (default 3) ends the objective as
+   same step ending the same way 3 times in a row (`maxSameStepInARow`, fixed) ends the objective as
    failed, so a model that keeps retrying never spins until the step cap.
 5. **Goal tier** (planner model): with nothing to do, picks the next concrete objective towards its own goal, at most
-   `settings.goalCallsPerMinute` model calls a minute for its own work (orders and chat are never held back). It
+   `--goal-calls-per-minute` (env `MINE_AI_GOAL_CALLS_PER_MINUTE`, default 6) model calls a minute for its own work (orders and chat are never held back). It
    also sees **things that could use doing** (`src/opportunities.ts`: a tool nearly worn out, little food carried, a
    farm left a while, an unfinished house, no house of its own and what one still needs, no bed; at most 6, each
    tagged with its kind of work) and **how it spent the last hour** by activity; it weighs them with its tastes and
    may ignore them all.
-6. **Settings the runtime keeps**: `settings.digStraightDown` (default false: routes descend by staircase), set on the
+6. **Settings the runtime keeps**: `digStraightDown` (fixed false: routes descend by staircase), set on the
    runtime's survival policy at start and again whenever a snapshot shows it reset (death, dimension change).
-   `settings.chatSafety` (default true: the chat, narrate, sign and goal prompts carry the shared family-safe rule of
-   `src/persona-texts/family-safe.txt`, and the chat prompt's `request` bullet the clause of
+   `chatSafety` (top level of the persona file; default true: the chat, narrate, sign and goal prompts carry the shared
+   family-safe rule of `src/persona-texts/family-safe.txt`, and the chat prompt's `request` bullet the clause of
    `src/persona-texts/family-safe-request.txt`; `false` in the persona file removes both).
 7. **Time per activity** (`src/activities.ts`, `src/time-spent.ts`): every finished step has a kind of work
    (building, farming, mining, woodcutting, digging, foraging, hunting, mob combat, exploring, crafting, cooking…),
@@ -67,7 +65,7 @@ may limit them (`skills`). A new skill = one catalog entry + one runner in `src/
 from the catalog.
 
 `combat_stance` chooses a named set of the runtime's automatic combat settings, effective even mid-fight and
-kept after death until changed. The model chooses among built-in and persona stances from its character and fight
+kept after death until changed. The model chooses among the three built-in stances from its character and fight
 history. The usage line keeps health thresholds and weapon preference short; the result gives full stance facts
 and known recent fights. A choice that has begun finishes before a situation's next step; it records no activity.
 
@@ -118,8 +116,17 @@ come back is the model's choice.
 
 ## Run
 
-Characters are not shipped with the code: write one per character as `personas/<id>.json` at the repository root
-(schema: `personaSchema` in `src/persona.ts`).
+Characters are not shipped with the code: write one per character as `personas/<name>.json` at the repository root (any file name; the launcher starts the bot by it or by its username)
+(schema: `personaSchema` in `src/persona.ts`). The name it logs in with is `username`: it is the bot's only name (logs, prompts, journal). `everyone`, `unclear`, `you` and `server` (any case) are not allowed as a username: they already mean something to the bots. `style` names a house style of `building-styles/`. The chat-flood, safety-share, conversation, trading and relationship values (score changes, bands, the obey roll) and the pull of each feeling, digging straight down, the food it likes to keep (20 points), the work-loop and chat budgets (sign line width, the three give-up limits, the rest after a stop, the narration and chat-burst timers) are fixed in `src/engine-settings.ts`. Of the first groups a persona file sets only `sociability` (0 to 1, default 0.3) and `temperament` (`firstImpression`, `sensitivity`, which scales every score change, and `forgiveness`), all at the top level: it needs no `settings` object. Also at the top level: `chatSafety` (true or false, default true), `hungryAt` (0 to 12, default 6: at or under this hunger a bot with no food is asked what to do) and `maxFruitlessExplores` (1 to 50, default 4: after this many explores that found nothing, an own objective ends). Their old places under `settings` still parse; a value given in both places is refused. There is no `trusted` list: the names in `authority` are the trusted ones. A `trusted` list within `authority` still parses and is dropped; a `trusted` name not in `authority`, or a `*`, is refused with the reason. `goalCallsPerMinute` and models are process settings. A file may repeat the fixed value of a pull, of digging (`false`), of the goal-call cap (6), of the food reserve (20) or the light block (`torch`); any other value, a `lowHealthAt`, a model id or one of the budgets is refused with the reason. A file needs `username` and `description`.
+
+### Writing the description
+Up to 1000 characters, short is better (the model reads it at every call). Say who the character is, how it treats
+players and other characters, and how it talks. For example:
+- "A cheerful wanderer. You are loyal and helpful to players. You talk warmly, in short sentences."
+- "A hermit miner. You keep to yourself and only join others in an emergency, and only people you trust. You say
+  little and dryly."
+
+### Starting it
 
 A Minecraft server and one host per bot running (see the main README), e.g.:
 
@@ -158,21 +165,16 @@ MINE_AI_LLM_TIMEOUT_MS=30000
 MINE_AI_LLM_REASONING_EFFORT=none   # thinking models: "none" turns thinking off, else every call thinks first
 ```
 
-A persona may pin its own models (`"models": {"chat": "...", "planner": "..."}`); `--chat-model`,
-`--action-model` and `--planner-model` override everything.
+Models are set for the whole process: `--chat-model`, `--action-model` and `--planner-model`, else
+`MINE_AI_LLM_<TIER>_MODEL`, else `MINE_AI_LLM_MODEL`.
 
-A persona may give its own combat stances (`"combatStances": {"brawler": {"engage_min_health": 14, "recover_to_health": 18}}`):
-at most 6, each at most 20 fields, names of 2 to 24 characters from lower-case letters, digits and `_` (a letter first),
-no two equal after dropping `_` and case; `recover_to_health` must not be below `engage_min_health` when both are set.
-A stance of a built-in name (`stand_and_fight`, `balanced`, `defend_and_run`) replaces it. `settings.combatStance`
-names the stance it starts with (default `balanced`; a built-in or its own). The brain checks only the shape of each
-value (a string, number, boolean, or `{dig, place}` object); the runtime checks which field names and values are valid when a stance is applied. `--known-names Opus,...` lists people the agents are talked to who are not players here, so a line opening with one of those names and a comma is read as spoken to them. `bun run brain --help` lists all of it.
+A character starts on the `balanced` combat stance and picks among `stand_and_fight`, `balanced` and `defend_and_run` in game (`combat_stance`); after a restart it keeps the one it last chose. A persona file sets none: `combatStances` and `settings.combatStance` are refused whatever their value. `--known-names Opus,...` lists people the agents are talked to who are not players here, so a line opening with one of those names and a comma is read as spoken to them. `bun run brain --help` lists all of it.
 
 ## Layout
 
 | File | Role |
 |---|---|
-| `src/main.ts` | CLI: personas × MCP URLs → agents; tier models from CLI/persona/env |
+| `src/main.ts` | CLI: personas × MCP URLs → agents; tier models from CLI/env |
 | `src/persona.ts` | Persona schema (ADR-004/005/011): goal, authority, skills, settings |
 | `src/agent.ts` | Chat handling, objective stack, work loop, own-goal pacing, settings kept on the runtime |
 | `src/inbox.ts` | The lines heard, before the chat tier: bursts of one speaker joined, replies superseded |
@@ -189,7 +191,7 @@ value (a string, number, boolean, or `{dig, place}` object); the runtime checks 
 | `src/body.ts` | Owns the bot's single foreground slot: serialises actions; speech runs beside them at a typing pace |
 | `src/runtime-client.ts` | Typed MCP client for one bot |
 | `src/chat-model.ts` | OpenAI-compatible `/chat/completions` client |
-| `src/combat-stances.ts` | Combat stances as data: built-ins, persona stances, name lookup, merge over the live defaults, the words the model reads |
+| `src/combat-stances.ts` | Combat stances as data: built-ins, name lookup, merge over the live defaults, the words the model reads |
 
 Combat stances (`src/combat-stances.ts`): a stance is a name and the combat policy fields it sets; unnamed fields keep the
 live defaults. `balanced` names only what the runtime defaults already are. `describeStance` writes the words the model

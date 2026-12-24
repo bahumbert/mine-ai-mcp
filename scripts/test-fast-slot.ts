@@ -76,7 +76,7 @@ function cancelRun(run: SlotRun, signal: NodeJS.Signals): void {
 }
 
 /** Whether a pid is running (signal 0: nothing is sent). `EPERM` means it runs under another user. */
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

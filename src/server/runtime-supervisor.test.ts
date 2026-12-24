@@ -268,8 +268,8 @@ test("a start-up that stays silent past its deadline is killed and started again
   });
   const { url, clock, children } = runtime;
   await clock.advance(2_000);
-  assert.equal((await restartsOf(url)).startRetries, 1, "the silent start-up counts as a failed start-up");
   await whenStartRetryArmed(url);
+  assert.equal((await restartsOf(url)).startRetries, 1, "the silent start-up counts as a failed start-up");
   assert.equal(children.length, 1, "no spawn before the start-up delay");
   await clock.advance(30_000);
   assert.equal(children.length, 2, "the retry spawns after 30 s");

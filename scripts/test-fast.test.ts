@@ -25,6 +25,8 @@ import {
   readJunit,
   releaseHolder,
   runInSlot,
+  runSelected,
+  type RunHooks,
   serialFiles,
   shardArguments,
   slotLockPath,
@@ -91,7 +93,7 @@ test("a later shard file keeps the suite's 30 second hang limit", async () => {
 }, 20_000);
 
 function shard(exit: number, given: number, report: ReturnType<typeof readJunit> | null, logTail = "") {
-  return { exit, given, report, logFile: "shard.log", logTail };
+  return { exit, given, report, logFile: "shard.log", logTail, files: [] };
 }
 
 test("testFiles finds the test files of a path, sorted, as ./ paths in the path's spelling", () => {
@@ -204,10 +206,10 @@ test("readJunit gives the totals of the root element and each case with its ./ k
   expect(report.failures).toBe(2);
   expect(report.skipped).toBe(1);
   expect(report.cases).toEqual([
-    { file: "./a.test.ts", name: "passes & <x>", time: 0.2, failed: false },
-    { file: "./a.test.ts", name: "fails here", time: 0.1, failed: true },
-    { file: "./a.test.ts", name: "skipped one", time: 0, failed: false },
-    { file: "./monitor/s.test.ts", name: "errors out", time: 0.2, failed: true },
+    { file: "./a.test.ts", name: "passes & <x>", time: 0.2, failed: false, skipped: false },
+    { file: "./a.test.ts", name: "fails here", time: 0.1, failed: true, skipped: false },
+    { file: "./a.test.ts", name: "skipped one", time: 0, failed: false, skipped: true },
+    { file: "./monitor/s.test.ts", name: "errors out", time: 0.2, failed: true, skipped: false },
   ]);
 });
 
@@ -332,12 +334,13 @@ test("defaultShardCount is half the parallelism, at most 12, at least 1", () => 
 });
 
 test("parseArgs: default shard count, --shards N, and the arguments after -- for bun test", () => {
-  expect(parseArgs([], 24)).toEqual({ shards: 12, passThrough: [], slot: true });
-  expect(parseArgs(["--shards", "3"], 24)).toEqual({ shards: 3, passThrough: [], slot: true });
+  expect(parseArgs([], 24)).toEqual({ shards: 12, passThrough: [], slot: true, noStore: false });
+  expect(parseArgs(["--shards", "3"], 24)).toEqual({ shards: 3, passThrough: [], slot: true, noStore: false });
   expect(parseArgs(["--shards", "2", "--", "--timeout", "5000"], 8)).toEqual({
     shards: 2,
     passThrough: ["--timeout", "5000"],
     slot: true,
+    noStore: false,
   });
 });
 
@@ -385,11 +388,19 @@ test("slotLockPath takes the env override, else the cache folder under the home 
   expect(slotLockPath({}, "/home/u")).toBe("/home/u/.cache/mine-ai/test-fast.lock");
 });
 
-test("parseArgs(--no-slot) turns the slot off, in any order with --shards, and after -- it goes to bun test", () => {
-  expect(parseArgs(["--no-slot"], 8)).toEqual({ shards: 4, passThrough: [], slot: false });
-  expect(parseArgs(["--shards", "3", "--no-slot"], 8)).toEqual({ shards: 3, passThrough: [], slot: false });
-  expect(parseArgs(["--no-slot", "--shards", "3"], 8)).toEqual({ shards: 3, passThrough: [], slot: false });
-  expect(parseArgs(["--", "--no-slot"], 8)).toEqual({ shards: 4, passThrough: ["--no-slot"], slot: true });
+test("parseArgs(--no-slot, --no-store) turns the slot off and reads --no-store, in any order with --shards, and after -- they go to bun test", () => {
+  expect(parseArgs(["--no-slot"], 8)).toEqual({ shards: 4, passThrough: [], slot: false, noStore: false });
+  expect(parseArgs(["--shards", "3", "--no-slot"], 8)).toEqual({ shards: 3, passThrough: [], slot: false, noStore: false });
+  expect(parseArgs(["--no-slot", "--shards", "3"], 8)).toEqual({ shards: 3, passThrough: [], slot: false, noStore: false });
+  expect(parseArgs(["--", "--no-slot"], 8)).toEqual({ shards: 4, passThrough: ["--no-slot"], slot: true, noStore: false });
+  expect(parseArgs(["--no-store"], 8)).toEqual({ shards: 4, passThrough: [], slot: true, noStore: true });
+  expect(parseArgs(["--no-slot", "--no-store", "--shards", "3"], 8)).toEqual({
+    shards: 3,
+    passThrough: [],
+    slot: false,
+    noStore: true,
+  });
+  expect(parseArgs(["--", "--no-store"], 8)).toEqual({ shards: 4, passThrough: ["--no-store"], slot: true, noStore: false });
 });
 
 test("needsSlot: a run asks for the slot unless it is off or the run already holds it", () => {
@@ -582,4 +593,105 @@ test("a queued run whose parent is SIGKILLed: its waiter takes the slot when the
     "the slot to be free again",
     10_000,
   );
+});
+
+/** A junit report of one passed case per file, as a `bun test` shard writes it (each file keyed as `./`). */
+function junitFor(files: readonly string[]): string {
+  const cases = files.map((file) => `<testcase name="case" classname="" time="1" file="${file.slice(2)}" />`).join("");
+  return `<testsuites name="bun test" tests="${files.length}" failures="0" skipped="0" time="${files.length}">${cases}</testsuites>`;
+}
+
+/** A child that records its argv and writes the junit report its `--reporter-outfile` names; it never runs bun. */
+function fakeStart(seen: string[][]): (argv: readonly string[], logFile: string) => Promise<number> {
+  return async (argv, logFile) => {
+    seen.push([...argv]);
+    const outfile = argv.find((arg) => arg.startsWith("--reporter-outfile=")) ?? "";
+    writeFileSync(outfile.slice("--reporter-outfile=".length), junitFor(argv.filter((arg) => arg.startsWith("./"))));
+    writeFileSync(logFile, "");
+    return 0;
+  };
+}
+
+/** The `./` test files the children were given, in the order they were started. */
+function startedFiles(seen: readonly string[][]): string[] {
+  return seen.flatMap((argv) => argv.filter((arg) => arg.startsWith("./t/")));
+}
+
+/** Runs `run` with console.log collected into lines (the summary is printed, not asserted here). */
+async function quietly(run: () => Promise<number>): Promise<{ code: number; lines: string[] }> {
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...parts: unknown[]) => lines.push(parts.join(" "));
+  try {
+    return { code: await run(), lines };
+  } finally {
+    console.log = log;
+  }
+}
+
+test("without hooks, runSelected starts each shard's bun test with its files, the junit report and the shard arguments, as before", async () => {
+  const root = tree(["t/a.test.ts", "t/b.test.ts"]);
+  const seen: string[][] = [];
+  const { code } = await quietly(() =>
+    runSelected({ root, testPaths: ["./t"], args: parseArgs(["--shards", "1", "--", "--timeout", "5000"], 8), start: fakeStart(seen) }),
+  );
+  expect(code).toBe(0);
+  expect(seen).toHaveLength(1);
+  expect(seen[0].slice(0, 4)).toEqual([process.execPath, "test", "./t/a.test.ts", "./t/b.test.ts"]);
+  expect(seen[0].slice(-4)).toEqual(shardArguments(["--timeout", "5000"]));
+  expect(seen[0].some((arg) => arg.startsWith("--reporter-outfile="))).toBe(true);
+});
+
+test("a before hook that keeps 2 of 3 files starts only those two, and it is given the files, the pass-through arguments and --no-store", async () => {
+  const root = tree(["t/a.test.ts", "t/b.test.ts", "t/c.test.ts"]);
+  const seen: string[][] = [];
+  const calls: unknown[][] = [];
+  const afterFiles: string[] = [];
+  const hooks: RunHooks = {
+    before: (files, passThrough, noStore) => {
+      calls.push([files, passThrough, noStore]);
+      return { run: files.filter((file) => !file.endsWith("c.test.ts")) };
+    },
+    after: (shards) => {
+      afterFiles.push(...shards.flatMap((shard) => shard.files));
+      return { lines: [] };
+    },
+  };
+  const args = parseArgs(["--no-store", "--shards", "1", "--", "--timeout", "5000"], 8);
+  const { code } = await quietly(() => runSelected({ root, testPaths: ["./t"], args, hooks, start: fakeStart(seen) }));
+  expect(code).toBe(0);
+  expect(calls).toEqual([[["./t/a.test.ts", "./t/b.test.ts", "./t/c.test.ts"], ["--timeout", "5000"], true]]);
+  expect(startedFiles(seen)).toEqual(["./t/a.test.ts", "./t/b.test.ts"]);
+  // the after hook gets each shard with the files it ran (a shard's bin), not an empty list
+  expect(afterFiles).toEqual(["./t/a.test.ts", "./t/b.test.ts"]);
+});
+
+test("a before hook that runs no file prints the after lines, starts no child, writes nothing and exits 0", async () => {
+  const root = tree(["t/a.test.ts"]);
+  const seen: string[][] = [];
+  const hooks: RunHooks = { before: () => ({ run: [] }), after: (shards) => ({ lines: [`after: ${shards.length} shards`] }) };
+  const { code, lines } = await quietly(() =>
+    runSelected({ root, testPaths: ["./t"], args: parseArgs(["--shards", "1"], 8), hooks, start: fakeStart(seen) }),
+  );
+  expect(code).toBe(0);
+  expect(seen).toEqual([]);
+  expect(lines).toEqual(["after: 0 shards"]);
+  expect(existsSync(join(root, ".tmp"))).toBe(false);
+});
+
+test("a run of one of three files writes that file's new time, keeps the old time of the two it did not run, drops the time of a file no longer in the tree, and prints the after lines last", async () => {
+  const root = tree(["t/a.test.ts", "t/b.test.ts", "t/c.test.ts"]);
+  mkdirSync(join(root, ".tmp", "test-fast"), { recursive: true });
+  const timesPath = join(root, ".tmp", "test-fast", "times.json");
+  writeFileSync(timesPath, JSON.stringify({ "./t/a.test.ts": 5, "./t/b.test.ts": 3, "./t/c.test.ts": 2, "./t/gone.test.ts": 4 }));
+  const hooks: RunHooks = {
+    before: (files) => ({ run: files.filter((file) => file.endsWith("a.test.ts")) }),
+    after: () => ({ lines: ["hook line"] }),
+  };
+  const { code, lines } = await quietly(() =>
+    runSelected({ root, testPaths: ["./t"], args: parseArgs(["--shards", "1"], 8), hooks, start: fakeStart([]) }),
+  );
+  expect(code).toBe(0);
+  expect(JSON.parse(readFileSync(timesPath, "utf8"))).toEqual({ "./t/a.test.ts": 1, "./t/b.test.ts": 3, "./t/c.test.ts": 2 });
+  expect(lines.at(-1)).toBe("hook line");
 });

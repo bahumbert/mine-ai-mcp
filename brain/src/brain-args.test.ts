@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { chatSlotsFor, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
+import { chatSlotsFor, goalCallsLimit, loadAgentPersonas, otherAgentsFor, parseBrainArgs, speakerBudgetLimits } from "./brain-args.ts";
+import type { Persona } from "./persona.ts";
+import { testPersona } from "./testing-model.ts";
 
 test("without --other-agent the live-run arguments parse as before and an agent's others are the in-process ones but itself", () => {
   // The argument shape of .agent/scripts/live-run/templates/start.sh.
@@ -93,4 +95,61 @@ test("brain-mem.ts, which loads main.ts by import, still runs the brain, whose -
   const run = spawnSync(process.execPath, [BRAIN_MEM, "brain/src/main.ts", "--help"], { encoding: "utf8", env: { ...process.env, BRAIN_MEM_LOG: "/dev/null" }, timeout: 30_000 });
   assert.match(run.stdout, /Usage: bun brain\/src\/main\.ts/);
   assert.match(run.stdout, /--other-agents-file\n/u);
+});
+
+test("goalCallsLimit: unset is undefined, 1 to 120 is kept, anything else refuses to start with the reason", () => {
+  assert.equal(goalCallsLimit(undefined), undefined);
+  assert.equal(goalCallsLimit(""), undefined);
+  assert.equal(goalCallsLimit("1"), 1);
+  assert.equal(goalCallsLimit("120"), 120);
+  for (const text of ["0", "121", "1.5", "x"]) {
+    assert.throws(() => goalCallsLimit(text), new RegExp(`\\[BAD_START_ARG\\] --goal-calls-per-minute expects a whole number from 1 to 120, got ${text}`, "u"));
+  }
+});
+
+test("--goal-calls-per-minute takes a value, absent by default", () => {
+  assert.equal(parseBrainArgs(["--agent", "a.json=http://x/mcp"]).values["goal-calls-per-minute"], undefined);
+  assert.equal(parseBrainArgs(["--goal-calls-per-minute", "10"]).values["goal-calls-per-minute"], "10");
+});
+
+test("loadAgentPersonas: the process cap is every agent's goal-call cap; without it each persona is the loaded one", async () => {
+  const given: Persona[] = [];
+  const fake = (path: string) => {
+    const persona = testPersona({ username: path });
+    given.push(persona);
+    return Promise.resolve(persona);
+  };
+  const capped = await loadAgentPersonas(["a", "b"], 10, fake);
+  assert.deepEqual(capped.map((persona) => persona.username), ["a", "b"]);
+  for (const persona of capped) {
+    assert.equal(persona.settings.goalCallsPerMinute, 10);
+    assert.deepEqual(persona.settings, { ...testPersona().settings, goalCallsPerMinute: 10 });
+  }
+  assert.deepEqual(given.map((persona) => persona.settings.goalCallsPerMinute), [600, 600], "the loaded objects are not changed");
+  const own = testPersona({ username: "c" });
+  const uncapped = await loadAgentPersonas(["c"], undefined, () => Promise.resolve(own));
+  assert.equal(uncapped[0], own, "no limit: the loaded persona itself");
+});
+
+test("the goal-call cap refuses a bad flag or env value before any file loads", () => {
+  const agent = ["--agent", "missing.json=http://127.0.0.1:1/mcp"];
+  const base = { ...process.env, MINE_AI_GOAL_CALLS_PER_MINUTE: undefined };
+  const flagZero = spawnSync(process.execPath, ["brain/src/main.ts", "--goal-calls-per-minute", "0", ...agent], { encoding: "utf8", env: base, timeout: 30_000 });
+  assert.notEqual(flagZero.status, 0);
+  assert.match(flagZero.stderr, /\[BAD_START_ARG\] --goal-calls-per-minute expects a whole number from 1 to 120, got 0/u);
+  assert.doesNotMatch(flagZero.stderr, /ENOENT/u);
+  const envZero = spawnSync(process.execPath, ["brain/src/main.ts", ...agent], { encoding: "utf8", env: { ...base, MINE_AI_GOAL_CALLS_PER_MINUTE: "0" }, timeout: 30_000 });
+  assert.notEqual(envZero.status, 0);
+  assert.match(envZero.stderr, /\[BAD_START_ARG\] --goal-calls-per-minute/u);
+  assert.doesNotMatch(envZero.stderr, /ENOENT/u);
+});
+
+test("the goal-call flag wins over the env value and is logged before the files load", () => {
+  const run = spawnSync(process.execPath, ["brain/src/main.ts", "--goal-calls-per-minute", "10", "--agent", "missing.json=http://127.0.0.1:1/mcp"], {
+    encoding: "utf8",
+    env: { ...process.env, MINE_AI_GOAL_CALLS_PER_MINUTE: "0" },
+    timeout: 30_000,
+  });
+  assert.match(run.stderr, /ENOENT/u);
+  assert.match(run.stdout, /goal calls per minute: 10/u);
 });

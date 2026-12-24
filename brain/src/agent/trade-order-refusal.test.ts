@@ -20,6 +20,39 @@ test("an order the roll turns down is not taken: the model is told before it ans
   assert.deepEqual(runtime.said, ["Fine."], "the spoken line stays");
 });
 
+test("an order from a name the persona lists in authority is taken with no roll, where the same roll refuses a stranger", async (t) => {
+  const runtime = tradingRuntime();
+  runtime.durations.collect_block = 100_000;
+  const { agent, chat, action, events, logs, rolled } = moodyAgent(t, runtime, -8, 0.5, { authority: ["Server", "*"] });
+  chat.reply({ say: "On it.", route: "act", request: "collect 16 oak_log" });
+  action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
+  await agent.handle(say("Server", "Ayla, collect 16 oak_log"));
+  assert.deepEqual(takenObjectives(events), ["Server: collect 16 oak_log"]);
+  assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
+  assert.equal(rolled.count, 0, "the listed name is not rolled");
+  chat.reply({ say: "No.", route: "later", request: "give Theo 5 bread" });
+  await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
+  assert.equal(rolled.count, 1, "a stranger is rolled");
+  assert.ok(logs.includes("not taken: Theo rated -8, chance 27 %, rolled no (\"give Theo 5 bread\")"), logs.join("\n"));
+  assert.deepEqual(takenObjectives(events), ["Server: collect 16 oak_log"]);
+});
+
+test("a listed name keeps the trade refusals and skips only the roll", async (t) => {
+  const board = new TradeBoard();
+  board.post(THEO_OFFER);
+  const { agent, chat, action, events, logs, rolled } = moodyAgent(t, tradingRuntime(), -8, 0.99, { preferences: PREFS, authority: ["Theo"] }, { tradeBoard: board });
+  chat.reply({ ...GIVE_ORDER, work: "none" }, BUILD_ORDER);
+  action.reply({ give_up: "test" });
+  await agent.handle(say("Theo", "Ayla, give me 5 bread"));
+  assert.deepEqual(takenObjectives(events), []);
+  assert.ok(logs.includes(NOT_TAKEN_OPEN(GIVE_ORDER.request)), logs.join("\n"));
+  await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
+  assert.ok(takenObjectives(events).includes("Theo: build a small shelter right here first"), takenObjectives(events).join("\n"));
+  assert.ok(logs.some((line) => line.startsWith("taken during trade Theo-Ayla-1 with Theo")), logs.join("\n"));
+  assert.equal(rolled.count, 0, "the listed name is never rolled");
+  assert.ok(!logs.some((line) => line.includes("rolled no")), logs.join("\n"));
+});
+
 test("an order the roll lets through is taken, and the model is told nothing", async (t) => {
   const runtime = tradingRuntime();
   const { agent, chat, action, events } = moodyAgent(t, runtime, -8, 0.1);

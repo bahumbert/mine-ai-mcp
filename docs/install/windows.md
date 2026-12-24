@@ -140,7 +140,7 @@ place from `data-root.txt` in the program folder, or from the `MINE_AI_DATA_ROOT
 | Path | Holds |
 |---|---|
 | `settings.json` | the AI model (a remote endpoint's API key is stored encrypted for your Windows user, as `apiKeyProtected`), the Minecraft server and the bots to start |
-| `personas\` | one `.json` file per bot; your edits survive updates |
+| `personas\` | one `.json` file per bot; your edits survive updates. If an update no longer accepts a line of your file, the bot does not start and the message names the line and says what to do. |
 | `bot-data\` | what the bots remember |
 | `server\` | the local Minecraft server and its world |
 | `logs\` | logs for bug reports (`mine-ai doctor` lists the last errors) |

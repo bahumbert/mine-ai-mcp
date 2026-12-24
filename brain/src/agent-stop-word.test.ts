@@ -155,14 +155,6 @@ clockTest("a public stop word right after a line to another bot, still waiting i
   assert.deepEqual(stopEvents(built.events), []);
 });
 
-clockTest("a speaker outside listensTo stops nothing", async (t, clock) => {
-  const built = await withOwnGoal(t, clock, {}, { listensTo: ["Steve"] });
-  built.runtime.inbox.push(whisper("Mallory", "stop"));
-  await built.clock.advance(300);
-  assert.match(built.agent.activity, /your own goal/u);
-  assert.deepEqual(stopEvents(built.events), []);
-});
-
 clockTest("another agent outside the bot's conversation stops nothing; inside it, it stops what that agent asked", async (t, clock) => {
   const built = await withOwnGoal(t, clock, { conversations: { budget: new ConversationBudget(2), modelFree: () => true } });
   built.runtime.inbox.push(say("Vex", "Ayla, stop"));

@@ -1,7 +1,7 @@
 // Standing stance keeping, refusal recovery and serialized model choices.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BUILT_IN_STANCES, stancesOf } from "../combat-stances.ts";
+import { BUILT_IN_STANCES, type CombatStance } from "../combat-stances.ts";
 import { FakeRuntime } from "../testing.ts";
 import { StanceKeeper, type CombatStanceEntry } from "./stance-keeper.ts";
 
@@ -10,6 +10,11 @@ const defaults = {
   critical_health: 8, recover_to_health: 18, prefer_ranged: false, fight_margin: 1.5,
   melee: true, bow: true, shield: true, terrain: { dig: true, place: true },
 };
+
+/** The built-in stances, then the given ones by name (the stances a test adds). */
+function withOwn(own: Record<string, CombatStance["combat"]>): CombatStance[] {
+  return [...BUILT_IN_STANCES, ...Object.entries(own).map(([name, combat]) => ({ name, combat }))];
+}
 
 /** Shared runtime's policy seam mirrors status-snapshot's defaults and standing-only overrides. */
 function setup(start = "balanced", stances = BUILT_IN_STANCES) {
@@ -51,7 +56,7 @@ test("a stance sends the complete combat part once, survives death, and repairs 
 });
 
 test("session values do not count as standing, and switching restores omitted fields to defaults", async () => {
-  const stances = stancesOf({ combatStances: { quiet: { bow: false, terrain: { dig: false } } } });
+  const stances = withOwn({ quiet: { bow: false, terrain: { dig: false } } });
   const { runtime, keeper } = setup("quiet", stances);
   // Status excludes session overrides, even when effective values match the stance (1c).
   assert.equal(await keeper.keep(runtime.snapshot), "sent");
@@ -128,7 +133,7 @@ for (const error of ["Error: [POLICY_SETTLING] wait", "fetch failed"]) {
 }
 
 test("merged health is refused locally below recovery, but allowed at equality", async () => {
-  const stances = stancesOf({ combatStances: { invalid: { engage_min_health: 19 }, equal: { engage_min_health: 18 } } });
+  const stances = withOwn({ invalid: { engage_min_health: 19 }, equal: { engage_min_health: 18 } });
   const { runtime, keeper } = setup("invalid", stances);
   assert.equal(await keeper.keep(runtime.snapshot), "refused");
   assert.match(keeper.view(runtime.snapshot).refused!, /recover_to_health.*engage_min_health/u);

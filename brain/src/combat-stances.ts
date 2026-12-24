@@ -20,11 +20,6 @@ export interface CombatStanceView {
   readonly fights: string | null;
 }
 
-/** The persona's own stances as `stancesOf` reads them: only the field `combatStances` is needed. */
-interface StancePersona {
-  readonly combatStances?: Readonly<Record<string, Readonly<Record<string, StanceValue>>>>;
-}
-
 /** The built-in stances. `balanced` is the runtime's defaults, so it names no field the defaults lack. */
 export const BUILT_IN_STANCES: readonly CombatStance[] = Object.freeze([
   Object.freeze({
@@ -63,14 +58,6 @@ export const BUILT_IN_STANCES: readonly CombatStance[] = Object.freeze([
     }),
   }),
 ]);
-
-/** The built-ins, then the persona's own stances: a persona stance of a built-in name replaces it in place. */
-export function stancesOf(persona: StancePersona): readonly CombatStance[] {
-  const own = Object.entries(persona.combatStances ?? {}).map(([name, combat]) => ({ name, combat }));
-  const replaced = BUILT_IN_STANCES.map((built) => own.find((mine) => mine.name === built.name) ?? built);
-  const appended = own.filter((mine) => !BUILT_IN_STANCES.some((built) => built.name === mine.name));
-  return [...replaced, ...appended];
-}
 
 /** Lower case, with every character that is not a letter or digit dropped. */
 export function normaliseStanceName(name: string): string {

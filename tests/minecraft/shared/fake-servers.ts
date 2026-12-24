@@ -11,6 +11,9 @@ export function freshGameruleReply(command: string): string {
   return value === undefined ? "Unknown or incomplete command" : `Gamerule ${rule} is currently set to: ${value}`;
 }
 
+/** A healthy java's resident memory: a zero reading means "java is gone" to the sampler, so a test that is not about a dead server answers this. */
+export const healthyResidentMb = async (): Promise<number> => 1_000;
+
 export class FakeServer implements ScenarioServer {
   private readonly stoppedSignal = Promise.withResolvers<void>();
   readonly commands: string[] = [];

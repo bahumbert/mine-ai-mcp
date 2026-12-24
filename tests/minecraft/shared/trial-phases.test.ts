@@ -69,9 +69,21 @@ test("a restore the bound gave up on reports the time it had waited or run so fa
 });
 
 test("a scenario on its own server has no mutex wait and no restore wait in its phases", async () => {
-  const end = await executeTrial({ runTrial: runnerOf(), config }, job({ lane: null }));
-  assert.equal(end.phases?.mutexWaitMs, 0);
-  assert.equal(end.phases?.restoreWaitMs, 0);
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const mutex = new ArrangementMutex();
+  const holder = await mutex.acquire();
+  try {
+    const running = executeTrial({ runTrial: runnerOf(), config }, job({ lane: null, mutex }));
+    const end = await clock.settle(running, 100, 1);
+    assert.equal(end.result.outcome, "pass");
+    assert.equal(end.restored, true);
+    assert.equal(end.phases?.mutexWaitMs, 0);
+    assert.equal(end.phases?.restoreWaitMs, 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  } finally {
+    holder();
+  }
 });
 
 test("a trial cancelled while it waits for the mutex still reports its phases", async () => {

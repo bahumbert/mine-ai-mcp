@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { SpeakerBudget } from "../speaker-budget.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
-import { clockedAgentFor, clockedJournaledAgent, clockUntil, floodSettings, journaledAgent, say, talk } from "./agent-fixtures.test.ts";
+import { clockedAgentFor, clockedJournaledAgent, clockUntil, floodSettings, journaledAgent, others, say, talk } from "./agent-fixtures.test.ts";
 
 test("a flood is read as one message of its newest lines, and the journal counts the rest", async (t) => {
   const runtime = new FakeRuntime();
@@ -158,14 +158,14 @@ test("lines refused before the model give their token back", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Steve", position: { x: 2, y: 64, z: 0 } }, { username: "Ann", position: { x: 3, y: 64, z: 0 } }] };
   const speakerBudget = new SpeakerBudget({ perMinute: 6, burst: 2 });
-  const { chat, stop } = clockedJournaledAgent(clock, runtime, { listensTo: ["Ann"], settings: budgetSettings() }, { speakerBudget });
+  const { chat, stop } = clockedJournaledAgent(clock, runtime, { settings: budgetSettings() }, { speakerBudget, otherAgents: others("Steve") });
   try {
     for (let at = 0; at < 5; at += 1) {
       runtime.inbox.push(say("Steve", `Ayla ${at}`));
       await clockUntil(clock, () => runtime.inbox.length === 0);
       await clock.advance(30);
     }
-    assert.equal(chat.requests.length, 0, "she does not listen to Steve");
+    assert.equal(chat.requests.length, 0, "another agent outside her conversation is not heard");
     assert.equal(speakerBudget.waitMs("Steve"), 0);
     assert.equal(speakerBudget.tryTake("Steve") && speakerBudget.tryTake("Steve"), true, "both tokens are still there");
   } finally {
