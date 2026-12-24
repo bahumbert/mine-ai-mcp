@@ -87,7 +87,7 @@ const feelingFixed = (name: keyof EngineSettings["feelingMultipliers"]) => repea
 
 const MODELS_GONE = "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot";
 
-/** Chance, at each check with someone near, that the character opens a conversation. */
+/** Chance, at each check with someone near, that the character opens a conversation (solitary 0.05 to gregarious 0.75, a number 0 to 1; the model may still say no): one try on average after 10 min, 3.3 min, 1.7 min, 1 min, 40 s. */
 const sociabilitySchema = wordOrNumber("sociability", WORD_SETTINGS.sociability);
 /** The refusal text of a word-or-number setting: its words, then its number range (`a whole number` when whole). */
 function wordOrNumberMessage(label: string, setting: WordSetting): string {
@@ -111,17 +111,17 @@ function wordNumber(setting: WordSetting, value: string | number | undefined): n
 
 /** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design; the words: spec 2026-12-23-temperament-words). The parsed temperament holds numbers only. */
 const temperamentSchema = z.strictObject({
-  /** The score of someone new, and what a score drifts back to. */
+  /** The opinion of a stranger, and what every opinion returns to: enemy -70, dislike -30, neutral 0, like 30, friend 70 (a number -100 to 100). A stranger's order is taken 0 %, 35 %, 70 %, 79 %, 91 % of the time. */
   defaultOpinion: wordOrNumber("temperament.defaultOpinion", WORD_SETTINGS.defaultOpinion).optional(),
   /** The old name of `defaultOpinion` (released files): a number, read as the new one; a file gives one of the two. */
   firstImpression: z.number().int().min(-100).max(100).optional(),
-  /** Multiplies the amount of every score event. */
+  /** Multiplies every score event alike: a gift +6, +8, +12, +17, +24; a sword hit -5, -7, -10, -14, -20 (stoic 0.5 to intense 2, a number 0.2 to 3). */
   sensitivity: wordOrNumber("temperament.sensitivity", WORD_SETTINGS.sensitivity).optional(),
-  /** Score points per hour the score drifts back towards the default opinion, on the side of the score's bad opinion. */
+  /** Points an hour the score heals back towards the default opinion while it is below it: unforgiving 2 to carefree 12, a number 0 to 50; 0 never heals. A sword hit (-10) is gone in 5 h, 3 h 20, 2 h, 1 h 15, 50 min. */
   forgiveness: wordOrNumber("temperament.forgiveness", WORD_SETTINGS.forgiveness).optional(),
-  /** Score points per hour the score drifts back towards the default opinion, on the side of the score's good opinion; a number in `forgiveness` alone sets it too. */
+  /** Points an hour the score fades back towards the default opinion while it is above it: ungrateful 12 to devoted 2, a number 0 to 50; 0 never fades. A gift (+12) still counts for 1 h, 1 h 30, 2 h 24, 4 h, 6 h. A number in `forgiveness` alone sets it too. */
   gratitude: wordOrNumber("temperament.gratitude", WORD_SETTINGS.gratitude).optional(),
-  /** Multiplies the gains of the score; divides its losses (spec 2026-12-23-temperament-words section 1). */
+  /** Multiplies the gains of the score and divides its losses: suspicious 0.5 to naive 2, a number 0.2 to 3. A sword hit costs 20, 14, 10, 7, 5; going from neutral to friend takes 10, 8, 5, 4, 3 gifts (+12 each at base, more than 30 minutes apart, the fade not counted). */
   trustfulness: wordOrNumber("temperament.trustfulness", WORD_SETTINGS.trustfulness).optional(),
 }).superRefine((temperament, ctx) => {
   if (temperament.defaultOpinion !== undefined && temperament.firstImpression !== undefined) {
@@ -202,6 +202,7 @@ export const personaSchema = z.strictObject({
   stance: z.enum(STANCES).optional(),
   description: z.string().trim().min(1).max(1_000),
   traits: z.array(z.string().trim().min(1).max(40)).max(8).default([]),
+  /** How often it plays safe when a cave or the night is risky for its gear (timid 90 %, cautious 60 %, steady 30 %, bold 5 %, reckless 0 %, middling gear) and how far from home still counts as close at dusk (92, 107, 122, 137, 152 blocks). */
   boldness: z.enum(BOLDNESS).default("steady"),
   /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
   voice: z.string().trim().min(1).max(400).optional(),
