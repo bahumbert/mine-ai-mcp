@@ -65,6 +65,7 @@ import { finishBuild, type HoleLeft } from "./build-end.js";
 import { described, digsClear, faceFits, hingeHold, holdsButOpen, holdsCell, OWED_KINDS, singleOfDouble, supportTakesSlab, TARGET_KINDS, withoutForeignHinge, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { CellUses, stateToUse } from "./use-cell.js";
 import { blockRangeOf, eyeOver, reachGoal, withinBlockReach } from "./build-reach.js";
+import { watchWalk } from "./build-walk-watch.js";
 import { planStandColumns, type StandColumns } from "./stand-columns.js";
 import { boundsOf, enclosesBot, feetOf, isSolid, keyOf, obstructs, stepOutGoal } from "./build-enclosure.js";
 
@@ -380,9 +381,8 @@ export class BuildTargeting {
   }
 
   /**
-   * The cells worth going to, lowest first and nearest on a tie, so a wall
-   * rises from its supports: those placeable, usable or diggable now, and those
-   * not loaded yet, which become one of these once the bot is near them.
+   * The cells worth going to, lowest first and nearest on a tie, so a wall rises from its supports: those placeable,
+   * usable or diggable now, and those not loaded yet, which become one of these once the bot is near them.
    */
   targets(): readonly BuildCell[] {
     const from = this.bot.entity.position;
@@ -499,9 +499,7 @@ export class BuildTargeting {
   }
 
   identity(): string {
-    return this.targets()
-      .map((target) => keyOf(target.position))
-      .join("|");
+    return this.targets().map((target) => keyOf(target.position)).join("|");
   }
 
   result(status: BuildResult["status"], reason: string | null, routeStop = false): BuildResult {
@@ -537,8 +535,9 @@ export async function build(
   return resolved === "build" ? finishBuild(bot, request, built, progress) : built;
 }
 
-async function buildLoop(bot: Bot, request: BuildRequest, mode: BuildMode, progress: BuildProgress): Promise<BuildResult> {
-  const targeting = new BuildTargeting(bot, request, mode === "scaffold", progress);
+async function buildLoop(bot: Bot, caller: BuildRequest, mode: BuildMode, progress: BuildProgress): Promise<BuildResult> {
+  const targeting = new BuildTargeting(bot, caller, mode === "scaffold", progress);
+  const request = watchWalk(bot, caller, () => targeting.passProgress);
   const movements = request.movements(targeting.protectedCells);
   // Every block the routes of this request placed (live 2026-10-11, Theo: a ring of dirt at head height round his new
   // house shut him in): taken down once the structure is complete, those of earlier attempts included.
