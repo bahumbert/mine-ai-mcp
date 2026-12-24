@@ -197,3 +197,11 @@ test("a SIGTERM while a bot is still connecting ends the brain at once, as it di
     stub.close();
   }
 });
+
+test("--roster-stdin is a flag, and with --agent it refuses to start before any persona file loads", () => {
+  assert.equal(parseBrainArgs(["--roster-stdin"]).values["roster-stdin"], true);
+  const run = spawnSync(process.execPath, ["brain/src/main.ts", "--roster-stdin", "--agent", "missing.json=http://127.0.0.1:1/mcp"], { encoding: "utf8", timeout: 30_000 });
+  assert.notEqual(run.status, 0, "--roster-stdin with --agent must refuse");
+  assert.match(run.stderr, /\[BAD_START_ARG\] --roster-stdin takes no --agent/u);
+  assert.doesNotMatch(run.stderr, /ENOENT/u);
+});

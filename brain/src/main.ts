@@ -11,6 +11,8 @@ import { TradeBoard } from "./relations/board.ts";
 import { VillageBoard } from "./village/board.ts";
 import { ModelQueue, startStaggered } from "./model-queue.ts";
 import { BrainRoster, type RosterDeps, type RosterShared } from "./roster.ts";
+import { serveRoster } from "./roster-stdin.ts";
+import { ENGINE_SETTINGS } from "./engine-settings.ts";
 import { SpeakerBudget } from "./speaker-budget.ts";
 import { parseStopWords } from "./stop-line.ts";
 import { loadPersona, type Persona, type Tier } from "./persona.ts";
@@ -18,7 +20,7 @@ import { McpBotRuntime } from "./runtime-client.ts";
 import { TillFacts } from "./farming/site.ts";
 import { timeoutSignal } from "./wall-timers.ts";
 
-const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--agent ...] [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
+const USAGE = `Usage: bun brain/src/main.ts (--agent <persona.json>=<mcp url> [--agent ...] | --roster-stdin) [--chat-model <id>] [--action-model <id>] [--planner-model <id>] [--model-slots <n>] [--chat-slots <n>] [--stop-words <list>] [--speaker-chat-per-minute <n>] [--speaker-chat-burst <n>] [--goal-calls-per-minute <n>] [--start-gap <seconds>] [--start-when-free] [--other-agent <username>] [--other-agents-file <path>] [--max-conversations <n>]
 
   --agent            A persona file and the MCP endpoint of the bot host playing it (repeat for more agents).
                      The persona's username must match that host's --username.
@@ -55,6 +57,8 @@ const USAGE = `Usage: bun brain/src/main.ts --agent <persona.json>=<mcp url> [--
   --start-gap        Seconds between one agent's start and the next one's (default 0: all at once). The model server
                      queues first calls from many bots at once for a minute or more.
   --start-when-free  Also start the next agent only once a model slot is free (needs --model-slots).
+  --roster-stdin     Serve the roster from stdin instead of --agent: add and remove commands in, one event line per command out
+                     (the launcher's protocol, brain/src/roster-protocol.ts). Takes no --agent.
   --max-conversations  How many conversations this brain's characters may have opened at once (default 2; 0: none opens one).
                      Conversations are spec 2026-10-18-conversations-design.
 
@@ -171,28 +175,57 @@ function createMind(
   return new LlmMind(models, brainLog === null ? undefined : (call) => brainLog?.write({ kind: "model", ...call }), localizedChat);
 }
 
+/** The relations settings of the first persona (the engine defaults with no persona, as with --roster-stdin). */
+async function firstRelations(specs: readonly AgentSpec[], goalCalls: number | undefined): Promise<typeof ENGINE_SETTINGS.relations> {
+  if (specs.length === 0) return ENGINE_SETTINGS.relations;
+  const firstPersona = (await loadAgentPersonas([specs[0]!.personaPath], goalCalls, loadPersona))[0];
+  if (firstPersona === undefined) throw new Error(`no persona in ${specs[0]!.personaPath}`);
+  return firstPersona.settings.relations;
+}
+
+/** The launcher's bots: commands on stdin, events on stdout. SIGINT or SIGTERM closes the input, which stops the bots. */
+async function serveStdinRoster(roster: BrainRoster, queue: ModelQueue, shutdown: AbortController, gapMs: number, startWhenFree: boolean): Promise<void> {
+  const inputDone = new AbortController();
+  process.once("SIGINT", () => inputDone.abort());
+  process.once("SIGTERM", () => inputDone.abort());
+  await serveRoster({
+    roster,
+    input: process.stdin,
+    write: (line) => console.log(line),
+    stop: () => shutdown.abort(),
+    gapMs,
+    whenFree: startWhenFree ? (signal) => queue.whenFree(signal) : () => Promise.resolve(),
+    signal: inputDone.signal,
+    log: (line) => console.log(`${new Date().toISOString()} [roster] ${line}`),
+  });
+  await roster.done();
+  queue.flush();
+}
+
 async function main(): Promise<void> {
   const { values } = parseBrainArgs();
-  if (values.help || values.agent === undefined) {
+  const rosterStdin = values["roster-stdin"] === true;
+  if (values.help || (values.agent === undefined && !rosterStdin)) {
     console.log(USAGE);
     return;
   }
-  const specs = readSpecs(values.agent);
+  if (rosterStdin && values.agent !== undefined) throw new Error("[BAD_START_ARG] --roster-stdin takes no --agent");
+  const specs = values.agent === undefined ? [] : readSpecs(values.agent);
   const goalCalls = goalCallsLimit(values["goal-calls-per-minute"] ?? env("MINE_AI_GOAL_CALLS_PER_MINUTE"));
   if (goalCalls !== undefined) console.log(`goal calls per minute: ${goalCalls}`);
   const slots = positiveInteger(values["model-slots"] ?? env("MODEL_SLOTS"));
   const gapMs = startGapMs(values["start-gap"]);
   if (values["start-when-free"] && slots === null) throw new Error("[BAD_START_ARG] --start-when-free needs --model-slots (or MODEL_SLOTS)");
   // The first persona's settings size the process's boards (as they always did); every persona loads again in the roster.
-  const [firstPersona] = await loadAgentPersonas([specs[0]!.personaPath], goalCalls, loadPersona);
-  if (firstPersona === undefined) throw new Error(`no persona in ${specs[0]!.personaPath}`);
+  // With --roster-stdin there is no first persona: the bots come later, each with its own, so the boards take the engine defaults.
+  const relations = await firstRelations(specs, goalCalls);
   const knownNames = (values["known-names"] ?? "").split(",").map((name) => name.trim()).filter((name) => name.length > 0);
   const everyone = new EveryoneLines();
   const tradeBoard = new TradeBoard((line) => console.log(`${new Date().toISOString()} [board] ${line}`));
   // One village board and one chest board for the process; each bot joins them on start (roster), the village board
   // through its agent's village part (village/controller.ts, none with relations off).
-  const villageBoard = new VillageBoard({ startMinutes: firstPersona.settings.relations.startMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
-  const chestBoard = new ChestBoard({ requestAnswerMinutes: firstPersona.settings.relations.score.requestAnswerMinutes });
+  const villageBoard = new VillageBoard({ startMinutes: relations.startMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
+  const chestBoard = new ChestBoard({ requestAnswerMinutes: relations.score.requestAnswerMinutes });
   const budget = new ConversationBudget(maxConversations(values["max-conversations"]));
   const stopWords = parseStopWords(values["stop-words"] ?? env("MINE_AI_STOP_WORDS"));
   if (stopWords.length > 0) console.log(`stop words: ${stopWords.map((word) => JSON.stringify(word)).join(", ")}`);
@@ -234,6 +267,7 @@ async function main(): Promise<void> {
     ...(goalCalls !== undefined && { goalCalls }),
   };
   const roster = new BrainRoster(deps, shared, shutdown.signal);
+  if (rosterStdin) return serveStdinRoster(roster, queue, shutdown, gapMs, values["start-when-free"] === true);
   const prepared = await Promise.all(specs.map((spec) => roster.prepare({ id: spec.personaPath, personaPath: spec.personaPath, url: spec.url })));
   // Registered only after the connects: nothing watches the signal while the bots connect, so until then a signal ends the process.
   process.once("SIGINT", () => shutdown.abort());

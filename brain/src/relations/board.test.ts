@@ -585,3 +585,18 @@ test("leave matches the name without case, and an unknown name leaves the board 
   assert.equal(board.offerFrom("Brea", "Ayla"), undefined, "the leaver's own proposal is dropped, its name in any case");
   assert.deepEqual(ayla.told, [["declined", "Ayla-Brea-1", "Brea", "left the game"]]);
 });
+
+test("a second leave of a name no longer on the board still ends the offers posted under it; a name with no offer changes nothing", () => {
+  const board = new TradeBoard();
+  const ayla = recordingPeer();
+  board.join("Ayla", ayla.peer);
+  // Brea's remove already took it off the board; a chat line of Brea's posts a proposal under its name afterwards.
+  board.post(offer("Brea-Ayla-3", "Brea", "Ayla"));
+  board.post(offer("Ayla-Brea-3", "Ayla", "Brea"));
+  board.leave("Brea");
+  assert.equal(board.offerFrom("Brea", "Ayla"), undefined, "the offer posted under the removed name is ended");
+  assert.deepEqual(ayla.told, [["declined", "Ayla-Brea-3", "Brea", "left the game"]], "a proposal to the removed name is declined, its proposer told");
+  board.leave("Ghost");
+  assert.equal(board.isLocal("Ayla"), true, "a name with no offer and not on the board changes nothing");
+  assert.equal(board.offerFrom("Ayla", "Ghost"), undefined);
+});

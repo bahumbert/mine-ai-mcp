@@ -97,6 +97,7 @@ export function parseBrainArgs(args: string[] = process.argv.slice(2)) {
       "speaker-chat-burst": { type: "string" },
       "start-gap": { type: "string" },
       "start-when-free": { type: "boolean" },
+      "roster-stdin": { type: "boolean" },
       "max-conversations": { type: "string" },
       help: { type: "boolean" },
     },
