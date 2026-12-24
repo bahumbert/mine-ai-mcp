@@ -957,6 +957,24 @@ test("explore says the doorway its last leg left open, and not one an earlier le
   }
 });
 
+test("explore says the walk ended on the water when its last leg ended afloat, and not when an earlier leg did (plan 2026-12-24-r64-body T4)", async () => {
+  const AFLOAT = { afloat: true, end: { x: 3.4, y: 62, z: -1.2 } };
+  const cases: { readonly legs: readonly Record<string, unknown>[]; readonly said: boolean }[] = [
+    { legs: [{ navigation: AFLOAT }, { navigation: {} }], said: false },
+    { legs: [{ navigation: {} }, { navigation: AFLOAT }], said: true },
+  ];
+  for (const { legs, said } of cases) {
+    const runtime = new FakeRuntime();
+    walkWithEvidence(runtime, legs.map((result) => ({ status: "succeeded" as const, error: null, result })));
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "pig" }), contextFor(runtime));
+    assert.equal(navigates(runtime).length, 2, "two legs were walked");
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const detail = "detail" in result ? result.detail : "";
+    if (said) assert.match(detail, /; you are on the water at 3 -2$/u);
+    else assert.doesNotMatch(detail, /you are on the water/u);
+  }
+});
+
 test("explore stopped by its signal during a leg is stopped, as before", async () => {
   const runtime = new FakeRuntime();
   const controller = new AbortController();

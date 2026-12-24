@@ -47,6 +47,12 @@ export function leftOpenWords(outcome: ActOutcome): string {
   return open ? `; left open after this walk: ${open} A later walk shuts a door or gate it can reach.` : "";
 }
 
+/** "; you are on the water at x z" when the walk's leg ended afloat at its target (no ground there, plan 2026-12-24-r64-body T4); else "". */
+export function afloatWords(outcome: ActOutcome): string {
+  const navigation = outcome.result?.navigation as { readonly afloat?: boolean; readonly end?: { readonly x: number; readonly z: number } } | undefined;
+  return navigation?.afloat === true && navigation.end !== undefined ? `; you are on the water at ${Math.floor(navigation.end.x)} ${Math.floor(navigation.end.z)}` : "";
+}
+
 /** "; opened <area> to leave it" for each area one walk dug out of, then the doorway it left open (see {@link leftOpenWords}), from the action's own evidence; else "". */
 export function openedWords(outcome: ActOutcome): string {
   return `${openedClauses(outcome).join("")}${leftOpenWords(outcome)}`;

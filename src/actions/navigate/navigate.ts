@@ -22,6 +22,7 @@ import { asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/
 import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
 import { hasItemFamily } from "../../world/item-families.js";
+import { afloatAfterRoute, afloatArrivalAt } from "./afloat-arrival.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
 import { recordingHeldRoutes, regionsOpenedBy, requestMovementOptions, retryAfterNoPath, withHeldMark, type NoPathLeg, type RouteAttempt } from "./no-path-retries.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
@@ -297,11 +298,11 @@ async function navigateLeg(leg: NavigateLeg, context: ActionContext): Promise<Na
 }
 
 async function navigateLegBody(leg: NavigateLeg, context: ActionContext): Promise<NavigateResult> {
-  const fromSeat = await withoutWalkWindow(leg, () => startFromSeat(leg.bot, leg.request, context.signal, (water) =>
+  const beforeRoute = afloatArrivalAt(leg.bot, leg.request, () => legEvidence(leg)) ?? await withoutWalkWindow(leg, () => startFromSeat(leg.bot, leg.request, context.signal, (water) =>
     crossByBoatFromHere(leg, { status: "failed", error: navigateOutcomes.deepWater(leg.request, water.start, water.length), navigation: legEvidence(leg) }, water, context)));
-  if (fromSeat !== null) return fromSeat;
+  if (beforeRoute !== null) return beforeRoute;
   const land = await withoutWalkWindow(leg, () => swimToLandFirst(leg, context));
-  const result = await routeToDestination(leg, context);
+  const result = afloatAfterRoute(leg.bot, leg.request, await routeToDestination(leg, context));
   if (land.kind === "none") return result;
   const navigation = { ...result.navigation, start: leg.start, elapsedMs: result.navigation.elapsedMs + land.elapsedMs };
   const before = land.kind === "reached"
@@ -598,7 +599,6 @@ export function formatNavigateResult(result: NavigateResult): string {
     `- Target: \`${navigation.target.x}, ${navigation.target.y ?? "ground"}, ${navigation.target.z}\``,
     `- Start: \`${navigation.start.x.toFixed(2)}, ${navigation.start.y.toFixed(2)}, ${navigation.start.z.toFixed(2)}\``,
     `- End: \`${navigation.end.x.toFixed(2)}, ${navigation.end.y.toFixed(2)}, ${navigation.end.z.toFixed(2)}\``,
-    ...(navigation.afloat ? ["- Arrived, afloat in its boat at " + Math.round(navigation.end.x) + " " + Math.round(navigation.end.z)] : []),
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
     ...describeRouteEvidence(navigation),
     ...describeToolsLost(navigation.toolsLost),

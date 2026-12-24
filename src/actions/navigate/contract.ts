@@ -167,7 +167,7 @@ export const navigationEvidenceSchema = z.strictObject({
   afloat: z
     .boolean()
     .optional()
-    .describe("The bot ended in its boat on the water at the target's x z (a target on open water); absent when not."),
+    .describe("The bot ended on the water by the target's x z (within its range), where there is no ground to stand on: in its boat, or swimming; absent when not."),
   boatLeft: z
     .strictObject({
       cause: z.enum(["not_found", "still_there", "left_nearby", "item_not_picked_up"]),

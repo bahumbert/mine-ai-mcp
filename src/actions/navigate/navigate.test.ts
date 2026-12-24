@@ -12,15 +12,9 @@ import { ActionRunner } from "../../session/action-runner.js";
 import { parseNavigateRequest } from "./contract.js";
 import { createNavigateAction, formatNavigateResult, navigate, toolLossObserverOf, type NavigateDependencies } from "./navigate.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions, type FakeCell } from "../../test-support/fake-bot/index.js";
+import { cellsIn } from "../../test-support/cell-box.js";
 
 const goalTestWorld = new GoalTestWorld();
-
-/** Every cell of the box from `from` to `to` (corners included) holding `block`. */
-function cellsIn(from: readonly [number, number, number], to: readonly [number, number, number], block: FakeCell): Record<string, FakeCell> {
-  const cells: Record<string, FakeCell> = {};
-  for (let x = from[0]; x <= to[0]; x++) for (let y = from[1]; y <= to[1]; y++) for (let z = from[2]; z <= to[2]; z++) cells[`${x},${y},${z}`] = block;
-  return cells;
-}
 
 interface Scene {
   readonly cells?: Record<string, FakeCell>;

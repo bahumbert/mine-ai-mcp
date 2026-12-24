@@ -102,7 +102,7 @@ export function openFloorDestination(
 }
 
 /** A shore column's floor: solid ground as the plain shore search takes it, or the open floor nearest `nearY` of an ambiguous one with a solid top. */
-function landWithOpenFloor(bot: Bot, reader: CaveReader, nearY: number): ShoreFloor {
+export function landWithOpenFloor(bot: Bot, reader: CaveReader, nearY: number): ShoreFloor {
   const ground = solidGroundFloor(bot);
   return (column, x, z) => {
     if (column.kind === "surface") return ground(column, x, z);

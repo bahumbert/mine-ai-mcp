@@ -15,7 +15,7 @@ import type { ActOutcome } from "../body.ts";
 import type { BotSnapshot, NearbyMob, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isNoPath, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
-import { houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
+import { afloatWords, houseReserve, leftOpenWords, openedClauses } from "../walks.ts";
 import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, readWhereabouts, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
 import { animalStop, offerSeenAnimals, toldPlaceAnswer } from "./explore-known.ts";
 import { EXPLORE_REACH, OPEN_SEA_NEAR, type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, onWater, openSeaWays, unseenWayList, unseenWays } from "./explore-ways.ts";
@@ -131,7 +131,7 @@ async function exploreFrom(context: SkillContext, step: ExploreStep, why: string
   const biomesBefore = await biomesSeenNow(context);
   const walked = await walkLegs(context, step, why, { ...way, total, boat, creatures, block, biome, houseKeep });
   if ("status" in walked) return leadingNote(walked, creatureNote);
-  return withOpened(await exploreReport(context, step, { start, creatures, drop, block, biome, knownBefore, biomesBefore }, walked), walked.opened, walked.leftOpen);
+  return withOpened(await exploreReport(context, step, { start, creatures, drop, block, biome, knownBefore, biomesBefore }, walked), walked.opened, walked.leftOpen, walked.afloat);
 }
 
 /** What an explore looks for: any of `creatures` (the mobs of `drop` when it is set), a block or a biome; all empty: nothing, it just explores. */
@@ -297,7 +297,7 @@ function exploreWalk(context: SkillContext, input: Record<string, unknown>, why:
  * A walk's end ({@link Walked}), and the "; opened <area> to leave it" clauses of its legs, in leg order, each area once, and the
  * doorway its last leg left open (`leftOpen`, spec D1: the last walk only).
  */
-type WalkedLegs = Walked & { readonly opened: readonly string[]; readonly leftOpen: string };
+type WalkedLegs = Walked & { readonly opened: readonly string[]; readonly leftOpen: string; readonly afloat: string };
 
 /** One leg's length and target from `here`, shortened toward the shore over water without a boat, run to the far side with one; with the water ahead. */
 async function nextLeg(context: SkillContext, { dx, dz, boat }: ExploreWalk, here: Position, remaining: number) {
@@ -342,6 +342,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
   let sighted: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position } | undefined;
   const opened = new Set<string>();
   let leftOpen = "";
+  let afloat = "";
   let biomeIn: BiomePlace | undefined;
   for (let walked = 0; walked < total;) {
     const { leg, target, water } = await nextLeg(context, walk, here, total - walked);
@@ -360,6 +361,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     if (context.signal.aborted) return { status: "stopped" };
     // The last leg's own words replace the earlier ones: a doorway an earlier leg left open is not said after a later leg.
     leftOpen = leftOpenWords(outcome);
+    afloat = afloatWords(outcome);
     const before = here;
     const after = await context.runtime.status();
     here = after.position;
@@ -395,14 +397,14 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     }
     // Animals met on the way that give what she lacks end the walk once per species (spec D6): the report is that answer, not a miss. A leg that failed or found its block or biome reports that first; the animals are in the next prompt's line.
     const stopped = await animalStop(context, after, here, toolsLost);
-    if (stopped !== null) return withOpened(stopped, [...opened], leftOpen);
+    if (stopped !== null) return withOpened(stopped, [...opened], leftOpen, afloat);
   }
-  return { here, stop, found, sighted, toolsLost, biomeIn, opened: [...opened], leftOpen };
+  return { here, stop, found, sighted, toolsLost, biomeIn, opened: [...opened], leftOpen, afloat };
 }
 
 /** A walk's result with what its legs opened to leave protected areas, then the doorway its last leg left open, said after it (a stopped step has no words). */
-function withOpened(result: SkillResult, opened: readonly string[], leftOpen: string): SkillResult {
-  return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${opened.join("")}${leftOpen}` };
+function withOpened(result: SkillResult, opened: readonly string[], leftOpen: string, afloat: string): SkillResult {
+  return result.status === "stopped" ? result : { ...result, detail: `${result.detail}${opened.join("")}${leftOpen}${afloat}` };
 }
 
 /**
