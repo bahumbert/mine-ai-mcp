@@ -17,11 +17,13 @@ import { resendRefusedTrade, restatedLine, withoutTrade, type CheckedTrade } fro
 import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
+import { sideText } from "./items.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
-import { orderTaken } from "./asking-cost.ts";
+import { orderTaken, stockGiven, stockShare } from "./asking-cost.ts";
+import { carried, readBag } from "../gathering/stacks.ts";
 import { newRelation } from "./record.ts";
 import { drifted, hitCount, hitRow, isHit, killerOf, killRow, newScoredRows, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
 import { reachOf } from "./trading.ts";
@@ -84,6 +86,8 @@ export class AgentRelations {
   private readAt = -Infinity;
   /** Per partner (lower case), `struckAt` as it stood before the latest fight with them began. */
   private readonly struckBefore = new Map<string, number | null>();
+  /** The gift trades whose stock was charged already (asking-cost.ts `stockGiven`): one charge per trade. */
+  private readonly chargedTrades = new Set<string>();
 
   constructor(private readonly deps: AgentRelationsDeps) {
     const { persona, log } = deps;
@@ -145,7 +149,16 @@ export class AgentRelations {
 
   /** The character followed an order from `speaker`: its cost is written to their score and journaled; the number is the change (0 for a trusted speaker). */
   orderTaken(speaker: string): number {
-    return orderTaken({ book: this.book, persona: this.deps.persona, journal: this.deps.journal, clock: { now: () => this.now() }, log: this.deps.log }, speaker);
+    return orderTaken(this.askingDeps(), speaker);
+  }
+
+  /** The character gave stock to `partner`: its cost by `share` of the stock, journaled (asking-cost.ts); the number is the change. */
+  stockGiven(partner: string, share: number, what: string, tradeId?: string): number {
+    return stockGiven(this.askingDeps(), partner, share, what, tradeId);
+  }
+
+  private askingDeps() {
+    return { book: this.book, persona: this.deps.persona, journal: this.deps.journal, clock: { now: () => this.now() }, log: this.deps.log, chargedTrades: this.chargedTrades };
   }
 
   /** Whether the speaker's offer to me on the board is still the one that was read (`seenOfferId`): a reply that read an offer applies only to it. */
@@ -441,11 +454,17 @@ export class AgentRelations {
         return { outcome: "done", detail: "already handed over" };
       }
       const taken: ItemCount[] = [];
+      // A gift (nothing back) is charged by its share of the stock it took: the bag as it was before the hand-off tells that share.
+      // (A failed read leaves the hand-off running; only its stock charge is skipped.)
+      const bagBefore = h.kind === "give" && this.trades.asksNothing(h.tradeId) ? await readBag(context.runtime) : null;
       if (h.kind === "give") this.trades.giveRunning(h.tradeId, true);
       const back = { getBackMs: Math.max(0, this.trades.payBackLeftMs(h.tradeId) - GIVE_ALLOWANCE_MS), stillDue: () => this.trades.closedAs(h.tradeId) === null };
       end = handoffOutcome(await runHandoff({ ...context, owed: () => this.trades.owed() }, { ...h, items: left }, (credit) => taken.push(credit), back, this.witnessOf(h)));
       // What the partner took counts even when the rest was not taken: the retake gives only what is left.
       if (taken.length > 0) await this.trades.tookInHandoff(h.tradeId, taken);
+      // Only goods the bag held before are stock: a gift of goods it never held has no share to take (a check refuses such a trade anyway).
+      const stock = bagBefore === null ? [] : taken.filter(({ item }) => carried(bagBefore, item) > 0);
+      if (h.kind === "give" && bagBefore !== null && stock.length > 0) this.stockGiven(h.partner, Math.max(...stock.map(({ item, count }) => stockShare(bagBefore, () => 0, item, count))), sideText(stock), h.tradeId);
     } catch (error) {
       // A body the supervisor keeps down is no failed give: the trade keeps its attempts and the work loop retries when it is back.
       // A body the supervisor keeps down is no failed give: the trade keeps its attempts and the work loop retries when it is back.

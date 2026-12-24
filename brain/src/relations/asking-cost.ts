@@ -1,4 +1,5 @@
 // The two costs of asking (spec 2026-12-23-relation-score-range section 9): an order the character followed, and a stock gift it made. Each is a score event of its partner; the number returned is the change it makes.
+import { carried, type Stacks } from "../gathering/stacks.ts";
 import { isTrusted } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { RelationBook } from "./book.ts";
@@ -14,6 +15,8 @@ export interface AskingCostDeps {
   readonly clock: { now(): number };
   /** Logs a failed write of a cost; optional, a test may leave it out. */
   readonly log?: (line: string) => void;
+  /** The trade ids a stock gift already charged: one gift is charged once, however many of its hand-overs follow. */
+  readonly chargedTrades: Set<string>;
 }
 
 /** The score change `input` makes to `r` at `now`, as the score the character shows: 0 when it makes no write. */
@@ -65,7 +68,23 @@ export function orderTaken(deps: AskingCostDeps, speaker: string): number {
   return charge(deps, speaker, { kind: "order_followed", why: "they gave you an order" });
 }
 
-/** The character gave stock to `partner`: the cost by `share` of the stock it gave (0..1), `what` named in the journal. */
+/**
+ * The share of the stock a gift of `count` of `item` takes (0..1): the gift's part of what the character held of it before,
+ * with what it fetched for the gift (`gained`) left out of that stock. When no held stock is left (the gift is all fetched
+ * goods, or none was held), the share is the whole gift (1): callers charge only the goods the bag held before.
+ */
+export function stockShare(before: Stacks, gained: (item: string) => number, item: string, count: number): number {
+  return count / Math.max(count, carried(before, item) - Math.max(0, gained(item)));
+}
+
+/**
+ * The character gave stock to `partner`: the cost by `share` of the stock it gave (0..1), `what` named in the journal.
+ * A gift with a `tradeId` is charged once: a second charge of the same trade returns 0 and writes nothing.
+ */
 export function stockGiven(deps: AskingCostDeps, partner: string, share: number, what: string, tradeId?: string): number {
+  if (tradeId !== undefined) {
+    if (deps.chargedTrades.has(tradeId)) return 0;
+    deps.chargedTrades.add(tradeId);
+  }
   return charge(deps, partner, { kind: "stock_given", share, why: `you gave ${what}`, ...(tradeId !== undefined && { tradeId }) });
 }

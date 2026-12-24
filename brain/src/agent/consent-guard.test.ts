@@ -125,9 +125,10 @@ test("a give aborted after the toss is tallied", async (t) => {
 });
 
 test("a death right after the give tallies only what was taken", async (t) => {
-  // Rated 62: the first give is judged at 62 (a share of 10 of 40); the order's cost leaves Mia at 60 for the second, judged at 60
-  // (a quarter of the 42). At 58 she is below the friend band and nothing more is shared (spec 2026-12-23 section 9).
-  const f = ayla(t, carrying(40), strangerRated(62), { obeyRandom: () => 0 });
+  // Rated 63: the first give is judged at 63 (a share of 10 of 40). The order's cost (-2) and the stock it left (2 of 40: -1)
+  // leave Mia at 60 for the second, judged at 60 (a quarter of the 42). At 58 she is below the friend band and nothing more
+  // is shared (spec 2026-12-23 section 9).
+  const f = ayla(t, carrying(40), strangerRated(63), { obeyRandom: () => 0 });
   // The drop settled (Mia took 2), then the bot died before the after status was read: everything else fell. A death
   // during the drop would cancel it instead (src/runtime/minecraft-runtime.ts:398), so this covers the after snapshot's
   // new death, the watch having seen none.
@@ -136,6 +137,9 @@ test("a death right after the give tallies only what was taken", async (t) => {
     setLogs(f.runtime, 0);
   });
   await ordered(f, "Mia", "give me 10 logs", give(10), { done: "given" });
+  // The 2 that left are the stock given: a share of 2 of 40 costs -1 (the death clears the levels, not the stock it set aside).
+  await until(() => stockRows(f.events).length === 1);
+  assert.deepEqual(stockRows(f.events).map((event) => [event.partner, event.delta, event.why]), [["Mia", -1, "you gave 2 oak_log"]]);
   setLogs(f.runtime, 40);
   handsOver(f.runtime, 8);
   // floor(0.25 × (40 + 2)) − 2 = 8: 9 is one over, 8 runs.
@@ -145,17 +149,19 @@ test("a death right after the give tallies only what was taken", async (t) => {
   assert.equal(ran?.outcome, "done", ran?.detail);
 });
 
-test("an order costs its requester before the next one is judged: a friend at 60 gives 5 logs, their next give is judged at 58", async (t) => {
-  // The first give is judged at 60 (its own cost of -2 is not counted against it); the cost lands on Mia's score, so the next give reads 58.
+test("an order costs its requester before the next one is judged: a friend at 60 gives 5 logs, their next give is judged at 56", async (t) => {
+  // The first give is judged at 60 (its own cost of -2 is not counted against it); the order's cost and the stock it gave (5 of 20: -2)
+  // land on Mia's score, so the next give reads 56 (58 with the order's cost not counted against it).
   const f = ayla(t, carrying(20), strangerRated(60), { obeyRandom: () => 0 });
   handsOver(f.runtime, 5);
   await ordered(f, "Mia", "give me 5 logs", give(5), { done: "given" });
   assert.equal(stepEvents(f.events)[0]?.outcome, "done", stepEvents(f.events)[0]?.detail);
   const costs = (): number[] => f.events.flatMap((event) => (event.kind === "relation" && event.partner === "Mia" && event.scoreKind === "order_followed" ? [event.score] : []));
   await until(() => costs().includes(58));
+  await until(() => stockRows(f.events).length === 1);
   await ordered(f, "Mia", "give me 5 more logs", give(5), { give_up: "no more for Mia" });
   const refused = stepEvents(f.events).at(-1);
-  assert.match(refused?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock \(you rate them 58\)/u);
+  assert.match(refused?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock \(you rate them 56\)/u);
   assert.equal(tosses(f.runtime, "Mia").length, 1, "the second give never reached the body");
 });
 
@@ -758,4 +764,46 @@ test("a carried table the craft sets down, fetched logs, then a chest crafted: t
   f.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "chest", dropped: 1 }], recipient: { collected: true, collectedCount: 1 }, effect: () => f.runtime.addItem("chest", -1) });
   await ordered(f, "Mia", "make me a chest", { step: { skill: "get_items", items: [{ item: "oak_log", count: 2 }] } }, { step: { skill: "craft_item", item: "chest", count: 1 } }, { step: { skill: "give_item", player: "Mia", item: "chest", count: 1 } }, { done: "given" }, { give_up: "no" });
   assert.equal(stepEvents(f.events)[2]?.outcome, "done", stepEvents(f.events)[2]?.detail);
+});
+
+// Stock that leaves costs the requester (spec 2026-12-23-relation-score-range section 9, plan a3 Task 14): a friend's give or
+// drop of stock is journaled once as a stock_given of its partner.
+const stockRows = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "stock_given" ? [event] : []));
+
+test("a friend's two gives in one order both run and journal one stock_given row, for the first give", async (t) => {
+  // The first give of 2 of 20 is charged (a share of 0.1: -1); the order's second give runs (judged at 57, a share of 3 of 18 is 0.17)
+  // and adds no row: the stock charge is once per order.
+  const f = ayla(t, carrying(20), strangerRated(60), { obeyRandom: () => 0 });
+  handsOver(f.runtime, 2);
+  handsOver(f.runtime, 3);
+  await ordered(f, "Mia", "give me 5 logs", give(2), give(3), { done: "given" });
+  assert.deepEqual(stepEvents(f.events).map((event) => event.outcome), ["done", "done"], stepEvents(f.events).map((event) => event.detail).join("; "));
+  await until(() => stockRows(f.events).length >= 1);
+  assert.deepEqual(stockRows(f.events).map((event) => [event.partner, event.delta, event.why]), [["Mia", -1, "you gave 2 oak_log"]]);
+});
+
+test("a friend's drop of 5 of 20 held journals stock_given -2 for Mia", async (t) => {
+  const f = ayla(t, carrying(20), strangerRated(60), { obeyRandom: () => 0 });
+  handsOver(f.runtime, 5);
+  await ordered(f, "Mia", "drop 5 logs", { step: { skill: "drop_item", items: [{ item: "oak_log", count: 5 }] } }, { done: "dropped" });
+  await until(() => stockRows(f.events).length === 1);
+  assert.deepEqual(stockRows(f.events).map((event) => [event.partner, event.delta]), [["Mia", -2]]);
+});
+
+test("a give of logs the order collected adds no stock_given row", async (t) => {
+  const f = ayla(t, carrying(0), strangerRated(60), { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  handsOver(f.runtime, 5);
+  await ordered(f, "Mia", "get 5 logs and give them to me", { step: { skill: "get_items", items: [{ item: "oak_log", count: 5 }] } }, give(5), { done: "given" });
+  assert.equal(stepEvents(f.events)[1]?.outcome, "done", stepEvents(f.events)[1]?.detail);
+  assert.deepEqual(stockRows(f.events), []);
+});
+
+test("an own goal's give of 5 to Mia charges Mia's record with stock_given", async (t) => {
+  const f = ayla(t, carrying(20), untrustingPersona({ authority: ["Server"], goal: "help Mia" }));
+  f.planner.reply({ objective: "give Mia 5 logs" });
+  handsOver(f.runtime, 5);
+  f.action.reply(give(5), { done: "given" });
+  await until(() => stockRows(f.events).length === 1);
+  assert.deepEqual(stockRows(f.events).map((event) => [event.partner, event.delta]), [["Mia", -2]]);
 });

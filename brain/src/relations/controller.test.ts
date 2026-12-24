@@ -2365,3 +2365,33 @@ test("a wooden_sword gift whose arriving snapshot lists it in gearOutclassed doe
   await giftTaken(useful, sword, [{ name: "wooden_sword", count: 1 }], []);
   assert.deepEqual(scoreKinds(useful), ["gift_received"]);
 });
+
+test("owedTo counts what an agreed trade with something back still lacks: a gift, a proposal and a trade already given count none", async () => {
+  const h = harness();
+  const s = snapshot();
+  // Theo pays first: the agreed trade owes 5 bread, nothing given yet.
+  await h.c.onDecision(decision({ first: "them" }), "Theo", s);
+  assert.equal(h.c.owedTo("Theo", "bread"), 5);
+  assert.equal(h.c.owedTo("Theo", "oak_log"), 0, "an item the trade does not ask for is owed nothing");
+  // A gift and a proposal (not yet agreed) with Bruno and Ayla2: nothing is owed to them in exchange.
+  await h.c.onDecision(decision({ action: "propose", give: bread(1), get: [] }), "Bruno", s);
+  await h.c.onDecision(decision({ action: "propose", give: bread(2) }), "Ayla2", s);
+  assert.equal(h.c.owedTo("Bruno", "bread"), 0);
+  assert.equal(h.c.owedTo("Ayla2", "bread"), 0);
+  // Their payment in full, my give taken: the trade owes nothing any more.
+  await h.c.tick(snapshot({ inventory: [...s.inventory, { name: "iron_ingot", count: 5 }] }), new Set(), signal);
+  await h.c.handoffEnded(theirTrade(h).id, "done", "gave");
+  assert.equal(h.c.owedTo("Theo", "bread"), 0);
+});
+
+test("owedTo counts my late give on a trade they paid first and I broke: their held payment still asks for it", async () => {
+  const h = harness();
+  const s = snapshot();
+  await h.c.onDecision(decision({ first: "them" }), "Theo", s);
+  // Their iron arrives, then my bread give fails: the trade is broken with their payment held for it.
+  await h.c.tick(snapshot({ inventory: [...s.inventory, { name: "iron_ingot", count: 5 }] }), new Set(), signal);
+  await h.c.handoffEnded(theirTrade(h).id, "items_gone", "no bread left");
+  assert.equal(theirTrade(h).state, "broken");
+  assert.equal(h.c.owedTo("Theo", "bread"), 5, "a late give of my bread is what the held payment asks for");
+  assert.equal(h.c.owedTo("Theo", "oak_log"), 0, "an item my side does not give is owed nothing");
+});

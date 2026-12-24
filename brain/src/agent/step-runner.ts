@@ -32,6 +32,7 @@ import { censusNow } from "./pen-census.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import { LandSurvey } from "../land/survey.ts";
 import { penForStep } from "../skills/pen-choice.ts";
+import { chargeStock } from "./stock-charge.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
@@ -129,6 +130,8 @@ export function recordOf(label: string, run: StepRun): StepRecord {
 
 export class StepRunner {
   private readonly lives = new WeakMap<StepRun, number>();
+  /** The stock journal's length when each step started: a death clears the levels, so the charge reads the stock before it. */
+  private readonly stockBefore = new WeakMap<StepRun, number>();
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
   private readonly visits = new ClaimVisits();
   private readonly gates = new PenGateWatch();
@@ -165,7 +168,7 @@ export class StepRunner {
     options.log(`step ${work.taken} for ${JSON.stringify(work.objective.text)}: ${label}${decision.thought === "" ? "" : ` (${decision.thought})`}`);
     const refused = this.refusalOf(work, decision.step, snapshot);
     if (refused !== null) return { label, result: { status: "failed", detail: refused }, started: monotonicNow(), actions: [], phases: [], after: null, stalled: null, died: null };
-    const controller = new AbortController();
+    const stockBefore = this.stock.length; const controller = new AbortController();
     this.host.startStep(work, controller, decision.step);
     const running: NonNullable<Work["running"]> = { step: decision.step, controller };
     const shelter = wireShelter(running);
@@ -241,7 +244,7 @@ export class StepRunner {
     const caves = evidence.snapshot();
     const run = { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
       ...(caves !== undefined && { caves: Object.freeze(caves) }), ...(left !== null && { leftOpen: left }) };
-    this.lives.set(run, life);
+    this.lives.set(run, life); this.stockBefore.set(run, stockBefore);
     return run;
   }
 
@@ -322,9 +325,15 @@ export class StepRunner {
     return consentRefusal({
       persona: options.persona, otherAgents: options.otherAgents.names(), objective: work.objective, step,
       inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory, this.stock), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
-      tally: this.letGo, now: monotonicNow(), score: score - (work.objective.cost ?? 0), fromChests: (item) => fromChestsSince(this.stock.slice(work.stockMark), item),
+      tally: this.letGo, now: monotonicNow(), score: score - (work.objective.cost ?? 0) - work.stockCost, fromChests: (item) => fromChestsSince(this.stock.slice(work.stockMark), item),
       fromCrafts: madeFromOwnStock(work, snapshot.inventory, this.stock),
     });
+  }
+
+  /** A step's give or drop: what its requester lets go (the tally) and what the stock it leaves costs them (the charge). */
+  private letGoAndCharge(work: Work, step: Step, run: StepRun, snapshot: BotSnapshot): void {
+    if (this.host.relations !== null) chargeStock(this.host.relations, work, step, run, snapshot, this.stock, this.stockBefore.get(run) ?? this.stock.length);
+    this.tallyLetGo(work, step, run, snapshot);
   }
 
   /**
@@ -455,7 +464,7 @@ export class StepRunner {
   async recordStep(work: Work, decision: StepDecision, run: StepRun, snapshot: BotSnapshot): Promise<StepRecord | null> {
     const { options, memory } = this.host;
     const { label, result, started, stalled } = run;
-    this.tallyLetGo(work, decision.step, run, snapshot);
+    this.letGoAndCharge(work, decision.step, run, snapshot);
     const ended = monotonicNow();
     const endedAt = new Date().toISOString();
     const ms = Math.round(ended - started);

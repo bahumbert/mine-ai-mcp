@@ -20,7 +20,7 @@ import { relationsBlock } from "./prompts.ts";
 import { heldAwaits, heldOwed } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, settleOpenTrades } from "./trade-writes.ts";
-import { AGREED_STATES, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
+import { AGREED_STATES, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, heldPayment, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
 import { type Clocks, type GiveProgress, type ItemCount, MINUTE_MS, type Trade, type TradeState } from "./types.ts";
 import { awaitsTheirSide, collectViewOf, creditHostOf, leftToGive, owedBy, payBackLeftMs, type TradeEventName } from "./views.ts";
 
@@ -189,6 +189,30 @@ export class TradeController implements BoardPeer {
 
   /** Whether a held trade with `partner` still awaits `item` from me or from them (`giveToHeldTrades` would count the give). */
   heldAwaits(partner: string, item: string): boolean { return heldAwaits(this.deps.book.trades(), partner, item, this.heldWindow()); }
+
+  /**
+   * How much of `item` my side still owes `partner` for something back: what their agreed trade (with something back) lacks, and
+   * what my side still gives late on an ended trade whose payment is held (the room `giveToHeldTrades` matches a give against).
+   */
+  owedTo(partner: string, item: string): number {
+    const paying = new Set(this.deps.book.trades().filter((t) => t.get.length > 0).map((t) => t.id));
+    const agreed = this.owed().filter((o) => same(o.partner, partner) && o.item === item && paying.has(o.tradeId)).reduce((sum, o) => sum + o.count, 0);
+    const within = this.heldWindow();
+    const late = this.deps.book.trades().filter((t) => same(t.partner, partner) && heldPayment(t, within).length > 0)
+      .reduce((sum, t) => sum + Math.max(0, (t.give.find((g) => g.item === item)?.count ?? 0) - (t.gaveSome.find((g) => g.item === item)?.count ?? 0)), 0);
+    return agreed + late;
+  }
+
+  /** The id of the open gift (nothing back) to `partner` whose side has `item`, or null: the trade a stock gift of that item is charged to. */
+  giftTradeFor(partner: string, item: string): string | null {
+    return this.deps.book.trades().find((t) => same(t.partner, partner) && isOpen(t) && t.get.length === 0 && t.give.some((g) => g.item === item))?.id ?? null;
+  }
+
+  /** Whether the trade asks nothing back (its `get` is empty): a gift. False for a trade not found. */
+  asksNothing(tradeId: string): boolean {
+    const t = this.deps.book.trades().find((trade) => trade.id === tradeId);
+    return t !== undefined && t.get.length === 0;
+  }
 
   /** Saves a trade that moved by one event, adding `done` when that move finished it; an empty note takes `note`. */
   private recordStep(trade: Trade, event: EventName, note?: string): Promise<void> {

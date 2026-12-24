@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Persona } from "../persona.ts";
 import { testScoring, untrustingPersona } from "../testing.ts";
-import { orderTaken, stockGiven, type AskingCostDeps } from "./asking-cost.ts";
+import { orderTaken, stockGiven, stockShare, type AskingCostDeps } from "./asking-cost.ts";
 import { RelationBook } from "./book.ts";
 import type { RelationEvent } from "./types.ts";
 
@@ -13,7 +13,7 @@ function setup(persona: Persona) {
   const rows: RelationEvent[] = [];
   const saves: unknown[] = [];
   const book = new RelationBook({ save: async (memory) => { saves.push(memory); }, remove: async () => {}, now: () => t0, log: () => {}, scoring: testScoring() });
-  const deps: AskingCostDeps = { book, persona, journal: (row) => rows.push(row), clock: { now: () => t0 } };
+  const deps: AskingCostDeps = { book, persona, journal: (row) => rows.push(row), clock: { now: () => t0 }, chargedTrades: new Set() };
   return { deps, book, rows, saves };
 }
 
@@ -55,4 +55,22 @@ test("a name in authority or in the trusted list costs nothing: no charge, no wr
   await settle();
   assert.deepEqual([byAuthority.saves.length, byAuthority.rows.length, byList.saves.length, byList.rows.length], [0, 0, 0, 0]);
   assert.equal(byList.book.get("Mia"), null);
+});
+
+test("the share of a stock gift is what it gives of the stock the character held before it, fetched goods aside", () => {
+  const before = [{ name: "dirt", count: 20 }];
+  assert.equal(stockShare(before, () => 0, "dirt", 5), 0.25);
+  assert.equal(stockShare(before, (item) => (item === "dirt" ? 10 : 0), "dirt", 5), 0.5);
+  // All of the 5 held were fetched for the gift: no held stock is left, so the gift is the whole share.
+  assert.equal(stockShare(before, (item) => (item === "dirt" ? 20 : 0), "dirt", 5), 1);
+  assert.equal(stockShare([], () => 0, "dirt", 5), 1);
+});
+
+test("a second stock charge with the same trade id does nothing: no number, no write, no row", async () => {
+  const { deps, rows, saves } = setup(untrustingPersona());
+  assert.equal(stockGiven(deps, "Ana", 0.5, "dirt", "trade-1"), -2);
+  assert.equal(stockGiven(deps, "Ana", 0.5, "dirt", "trade-1"), 0);
+  await settle();
+  assert.deepEqual(rows.map((row) => row.delta), [-2]);
+  assert.equal(saves.length, 1);
 });

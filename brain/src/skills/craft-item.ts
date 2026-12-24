@@ -1,7 +1,7 @@
 // Crafting one item (craft_item), with the table, the room and the materials it may be short of.
 import { CRAFTING_STATION } from "#src/world/workstations.ts";
 import type { Step } from "../actions.ts";
-import type { Stacks } from "../gathering/stacks.ts";
+import { readBag, type Stacks } from "../gathering/stacks.ts";
 import { walkToStation } from "../gathering/stations.ts";
 import { consumedBy, FULL_INVENTORY } from "../inventory-room.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -11,7 +11,7 @@ import { getItems } from "./get-items.ts";
 import { once, wearGained } from "./single-action.ts";
 
 /** The bag now, or null when the runtime cannot say (the craft then reports nothing). */
-const bagOf = (context: SkillContext): Promise<Stacks | null> => context.runtime.status().then((status) => status.inventory, () => null);
+const bagOf = (context: SkillContext): Promise<Stacks | null> => readBag(context.runtime);
 
 /** The recipe materials of this craft (`consumedBy`); none when the runtime cannot say. */
 const consumedOf = (context: SkillContext, item: string, count: number): Promise<Set<string>> =>
