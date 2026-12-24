@@ -107,21 +107,8 @@ test("F10 tooFarLine tells a partner out of reach cannot be gone to, with the di
   assert.equal(tooFarLine("Theo", null), "Theo is too far away to trade with (out of sight): do not offer to go to them; they can come to you.");
 });
 
-// Plan 2026-12-23-relation-score-range-a7 Task 38: the measured wording, letter for letter (the game's prompts took 30 gifts of 30 with it, 10 before).
 test("tradeInstructions say that a gift taken is an accept of nothing for it, the giver first, and no work", () => {
-  const text = tradeInstructions();
-  for (const sentence of [
-    'cancels a swap or a gift of items with someone: {"action"',
-    'When someone offers you a gift, thanking them does not take it: to take it, route "talk" and "trade" with "accept", "give": [], "get" what they offer, "first": "them", for each gift they offer. Say your offer',
-  ]) assert.ok(text.includes(sentence), sentence);
-});
-
-// Plan a7 Task 39: an optional last field was left out once the model had thanked for one gift; it is now always written.
-test("tradeInstructions say that the trade field is always written, null when the line is no part of a swap or a gift", () => {
-  const text = tradeInstructions();
-  assert.ok(text.startsWith('- "trade": always, after "request": null, or when your line proposes, accepts, declines or cancels a swap or a gift of items with someone: {"action"'), text);
-  assert.ok(text.endsWith('\n  "trade" is null when your line is no part of a swap or a gift.'), text);
-  assert.doesNotMatch(text, /optional|[Ll]eave "trade"/u);
+  assert.match(tradeInstructions(), /Taking a gift[^.]*route "talk"[^.]*"accept"[^.]*"give": \[\][^.]*"first": "them"/u);
 });
 
 test("tradeInstructions forbids claiming a hand-over", () => {

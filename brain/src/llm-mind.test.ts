@@ -2186,18 +2186,18 @@ test("no trade paragraph and no trade read when tradeOn is false", async () => {
   assert.match(chat.requests[1]?.[0]?.content ?? "", /"trade"/u);
 });
 
-// Plan a7 Task 39: said only in the system prompt, the gift rule lost to the thanks already in the talk.
-test("the gift rule sits between the message and the language line only when a trade is offered", async () => {
+// Plan a7 Task 40: said only in the system prompt, the gift rule lost to the thanks already in the talk.
+test("the gift rule is the very last line, after the language line, only when a trade is offered", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply(TALK, TALK, TALK);
   const line = JSON.stringify("Ayla, logs for bread?");
   const language = `("say" is written in this message's language, the one you name in "language".)`;
   for (const input of [withRelations(true), withRelations(false), chatInput("Ayla, logs for bread?")]) await mind.chat(input, signal);
   const [on, off, none] = chat.requests.map((request) => request[1]?.content ?? "");
-  assert.ok(on?.includes(`${line}\n(When this message offers you a gift, a thank-you alone leaves it: "trade" with "accept" takes it.)\n${language}`), on);
+  assert.ok(on?.endsWith(`${line}\n${language}\n("trade": a gift offered to you is taken by "accept"; a thank-you alone leaves it.)`), on);
   for (const without of [off, none]) {
-    assert.ok(without?.includes(`${line}\n${language}`), without);
-    assert.doesNotMatch(without ?? "", /offers you a gift/u);
+    assert.ok(without?.endsWith(`${line}\n${language}`), without);
+    assert.doesNotMatch(without ?? "", /gift offered to you/u);
   }
 });
 

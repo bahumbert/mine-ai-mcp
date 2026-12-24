@@ -76,7 +76,7 @@ export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade>
   o.log(`  trade refused: ${reason}; sent back once`);
   const block = `${o.input.relations?.block ?? ""}
 
-The trade in your last reply was refused: ${reason}. Answer again; make "trade" null or change it so it can be made.`;
+The trade in your last reply was refused: ${reason}. Answer again; leave "trade" out or change it so it can be made.`;
   const second = await o.mind.chat({ ...o.input, relations: { ...o.input.relations, block, tradeOn: true } }, o.signal);
   if (second.trade === undefined) return { decision: { ...second, tradeDropped: true }, snapshot: world };
   // The re-answer that leaves the trade out still came after a refused one: its order is no plain line.
