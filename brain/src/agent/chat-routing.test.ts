@@ -7,13 +7,13 @@ import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { ChatInput, HomeRecord } from "../mind.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
-import type { AnimalsRead } from "../runtime-client.ts";
+import type { AnimalsRead, PlayerMessage } from "../runtime-client.ts";
 import { cowsRead, FENCED, fencedRuntime, holdQueue, penMemory, PenReadRuntime, standAt, twoPens } from "./pen-census-fixtures.test.ts";
 import { chatPenLine, decideChat } from "./chat-routing.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
-import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil } from "./agent-fixtures.test.ts";
+import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, heardOnce, talkOptions } from "./agent-fixtures.test.ts";
 import { callOffFightOnStop } from "./chat-routing.ts";
 
 /** The objective rows that put an order on top (taken), typed so their text and requester read as fields. */
@@ -464,6 +464,78 @@ test("a superseded stop still stops; only its line is dropped", async (t) => {
   assert.equal(agent.activity, "idle");
   await clock.advance(59_000);
   assert.equal(planner.requests.length, 1, "no new own objective while resting");
+});
+
+// A line spoken to her is not lost to another bot's chatter (plan 2026-12-23-relation-score-range-a7 Task 29).
+const AT_AYLA = { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "collect 16 oak_log" };
+
+/**
+ * Ayla in a talk with the bots Vex and Bruno and the player Steve: `line`'s chat call is held in the model until `meanwhile`
+ * is in the inbox, then answered with `reply`. Returns once the line is handled.
+ */
+async function heardWhileAnotherSpoke(t: Parameters<typeof agentFor>[0], line: ReturnType<typeof say> | PlayerMessage, reply: object, meanwhile: ReturnType<typeof say>) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [steveAt(3), { username: "Vex", position: { x: 2, y: 64, z: 0 } }, { username: "Bruno", position: { x: 4, y: 64, z: 0 } }] };
+  const events: BrainEvent[] = [];
+  const logs: string[] = [];
+  const built = agentFor(t, runtime, {}, talkOptions({ journal: (event) => events.push(event), log: (entry) => logs.push(entry) }));
+  const inbox = (built.agent as unknown as { inbox: { push(message: PlayerMessage): void } }).inbox;
+  for (const speaker of ["Vex", "Bruno", "Steve"]) {
+    built.chat.reply({ spoken_to: ["Ayla"], say: "Hi.", route: "talk", request: "" });
+    await built.agent.handle(say(speaker, "Ayla, hello"));
+  }
+  const release = built.chat.hold();
+  built.chat.reply(reply);
+  const handling = built.agent.handle(line, heardOnce(line));
+  await until(() => built.chat.requests.length === 4);
+  inbox.push(meanwhile);
+  release();
+  await handling;
+  const row = events.flatMap((event) => (event.kind === "chat" ? [event] : [])).at(-1)!;
+  return { ...built, runtime, events, logs, row, orders: takenOrders(events).map((event) => event.text) };
+}
+
+const SURVIVES_ANOTHER_BOT = [
+  { name: "a player's order naming her survives a bot's line meanwhile", line: say("Steve", "Ayla, get me 16 logs") },
+  { name: "a player's order holding her name in the words survives it too, unflagged by the server", line: say("Steve", "ayla get me 16 logs", false) },
+  { name: "a player's whisper survives it", line: { ...say("Steve", "get me 16 logs", false), channel: "whisper" as const } },
+  { name: "a bot's addressed request survives another bot's line", line: say("Vex", "Ayla, get me 16 logs") },
+] as const;
+for (const { name, line } of SURVIVES_ANOTHER_BOT) {
+  test(name, async (t) => {
+    const { row, orders } = await heardWhileAnotherSpoke(t, line, AT_AYLA, say("Bruno", "nice weather", false));
+    assert.deepEqual([row.superseded, orders], [false, ["collect 16 oak_log"]]);
+  });
+}
+
+test("a player's order is dropped by the player's own newer line, a stop included", async (t) => {
+  const { row, orders } = await heardWhileAnotherSpoke(t, say("Steve", "Ayla, get me 16 logs"), AT_AYLA, say("Steve", "Ayla, stop"));
+  assert.deepEqual([row.superseded, orders], [true, []]);
+});
+
+test("a bot's small talk is still dropped when another spoke, and the log names who", async (t) => {
+  const { row, logs, runtime } = await heardWhileAnotherSpoke(t, say("Vex", "Ayla, how are you?"), { spoken_to: ["Ayla"], say: "Fine!", route: "talk", request: "" }, say("Bruno", "nice weather", false));
+  assert.equal(row.superseded, true);
+  assert.ok(logs.includes("  superseded: Bruno said something since, the reply is dropped"), logs.join("\n"));
+  assert.ok(!runtime.said.includes("Fine!"), runtime.said.join());
+});
+
+test("a line naming nobody, read as to her by the model alone, is dropped when another member spoke meanwhile", async (t) => {
+  const { row, orders, logs } = await heardWhileAnotherSpoke(t, say("Steve", "get me 16 logs", false), AT_AYLA, say("Vex", "sure", false));
+  assert.deepEqual([row.superseded, orders], [true, []]);
+  assert.ok(logs.includes("  superseded: Vex said something since, the reply is dropped"), logs.join("\n"));
+});
+
+test("a line naming nobody, read as to her by the model alone, is hers to take when no member spoke meanwhile", async (t) => {
+  const { row, orders } = await heardWhileAnotherSpoke(t, say("Steve", "get me 16 logs", false), AT_AYLA, say("Tom", "sure", false));
+  assert.deepEqual([row.superseded, orders], [false, ["collect 16 oak_log"]]);
+});
+
+test("a bot's request turned down in words survives another bot's line, and is said", async (t) => {
+  const no = { spoken_to: ["Ayla"], say: "No way.", route: "talk", request: "", type: "request" };
+  const { row, runtime } = await heardWhileAnotherSpoke(t, say("Vex", "Ayla, get me 16 logs"), no, say("Bruno", "nice weather", false));
+  await until(() => runtime.said.includes("No way."));
+  assert.equal(row.superseded, false);
 });
 
 test("another player's line does not supersede a reply", async (t) => {

@@ -15,15 +15,116 @@ const GIVE_ORDER = { say: "Fine.", route: "act", request: "give Theo 5 bread" };
 const CHANCE_AT_MINUS_8 = Math.round(obeyChance(-8, testPersona().settings.relations.obey) * 100);
 const REFUSING_ROLL = 0.9;
 
-test("an order the roll turns down is not taken: the model is told before it answers, the log has the chance and the request", async (t) => {
+/** The words of a refusal: what the send-back asks for. */
+const NO = { say: "No, not today.", route: "talk", request: "" };
+const rolledNo = (request: string) => `not taken: Theo rated -8, chance ${CHANCE_AT_MINUS_8} %, rolled no (${JSON.stringify(request)})`;
+const chatRows = (events: ReturnType<typeof moodyAgent>["events"]) => events.flatMap((event) => (event.kind === "chat" ? [event] : []));
+
+test("a yes the roll turns down is sent back and the no is spoken: the model is told before it answers (plan 2026-12-23-relation-score-range-a7 Task 29)", async (t) => {
   const runtime = tradingRuntime();
-  const { agent, chat, logs, events } = moodyAgent(t, runtime, -8, REFUSING_ROLL);
-  chat.reply(GIVE_ORDER);
+  const { agent, chat, events } = moodyAgent(t, runtime, -8, REFUSING_ROLL);
+  chat.reply(GIVE_ORDER, NO);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.match(chat.requests[0]?.[1]?.content ?? "", /You don't feel like doing what Theo asks right now \(you rate them -8\)\./u);
-  assert.deepEqual(takenObjectives(events), []);
-  assert.ok(logs.includes(`not taken: Theo rated -8, chance ${CHANCE_AT_MINUS_8} %, rolled no ("give Theo 5 bread")`), logs.join("\n"));
-  assert.deepEqual(runtime.said, ["Fine."], "the spoken line stays");
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /you decided not to do what Theo asks: "route" is "talk"/u);
+  assert.deepEqual([takenObjectives(events), runtime.said, chatRows(events).map((row) => row.unspoken)], [[], ["No, not today."], [undefined]]);
+});
+
+test("a second yes is not spoken: no order, no request of mine opened, the log has the chance and the journal row says unspoken", async (t) => {
+  const runtime = tradingRuntime();
+  const { agent, chat, logs, events } = moodyAgent(t, runtime, -8, REFUSING_ROLL);
+  const yes = { ...GIVE_ORDER, asks_of: ["Theo"], asks_what: "iron_ingot" };
+  chat.reply(yes, yes);
+  await agent.handle(say("Theo", "Ayla, give me 5 bread"));
+  assert.deepEqual([takenObjectives(events), runtime.said, chatRows(events).map((row) => [row.say, row.unspoken])], [[], [], [["Fine.", true]]]);
+  assert.deepEqual((agent as unknown as { relations: AgentRelations }).relations.book.get("Theo")?.requests ?? [], []);
+  assert.ok(logs.includes(rolledNo(GIVE_ORDER.request)), logs.join("\n"));
+  assert.equal(chat.requests.length, 2);
+});
+
+test("a dropped trade's yes is not spoken: a trade the checks refused twice leaves no trade", async (t) => {
+  const runtime = tradingRuntime();
+  const { agent, chat, events, logs } = moodyAgent(t, runtime, -8, REFUSING_ROLL);
+  const unaffordable = { ...GIVE_ORDER, trade: { action: "propose", give: [{ item: "bread", count: 50 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" } };
+  chat.reply(unaffordable, unaffordable);
+  await agent.handle(say("Theo", "Ayla, give me 5 bread"));
+  assert.ok(logs.some((line) => line.startsWith("  trade refused again")), logs.join("\n"));
+  assert.deepEqual([takenObjectives(events), runtime.said, chat.requests.length], [[], [], 2]);
+});
+
+/** The mood is rolled anew on each line: with rolls [0.1, REFUSING_ROLL] the first order is taken and every later line's roll says no. */
+const rolledEachLine = () => {
+  const { settings } = testPersona();
+  return { ...settings, relations: { ...settings.relations, obey: { ...settings.relations.obey, moodMinutes: 0 } } };
+};
+
+test("'thanks, no rush' read as later for the order on the stack is spoken: a repeat is neither sent back nor silenced", async (t) => {
+  const runtime = tradingRuntime();
+  runtime.durations.collect_block = 100_000;
+  const { agent, chat, action, events, rolled } = moodyAgent(t, runtime, 0, [0.1, REFUSING_ROLL], { settings: rolledEachLine() });
+  chat.reply({ say: "On it.", route: "act", request: "collect 16 oak_log" }, { say: "No rush!", route: "later", request: "Collect 16 oak_log." });
+  action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } });
+  await agent.handle(say("Theo", "Ayla, get me 16 logs"));
+  await agent.handle(say("Theo", "Ayla, thanks, no rush"));
+  await until(() => runtime.said.length === 2);
+  assert.deepEqual([chat.requests.length, rolled.count, runtime.said, takenObjectives(events)], [2, 2, ["On it.", "No rush!"], ["Theo: collect 16 oak_log"]]);
+});
+
+test("a repeat of a placed order that names no place is a repeat; the same words for another place are a new order", async (t) => {
+  const runtime = tradingRuntime();
+  runtime.durations.collect_block = 100_000;
+  const { agent, chat, action, events } = moodyAgent(t, runtime, 0, [0.1, REFUSING_ROLL], { settings: rolledEachLine() });
+  const thanks = { say: "No rush!", route: "later", request: "collect 16 oak_log" };
+  const here = { say: "On it.", route: "act", request: "collect 16 oak_log", place: "speaker" };
+  chat.reply(here, thanks);
+  action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } });
+  await agent.handle(say("Theo", "Ayla, get me 16 logs here"));
+  await agent.handle(say("Theo", "Ayla, thanks, no rush"));
+  await until(() => runtime.said.length === 2);
+  assert.deepEqual([chat.requests.length, runtime.said], [2, ["On it.", "No rush!"]]);
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: 9, y: 64, z: 0 } }] };
+  chat.reply(here, here);
+  await agent.handle(say("Theo", "Ayla, get me 16 logs here"));
+  assert.deepEqual([chat.requests.length, chatRows(events).at(-1)?.unspoken], [4, true]);
+});
+
+test("a yes that restates the agreed trade, and a reminder of it, are spoken on a turned-down roll and not sent back", async (t) => {
+  const runtime = tradingRuntime();
+  const { agent, chat } = moodyAgent(t, runtime, 0, [0.1, REFUSING_ROLL], { settings: rolledEachLine(), preferences: PREFS });
+  const reminder = { spoken_to: ["Ayla"], say: "Here it comes.", route: "act", request: "give Theo 5 bread", work: "none" };
+  chat.reply(ACCEPT_THEO, { ...ACCEPT_THEO, say: "Coming with your bread.", route: "act", request: "give Theo 5 bread" }, reminder);
+  await agent.handle(say("Theo", "Ayla, take the deal"));
+  await until(() => savedRelations(runtime)[0]?.trades[0]?.state === "agreed");
+  await agent.handle(say("Theo", "Ayla, so, the bread?"));
+  await agent.handle(say("Theo", "Ayla, where is my bread?"));
+  await until(() => runtime.said.length === 3);
+  assert.deepEqual([chat.requests.length, runtime.said], [3, ["Deal!", "Coming with your bread.", "Here it comes."]]);
+});
+
+test("with a trade open, a turned-down order for an activity is still sent back and left unspoken", async (t) => {
+  const runtime = tradingRuntime();
+  const board = new TradeBoard();
+  board.post(THEO_OFFER);
+  const { agent, chat, events } = moodyAgent(t, runtime, -8, REFUSING_ROLL, { preferences: PREFS }, { tradeBoard: board });
+  chat.reply(BUILD_ORDER, BUILD_ORDER);
+  await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
+  assert.deepEqual([chat.requests.length, runtime.said, takenObjectives(events), chatRows(events).map((row) => row.unspoken)], [2, [], [], [true]]);
+});
+
+test("an unspoken yes is no line of the talk, and its goodbye still ends it", async (t) => {
+  const runtime = tradingRuntime();
+  const { agent, chat } = moodyAgent(t, runtime, -8, REFUSING_ROLL, {}, talkOptions({ otherAgents: others("Theo") }));
+  const talks = (agent as unknown as { talks: { readonly current: { readonly lines: number } | null } }).talks;
+  chat.reply({ ...toAyla, say: "Hi." });
+  await agent.handle(say("Theo", "Ayla, got a minute?"));
+  const lines = talks.current!.lines;
+  chat.reply(GIVE_ORDER, GIVE_ORDER);
+  await agent.handle(say("Theo", "Ayla, give me 5 bread"));
+  assert.equal(talks.current?.lines, lines + 1, "only Theo's line counts");
+  chat.reply({ ...GIVE_ORDER, close: true }, { ...GIVE_ORDER, close: true });
+  await agent.handle(say("Theo", "Ayla, give me 5 bread"));
+  assert.equal(talks.current, null);
+  assert.deepEqual(runtime.said, ["Hi."]);
 });
 
 test("an order from a name the persona lists in authority is taken with no roll, where the same roll refuses a stranger", async (t) => {
@@ -36,7 +137,8 @@ test("an order from a name the persona lists in authority is taken with no roll,
   assert.deepEqual(takenObjectives(events), ["Server: collect 16 oak_log"]);
   assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
   assert.equal(rolled.count, 0, "the listed name is not rolled");
-  chat.reply({ say: "No.", route: "later", request: "give Theo 5 bread" });
+  const no = { say: "No.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(no, no);
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
   assert.equal(rolled.count, 1, "a stranger is rolled");
   assert.ok(logs.includes(`not taken: Theo rated -8, chance ${CHANCE_AT_MINUS_8} %, rolled no ("give Theo 5 bread")`), logs.join("\n"));
@@ -67,8 +169,7 @@ test("an order the roll lets through is taken, and the model is told nothing", a
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   await until(() => runtime.submitted.some((call) => call.tool === "drop_item"));
   assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /You don't feel like/u);
-  assert.deepEqual(takenObjectives(events), ["Theo: give Theo 5 bread"]);
-});
+  assert.deepEqual(takenObjectives(events), ["Theo: give Theo 5 bread"]);});
 
 test("three identical orders from a refused speaker: one roll, three 'not taken', the own work goes on", onClock(async (clock, t) => {
   const runtime = tradingRuntime();
@@ -77,7 +178,7 @@ test("three identical orders from a refused speaker: one roll, three 'not taken'
   planner.reply({ objective: "collect 16 oak_log" });
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
   await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "collect_block"));
-  chat.reply(GIVE_ORDER, GIVE_ORDER, GIVE_ORDER);
+  chat.reply(...Array<typeof GIVE_ORDER>(6).fill(GIVE_ORDER));
   for (let i = 0; i < 3; i++) await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.equal(logs.filter((line) => line.startsWith("not taken: Theo rated -8")).length, 3);
   assert.equal(rolled.count, 1, "repeating the request does not roll again");
@@ -95,7 +196,8 @@ test("a later order refused by the roll is not queued behind the order being wor
   action.reply({ step: { skill: "collect_block", block: "oak_log", count: 16 } }, { done: "got the logs" });
   await agent.handle(say("Steve", "Ayla, collect 16 oak_log"));
   await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "collect_block"));
-  chat.reply({ say: "Later.", route: "later", request: "give Theo 5 bread" });
+  const later = { say: "Later.", route: "later", request: "give Theo 5 bread" };
+  chat.reply(later, later);
   await agent.handle(say("Theo", "Ayla, give me 5 bread when you can"));
   assert.deepEqual(takenObjectives(events), ["Steve: collect 16 oak_log"]);
   assert.ok(!events.some((event) => event.kind === "objective" && event.event === "queued"), "not queued either");
@@ -339,7 +441,7 @@ test("a bot's order its roll turns down, handled long after it arrived: the aske
   await asking.agent.handle(say("Steve", "Ayla, what do you need?"));
   await clockUntil(clock, () => savedRelations(askerRuntime)[0]?.requests.length === 1);
   await clock.advance(LATE_MS);
-  giving.chat.reply(GIVE_BREAD("Ayla"));
+  giving.chat.reply(GIVE_BREAD("Ayla"), GIVE_BREAD("Ayla"));
   const line = say("Ayla", ASK_LINE("Theo"));
   await giving.agent.handle(line, heardOnce(line));
   await clockUntil(clock, () => savedRelations(askerRuntime)[0]?.ledger.length === 1);
@@ -353,12 +455,53 @@ test("a line that asks nothing, turned down by the roll seconds after an ask, sc
   const ayla = botOn(t, board, "Ayla", "Theo");
   const theo = moodyAgent(t, breadNear("Ayla"), -8, REFUSING_ROLL, { id: "theo", username: "Theo" }, talkOptions({ tradeBoard: board, otherAgents: others("Ayla") }));
   const recordOfTheo = await askFor(clock, ayla, "Theo");
-  theo.chat.reply({ spoken_to: ["Ayla"], say: "No.", route: "act", request: "come to Ayla" });
+  const no = { spoken_to: ["Ayla"], say: "No.", route: "act", request: "come to Ayla" };
+  theo.chat.reply(no, no);
   await theo.agent.handle(say("Ayla", "Theo, come here"));
   assert.ok(theo.logs.some((line) => line.startsWith("not taken: Ayla rated -8")), theo.logs.join("\n"));
   await clock.advance(1_000);
   assert.deepEqual([recordOfTheo()!.requests.length, recordOfTheo()!.ledger], [1, []]);
 }));
+
+test("a bot's request turned down in words tells its asker 'refused'; its remark tells nothing", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const ayla = botOn(t, board, "Ayla", "Theo");
+  const theo = moodyAgent(t, breadNear("Ayla"), -8, REFUSING_ROLL, { id: "theo", username: "Theo" }, talkOptions({ tradeBoard: board, otherAgents: others("Ayla") }));
+  const recordOfTheo = await askFor(clock, ayla, "Theo");
+  theo.chat.reply({ spoken_to: ["Ayla"], say: "Nice day.", route: "talk", request: "", type: "remark" }, { spoken_to: ["Ayla"], say: "No way.", route: "talk", request: "", type: "request" });
+  await theo.agent.handle(say("Ayla", "Theo, nice day"));
+  await clock.advance(1_000);
+  assert.deepEqual([recordOfTheo()!.requests.length, recordOfTheo()!.ledger], [1, []]);
+  await theo.agent.handle(say("Ayla", ASK_LINE("Theo")));
+  await clockUntil(clock, () => recordOfTheo()?.ledger.length === 1);
+  assert.deepEqual([recordOfTheo()!.requests, recordOfTheo()!.ledger.map((entry) => entry.kind)], [[], ["request_refused"]]);
+}));
+
+const TALKED = { spoken_to: ["Ayla"], say: "Coming, coming!", route: "talk", request: "", type: "request" };
+const COUNTER = { ...TALKED, say: "For an ingot, sure.", trade: { action: "propose", give: [{ item: "bread", count: 1 }], get: [{ item: "iron_ingot", count: 1 }], first: "them" } };
+const ON_MY_WAY = { spoken_to: ["Ayla"], say: "On my way.", route: "act", request: "come to Ayla" };
+/** `lines`: how often Ayla asks; `replies`: the chat model's answers in order (an order taken sums its conversation up). */
+const NO_SCORE = [
+  { name: "a bot's talk on an obeying roll tells its asker no 'refused'", rolls: 0.1, lines: 1, replies: [TALKED], offer: false },
+  { name: "a bot's talk with a counter-offer tells its asker no 'refused'", rolls: REFUSING_ROLL, lines: 1, replies: [COUNTER], offer: false },
+  { name: "a bot's talk during an open trade tells its asker no 'refused'", rolls: REFUSING_ROLL, lines: 1, replies: [TALKED], offer: true },
+  { name: "a bot's talk about an order already agreed to tells its asker no 'refused'", rolls: [0.1, REFUSING_ROLL], lines: 2, replies: [ON_MY_WAY, { gist: "Ayla asked Theo to come." }, TALKED], offer: false },
+];
+for (const { name, rolls, lines, replies, offer } of NO_SCORE) {
+  test(name, async (t) => {
+    const board = new TradeBoard();
+    if (offer) board.post({ ...THEO_OFFER, id: "Ayla-Theo-1", proposer: "Ayla", partner: "Theo" });
+    const answers = answersTo(board, "Ayla");
+    const runtime = breadNear("Ayla");
+    runtime.durations.navigate = 100_000;
+    const theo = moodyAgent(t, runtime, 0, rolls, { id: "theo", username: "Theo", settings: rolledEachLine() }, talkOptions({ tradeBoard: board, otherAgents: others("Ayla") }));
+    theo.action.reply({ step: { skill: "goto", x: 9, y: 64, z: 9 } });
+    theo.chat.reply(...replies);
+    for (let i = 0; i < lines; i++) await theo.agent.handle(say("Ayla", "Theo, come here"));
+    assert.ok(theo.logs.some((line) => line.startsWith("Ayla: \"Theo, come here\" -> talk")), theo.logs.join("\n"));
+    assert.ok(!answers.includes("refused"), answers.join());
+  });
+}
 
 test("an order its asker stops leaves the asker no open ask of it, and no score", onClock(async (clock, t) => {
   const board = new TradeBoard();

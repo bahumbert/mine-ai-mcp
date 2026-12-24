@@ -120,8 +120,8 @@ export interface ChatInput {
   readonly fromAgent?: boolean;
   /** How many earlier lines of the speaker were left out because they came faster than the message could be read (spec 2026-11-18-chat-flood-bounds D1). */
   readonly unreadLines?: number;
-  /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. */
-  readonly speakerOrders?: { readonly open: number; readonly max: number };
+  /** The requests the character holds for the speaker, and the most it takes from one player (spec 2026-11-18-chat-flood-bounds D4); absent when it holds none. `texts`: what each asks, so a line repeating one is told from a new request. */
+  readonly speakerOrders?: { readonly open: number; readonly max: number; readonly texts?: readonly string[] };
   /** What the agent is doing now, e.g. `idle` or `follow StarOr1 at 3 blocks`. */
   readonly activity: string;
   /** Places the agent knows, oldest first. */
@@ -145,7 +145,7 @@ export interface ChatInput {
   /** For a line to everyone that asks nothing: true for the one bot that answers it (the nearest the speaker); absent: none does. */
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
-  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The roll turned the speaker's orders down: a reply that takes a new one on goes back once. */ readonly refusing?: true; /** Set with `refusing` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true;/** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
 }
 
 /** The chat tier's trade decision on a line: propose, accept, decline or cancel a swap; sides are item ids with counts. */

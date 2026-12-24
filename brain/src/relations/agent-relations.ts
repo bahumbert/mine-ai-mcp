@@ -136,7 +136,7 @@ export class AgentRelations {
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
     return {
       block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), tooFar, refusing].filter((part) => part !== "").join("\n"),
-      tradeOn: true, requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(seenOfferId !== undefined && { seenOfferId }),
+      tradeOn: true, ...(refusing !== "" && { refusing: true, ...(this.tradeOpenWith(speaker) !== null && { tradeOpen: true }) }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(seenOfferId !== undefined && { seenOfferId }),
     };
   }
 

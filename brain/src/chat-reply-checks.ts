@@ -1,6 +1,7 @@
 // The content checks a chat-tier reply must pass before it is read: a reply that contradicts the facts the prompt gave goes back.
-import type { ChatInput, MessageType, Route } from "./mind.ts";
+import { sameWords, type ChatDecision, type ChatInput, type MessageType, type Route } from "./mind.ts";
 import { SendBack } from "./model-ask.ts";
+import { offeredActivity } from "./activities.ts";
 
 // The refusal `ask` counts: each check throws it under its own reason id, the one the call's record and the run analyses read.
 export { SendBack };
@@ -66,6 +67,37 @@ export class ListenerHold {
     throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, ${this.line.callsHer
       ? "but the message calls you by name: it speaks to you, about whoever else it names"
       : `which is not you: "route" must be "ignore"`}`, "spoken-to-not-you");
+  }
+}
+
+/** Whether `request` asks again for one of the speaker's open `orders`: such a line is no new order (live 2026-10-04: "thanks, no rush"). */
+export function repeatsOrder(orders: readonly string[], request: string): boolean {
+  return orders.some((text) => sameWords(text, request));
+}
+
+/** Whether an open trade, not the roll, decides a request of this `work`: with one open only an order for an activity other than trading is taken at all (`orderVerdict`). */
+export function tradeDecides(tradeOpen: boolean, work: string | undefined): boolean {
+  const activity = offeredActivity(work);
+  return tradeOpen && (activity === null || activity === "trading");
+}
+
+/**
+ * A reply that takes a new order on although the roll turned the speaker's orders down goes back once (live 2026-12-24:
+ * told how she felt, she answered "Sure thing!" and the order was dropped). The second one is returned at once: the
+ * agent leaves it unspoken.
+ */
+export class RollRefusalHold {
+  private sentBack = false;
+
+  /**
+   * `yes`: the decision of an "act" or "later" reply with no trade. False when it is no refused yes (no roll said no, an
+   * open trade decides it, or it repeats an open order); true when it was sent back already; else throws {@link SendBack}.
+   */
+  check(input: ChatInput, yes: ChatDecision): boolean {
+    if (input.relations?.refusing !== true || tradeDecides(input.relations.tradeOpen === true, yes.work) || repeatsOrder(input.speakerOrders?.texts ?? [], yes.request)) return false;
+    if (this.sentBack) return true;
+    this.sentBack = true;
+    throw new SendBack(`you decided not to do what ${input.message.username} asks: "route" is "talk", say no in your own words (you may offer a trade when they want items)`, "roll-refused");
   }
 }
 

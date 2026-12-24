@@ -17,7 +17,7 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
-import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold } from "./chat-reply-checks.ts";
+import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold, RollRefusalHold } from "./chat-reply-checks.ts";
 import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
@@ -130,6 +130,7 @@ export class LlmMind implements Mind {
     const listenerHold = new ListenerHold(input.persona.username, { callsHer: callsHer(input), mayBeHers: mayBeHers(input) });
     let capSentBack = false;
     const typeHold = new MessageTypeHold();
+    const rollHold = new RollRefusalHold();
     const called = calledOthers(input);
     const answering = answeredElsewhere(input);
     // The claim is asked once per line: a reply sent back reads the line again, and a second claim is always false
@@ -161,6 +162,14 @@ export class LlmMind implements Mind {
       const notHers = listenerHold.check(reply.route, to, speaksToHer);
       if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
+      const acts = reply.route === "act" || reply.route === "later";
+      // Only a request is taken on; a reply carrying a trade is decided by the trade path (C6).
+      if (acts && !carriesTrade(input, reply)) {
+        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }) };
+        typeHold.check(reply.route, reply.type);
+      }
+      const decision = withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
+      if (acts && !carriesTrade(input, reply) && rollHold.check(input, decision)) return decision;
       const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
       if (atCap !== null) {
         capSentBack = true;
@@ -171,14 +180,8 @@ export class LlmMind implements Mind {
       if (reply.route === "act" && reply.starts_now === false) {
         throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`, "starts-now-false");
       }
-      const acts = reply.route === "act" || reply.route === "later";
-      // Only a request is taken on; a reply carrying a trade is decided by the trade path (C6).
-      if (acts && !carriesTrade(input, reply)) {
-        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }) };
-        typeHold.check(reply.route, reply.type);
-      }
       if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
-      return withPlaceClause(chatDecisionOf(input, reply, to, typeHold.type ?? reply.type, this.localizedChat !== undefined && !inTalk), reply.request.trim(), reply.place, input);
+      return decision;
     }, { line: { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" } });
   }
 

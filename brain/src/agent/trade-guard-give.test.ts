@@ -212,7 +212,7 @@ test("a stop carrying a build request during a trade stops and takes the request
 
 test("an open trade and a roll that says no refuse an activity order with the roll's line", async (t) => {
   const { agent, chat, events, logs } = duringTrade(t, { rated: -8, roll: 0.99 });
-  chat.reply(BUILD_ORDER);
+  chat.reply(BUILD_ORDER, BUILD_ORDER); // the roll's "no" sends a yes back once
   await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
   assert.deepEqual(takenObjectives(events), []);
   assert.ok(logs.includes(`not taken: Theo rated -8, chance ${CHANCE_AT_MINUS_8} %, rolled no (${JSON.stringify(BUILD_ORDER.request)})`), logs.join("\n"));

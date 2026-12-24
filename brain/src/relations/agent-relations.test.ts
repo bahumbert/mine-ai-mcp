@@ -601,6 +601,23 @@ mockedTest("the chat block tells the model it does not feel like obeying when th
   assert.equal(yes.relations.obeys("Bruno")?.obeys, true);
 });
 
+mockedTest("a turned-down roll marks the chat input and says what to answer; a yes or a listed name marks nothing", (timers) => {
+  const no = relationsRating(timers, -15, [0.99]).relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+  assert.equal(no.refusing, true);
+  assert.match(no.block, /anything new they ask you to do or hand over is "talk": say no in your own words \(you may offer a trade when they want items\)\. Answer a question or small talk as usual\./u);
+  assert.equal(relationsRating(timers, -15, [0]).relations.chatBlock("Bruno", [], around({ Bruno: 2 })).refusing, undefined);
+  const listed = relationsWithClock(timers, { persona: testPersona({ authority: ["Bruno"] }), obeyRandom: () => 0.99 });
+  assert.equal(listed.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).refusing, undefined);
+  // An open trade is marked beside the turned-down roll, and only beside it.
+  const board = new TradeBoard();
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [], get: [], first: "me", postedAt: 1 });
+  const marks = (roll: number, over: Partial<AgentRelationsDeps> = {}) => {
+    const chat = relationsRating(timers, -15, [roll], over).relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+    return [chat.refusing, chat.tradeOpen];
+  };
+  assert.deepEqual([marks(0.99, { board }), marks(0, { board }), marks(0.99)], [[true, true], [undefined, undefined], [true, undefined]]);
+});
+
 mockedTest("a retry of the chat call inside the mood window reuses the roll, and the line shows the score as it is now", async (timers) => {
   const h = relationsRating(timers,-15, [0.99, 0]);
   h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));

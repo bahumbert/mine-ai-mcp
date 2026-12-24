@@ -117,7 +117,7 @@ export function openingRelationLines(entries: readonly { readonly partner: strin
   });
 }
 
-/** The chat input's line for a speaker whose order the character's roll turned down: the model words the refusal itself. */
+/** The chat input's line for a speaker whose order the character's roll turned down: what to answer, the words of the refusal the model's own. */
 export function notObeyingLine(speaker: string, score: number): string {
-  return `You don't feel like doing what ${speaker} asks right now (you rate them ${Math.round(score)}).`;
+  return `You don't feel like doing what ${speaker} asks right now (you rate them ${Math.round(score)}). Your answer to anything new they ask you to do or hand over is "talk": say no in your own words (you may offer a trade when they want items). Answer a question or small talk as usual.`;
 }

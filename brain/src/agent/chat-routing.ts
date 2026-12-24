@@ -9,6 +9,7 @@ import { namesWord } from "../llm-mind.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatInput, ChatLine, ConversationFacts, HomeRecord, KnownPlace } from "../mind.ts";
+import { shownOrder } from "../chat-place.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { lineIsToMe, markHeardAt } from "../relations/heard-to-me.ts";
 import { bodyAway } from "../runtime-errors.ts";
@@ -19,6 +20,7 @@ import type { CombatStanceView } from "../combat-stances.ts";
 import { pensLine } from "../caring-finders.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { refreshPen } from "./pen-census.ts";
+import type { Work } from "./work.ts";
 
 /** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
 const CHAT_PEN_WAIT_MS = 2_000;
@@ -79,6 +81,7 @@ export interface ChatRoutingHost {
   readonly talks: ConversationController | null;
   /** Its relations and trades; null when `settings.relations.enabled` is false. */
   readonly relations: AgentRelations | null;
+  readonly stack: readonly Work[];
   readonly state: TalkState;
   readonly whoWasNamed: WhoWasNamed;
   /** When each player (lower case) last said anything. */
@@ -153,6 +156,11 @@ export function isOtherAgent(host: ChatRoutingHost, name: string): boolean {
   return host.options.otherAgents.names().some((other) => other.toLowerCase() === name.toLowerCase());
 }
 
+/** What each order on the stack from `speaker` (any case) asks: as stored, and without its place words, so a restatement naming no place is that order and another place is a new one. */
+export function orderTextsOf(stack: readonly Work[], speaker: string): string[] {
+  return stack.filter(({ objective }) => objective.requester?.toLowerCase() === speaker.toLowerCase()).flatMap(({ objective }) => [objective.text, shownOrder(objective, true)]);
+}
+
 /** The characters and players a line holds as words (not its speaker), as spelled in the game. */
 export function namedIn(host: ChatRoutingHost, message: PlayerMessage): string[] {
   const { persona, otherAgents, knownNames } = host.options;
@@ -186,12 +194,25 @@ function hears(host: ChatRoutingHost, message: PlayerMessage, named: readonly st
   return !agent || host.talks?.isMember(message.username) === true;
 }
 
-/** Whether the message's speaker went on, or in a conversation any member spoke, since it was taken (its reply answers a state that is gone). */
-export function supersededBy(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined): boolean {
-  if (heard === undefined) return false;
+/** Whether the line is spoken to her by its form: a whisper, the server's `addressed` or her name in it. The model's `to` is not asked: two bots could both read one line as theirs. */
+function spokenToHer(host: ChatRoutingHost, message: PlayerMessage): boolean {
   const self = host.options.persona.username.toLowerCase();
-  const members = host.talks?.current?.members.filter((name) => name.toLowerCase() !== self) ?? [];
-  return host.inbox.superseded(message.username, heard.seq) || host.inbox.spokeSince(members, heard.seq);
+  return message.addressed || message.channel === "whisper" || namedIn(host, message).some((name) => name.toLowerCase() === self);
+}
+
+/**
+ * Who said something since the line was taken, so its reply answers a state that is gone; null when the reply stands. Its
+ * speaker's newer line always does. Another member of the talk does too, except for a line spoken to her: a player's, and
+ * a bot's whose reply takes something on (`route` act or later) or answers a request (`type`), so a "no" is heard too,
+ * are not lost to the chatter of others (live 2026-12-24).
+ */
+export function supersededBy(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, reply: Pick<ChatDecision, "route" | "type">): string | null {
+  if (heard === undefined) return null;
+  if (host.inbox.superseded(message.username, heard.seq)) return message.username;
+  const answersRequest = reply.route === "act" || reply.route === "later" || reply.type === "request";
+  if (spokenToHer(host, message) && (answersRequest || !isOtherAgent(host, message.username))) return null;
+  const self = host.options.persona.username.toLowerCase();
+  return host.talks?.current?.members.find((name) => name.toLowerCase() !== self && host.inbox.superseded(name, heard.seq)) ?? null;
 }
 
 /**
@@ -264,7 +285,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       const open = host.openOrdersOf(message.username);
       const claims = await host.refreshClaims(snapshot);
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
-      const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
+      const input: ChatInput = {persona, message: heardMessage, ...(host.home !== undefined && { home: host.home() }), ...(pen !== undefined && { pen }),...(farAway && { heardFarAway: true }), fromAgent: isOtherAgent(host, message.username), ...(heard !== undefined && heard.dropped > 0 && { unreadLines: heard.dropped }), ...(open > 0 && { speakerOrders: { open, max: persona.settings.chat.openOrdersPerRequester, texts: orderTextsOf(host.stack, message.username) } }), history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...await host.areasToShow(snapshot)], claims, canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(conversation !== undefined && { conversation }), ...(claimEveryoneLine !== undefined && { claimEveryoneLine }), ...(host.relations !== null && { relations: host.relations.chatBlock(message.username, conversation?.others ?? [], snapshot) }) };
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
