@@ -298,6 +298,8 @@ export interface WorkInput {
   readonly home?: HomeRecord | null;
   /** The places a farm or a pen can take beside its land, as `roomText` says them; absent when no kind is offered or none has a place. */
   readonly room?: string;
+  /** A village move it has to make (spec 2026-12-23-collab-s1-move-in D5); absent: none, and the prompt is as without villages. */
+  readonly villageMove?: import("./village/move.ts").MoveLines;
   /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
   readonly claims?: readonly SignClaimFact[];
   /** Steps taken for this objective, oldest first (the last few). */

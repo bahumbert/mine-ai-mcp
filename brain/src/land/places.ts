@@ -152,6 +152,17 @@ export function lineOrder(work: readonly PlaceWork[]): PlaceWork[] {
  * places of `work` in {@link lineOrder}, a spot named once (by its first place), at most ROOM_PLACES; null when none.
  */
 export function roomLine(kind: PlotKind, land: readonly Plot[], work: readonly PlaceWork[]): string | null {
+  return placesLine(`room for a ${kind}`, work, (plot) => `your ${plotName(plot, land)}`, (place) => {
+    if ("unread" in place) return " (unread)";
+    return place.work === 0 ? " (flat)" : ` (${place.work} blocks to level)`;
+  });
+}
+
+/**
+ * "<lead>: south of <plot>, ...": the places of `work` in {@link lineOrder}, each named by `plotWords` and followed by its
+ * `note`, a spot named once (by its first place), at most ROOM_PLACES; null when none.
+ */
+export function placesLine(lead: string, work: readonly PlaceWork[], plotWords: (plot: Plot) => string, note: (place: PlaceWork) => string): string | null {
   const named = new Set<string>();
   const parts: string[] = [];
   for (const place of lineOrder(work)) {
@@ -160,11 +171,9 @@ export function roomLine(kind: PlotKind, land: readonly Plot[], work: readonly P
       if (named.has(spotKey(place.spot))) continue;
       named.add(spotKey(place.spot));
     }
-    const where = `${place.side} of your ${plotName(place.beside, land)}`;
-    if ("unread" in place) parts.push(`${where} (unread)`);
-    else parts.push(place.work === 0 ? `${where} (flat)` : `${where} (${place.work} blocks to level)`);
+    parts.push(`${place.side} of ${plotWords(place.beside)}${note(place)}`);
   }
-  return parts.length === 0 ? null : `room for a ${kind}: ${parts.join(", ")}`;
+  return parts.length === 0 ? null : `${lead}: ${parts.join(", ")}`;
 }
 
 /** Every place as unread work (what `findPlot` says before the ground is judged); a place whose spots an earlier place already holds is left out (a spot is named once). */

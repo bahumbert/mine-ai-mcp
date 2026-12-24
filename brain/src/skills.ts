@@ -96,6 +96,8 @@ export interface SkillContext {
   readonly home?: () => HomeRecord | null;
   /** Makes a house the home: kept apart from the last places and saved for the next brain. */
   readonly setHome?: (home: HomeRecord) => void;
+  /** The village agreement: the move beside a partner a `build` makes, and its end (`village/move.ts`). Absent: no move. */
+  readonly villageMove?: import("./village/move.ts").VillageMoveState;
   /** The light block, the same for every character (`light.block`): what `light_zone` places when the step names none. */
   readonly lightBlock?: string;
   /** Told when a `light_zone` step placed light blocks: the agent's read of its home's light is out of date. */

@@ -43,6 +43,8 @@ const placeName = z.string().trim().min(1).max(24).regex(/^[^\p{Cc}]*$/u, "a pla
 const noneIsNotGiven = (value: unknown): unknown => (value === "none" ? undefined : value);
 const besideField = z.preprocess(noneIsNotGiven, placeName.optional()).optional();
 const sideField = z.preprocess(noneIsNotGiven, z.enum(PLOT_SIDES).optional()).optional();
+/** A `build`'s `beside`: a partner's plot with its owner ("Ayla_the_builder's farm 2", `village/move.ts`), longer than a place name. */
+const partnerPlotField = z.preprocess(noneIsNotGiven, z.string().trim().min(1).max(40).regex(/^[^\p{Cc}]*$/u, "a place name has no control characters").optional()).optional();
 
 /**
  * The runtime's `fight_player` `stop_when` ranges (src/actions/fight-player/contract.ts): `target_farther_than` starts
@@ -184,6 +186,9 @@ export const stepSchema = z.discriminatedUnion("skill", [
     own: z.boolean().optional(),
     /** The player the house is for when it is not the one asking (a step a result gives keeps it). */
     for: playerName.optional(),
+    /** While moving beside a village partner (spec D6): a plot of their land and its side, from the room line. */
+    beside: partnerPlotField,
+    side: sideField,
     ignore_claims: ignoreClaims,
   }).refine((step) => step.template === undefined || step.size === undefined, "give template or size, not both")
     .refine((step) => !(step.own === true && step.for !== undefined), OWN_FOR_REFUSAL)
@@ -448,7 +453,7 @@ export function describeStep(step: Step): string {
       const parts = [...(step.size === undefined ? [] : [`${step.size}x${step.size}`]), ...(step.grow === false ? ["only tend"] : [])];
       return `farm ${step.crop ?? "the crop it has"}${parts.length === 0 ? "" : ` (${parts.join(", ")})`}${describePlace(step)}`;
     }
-    case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : step.for === undefined ? "" : ` for ${step.for}`}`;
+    case "build": return `build ${step.template === undefined ? `a ${step.size ?? "small"}` : `the ${step.template}`} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : step.for === undefined ? "" : ` for ${step.for}`}${describePlace(step)}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
     case "abandon_house": return `give up your unfinished ${STRUCTURE_NOUNS}`;
     case "list_houses": return `look up the houses of the family ${JSON.stringify(step.family)}`;

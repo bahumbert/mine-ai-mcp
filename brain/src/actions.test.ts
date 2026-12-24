@@ -231,7 +231,7 @@ test("a build step with an unknown field names the fields build takes", () => {
   const parsed = stepSchema.safeParse(raw);
   assert.equal(parsed.success, false, "build has no style field");
   assert.equal(describeStepError(raw, parsed.error!),
-    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "facing", "materials", "own", "for", "ignore_claims"');
+    '✖ Unrecognized key: "style"\nbuild takes only: "structure", "template", "size", "x", "y", "z", "facing", "materials", "own", "for", "beside", "side", "ignore_claims"');
 });
 
 // T7: the step's facing is one of the four sides; anything else is refused with the choices named.
@@ -625,4 +625,15 @@ test("a fight_player stop_when field out of the runtime's range, an unknown fiel
 test("the fight_player and call_off_fight usage lines are the plan's exact words, with no condition on who is fought", () => {
   assert.equal(skillUsage("fight_player", "europe"), '{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<3-64>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-600>}}  fight that player or bot (it walks up first if they are within 64 blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight');
   assert.equal(skillUsage("call_off_fight", "europe"), '{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you');
+});
+
+test("build takes beside (1 to 40 characters) and side, \"none\" reading as not given, and says them in its words (plan 2026-12-23-collab-s1-move-in Task 6)", () => {
+  assert.equal(stepSchema.safeParse({ skill: "build", beside: "x".repeat(40) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "build", beside: "x".repeat(41) }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "build", beside: "" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "build", side: "behind" }).success, false);
+  const none = stepSchema.parse({ skill: "build", beside: "none", side: "none" });
+  assert.ok(none.skill === "build");
+  assert.deepEqual([none.beside, none.side], [undefined, undefined]);
+  assert.equal(describeStep(stepSchema.parse({ skill: "build", beside: "Ayla's farm 2", side: "south" })), "build a small house beside Ayla's farm 2 south");
 });

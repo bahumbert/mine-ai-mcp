@@ -10,6 +10,7 @@ import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRI
 import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
+import { withMoveRoom } from "./village/move.ts";
 import { acceptHint, openOfferLine, villageFactsText, villageInstructions } from "./village/prompts.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
@@ -55,6 +56,23 @@ test("the work call carries the animals rule only when its animals line says wha
   assert.ok(ruled?.user.includes("3 sheep 14 blocks away (mutton: you carry no food)"), "uses: the line");
   assert.ok(!plain?.system.includes("may be hunted first"), "no uses: today's rules");
   assert.ok(plain?.user.includes("3 sheep 14 blocks away.") && !plain.user.includes("mutton"), "no uses: today's line");
+});
+
+const MOVE_CLAUSE = ' To move beside Ayla give "beside" (a plot of their land) and "side" from the room line, no x y z.';
+
+test("the build line and the room line name a pending move, and neither does without one (plan 2026-12-23-collab-s1-move-in Task 6)", async () => {
+  const base = { ...workP50(), room: undefined };
+  const move = { partner: "Ayla", room: "room for your house: south of Ayla's home" };
+  const [plain, pending, withFarm, noPlace] = await workTexts(base, { ...base, villageMove: move },
+    { ...base, room: "room for a farm: east of your home", villageMove: move }, { ...base, villageMove: { partner: "Ayla", room: null } });
+  assert.ok(!plain?.system.includes("To move beside"), "no move: today's build line");
+  assert.doesNotMatch(plain?.user ?? "", /- Room: /u);
+  assert.equal(pending?.system, plain?.system.replace(/^(- \{"skill":"build".*)$/mu, (line) => `${line}${MOVE_CLAUSE}`), "the clause ends the build line, nothing else changes");
+  assert.ok(pending?.system.includes(MOVE_CLAUSE));
+  assert.ok(pending?.user.includes("- Room: room for your house: south of Ayla's home."), pending?.user);
+  assert.ok(withFarm?.user.includes("- Room: room for a farm: east of your home; room for your house: south of Ayla's home."), withFarm?.user);
+  assert.equal(noPlace?.system, plain?.system, "with no room line, no clause that points at it");
+  assert.doesNotMatch(noPlace?.user ?? "", /- Room: /u);
 });
 
 const USE_ON_LINE = '{"skill":"use_on","animal":"<id>","item":"<id>"}';
@@ -481,14 +499,19 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The join of main with the persona review track (the track's shorter init-prompt texts; plan 2026-12-22-persona-fourth-cut-a2
 // Task 1) moved the edge down 5 tokens, from 10411 to 10406 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
 // budget stays 10411.
-const DEATH_TRIP_FACTS_EDGE = 10406;
+// A pending village move at its longest (plan 2026-12-23-collab-s1-move-in Task 6: a 16-character partner, ROOM_PLACES places)
+// adds the end of the `build` line, which is never shed: the edge moved up 32 tokens, from 10406 to 10438 (a scan in steps of
+// 1 from 9000 to 11500, 2026-12-24); the budget rose 10411 -> 10438. Its room line is shed before the facts line.
+const DEATH_TRIP_FACTS_EDGE = 10438;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10411);
+  assert.equal(PROMPT_BUDGET.work, 10438);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
-  const input = { ...worst, persona, situation: situationWorst() };
-  const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
-  const fitAt = (tokens: number): string => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4).text;
+  const partner = "Abcdefghijklmnop";
+  const room = `room for your house: ${Array.from({ length: ROOM_PLACES }, () => `north of ${partner}'s farm 10`).join(", ")}`;
+  const input = { ...worst, persona, situation: situationWorst(), villageMove: { partner, room } };
+  const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageMove: input.villageMove });
+  const fitAt = (tokens: number): string => fitPrompt(system, workParts(withMoveRoom(input)), SHRINK_ORDER.work, tokens, 3.4).text;
   assert.match(fitAt(PROMPT_BUDGET.work), /- Facts: /u);
   assert.match(fitAt(PROMPT_BUDGET.work), /14 deaths on the way in 20 game min/u);
   assert.match(fitAt(DEATH_TRIP_FACTS_EDGE), /- Facts: /u);

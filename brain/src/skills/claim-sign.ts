@@ -6,6 +6,7 @@ import type { HousePlan } from "../building/plan.ts";
 import type { SignLinesInput } from "../mind.ts";
 import { parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
+import { moveOfHouse } from "../village/move.ts";
 import { RESUME_RANGE } from "./build-house.ts";
 import { distanceBetween } from "./positions.ts";
 import { sameCell } from "./structure-audit.ts";
@@ -23,6 +24,11 @@ export interface ClaimResult {
   readonly status: "standing" | "placed" | "filled" | "no_sign" | "taken" | "blank" | "unknown" | "stopped" | "failed";
   readonly detail: string;
   readonly claim: { readonly position: Position; readonly facing: SignSpot["facing"]; readonly attach: "ground" | "wall"; readonly placed: boolean } | null;
+}
+
+/** Whether the claim sign stands with its text confirmed. */
+export function claimWritten(claim: ClaimResult | null): boolean {
+  return claim !== null && ["standing", "placed", "filled"].includes(claim.status);
 }
 
 interface ClaimContext extends SkillContext {
@@ -74,6 +80,22 @@ async function readySign(runtime: BotRuntime, reserved: readonly MaterialCount[]
 /** Choose an already carried sign, or a ready recipe using no reserved item. */
 export async function signToUse(runtime: BotRuntime, reserved: readonly MaterialCount[]): Promise<SignChoice | null> {
   return carriedSign((await runtime.status()).inventory) ?? (await readySign(runtime, reserved)).sign;
+}
+
+/** The sign a fresh house's bill adds when none is carried (the one `signToUse` picks, no crafting during construction); null: one is carried, none is ready or the read failed. */
+export async function signToFetch(runtime: BotRuntime): Promise<string | null> {
+  try {
+    const sign = await signToUse(runtime, []);
+    return sign === null || sign.carried ? null : sign.item;
+  } catch {
+    return null;
+  }
+}
+
+/** Sign trouble describes the claim, without changing a successfully built house's result. */
+export function claimClause(claim: ClaimResult | null, owner: string | undefined): string {
+  if (claim === null) return "";
+  return claimWritten(claim) ? `; claim sign placed: ${owner}; ${claim.detail}` : `; no claim sign yet: ${claim.status}; ${claim.detail}`;
 }
 
 /** Preserve an observed sign even when its text has not yet been confirmed. */
@@ -245,9 +267,16 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
   try {
     if (context.signal.aborted) return { status: "stopped", detail: "Claim stopped before the read.", claim: null };
     const baseline = options.at ?? await context.runtime.status();
-    run = { context, house, baseline, record: options.knownClaim?.placed && sameCell(options.knownClaim.position, house.spot.position) ? options.knownClaim : null };
+    // The house of a pending village move: its sign is told whom the bot lives with, and a written claim ends the move.
+    const move = await moveOfHouse(context, house);
+    const claimed = move === null ? house : { ...house, what: `${house.what}, living with ${move.partner}` };
+    run = { context, house: claimed, baseline, record: options.knownClaim?.placed && sameCell(options.knownClaim.position, house.spot.position) ? options.knownClaim : null };
     if (!canAct(run, baseline)) return result(run, "stopped", "Claim stopped; return to this house in its dimension before trying again.");
-    return await claimFromReading(run, options);
+    const outcome = await claimFromReading(run, options);
+    // While the house is unfinished the move goes on (a later build goes back to it): `build` ends it then.
+    const building = context.building?.unfinished?.site.door;
+    if (move !== null && claimWritten(outcome) && !(building !== undefined && sameCell(building, house.door!))) context.villageMove?.moveDone(house.door!);
+    return outcome;
   } catch (error) {
     return { status: context.signal.aborted ? "stopped" : "failed", detail: `${String(error)}; inspect the claim cell on the next visit.`, claim: run?.record ?? null };
   }

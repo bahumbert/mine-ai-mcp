@@ -12,6 +12,7 @@ import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, ope
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { askFieldsInstructions, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
 import { villageFactsLine, villageInstructions, villageOfferBlock, villageReplyFields } from "./village/prompts.ts";
+import { moveUsage, withMoveRoom } from "./village/move.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
@@ -208,7 +209,7 @@ export class LlmMind implements Mind {
     let signChecked = false;
     const refused = input.refused ?? new Map<string, number>();
     const offeredUsage = offeredSkillLines(input);
-    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offeredLines(input)), workParts(input), signal, (json) => {
+    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), usageLines(input)), workParts(withMoveRoom(input)), signal, (json) => {
       const reply = workReplySchema.parse(json);
       const ended = endOfWorkReply(reply.step, reply.thought);
       if (ended !== null) return ended.kind === "done" ? this.finishDone(input, ended.summary) : ended;
@@ -492,21 +493,29 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
   return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest"));
 }
 
-function skillLine(skill: SkillName, persona: Persona): string {
-  return skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, BUILT_IN_STANCES);
+/** `offeredLines`, and the pending village move: it ends the `build` line. */
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove">;
+
+function usageLines(input: WorkInput): UsageLines {
+  return { ...offeredLines(input), villageMove: input.villageMove };
+}
+
+function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
+  return `${skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, BUILT_IN_STANCES)}${skill === "build" ? moveUsage(lines.villageMove) : ""}`;
 }
 
 /** The usage line of each skill the work prompt offers, by skill name: a refused field that names one of them is told its line (`describeStepError`). */
 function offeredSkillLines(input: WorkInput): Map<string, string> {
-  return new Map(offeredSkills(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, offeredLines(input)).map((skill): [string, string] => [skill, skillLine(skill, input.persona)]));
+  const lines = usageLines(input);
+  return new Map(offeredSkills(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, lines).map((skill): [string, string] => [skill, skillLine(skill, input.persona, lines)]));
 }
 
-function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): string {
-  return offeredSkills(persona, improveHouse, hasHome, farmOffered, lines).map((skill) => `- ${skillLine(skill, persona)}`).join("\n");
+function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: UsageLines = {}): string {
+  return offeredSkills(persona, improveHouse, hasHome, farmOffered, lines).map((skill) => `- ${skillLine(skill, persona, lines)}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name `use_on`, `pen` or `breed`. */
-export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, lines: OfferedLines = {}): string {
+export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, lines: UsageLines = {}): string {
   return `${personaPrompt(persona, false, false)}
 
 You work towards your current objective one step at a time: pick the next step, see what it did, then pick again.
