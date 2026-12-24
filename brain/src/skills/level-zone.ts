@@ -6,6 +6,7 @@ import { lostToolClass, remadeClause, ToolLosses, toolToMake } from "../building
 import type { Stacks } from "../gathering/stacks.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import { heldCounts, spareCounter } from "../relations/items.ts";
 import { areaKey, errorCode, type BotRuntime, type ItemCount, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -39,7 +40,7 @@ export interface LevelCounts {
  * `done` (a tile that moved nothing is level: plan 2026-11-29-build-scale); `part`: over the `budget`, level a part of
  * the zone that fits it instead of refusing (plan 2026-11-29-build-scale-a1; only `level_area` asks).
  */
-type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void; readonly part?: boolean; readonly onGroundRefused?: () => void; readonly progressName?: string };
+type LevelZoneOptions = LevelOptions & { readonly fillWith?: string; readonly claims?: readonly SignClaimFact[]; readonly report?: (counts: LevelCounts) => void; readonly part?: boolean; readonly onGroundRefused?: () => void; readonly progressName?: string; readonly ownWay?: () => Promise<string> };
 
 /**
  * How a zone is levelled; `onGroundRefused` is told when the failure is the ground's own, not a tool or a block not got. `progressName` is the
@@ -83,7 +84,7 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
  * bots') and the claims of `options.claims`; the failure that says so, or null. Her stale leveling areas over it are released first,
  * except those in `ownRegions` (a zone held while its tiles are leveled, plan 2026-11-29-build-scale).
  */
-export async function levelBlockers(context: SkillContext, zone: Zone, level: number, what: string, options: Pick<LevelZoneOptions, "claims">, ownRegions: readonly number[] = []): Promise<SkillResult | null> {
+export async function levelBlockers(context: SkillContext, zone: Zone, level: number, what: string, options: Pick<LevelZoneOptions, "claims" | "ownWay">, ownRegions: readonly number[] = []): Promise<SkillResult | null> {
   const { min, max } = levelBox(zone, level);
   // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
   // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
@@ -99,7 +100,11 @@ export async function levelBlockers(context: SkillContext, zone: Zone, level: nu
   const blockers = [...(overlapping.length === 0 ? [] : [describeOverlaps(context, overlapping)]), ...(claimed.length === 0 ? [] : [`overlaps ${claimed.map(describeClaimBlocker).join("; ")}`])].join(" and ");
   const override = overlapping.length === 0 ? ignoreClaimsClause("level it") : "";
   const asker = context.requester ? `, or ${askerWay(context.requester)}` : "";
-  return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}${asker}${override}` };
+  // Over her own house the way out is named last: a farm or a pen levels its own ground beside her land (spec D4).
+  const self = context.self;
+  const ownOverlap = self !== undefined && overlapping.some((area) => area.holder === undefined && sameOwner(area.owner, self));
+  const ownWords = ownOverlap && options.ownWay !== undefined ? await options.ownWay() : "";
+  return { status: "failed", detail: `${what} ${blockers}: choose another zone clear of ${overlapping.length + claimed.length === 1 ? "it" : "them"}${asker}${override}${ownWords}` };
 }
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */

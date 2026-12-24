@@ -2,9 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
+import { BodyDown } from "../body-down.ts";
 import { levelTiles, type Zone } from "../building/terrain.ts";
-import type { StepRecord } from "../mind.ts";
-import { runStep } from "../skills.ts";
+import { ownGroundWay } from "../land/own-ground-way.ts";
+import type { KnownFarm, KnownPen } from "../memory.ts";
+import type { HomeRecord, KnownPlace, StepRecord } from "../mind.ts";
+import type { Position } from "../runtime-client.ts";
+import { runStep, type SkillContext } from "../skills.ts";
 import { loopVerdict, type LoopState } from "../step-loop-rules.ts";
 import { FakeRuntime } from "../testing.ts";
 import { levelBlockers, levelZone, type LevelCounts } from "./level-zone.ts";
@@ -431,4 +435,107 @@ test("levelBlockers releases a stale leveling area of hers over the zone, but no
   left.areas = [stale];
   assert.equal(await levelBlockers(contextFor(left, { self: "self" }), zone, 64, "5x5 at y 64", {}), null);
   assert.deepEqual(left.areas, [], "a stale one is released");
+});
+
+// The refusal names the own ground a farm or a pen step would lay now, last in the detail (plan 2026-12-24-r64-houses-and-pens T5, spec D4).
+const OWN = "self";
+const DOOR: Position = { x: 0, y: 64, z: 0 };
+const HOUSE: NonNullable<KnownPlace["house"]> = { size: "small", style: "medieval", door: DOOR, facing: "south", materials: { wall: "dirt" } };
+const HUT: KnownPlace = { name: "your house", detail: "door 0 64 0 facing south", own: true, house: HOUSE };
+const HOME: HomeRecord = { name: "home", door: DOOR, facing: "south", dimension: "overworld", min: { x: -4, y: 63, z: -8 }, max: { x: 4, y: 70, z: 0 }, house: HOUSE };
+const PEN: KnownPen = {
+  state: "ready", box: { min: { x: 20, y: 64, z: 20 }, max: { x: 24, y: 66, z: 24 } }, gate: { x: 22, y: 64, z: 19 }, gates: 2,
+  facing: "north", size: 5, dimension: "overworld", madeAt: "t0", homeDoor: DOOR,
+};
+const FARM_WORDS = "; for a farm send the farm step itself, not level_area: it levels its own ground beside your land";
+const PEN_WORDS = "; for a pen send the pen step itself, not level_area: it levels its own ground beside your land";
+const BOTH_WORDS = "; for a farm or a pen send the farm or pen step itself, not level_area: it levels its own ground beside your land";
+
+/** The bot's land (a home plot at the door, and farm plots at `farms`), owned by OWN, and an own house's box over the zone's middle. */
+function ownGround(farms: readonly Position[] = []): FakeRuntime {
+  const runtime = levelingWorld();
+  runtime.seedLand({ home: DOOR, farms, owner: OWN });
+  runtime.areas.push({ regionId: 900, label: "your house", owner: OWN, min: { x: -2, y: 60, z: -2 }, max: { x: 2, y: 70, z: 2 } });
+  return runtime;
+}
+
+/** The context of an own house with a home record; `extra` replaces any of it. */
+const ownContext = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}): SkillContext =>
+  contextFor(runtime, { self: OWN, ownHouses: () => [HUT], home: () => HOME, ...extra });
+
+/** A planted 5 x 5 farm around `centre`: farmland under wheat, water in the middle (farm-take-up's `field`). */
+function plantedFarm(runtime: FakeRuntime, centre: Position): void {
+  for (let dx = -2; dx <= 2; dx += 1) for (let dz = -2; dz <= 2; dz += 1) {
+    const middle = dx === 0 && dz === 0;
+    runtime.world.set(`${centre.x + dx},${centre.y},${centre.z + dz}`, middle ? "water" : "farmland");
+    runtime.world.set(`${centre.x + dx},${centre.y + 1},${centre.z + dz}`, middle ? "air" : "wheat");
+  }
+}
+
+const farmNote = (centre: Position): KnownFarm => ({ crop: "wheat_seeds", size: 5, centre, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } });
+
+test("level_area's refusal over an own house names both kinds, last, when a farm and a pen would lay new ground", async () => {
+  const runtime = ownGround();
+  const result = await runStep(AROUND_TOM, ownContext(runtime, { areas: [] }));
+  assert.equal(result.status, "failed");
+  assert.ok(detailOf(result)?.endsWith(BOTH_WORDS), detailOf(result) ?? "");
+  assert.deepEqual(builds(runtime), [], "no block moves");
+});
+
+/** The kinds the refusal names, one row per guard of ownGroundWay: a row names its words, or none. */
+const GUARD_ROWS: readonly (readonly [string, () => Promise<string | undefined>, string | null])[] = [
+  ["a noted pen leaves the farm", async () => detailOf(await runStep(AROUND_TOM, ownContext(ownGround(), { areas: [], pen: () => PEN }))), FARM_WORDS],
+  ["a pen home in another dimension leaves the farm", async () => detailOf(await runStep(AROUND_TOM, ownContext(ownGround(), { areas: [], home: () => ({ ...HOME, dimension: "the_nether" }) }))), FARM_WORDS],
+  ["four farms kept leave the pen", async () => {
+    const four: Position[] = [{ x: 17, y: 63, z: 0 }, { x: -17, y: 63, z: 0 }, { x: 0, y: 63, z: 17 }, { x: 30, y: 63, z: 0 }];
+    const runtime = ownGround(four);
+    for (const centre of four) plantedFarm(runtime, centre);
+    return detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [], farms: four.map(farmNote) })));
+  }, PEN_WORDS],
+  ["no own house names no kind", async () => detailOf(await runStep(AROUND_TOM, ownContext(ownGround(), { areas: [], ownHouses: () => [] }))), null],
+  ["no land names no kind", async () => {
+    const runtime = levelingWorld();
+    runtime.areas.push({ regionId: 900, label: "your house", owner: OWN, min: { x: -2, y: 60, z: -2 }, max: { x: 2, y: 70, z: 2 } });
+    return detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] })));
+  }, null],
+  ["land out of reach names no pen", async () => {
+    const runtime = ownGround();
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 1000, y: 64, z: 0 } };
+    return detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] })));
+  }, null],
+  ["no room for a plot names no kind", async () => {
+    const runtime = ownGround();
+    runtime.areas.push({ regionId: 901, label: "Tom's farm", owner: "Tom", min: { x: -100, y: 50, z: -100 }, max: { x: 100, y: 90, z: 100 } });
+    return detailOf(await runStep(AROUND_TOM, ownContext(runtime, { areas: [] })));
+  }, null],
+];
+
+for (const [why, refusal, words] of GUARD_ROWS) {
+  test(`level_area's refusal over an own house: ${why}`, async () => {
+    const detail = (await refusal()) ?? "";
+    if (words === null) assert.doesNotMatch(detail, /; for a /u);
+    else assert.ok(detail.endsWith(words), detail);
+  });
+}
+
+test("a failed read names no own ground, and a body that is down goes on", async () => {
+  const runtime = ownGround();
+  runtime.protectedRegions = async () => { throw new Error("read failed"); };
+  assert.equal(await ownGroundWay(ownContext(runtime)), "");
+  runtime.protectedRegions = async () => { throw new BodyDown(null, new Error("body down")); };
+  await assert.rejects(ownGroundWay(ownContext(runtime)), BodyDown);
+});
+
+test("level_area's refusal keeps another owner's overlap free of words", async () => {
+  const others = levelingWorld();
+  others.seedLand({ home: DOOR, owner: OWN });
+  others.areas.push({ regionId: 900, label: "Steve's garden", owner: "Steve", min: { x: 12, y: 60, z: 12 }, max: { x: 16, y: 72, z: 16 } });
+  assert.deepEqual(await runStep(AROUND_TOM, ownContext(others, { areas: [] })), { status: "failed", detail: "33x33 (x -16..16, z -16..16) at y 64 overlaps protected area #900 'Steve's garden' (owned by Steve): choose another zone clear of it" });
+});
+
+test("a one-tile zone over an own house names the kinds too", async () => {
+  const one = stepSchema.parse({ skill: "level_area", x1: -8, z1: -8, x2: 8, z2: 8, y: 64 });
+  const result = await runStep(one, ownContext(ownGround(), { areas: [] }));
+  assert.equal(result.status, "failed");
+  assert.ok(detailOf(result)?.endsWith(BOTH_WORDS), detailOf(result) ?? "");
 });
