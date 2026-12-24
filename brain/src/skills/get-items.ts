@@ -61,7 +61,7 @@ export async function getItems(context: SkillContext, items: Asked, options: Get
 /** The fetch of named items: the known chests first (when asked), then the gathering engine, then the walk back (as `options` say). */
 async function fetchItems(context: SkillContext, items: Asked, options: FetchOptions): Promise<SkillResult> {
   const before = await context.runtime.status();
-  const stock = options.fromChests === true ? await chestsHolding(context.runtime, items.map(({ item }) => item), before.position, before.dimension) : [];
+  const stock = options.fromChests === true ? await chestsHolding(context.runtime, context.self ?? null, items.map(({ item }) => item), before.position, before.dimension) : [];
   const { stops } = planChestStops(items, stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
   const fetch = () => fetchAndReturn(context, before, items, options, stock, stops);
   // What the chests give is not scaffolding either, on the way there and back (the gather keeps its own items likewise).
@@ -198,7 +198,7 @@ async function fetchFood(context: SkillContext, asked: number, options: GetItems
   while (tried.size < FOOD_SOURCE_TRIES) {
     const now = await context.runtime.status();
     if (units(foodsGained(start.inventory, now.inventory, foods)) >= asked) break;
-    const sources = await foodSources(context.runtime, now, context.signal).catch(() => []);
+    const sources = await foodSources(context.runtime, context.self ?? null, now, context.signal).catch(() => []);
     if (context.signal.aborted) return { status: "stopped" };
     const source = sources.find((candidate) => !tried.has(sourceKey(candidate)));
     if (source === undefined) break;

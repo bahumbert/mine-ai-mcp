@@ -38,7 +38,7 @@ function bot(options: { mobs?: BotSnapshot["mobs"]; whereabouts?: readonly MobWh
   return runtime;
 }
 
-const sourcesOf = (runtime: FakeRuntime, signal = new AbortController().signal) => foodSources(runtime, runtime.snapshot, signal);
+const sourcesOf = (runtime: FakeRuntime, signal = new AbortController().signal) => foodSources(runtime, null, runtime.snapshot, signal);
 const shape = (sources: Awaited<ReturnType<typeof sourcesOf>>) => sources.map(({ kind, item, mob, distance }) => `${kind} ${item} ${mob ?? "-"} ${Math.round(distance)}`);
 
 test("carriesFood: a stack of the food family that is not an avoided food", () => {

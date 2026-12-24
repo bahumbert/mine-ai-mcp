@@ -1,6 +1,7 @@
 // Tests of get_items taking from any known chest before it gathers, and noting a chest beyond the range (plan 2026-12-11-l6-storage-stock-a1 Task 9).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { useContainerOutcomes } from "#src/actions/use-container/contract.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain } from "../gain-watch.ts";
 import { runStep } from "../skills.ts";
@@ -12,7 +13,7 @@ type Row = readonly [number, number, number, string, string, number];
 
 const GET = (count: number) => ({ skill: "get_items" as const, items: [{ item: "oak_log", count }] });
 
-/** A bot at 0 64 0 that knows these chests (the SQL answers every row, whatever the statement); a withdraw puts what it asked in the inventory. */
+/** A bot at 0 64 0 that knows these chests (the SQL answers every row, whatever the statement, but no claim or placed container); a withdraw puts what it asked in the inventory. */
 function chestRuntime(rows: readonly Row[], inventory: FakeRuntime["snapshot"]["inventory"] = []): FakeRuntime {
   const runtime = new FakeRuntime();
   runtime.recipes = HOUSE_RECIPES;
@@ -20,6 +21,7 @@ function chestRuntime(rows: readonly Row[], inventory: FakeRuntime["snapshot"]["
   runtime.snapshot = { ...runtime.snapshot, inventory };
   runtime.queryBotData = async (sql) => {
     runtime.queries.push(sql);
+    if (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql)) return [];
     return rows;
   };
   runtime.succeedEffects.use_container = (input) => {
@@ -45,6 +47,20 @@ test("a chest 100 blocks away holding the item is withdrawn from: no navigate of
   assert.equal(carried(runtime, "oak_log"), 20);
 });
 
+test("the only known chest is in another's house: no withdraw from it, gathering gets all 20", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const stock = runtime.queryBotData;
+  runtime.queryBotData = async (sql) => {
+    if (sql.includes("FROM observed_claims")) return [["Theo", "structure", 8, 62, -3, 12, 68, 3, null, null, null, "2026-12-23T10:00:00.000Z"]];
+    if (sql.includes("FROM placed_containers")) return [];
+    return stock(sql);
+  };
+  const result = await runStep(GET(20), { ...contextFor(runtime), self: "Tester" });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container"), []);
+  assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [20]);
+});
+
 test("a barrel is named as it is", async () => {
   const runtime = chestRuntime([[10, 64, 0, "barrel", "oak_log", 74]]);
   const result = await runStep(GET(20), contextFor(runtime));
@@ -67,6 +83,15 @@ test("a withdraw that fails is skipped: gathering gets all 20 and no `took` is s
   const result = await runStep(GET(20), contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [20]);
+  assert.doesNotMatch(detailOf(result), /took/u);
+});
+
+test("a withdraw the runtime refuses (another's chest) is said in the detail, and gathering gets all 20", async () => {
+  const runtime = chestRuntime([[100, 64, 0, "chest", "oak_log", 74]]);
+  runtime.failNext.use_container = { error: useContainerOutcomes.notYours("chest", { x: 100, y: 64, z: 0 }, "Theo") };
+  const result = await runStep(GET(20), contextFor(runtime));
+  assert.deepEqual(calls(runtime, "collect_block").map((input) => input.count), [20]);
+  assert.match(detailOf(result), new RegExp(`could not take from the chest at x=100 y=64 z=0: the chest at 100 64 0 is "Theo"'s, not yours`, "u"));
   assert.doesNotMatch(detailOf(result), /took/u);
 });
 

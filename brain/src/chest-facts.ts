@@ -1,0 +1,75 @@
+// The other owners' chests the brain leaves alone (spec 2026-12-23-collab-s2a-chests D6): the claims of a dimension and this
+// bot's placed containers, read from its data, and the rows that a claim judges to be another's chest (`chestOwnerOf`, the
+// rule the runtime refuses by, D1).
+import { QUERY_BOT_DATA_MAX_ROWS } from "#src/bot-data/query-result.js";
+import { chestOwnerOf, type OwnedBox, type Position3 } from "#src/world/chest-owner.js";
+import { sameOwner } from "#src/world/plots.js";
+import { sameDimensionSql } from "./bot-data-sql.ts";
+
+/** The claims of a dimension and the containers this bot placed there (keyed `x,y,z`): what a judge of chests needs. */
+export interface ChestFacts {
+  readonly boxes: readonly OwnedBox[];
+  readonly placed: ReadonlySet<string>;
+}
+
+/** A read-only statement over the bot's data, as rows of cells in column order (`query_bot_data`). */
+export type BotDataQuery = (sql: string) => Promise<readonly (readonly (string | number | null)[])[]>;
+
+const NAME = /^\w{1,16}$/u;
+
+/**
+ * The facts `self` needs in `dimension`: every claim of the dimension (either spelling) and, when there is one, the containers
+ * `self` placed there. Both are read in pages of {@link QUERY_BOT_DATA_MAX_ROWS} (the server answers at most that many rows)
+ * until a page is short. Null for a name or a dimension that could break an SQL literal (no query is asked), or for a read that
+ * fails: the rows then stay as they were, and the runtime still refuses another's chest.
+ */
+export async function readChestFacts(query: BotDataQuery, self: string, dimension: string): Promise<ChestFacts | null> {
+  const claimsHere = sameDimensionSql("c.dimension", dimension);
+  const placedHere = sameDimensionSql("dimension", dimension);
+  if (!NAME.test(self) || claimsHere === null || placedHere === null) return null;
+  try {
+    const boxes = (await readPages(query, (offset) => `SELECT c.owner, c.kind, c.min_x, c.min_y, c.min_z, c.max_x, c.max_y, c.max_z, c.door_x, c.door_y, c.door_z, c.claimed_at FROM observed_claims c WHERE ${claimsHere} ORDER BY c.sign_key LIMIT ${QUERY_BOT_DATA_MAX_ROWS} OFFSET ${offset}`))
+      .flatMap((row) => {
+        const box = boxOfRow(row, self);
+        return box === null ? [] : [box];
+      });
+    if (boxes.length === 0) return { boxes, placed: new Set() };
+    const placedRows = await readPages(query, (offset) => `SELECT block_x, block_y, block_z FROM placed_containers WHERE placed_by_bot_id = '${self}' AND ${placedHere} ORDER BY block_x, block_y, block_z LIMIT ${QUERY_BOT_DATA_MAX_ROWS} OFFSET ${offset}`);
+    return { boxes, placed: new Set(placedRows.map((row) => `${Number(row[0])},${Number(row[1])},${Number(row[2])}`)) };
+  } catch {
+    return null;
+  }
+}
+
+/** Every row of a statement read in pages: `sqlAt(offset)` is asked until a page holds fewer than {@link QUERY_BOT_DATA_MAX_ROWS} rows. */
+async function readPages(query: BotDataQuery, sqlAt: (offset: number) => string): Promise<readonly (readonly (string | number | null)[])[]> {
+  const rows: (readonly (string | number | null)[])[] = [];
+  for (let offset = 0; ; offset += QUERY_BOT_DATA_MAX_ROWS) {
+    const page = await query(sqlAt(offset));
+    rows.push(...page);
+    if (page.length < QUERY_BOT_DATA_MAX_ROWS) return rows;
+  }
+}
+
+/** One claim row of `readChestFacts` (owner, kind, min x y z, max x y z, door x y z or nulls, claimed at); null for any other shape. */
+function boxOfRow(row: readonly (string | number | null)[], self: string): OwnedBox | null {
+  const [owner, kind, minX, minY, minZ, maxX, maxY, maxZ, doorX, doorY, doorZ, claimedAt] = row;
+  if (row.length !== 12 || typeof owner !== "string" || (kind !== "structure" && kind !== "area") || typeof claimedAt !== "string") return null;
+  if (typeof minX !== "number" || typeof minY !== "number" || typeof minZ !== "number") return null;
+  if (typeof maxX !== "number" || typeof maxY !== "number" || typeof maxZ !== "number") return null;
+  const noDoor = doorX === null && doorY === null && doorZ === null;
+  const hasDoor = typeof doorX === "number" && typeof doorY === "number" && typeof doorZ === "number";
+  if (!noDoor && !hasDoor) return null;
+  const door: Position3 | null = hasDoor ? { x: doorX, y: doorY, z: doorZ } : null;
+  return { owner, kind, own: sameOwner(owner, self), claimedAt, min: { x: minX, y: minY, z: minZ }, max: { x: maxX, y: maxY, z: maxZ }, door };
+}
+
+/**
+ * The rows that are not another owner's chest. A row is judged by its one cell (`chestOwnerOf` with no cells above it): the
+ * brain cannot see a double chest's other half nor the container above, so those stay the runtime's refusal to say. Every row
+ * stays when no facts were read or no claim exists.
+ */
+export function ownChests<T extends { readonly x: number; readonly y: number; readonly z: number }>(rows: readonly T[], facts: ChestFacts | null): readonly T[] {
+  if (facts === null || facts.boxes.length === 0) return rows;
+  return rows.filter((row) => chestOwnerOf(facts.boxes, [row], [], facts.placed.has(`${row.x},${row.y},${row.z}`)) === null);
+}

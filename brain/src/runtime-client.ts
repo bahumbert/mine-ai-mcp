@@ -18,6 +18,7 @@ import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeR
 import { peerAreasOfReply, peerRegionsInput, regionOutcome, type ProtectedArea } from "./runtime-regions.ts";
 import { callOffFightSchema, craftingRequirementsSchema as carriedCraftingSchema } from "./runtime-reply-schemas.ts";
 import { craftingRequirementsSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
+import { ownChests, readChestFacts } from "./chest-facts.ts";
 import { signClaimOfRow, signClaimsQuery, type SignClaimFact } from "./runtime-signs.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
@@ -472,8 +473,7 @@ export class McpBotRuntime implements BotRuntime {
 
   async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> {
     const sql = ownContainersSql(owner, near, within, dimension);
-    const rows = sql === null ? [] : await this.queryBotData(sql);
-    return rows.map(containerRow);
+    return sql === null ? [] : ownChests((await this.queryBotData(sql)).map(containerRow), await readChestFacts((text) => this.queryBotData(text), this.username, dimension));
   }
 
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {

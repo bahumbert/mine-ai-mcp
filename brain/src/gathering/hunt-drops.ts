@@ -171,7 +171,7 @@ async function otherFoodNear(runtime: GatherContext["runtime"], signal: AbortSig
     const smelting = names.includes(item) ? null : await runtime.smeltingRecipes(names);
     if (smelting !== null && !Object.values(smelting.recipes).some((made) => made.some((recipe) => recipe.inputs.includes(item)))) return null;
     const snapshot = await runtime.status();
-    const sources = (await foodSources(runtime, snapshot, signal)).filter((source) => (source.kind === "animal" || source.kind === "sighting") && source.mob !== mob).slice(0, FOOD_NEAR_NAMED);
+    const sources = (await foodSources(runtime, null, snapshot, signal)).filter((source) => (source.kind === "animal" || source.kind === "sighting") && source.mob !== mob).slice(0, FOOD_NEAR_NAMED);
     if (sources.length === 0) return null;
     return `other food near: ${sources.map((source) => {
       const distance = Math.round(source.distance);

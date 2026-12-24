@@ -88,7 +88,8 @@ export class HungerFoods {
   #reading = false;
   readonly #sources = new WeakMap<SituationInfo, readonly FoodSource[]>();
 
-  constructor(private readonly runtime: () => BotRuntime) {}
+  /** `runtime` and `self` (the bot's name) are read at each use: the bot may be restarted between two reads. */
+  constructor(private readonly runtime: () => BotRuntime, private readonly self: () => string) {}
 
   /** Starts the read of the foods of the game, once it has not succeeded: a failed read is made again at the next call. */
   warm(): void {
@@ -117,7 +118,7 @@ export class HungerFoods {
     const done = new AbortController();
     const bound = AbortSignal.any([signal, done.signal, yieldTo]);
     const none = sleepMs(HUNGRY_READ_MS, bound).then((): readonly FoodSource[] => [], (): readonly FoodSource[] => []);
-    const sources = await Promise.race([foodSources(this.runtime(), snapshot, bound).catch((): readonly FoodSource[] => []), none]);
+    const sources = await Promise.race([foodSources(this.runtime(), this.self(), snapshot, bound).catch((): readonly FoodSource[] => []), none]);
     done.abort();
     if (!signal.aborted) this.#sources.set(info, yieldTo.aborted ? [] : sources);
   }

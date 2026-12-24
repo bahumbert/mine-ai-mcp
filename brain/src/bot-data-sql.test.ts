@@ -35,19 +35,19 @@ test("containerRow of a container never opened has null slots and no items field
 });
 
 test("chestStockSql: a quote in an item name, no items or a bad dimension give no statement", () => {
-  assert.equal(chestStockSql(["cobble'stone"], NEAR, "overworld", "any", 64), null);
-  assert.equal(chestStockSql([], NEAR, "overworld", "any", 64), null);
-  assert.equal(chestStockSql(["cobblestone"], NEAR, "over'world", "any", 64), null);
+  assert.equal(chestStockSql(["cobble'stone"], NEAR, "overworld", 64, 0), null);
+  assert.equal(chestStockSql([], NEAR, "overworld", 64, 0), null);
+  assert.equal(chestStockSql(["cobblestone"], NEAR, "over'world", 64, 0), null);
 });
 
-test("chestStockSql: both dimension spellings and no owner condition in the any scope", () => {
+test("chestStockSql: both dimension spellings, one page of the limit from the offset, the order ends on the item so paging is stable", () => {
   for (const dimension of ["overworld", "minecraft:overworld"]) {
-    const sql = chestStockSql(["cobblestone", "dirt"], NEAR, dimension, "any", 64);
+    const sql = chestStockSql(["cobblestone", "dirt"], NEAR, dimension, 64, 128);
     assert.ok(sql !== null);
     assert.match(sql, /replace\(dimension, 'minecraft:', ''\) = 'overworld'/u);
     assert.match(sql, /item_name IN \('cobblestone', 'dirt'\)/u);
-    assert.doesNotMatch(sql, /placed_by_bot_id|observed_by_bot_id/u);
-    assert.match(sql, /LIMIT 64$/u);
+    assert.doesNotMatch(sql, /placed_by_bot_id|observed_by_bot_id/u, "no owner condition: the brain judges ownership (chest-facts.ts)");
+    assert.match(sql, /ORDER BY \(\(block_x - \(0\)\) \* \(block_x - \(0\)\) \+ \(block_z - \(0\)\) \* \(block_z - \(0\)\)\), block_x, block_y, block_z, item_name LIMIT 64 OFFSET 128$/u);
   }
 });
 

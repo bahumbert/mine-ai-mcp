@@ -52,7 +52,7 @@ function foodWorld(world: World = {}): FakeRuntime {
   runtime.mobDrops = Object.fromEntries(Object.entries(DROPS).map(([mob, item]) => [item, [{ mob, chance: 1, hostile: false, loaded: 1, biomes: ["plains"] }]]));
   const names = [...(world.mobs ?? []).map(([name]) => name), ...(world.kept ?? []).map(([name]) => name)];
   runtime.whereabouts = Object.fromEntries(names.map((name) => [name, whereaboutsOf(name, (world.mobs ?? []).some(([loaded]) => loaded === name) ? 1 : 0)]));
-  runtime.queryBotData = async () => world.rows ?? [];
+  runtime.queryBotData = async (sql) => (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql) ? [] : world.rows ?? []);
   runtime.succeedEffects.use_container = (input) => {
     if (input.operation !== "withdraw") return;
     for (const { item_name: item, count } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, count);
@@ -91,6 +91,20 @@ test("pigs at 19 blocks and bread in a chest 40 away: the pigs", async () => {
   assert.deepEqual(calls(runtime, "use_container"), []);
   assert.deepEqual(calls(runtime, "collect_mob_drop").map((input) => [input.drop_name, input.count]), [["porkchop", 5]]);
   assert.match(detailOf(result), /^got 5 food \(5 cooked_porkchop\)/u);
+});
+
+test("an eat source in another's structure is no source: the pigs are hunted, Theo's chests are not walked to", async () => {
+  const runtime = foodWorld({ mobs: [["pig", 19]] });
+  const theoHouse = ["Theo", "structure", 8, 62, -3, 12, 68, 3, null, null, null, "2026-12-23T10:00:00.000Z"];
+  runtime.queryBotData = async (sql) => {
+    if (sql.includes("FROM observed_claims")) return [theoHouse];
+    if (sql.includes("FROM placed_containers")) return [];
+    return [[10, 64, 0, "chest", "bread", 12], [11, 64, 0, "chest", "apple", 3], [10, 64, 1, "chest", "carrot", 4]];
+  };
+  const result = await runStep(FOOD_STEP(5), { ...context(runtime), self: "Tester" });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime, "use_container"), []);
+  assert.deepEqual(calls(runtime, "collect_mob_drop").map((input) => [input.drop_name, input.count]), [["porkchop", 5]]);
 });
 
 test("a chest at 10 blocks and pigs at 19: the chest, and nothing is hunted when it holds enough", async () => {
@@ -372,7 +386,7 @@ test("a chest whose withdraw fails is refused as a source: the next one is tried
 
 /** The hungry menu of this world, read as the decision host reads it (its `foodSources`, `situationView`). */
 async function hungryMenuOf(runtime: FakeRuntime) {
-  const foods = await foodSources(runtime, runtime.snapshot, new AbortController().signal);
+  const foods = await foodSources(runtime, null, runtime.snapshot, new AbortController().signal);
   const info: SituationInfo = { kind: "hungry", cause: hungerCause({ food: 4 }), raisedAt: 0, food: 4 };
   return situationView({ info, snapshot: runtime.snapshot, places: [], objective: null, ordinary: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", deaths: { total: 0, atNight: 0 }, night: false, timeOfDay: 6_000, foods }).options;
 }

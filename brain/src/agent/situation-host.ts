@@ -67,7 +67,7 @@ export class SituationDecisions implements SituationHost {
   private observations = 0;
   private stopped = 0;
   private latest: BotSnapshot | null = null;
-  private readonly foods = new HungerFoods(() => this.host.options.runtime);
+  private readonly foods = new HungerFoods(() => this.host.options.runtime, () => this.host.options.persona.username);
 
   constructor(private readonly host: DecisionsHost) { this.watch = new SituationWatch(this); }
   get persona() { return this.host.options.persona; }

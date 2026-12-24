@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { recordContainerObservation } from "../../../src/bot-data/container-observations.js";
 import type { SqlBotData } from "../../../src/bot-data/sql-bot-data.js";
 import { temporaryBotData } from "../../../src/test-support/bot-data.js";
+import { claimOn, runtimeOver } from "../chest-claims-testing.ts";
 import { chestStockSql } from "../bot-data-sql.ts";
 import { FakeRuntime } from "../testing.ts";
 import { chestsHolding, planChestStops, type HeldStock } from "./chest-stock.ts";
@@ -93,7 +94,7 @@ test("chestStockSql on the real store: any chest in the dimension holding the it
   openChest(data, 20, [{ item: "cobblestone", count: 5 }], "Tester", "the_nether");
   openChest(data, 15, [{ item: "dirt", count: 5 }]);
   openChest(data, 90, [{ item: "cobblestone", count: 1 }], "Tester", "minecraft:overworld", "barrel");
-  const sql = chestStockSql(["cobblestone"], NEAR, "overworld", "any", 64);
+  const sql = chestStockSql(["cobblestone"], NEAR, "overworld", 64, 0);
   assert.ok(sql !== null);
   const rows = data.read(sql).map((row) => Object.values(row));
   assert.deepEqual(rows, [
@@ -101,30 +102,74 @@ test("chestStockSql on the real store: any chest in the dimension holding the it
     [40, 64, 0, "chest", "cobblestone", 74],
     [90, 64, 0, "barrel", "cobblestone", 1],
   ], "the Nether chest and the dirt chest are absent; the two rows of one chest are one sum");
-  const limited = chestStockSql(["cobblestone"], NEAR, "overworld", "any", 2);
+  const limited = chestStockSql(["cobblestone"], NEAR, "overworld", 2, 0);
   assert.ok(limited !== null);
   assert.equal(data.read(limited).length, 2);
 });
 
-test("chestsHolding reads through queryBotData into stock rows with the horizontal distance from the start", async () => {
+test("chestsHolding reads the claims, then the stock, into stock rows with the horizontal distance from the start", async () => {
   const runtime = new FakeRuntime();
   runtime.queryBotData = async (sql) => {
     runtime.queries.push(sql);
+    if (sql.includes("observed_claims")) return [];
     return [[30, 64, 40, "chest", "cobblestone", 74], [3, 70, 4, "barrel", "dirt", "6"]];
   };
-  const stock = await chestsHolding(runtime, ["cobblestone", "dirt"], NEAR, "minecraft:overworld");
+  const stock = await chestsHolding(runtime, "Tester", ["cobblestone", "dirt"], NEAR, "minecraft:overworld");
   assert.deepEqual(stock, [
     { x: 30, y: 64, z: 40, blockName: "chest", item: "cobblestone", count: 74, distance: 50 },
     { x: 3, y: 70, z: 4, blockName: "barrel", item: "dirt", count: 6, distance: 5 },
   ]);
-  assert.equal(runtime.queries.length, 1);
 });
 
 test("chestsHolding: a failed query or an unsafe name gives no stock, without asking", async () => {
   const runtime = new FakeRuntime();
   runtime.queryBotData = async () => { throw new Error("no bot data"); };
-  assert.deepEqual(await chestsHolding(runtime, ["cobblestone"], NEAR, "overworld"), []);
+  assert.deepEqual(await chestsHolding(runtime, "Tester", ["cobblestone"], NEAR, "overworld"), []);
   const quiet = new FakeRuntime();
-  assert.deepEqual(await chestsHolding(quiet, ["cobble'stone"], NEAR, "overworld"), []);
+  assert.deepEqual(await chestsHolding(quiet, "Tester", ["cobble'stone"], NEAR, "overworld"), []);
   assert.deepEqual(quiet.queries, []);
 });
+
+test("chestsHolding leaves out another's chests and reads on past a page of them to this bot's chest (real store)", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  claimOn(data, "Theo", { min: { x: -1, y: 60, z: -1 }, max: { x: 70, y: 66, z: 1 } }, { x: 0, y: 64, z: 0 });
+  for (let x = 0; x < 70; x += 1) openChest(data, x, [{ item: "cobblestone", count: 5 }]);
+  openChest(data, 100, [{ item: "cobblestone", count: 9 }]);
+  const stock = await chestsHolding(runtimeOver(data), "Tester", ["cobblestone"], NEAR, "overworld");
+  assert.deepEqual(stock.map(({ x, count }) => [x, count]), [[100, 9]], "70 of Theo's nearer chests are no row; this bot's far one is");
+});
+
+test("chestsHolding gives 64 rows at most: Theo's chest nearest is no row, the 64 nearest of this bot's chests are (real store)", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  claimOn(data, "Theo", { min: { x: -1, y: 60, z: -1 }, max: { x: 0, y: 66, z: 1 } }, { x: 0, y: 64, z: 0 });
+  openChest(data, 0, [{ item: "cobblestone", count: 5 }]);
+  for (let x = 100; x < 170; x += 1) openChest(data, x, [{ item: "cobblestone", count: 5 }]);
+  const stock = await chestsHolding(runtimeOver(data), "Tester", ["cobblestone"], NEAR, "overworld");
+  assert.deepEqual(stock.map(({ x }) => x), Array.from({ length: 64 }, (_, index) => 100 + index), "70 usable chests read (beyond Theo's plot); 64 given, the nearest first");
+});
+
+test("chestsHolding ends after one full page of usable rows: 70 of this bot's chests and no claim is one stock statement (real store)", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  for (let x = 0; x < 70; x += 1) openChest(data, x, [{ item: "cobblestone", count: 5 }]);
+  const runtime = runtimeOver(data);
+  const asked: string[] = [];
+  const read = runtime.queryBotData.bind(runtime);
+  runtime.queryBotData = async (sql) => {
+    asked.push(sql);
+    return read(sql);
+  };
+  const stock = await chestsHolding(runtime, "Tester", ["cobblestone"], NEAR, "overworld");
+  assert.deepEqual(stock.map(({ x }) => x), Array.from({ length: 64 }, (_, index) => index));
+  assert.equal(asked.filter((sql) => sql.includes("observed_container_items")).length, 1, "a page of 64 usable rows ends the read");
+});
+
+test("chestsHolding: a failed claims read leaves today's stock rows", async () => {
+  const runtime = new FakeRuntime();
+  runtime.queryBotData = async (sql) => {
+    if (sql.includes("observed_claims")) throw new Error("claims unreadable");
+    return [[30, 64, 40, "chest", "cobblestone", 74]];
+  };
+  const stock = await chestsHolding(runtime, "Tester", ["cobblestone"], NEAR, "overworld");
+  assert.deepEqual(stock.map(({ x, count }) => [x, count]), [[30, 74]]);
+});
+

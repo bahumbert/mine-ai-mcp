@@ -757,10 +757,14 @@ export class FakeRuntime implements BotRuntime {
   /** Every SQL statement asked of `queryBotData`. */
   readonly queries: string[] = [];
 
-  /** Answers any query with every saved note as `[note_id, context]`, newest first (the SQL is not run). */
+  /**
+   * Answers any query with every saved note as `[note_id, context]`, newest first (the SQL is not run); the claims and this bot's
+   * placed containers are none (a test that judges chests gives its own answer).
+   */
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
     this.answer();
     this.queries.push(sql);
+    if (/FROM observed_claims|FROM placed_containers WHERE/u.test(sql)) return [];
     return this.notes.map((note, index) => [index + 1, note.context]).reverse();
   }
 

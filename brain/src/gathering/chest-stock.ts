@@ -1,6 +1,8 @@
 // The chests the brain knows hold what a fetch asks for: the read of them, the stops a fetch makes and the chest it only notes.
-import { chestStockSql, type ChestScope } from "../bot-data-sql.ts";
+import type { ActOutcome } from "../body.ts";
+import { chestStockSql } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
+import { ownChests, readChestFacts } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
@@ -19,18 +21,29 @@ export interface HeldStock {
 }
 
 /**
- * The known chests of `dimension` holding any of `items`, nearest first, one entry per chest and item (`scope`: whose chests,
- * today any). A failed query, or an item or dimension that is no safe SQL literal, gives none: fetching then gathers, as it
- * did before chests were read.
+ * The known chests of `dimension` holding any of `items` that are not another owner's (`readChestFacts`, spec D6), nearest first, one
+ * entry per chest and item, at most {@link CHEST_STOCK_ROWS} usable ones: the stock is read in pages until that many, or the
+ * end. `self` null: no owner is judged. A failed query, or an item or dimension that is no safe SQL literal, gives none:
+ * fetching then gathers, as it did before chests were read.
  */
-export async function chestsHolding(runtime: BotRuntime, items: readonly string[], near: Position, dimension: string, scope: ChestScope = "any"): Promise<readonly HeldStock[]> {
-  const sql = chestStockSql(items, near, dimension, scope, CHEST_STOCK_ROWS);
-  if (sql === null) return [];
-  const rows: readonly (readonly (string | number | null)[])[] = await runtime.queryBotData(sql).catch(() => []);
-  return rows.map((row) => {
-    const [x, y, z] = [Number(row[0]), Number(row[1]), Number(row[2])];
-    return { x, y, z, blockName: String(row[3]), item: String(row[4]), count: Number(row[5]), distance: Math.hypot(x - near.x, z - near.z) };
-  });
+export async function chestsHolding(runtime: BotRuntime, self: string | null, items: readonly string[], near: Position, dimension: string): Promise<readonly HeldStock[]> {
+  if (chestStockSql(items, near, dimension, CHEST_STOCK_ROWS, 0) === null) return [];
+  const query = (sql: string) => runtime.queryBotData(sql);
+  const facts = self === null ? null : await readChestFacts(query, self, dimension);
+  const usable: HeldStock[] = [];
+  for (let offset = 0; usable.length < CHEST_STOCK_ROWS; offset += CHEST_STOCK_ROWS) {
+    const sql = chestStockSql(items, near, dimension, CHEST_STOCK_ROWS, offset);
+    const rows: readonly (readonly (string | number | null)[])[] = sql === null ? [] : await query(sql).catch(() => []);
+    usable.push(...ownChests(rows.map((row) => stockRow(row, near)), facts));
+    if (rows.length < CHEST_STOCK_ROWS) break;
+  }
+  return usable.slice(0, CHEST_STOCK_ROWS);
+}
+
+/** One row of the stock read (`x, y, z, block name, item, count`) as a {@link HeldStock}, its distance from `near`. */
+function stockRow(row: readonly (string | number | null)[], near: Position): HeldStock {
+  const [x, y, z] = [Number(row[0]), Number(row[1]), Number(row[2])];
+  return { x, y, z, blockName: String(row[3]), item: String(row[4]), count: Number(row[5]), distance: Math.hypot(x - near.x, z - near.z) };
 }
 
 /** One chest a fetch walks to, and what it takes there. */
@@ -88,7 +101,8 @@ export interface ChestTaking {
 
 /**
  * Walks to each stop in order (`use_container` walks to its chest itself) and withdraws what it takes there. The no-gain
- * watch is told where the leg heads (a long walk gains no item). A failed leg is skipped: gathering covers the count. What
+ * watch is told where the leg heads (a long walk gains no item). A failed leg is skipped: gathering covers the count, and
+ * a refusal the runtime gave (another's chest, a chest that holds none now) is said in its clause, so the detail shows it. What
  * a chest gave is read from the inventory after against before, so a `partial` that moved items counts. An abort stops
  * before the next stop.
  */
@@ -97,15 +111,17 @@ export async function takeFromChests(context: SkillContext, stops: readonly Ches
   for (const stop of stops) {
     const before = (await context.runtime.status()).inventory;
     context.heading?.({ x: stop.x, z: stop.z });
+    let outcome: ActOutcome;
     try {
       const items = stop.takes.map(({ item, count }) => ({ item_name: item, count }));
-      await context.body.act("use_container", { operation: "withdraw", x: stop.x, y: stop.y, z: stop.z, items }, "Take what this chest holds before gathering it.", { signal: context.signal });
+      outcome = await context.body.act("use_container", { operation: "withdraw", x: stop.x, y: stop.y, z: stop.z, items }, "Take what this chest holds before gathering it.", { signal: context.signal });
     } finally {
       context.heading?.(null);
     }
     const after = (await context.runtime.status()).inventory;
     const gave = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
     if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}`);
+    if ((outcome.status === "failed" || outcome.status === "refused") && outcome.error !== null) clauses.push(`could not take from the ${stop.blockName} at ${placeText(stop)}: ${outcome.error}`);
     // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
     if (context.signal.aborted) return { clauses, stopped: true };
   }

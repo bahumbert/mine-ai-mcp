@@ -73,31 +73,19 @@ export function containerRow(row: readonly (string | number | null)[]): KnownCon
 }
 
 /**
- * Whose chests an any-chest read takes: today only `"any"` (a chest of the dimension, whoever placed or opened it). The
- * ownership seam (owner 2026-12-11: "do not take from a chest owned by another bot ... do not dev this part yet"): a later
- * `"own"` or `"notOwnedByAnother"` is one new case in {@link chestStockSql}, and the compiler lists the callers.
+ * One page of the statement listing the chests of `dimension` whose last opening showed any of `items`, nearest first
+ * (horizontally, from `near`), rows `x, y, z, block name, item, count` (one row per chest and item): at most `limit` rows
+ * from row `offset`, in an order that ends on the item so the pages are stable. Whose chest it is, the brain judges (chest-facts.ts).
+ * Null for an item that is no Minecraft id, a dimension that could break the literal, or no items.
  */
-export type ChestScope = "any";
-
-/** The extra condition of a scope (starting with " AND "): none for `"any"`, which has no owner condition. */
-function chestScopeSql(scope: ChestScope): string {
-  switch (scope) {
-    case "any": return "";
-  }
-}
-
-/**
- * The statement listing the chests of `dimension` whose last opening showed any of `items`, nearest first (horizontally,
- * from `near`), at most `limit` rows `x, y, z, block name, item, count` (one row per chest and item). Null for an item that
- * is no Minecraft id, a dimension that could break the literal, or no items.
- */
-export function chestStockSql(items: readonly string[], near: Position, dimension: string, scope: ChestScope, limit: number): string | null {
+export function chestStockSql(items: readonly string[], near: Position, dimension: string, limit: number, offset: number): string | null {
   const here = sameDimensionSql("dimension", dimension);
   if (items.length === 0 || !items.every(isBlockId) || here === null) return null;
   const [x, z] = [Math.floor(near.x), Math.floor(near.z)];
   const squared = `((block_x - (${x})) * (block_x - (${x})) + (block_z - (${z})) * (block_z - (${z})))`;
   return "SELECT block_x, block_y, block_z, block_name, item_name, item_count FROM observed_container_items " +
-    `WHERE ${here} AND item_name IN (${items.map((item) => `'${item}'`).join(", ")})${chestScopeSql(scope)} ORDER BY ${squared}, block_x, block_y, block_z LIMIT ${Math.max(1, Math.floor(limit))}`;
+    `WHERE ${here} AND item_name IN (${items.map((item) => `'${item}'`).join(", ")}) ORDER BY ${squared}, block_x, block_y, block_z, item_name ` +
+    `LIMIT ${Math.max(1, Math.floor(limit))} OFFSET ${Math.max(0, Math.floor(offset))}`;
 }
 
 /** `(chunk_x - cx)² + (chunk_z - cz)²` of the chunk middles, for the table aliased `prefix` ("c." or ""). */
