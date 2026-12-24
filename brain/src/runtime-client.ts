@@ -491,7 +491,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
-    const input = { plot: { kind: request.kind, center: request.centre }, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }) };
+    const input = { plot: { kind: request.kind, center: request.centre, ...(request.small === true && { small: true }) }, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }) };
     return regionOutcome(this.call("protect_region", input, request.reason));
   }
 

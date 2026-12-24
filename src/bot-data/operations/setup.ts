@@ -140,6 +140,7 @@ function decideBox(database: DatabaseSync, { request, createdAt, maxSide }: Prot
 function decidePlotRow(database: DatabaseSync, { request, createdAt }: ProtectPlotArgs): ProtectPlotDecision {
   const decision = decidePlot(landRows(database), {
     dimension: request.dimension, owner: request.owner, kind: request.kind, centre: request.centre,
+    ...(request.small === true && { small: true as const }),
   });
   switch (decision.kind) {
     case "existing":

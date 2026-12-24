@@ -38,6 +38,8 @@ export interface AreaRequest {
 export interface PlotRequest {
   readonly kind: PlotKind;
   readonly centre: Position;
+  /** A home only: its 9 x 9 plot (the small first house), not the home's full side. */
+  readonly small?: true;
   /** Omitted: the bot's own. */
   readonly owner?: string;
   readonly label: string;

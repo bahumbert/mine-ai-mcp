@@ -22,11 +22,12 @@ export interface RegionRequest {
   readonly land?: number;
 }
 
-/** A plot (ADR-035): its kind and centre; its box follows from them (`plotBox`, world/plots.ts). */
+/** A plot (ADR-035): its kind and centre; its box follows from them (`plotBox`, world/plots.ts). `small`: a home's 9 x 9 plot. */
 export interface PlotRegionRequest {
   readonly dimension: string;
   readonly kind: PlotKind;
   readonly centre: BlockCorner;
+  readonly small?: true;
   readonly owner: string;
   readonly label: string;
   readonly reason: string;

@@ -498,7 +498,7 @@ scaffolding: every route refuses to break or place a block inside it, `collect_b
 never takes a block inside it (the refusal reason names the region), and walking
 through and opening doors stay allowed. Give `corner_a` and `corner_b`, or `center`
 and `radius` (0-31), or a `plot`: `kind` home, farm or pen, and `center`; the plot's box
-follows from the kind. A box may name a `land` (the region id of its plot): it is built
+follows from the kind, except that a home may add `small: true` for a 9 x 9 plot round its door instead of 21 x 21. A box may name a `land` (the region id of its plot): it is built
 on that land and must lie in its plot's columns. Each side is at most 64 blocks and at
 most 64 lands exist; a built box takes no land. `owner` is whose build it is (a player's
 name; omitted, the bot's own).
