@@ -10,7 +10,7 @@ import { shownOrder } from "./chat-place.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
 import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
-import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
+import { RECOVER_OPTION_LABEL, SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
@@ -401,31 +401,31 @@ function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
 }
 
 /** The options as the model answers them: `label: form` each; the stop sentence only while a running step can be stopped. */
-function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): string {
+function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>, shortened: boolean): string {
   const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
   const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
-  const notListed = situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`;
+  const notRecover = (shortened ? situation.view.notRecoverShort : undefined) ?? situation.view.notRecover;
+  const notListed = (situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`) + (notRecover === undefined ? "" : ` Not listed: ${RECOVER_OPTION_LABEL}: ${notRecover}.`);
   const { refused } = situation;
-  const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${refused.reason}. Choose one of the options listed above.`;
+  const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${notRecover !== undefined && refused.reason.startsWith(`${RECOVER_OPTION_LABEL}: `) ? 'see "Not listed" above' : refused.reason}. Choose one of the options listed above.`;
   return `- What you can do now (your choice): ${forms}.${notListed}${stop}${askedAgain}`;
 }
 
 /**
- * The situation event of the work tier (spec D5): its cause and what runs or is set aside, its facts, its `Weigh` line
- * and the options as bare forms. Level 1 cuts the facts line to the view's kept facts, or drops it when it keeps none
- * (the shrink keeps the `Weigh` line and every form).
+ * The situation event of the work tier (spec D5): its cause and what runs or is set aside, its facts, its `Weigh` line and
+ * the options as bare forms. The last level cuts the facts line to the view's kept facts, or drops it when it keeps none; a
+ * hidden go back that names trip deaths has a level before it, where its reason loses them. `Weigh` and every form stay.
  */
 export function situationEventPart(situation: NonNullable<WorkInput["situation"]>): PromptPart {
   const { view } = situation;
+  const factsKeptTo = view.notRecoverShort === undefined ? 0 : 1;
   const render = (level: number): string => {
-    const facts = level === 0 ? view.facts : view.kept;
-    const lines = [eventLine(situation)];
-    if (facts.length > 0) lines.push(`- Facts: ${facts.join("; ")}`);
-    lines.push(`- Weigh: ${view.weigh.join("; ")}`, eventOptionsLine(situation));
-    return lines.join("\n");
+    const facts = level <= factsKeptTo ? view.facts : view.kept;
+    return [eventLine(situation), ...(facts.length > 0 ? [`- Facts: ${facts.join("; ")}`] : []), `- Weigh: ${view.weigh.join("; ")}`, eventOptionsLine(situation, level > 0)].join("\n");
   };
-  const label = () => (view.kept.length > 0 ? "situation-event: facts cut to the kept ones" : "situation-event: facts line dropped");
-  return { key: "situation-event", render, maxLevel: 1, label, before: "\n" };
+  const factsLabel = view.kept.length > 0 ? "situation-event: facts cut to the kept ones" : "situation-event: facts line dropped";
+  const label = (level: number) => (level <= factsKeptTo ? "situation-event: trip deaths left out of Not listed" : factsLabel);
+  return { key: "situation-event", render, maxLevel: factsKeptTo + 1, label, before: "\n" };
 }
 
 /**

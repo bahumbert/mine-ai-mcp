@@ -14,7 +14,7 @@ import { sameCell } from "../skills/structure-audit.ts";
 import { placeText } from "#src/world/place-text.js";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
-import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pileOfferLabel, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pileOfferLabel, pilePlaceFact, sinceDeathClause, tripDeathsClause, wayHomeFact } from "../death-danger.ts";
 import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 import { animalMobs, freeAnimals, waterClause } from "../animals-nearby.ts";
@@ -57,12 +57,16 @@ export interface SituationView {
   /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
-  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), and any one whose step was picked all the same (`withheld`). */
+  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), the go-back one (`notRecover`), and any one whose step was picked all the same (`withheld`). */
   readonly hidden: readonly string[];
   /** The hidden steps (only when there are any): a decision that picks one is asked again, never run. */
   readonly withheld?: readonly WithheldStep[];
   /** The flow's own no-ground text when the dig was withheld for the ground (`withoutShelter`); the model reads it on the options line. */
   readonly noGround?: string;
+  /** Why the go-back trip is hidden as tried (spec D1): the model reads it on the options line, under Not listed. */
+  readonly notRecover?: string;
+  /** `notRecover` without its trip deaths, only when it names some: what a prompt over its budget says instead. */
+  readonly notRecoverShort?: string;
   /** A dig runs now (only when true): the ground where it would stand is not readable. */
   readonly sheltering?: boolean;
 }
@@ -117,6 +121,8 @@ function step(value: Record<string, string | number>): string {
 export const SHELTER_FORM = step({ skill: "dig_shelter" });
 export const SHELTER_OPTION_LABEL = "dig an emergency shelter here";
 const RECOVER_FORM = step({ skill: "recover_items" });
+export const RECOVER_OPTION_LABEL = "go back for your things";
+const NO_TRIP_OUTCOMES = { trips: 0, died: 0 };
 /** Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. */
 const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
 /** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
@@ -308,7 +314,22 @@ function carryOnOption(input: SituationViewInput, hearing: string): SituationOpt
   return { label: `${label}${hearing}`, form: step({ done: "carry on" }) };
 }
 
-function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; withheld: WithheldStep[]; home: SituationView["home"] } {
+/**
+ * Why a trip to the pile is hidden as tried (spec D1): the pile's deaths without their causes (the condition line names
+ * them), the trip deaths and the deaths after the pile's own; and, when it names trip deaths, the same without them.
+ */
+function triedReason(pile: LastDeath, snapshot: BotSnapshot, outcomes: { readonly trips: number; readonly died: number }): { readonly notRecover: string; readonly notRecoverShort?: string } {
+  const trips = tripDeathsClause(outcomes);
+  const reason = (tripsClause: string | null): string => [
+    "already tried from here with the same things; it is offered again when where you stand or what you carry changes",
+    pileDeathsClause(pile, snapshot, false),
+    tripsClause,
+    sinceDeathClause(pile, snapshot),
+  ].filter((part): part is string => part !== null).join("; ");
+  return trips === null ? { notRecover: reason(null) } : { notRecover: reason(trips), notRecoverShort: reason(null) };
+}
+
+function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; withheld: WithheldStep[]; home: SituationView["home"]; tried?: ReturnType<typeof triedReason> } {
   const { info, snapshot, places, skills, night, timeOfDay } = input;
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
@@ -351,17 +372,18 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
     else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
+  let tried: ReturnType<typeof triedReason> | undefined;
   if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
     if (input.pileTried?.(found.pile, snapshot) === true) {
-      const deaths = pileDeathsClause(found.pile, snapshot);
-      hide(RECOVER_FORM, "go back for your things", `already tried from here with the same things; it is offered again when where you stand or what you carry changes${deaths === null ? "" : `; ${deaths}`}`);
-    } else result.push({ label: pileOfferLabel(found.pile, snapshot, input.tripOutcomes ?? { trips: 0, died: 0 }), form: RECOVER_FORM });
+      tried = triedReason(found.pile, snapshot, input.tripOutcomes ?? NO_TRIP_OUTCOMES);
+      hide(RECOVER_FORM, RECOVER_OPTION_LABEL, tried.notRecover);
+    } else result.push({ label: pileOfferLabel(found.pile, snapshot, input.tripOutcomes ?? NO_TRIP_OUTCOMES), form: RECOVER_FORM });
   } else if (found !== null && found.pile === null) {
-    hide(RECOVER_FORM, "go back for your things", nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
+    hide(RECOVER_FORM, RECOVER_OPTION_LABEL, nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
-  return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" } };
+  return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" }, ...(tried === undefined ? {} : { tried }) };
 }
 
 /** "a zombie and a skeleton": the hostiles that stood beside a hit, in the words the runtime sends. */
@@ -409,7 +431,7 @@ export function situationView(input: SituationViewInput): SituationView {
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const reflex = fightReflexOption(input);
   const hidden = menu.withheld.map(({ text }) => text);
-  return { facts, kept, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
+  return { facts, kept, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), ...menu.tried, home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
 }
 
 /** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */

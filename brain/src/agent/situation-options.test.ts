@@ -14,6 +14,7 @@ import { FailedSteps } from "./failed-steps.ts";
 import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView, withoutShelter } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { CautionDraw } from "../../../src/world/risk-score.ts";
+import { situationEventPart } from "../prompt-parts.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
   ...snapshotWith([]),
@@ -446,7 +447,7 @@ test("an earlier pile of unknown game age keeps its place and names no age, with
 });
 
 /** What the hidden "go back" says: why, and what offers it again (the refusal's own rule, `failed-steps.ts` `pileTripRefusal`; review 2026-12-12 homes N1). */
-const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time in the last 20 game minutes, the last 0.7 game min ago (\"Anselm was slain by Zombie\")";
+const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time in the last 20 game minutes, the last 0.7 game min ago";
 
 test("the respawn menu hides go back only for a pile tried from here with the same things carried, and says so", () => {
   const trips = new FailedSteps();
@@ -463,6 +464,43 @@ test("the respawn menu hides go back only for a pile tried from here with the sa
   assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: PILE_TRIED_HIDDEN }]);
   // The same-bag, same-place and other-pile rules are asserted in failed-steps.test.ts.
   assert.ok(hasOption(view({ info: respawnInfo, snapshot: here }), "go back for your things"), "no trip memory given: offered as before");
+});
+
+// Spec D1: the prompt's Not listed clause says why the trip is hidden: no causes (the condition line has them), the trip
+// deaths and the deaths after the pile's own. The hidden list and the withheld step carry the same text.
+test("the hidden go back gives its reason to the view, the hidden list and the withheld step: the pile's deaths without causes, the trip deaths and the deaths after the pile's own", () => {
+  const trips = new FailedSteps();
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
+  // The death after it lost nothing, so the pile is still the earlier one.
+  const later = death({ position: { x: 120, y: 64, z: 0 }, observedAt: "2026-11-16T10:05:00Z", worldTicksAgo: 300, carried: [] });
+  const here = snapshot({ inventory: [], lastDeath: later, recentDeaths: [later, lost] });
+  trips.beginPileTrip(here);
+  trips.endPileTrip({ status: "failed", detail: "[RECOVERY_SITE_UNREACHABLE] No route to the death site." }, false);
+  const menu = (died: number) => view({ info: respawnInfo, snapshot: here, pileTried: (pile, at) => trips.pileTried(pile, at), tripOutcomes: { trips: 4, died } });
+  const hidden = menu(3);
+  const since = "since the death that left them you died 1 more time in this dimension in the last 20 game min, 20 blocks from them";
+  const reason = `${PILE_TRIED_HIDDEN}; you died during or within 10 min after 3 of your 4 trips for lost things in the last 30 min; ${since}`;
+  assert.equal(hasOption(hidden, "go back for your things"), false);
+  assert.equal(`go back for your things: ${hidden.notRecover}`, reason);
+  assert.deepEqual(hidden.hidden, [reason]);
+  assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: reason }]);
+  // What a prompt over its budget says instead: the same without the trip deaths; none to leave out without a trip death.
+  assert.equal(`go back for your things: ${hidden.notRecoverShort}`, `${PILE_TRIED_HIDDEN}; ${since}`);
+  assert.equal(menu(0).notRecoverShort, undefined);
+  assert.equal(view({ info: respawnInfo, snapshot: here, pileTried: () => false }).notRecover, undefined, "offered: no reason given");
+});
+
+// Spec D1, Lena's four places (the journal case): the pile and three later deaths; the options line says so on the first raise and on a pushed call.
+test("Lena's places: the hidden go back's Not listed clause names the three later deaths' distances, on the first raise and on a later call", () => {
+  const at = (x: number, y: number, z: number, minute: number): LastDeath => death({ position: { x, y, z }, observedAt: `2026-11-16T10:0${minute}:00Z`, worldTicksAgo: 4800 - minute * 1200, carried: [] });
+  const pile = { ...at(-2126, 18, 1956, 0), carried: [{ item: "stone", count: 4 }] };
+  const later = [at(-2130, -23, 1933, 3), at(-2100, 23, 1995, 2), at(-2107, 14, 1949, 1)];
+  const here = snapshot({ position: { x: -2126, y: 64, z: 1956 }, inventory: [], lastDeath: later[0]!, recentDeaths: [...later, pile] });
+  for (const pushed of [false, true]) {
+    const v = view({ info: respawnInfo, snapshot: here, pushed, pileTried: () => true });
+    const line = situationEventPart({ info: respawnInfo, view: v, objective: null, running: null, deciding: !pushed }).render(0).split("\n").find((text) => text.startsWith("- What you can do now"))!;
+    assert.match(line, / Not listed: go back for your things: already tried .*; since the death that left them you died 3 more times in this dimension in the last 20 game min, 21, 47 and 47 blocks from them\./u, `pushed ${pushed}: ${line}`);
+  }
 });
 
 // Set 58 (T8 point 2): a running trip with no death since its start is offered, and a fact says it runs; a trip that killed the bot is hidden, with no such fact.

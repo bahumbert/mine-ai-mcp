@@ -296,9 +296,9 @@ function crowdedSnapshotAndAreas() {
  * A night respawn's four-option event (spec D5): a home 40 characters long, home, deaths and bed facts,
  * the gear at its longest, an order of 300 characters with commas and quotes, requested by
  * a 16-character name, that the running step works on (the order is on top, so the carry-on option names it and the
- * requester hears the answer).
+ * requester hears the answer). `tried` gives other deaths and hides the go-back trip as tried (`prompt-fixtures-tried.ts`).
  */
-export function situationWorst(combatStance?: CombatStanceView): NonNullable<WorkInput["situation"]> {
+export function situationWorst(combatStance?: CombatStanceView, tried?: (species: NonNullable<LastDeath["hostilesNow"]>, carried: string) => Partial<BotSnapshot>): NonNullable<WorkInput["situation"]> {
   const order: Objective = { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Requester".padEnd(16, "x"), purpose: null };
   const home: KnownPlace = { name: filler(40, "home"), detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 400, y: 64, z: 0 }, facing: "north", materials: {} } };
   // The longest gear of spec D5: melee, bow and shield ids of 30 characters; exposure 1 gives the longest risk suffix (100%).
@@ -314,12 +314,12 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
   })));
   // No melee and no arrows: the weapon fact (spec D3) at its full length; the bow and shield ids keep their 30 characters. Two pile deaths in `recentDeaths` (16 blocks, the last 20 game min) make the offer label's repeat part (spec D1); the pile's loss and 8 of 8 trips make the longest label.
   const lastDeath: LastDeath = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: 99_000, carried: [{ item: "dummy", count: 999 }], place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species };
-  const snapshot: BotSnapshot = { ...crowded, recentDeaths: [...recentDeaths, ...[[-640, 1000], [-650, 2000]].map(([x, worldTicksAgo]): LastDeath => ({ dimension: "overworld", position: { x: x!, y: 53, z: -27 }, observedAt: "2026-11-07T09:58:00Z", minutesAgo: 2, cause: null, worldTicksAgo: worldTicksAgo!, carried: null }))], lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 } };
+  const snapshot: BotSnapshot = { ...crowded, recentDeaths: [...recentDeaths, ...[[-640, 1000], [-650, 2000]].map(([x, worldTicksAgo]): LastDeath => ({ dimension: "overworld", position: { x: x!, y: 53, z: -27 }, observedAt: "2026-11-07T09:58:00Z", minutesAgo: 2, cause: null, worldTicksAgo: worldTicksAgo!, carried: null }))], lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 }, ...tried?.(species, crowded.inventory[0]!.name) };
   // The respawn cause is the real `deathCause` text (plan 2026-12-11-l5-death-trips T2 step 3), not a hand-written string.
-  const info: SituationInfo = { kind: "respawn", cause: deathCause(lastDeath, snapshot, true, [home]), raisedAt: 0 };
+  const info: SituationInfo = { kind: "respawn", cause: deathCause(snapshot.lastDeath!, snapshot, true, [home]), raisedAt: 0 };
   const view = situationView({
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,
-    deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance, tripOutcomes: { trips: 8, died: 8 },
+    deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance, tripOutcomes: { trips: 8, died: 8 }, ...(tried && { pileTried: () => true }),
   });
   return { info, view, objective: order, running: "get_items", deciding: true };
 }

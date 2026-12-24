@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { OSKAR_DEATHS } from "./agent/fixtures/pile-trips-r57b-oskar.ts";
-import { deathsOnTheWay, depthText, noWeaponFact, pileDeathsClause, pileNowFact, pileOfferLabel, pilePlaceFact, speciesList, wayHomeFact } from "./death-danger.ts";
+import { deathsOnTheWay, depthText, noWeaponFact, pileDeathsClause, pileNowFact, pileOfferLabel, pilePlaceFact, sinceDeathClause, speciesList, tripDeathsClause, wayHomeFact } from "./death-danger.ts";
 import type { LastDeath } from "./last-death.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
@@ -170,4 +170,51 @@ test("pileDeathsClause: two places the same distance from the pile, the newest d
   const here = pile({ position: { x: 0, y: 64, z: 0 } });
   // recentDeaths is newest first (deathPlaces' contract): the first of the equal distances is the newest.
   assert.equal(pileDeathsClause(here, snapshot({ recentDeaths: [newer, older] })), "you died at that place 1 time in the last 20 game minutes, the last 1.0 game min ago (\"Zombie\")");
+  // causes false leaves out the causes' parentheses and keeps the count and the age.
+  assert.equal(pileDeathsClause(here, snapshot({ recentDeaths: [newer] }), false), "you died at that place 1 time in the last 20 game minutes, the last 1.0 game min ago");
+});
+
+// Spec D1: the hidden go-back reason names the trip deaths (tripDeathsClause) and the deaths after the pile's own (sinceDeathClause).
+// The trip-death strings are asserted through pileOfferLabel (the test above); here only the null case.
+test("tripDeathsClause: null with no trip death", () => {
+  assert.equal(tripDeathsClause({ trips: 4, died: 0 }), null);
+});
+
+const LATER = "2026-12-11T10:05:00Z";
+/** A death after the pile's own (`LATER`), `dx` blocks east of the pile, 5 game min ago. */
+const laterDeath = (dx: number, facts: Partial<LastDeath> = {}): LastDeath => died(dx, { observedAt: LATER, worldTicksAgo: 6000, ...facts });
+const sinceOf = (pileDeath: LastDeath, recentDeaths: LastDeath[]): string | null => sinceDeathClause(pileDeath, snapshot({ recentDeaths }));
+const SINCE = "since the death that left them you died";
+const WINDOW = "in this dimension in the last 20 game min";
+const UNKNOWN_AGE = { worldTicksAgo: null };
+const BOTH_NO_WINDOW = `${SINCE} 2 more times in this dimension, 21 and 47 blocks from them`;
+
+test("sinceDeathClause: null with no death after the pile's, and deaths before it or in no window do not count", () => {
+  const ownDeath = pileDied();
+  assert.equal(sinceOf(ownDeath, [ownDeath]), null, "the pile's own death alone");
+  assert.equal(sinceOf(ownDeath, [ownDeath, died(5, { observedAt: "2026-12-11T09:50:00Z" })]), null, "an earlier death");
+  assert.equal(sinceOf(ownDeath, [ownDeath, laterDeath(21, { dimension: "the_nether" })]), null, "a later death in another dimension");
+  assert.equal(sinceOf(ownDeath, [ownDeath, laterDeath(21, { worldTicksAgo: 24_001 })]), null, "a later death older than the window");
+});
+
+// One row per later-death list: the count, the distances ascending (every one up to three, the three nearest beyond), the singular,
+// the window edge and the window's claim.
+test("sinceDeathClause: the count and the distances of the later deaths: 1 to 3 named, over 3 the nearest three; 1 block is the singular; a death at the window edge counts; no window is claimed with a later death of unknown age", () => {
+  const ownDeath = pileDied();
+  const cases: [string, LastDeath[], string][] = [
+    ["one later death names 1 more time and its distance", [laterDeath(21), ownDeath], `${SINCE} 1 more time ${WINDOW}, 21 blocks from them`],
+    ["at the window edge: counted", [laterDeath(21, { worldTicksAgo: 24_000 }), ownDeath], `${SINCE} 1 more time ${WINDOW}, 21 blocks from them`],
+    ["a death 2000 blocks away is listed with its distance", [laterDeath(2000), ownDeath], `${SINCE} 1 more time ${WINDOW}, 2000 blocks from them`],
+    ["a death 1 block away: the singular", [laterDeath(1), ownDeath], `${SINCE} 1 more time ${WINDOW}, 1 block from them`],
+    ["two later deaths name both distances ascending", [laterDeath(47), laterDeath(21), ownDeath], `${SINCE} 2 more times ${WINDOW}, 21 and 47 blocks from them`],
+    ["three later deaths name every distance", [laterDeath(47), laterDeath(21), laterDeath(47), ownDeath], `${SINCE} 3 more times ${WINDOW}, 21, 47 and 47 blocks from them`],
+    ["four later deaths name the three nearest", [laterDeath(47), laterDeath(21), laterDeath(47), laterDeath(30), ownDeath], `${SINCE} 4 more times ${WINDOW}, the nearest 21, 30 and 47 blocks from them`],
+    ["an unknown age before the pile's death keeps the window", [laterDeath(21), ownDeath, died(5, { observedAt: "2026-12-11T09:50:00Z", worldTicksAgo: null })], `${SINCE} 1 more time ${WINDOW}, 21 blocks from them`],
+    ["an unknown age in another dimension keeps the window", [laterDeath(21), laterDeath(30, { dimension: "the_nether", worldTicksAgo: null }), ownDeath], `${SINCE} 1 more time ${WINDOW}, 21 blocks from them`],
+    // A death of unknown game age cannot be placed in or out of the window: each death since the pile's is counted, and no window is claimed.
+    ["two later deaths of unknown age: no window", [laterDeath(21, UNKNOWN_AGE), laterDeath(47, UNKNOWN_AGE), ownDeath], BOTH_NO_WINDOW],
+    ["an unknown age behind a known one: no window", [laterDeath(47), laterDeath(21, UNKNOWN_AGE), ownDeath], BOTH_NO_WINDOW],
+    ["an unknown age beside a death older than the window: both counted", [laterDeath(21, UNKNOWN_AGE), laterDeath(47, { worldTicksAgo: 24_001 }), ownDeath], BOTH_NO_WINDOW],
+  ];
+  for (const [name, deaths, text] of cases) assert.equal(sinceOf(ownDeath, deaths), text, name);
 });

@@ -7,6 +7,7 @@ import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainTriedWorst, situationTriedWorst } from "./prompt-fixtures-tried.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
@@ -440,6 +441,27 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
   assert.match(fitAt(PROMPT_BUDGET.work), /14 deaths on the way in 20 game min/u);
   assert.match(fitAt(DEATH_TRIP_FACTS_EDGE), /- Facts: /u);
   assert.doesNotMatch(fitAt(DEATH_TRIP_FACTS_EDGE - 1), /- Facts: /u);
+});
+
+// The hidden go-back trip (plan 2026-12-24-r64-words-and-measures Task 1, spec D1): its reason is printed under Not listed with
+// the since-clause and three distances, and the asked-again pick points to it. Both keep the whole facts line at the work budget:
+// the raise fits whole, the asked-again form (edge 10590 with every clause, measured 2026-12-24) leaves its trip deaths out.
+test("the respawn with the go-back trip hidden as tried, and its asked-again form, keep the whole facts line at the work budget", () => {
+  const worst = workWorst();
+  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+  for (const situation of [situationTriedWorst(), askedAgainTriedWorst()]) {
+    const input = { ...worst, persona, situation };
+    const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
+    const parts = workParts(input);
+    const whole = fitPrompt(system, parts, SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text;
+    const facts = whole.split("\n").find((line) => line.startsWith("- Facts: ")) ?? "no facts line";
+    const { text: fitted, shrunk } = fitPrompt(system, parts, SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
+    assert.ok(fitted.includes(facts), `the facts line is shed or shortened at ${PROMPT_BUDGET.work}: ${facts}`);
+    assert.equal(shrunk.includes("situation-event: trip deaths left out of Not listed"), situation.refused !== undefined, shrunk.join(", "));
+    assert.match(fitted, /Not listed: go back for your things: already tried from here/u);
+    if (situation.refused === undefined) assert.match(fitted, /since the death that left them you died 4 more times in this dimension in the last 20 game min, the nearest 21, 30 and 47 blocks from them/u);
+    else assert.match(fitted, /Your last answer \{"skill":"recover_items"\} was not offered: see "Not listed" above\./u);
+  }
 });
 
 // The combined case below may shed its facts line: it is the stance, refusal and respawn at once; the test keeps its

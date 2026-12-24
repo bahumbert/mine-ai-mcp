@@ -647,6 +647,43 @@ test("a withheld dig's reason is on the options line at both shrink levels, befo
   assert.ok(withheld.view.hidden.includes(`${SHELTER_OPTION_LABEL}: ${reason}`));
 });
 
+// Spec D1: a hidden go-back trip is told under Not listed; a pick of it is answered with a pointer to that clause, not the reason twice.
+test("a hidden go back is told under Not listed, and a pick of it is asked again with a pointer to that clause", () => {
+  const tried = nightSituation({ noHome: true });
+  const reason = "already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time in the last 20 game minutes, the last 0.7 game min ago";
+  const hidden = { ...tried, view: { ...tried.view, notRecover: reason } };
+  const optionsLine = (situation: typeof tried, level: number): string => situationEventPart(situation).render(level).split("\n").find((line) => line.startsWith("- What you can do now"))!;
+  for (const level of [0, 1]) {
+    assert.ok(optionsLine(hidden, level).includes(` Not listed: go back for your things: ${reason}. Any other answer stops the running step at a safe place first.`), `level ${level}: ${optionsLine(hidden, level)}`);
+    assert.doesNotMatch(situationEventPart(tried).render(level), /Not listed/u);
+  }
+  const pickedTrip = { ...hidden, refused: { pick: '{"skill":"recover_items"}', reason: `go back for your things: ${reason}` } };
+  const askedAgain = optionsLine(pickedTrip, 0);
+  assert.ok(askedAgain.includes(' Your last answer {"skill":"recover_items"} was not offered: see "Not listed" above. Choose one of the options listed above.'), askedAgain);
+  assert.equal(askedAgain.split(reason).length - 1, 1, "the reason is printed once, under Not listed");
+  const pickedDig = { ...hidden, refused: { pick: SHELTER_FORM, reason: `${SHELTER_OPTION_LABEL}: no ground near here` } };
+  assert.ok(optionsLine(pickedDig, 0).includes(` Your last answer ${SHELTER_FORM} was not offered: ${SHELTER_OPTION_LABEL}: no ground near here. Choose one of the options listed above.`), "another hidden step keeps its reason");
+  // No hidden go back (no `notRecover`): a pick of the hidden step prints its reason, as before.
+  const pickedNothingLost = { ...tried, refused: { pick: '{"skill":"recover_items"}', reason: "go back for your things: you lost nothing" } };
+  assert.ok(optionsLine(pickedNothingLost, 0).includes(' Your last answer {"skill":"recover_items"} was not offered: go back for your things: you lost nothing. Choose one of the options listed above.'), "no Not listed clause: the reason is printed");
+});
+
+// The budget's room for a hidden go back (plan 2026-12-24-r64-words-and-measures T1): the trip deaths go before the facts line.
+test("a prompt over budget leaves the trip deaths out of the hidden go back's reason before it cuts the facts line", () => {
+  const tried = nightSituation({ noHome: true });
+  const notRecoverShort = "already tried from here with the same things; it is offered again when where you stand or what you carry changes";
+  const notRecover = `${notRecoverShort}; you died during or within 10 min after 1 of your 1 trip for lost things in the last 30 min`;
+  const part = situationEventPart({ ...tried, view: { ...tried.view, notRecover, notRecoverShort } });
+  const factsCut = situationEventPart({ ...tried, view: { ...tried.view, notRecover: notRecoverShort } }).render(1);
+  assert.equal(part.maxLevel, 2);
+  assert.ok(part.render(0).includes(` Not listed: go back for your things: ${notRecover}.`), part.render(0));
+  assert.equal(part.render(1), part.render(0).replace(notRecover, notRecoverShort), "level 1 changes the reason only");
+  assert.equal(part.render(2), factsCut);
+  assert.notEqual(part.render(2), part.render(1), "level 2 cuts the facts");
+  assert.equal(part.label?.(1), "situation-event: trip deaths left out of Not listed");
+  assert.equal(part.label?.(2), situationEventPart(tried).label?.(1), "level 2 is named as the facts cut");
+});
+
 test("worst situation keeps all four options for the budget ledger", () => {
   const options = situationWorst().view.options;
   assert.equal(options[0]?.form, '{"done":"carry on"}');
