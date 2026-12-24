@@ -108,7 +108,10 @@ function agreedHandOver(t: Trade, partner: string, progress: GiveProgress | unde
 /** Why my due give waits, in brackets; "it is handed over for you" when nothing holds it back. */
 function giveWait(partner: string, progress: GiveProgress | undefined): string {
   if (progress?.waits === "retake") return " (the hand-over was interrupted; it is tried again shortly)";
-  if (progress?.waits === "partner_away") return ` (the hand-over failed; it is tried again when ${partner} is within ${progress.nearWithin} blocks)`;
+  if (progress?.waits === "partner_away") {
+    const when = progress.nearWithin === null ? `once you see ${partner}` : `when ${partner} is within ${progress.nearWithin} blocks`;
+    return ` (the hand-over failed; it is tried again ${when})`;
+  }
   return " (it is handed over for you)";
 }
 

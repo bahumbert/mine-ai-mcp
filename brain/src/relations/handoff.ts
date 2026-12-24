@@ -1,10 +1,12 @@
-// The hand-off routines of a trade, as code (no work-tier call): give my side with `give_item`, or collect theirs from the ground.
+// The hand-off routines of a trade, as code (no work-tier call): give my side with `give_item` (walking to where the partner waits), wait for theirs, or collect it from the ground.
+import type { ActOutcome } from "../body.ts";
 import type { Clock } from "../conversation/socialise.ts";
 import { manhattan } from "../conversation/state.ts";
 import type { Position } from "../runtime-client.ts";
+import { holeWalkField } from "../shelter/resume.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { giveTo } from "../skills/give-item.ts";
-import { findPlayer } from "../skills/positions.ts";
+import { findPlayer, GO_TO_RANGE, navigateInput } from "../skills/positions.ts";
 import { timeoutSignal } from "../wall-timers.ts";
 import { carriedOf, holdsBack, sideText, spareFor } from "./items.ts";
 import { type ItemCount, MINUTE_MS } from "./types.ts";
@@ -43,14 +45,21 @@ export function describeHandoff(h: Handoff): string {
 }
 
 export interface HandoffEnd {
-  readonly outcome: "done" | "items_gone" | "not_taken" | "busy" | "failed" | "dropped";
+  readonly outcome: "done" | "items_gone" | "not_taken" | "busy" | "not_there" | "failed" | "dropped";
   readonly detail: string;
+  /** A walk to where the partner waits failed: what is true next is said with the detail. */
+  readonly walk?: true;
 }
 
+/** How a hand-off's routine ended: a step's result, a failed walk to where the partner waits, or nobody there. */
+export type HandoffResult = SkillResult | { readonly status: "not_there"; readonly detail: string } | { readonly status: "failed"; readonly detail: string; readonly walk: true; readonly reason?: never };
+
 /** The controller's reading of a hand-off's result: stopped is dropped (the trade stays due), items gone, not taken and a busy recipient are told apart by the result's reason. */
-export function handoffOutcome(result: SkillResult): HandoffEnd {
+export function handoffOutcome(result: HandoffResult): HandoffEnd {
+  if (result.status === "not_there") return { outcome: "not_there", detail: result.detail };
   if (result.status === "stopped") return { outcome: "dropped", detail: "stopped" };
   if (result.status === "done") return { outcome: "done", detail: result.detail };
+  if ("walk" in result) return { outcome: "failed", detail: result.detail, walk: true };
   if (result.reason === "items_gone" || result.reason === "not_taken") return { outcome: result.reason, detail: result.detail };
   if (result.reason === "recipient_busy") return { outcome: "busy", detail: result.detail };
   return { outcome: "failed", detail: result.detail };
@@ -108,6 +117,18 @@ export interface PartnerWitness {
   readonly log?: (line: string) => void;
   /** The clock the wait for its record runs on (monotonic unless a test moves it). */
   readonly clock: Clock;
+  /** For a partner words carry to: my give walks to where it waits. Absent (the chat mod), a partner out of sight is not walked to. */
+  readonly walk?: WalkToWaiter;
+}
+
+/** What my give needs to walk to a partner that waits where it said: only the giver walks (plan 2026-12-24-wild-trade Task 9). */
+export interface WalkToWaiter {
+  /** Where the partner waits: the spot its wait told, else the place of its trade lines; null when neither is held. */
+  readonly spot: () => Position | null;
+  /** Tells the partner I am on my way to it. */
+  readonly onMyWay: () => void;
+  /** Aborted when the trade ends: the walk stops. */
+  readonly closed: AbortSignal;
 }
 
 /** The count of an item the partner's record shows beyond my credit (0 when it holds no such trade). */
@@ -148,7 +169,49 @@ async function partnerShows(context: SkillContext, witness: PartnerWitness | und
   }
 }
 
-async function giveMySide(context: SkillContext, partner: string, items: readonly ItemCount[], credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<SkillResult> {
+const blockText = (at: Position): string => `${Math.floor(at.x)} ${Math.floor(at.z)}`;
+const sameBlock = (a: Position, b: Position): boolean => Math.floor(a.x) === Math.floor(b.x) && Math.floor(a.y) === Math.floor(b.y) && Math.floor(a.z) === Math.floor(b.z);
+
+/** One walk from `from` to `spot`, cancelled at once when the partner comes into view. */
+function walkTo(context: SkillContext, partner: string, from: Position, spot: Position, signal: AbortSignal): Promise<ActOutcome> {
+  return context.body.act("navigate", { ...navigateInput(spot, GO_TO_RANGE), ...holeWalkField(from, context.shelter?.()) }, `Walk to where ${partner} waits.`, {
+    signal,
+    // A status that cannot be read (a runtime restarting) cuts no walk.
+    interruptWhen: () => context.runtime.status().then((now) => findPlayer(now, partner)?.position != null, () => false),
+  });
+}
+
+/** How my give ends when a walk left the partner out of sight and it told no newer spot: a walk cut short drops the hand-off, one that failed fails the give, one that arrived found nobody. */
+function walkEnd(outcome: ActOutcome, partner: string, spot: Position): HandoffResult {
+  // A reflex that takes the body settles the walk cancelled: the give is taken again, no try counted.
+  if (outcome.preempted || outcome.status === "cancelled" || outcome.status === "refused") return { status: "stopped" };
+  // `partial`: the walk stopped short (a tool lost in a portal), so it says nothing of who is there.
+  if (outcome.status !== "succeeded") return { status: "failed", detail: `could not walk to where ${partner} said they are (${blockText(spot)}): ${outcome.error ?? `navigate ${outcome.status}`}`, walk: true };
+  return { status: "not_there", detail: `${partner} is not where they said (${blockText(spot)})` };
+}
+
+/**
+ * Walks to where the partner waits while it is out of sight, and on to a newer spot it told meanwhile. Null: the give
+ * goes on (the partner is in view, or no spot is held); else how the give ends.
+ */
+async function walkToWaiter(context: SkillContext, partner: string, walk: WalkToWaiter): Promise<HandoffResult | null> {
+  const signal = AbortSignal.any([context.signal, walk.closed]);
+  let last: { readonly spot: Position; readonly outcome: ActOutcome } | null = null;
+  for (;;) {
+    const here = await context.runtime.status();
+    const seen = findPlayer(here, partner);
+    if (context.signal.aborted) return { status: "stopped" };
+    if (walk.closed.aborted) return { status: "failed", detail: "the trade is over: nothing given" };
+    const spot = walk.spot();
+    if (seen?.position != null || spot === null) return null;
+    if (seen === undefined) return { status: "not_there", detail: `${partner} is not in the world now` };
+    if (last !== null && sameBlock(last.spot, spot)) return walkEnd(last.outcome, partner, spot);
+    walk.onMyWay();
+    last = { spot, outcome: await walkTo(context, partner, here.position, spot, signal) };
+  }
+}
+
+async function giveMySide(context: SkillContext, partner: string, items: readonly ItemCount[], credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<HandoffResult> {
   // Before a retake fetches or tosses: what the partner's record shows received since the last give ended is not given twice.
   const left = claimShown(items, witness, credit);
   if (left.length === 0) return { status: "done", detail: `gave ${sideText(items)} to ${partner} (their record shows it received)` };
@@ -159,6 +222,8 @@ async function giveMySide(context: SkillContext, partner: string, items: readonl
     if (context.signal.aborted) return { status: "stopped" };
     if (lacking !== null) return { status: "failed", detail: lacking, reason: "items_gone" };
   }
+  const walked = witness?.walk === undefined ? null : await walkToWaiter(context, partner, witness.walk);
+  if (walked !== null) return walked;
   const unconfirmed: ItemCount[] = [];
   let sure = true;
   for (const { item, count } of left) {
@@ -268,26 +333,49 @@ export interface AwaitOptions {
   readonly clock: Clock;
   /** The wait ends failed after this long on the clock, whatever else happens. */
   readonly maxMs: number;
-  /** Farther than this from the partner at a look, the wait walks up to them. */
+  /** Farther than this from the partner at a look, the wait walks up to them (not with `tellSpot`). */
   readonly openingDistance: number;
   /** True once when the giver said it cannot reach me where I stand (a partner of this brain): the wait walks to the giver, once. */
   readonly askedToCome?: () => boolean;
+  /** For a partner words carry to: the wait tells it where I stand and stays there, since only the giver walks. */
+  readonly tellSpot?: (at: Position) => void;
+  /** The ms left of the pay-back time once the giver said it is on its way, else null: the wait then lasts that long. */
+  readonly comingMs?: () => number | null;
+}
+
+const waitText = (ms: number): string => (Number.isInteger(ms / MINUTE_MS) ? `${ms / MINUTE_MS} min` : `${Math.round(ms / 1000)} s`);
+
+/** Tells the partner where I stand; false when the status could not be read (a runtime restarting): told at a later look. */
+async function tellWhereIStand(context: SkillContext, tellSpot: (at: Position) => void): Promise<boolean> {
+  const snapshot = await context.runtime.status().catch(() => null);
+  if (snapshot === null) return false;
+  tellSpot(snapshot.position);
+  return true;
 }
 
 /**
- * Waits near a partner who owes their side (they pay first, or I paid first): a look every second until the payment is
- * credited or the bound on the clock. Whenever the partner stands farther than the opening distance at a look, and
- * somewhere new, the wait walks up to them again (a failed walk is no end: the partner may come to hand over).
+ * Waits for a partner who owes their side (they pay first, or I paid first): a look every second until the payment is
+ * credited or the bound on the clock. A partner words carry to (`tellSpot`) is told where I stand, and I stay there.
+ * Any other partner is walked up to whenever it stands farther than the opening distance at a look, and somewhere new
+ * (a failed walk is no end: the partner may come to hand over).
  */
 export async function awaitTheirSide(context: SkillContext, partner: string, o: AwaitOptions): Promise<SkillResult> {
   const stopped: SkillResult = { status: "stopped" };
-  const deadline = o.clock.now() + o.maxMs;
+  const started = o.clock.now();
+  let deadline = started + o.maxMs;
+  let spotTold = false;
   let walkedTo: Position | null | undefined;
   while (o.stillAwaiting()) {
     if (context.signal.aborted) return stopped;
-    if (o.clock.now() >= deadline) return { status: "failed", detail: `${partner} did not give within ${Number.isInteger(o.maxMs / MINUTE_MS) ? `${o.maxMs / MINUTE_MS} min` : `${Math.round(o.maxMs / 1000)} s`}` };
-    if (o.askedToCome?.() === true) await runStep({ skill: "go_to_player", player: partner }, context);
-    walkedTo = await walkIfFarOrMoved(context, partner, o.openingDistance, walkedTo);
+    const comingMs = o.comingMs?.() ?? null;
+    if (comingMs !== null) deadline = Math.max(deadline, o.clock.now() + comingMs);
+    if (o.clock.now() >= deadline) return { status: "failed", detail: `${partner} did not give within ${waitText(deadline - started)}` };
+    if (o.tellSpot !== undefined && !spotTold) spotTold = await tellWhereIStand(context, o.tellSpot);
+    if (o.askedToCome?.() === true) {
+      await runStep({ skill: "go_to_player", player: partner }, context);
+      spotTold = false; // it moved: the new spot is told at the next look
+    }
+    if (o.tellSpot === undefined) walkedTo = await walkIfFarOrMoved(context, partner, o.openingDistance, walkedTo);
     if (!context.signal.aborted) await o.clock.sleep(AWAIT_POLL_MS, context.signal);
   }
   if (context.signal.aborted) return stopped;
@@ -308,6 +396,6 @@ async function walkIfFarOrMoved(context: SkillContext, partner: string, openingD
 }
 
 /** Runs one hand-off: a hand-over for each entry of my side (`credit` hears what the partner took), or `pick_up_items` around me for each entry of theirs. */
-export function runHandoff(context: SkillContext, h: Exclude<Handoff, { kind: "await" }>, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<SkillResult> {
+export function runHandoff(context: SkillContext, h: Exclude<Handoff, { kind: "await" }>, credit?: TakenCredit, back?: GetBack, witness?: PartnerWitness): Promise<HandoffResult> {
   return h.kind === "give" ? giveMySide(context, h.partner, h.items, credit, back, witness) : collectTheirSide(context, h.items);
 }

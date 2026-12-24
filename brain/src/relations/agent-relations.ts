@@ -375,24 +375,43 @@ export class AgentRelations {
     }
     if (end.outcome === "dropped") this.trades.handoffDropped(h.tradeId);
     else await this.trades.handoffEnded(h.tradeId, end.outcome, end.detail);
-    return end;
+    if (h.kind !== "give" || (end.walk !== true && end.outcome !== "not_there")) return end;
+    const said = end.detail.endsWith(".") ? end.detail : `${end.detail}.`;
+    return { outcome: end.outcome, detail: `${said} ${this.afterWalk(h.tradeId, h.partner, end.outcome === "not_there")}` };
   }
 
-  /** What a give to a character of this brain may ask of the partner: its own record of the trade, and a call to come down; undefined for a player. */
+  /** What is true next after a walk to a waiting partner failed or found nobody, once the controller counted it. */
+  private afterWalk(tradeId: string, partner: string, nobody: boolean): string {
+    const closed = this.trades.closedAs(tradeId);
+    if (closed !== null) return `The trade is over (${closed}): nothing more to do for it.`;
+    if (this.trades.leftToGive(tradeId) === null) return "Your side is given: nothing more to hand over.";
+    return `The trade stays: your give is tried again by itself${nobody ? ` once you see ${partner}` : ""}.`;
+  }
+
+  /** The board, when the hand-over with `partner` is a meeting by walk: a character of this brain that words carry to (only the giver walks, to where the other waits). */
+  private meetingBoard(partner: string): TradeBoard | undefined {
+    return this.trades.walksTo(partner) ? this.deps.board : undefined;
+  }
+
+  /** What a give to a character of this brain may ask of the partner: its own record of the trade, a call to come down, and where it waits; undefined for a player. */
   private witnessOf(h: Exclude<Handoff, { kind: "await" }>): PartnerWitness | undefined {
     const { board, persona, clock = monotonicClock } = this.deps;
     if (h.kind !== "give" || board?.isLocal(h.partner) !== true) return undefined;
-    return { unclaimed: () => this.trades.unclaimedByPartner(h.tradeId), cannotReach: () => board.cannotReach(h.tradeId, persona.username, h.partner), clock, log: this.deps.log };
+    const meeting = this.meetingBoard(h.partner);
+    const walk = meeting === undefined ? undefined : { spot: () => this.trades.waitSpot(h.tradeId), onMyWay: () => meeting.onMyWay(h.tradeId, persona.username, h.partner), closed: this.trades.closing(h.tradeId) };
+    return { unclaimed: () => this.trades.unclaimedByPartner(h.tradeId), cannotReach: () => board.cannotReach(h.tradeId, persona.username, h.partner), clock, log: this.deps.log, ...(walk !== undefined && { walk }) };
   }
 
   /** The wait for their side: it ends when their payment is credited, at the bound, or when stopped; it never counts as a give. */
   private async awaitPayment(tradeId: string, partner: string, context: SkillContext): Promise<HandoffEnd> {
     const { persona, clock = monotonicClock } = this.deps;
+    const meeting = this.meetingBoard(partner);
     let end: HandoffEnd;
     try {
       end = handoffOutcome(await awaitTheirSide(context, partner, {
         stillAwaiting: () => this.trades.awaits(tradeId), endedAs: () => this.trades.awaitOver(tradeId), clock, maxMs: Math.min(persona.settings.relations.startMinutes * 60_000, this.trades.payBackLeftMs(tradeId)), openingDistance: persona.settings.conversation.openingDistance,
         askedToCome: () => this.trades.askedToCome(tradeId),
+        ...(meeting !== undefined && { tellSpot: (at: Position) => meeting.waitsAt(tradeId, persona.username, partner, at), comingMs: () => this.trades.comingLeftMs(tradeId) }),
       }));
     } catch (error) {
       if (error instanceof BodyDown) throw error;

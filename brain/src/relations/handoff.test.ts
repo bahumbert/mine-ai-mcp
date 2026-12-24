@@ -5,12 +5,13 @@ import { Body } from "../body.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import type { Clock } from "../conversation/socialise.ts";
-import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { AgentRelations } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
 import type { OwedItem } from "./items.ts";
-import type { ItemCount } from "./types.ts";
-import { awaitTheirSide, describeHandoff, handoffKey, handoffOutcome, PICK_BACK_RADIUS, runHandoff, UNCONFIRMED_WAIT_MS, type AwaitOptions } from "./handoff.ts";
+import type { ItemCount, RelationEvent, TradeEvent } from "./types.ts";
+import { awaitTheirSide, describeHandoff, handoffKey, handoffOutcome, PICK_BACK_RADIUS, runHandoff, UNCONFIRMED_WAIT_MS, type AwaitOptions, type Handoff } from "./handoff.ts";
+import type { Position } from "../runtime-client.ts";
 
 function contextFor(runtime: FakeRuntime): SkillContext {
   return { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal };
@@ -677,7 +678,7 @@ function tossNobodySawTaken() {
   runtime.failureResults.pick_up_items = { pickup: { observed: 0, sightings: [] } };
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, inventory: [{ name: "crafting_table", count: 1 }], players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
   runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "crafting_table", dropped: 1 }], recipient: { collected: false, collectedCount: 0, settled: true } });
-  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [] });
+  board.join("Theo", { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, waitsAt: async () => undefined, onItsWay: async () => undefined, receivedFor: () => [] });
   board.post({ id: "t1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 1 }], get: table, first: "them", postedAt: 0 });
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [],
@@ -698,4 +699,391 @@ test("the wait for a partner's record after an unseen toss ends at UNCONFIRMED_W
   assert.equal(ended.outcome, "not_taken", ended.detail);
   const waited = clock.now() - startedAt;
   assert.ok(waited >= UNCONFIRMED_WAIT_MS && waited < UNCONFIRMED_WAIT_MS + 1_000, `ended after ${waited} ms of clock, not ${UNCONFIRMED_WAIT_MS} ms`);
+});
+
+// Task 9 (plan 2026-12-24-wild-trade): only the giver walks, to where the other waits. Two characters of one brain on one board.
+
+/** Blocks within which the two see each other in these tests (they stand on one line). */
+const VIEW = 64;
+const WALK_MAX_MS = 20 * MIN;
+const spotAt = (x: number): Position => ({ x, y: 64, z: 0 });
+
+/** A runtime whose pending calls are looked at once a second of `clock`, so a call `durations` polls long takes that many seconds. */
+class SlowRuntime extends FakeRuntime {
+  /** A reflex takes the body: the next pending call settles cancelled, as the runtime answers a preempted action. */
+  reflex = false;
+  constructor(private readonly clock: FakeClock) { super(); }
+  override async wait(actionId: string) {
+    await this.clock.sleep(1_000);
+    if (this.reflex) { this.reflex = false; await this.cancel(actionId); }
+    return super.wait(actionId);
+  }
+}
+
+interface Walker {
+  readonly name: string;
+  readonly runtime: SlowRuntime;
+  readonly relations: AgentRelations;
+  readonly handoffs: Handoff[];
+  readonly journal: (TradeEvent | RelationEvent)[];
+}
+
+interface Pair {
+  /** Gives first, so it walks. */
+  readonly ayla: Walker;
+  /** Is paid first: it waits. */
+  readonly theo: Walker;
+  /** Moves a character there; each sees the other within {@link VIEW}. */
+  move(who: Walker, x: number): void;
+}
+
+const tossesOf = (w: Walker) => w.runtime.submitted.filter((call) => call.tool === "drop_item");
+const walkedTo = (w: Walker): number[] => w.runtime.submitted.filter((call) => call.tool === "navigate").map((call) => Number(call.input.x));
+const tradeOf = (w: Walker) => w.relations.book.records().flatMap((r) => r.trades).at(-1)!;
+const contextOf = (w: Walker, signal = new AbortController().signal): SkillContext => ({ runtime: w.runtime, body: new Body(w.runtime, () => undefined), signal });
+const run = (w: Walker, kind: Handoff["kind"], signal?: AbortSignal) => w.relations.runHandoff(w.handoffs.findLast((h) => h.kind === kind)!, contextOf(w, signal));
+const look = (w: Walker) => w.relations.trades.tick(w.runtime.snapshot, new Set(), new AbortController().signal);
+
+/**
+ * Ayla at 0 owes Theo 5 bread and gets 5 iron ingots; Theo stands at 300. `told`: the place Theo's trade line gave
+ * Ayla (null: none). `localized`: the server has the chat mod.
+ */
+async function agreedPair(clock: FakeClock, o: { readonly told?: number | null; readonly localized?: boolean } = {}): Promise<Pair> {
+  const board = new TradeBoard();
+  const told = o.told === undefined ? 300 : o.told;
+  const make = (name: string, inventory: { name: string; count: number }[], toldOf: () => Position | null): Walker => {
+    const runtime = new SlowRuntime(clock);
+    runtime.walkOnNavigate = true;
+    runtime.snapshot = { ...runtime.snapshot, inventory };
+    const handoffs: Handoff[] = [];
+    const journal: (TradeEvent | RelationEvent)[] = [];
+    const relations = new AgentRelations({
+      persona: testPersona({ username: name }), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: (h) => handoffs.push(h),
+      isAgent: () => true, lacks: () => [], journal: (e) => journal.push(e), log: () => undefined, board, hearingRange: 32,
+      localized: o.localized === true, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, told: toldOf,
+    });
+    return { name, runtime, relations, handoffs, journal };
+  };
+  const ayla = make("Ayla", [{ name: "bread", count: 5 }], () => (told === null ? null : spotAt(told)));
+  const theo = make("Theo", [{ name: "iron_ingot", count: 5 }], () => spotAt(0));
+  const see = (who: Walker, other: Walker, at: Position, otherAt: Position): void => {
+    who.runtime.snapshot = { ...who.runtime.snapshot, players: [{ username: other.name, position: Math.abs(at.x - otherAt.x) <= VIEW ? otherAt : null }] };
+  };
+  const sync = (aylaAt = ayla.runtime.snapshot.position, theoAt = theo.runtime.snapshot.position): void => {
+    see(ayla, theo, aylaAt, theoAt);
+    see(theo, ayla, theoAt, aylaAt);
+  };
+  const move = (who: Walker, x: number): void => {
+    who.runtime.snapshot = { ...who.runtime.snapshot, position: spotAt(x) };
+    sync();
+  };
+  // A finished walk shows the players around where it ends.
+  ayla.runtime.succeedEffects.navigate = (input) => sync(spotAt(Number(input.x)), undefined);
+  theo.runtime.succeedEffects.navigate = (input) => sync(undefined, spotAt(Number(input.x)));
+  move(theo, 300);
+  // The toss Theo takes: the items change bags.
+  ayla.runtime.dropOutcomes.push({ ...tossed("bread", 5, 5), effect: () => { ayla.runtime.addItem("bread", -5); theo.runtime.addItem("bread", 5); } });
+  const bread = [{ item: "bread", count: 5 }];
+  const iron = [{ item: "iron_ingot", count: 5 }];
+  await theo.relations.trades.onDecision({ action: "propose", give: iron, get: bread, first: "them" }, "Ayla", theo.runtime.snapshot);
+  await ayla.relations.trades.onDecision({ action: "accept", give: bread, get: iron, first: "me" }, "Theo", ayla.runtime.snapshot);
+  await theo.relations.trades.settled();
+  await look(theo);
+  return { ayla, theo, move };
+}
+
+/** A promise watched: `over()` says whether it settled. */
+function watched<T>(promise: Promise<T>) {
+  let over = false;
+  return { promise: promise.finally(() => { over = true; }), over: () => over };
+}
+
+test("T9: 300 apart, only the giver walks and hands over, and the waiter waits past its 3 minutes for a 4-minute walk, with no 'nobody has given yet' line", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.durations.navigate = 240;
+  const waiting = watched(run(t.theo, "await"));
+  await clock.advance(2_000);
+  const giving = run(t.ayla, "give");
+  await clock.advance(200_000);
+  await look(t.theo);
+  assert.equal(waiting.over(), false, "3 minutes are over: the wait goes on");
+  assert.doesNotMatch(t.theo.relations.trades.block(["Ayla"], []), /Nobody has given yet/u);
+  assert.equal((await clock.settle(giving, WALK_MAX_MS)).outcome, "done");
+  assert.equal(walkedTo(t.ayla)[0], 300);
+  assert.equal(tossesOf(t.ayla).length, 1);
+  await look(t.theo);
+  assert.equal((await clock.settle(waiting.promise, 5_000)).outcome, "done");
+  assert.deepEqual(walkedTo(t.theo), [], "the waiter never walked");
+});
+
+test("T9: a wait that begins while the giver is already walking: the giver goes on to the new spot", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock, { told: 150 });
+  t.ayla.runtime.durations.navigate = 30;
+  const giving = run(t.ayla, "give");
+  await clock.advance(5_000);
+  const stop = new AbortController();
+  const waiting = run(t.theo, "await", stop.signal);
+  const given = await clock.settle(giving, WALK_MAX_MS);
+  assert.equal(given.outcome, "done", given.detail);
+  assert.deepEqual(walkedTo(t.ayla).slice(0, 2), [150, 300]);
+  stop.abort();
+  await clock.settle(waiting, 5_000);
+});
+
+test("T9: the trade cancelled mid-walk aborts the walk, and nothing is tossed", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.durations.navigate = 100;
+  const giving = run(t.ayla, "give");
+  await clock.advance(10_000);
+  await t.theo.relations.trades.onDecision({ action: "cancel", give: [], get: [], first: "me" }, "Ayla", t.theo.runtime.snapshot);
+  const ended = await clock.settle(giving, 5_000);
+  assert.equal(ended.outcome, "failed");
+  assert.equal(ended.detail, "the trade is over: nothing given");
+  assert.equal(t.ayla.runtime.cancelled.length, 1, "the walk was cancelled");
+  assert.equal(tossesOf(t.ayla).length, 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("T9 next action: a walk that outlasts the pay-back time ends both routines, and neither bot has a hand-off left", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.durations.navigate = 900; // 15 minutes of walk, past the 10 to pay back
+  const waiting = run(t.theo, "await");
+  await clock.advance(2_000);
+  const giving = run(t.ayla, "give");
+  await clock.advance(10 * MIN);
+  await look(t.ayla);
+  const ended = await clock.settle(giving, 5_000);
+  assert.equal(ended.detail, "the trade is over: nothing given");
+  await look(t.theo);
+  assert.equal((await clock.settle(waiting, 5_000)).outcome, "failed");
+  const taken = [t.ayla.handoffs.length, t.theo.handoffs.length];
+  await clock.advance(31_000);
+  await look(t.ayla);
+  await look(t.theo);
+  assert.deepEqual([t.ayla.handoffs.length, t.theo.handoffs.length], taken);
+  assert.equal(t.ayla.relations.trades.busy() || t.theo.relations.trades.busy(), false);
+});
+
+test("T9: nobody where the partner said, nothing given by either: the trade ends cancelled on both sides, with no score", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.move(t.theo, 600);
+  const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.equal(ended.outcome, "not_there", ended.detail);
+  assert.equal(ended.detail, "Theo is not where they said (300 0). The trade is over (cancelled): nothing more to do for it.");
+  await t.theo.relations.trades.settled();
+  assert.equal(tradeOf(t.ayla).state, "cancelled");
+  assert.equal(tradeOf(t.theo).state, "cancelled");
+  assert.deepEqual([...t.ayla.journal, ...t.theo.journal].filter((e) => e.kind !== "trade"), [], "no score");
+  assert.equal(tossesOf(t.ayla).length, 0);
+  // Next action: the same two agree a new trade, and its give is taken and made.
+  t.move(t.theo, 310); // beside the giver, which now stands at the empty place
+  const [bread, iron] = [[{ item: "bread", count: 5 }], [{ item: "iron_ingot", count: 5 }]];
+  await t.theo.relations.trades.onDecision({ action: "propose", give: iron, get: bread, first: "them" }, "Ayla", t.theo.runtime.snapshot);
+  await t.ayla.relations.trades.onDecision({ action: "accept", give: bread, get: iron, first: "me" }, "Theo", t.ayla.runtime.snapshot);
+  await t.theo.relations.trades.settled();
+  const next = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.equal(next.outcome, "done", next.detail);
+});
+
+test("T9: a partner that left the game is not walked to: the trade ends cancelled with nothing given", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.snapshot = { ...t.ayla.runtime.snapshot, players: [] };
+  const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.equal(ended.outcome, "not_there", ended.detail);
+  assert.equal(ended.detail, "Theo is not in the world now. The trade is over (cancelled): nothing more to do for it.");
+  assert.deepEqual(walkedTo(t.ayla), []);
+  assert.equal(tradeOf(t.ayla).state, "cancelled");
+});
+
+test("T9: a partner that comes into view mid-walk is gone to and given to", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.durations.navigate = 100;
+  const giving = run(t.ayla, "give");
+  await clock.advance(10_000);
+  t.move(t.theo, 30);
+  const given = await clock.settle(giving, WALK_MAX_MS);
+  assert.equal(given.outcome, "done", given.detail);
+  assert.deepEqual(walkedTo(t.ayla), [300, 30]);
+  assert.equal(t.ayla.runtime.cancelled.length, 1, "the walk to the old spot stopped at once");
+});
+
+for (const [how, cut] of [
+  ["a night interrupt", (_t: Pair, stop: AbortController) => stop.abort()],
+  ["a reflex taking the body", (t: Pair) => { t.ayla.runtime.reflex = true; }],
+] as const) {
+  test(`T9 next action: ${how} during the walk drops the hand-off, which is taken again and gives`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock);
+    t.ayla.runtime.durations.navigate = 100;
+    const stop = new AbortController();
+    const giving = run(t.ayla, "give", stop.signal);
+    await clock.advance(10_000);
+    cut(t, stop);
+    assert.equal((await clock.settle(giving, 5_000)).outcome, "dropped");
+    assert.equal(tradeOf(t.ayla).state, "agreed");
+    await clock.advance(31_000);
+    await look(t.ayla);
+    assert.equal(t.ayla.handoffs.filter((h) => h.kind === "give").length, 2, "taken again");
+    const given = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+    assert.equal(given.outcome, "done", given.detail);
+    assert.equal(tossesOf(t.ayla).length, 1);
+  });
+}
+
+// `partial`: the walk stopped short, so it did not arrive either.
+for (const [how, navigate] of [
+  ["the pathfinder cannot make", { error: "[NAVIGATION_STOPPED] no path" }],
+  ["that stopped part way", { error: "[TOOL_TIER_LOST] the pickaxe broke in a portal", status: "partial" }],
+] as const) {
+  test(`T9: a walk ${how} fails the give with where it was going; the trade stays due`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock);
+    t.ayla.runtime.failNext.navigate = navigate;
+    t.ayla.runtime.walkOnNavigate = false;
+    t.ayla.runtime.succeedEffects.navigate = undefined;
+    const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+    assert.equal(ended.outcome, "failed", ended.detail);
+    assert.equal(ended.detail, `could not walk to where Theo said they are (300 0): ${navigate.error}. The trade stays: your give is tried again by itself.`);
+    assert.equal(tradeOf(t.ayla).state, "agreed");
+    assert.equal(tossesOf(t.ayla).length, 0);
+  });
+}
+
+const givesTaken = (w: Walker): number => w.handoffs.filter((h) => h.kind === "give").length;
+
+for (const [where, x] of [["in view at 40", 40], ["out of view at 300", 300]] as const) {
+  test(`T9: one failed walk, the partner ${where}: the give is taken again after the retake wait`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const t = await agreedPair(clock);
+    t.move(t.theo, x);
+    t.ayla.runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] no path" };
+    assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "failed");
+    await look(t.ayla);
+    assert.equal(givesTaken(t.ayla), 1, "not at once");
+    await clock.advance(31_000);
+    await look(t.ayla);
+    assert.equal(givesTaken(t.ayla), 2);
+  });
+}
+
+test("T9: a second failed walk ends the trade, and its text says so", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.failures.navigate = "[NAVIGATION_STOPPED] no path";
+  await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  await clock.advance(31_000);
+  await look(t.ayla);
+  const second = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.match(second.detail, /no path\. The trade is over \(broken\): nothing more to do for it\.$/u);
+  assert.equal(tradeOf(t.ayla).state, "broken");
+});
+
+test("T9: nobody there after part of my give was taken: the trade stays, said with when the give is tried again", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.move(t.theo, 600);
+  await t.ayla.relations.trades.tookInHandoff(tradeOf(t.ayla).id, [{ item: "bread", count: 2 }]);
+  const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.equal(ended.detail, "Theo is not where they said (300 0). The trade stays: your give is tried again by itself once you see Theo.");
+});
+
+test("T9: a walk the runtime refuses drops the hand-off, and the give is taken again", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  await clock.advance(1_000); // the queued relation notes are submitted first
+  t.ayla.runtime.refuseNext = { state: "refused", code: "NOT_CONNECTED", error: "offline", activeActionId: null, unretrievedActionId: null };
+  assert.equal((await clock.settle(run(t.ayla, "give"), WALK_MAX_MS)).outcome, "dropped");
+  await clock.advance(31_000);
+  await look(t.ayla);
+  assert.equal(givesTaken(t.ayla), 2);
+});
+
+test("T9: a waiter set aside and resumed while the giver walks still waits past its 3 minutes", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock);
+  t.ayla.runtime.durations.navigate = 250; // the walk there, then the toss's own approach: 500 s of the 10 min
+  const stop = new AbortController();
+  const first = run(t.theo, "await", stop.signal);
+  await clock.advance(2_000);
+  const giving = run(t.ayla, "give");
+  await clock.advance(10_000);
+  stop.abort();
+  assert.equal((await clock.settle(first, 5_000)).outcome, "dropped");
+  t.theo.relations.trades.reconcileHandoffs(new Set()); // the agent's look: the wait is off its stack, so it is set aside
+  const again = watched(run(t.theo, "await"));
+  await clock.advance(200_000);
+  assert.equal(again.over(), false);
+  assert.equal((await clock.settle(giving, WALK_MAX_MS)).outcome, "done");
+  await look(t.theo);
+  const last = await clock.settle(again.promise, 5_000);
+  assert.equal(last.outcome, "done", last.detail);
+});
+
+test("T9: no place held for an unseen partner: no walk, the give fails as before", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const t = await agreedPair(clock, { told: null });
+  const ended = await clock.settle(run(t.ayla, "give"), WALK_MAX_MS);
+  assert.equal(ended.outcome, "failed");
+  assert.match(ended.detail, /^cannot see Theo/u);
+  assert.deepEqual(walkedTo(t.ayla), []);
+});
+
+test("T9: with the chat mod the giver does not walk to a told place, and the waiter walks up to the partner as before", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const far = await agreedPair(clock, { localized: true });
+  const ended = await clock.settle(run(far.ayla, "give"), WALK_MAX_MS);
+  assert.match(ended.detail, /^cannot see Theo/u);
+  assert.deepEqual(walkedTo(far.ayla), []);
+  const near = await agreedPair(clock, { localized: true });
+  near.move(near.theo, 40);
+  const stop = new AbortController();
+  const waiting = run(near.theo, "await", stop.signal);
+  await clock.advance(5_000);
+  stop.abort();
+  await clock.settle(waiting, 5_000);
+  assert.deepEqual(walkedTo(near.theo), [0]);
+});
+
+test("T9: a wait that tells its spot walks nowhere on its own, and tells the new spot after walking to a giver that cannot reach it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: spotAt(40) }] };
+  const spots: number[] = [];
+  let looks = 0;
+  const w = waiting(runtime, 6, { tellSpot: (at) => spots.push(at.x), askedToCome: () => (looks += 1) === 3 });
+  assert.equal((await w.run()).status, "done");
+  assert.equal(navigates(runtime), 1, "the one walk it was asked for");
+  assert.deepEqual(spots, [0, 40]);
+});
+
+test("T9: a giver on its way moves the end of the wait to the pay-back time left", async () => {
+  const runtime = new FakeRuntime();
+  near(runtime);
+  let looks = 0;
+  const w: ReturnType<typeof waiting> = waiting(runtime, null, { comingMs: () => (++looks < 60 ? null : 8 * MIN - w.now()) });
+  assert.deepEqual(await w.run(), { status: "failed", detail: "Theo did not give within 8 min" });
+  assert.equal(w.now(), 8 * MIN);
 });

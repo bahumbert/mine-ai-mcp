@@ -129,8 +129,8 @@ export interface Relation {
 export interface GiveProgress {
   readonly given: readonly ItemCount[];
   readonly waits: "partner_away" | "retake" | null;
-  /** The opening distance a failed give waits for (`persona.settings.conversation.openingDistance`). */
-  readonly nearWithin: number;
+  /** The opening distance a failed give waits for (`persona.settings.conversation.openingDistance`); null: the give walks to them, so seeing them is enough. */
+  readonly nearWithin: number | null;
 }
 
 /** Trade times are set in minutes. */

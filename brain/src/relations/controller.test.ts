@@ -1715,7 +1715,7 @@ test("T3: a partner who paid part before my give is still waited for, for the re
 
 // Task 3b (plan 2026-12-24-wild-trade): a bot of the other-agents list in view is traded with at any distance; a player and an
 // unseen agent keep the reach. The one switch is `anyDistance` (the relations' rule: an agent, unless the chat is localized).
-const boardPeer: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {} };
+const boardPeer: BoardPeer = { offerAccepted: async () => {}, offerDeclined: async () => {}, partnerEnded: async () => {}, receivedFor: () => null, cannotReach: async () => {}, waitsAt: async () => {}, onItsWay: async () => {} };
 const at = (x: number): Position => ({ x, y: 64, z: 0 });
 
 /** Theo as a bot of this brain on the board, with his offer to me: his iron for my bread; `first` is the order of his offer. */
@@ -1786,6 +1786,113 @@ test("3b next action: the side that waits for a partner who left view closes the
   assert.equal(theirTrade(h).state, "cancelled");
   assert.equal(h.c.awaits(tradeId), false);
   assert.notEqual(h.c.awaitOver(tradeId), null);
+});
+
+// Task 9 (plan 2026-12-24-wild-trade): what the controller keeps of a walk to the waiting partner.
+
+/** An agreed trade with Theo of the board, I give second (`them`) or first (`me`); Theo's end messages are kept in `told`. */
+async function agreedWithTheo(first: "me" | "them") {
+  const board = new TradeBoard();
+  const told: string[] = [];
+  board.join("Theo", { ...boardPeer, partnerEnded: async (_id, _by, why) => void told.push(why) });
+  board.post({ id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: ingots(5), get: bread(5), first: first === "me" ? "them" : "me", postedAt: 1 });
+  const h = harness({ board, anyDistance: () => true });
+  await h.c.onDecision(decision({ first }), "Theo", snapshot({ theo: null }));
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  return { h, board, told, id: theirTrade(h).id };
+}
+/** The wall time is `now` plus an offset, so moving `now` moves both clocks together. */
+const pass = (h: Harness, ms: number): void => { h.state.now += ms; };
+const idleLine = (h: Harness): boolean => /Nobody has given yet/u.test(h.c.block(["Theo"], []));
+
+test("T9: a waiter told the giver is on its way has the pay-back time and no 'nobody has given yet' line", async () => {
+  const { h, board, id } = await agreedWithTheo("them");
+  assert.equal(h.c.comingLeftMs(id), null);
+  pass(h, 4 * MIN);
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(idleLine(h), true, "nobody on the way: the line is there");
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  assert.equal(idleLine(h), false);
+  assert.equal(h.c.comingLeftMs(id), 6 * MIN);
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(idleLine(h), false, "a later tick does not bring it back");
+});
+
+test("T9: a wait that ended is taken again when the giver says it comes; one on the stack is not taken twice", async () => {
+  const { h, board, id } = await agreedWithTheo("them");
+  assert.equal(h.awaits.length, 1);
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(h.awaits.length, 1, "still on the stack");
+  h.c.awaitEnded(id, "failed");
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(h.awaits.length, 1, "a wait that ended is not taken again by itself");
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(h.awaits.length, 2);
+});
+
+test("T9: the spot a partner told is where the walk goes; another bot's word and a trade not mine are ignored", async () => {
+  const { h, board, id } = await agreedWithTheo("me");
+  assert.equal(h.c.waitSpot(id), null);
+  await h.c.waitsAt(id, "Bruno", at(99));
+  await h.c.onItsWay(id, "Bruno");
+  assert.equal(h.c.waitSpot(id), null);
+  assert.equal(h.c.comingLeftMs(id), null);
+  await h.c.waitsAt("no-such-trade", "Theo", at(99));
+  board.waitsAt(id, "Theo", "Ayla", at(150));
+  await h.c.settled();
+  assert.deepEqual(h.c.waitSpot(id), at(150));
+  assert.equal(h.c.waitSpot("no-such-trade"), null);
+});
+
+test("T9: nobody there after I was paid: the trade stays, no try is counted, and the give waits to see them again", async () => {
+  const { h, told, id } = await agreedWithTheo("them");
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  await h.c.tick(snapshot({ theo: at(2), inventory: [{ name: "bread", count: 10 }, { name: "iron_ingot", count: 5 }] }), new Set(), signal);
+  assert.equal(theirTrade(h).state, "they_gave");
+  assert.equal(h.handoffs.length, 1);
+  const paid = [{ name: "bread", count: 10 }, { name: "iron_ingot", count: 5 }];
+  await h.c.waitsAt(id, "Theo", at(300));
+  await h.c.handoffEnded(id, "failed", "could not walk to where Theo said they are (300 0)");
+  for (let turn = 0; turn < 3; turn += 1) await h.c.handoffEnded(id, "not_there", "Theo is not where they said (300 0)");
+  assert.equal(theirTrade(h).state, "they_gave", "not cancelled, not broken after three times");
+  pass(h, MIN);
+  await h.c.tick(snapshot({ theo: null, inventory: paid }), new Set(), signal);
+  assert.equal(h.handoffs.length, 1, "no walk to the place found empty, though an earlier walk there had failed");
+  assert.match(h.c.block(["Theo"], []), /it is tried again once you see Theo\)/u, "no distance is promised: a walking give is tried as soon as they are seen");
+  await h.c.tick(snapshot({ theo: at(40), inventory: paid }), new Set(), signal);
+  assert.equal(h.handoffs.length, 2, "taken again once seen, farther than the opening distance");
+  assert.deepEqual(told, []);
+});
+
+test("T9: nobody there after part of my side was taken: the trade stays", async () => {
+  const { h, told, id } = await agreedWithTheo("me");
+  await h.c.tookInHandoff(id, [{ item: "bread", count: 2 }]);
+  await h.c.handoffEnded(id, "not_there", "Theo is not where they said (300 0)");
+  assert.equal(theirTrade(h).state, "agreed");
+  assert.deepEqual(told, []);
+});
+
+test("T9 next action: at the pay-back time no hand-off is left on a waiter whose giver never arrived, and its walk signal is aborted", async () => {
+  const { h, board, id } = await agreedWithTheo("them");
+  board.onMyWay(id, "Theo", "Ayla");
+  await h.c.settled();
+  const closed = h.c.closing(id);
+  assert.equal(closed.aborted, false);
+  pass(h, 11 * MIN);
+  await h.c.tick(snapshot({ theo: null }), new Set(), signal);
+  assert.equal(theirTrade(h).state, "cancelled");
+  assert.equal(closed.aborted, true);
+  assert.equal(h.c.closing(id).aborted, true, "asked after the end too");
+  assert.equal(h.c.awaits(id), false);
+  assert.equal(h.c.comingLeftMs(id), null);
+  const gives = h.handoffs.length;
+  await h.c.tick(snapshot({ theo: at(2) }), new Set(), signal);
+  assert.equal(h.handoffs.length, gives);
 });
 
 // B1 (plan 2026-11-01-trading-tickets-2-6): a board accept with no baseline is claimed at the next tick.

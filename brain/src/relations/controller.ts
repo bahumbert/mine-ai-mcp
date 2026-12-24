@@ -68,14 +68,14 @@ export class TradeController implements BoardPeer {
     this.peer = boardPeerHandlers({
       self: deps.self, wallNow: deps.wallNow, log: deps.log,
       find: (id) => this.find(id), tracked: (step) => this.tracked(step), record: (t, event) => this.record(t, event), startAgreed: (t, partner) => startAgreed(this.host, t, partner, this.clocks()),
-      waiting: (id) => this.queue.awaiting.has(id), comeTo: (id) => void this.cameDown.add(id),
+      waiting: (id) => this.queue.awaiting.has(id), comeTo: (id) => void this.cameDown.add(id), keepSpot: (id, at) => this.queue.keepSpot(id, at), holdWait: (id) => this.queue.giverComing(id),
     });
     this.shown = new PartnerRecord({ book: deps.book, board: deps.board, gives: this.gives, log: deps.log, find: (id) => this.find(id), givePending: (id) => this.queue.givePending(id) || this.running_.has(id), heldWindow: () => this.heldWindow(), giveIfCovered: (t, partner) => giveIfCovered(this.host, t, partner) });
     this.host = {
       outsideGiveTarget: (partner, item, due) => this.outsideGiveTarget(partner, item, due),
       deps, gives: this.gives, queue: this.queue, ledgers: this.ledgers, shown: this.shown, startAtNextTick: this.startAtNextTick, nobodyGave: this.nobodyGave,
       partners: () => this.partners, position: () => this.position, previous: () => this.previous, find: (id) => this.find(id), heldWindow: () => this.heldWindow(),
-      carriedNow: (snapshot) => this.carriedNow(snapshot), forgetSeen: () => this.forgetSeen(), partnerNear: (trade, at) => this.partnerNear(trade, at),
+      carriedNow: (snapshot) => this.carriedNow(snapshot), forgetSeen: () => this.forgetSeen(), partnerNear: (trade, at) => this.retakeReady(trade, at),
       record: (trade, ...events) => this.record(trade, ...events), recordStep: (trade, event, note) => this.recordStep(trade, event, note), tellEnd: (trade, why) => this.tellEnd(trade, why),
     };
     deps.board?.join(deps.self, this);
@@ -86,6 +86,23 @@ export class TradeController implements BoardPeer {
   partnerEnded(tradeId: string, by: string, why: TradeEndWhy): Promise<void> { return this.peer.partnerEnded(tradeId, by, why); }
   receivedFor(tradeId: string): readonly ItemCount[] | null { return this.peer.receivedFor(tradeId); }
   cannotReach(tradeId: string, by: string): Promise<void> { return this.peer.cannotReach(tradeId, by); }
+  waitsAt(tradeId: string, by: string, at: Position): Promise<void> { return this.peer.waitsAt(tradeId, by, at); }
+  onItsWay(tradeId: string, by: string): Promise<void> { return this.peer.onItsWay(tradeId, by); }
+
+  /** Where my give walks to for a partner it does not see: the spot its wait told, else the place of its trade lines. */
+  waitSpot(tradeId: string): Position | null {
+    const trade = this.find(tradeId);
+    return trade === undefined ? null : this.queue.spotOf(tradeId) ?? this.deps.told?.(trade.partner) ?? null;
+  }
+
+  /** The ms left of the pay-back time when the giver said it walks to me, else null. */
+  comingLeftMs(tradeId: string): number | null { return this.queue.isGiverComing(tradeId) ? this.payBackLeftMs(tradeId) : null; }
+
+  /** Aborted when the trade ends, at once for one that is over. */
+  closing(tradeId: string): AbortSignal {
+    const trade = this.find(tradeId);
+    return trade === undefined || !isOpen(trade) ? AbortSignal.abort() : this.queue.closing(tradeId);
+  }
 
   /** An agreed trade I ended or broke: the partner bot of this brain is told, so its record ends the same trade. A proposal is answered through the board's offer instead. */
   private tellEnd(trade: Trade, why: TradeEndWhy): void {
@@ -331,7 +348,7 @@ export class TradeController implements BoardPeer {
   /** How many ticks ran with a baseline (counting gains); a tick after `forgetSeen` does not raise it. */
   countedTicks(): number { return this.ticksCounted; }
 
-  /** A hand-off ended: a give is counted given, or failed (items gone at once; otherwise tried once more with the partner near, a not-taken one also after a wait), or waits on a busy recipient (no failure counted; retaken after a wait with the partner near). */
+  /** A hand-off ended: a give is counted given, or failed (items gone at once; otherwise tried once more, a not-taken one after a wait), or waits on a busy recipient or an empty place (no failure counted). When it is tried again: `retakeReady`. */
   handoffEnded(tradeId: string, outcome: Exclude<HandoffEnd["outcome"], "dropped">, detail: string): Promise<void> {
     return this.exclusive(() => handoffEnded(this.host, tradeId, outcome, detail));
   }
@@ -354,7 +371,8 @@ export class TradeController implements BoardPeer {
 
   /** The relations block of a chat request: the records of those in it, trades nobody started, and what the objective lacks. */
   block(partners: readonly string[], lacks: readonly string[]): string {
-    const idleTrades = [...this.nobodyGave].map((id) => this.find(id)).filter((t): t is Trade => t !== undefined);
+    // A giver on its way has started: its trade gets no "nobody has given yet" line.
+    const idleTrades = [...this.nobodyGave].filter((id) => !this.queue.isGiverComing(id)).map((id) => this.find(id)).filter((t): t is Trade => t !== undefined);
     const idle = idleTrades.map((t) => `Nobody has given yet on your agreed trade with ${t.partner} (you give ${sideText(t.give) || "nothing"}, they give ${sideText(t.get) || "nothing"}): you may go first, ask them to, or cancel it.${this.awaySentence(t)}`);
     // An open agreed trade's partner gets the sentence on its summary, once: an idle one already has it on its own line (task 8b).
     const idlePartners = new Set(idleTrades.map((t) => t.partner));
@@ -409,9 +427,27 @@ export class TradeController implements BoardPeer {
   openWith(partner: string): Trade | undefined { return this.deps.book.trades().find((t) => isOpen(t) && same(t.partner, partner)); }
 
   /** Saves the trade in its partner's record (counting an end into the facts) and journals the events (`trade-writes.ts`). */
-  private record(given: Trade, ...events: EventName[]): Promise<void> { return recordTrade(this.host, given, ...events); }
+  private async record(given: Trade, ...events: EventName[]): Promise<void> {
+    await recordTrade(this.host, given, ...events);
+    if (!isOpen(given)) this.queue.tradeClosed(given.id);
+  }
 
-  /** The partner stands within opening distance of `at` (a failed or busy give is retried only then). */
+  /** My give to `partner` is a meeting by walk: a character of this brain that words carry to, where only the giver walks. */
+  walksTo(partner: string): boolean { return this.deps.board?.isLocal(partner) === true && this.deps.anyDistance?.(partner) === true; }
+
+  /** A failed or busy give may be taken again where the partner is: near, or, for a give that walks to it, seen, or (after a failed try) at the place it waits. */
+  private partnerReachable(t: Trade, at: Position | null): boolean {
+    if (this.partnerNear(t, at)) return true;
+    if (!this.walksTo(t.partner)) return false;
+    return partnerPosition(this.partners, t.partner) !== null || (this.queue.lastGiveFailed(t.id) && this.waitSpot(t.id) !== null);
+  }
+
+  /** Taken again now: at once with the partner near; else a failed walk waits the retake time first, or the next one would fail the same way at once. */
+  private retakeReady(t: Trade, at: Position | null): boolean {
+    return this.partnerNear(t, at) || (this.partnerReachable(t, at) && !this.queue.failedLately(t.id));
+  }
+
+  /** The partner stands within opening distance of `at`. */
   private partnerNear(t: Trade, at: Position | null): boolean {
     const there = partnerPosition(this.partners, t.partner);
     return at !== null && there !== null && manhattan(at, there) <= this.deps.persona.settings.conversation.openingDistance;
@@ -422,6 +458,7 @@ export class TradeController implements BoardPeer {
     const trade = this.find(tradeId);
     if (trade === undefined || !isOpen(trade)) return undefined;
     const idle = !this.queue.givePending(tradeId); // a give that runs is handed over: nothing waits
-    return this.gives.progress(tradeId, idle, !this.partnerNear(trade, this.position), this.deps.persona.settings.conversation.openingDistance);
+    const nearWithin = this.walksTo(trade.partner) ? null : this.deps.persona.settings.conversation.openingDistance;
+    return this.gives.progress(tradeId, idle, !this.partnerReachable(trade, this.position), nearWithin);
   }
 }

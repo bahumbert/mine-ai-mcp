@@ -1,4 +1,5 @@
-// The hand-offs a trade controller asked the agent for: which are on its stack, which are due to be taken, and when a dropped one is taken again.
+// The hand-offs a trade controller asked the agent for: which are on its stack, which are due to be taken, when a dropped one is taken again, and what the partner's hand-off told (where it waits, that it comes).
+import type { Position } from "../runtime-client.ts";
 import { RETAKE_AFTER_MS, type GiveBook } from "./gives.ts";
 import { awaitKey, type Handoff } from "./handoff.ts";
 import { owedItems } from "./trade.ts";
@@ -13,6 +14,14 @@ export class HandoffQueue {
   readonly awaiting = new Set<string>();
   /** When (monotonic reading) each dropped wait for a partner's side was dropped (keyed by `awaitKey`). */
   private readonly awaitDroppedAt = new Map<string, number>();
+  /** Where each partner said it waits for my side, by trade id (plan 2026-12-24-wild-trade Task 9). */
+  private readonly spots = new Map<string, Position>();
+  /** Trades whose giver said it walks to where I wait. */
+  private readonly coming = new Set<string>();
+  /** One for each trade whose walk asked to hear the end of it. */
+  private readonly closings = new Map<string, AbortController>();
+  /** When my last give for a trade failed, by trade id; gone once one finds the recipient moving or nobody there. */
+  private readonly failedAt = new Map<string, number>();
 
   /** `now`: the monotonic clock (the retake wait). */
   constructor(private readonly gives: GiveBook, private readonly now: () => number, private readonly take: (h: Handoff) => void) {}
@@ -63,4 +72,46 @@ export class HandoffQueue {
 
   /** Whether the agent holds a give for the trade now. */
   givePending(tradeId: string): boolean { return this.pending.get(tradeId) === "give"; }
+
+  /** The partner waits there for my side. */
+  keepSpot(tradeId: string, at: Position): void { this.spots.set(tradeId, at); }
+
+  /** Where the partner said it waits, if it did. */
+  spotOf(tradeId: string): Position | null { return this.spots.get(tradeId) ?? null; }
+
+  /** The giver walks to where I wait: a wait that ended is taken again (one on the stack is not taken twice). */
+  giverComing(tradeId: string): void {
+    this.coming.add(tradeId);
+    if (!this.awaiting.has(tradeId)) this.awaited.delete(tradeId);
+  }
+
+  isGiverComing(tradeId: string): boolean { return this.coming.has(tradeId); }
+
+  /** My give for the trade failed: the give walks to its partner itself, so it may be taken again without seeing them. */
+  giveFailed(tradeId: string): void { this.failedAt.set(tradeId, this.now()); }
+
+  /** My give found the recipient moving, or nobody there: it waits to see them, whatever failed before. */
+  giveMissed(tradeId: string): void { this.failedAt.delete(tradeId); }
+
+  /** Whether the last such end of my give was a failure. */
+  lastGiveFailed(tradeId: string): boolean { return this.failedAt.has(tradeId); }
+
+  /** My give failed less than the retake wait ago. */
+  failedLately(tradeId: string): boolean { return this.now() - (this.failedAt.get(tradeId) ?? -Infinity) < RETAKE_AFTER_MS; }
+
+  /** Aborted when the open trade ends. */
+  closing(tradeId: string): AbortSignal {
+    const closing = this.closings.get(tradeId) ?? new AbortController();
+    this.closings.set(tradeId, closing);
+    return closing.signal;
+  }
+
+  /** The trade ended: its walk stops, and what was told for it goes. */
+  tradeClosed(tradeId: string): void {
+    this.closings.get(tradeId)?.abort();
+    this.closings.delete(tradeId);
+    this.spots.delete(tradeId);
+    this.coming.delete(tradeId);
+    this.failedAt.delete(tradeId);
+  }
 }

@@ -1,6 +1,7 @@
 // The trade board: the proposals open between the characters of one brain process, so that both sides of a trade hold
-// the same terms under the same id (spec 2026-10-22 trading F8). In memory only: a restart empties it, the records in
-// the books stay.
+// the same terms under the same id (spec 2026-10-22 trading F8), and what a hand-off says to the other side. In memory
+// only: a restart empties it, the records in the books stay.
+import type { Position } from "../runtime-client.ts";
 import type { ItemCount } from "./types.ts";
 
 /** A proposal between two local characters, in the proposer's words: its give is what the proposer hands over. */
@@ -26,6 +27,10 @@ export interface BoardPeer {
   receivedFor(id: string): readonly ItemCount[] | null;
   /** `by` could not reach this character where it stands: its wait for that trade walks to `by` once. */
   cannotReach(id: string, by: string): Promise<void>;
+  /** `by` waits for this character's side at `at`: the give walks there when it does not see `by`. */
+  waitsAt(id: string, by: string, at: Position): Promise<void>;
+  /** `by` walks to where this character waits for it: the wait lasts until the pay-back time. */
+  onItsWay(id: string, by: string): Promise<void>;
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -72,9 +77,7 @@ export class TradeBoard {
 
   /** An agreed trade ended on `by`'s side: `partner` (a character of this brain) is told in the background, so its record ends the same trade. Nothing for a partner outside the brain. */
   tradeEnded(id: string, by: string, partner: string, why: TradeEndWhy): void {
-    const peer = this.peers.get(partner.toLowerCase());
-    if (peer === undefined) return;
-    peer.partnerEnded(id, by, why).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${by} ${why} ${id}: ${String(error)}`));
+    this.tellPartner(partner, (peer) => peer.partnerEnded(id, by, why), `${by} ${why} ${id}`);
   }
 
   /** What `partner`'s own record holds as received for the trade; null when it is no character of this brain or holds no such trade. */
@@ -84,9 +87,24 @@ export class TradeBoard {
 
   /** `by` cannot reach `partner` (a character of this brain) for a hand-over of trade `id`: it is told in the background, so its wait walks to `by`. */
   cannotReach(id: string, by: string, partner: string): void {
+    this.tellPartner(partner, (peer) => peer.cannotReach(id, by), `${by} cannot reach it for ${id}`);
+  }
+
+  /** `by` waits at `at` for the side of `partner` (a character of this brain) in trade `id`: it is told in the background. */
+  waitsAt(id: string, by: string, partner: string, at: Position): void {
+    this.tellPartner(partner, (peer) => peer.waitsAt(id, by, at), `${by} waits for it for ${id}`);
+  }
+
+  /** `by` walks to where `partner` (a character of this brain) waits for it in trade `id`: it is told in the background. */
+  onMyWay(id: string, by: string, partner: string): void {
+    this.tellPartner(partner, (peer) => peer.onItsWay(id, by), `${by} is on its way for ${id}`);
+  }
+
+  /** Tells a character of this brain something in the background; nothing for a partner outside the brain. */
+  private tellPartner(partner: string, tell: (peer: BoardPeer) => Promise<void>, what: string): void {
     const peer = this.peers.get(partner.toLowerCase());
     if (peer === undefined) return;
-    peer.cannotReach(id, by).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${by} cannot reach it for ${id}: ${String(error)}`));
+    tell(peer).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${what}: ${String(error)}`));
   }
 
   private answer(id: string, tell: (peer: BoardPeer, offer: BoardOffer) => Promise<void>, what: string): void {

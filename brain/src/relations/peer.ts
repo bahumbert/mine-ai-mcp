@@ -1,6 +1,7 @@
-// What a trade controller answers to the board: the partner's answers to a proposal it posted, and the end of an agreed trade.
+// What a trade controller answers to the board: the partner's answers to a proposal it posted, the end of an agreed trade, and what its hand-off says.
+import type { Position } from "../runtime-client.ts";
 import type { BoardPeer } from "./board.ts";
-import { agreeTrade, cancelTrade, endedByPartner } from "./trade.ts";
+import { agreeTrade, cancelTrade, endedByPartner, isOpen } from "./trade.ts";
 import type { Trade } from "./types.ts";
 
 /** What the board's answers need of the controller that owns them. */
@@ -18,9 +19,21 @@ export interface PeerHost {
   waiting(tradeId: string): boolean;
   /** My wait for that trade walks to the partner, once. */
   comeTo(tradeId: string): void;
+  /** The partner waits at `at` for my side of that trade. */
+  keepSpot(tradeId: string, at: Position): void;
+  /** The partner walks to where I wait for it. */
+  holdWait(tradeId: string): void;
 }
 
-/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, or cannot reach me. */
+/** The trade `by` speaks of, when it is mine with `by`; else it is logged (`says`: what `by` said) and there is none. */
+function tradeWith(host: PeerHost, tradeId: string, by: string, says: string): Trade | undefined {
+  const trade = host.find(tradeId);
+  if (trade === undefined) return void host.log(`trade: ${by} ${says} ${tradeId}, which is no trade of mine`);
+  if (trade.partner.toLowerCase() !== by.toLowerCase()) return void host.log(`trade: ${by} ${says} ${tradeId}, but ${by} is not my partner in it`);
+  return trade;
+}
+
+/** The partner accepted or declined a proposal I posted (my record moves to agreed on the terms it already holds, or is cancelled), ended an agreed trade, is asked what my record holds, cannot reach me, waits for my side or comes to me. */
 export function boardPeerHandlers(host: PeerHost): BoardPeer {
   return {
     offerAccepted: (tradeId, by) => host.tracked(async () => {
@@ -46,11 +59,17 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
     }),
     receivedFor: (tradeId) => host.find(tradeId)?.received ?? null,
     cannotReach: (tradeId, by) => host.tracked(async () => {
-      const trade = host.find(tradeId);
-      if (trade === undefined) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, which is no trade of mine`);
-      if (trade.partner.toLowerCase() !== by.toLowerCase()) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, but ${by} is not my partner in it`);
+      if (tradeWith(host, tradeId, by, "cannot reach me for") === undefined) return;
       if (!host.waiting(tradeId)) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, and I am not waiting for it; nothing to do`);
       host.comeTo(tradeId);
+    }),
+    waitsAt: (tradeId, by, at) => host.tracked(async () => {
+      const trade = tradeWith(host, tradeId, by, "waits for me for");
+      if (trade !== undefined && isOpen(trade)) host.keepSpot(tradeId, at);
+    }),
+    onItsWay: (tradeId, by) => host.tracked(async () => {
+      const trade = tradeWith(host, tradeId, by, "comes to me for");
+      if (trade !== undefined && isOpen(trade)) host.holdWait(tradeId);
     }),
   };
 }

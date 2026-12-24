@@ -74,7 +74,7 @@ export class GiveBook {
   takenSince(tradeId: string): number | undefined { return this.takenAt.get(tradeId); }
 
   /** What of my side an open trade has given and why its give waits, for the line the model reads. */
-  progress(tradeId: string, idle: boolean, partnerAway: boolean, nearWithin: number): GiveProgress {
+  progress(tradeId: string, idle: boolean, partnerAway: boolean, nearWithin: number | null): GiveProgress {
     const given = [...(this.outside.get(tradeId) ?? [])].filter(([, count]) => count > 0).map(([item, count]) => ({ item, count }));
     const retake = idle && this.waitingToRetake(tradeId);
     const away = idle && this.retakeNeedsPartner(tradeId) && partnerAway;
