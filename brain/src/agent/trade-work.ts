@@ -21,6 +21,7 @@ import type { SkillResult } from "../skills.ts";
 import { lastOfPlay, minutesByActivity, minutesForDraw } from "../time-spent.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { AgentOptions } from "../agent.ts";
+import type { TradePlaces } from "./talk-setup.ts";
 import type { Work } from "./work.ts";
 
 /** A player heard this recently (ms) can be gone and chat with. */
@@ -38,6 +39,7 @@ export interface TradeWorkHost {
   readonly relations: AgentRelations | null;
   readonly own: OwnWork;
   readonly asks: TradeAsks;
+  readonly tradePlaces: TradePlaces;
   /** When this agent started (wall clock): the window of trading's share of the time begins here, so a restart starts it again. */
   startedAt(): number;
   /** When each player (lower case) last said anything. */
@@ -110,8 +112,9 @@ export function drawGoal(host: TradeWorkHost, snapshot: BotSnapshot, caringNeeds
   return { chances, drawn, time, trading: { ...(tradeNeeds !== undefined && { tradeNeeds }), ...(heard.length > 0 && drawn.includes("trading") && { heardNeeds: heard }) } };
 }
 
-/** The relations' look at the bag: what the steps and hand-offs explain is told, a tick that counted one moved the window. */
+/** The relations' look at the bag: what the steps and hand-offs explain is told, a tick that counted one moved the window. The places of trades that are over go. */
 export function tickRelations(host: TradeWorkHost, signal: AbortSignal): void {
+  host.tradePlaces.places.prune(host.tradePlaces.live, monotonicNow());
   host.own.advance(host.relations?.countedTicks() ?? 0);
   const handoffs = new Set(host.stack.flatMap((work) => work.objective.handoff === undefined ? [] : [handoffKey(work.objective.handoff)]));
   const answer = host.relations?.look(host.own.yields(), handoffs, signal, host.own.active());

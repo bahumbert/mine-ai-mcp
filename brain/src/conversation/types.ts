@@ -3,7 +3,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { Memory } from "../memory.ts";
 import type { ChatLine, GistPartner, Mind, OpeningInput } from "../mind.ts";
 import type { Persona } from "../persona.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { ConversationBudget } from "./budget.ts";
 import type { EndReason } from "./state.ts";
 
@@ -44,8 +44,8 @@ export interface ControllerDeps {
   readonly now: () => number;
   /** Wall milliseconds (`Date.now`): what is written down or shown (a talk's end, its age) and the chat history's line times. */
   readonly wallNow: () => number;
-  /** Resolves once the line is sent; rejects when it was not. */
-  readonly speak: (text: string, to: readonly string[], whisperTo: string | null, shout: boolean) => Promise<void>;
+  /** Resolves once the line is sent; rejects when it was not. `place`: what a trade line to a bot ends with (relations/places.ts). */
+  readonly speak: (text: string, to: readonly string[], whisperTo: string | null, shout: boolean, place?: Position) => Promise<void>;
   readonly journal: (event: ConversationEvent) => void;
   readonly memorize: (memory: ConversationMemory) => void;
   readonly log: (line: string) => void;

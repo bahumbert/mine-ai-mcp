@@ -1,4 +1,4 @@
-// Builds the character's relations and conversations from what the agent gives them (a hand-off, the chat line, a memory), nothing more.
+// Builds the character's relations, conversations and told places from what the agent gives them (a hand-off, the chat line, a memory), nothing more.
 import type { Body } from "../body.ts";
 import { ConversationController } from "../conversation/controller.ts";
 import type { Inbox } from "../inbox.ts";
@@ -8,6 +8,8 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import { AgentRelations } from "../relations/agent-relations.ts";
 import { describeLacks } from "../relations/chat-trade.ts";
 import type { Handoff } from "../relations/handoff.ts";
+import { ToldPlaces, type PlaceHold } from "../relations/places.ts";
+import type { Position } from "../runtime-client.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { TalkState } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
@@ -22,8 +24,30 @@ export interface TalkSetupHost {
   readonly stack: readonly Work[];
   readonly state: TalkState;
   takeHandoff(handoff: Handoff): void;
-  speak(text: string, since: undefined, to: readonly string[] | undefined, whisperTo: string | null, shout: boolean | undefined): Promise<void>;
+  speak(text: string, since: undefined, to: readonly string[] | undefined, whisperTo: string | null, shout: boolean | undefined, place?: Position): Promise<void>;
   memorize(memory: Memory): Promise<boolean>;
+}
+
+/** The places told in trades (plan 2026-12-24-wild-trade Task 8a), with or without conversations. */
+export interface TradePlaces {
+  readonly places: ToldPlaces;
+  /** What holds a place told with `name` now. */
+  readonly live: (name: string) => PlaceHold;
+}
+
+/** What holds a place told with `name`: its trade or offer, its line to be read or the ask carried for it, or the talk on with it. */
+function placeHold(host: TalkSetupHost, relations: AgentRelations | null, talks: ConversationController | null, name: string): PlaceHold {
+  if ((relations?.tradeOpenWith(name) ?? null) !== null) return "open";
+  if (host.inbox.hasFrom(name) || talks?.carriesTradeWith(name) === true) return "asking";
+  return talks?.holds(name) === true ? "talk" : null;
+}
+
+/** The relations, the conversations and the told places, which the first two feed and hold. */
+export function createTalkParts(host: TalkSetupHost): { readonly relations: AgentRelations | null; readonly talks: ConversationController | null; readonly tradePlaces: TradePlaces } {
+  const places = new ToldPlaces();
+  const relations = createRelations(host);
+  const talks = createTalks(host, relations, places);
+  return { relations, talks, tradePlaces: { places, live: (name) => placeHold(host, relations, talks, name) } };
 }
 
 /** Whether `name` is one of the other bots of this brain (ignoring case); a player is never one. */
@@ -32,7 +56,7 @@ function isOtherBot(otherAgents: { names(): readonly string[] }, name: string): 
 }
 
 /** Its relations and trades (spec 2026-10-19-relations-trading-design); null when `settings.relations.enabled` is false. */
-export function createRelations(host: TalkSetupHost): AgentRelations | null {
+function createRelations(host: TalkSetupHost): AgentRelations | null {
   const { options, state } = host;
   const { persona, localizedChat } = options;
   if (!persona.settings.relations.enabled) return null;
@@ -51,7 +75,7 @@ export function createRelations(host: TalkSetupHost): AgentRelations | null {
 }
 
 /** Its conversations (spec 2026-10-18-conversations-design); null when the brain runs without them. */
-export function createTalks(host: TalkSetupHost, relations: AgentRelations | null): ConversationController | null {
+function createTalks(host: TalkSetupHost, relations: AgentRelations | null, places: ToldPlaces): ConversationController | null {
   const { options } = host;
   const { conversations, persona, localizedChat } = options;
   if (conversations === undefined) return null;
@@ -66,7 +90,10 @@ export function createTalks(host: TalkSetupHost, relations: AgentRelations | nul
     localized: localizedChat !== undefined,
     random: options.random ?? Math.random,
     now: monotonicNow, wallNow: () => Date.now(),
-    speak: (text, to, whisperTo, shout) => host.speak(text, undefined, to, whisperTo, shout),
+    speak: (text, to, whisperTo, shout, place) => {
+      if (place !== undefined) for (const name of to) places.toldByMe(name, place);
+      return host.speak(text, undefined, to, whisperTo, shout, place);
+    },
     journal: (event) => options.journal?.(event),
     memorize: (talk) => host.memorize(talk),
     log: (line) => options.log(line),

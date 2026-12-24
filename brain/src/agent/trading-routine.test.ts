@@ -8,6 +8,7 @@ import { memoryNote } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
+import { withoutPlaceSaid } from "../relations/places.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
 import type { TradeAsks } from "../relations/trading.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -168,7 +169,8 @@ test("an order while an answer is waited for records no refusal: the trade resum
   await clockUntil(clock, () => agent.conversation?.kind === "social");
   await agent.handle(say("Steve", "Ayla, collect 5 dirt"));
   assert.equal(agent.conversation, null);
-  await clockUntil(clock, () => runtime.said.filter((line) => line === OPENING.say).length >= 2, 30_000);
+  // The ask ends with where she stands, which the work between the two asks may have moved.
+  await clockUntil(clock, () => runtime.said.filter((line) => withoutPlaceSaid(line) === OPENING.say).length >= 2, 30_000);
   assert.equal(asks.refused.refusedAnything("Theo", monotonicNow()), false);
   assert.deepEqual(tradeFinished(events), [], "the trade is still on");
 }));

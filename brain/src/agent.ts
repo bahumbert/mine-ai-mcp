@@ -24,7 +24,7 @@ import { itemsYieldedBy } from "./relations/chat-trade.ts";
 import { describeHandoff, isGiveTo, type Handoff } from "./relations/handoff.ts";
 import { OwnWork } from "./relations/own-work.ts";
 import { TradeAsks } from "./relations/trading.ts";
-import { readStartupFights, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
+import { readStartupFights, type BotSnapshot, type PlayerMessage, type Position } from "./runtime-client.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
@@ -45,7 +45,7 @@ import { keepAgentSettings } from "./agent/settings-keeper.ts";
 import { fightsEndedBy, neededWork, pushAbove, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
-import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
+import { createTalkParts, type TalkSetupHost, type TradePlaces } from "./agent/talk-setup.ts";
 import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
@@ -122,6 +122,7 @@ export class Agent {
   private readonly own = new OwnWork();
   /** What an own objective could not get and who refused to trade it, for ten minutes (relations/trading.ts). */
   private readonly asks = new TradeAsks();
+  private readonly tradePlaces: TradePlaces;
   /** When this agent started (wall clock): the window of trading's share of the time begins here, so a restart starts it again. */
   private readonly startedAt = Date.now();
   /** Who is online, where players stood at the last look, who was a member before their line. */
@@ -152,9 +153,8 @@ export class Agent {
       interrupted: () => this.stack.at(-1)?.situation != null,
     });
     this.inbox = new Inbox(options.persona.settings.chatBurstMs, burstLimitsOf(options.persona.settings.chat), monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
-    const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout), memorize: (memory) => this.memory.memorize(memory) };
-    this.relations = createRelations(setup);
-    this.talks = createTalks(setup, this.relations);
+    const setup: TalkSetupHost = { options, body: this.body, inbox: this.inbox, history: this.history, stack: this.stack, state: this.state, takeHandoff: (h) => this.takeHandoff(h), speak: (...line) => this.speak(...line), memorize: (memory) => this.memory.memorize(memory) };
+    ({ relations: this.relations, talks: this.talks, tradePlaces: this.tradePlaces } = createTalkParts(setup));
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
     this.conversationLook = new ConversationLook({ options, talks: this.talks, state: this.state, memory: this.memory, stack: this.stack, lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal });
     this.chatHost = {
@@ -163,7 +163,7 @@ export class Agent {
       inbox: this.inbox,
       areasToShow: (snapshot) => this.memory.areasToShow(snapshot),
       refreshClaims: (snapshot) => this.memory.refreshClaims(snapshot),
-      talks: this.talks,
+      talks: this.talks, tradePlaces: this.tradePlaces,
       relations: this.relations,
       state: this.state,
       whoWasNamed: this.whoWasNamed,
@@ -181,13 +181,13 @@ export class Agent {
       runSignal: () => this.runSignal,
       remember: (speaker, text) => this.remember(speaker, text),
       annotate: (line, to) => this.annotate(line, to),
-      speak: (text, since, to, whisperTo, shout) => this.speak(text, since, to, whisperTo, shout),
+      speak: (...line) => this.speak(...line),
       take: (objective, whisperTo, duringTrade) => this.take(objective, whisperTo, duringTrade),
       queue: (objective, whisperTo, duringTrade) => this.queue(objective, whisperTo, duringTrade),
       combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
     this.tradeHost = {
-      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, own: this.own, asks: this.asks,
+      options, body: this.body, memory: this.memory, stack: this.stack, talks: this.talks, relations: this.relations, own: this.own, asks: this.asks, tradePlaces: this.tradePlaces,
       startedAt: () => this.startedAt, lastHeard: this.lastHeard, state: this.state,
       lastFailed: () => this.lastFailed, activity: () => this.activity, runSignal: () => this.runSignal,
       journalState: (step) => this.journalState(step),
@@ -638,11 +638,11 @@ export class Agent {
   }
 
   /** `since`: when the message being answered was heard (thinking time counts as typing time). Resolves once the line is sent; rejects (after logging) when the runtime threw. A refusal the runtime reports without throwing still resolves (`Body.say` only logs it). */
-  private speak(text: string, since = monotonicNow(), to?: readonly string[], whisperTo: string | null = null, shout = false): Promise<void> {
+  private speak(text: string, since = monotonicNow(), to?: readonly string[], whisperTo: string | null = null, shout = false, place?: Position): Promise<void> {
     if (text.trim() === "") return Promise.resolve();
     const said = this.remember(this.options.persona.username, text);
     if (to !== undefined) this.annotate(said, to);
-    const sent = this.body.say(text, since, whisperTo ?? undefined, shout);
+    const sent = this.body.say(text, since, whisperTo ?? undefined, shout, place);
     sent.catch((error: unknown) => this.options.log(`say failed: ${String(error)}`));
     return sent;
   }

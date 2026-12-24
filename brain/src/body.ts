@@ -1,6 +1,7 @@
 import { sleepMs } from "./wall-timers.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
-import { errorCode, type ActionStatus, type BotRuntime, type ForegroundState, type ForegroundTool } from "./runtime-client.ts";
+import { withPlaceSaid } from "./relations/places.ts";
+import { errorCode, type ActionStatus, type BotRuntime, type ForegroundState, type ForegroundTool, type Position } from "./runtime-client.ts";
 
 /** How long one MCP wait may block; also the reaction time to stop, speech, and re-plan checks. */
 export const WAIT_SLICE_MS = 1_000;
@@ -103,13 +104,16 @@ export class Body {
   /**
    * Says an answer as one chat line, or two when it is long (`toChatLines`), each after as long as typing it would take
    * counted from `since` (a `monotonicNow()` reading of when the message it answers was heard); with `to`, as a whisper
-   * to that player. Empty text says nothing. Resolves once the runtime settled the last line.
+   * to that player. With `place`, the last line ends with it, whole: the words are cut to leave it room. Empty text says
+   * nothing. Resolves once the runtime settled the last line.
    */
-  say(text: string, since = monotonicNow(), to?: string, shout = false): Promise<void> {
+  say(text: string, since = monotonicNow(), to?: string, shout = false, place?: Position): Promise<void> {
     // A whisper is private: with a target, a shout is a plain whisper.
     const shouted = shout && to === undefined;
-    const messages = toChatLines(text, to !== undefined ? MAX_WHISPER_LENGTH : shouted ? MAX_SHOUT_LENGTH : MAX_CHAT_LENGTH);
+    const limit = to !== undefined ? MAX_WHISPER_LENGTH : shouted ? MAX_SHOUT_LENGTH : MAX_CHAT_LENGTH;
+    const messages = toChatLines(text, place === undefined ? limit : limit - withPlaceSaid("", place).length);
     if (messages.length === 0) return Promise.resolve();
+    if (place !== undefined) messages.push(withPlaceSaid(messages.pop()!, place));
     const line = this.speech.then(async () => {
       let from = since;
       for (const message of messages) {

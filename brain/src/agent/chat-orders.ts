@@ -7,22 +7,25 @@ import { isGiveTo } from "../relations/handoff.ts";
 import { askFromReply } from "../relations/heard-to-me.ts";
 import { orderVerdict } from "../relations/order-refusal.ts";
 import { reachedBy } from "../relations/checks.ts";
+import { placedLine } from "../relations/places.ts";
 import type { TradeAsks } from "../relations/trading.ts";
-import type { BotSnapshot, PlayerMessage } from "../runtime-client.ts";
+import type { BotSnapshot, PlayerMessage, Position } from "../runtime-client.ts";
 import type { Heard } from "../inbox.ts";
 import { decideHeard, isOtherAgent, namedIn, supersededBy, type ChatRoutingHost } from "./chat-routing.ts";
 import { topWork } from "./stack.ts";
+import type { TradePlaces } from "./talk-setup.ts";
 import type { Work } from "./work.ts";
 
 /** What handling one line asks of the agent it belongs to. */
 export interface HandleHost extends ChatRoutingHost {
   readonly stack: readonly Work[];
   readonly asks: TradeAsks;
+  readonly tradePlaces: TradePlaces;
   /** Puts the line in the chat history, and returns it. */
   remember(speaker: string, text: string): ChatLine;
   annotate(line: ChatLine, to: readonly string[]): void;
-  /** `since`: when the message being answered was heard. Resolves once the line is sent. */
-  speak(text: string, since: number, to: readonly string[], whisperTo: string | null, shout: boolean): Promise<void>;
+  /** `since`: when the message being answered was heard. Resolves once the line is sent. `place`: what it ends with. */
+  speak(text: string, since: number, to: readonly string[], whisperTo: string | null, shout: boolean, place?: Position): Promise<void>;
   take(objective: Objective, whisperTo: string | null, duringTrade?: string): void;
   queue(objective: Objective, whisperTo: string | null, duringTrade?: string): void;
 }
@@ -83,7 +86,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   if (routed === "ignore") return;
   // A whisper is answered by whisper (and so is the order it gives), anything else in public chat.
   const whisperTo = message.channel === "whisper" ? message.username : null;
-  const said = host.speak(decision.say, heard?.readAt ?? heardAt, [message.username], whisperTo, decision.shout === true); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
+  const said = sayReply(host, decision, message.username, { since: heard?.readAt ?? heardAt, whisperTo, at: (checked ?? snapshot).position }); // typing counts from the read time: the burst window and the model's wait were typing (spec 2026-11-18 D4)
   openRequestsOnceSaid(host, said, decision, whisperTo, snapshot);
   // A stop with a request stops the work before `decided`: the give the line's own trade pushes is no work to stop (spec 2026-11-07-gift-asked-for D4).
   if (carriesRequest && host.stack.length > 0) host.stopAndRest(message.username);
@@ -104,6 +107,19 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   }
   if (routed !== "act" && routed !== "later") return;
   takeRequest(host, message, { decision, lineDecision, routed, tradeId }, whisperTo, checked ?? snapshot);
+}
+
+/**
+ * Says the reply to `speaker`. To a bot, one that proposes or accepts a swap, or comes while a trade ask is carried for
+ * that bot, ends with her place `at`, which is kept as told to it.
+ */
+function sayReply(host: HandleHost, decision: ChatDecision, speaker: string, o: { readonly since: number; readonly whisperTo: string | null; readonly at: Position }): Promise<void> {
+  const swap = decision.trade?.action === "propose" || decision.trade?.action === "accept";
+  // The conversations' rule (`wordsCarryTo`), read here since a brain may run without them or without relations.
+  const bot = host.options.localizedChat === undefined && isOtherAgent(host, speaker);
+  const line = placedLine(decision.say, { bot, trade: swap || host.talks?.carriesTradeWith(speaker) === true }, o.at);
+  if (line.place !== undefined) host.tradePlaces.places.toldByMe(speaker, line.place);
+  return host.speak(line.text, o.since, [speaker], o.whisperTo, decision.shout === true, line.place);
 }
 
 /**
