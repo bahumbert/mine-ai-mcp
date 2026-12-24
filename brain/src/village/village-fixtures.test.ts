@@ -35,7 +35,7 @@ export class World {
   readonly lines: string[] = [];
   readonly board: VillageBoard;
   constructor(readonly names: readonly string[]) {
-    this.board = new VillageBoard({ startMinutes: 3, now: () => this.time, log: (line) => this.lines.push(line) });
+    this.board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => this.time, log: (line) => this.lines.push(line) });
   }
 }
 

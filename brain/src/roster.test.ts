@@ -120,7 +120,7 @@ function harness(clock: FakeClock, scope: Scope, shared: Partial<RosterShared> =
     soil: new TillFacts(),
     budget: new ConversationBudget(2),
     queue: new ModelQueue({ slots: null, file: null }),
-    village: new VillageBoard({ startMinutes: 3, log: () => undefined }),
+    village: new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }),
     stopWords: [],
     knownNames: [],
     extraOthers: [],

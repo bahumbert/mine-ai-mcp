@@ -52,7 +52,7 @@ async function resident(t: Context, board: VillageBoard, name: string, names: re
 
 type Resident = Awaited<ReturnType<typeof resident>>;
 
-const newBoard = () => new VillageBoard({ startMinutes: 3, log: () => undefined });
+const newBoard = () => new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
 const villageEvents = (bot: Resident) => bot.events.flatMap((event) => (event.kind === "village" ? [event.event] : []));
 const prompt = (bot: Resident, call: number) => bot.chat.requests[call]?.[1]?.content ?? "";
 const whisper = (username: string, message: string) => ({ username, channel: "whisper" as const, message, addressed: false });

@@ -2,6 +2,7 @@
 // bot told the others, the needs posted for items of an activity, and the lapse of a move or a need nobody answers. One
 // board per brain process, beside the trade board; a restart loses its open moves, its needs and its cards (the village
 // rows and notes stay, spec D4 "restart"). The wall columns a bot claims (`claimColumns`) are in memory too: a restart frees them.
+// The village's votes are its `votes` member (`vote-board.ts`): this board gives them its bots' peers and lapses them.
 import type { Activity } from "../activities.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { bareDimension } from "../land/plots.ts";
@@ -12,6 +13,8 @@ import { clockLapsed, countOf, covered, givenTotal, partGiven, raiseCount, reach
 import type { VillageOffer } from "./offer.ts";
 import type { NeedJournalEvent } from "./notes.ts";
 import { columnKey, type Column } from "./wall-line.ts";
+import type { Vote } from "./vote.ts";
+import { VoteBook } from "./vote-board.ts";
 
 /** A wall column held by a bot, in one dimension (`claimColumns`). */
 export interface ColumnClaim extends Column {
@@ -35,6 +38,14 @@ export interface VillagePeer {
   expect?(need: Need): void;
   /** Where the bot stands now (null when it does not say). */
   position?(): Position | null;
+  /** The members its land holds, the bot itself included: a vote's voters are read from its owner's (`openVote`). */
+  members?(): string[];
+  /** One answer to a vote this bot asked. */
+  voteAnswered?(vote: Vote, by: string, yes: boolean): void;
+  /** The vote is closed: the asker's journal line. */
+  voteLogged?(vote: Vote): void;
+  /** The vote is closed: the one bot that acts on its result is told, once (`actingBot`). */
+  voteClosed?(vote: Vote): void;
   /** A bot joined the board: a peer whose own start is over tells it its card. */
   greet?(newcomer: string): void;
 }
@@ -42,6 +53,8 @@ export interface VillagePeer {
 export interface VillageBoardOptions {
   /** A move unanswered for longer than this lapses (relation settings `startMinutes`). */
   readonly startMinutes: number;
+  /** How long a refused candidate stays refused, and a passed claim holds its door (relation settings `offersForgetMinutes`). */
+  readonly offersForgetMinutes: number;
   /** Monotonic clock (`monotonicNow()` by default): durations only, never wall time. */
   readonly now?: () => number;
   readonly log: (line: string) => void;
@@ -60,6 +73,8 @@ export class VillageBoard {
   private readonly claims = new Map<string, { readonly dimension: string; readonly column: Column; readonly by: string }>();
   /** The latest end of each poster's need per activity: when, and whether it counts as lately ended (`endedLately`). */
   private readonly ends = new Map<string, { at: number; lately: boolean }>();
+  /** The village's votes (`vote-board.ts`): open them, answer them, and read what a closed one keeps. */
+  readonly votes: VoteBook;
   private readonly startMs: number;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -70,6 +85,16 @@ export class VillageBoard {
     this.now = options.now ?? monotonicNow;
     this.log = options.log;
     this.journal = options.journal ?? (() => {});
+    this.votes = new VoteBook({
+      startMs: this.startMs,
+      forgetMs: options.offersForgetMinutes * MINUTE_MS,
+      board: {
+        peerOf: (name) => this.peers.get(key(name)),
+        telling: (name, what, action) => this.telling(name, what, action),
+        lapse: (now) => this.lapse(now),
+        now: this.now,
+      },
+    });
   }
 
   /** A bot of this process joins the board with its peer handle, and each other bot of the board greets it. */
@@ -198,8 +223,9 @@ export class VillageBoard {
    * each character calls it, so a need ends with no step and no chat (spec D4 "Who reads the board").
    */
   lapse(now: number = this.now()): void {
+    this.votes.lapse(now);
     for (const offer of [...this.offers.values()]) {
-      if (now - offer.postedAt <= this.startMs) continue;
+      if (!this.offers.has(offer.id) || now - offer.postedAt <= this.startMs || this.votes.holdsOffer(offer)) continue;
       this.offers.delete(offer.id);
       this.notify([offer.proposer, offer.partner], offer, "lapsed");
     }

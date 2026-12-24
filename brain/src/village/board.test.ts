@@ -7,6 +7,7 @@ import { describeVillageNote, type NeedJournalEvent } from "./notes.ts";
 import type { Position } from "../runtime-client.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { joinAyla, joinBoard, voteBoard, voteOf, votePeer } from "./vote-fixtures.test.ts";
 
 const t0 = 1_000_000;
 const minute = 60_000;
@@ -16,7 +17,7 @@ const card: LandCard = { owner: "Finn", dimension: "minecraft:overworld", door: 
 /** The board on a manual fake clock: `clock.advance` moves its time. */
 function board() {
   const clock = createFakeClock({ mode: "manual", startMs: t0 });
-  const b = new VillageBoard({ startMinutes: 3, now: () => clock.now(), log: () => {} });
+  const b = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {} });
   const offer = (proposer: string, partner: string, mover: "proposer" | "partner" = "proposer"): VillageOffer =>
     ({ id: `${proposer}>${partner}`, proposer, partner, mover, postedAt: clock.now(), proposerFacts: facts });
   return { b, clock, offer };
@@ -46,7 +47,7 @@ test("an offer posted by one bot is found from either side", () => {
 
 test("each bot on the board is told of a newcomer once it is on it, never of itself, and one that throws stops no other", () => {
   const lines: string[] = [];
-  const b = new VillageBoard({ startMinutes: 3, log: (line) => lines.push(line) });
+  const b = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: (line) => lines.push(line) });
   const greeted: string[] = [];
   const greeter = (name: string): VillagePeer => ({ greet: (newcomer) => { greeted.push(`${name} greets ${newcomer}, on the board: ${b.isLocal(newcomer)}`); } });
   b.join("Finn", { greet: () => { throw new Error("no card"); } });
@@ -234,7 +235,7 @@ const needDraft = (overrides: Partial<NeedDraft> = {}): NeedDraft => ({
 function needBoard() {
   const clock = createFakeClock({ mode: "manual", startMs: t0 });
   const journal: NeedJournalEvent[] = [];
-  const b = new VillageBoard({ startMinutes: 3, now: () => clock.now(), log: () => {}, journal: (event) => journal.push(event) });
+  const b = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, now: () => clock.now(), log: () => {}, journal: (event) => journal.push(event) });
   return { b, clock, journal };
 }
 
@@ -834,4 +835,80 @@ test("the same column in another dimension is not held, and the dimension's pref
   assert.deepEqual(b.heldColumns("minecraft:the_nether"), [{ x: 1, z: 2, by: "Ayla" }]);
   assert.deepEqual(b.heldColumns("overworld"), [{ x: 1, z: 2, by: "Finn" }], "the prefix is not part of the dimension");
   assert.deepEqual(b.claimColumns("overworld", [{ x: 1, z: 2 }], "Theo"), { holder: "Finn" }, "overworld and minecraft:overworld are one dimension");
+});
+
+// --- Votes (collaboration S4): what the board itself does with them; the votes' own tests are vote-board.test.ts. ---
+
+test("two votes past their deadline each close once, though the first host reads the board from voteClosed", async () => {
+  const rik = votePeer(["Rik", "Mo"]);
+  const { b, clock, hana } = joinBoard((closed) => {
+    if (closed.kind === "join") b.offerBetween("Hana", "Ayla");
+  });
+  b.join("Rik", rik.fake);
+  voteOf(b.votes.openVote(joinAyla, clock.now()));
+  voteOf(b.votes.openVote({ kind: "claim", asker: "Rik", candidate: "Rik", host: null, door: { x: 1, y: 64, z: 2 } }, clock.now()));
+  await clock.advance(3 * minute + 1);
+  b.heldBy("nobody");
+  assert.deepEqual(hana.calls, ["closed silent"]);
+  assert.deepEqual(rik.calls.filter((call) => call.startsWith("closed")), ["closed silent"], "the claim closed once, not again from the stale copy");
+});
+
+test("an offer between a join's asker and its host is not lapsed while the join vote is open", async () => {
+  const { b, clock } = joinBoard();
+  assert.equal(b.propose({ id: "Ayla>Hana", proposer: "Ayla", partner: "Hana", mover: "proposer", postedAt: clock.now(), proposerFacts: facts }), "posted");
+  const vote = voteOf(b.votes.openVote(joinAyla, clock.now()));
+  await clock.advance(minute);
+  b.votes.whisperedVote(vote.id, ["Hana", "Finn", "Mo"], clock.now());
+  await clock.advance(2 * minute + 1);
+  assert.notEqual(b.offerBetween("Ayla", "Hana"), null, "the vote's deadline is later than the offer's: the offer waits for it");
+});
+
+test("the host accepts the offer from inside voteClosed when the join passed: the offer is not lapsed while it closes", async () => {
+  const seen: { accepted: VillageOffer | null } = { accepted: null };
+  const { b, clock } = joinBoard((closed) => {
+    if (closed.result === "passed") seen.accepted = b.accept("Ayla>Hana", "Hana");
+  });
+  assert.equal(b.propose({ id: "Ayla>Hana", proposer: "Ayla", partner: "Hana", mover: "proposer", postedAt: clock.now(), proposerFacts: facts }), "posted");
+  await clock.advance(minute);
+  const vote = voteOf(b.votes.openVote(joinAyla, clock.now()));
+  await clock.advance(2 * minute + 1);
+  b.votes.answerVote(vote.id, "Hana", true, clock.now());
+  b.votes.answerVote(vote.id, "Finn", true, clock.now());
+  assert.notEqual(seen.accepted, null, "the offer was still there when the host accepted it");
+});
+
+test("two passed joins closed by one lapse both keep their offer for their host", async () => {
+  const { b, clock } = voteBoard();
+  const accepted: string[] = [];
+  const host = (name: string, member: string, offerId: string) => votePeer([name, member], () => {
+    if (b.accept(offerId, name) !== null) accepted.push(name);
+  });
+  b.join("Hana", host("Hana", "Finn", "Ayla>Hana").fake);
+  b.join("Rik", host("Rik", "Mo", "Ivo>Rik").fake);
+  for (const name of ["Finn", "Mo", "Ayla", "Ivo"]) b.join(name, {});
+  for (const [proposer, partner] of [["Ayla", "Hana"], ["Ivo", "Rik"]] as const) {
+    b.propose({ id: `${proposer}>${partner}`, proposer, partner, mover: "proposer", postedAt: clock.now(), proposerFacts: facts });
+  }
+  await clock.advance(minute);
+  const first = voteOf(b.votes.openVote(joinAyla, clock.now()));
+  const second = voteOf(b.votes.openVote({ kind: "join", asker: "Ivo", candidate: "Ivo", host: "Rik", door: null }, clock.now()));
+  b.votes.answerVote(first.id, "Hana", true, clock.now());
+  b.votes.answerVote(second.id, "Rik", true, clock.now());
+  await clock.advance(3 * minute + 1);
+  // Hana accepts from inside her `voteClosed`, and that reads the board: Rik's vote closes while hers is still being told.
+  b.lapse(clock.now());
+  assert.deepEqual(accepted.sort(), ["Hana", "Rik"]);
+});
+
+test("a join's offer still waits while the asker's voteLogged reads the board", async () => {
+  const { b, clock, ayla } = joinBoard();
+  const seen: (VillageOffer | null)[] = [];
+  ayla.fake.voteLogged = () => { seen.push(b.offerBetween("Ayla", "Hana")); };
+  b.propose({ id: "Ayla>Hana", proposer: "Ayla", partner: "Hana", mover: "proposer", postedAt: clock.now(), proposerFacts: facts });
+  await clock.advance(minute);
+  const vote = voteOf(b.votes.openVote(joinAyla, clock.now()));
+  await clock.advance(2 * minute + 1);
+  b.votes.answerVote(vote.id, "Hana", true, clock.now());
+  b.votes.answerVote(vote.id, "Finn", true, clock.now());
+  assert.deepEqual(seen.map((offer) => offer?.id ?? null), ["Ayla>Hana"]);
 });

@@ -41,7 +41,7 @@ async function resident(clock: FakeClock, scope: Scope, board: VillageBoard, run
  * blocks west and carries a small house's materials and a sign.
  */
 async function agreed(clock: FakeClock, scope: Scope) {
-  const board = new VillageBoard({ startMinutes: 3, log: () => undefined });
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
   const host = new FakeRuntime();
   host.snapshot = { ...host.snapshot, players: [{ username: "Dirk", position: { x: 3, y: 64, z: 3 } }] };
   host.seedLand({ home: HOST_DOOR, owner: "Ayla" });

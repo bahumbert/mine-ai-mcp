@@ -68,7 +68,7 @@ function scriptedDeps(bots: Map<string, Bot>): RosterDeps {
 function sharedOn(board: TradeBoard): RosterShared {
   return {
     tradeBoard: board,
-    village: new VillageBoard({ startMinutes: 3, log: () => {} }),
+    village: new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => {} }),
     everyone: new EveryoneLines(),
     speakerBudget: new SpeakerBudget(speakerBudgetLimits(undefined, undefined)),
     soil: new TillFacts(),

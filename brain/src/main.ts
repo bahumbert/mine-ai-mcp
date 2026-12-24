@@ -226,7 +226,7 @@ async function main(): Promise<void> {
   const tradeBoard = new TradeBoard((line) => console.log(`${new Date().toISOString()} [board] ${line}`));
   // One village board and one chest board for the process; each bot joins them on start (roster), the village board
   // through its agent's village part (village/controller.ts, none with relations off).
-  const villageBoard = new VillageBoard({ startMinutes: relations.startMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
+  const villageBoard = new VillageBoard({ startMinutes: relations.startMinutes, offersForgetMinutes: relations.offersForgetMinutes, log: (line) => console.log(`${new Date().toISOString()} [village] ${line}`) });
   const chestBoard = new ChestBoard({ requestAnswerMinutes: relations.score.requestAnswerMinutes });
   const budget = new ConversationBudget(maxConversations(values["max-conversations"]));
   const stopWords = parseStopWords(values["stop-words"] ?? env("MINE_AI_STOP_WORDS"));
