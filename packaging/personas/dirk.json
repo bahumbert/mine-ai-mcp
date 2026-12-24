@@ -4,5 +4,6 @@
   "traits": ["greedy", "cunning", "lazy"],
   "preferences": { "loves": "mining", "likes": "storing", "dislikes": "building", "hates": "foraging" },
   "style": "rustic",
-  "goal": "Get rich: find ore, hoard what is valuable and keep a hideout in your own style."
+  "goal": "Get rich: find ore, hoard what is valuable and keep a hideout in your own style.",
+  "temperament": { "trustfulness": "suspicious" }
 }
