@@ -18,6 +18,7 @@ import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
+import type { DeathAt } from "./stock-log.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
@@ -59,6 +60,10 @@ export interface SkillContext {
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   /** The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its own trip. */
   readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip">;
+  /** Told what a step took from its chests: stock, not fetched work (plan 2026-12-23-relation-score-range-a2 Task 4). */
+  readonly tookStock?: (taken: readonly { readonly item: string; readonly count: number }[]) => void;
+  /** Told what a recovered death pile brought back, with the death it came from. */
+  readonly recoveredPile?: (taken: readonly { readonly item: string; readonly count: number }[], deathAt: DeathAt) => void;
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;

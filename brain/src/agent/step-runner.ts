@@ -22,6 +22,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
+import { fromChestsSince, type DeathAt, type StockEvent } from "../stock-log.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -135,6 +136,9 @@ export class StepRunner {
   readonly landSurvey = new LandSurvey((line) => this.host.options.log(line));
   /** What untrusted requesters' orders let go lately, per requester and item (an in-memory budget). */
   private readonly letGo = new LetGoTally();
+  /** What the bot took from chests and death piles, and what its deaths set aside: one log per bot (stock-log.ts). */
+  private readonly stock: StockEvent[] = [];
+  private lastDeathAt: DeathAt = undefined;
 
   constructor(private readonly host: StepRunnerHost) {}
 
@@ -143,7 +147,15 @@ export class StepRunner {
     this.host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.host.combatStance?.view(snapshot);
     this.gates.note(this.host.memory.pens, snapshot);
+    this.noteDeath(snapshot.lastDeath);
     return snapshot;
+  }
+
+  /** A death read for the first time goes in the stock log: what the bag held then is set aside (stock-log.ts). */
+  private noteDeath(lastDeath: BotSnapshot["lastDeath"]): void {
+    if (!lastDeath || lastDeath.observedAt === this.lastDeathAt) return;
+    this.lastDeathAt = lastDeath.observedAt;
+    this.stock.push({ kind: "died", deathAt: lastDeath.observedAt });
   }
 
   /** Runs the step the model chose under a no-gain watch, timing it and the runtime actions and phases it went through. */
@@ -297,15 +309,19 @@ export class StepRunner {
     const { options, memory } = this.host;
     const refused = stepGiveRefusal(this.host.relations, work.objective, step);
     if (refused !== null) return refused;
-    work.startInventory ??= inventoryTotals(snapshot.inventory);
+    this.noteDeath(snapshot.lastDeath);
+    if (work.startInventory === null) {
+      work.startInventory = inventoryTotals(snapshot.inventory);
+      work.stockMark = this.stock.length;
+    }
     // The requester's rating: the relations' drifted score, or with relations off the first impression of a stranger.
     const { requester } = work.objective;
     const score = (requester === null ? undefined : this.host.relations?.rating(requester))
       ?? options.persona.settings.relations.temperament.defaultOpinion;
     return consentRefusal({
       persona: options.persona, otherAgents: options.otherAgents.names(), objective: work.objective, step,
-      inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
-      tally: this.letGo, now: monotonicNow(), score,
+      inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory, this.stock), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
+      tally: this.letGo, now: monotonicNow(), score, fromChests: (item) => fromChestsSince(this.stock.slice(work.stockMark), item),
     });
   }
 
@@ -325,7 +341,15 @@ export class StepRunner {
       if (step.skill === "give_item" && result.status === "done") this.letGo.record(requester, step.item, result.taken ?? 0, now);
       return;
     }
-    for (const gone of letGo(step, snapshot.inventory, after.inventory, gainedIn(work, snapshot.inventory))) this.letGo.record(requester, gone.item, gone.count, now);
+    for (const gone of letGo(step, snapshot.inventory, after.inventory, gainedIn(work, snapshot.inventory, this.stock))) this.letGo.record(requester, gone.item, gone.count, now);
+  }
+
+  /** What a chest gave and what a death pile brought back, told to the stock log (stock-log.ts). */
+  private stockReports(): Pick<SkillContext, "tookStock" | "recoveredPile"> {
+    return {
+      tookStock: (taken) => this.stock.push(...taken.map(({ item, count }) => ({ kind: "taken" as const, item, count }))),
+      recoveredPile: (taken, deathAt) => this.stock.push(...taken.map(({ item, count }) => ({ kind: "recovered" as const, item, count, deathAt }))),
+    };
   }
 
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
@@ -347,6 +371,7 @@ export class StepRunner {
     return {
       combatStance: this.host.combatStance,
       pileTrips: this.host.failedSteps,
+      ...this.stockReports(),
       runtime,
       body,
       cavePolicy: resolveCavePolicy(persona.boldness, caves),

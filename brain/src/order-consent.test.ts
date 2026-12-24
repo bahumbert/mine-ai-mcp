@@ -53,6 +53,16 @@ test("a stock refusal is told as one, and withoutSayHint takes its 'say' hint of
   assert.equal(withoutSayHint(release ?? ""), release, "a text with no hint is given back as it is");
 });
 
+// Stock told as stock (plan 2026-12-23-relation-score-range-a2 Task 4): a refusal says what of the item came out of chests or an old pile.
+test("a stock refusal says how much of the item came out of chests or an old pile, and with 0 it is the same sentence as before", () => {
+  const plain = consentRefusal(input({ score: 0, step: give(10) }));
+  assert.equal(consentRefusal(input({ score: 0, step: give(10), fromChests: () => 0 })), plain, "0 adds nothing");
+  assert.equal(
+    consentRefusal(input({ score: 0, step: give(10), fromChests: (item) => (item === "oak_log" ? 20 : 0) })),
+    stockRefused("Mia", 0, `on their word you may give or drop no more oak_log for now (ask Server). 20 of your oak_log came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests first.${FETCHED_END}`),
+  );
+});
+
 test("orderShare: nothing below the friend band, a quarter at its start, half at 100", () => {
   const settings = { bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 } };
   const table: readonly (readonly [number, number])[] = [[-100, 0], [0, 0], [30, 0], [59, 0], [59.4, 0], [59.5, 0.25], [60, 0.25], [80, 0.375], [100, 0.5]];

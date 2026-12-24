@@ -76,6 +76,8 @@ export interface ConsentInput {
   readonly inventory: Stacks;
   /** How many of an item this objective's own work added (what it carries above the objective's start). */
   readonly gained: (item: string) => number;
+  /** How many of an item in its stock came out of its chests or an old death pile (stock-log.ts); undefined: none known. */
+  readonly fromChests?: (item: string) => number;
   /** Its own protected areas. */
   readonly areas: readonly ProtectedArea[];
   /** Whom the unfinished house is built for (`UnfinishedHouse.owner`: the asker, or its own username); undefined: none, or an older record. */
@@ -190,7 +192,9 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
     ...(over.some((kind) => kind.allowed > 0) ? [`${verb} fewer`] : []),
   ];
   const hintText = hints.length > 0 ? ` (${hints.join(", or ")})` : "";
-  return `on their word you may give or drop ${limits} for now${hintText}. What you fetch from the world for this order you may hand over; your stock they can trade for.${SAY_HINT(requester)}`;
+  const chestKinds = over.filter((kind) => (input.fromChests?.(kind.item) ?? 0) > 0);
+  const chestNote = chestKinds.length === 0 ? "" : ` ${chestKinds.map((kind) => `${input.fromChests?.(kind.item) ?? 0} of your ${kind.item}`).join("; ")} came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests first.`;
+  return `on their word you may give or drop ${limits} for now${hintText}.${chestNote} What you fetch from the world for this order you may hand over; your stock they can trade for.${SAY_HINT(requester)}`;
 }
 
 /**

@@ -2,6 +2,7 @@
 // order may not make the character release an area, give up its house, or give or drop more than a share of an item.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { pickUpItemsResultSchema } from "#src/actions/pick-up-items/contract.js";
 import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
 import { OtherAgents } from "../other-agents.ts";
@@ -346,6 +347,172 @@ test("a stranger's order to fetch 10 logs hands over all 10, none of the 5 of he
   const steps = stepEvents(f.events);
   assert.equal(steps[1]?.outcome, "done", `the fetched 10 go: ${steps[1]?.detail}`);
   assert.match(steps[2]?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock .*no more oak_log/u, "none of the 5 of her own");
+});
+
+// Stock from chests and old piles (plan 2026-12-23-relation-score-range-a2 Task 4): what a get_items or a recover_items brings is stock; what is fetched is not.
+const GET20 = { step: { skill: "get_items", items: [{ item: "oak_log", count: 20 }] } };
+/** A chest of `count` oak_log in reach: the any-chest read answers one row, and a withdraw puts what it asks in the bag (as get-items-chests.test.ts). */
+function chestOf(runtime: FakeRuntime, count: number): void {
+  runtime.queryBotData = async (sql) => {
+    runtime.queries.push(sql);
+    return sql.includes("observed_container_items") ? [[10, 64, 0, "chest", "oak_log", count]] : [];
+  };
+  runtime.succeedEffects.use_container = (input) => {
+    if (input.operation !== "withdraw") return;
+    for (const { item_name: item, count: asked } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, asked);
+  };
+}
+/** A pickup receipt of `count` of one item (contract.ts; the fields recover_items reads). */
+/** `observedAt` is the death id of the pile the receipt visited (FakeRuntime's `death-N`). */
+const pickupOf = (item: string, count: number, observedAt = "death-1") => pickUpItemsResultSchema.parse({ status: "succeeded", pickup: { item: null, center: { x: 10, y: 64, z: 20 }, radius: 16, observed: 1, collected: 1, gainedByItem: { [item]: count }, emptySlots: 34,
+  sightings: [{ id: 1, item, observedCount: count, position: { x: 10, y: 64, z: 20 }, outcome: "collected", takenBy: null }],
+  recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt, cause: null, wallAgeMs: 1_000 } } });
+
+test("stranger, chest 20: get_items 20 is stock, so give 20 fails no more oak_log and says it came out of the chests", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  chestOf(f.runtime, 20);
+  await ordered(f, "Mia", "get 20 logs and give them to me", GET20, give(20), { give_up: "no" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[0]?.outcome, "done", steps[0]?.detail);
+  assert.equal(steps[1]?.outcome, "failed");
+  assert.match(steps[1]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_log .*20 of your oak_log came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests first\./u);
+  assert.deepEqual(tosses(f.runtime), []);
+});
+
+test("friend rated 100, chest 20: get_items 20, give 10 runs, give 1 fails", async (t) => {
+  const f = ayla(t, carrying(0), strangerRated(100), { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  chestOf(f.runtime, 20);
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "get 20 logs and give 10 to me", GET20, give(10), give(1), { give_up: "no" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[1]?.outcome, "done", steps[1]?.detail);
+  assert.equal(steps[2]?.outcome, "failed");
+  assert.match(steps[2]?.detail ?? "", NOT_TRUSTED);
+});
+
+test("stranger, chest 5 and 15 more collected: give 16 fails at most 15 more, give 15 runs", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  chestOf(f.runtime, 5);
+  handsOver(f.runtime, 15);
+  await ordered(f, "Mia", "get 20 logs and give them to me", GET20, give(16), give(15), { done: "given" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[1]?.outcome, "failed");
+  assert.match(steps[1]?.detail ?? "", /at most 15 more oak_log/u);
+  assert.equal(steps[2]?.outcome, "done", steps[2]?.detail);
+});
+
+test("Server's same order as the stranger's chest 20 gives all 20", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  chestOf(f.runtime, 20);
+  handsOver(f.runtime, 20);
+  await ordered(f, "Server", "get 20 logs and give them to me", GET20, give(20, "Server"), { done: "given" });
+  assert.equal(stepEvents(f.events)[1]?.outcome, "done", stepEvents(f.events)[1]?.detail);
+});
+
+test("a death before the order, recover_items of 20: give 1 fails no more oak_log", async (t) => {
+  const runtime = carrying(0);
+  runtime.die("zombie");
+  runtime.simulateInventory = true;
+  const f = ayla(t, runtime, UNTRUSTING, { obeyRandom: () => 0 });
+  runtime.succeedNext.pick_up_items = { result: pickupOf("oak_log", 20), effect: () => runtime.addItem("oak_log", 20) };
+  await ordered(f, "Mia", "bring back your things and give me one log", { step: { skill: "recover_items" } }, give(1), { give_up: "no" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[0]?.outcome, "done", steps[0]?.detail);
+  assert.equal(steps[1]?.outcome, "failed");
+  assert.match(steps[1]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_log/u);
+});
+
+test("20 collected for the order, a death that drops them, then recover_items of the same death: give 20 runs", async (t) => {
+  const runtime = carrying(0);
+  runtime.simulateInventory = true;
+  const f = ayla(t, runtime, UNTRUSTING, { obeyRandom: () => 0 });
+  // The collect's 20 are carried until the death, which drops them; the recovery brings them back.
+  runtime.succeedEffects.collect_block = () => {
+    runtime.addItem("oak_log", 20);
+    runtime.die("zombie", { cancelRunning: false });
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  };
+  runtime.succeedNext.pick_up_items = { result: pickupOf("oak_log", 20), effect: () => runtime.addItem("oak_log", 20) };
+  handsOver(runtime, 20);
+  await ordered(f, "Mia", "collect 20 logs, and give them to me", { step: { skill: "collect_block", block: "oak_log", count: 20 } }, { step: { skill: "recover_items" } }, give(20), { done: "given" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[1]?.outcome, "done", steps[1]?.detail);
+  assert.equal(steps[2]?.outcome, "done", steps[2]?.detail);
+});
+
+test("two deaths, the first pile holds fetched items and the second the bot's chest stock: recover_items brings back the FIRST pile, and give 20 runs (the chest stock died with the second)", async (t) => {
+  const runtime = carrying(0);
+  runtime.simulateInventory = true;
+  const f = ayla(t, runtime, UNTRUSTING, { obeyRandom: () => 0 });
+  chestOf(runtime, 20);
+  // The first collect carries 20 fetched from the world and the death after it drops them (death-1). The chest's 20 are the
+  // bot's stock; the second collect's death drops them (death-2). The recovery walks to death-1's pile, the fetched 20.
+  let collects = 0;
+  runtime.succeedEffects.collect_block = () => {
+    collects += 1;
+    if (collects === 1) runtime.addItem("oak_log", 20);
+    runtime.die("zombie", { cancelRunning: false });
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  };
+  runtime.succeedNext.pick_up_items = { result: pickupOf("oak_log", 20, "death-1"), effect: () => runtime.addItem("oak_log", 20) };
+  await ordered(f, "Mia", "collect 20 logs, get 20 from a chest, collect 1 more, bring back your things, and give me 20 logs",
+    { step: { skill: "collect_block", block: "oak_log", count: 20 } }, GET20, { step: { skill: "collect_block", block: "oak_log", count: 1 } }, { step: { skill: "recover_items" } }, give(20), { give_up: "no" });
+  const steps = stepEvents(f.events);
+  // The bag's 20 are the fetched ones of death-1: gained, not stock. A receipt tagged with the last death (death-2) would set
+  // the chest's 20 aside and refuse this give: that is the red for the receipt-tag fix.
+  assert.equal(steps[3]?.outcome, "done", steps[3]?.detail);
+  assert.equal(steps[4]?.outcome, "done", steps[4]?.detail);
+  assert.deepEqual(tosses(runtime), []);
+});
+
+test("stranger, chest 74: get_items 20, give 20 fails, collect_block 20, give 20 runs", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  chestOf(f.runtime, 74);
+  handsOver(f.runtime, 20);
+  await ordered(f, "Mia", "get 20 logs, collect 20 more, and give them to me", GET20, give(20), { step: { skill: "collect_block", block: "oak_log", count: 20 } }, give(20), { done: "given" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[1]?.outcome, "failed");
+  assert.match(steps[1]?.detail ?? "", /no more oak_log/u);
+  assert.equal(steps[3]?.outcome, "done", steps[3]?.detail);
+});
+
+test("40 oak_log held at the order's start, a death that loses them, 10 collected after it: give 10 runs", async (t) => {
+  const f = ayla(t, carrying(40), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  f.runtime.succeedEffects.collect_block = () => {
+    f.runtime.die("zombie", { cancelRunning: false });
+    f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }] };
+  };
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "collect 10 logs and give them to me", { step: { skill: "collect_block", block: "oak_log", count: 10 } }, give(10), { done: "given" });
+  assert.equal(stepEvents(f.events)[1]?.outcome, "done", stepEvents(f.events)[1]?.detail);
+});
+
+test("a stranger's collect is set aside while another order takes 5 from a chest; when the first order resumes its give of 5 fails no more oak_log, named as from the chest", async (t) => {
+  const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  chestOf(f.runtime, 5);
+  f.runtime.durations.collect_block = 100_000;
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 5 logs" });
+  f.action.reply({ step: { skill: "collect_block", block: "oak_log", count: 5 } });
+  void f.agent.handle(say("Mia", "Ayla, give me 5 logs"));
+  await until(() => f.runtime.submitted.some((call) => call.tool === "collect_block"));
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "get 5 logs" }, { say: "There." });
+  f.action.reply({ step: { skill: "get_items", items: [{ item: "oak_log", count: 5 }] } }, { done: "fetched" }, give(5), { done: "given" });
+  await f.agent.handle(say("Tom", "Ayla, get 5 logs"));
+  await until(() => finished(f.events).length >= 2);
+  // The step event names the step by its text ("give 5 oak_log to Mia"), so the give is found by its text. Mia's order
+  // resumes after Tom's, and the give of 5 it asks for is the only give of the run.
+  const gives = stepEvents(f.events).filter((event) => event.step.startsWith("give "));
+  assert.equal(gives.length, 1, "one give of the run");
+  assert.equal(gives[0]?.requester, "Mia");
+  assert.equal(gives[0]?.outcome, "failed", gives[0]?.detail ?? "no detail");
+  assert.match(gives[0]?.detail ?? "", /no more oak_log .*came out of your chests or an old pile of yours/u);
 });
 
 test("a stored record's score wins over the first impression: a record at -50 gives nothing, though the first impression is 60", async (t) => {

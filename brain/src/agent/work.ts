@@ -4,6 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { type StockEvent, stockLevels } from "../stock-log.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
@@ -77,6 +78,8 @@ export interface Work {
   purpose: Activity | null;
   /** What was carried (totals per item) when its first step was chosen, null before: what is carried above it is its own work's gain. */
   startInventory: ReadonlyMap<string, number> | null;
+  /** How many events of the bot's stock log came before this objective's start: the log after it is this work's (stock-log.ts). */
+  stockMark: number;
   /** The explores of this objective that found nothing, by target; filled for an own objective only (an order or a situation never counts one). */
   readonly misses: Misses;
   /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`) and the items a get_items already told (`get_items:<item>`): each is told once, a new objective tells it again. */
@@ -133,9 +136,11 @@ export function carriedOf(snapshot: BotSnapshot): string {
 }
 
 /** How many of an item `inventory` holds above what the objective started with: what its own work fetched (none before its first step). */
-export function gainedIn(work: Work, inventory: BotSnapshot["inventory"]): (item: string) => number {
+export function gainedIn(work: Work, inventory: BotSnapshot["inventory"], stock: readonly StockEvent[]): (item: string) => number {
   const now = inventoryTotals(inventory);
-  return (item) => work.startInventory === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (work.startInventory.get(item) ?? 0));
+  // What the bag holds above the stock it started with: a take from a chest or a death pile is stock, not gained (stock-log.ts).
+  const levels = work.startInventory === null ? null : stockLevels(work.startInventory, stock.slice(work.stockMark));
+  return (item) => levels === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (levels.get(item) ?? 0));
 }
 
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
@@ -143,7 +148,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null };
+  return { objective, startedAt: Date.now(), startedAtMonotonic: monotonicNow(), start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, checked: null, checkAway: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), built: false, billed: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set(), startInventory: null, stockMark: 0 };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

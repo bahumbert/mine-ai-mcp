@@ -10,6 +10,7 @@ import { HUNT_CHANCE } from "../gathering/how-to-get.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
+import { arrivals } from "../stock-log.ts";
 import { assessHuntFailure, isHuntSourceFailure } from "../gathering/hunt-drops.ts";
 import type { ActOutcome } from "../body.ts";
 import { noSpareFact } from "../relations/items.ts";
@@ -181,8 +182,14 @@ export async function recoverItems(context: SkillContext, why: string): Promise<
     }
   }
   const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
-  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const result = pickUpItemsResultSchema.safeParse(outcome.result);
+  // What the pile brought back is stock, told before an abort returns: the items are in the bag already (stock-log.ts).
+  const after = await context.runtime.status().catch(() => null);
+  const brought = before !== null && after !== null ? arrivals(before.inventory, after.inventory) : result.success ? Object.entries(result.data.pickup.gainedByItem).map(([item, count]) => ({ item, count })) : [];
+  // The pile the runtime visited is named by its receipt: it can be an earlier death's pile, not the last death's.
+  const visited = result.success ? result.data.pickup.recovery?.observedAt : undefined;
+  if (brought.length > 0) context.recoveredPile?.(brought, visited ?? before?.lastDeath?.observedAt);
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const picked = stepOf("pick_up_items", outcome,
     () => result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported",
     () => outcome.status !== "succeeded" && result.success ? [recoveryLine(result.data.pickup, "gained")] : []);
