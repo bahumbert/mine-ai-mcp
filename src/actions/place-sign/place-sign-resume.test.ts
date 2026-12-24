@@ -206,3 +206,71 @@ for (const rate of [20, 10]) {
     await nextSign(h);
   });
 }
+
+// A claim (collaboration S3 D6) is a fill: its resume clicks at most once and writes at most once.
+const claim = { x: 2, y: 64, z: 0, facing: "north", lines: ["Builder", "Hello"], claim_free: true };
+const claimCuts = [
+  ["before the click", "approach", null],
+  ["after the click, before the editor", "click_sent", "block_place"],
+  ["after the write, before its text", "edit_sent", "update_sign"],
+] as const;
+
+/** A free village house's door sign: line 1 blank, its back written. */
+function standingSign(h: ReturnType<typeof setup>): void {
+  const block = h.bot.blockAt(target)!;
+  block.setSignText("\n\n\n", "Back\n\n\n");
+  h.world.setCell(target, { name: block.name, properties: {}, entity: block.entity! });
+}
+
+for (const rate of [20, 10]) {
+  for (const [name, phase, packet] of claimCuts) test(`a claim cut ${name} resumes without a second click or write (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, { cells: { "2,64,0": "oak_sign" } }, claim);
+    standingSign(h);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    const cut = new AbortController();
+    const abort = () => cut.abort(new Error("reflex cut"));
+    const duringCut = phase === "edit_sent"
+      ? new Promise<void>((resolve) => h.bot.on("blockEntityData", function text(block) {
+        if (block?.position.equals(target) && block.getSignText()[0] === "Builder\nHello\n\n") { h.bot.removeListener("blockEntityData", text); resolve(); }
+      }))
+      : null;
+    let remove = () => {};
+    if (phase === "approach") abort();
+    else remove = h.server.onPacket(packet!, abort);
+    await assert.rejects(h.clock.settle(h.run({ signal: cut.signal }), 6_000), /reflex cut/);
+    remove();
+    assert.equal(h.checkpoint().phase, phase);
+    // The server's queued text may arrive while the reflex owns the body.
+    if (duringCut) await h.clock.settle(duringCut, 1_000);
+    const result = await h.clock.settle(h.run({}), 6_000);
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.sign.placed, false);
+    assert.equal(result.sign.confirmed, true);
+    assert.equal(h.server.packets.filter(({ name }) => name === "block_place").length, 1);
+    assert.equal(h.server.packets.filter(({ name }) => name === "update_sign").length, 1);
+    assert.equal(h.checkpoint().mode, "fill");
+    await released(h, added);
+    await nextSign(h);
+  });
+
+  test(`a claim cut after its write, server stopped before the text: partial, no second write (${rate} tps)`, async (t) => {
+    const h = setup(t, rate, { cells: { "2,64,0": "oak_sign" } }, claim);
+    standingSign(h);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    const cut = new AbortController();
+    const remove = h.server.onPacket("update_sign", () => { h.server.stop(); cut.abort(new Error("reflex cut")); });
+    await assert.rejects(h.clock.settle(h.run({ signal: cut.signal }), 6_000), /reflex cut/);
+    remove();
+    const age = h.bot.time.age;
+    const result = await h.clock.settle(h.run({}), SERVER_CLOCK_STOPPED_MS + 100);
+    assert.equal(result.status, "partial");
+    assert.match("error" in result ? result.error : "", /PLACE_SIGN_TEXT_UNCONFIRMED/);
+    assert.equal(h.bot.time.age, age);
+    assert.equal(h.server.packets.filter(({ name }) => name === "block_place").length, 1);
+    assert.equal(h.server.packets.filter(({ name }) => name === "update_sign").length, 1);
+    await released(h, added);
+    await nextSign(h);
+  });
+}

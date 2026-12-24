@@ -121,7 +121,7 @@ function regionRefusal(bot: Bot, placement: BlockPlacement): BlockPlacementResul
   if (placement.lifeSaving) return null;
   const wallCell = placement.villageWall ? readWallCell(bot) : undefined;
   for (const cell of placement.expectedCells) {
-    const refusal = regionChangeRefusal(bot, cell, "placement", wallCell);
+    const refusal = regionChangeRefusal(bot, cell, "placement", {}, wallCell);
     if (refusal !== null) return { kind: "failed", error: refusal, cause: "policy" };
   }
   return null;

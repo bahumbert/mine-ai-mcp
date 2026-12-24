@@ -11,6 +11,7 @@ import { placeBlock, type InventoryItem, type WorldBlock } from "../../world/pla
 import { awaitOwnPlacement, forgetPlacement, recordPlacementSent, startOwnPlacement, type OwnPlacement } from "../../world/own-placement.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { regionChangeRefusal } from "../../world/protected-regions.js";
+import { scanSigns } from "../../world/claim-provider.js";
 import { raceSignal, cellIntersectsPlayerBody } from "../../utils/index.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { approachTarget, isPlacementSupport } from "../place-block/place-block.js";
@@ -95,21 +96,33 @@ function recordPlacedSign(run: SignRun): void {
 function taken(run: SignRun): PlaceSignResult {
   const block = run.deps.bot.blockAt(run.target);
   const reading = readSignAt(run.deps.bot, run.target);
-  return { ...refusal(run, placeSignOutcomes.taken(block?.name ?? "an unloaded cell")),
+  const message = run.request.claim_free === true && reading ? placeSignOutcomes.claimTaken : placeSignOutcomes.taken(block?.name ?? "an unloaded cell");
+  return { ...refusal(run, message),
     existing: { block: block?.name ?? "unknown", ...(reading && { front: reading.front, back: reading.back }) } };
+}
+
+/** The placement policy at the sign cell; `claim_free` opens another member's village home (S3 D6), nothing else. */
+function signRegionRefusal(run: SignRun): string | null {
+  return regionChangeRefusal(run.deps.bot, run.target, "placement", { claimFree: run.request.claim_free === true });
+}
+
+/** A claim needs line 1 empty (the back and lines 2-4 are written over); a fill needs both sides blank. */
+function isBlankForRun(run: SignRun, reading: { readonly front: readonly string[]; readonly back: readonly string[] }): boolean {
+  if (run.request.claim_free === true) return (reading.front[0] ?? "").trim() === "";
+  return [...reading.front, ...reading.back].every((line) => line === "");
 }
 
 /** Recheck the policy and complete blank text immediately before each fill side effect. */
 function blankSignRefusal(run: SignRun): PlaceSignResult | null {
   const { bot } = run.deps;
-  const policy = regionChangeRefusal(bot, run.target, "placement");
+  const policy = signRegionRefusal(run);
   if (policy) return refusal(run, policy);
   const block = bot.blockAt(run.target);
   if (!block) return refusal(run, placeSignOutcomes.unloaded);
   const reading = readSignAt(bot, run.target);
   if (!reading || (run.block !== null && block.name !== run.block)) return taken(run);
   if (!reading.known) return refusal(run, placeSignOutcomes.unknown);
-  if ([...reading.front, ...reading.back].some((line) => line !== "")) return taken(run);
+  if (!isBlankForRun(run, reading)) return taken(run);
   return null;
 }
 
@@ -301,7 +314,7 @@ async function resumeSign(run: SignRun, signal: AbortSignal): Promise<PlaceSignR
 /** A spent fill click is never repeated, and a spent edit is only read back. */
 async function resumeFill(run: SignRun, signal: AbortSignal): Promise<PlaceSignResult> {
   const { bot } = run.deps;
-  const policy = regionChangeRefusal(bot, run.target, "placement");
+  const policy = signRegionRefusal(run);
   if (policy) return refusal(run, policy);
   if (!bot.blockAt(run.target)) return refusal(run, placeSignOutcomes.unloaded);
   const reading = readSignAt(bot, run.target);
@@ -314,19 +327,27 @@ async function resumeFill(run: SignRun, signal: AbortSignal): Promise<PlaceSignR
   return fillBlankSign(run, signal);
 }
 
-/** Scope waits to one attempt while packet observations belong to the whole request. */
+/** Scope waits to one attempt while packet observations belong to the whole request; a confirmed write rescans the signs. */
 async function executeSign(run: SignRun, context: ActionContext): Promise<PlaceSignResult> {
+  const result = await attemptSign(run, context);
+  if (result.status === "succeeded") await scanSigns(run.deps.bot);
+  return result;
+}
+
+/** One attempt at the sign: the policy, the approach, then the placement, the fill or the claim. */
+async function attemptSign(run: SignRun, context: ActionContext): Promise<PlaceSignResult> {
   const { bot, navigation } = run.deps;
   const signal = AbortSignal.any([run.lifetime, run.stop.signal, ...(context.signal ? [context.signal] : [])]);
   try {
     signal.throwIfAborted();
     if (run.mode === "fill" || (run.request.fill_blank && readSignAt(bot, run.target))) {
-      const policy = regionChangeRefusal(bot, run.target, "placement");
+      const policy = signRegionRefusal(run);
       if (policy) return refusal(run, policy);
     }
     const route = await raceSignal(approachTarget(bot, run.target, { signal }, { createMovements, navigate: navigation.navigate }), signal);
     if (route?.status === "stopped") return refusal(run, placeSignOutcomes.failed(route.reason));
     if (cellIntersectsPlayerBody(run.target, bot.entity.position)) return refusal(run, placeSignOutcomes.failed("The bot still occupies the sign cell"));
+    if (run.request.claim_free === true && run.phase === "approach" && bot.blockAt(run.target) && !readSignAt(bot, run.target)) return refusal(run, placeSignOutcomes.claimNoSign);
     const resumed = await resumeSign(run, signal);
     if (resumed) return resumed;
     if (run.request.fill_blank && readSignAt(bot, run.target)) {
@@ -347,7 +368,7 @@ export function createPlaceSignAction(deps: PlaceSignDependencies) {
     checkpointSchema: placeSignCheckpointSchema, formatResult: (result) => JSON.stringify(result), annotations: placeSignAnnotations,
     execution: { kind: "resumable_task", prepare: (signal) => prepareBotForMovement(deps.bot, deps.navigation, signal) }, parse: parsePlaceSignRequest,
     begin(request, lifetime, observe) {
-      const run: SignRun = { deps, request, target: new Vec3(request.x, request.y, request.z), lines: normalizeLines(request.lines), own: startOwnPlacement(), mode: "place", clicked: false, phase: "approach", block: null, consumption: null, stop: new AbortController(), lifetime };
+      const run: SignRun = { deps, request, target: new Vec3(request.x, request.y, request.z), lines: normalizeLines(request.lines), own: startOwnPlacement(), mode: request.claim_free === true ? "fill" : "place", clicked: false, phase: "approach", block: null, consumption: null, stop: new AbortController(), lifetime };
       const target = { x: request.x, y: request.y, z: request.z };
       observe(() => ({ baseline: { target }, checkpoint: { mode: run.mode, phase: run.phase, target, sentAge: run.own.sentAtAge ?? null, ...(run.clickAge !== undefined && { clickAge: run.clickAge }), clicked: run.clicked }, completion: { kind: "event", observed: run.phase === "written", owes: "server-confirmed front text" } }));
       return (context) => executeSign(run, context);

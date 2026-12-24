@@ -83,6 +83,19 @@ export function isCommunity(area: Pick<ProtectedRegion, "village" | "plot">): bo
   return area.village === true && area.plot?.kind === "farm";
 }
 
+/**
+ * A village's home plot of another member (collaboration S3 D6): open only to a sign claim (`place_sign` `claim_free`,
+ * `RegionReadOptions.claimFree`). Every other row on the cell still refuses.
+ */
+export function isVillageHome(area: Pick<ProtectedRegion, "village" | "plot">): boolean {
+  return area.village === true && area.plot?.kind === "home";
+}
+
+/** Options of the readers that refuse a change at a cell: `claimFree` opens a village home (`isVillageHome`) to a claim. */
+export interface RegionReadOptions {
+  claimFree?: boolean;
+}
+
 /** The areas that still keep the bot named `self` from levelling or digging: all but the plots of its own land. */
 export function withoutOwnPlots<Area extends Pick<ProtectedRegion, "owner" | "plot" | "peer">>(areas: readonly Area[], self: string | undefined): Area[] {
   return areas.filter((area) => !isOwnPlot(area, self));
@@ -285,11 +298,14 @@ export function describeProtectedRegion(region: DescribedRegion): string {
 
 /**
  * A region of someone else holding the cell, or null; the bot's own regions never refuse, nor a village farm plot
- * (`isCommunity`), nor for a `wallCell` a village plot's outer columns. Read at each call.
+ * (`isCommunity`), nor a village home of another member when `claimFree` (`isVillageHome`), nor for a `wallCell` a village
+ * plot's outer columns. A wall cell is never a claim's cell: with a `wallCell` the claim's pass does not apply, so a
+ * wall cell stays refused in another owner's house, a free one included. Read at each call.
  */
-export function foreignRegionAt(bot: Bot, cell: BlockCorner, wallCell?: WallCell): ProtectedRegion | null {
+export function foreignRegionAt(bot: Bot, cell: BlockCorner, options: RegionReadOptions = {}, wallCell?: WallCell): ProtectedRegion | null {
+  const claimOpens = (region: ProtectedRegion) => options.claimFree === true && wallCell === undefined && isVillageHome(region);
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => exempt(region, bot.username) || isCommunity(region) || opensToWall(region, cell.x, cell.z, wallCell));
+    (region) => exempt(region, bot.username) || isCommunity(region) || claimOpens(region) || opensToWall(region, cell.x, cell.z, wallCell));
 }
 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */
@@ -352,9 +368,15 @@ export function regionRefusalText(region: ProtectedRegion): string {
  * change (outside every region, in the bot's own, or in a village farm plot). The one wording every world change outside navigation's routes
  * uses (plan 2026-11-07-p4-06a-threat T5b), so a model reads the same words wherever the change was refused.
  */
-export function regionChangeRefusal(bot: Bot, cell: BlockCorner, change: "dig" | "placement", wallCell?: WallCell): string | null {
+export function regionChangeRefusal(
+  bot: Bot,
+  cell: BlockCorner,
+  change: "dig" | "placement",
+  options: RegionReadOptions = {},
+  wallCell?: WallCell,
+): string | null {
   if (change === "dig" && isRecordedLifeSavingBlock(bot, cell)) return null;
-  const region = foreignRegionAt(bot, cell, wallCell);
+  const region = foreignRegionAt(bot, cell, options, wallCell);
   if (region === null) return null;
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) is ${regionRefusalText(region)}`;
   return change === "dig"

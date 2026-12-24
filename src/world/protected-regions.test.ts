@@ -434,6 +434,25 @@ test("the village opening is the farm plot only: a village pen, home or plain bo
   assert.equal(safeZoneRegionAt(bot, farmCell), builtBox);
 });
 
+// A village home another member left is open to a claim only (collaboration S3 D6): any other row on the cell still refuses.
+const claimableHome: ProtectedRegion = { ...toms, regionId: 5, label: "village home", plot: { kind: "home", centre: insideHouse }, village: true };
+test("regionChangeRefusal with claimFree passes another member's village home and refuses every other row on the cell", () => {
+  assert.match(regionChangeRefusal(botWith([claimableHome]), insideHouse, "placement") ?? "", /Placement cell/);
+  assert.equal(regionChangeRefusal(botWith([claimableHome]), insideHouse, "placement", { claimFree: true }), null);
+  assert.equal(regionChangeRefusal(botWith([{ ...claimableHome, owner: "Ayla" }]), insideHouse, "placement", { claimFree: true }), null);
+  assert.match(regionChangeRefusal(botWith([toms]), insideHouse, "placement", { claimFree: true }) ?? "", /Placement cell/);
+  assert.match(regionChangeRefusal(botWith([{ ...toms, plot: { kind: "farm", centre: insideHouse } }]), insideHouse, "placement", { claimFree: true }) ?? "", /Placement cell/);
+  assert.match(regionChangeRefusal(botWith([claimableHome, toms]), insideHouse, "placement", { claimFree: true }) ?? "", /Placement cell/);
+});
+
+test("a wall cell stays refused in another owner's village home, a free one included: the claim's pass is not a wall's", () => {
+  const bot = botWith([claimableHome]);
+  assert.equal(foreignRegionAt(bot, insideHouse, { claimFree: true }), null, "the claim passes the free home");
+  assert.equal(foreignRegionAt(bot, insideHouse, { claimFree: true }, { houses: [] }), claimableHome, "a wall cell is refused");
+  assert.match(regionChangeRefusal(bot, insideHouse, "placement", { claimFree: true }, { houses: [] }) ?? "", /Placement cell/);
+});
+
+
 // A wall may stand on the edge of another member's village plot (collaboration S5 Task 23): the walk skips such a row for
 // the cells a build names as wall cells, unless their column lies in a house box.
 const villageHome: ProtectedRegion = {
@@ -459,7 +478,7 @@ test("with a wall cell, the three readers skip a village plot row on its outer c
   const bot = botWith([villageHome], { username: "Ayla" });
   const readers = (cell: { x: number; y: number; z: number }, wallCell?: WallCell) => ({
     held: protectedRegionAt([villageHome], "overworld", cell.x, cell.y, cell.z, "Ayla", wallCell),
-    foreign: foreignRegionAt(bot, cell, wallCell),
+    foreign: foreignRegionAt(bot, cell, {}, wallCell),
     route: routeRefusingRegion(bot, [villageHome], cell, undefined, false, wallCell),
   });
   const all = (region: ProtectedRegion | null) => ({ held: region, foreign: region, route: region });
@@ -473,7 +492,7 @@ test("with a wall cell, the three readers skip a village plot row on its outer c
 test("with a wall cell, a house box keeps exactly its own columns, at any height", () => {
   const bot = botWith([villageHome], { username: "Ayla" });
   const box = (x0: number, x1: number) => ({ min: { x: x0, y: 63, z: -2 }, max: { x: x1, y: 66, z: 2 } });
-  const held = (signed: ReturnType<typeof box>, y: number, z: number) => foreignRegionAt(bot, { x: 14, y, z }, { houses: [signed] });
+  const held = (signed: ReturnType<typeof box>, y: number, z: number) => foreignRegionAt(bot, { x: 14, y, z }, {}, { houses: [signed] });
   for (const z of [-2, 2]) assert.equal(held(box(12, 14), 70, z), villageHome, `z ${z} is the house's`);
   for (const z of [-3, 3]) assert.equal(held(box(12, 14), 64, z), null, `z ${z} is beside it`);
   assert.equal(held(box(14, 16), 64, 0), villageHome, "x at its low side");
