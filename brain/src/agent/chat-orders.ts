@@ -1,5 +1,6 @@
 // What the agent does with one line it heard: the chat tier's decision, its reply, its trade, and the order it makes of a request.
 import { offeredActivity } from "../activities.ts";
+import { shownOrder } from "../chat-place.ts";
 import type { ChatDecision, ChatLine, Objective } from "../mind.ts";
 import { sameWords } from "../mind.ts";
 import { monotonicNow, wallTimeOf } from "../monotonic-clock.ts";
@@ -166,7 +167,8 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
   else if (routed === "act") host.take(order, whisperTo, verdict.duringTrade);
   else takeAfterOwnGoal(host, order, whisperTo, verdict.duringTrade);
   // A taken or queued order is agreed to, one taken during a trade too (spec 2026-12-23-relation-score-range, section 9).
-  if (fromBot) host.relations?.askAnswered(message.username, message.message, "agreed");
+  // The asker reads the order's words as its own request: without the place written for me ("where you stand").
+  if (fromBot) host.relations?.askAnswered(message.username, message.message, "agreed", shownOrder(asked, true));
 }
 
 /** A "later" request: taken at once over the character's own goal, queued behind work done for someone. */

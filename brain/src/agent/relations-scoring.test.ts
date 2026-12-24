@@ -4,6 +4,7 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { TradeBoard } from "../relations/board.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
 import { FakeRuntime } from "../testing.ts";
 import { agentFor, clockUntil, heardOnce, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
@@ -318,6 +319,80 @@ test("a nameless line soon after its speaker named another character does not an
   await clockUntil(clock, () => chat.requests.length === 3);
   await clock.advance(60);
   assert.equal(theoHeard(relations), false);
+}));
+
+// An ask the model did not mark (plan 2026-12-23-relation-score-range-a7 Task 31): the doer's agreement opens the request.
+const BREAD_LINE = "Theo, could you give me 5 bread?";
+const BREAD_WORDS = "give Ayla 5 bread";
+// The place makes the code write "where you stand" into Theo's own order: Ayla must not read it about herself.
+const BREAD_ORDER = { spoken_to: ["Theo"], say: "On it.", route: "act", request: BREAD_WORDS, place: "you" };
+const BREAD_STEPS = [{ step: { skill: "give_item", player: "Ayla", item: "bread", count: 5 } }, { done: "Ayla has the bread" }] as const;
+
+/** Ayla and Theo on one board, each with 10 bread and the other two blocks away. */
+function askerAndDoer(t: Scope) {
+  const board = new TradeBoard();
+  const bot = (name: string, peer: string) => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], players: [peer, "Steve"].map((username) => ({ username, position: { x: 2, y: 64, z: 0 } })) };
+    const made = agentFor(t, runtime, { id: name.toLowerCase(), username: name }, talkOptions({ tradeBoard: board, otherAgents: others(peer) }));
+    return { ...made, runtime, relations: (made.agent as unknown as { relations: AgentRelations }).relations };
+  };
+  return { ayla: bot("Ayla", "Theo"), theo: bot("Theo", "Ayla") };
+}
+type BoardBot = ReturnType<typeof askerAndDoer>["ayla"];
+
+/** A player asks Ayla what she needs and she says `BREAD_LINE`; `marks` is what her model marked of it. */
+async function aylaSaysBreadLine(ayla: BoardBot, marks: object) {
+  ayla.chat.reply({ spoken_to: ["Steve"], asks: "", language: "English", say: BREAD_LINE, route: "talk", request: "", ...marks });
+  await ayla.agent.handle(say("Steve", "Ayla, what do you need?"));
+}
+
+/** Theo reads her line as an order, takes it, and will give her the bread once the action tier answers. */
+async function theoTakesBreadOrder(theo: BoardBot) {
+  theo.chat.reply(BREAD_ORDER, { say: "There." });
+  theo.action.reply(...BREAD_STEPS);
+  const left = () => { theo.runtime.snapshot = { ...theo.runtime.snapshot, inventory: [{ name: "bread", count: 5 }] }; };
+  theo.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true }, effect: left });
+  const line = say("Ayla", BREAD_LINE);
+  await theo.agent.handle(line, heardOnce(line));
+}
+
+const theoLedger = (relations: AgentRelations) => relations.book.get("Theo")?.ledger.map((e) => e.kind) ?? [];
+const openAsks = (relations: AgentRelations) => theoRequests(relations).map((q) => [q.what, q.agreed, q.byAnswer === true]);
+
+test("an ask her model did not mark, agreed and done by the other bot, scores once with a doer she had no record of", onClock(async (clock, t) => {
+  const { ayla, theo } = askerAndDoer(t);
+  await aylaSaysBreadLine(ayla, {});
+  await clockUntil(clock, () => ayla.runtime.said.length === 1);
+  assert.equal(ayla.relations.book.get("Theo"), null, "nothing was marked, so no request and no record");
+  const release = theo.action.hold();
+  await theoTakesBreadOrder(theo);
+  await clockUntil(clock, () => theoRequests(ayla.relations).length === 1);
+  assert.deepEqual(openAsks(ayla.relations), [[BREAD_WORDS, true, true]]);
+  release();
+  await clockUntil(clock, () => theoLedger(ayla.relations).length > 0);
+  await clock.advance(100);
+  assert.deepEqual([theoRequests(ayla.relations), theoLedger(ayla.relations), ayla.relations.book.get("Theo")?.score], [[], ["request_helped"], 6]);
+}));
+
+test("a marked ask the other bot agrees to before her own say has ended is one request, and scores once", onClock(async (clock, t) => {
+  const { ayla, theo } = askerAndDoer(t);
+  let sent = () => {};
+  const held = new Promise<void>((resolve) => { sent = resolve; });
+  const say0 = ayla.runtime.say.bind(ayla.runtime);
+  ayla.runtime.say = async (...args) => { await held; return say0(...args); };
+  await aylaSaysBreadLine(ayla, { asks_of: ["Theo"], asks_what: "5 bread" });
+  const release = theo.action.hold();
+  await theoTakesBreadOrder(theo);
+  await clockUntil(clock, () => theoRequests(ayla.relations).length === 1);
+  assert.deepEqual(openAsks(ayla.relations), [[BREAD_WORDS, true, true]], "the agreement came first");
+  sent();
+  await clockUntil(clock, () => theoRequests(ayla.relations)[0]?.what === "5 bread");
+  assert.deepEqual(openAsks(ayla.relations), [["5 bread", true, false]]);
+  release();
+  await clockUntil(clock, () => theoLedger(ayla.relations).length > 0);
+  await clock.advance(100);
+  assert.deepEqual([theoRequests(ayla.relations), theoLedger(ayla.relations), ayla.relations.book.get("Theo")?.score], [[], ["request_helped"], 6]);
 }));
 
 /** Ayla (10 bread) with Theo `theoX` blocks away who said, a minute ago, that he needs bread; trading is the only activity she can draw. */

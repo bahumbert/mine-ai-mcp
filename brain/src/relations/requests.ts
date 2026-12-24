@@ -47,11 +47,40 @@ function capped(requests: readonly OpenRequest[], doerOnBoard: boolean | undefin
   });
 }
 
-/** A new request to the partner; the oldest goes when three are open (`capped`). */
+/** What was asked, on one line and cut: it can be another bot's model output, and it is printed on my prompt's lines. */
+const requestText = (what: string): string => oneSpaced(what).slice(0, MAX_WHAT);
+
+/** The open request the doer's agreement made for my line `line` before my own ask was noted: the text it heard holds it, or is a chat line of it. */
+function openedByAnswerFor(r: Relation, line: string): OpenRequest | undefined {
+  if (line === "") return undefined;
+  return r.requests.find((q) => q.byAnswer === true && q.line !== undefined && (q.line.includes(line) || cutChatLines(line).includes(q.line)));
+}
+
+/** `opened` is the ask of `line`: it takes my words and my line, and is no longer marked, so the same line asked again opens its own. */
+function mergedAsk(r: Relation, opened: OpenRequest, what: string, line: string): Relation {
+  const { byAnswer: _byAnswer, ...request } = opened;
+  return { ...r, requests: r.requests.map((q) => (q === opened ? { ...request, what: requestText(what), line } : q)) };
+}
+
+/** A new request to the partner, or the one its agreement already opened for this line; the oldest goes when three are open (`capped`). */
 export function openRequest(r: Relation, what: string, at: number, inRange: boolean, o: AskOptions = {}): Relation {
   const line = oneSpaced(o.line ?? "").slice(0, MAX_LINE);
-  const request: OpenRequest = { what: what.trim().slice(0, MAX_WHAT), at, inRange, agreed: false, heard: false, ...(line !== "" && { line }) };
+  const opened = openedByAnswerFor(r, line);
+  if (opened !== undefined) return mergedAsk(r, opened, what, line);
+  const request: OpenRequest = { what: requestText(what), at, inRange, agreed: false, heard: false, ...(line !== "" && { line }) };
   return { ...r, requests: capped([...r.requests, request], o.doerOnBoard) };
+}
+
+/**
+ * The doer of this brain agreed to an order it read in `heard`, a line of mine that no open request holds (my reply did
+ * not mark it as asking): the request is opened here, agreed, with the doer's words. The heard text is kept whole (the
+ * inbox bounds it): a burst can hold my line past `MAX_LINE`. No words or no text: unchanged.
+ */
+function openedByAnswer(r: Relation, heard: string, what: string, now: number): Relation {
+  const line = oneSpaced(heard);
+  if (line === "" || what.trim() === "") return r;
+  const request: OpenRequest = { what: requestText(what), at: now, inRange: true, agreed: true, heard: true, byCode: true, byAnswer: true, line };
+  return { ...r, requests: capped([...r.requests, request], true) };
 }
 
 /** The partner's line answered open request `n` (1-based, in `requestLines` order); a refusal or a done closes it and scores, "dropped" closes it with no score, an agreement keeps it open. No request `n`: unchanged. */
@@ -82,10 +111,14 @@ function requestSaidIn(r: Relation, heard: string, answer: RequestAnswer): numbe
   return (matched.findLast((q) => q.byCode === agreedByCode) ?? matched.at(-1))?.n ?? 0;
 }
 
-/** Another bot of this brain answered my ask on the board, `heard` being the text it heard: the request of that line is answered as `answerRequest` does, and an agreement is marked `byCode`. None: `r` unchanged. */
-export function answerHeard(r: Relation, heard: string, answer: RequestAnswer, now: number, s: Scoring): Relation {
+/**
+ * Another bot of this brain answered my ask on the board, `heard` being the text it heard: the request of that line is
+ * answered as `answerRequest` does, and an agreement is marked `byCode`. No request holds the line: an agreement opens
+ * one with `what`, the doer's words for its order; any other answer leaves `r` unchanged.
+ */
+export function answerHeard(r: Relation, heard: string, answer: RequestAnswer, now: number, s: Scoring, what?: string): Relation {
   const n = requestSaidIn(r, heard, answer);
-  if (n === 0) return r;
+  if (n === 0) return answer === "agreed" && what !== undefined ? openedByAnswer(r, heard, what, now) : r;
   const next = answerRequest(r, n, answer, now, s);
   if (answer !== "agreed") return next;
   return { ...next, requests: next.requests.map((q, i) => (i === n - 1 ? { ...q, byCode: true as const } : q)) };

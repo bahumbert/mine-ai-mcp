@@ -80,7 +80,9 @@ export interface OpenRequest {
   readonly heard: boolean;
   /** Code answered it (the other bot of this brain said so on the board): the model's own answer to it is not counted. */
   readonly byCode?: true;
-  /** My line that asked, white space made single: the other bot's answer is matched to its request by it. An old note has none. */
+  /** The other bot's agreement opened it: my own ask of that line was not noted (yet), and merges into it once, taking this mark off. */
+  readonly byAnswer?: true;
+  /** My line that asked (`byAnswer`: the text the other bot heard it in), white space made single: the other bot's answer is matched to its request by it. An old note has none. */
   readonly line?: string;
 }
 

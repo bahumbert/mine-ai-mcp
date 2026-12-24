@@ -60,17 +60,18 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       if (!host.waiting(tradeId)) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, and I am not waiting for it; nothing to do`);
       host.comeTo(tradeId);
     }),
-    askAnswered: (by, heard, answer) => scoreAnswer(host, by, heard, answer),
+    askAnswered: (by, heard, answer, what) => scoreAnswer(host, by, heard, answer, what),
   };
 }
 
-/** The other bot of this brain answered my ask, `heard` being the text it heard: my record of it takes the answer in one update, the rows it scores are journalled, and an answer that closed a request is noted for the model's own answer. */
-async function scoreAnswer(host: PeerHost, by: string, heard: string, answer: RequestAnswer): Promise<void> {
-  if (host.book.get(by) === null) return void host.log(`trade: ${by} answered my ask, but I hold no record of it: nothing to score`);
+/** The other bot of this brain answered my ask, `heard` being the text it heard: my record of it takes the answer in one update, the rows it scores are journalled, and an answer that closed a request is noted for the model's own answer. `what`: as `answerHeard`. */
+async function scoreAnswer(host: PeerHost, by: string, heard: string, answer: RequestAnswer, what?: string): Promise<void> {
+  // An agreement can open a request (my line was not marked as asking), so a partner with no record yet gets one, as `asked` does.
+  if (answer !== "agreed" && host.book.get(by) === null) return void host.log(`trade: ${by} answered my ask, but I hold no record of it: nothing to score`);
   const now = host.wallNow();
   let closed = false;
   await scoredUpdate(host.book, by, (r) => {
-    const next = answerHeard(r, heard, answer, now, host.book.scoring);
+    const next = answerHeard(r, heard, answer, now, host.book.scoring, what);
     closed = next.requests.length < r.requests.length;
     return next;
   }, host.journal);

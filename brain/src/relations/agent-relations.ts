@@ -237,9 +237,9 @@ export class AgentRelations {
       .catch((error: unknown) => this.deps.log(`could not note ${speaker}'s answer to my request: ${String(error)}`));
   }
 
-  /** The ask of the other bot of this brain `asker`, in the line I heard as `heard`, is answered: the board tells the asker, which scores it in its own record of me. */
-  askAnswered(asker: string, heard: string, answer: RequestAnswer): void {
-    void this.deps.board?.askAnswered(asker, this.deps.persona.username, heard, answer);
+  /** The ask of the other bot of this brain `asker`, in the line I heard as `heard`, is answered: the board tells the asker, which scores it in its own record of me. `what`: my words for the order I agreed to. */
+  askAnswered(asker: string, heard: string, answer: RequestAnswer, what?: string): void {
+    void this.deps.board?.askAnswered(asker, this.deps.persona.username, heard, answer, what);
   }
 
   /** Whether `name` is a character of this brain: what its code agreed to stays open until its code reports the end. */
