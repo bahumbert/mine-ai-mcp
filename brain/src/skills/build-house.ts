@@ -594,7 +594,7 @@ async function buildStages(context: SkillContext, run: StagesRun): Promise<Skill
     if (missing.length > 0 || scaffold !== null) {
       const shortfall = { missing, owedNote, scaffold };
       return index === start
-        ? { status: "failed", detail: missingForStage(plan, index, what, shortfall, { fresh: false, again }) }
+        ? { status: "failed", detail: missingForStage(plan, index, what, shortfall, { fresh: false, again }), bill: remaining, stageBill: billOfMaterials(cells) }
         : { status: "done", goesOn: `stage ${index}`, detail: stagesBuilt(plan, start, index, shortfall, again) };
     }
     // A stage that stands on no scaffold of its own keeps the later stages' scaffold; one that needs its own uses what it has (its check was made alone).
