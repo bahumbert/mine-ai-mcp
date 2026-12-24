@@ -3,6 +3,7 @@ import type { GistPartner, TradeDecision } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { manhattan } from "../conversation/state.ts";
 import type { BoardOffer, BoardPeer, TradeEndWhy } from "./board.ts";
+import type { RequestAnswer } from "./requests.ts";
 import { checkTradeDecision, type DecisionSeen, isAskedGift } from "./checks.ts";
 import type { TradeControllerDeps } from "./controller-deps.ts";
 import { creditArrived, creditGains } from "./credits.ts";
@@ -43,6 +44,8 @@ export class TradeController implements BoardPeer {
   private readonly nobodyGave = new Set<string>();
   /** Trades whose giver said it cannot reach me: my wait for that trade walks to it, once. */
   private readonly cameDown = new Set<string>();
+  /** When code last closed a request of mine to each partner (wall time, lower-case names). */
+  private readonly closedByCode = new Map<string, number>();
   /** Gives the agent is running now (from its start to its credit): the tick claims nothing for them, even once a stop cleared their `pending`. */
   private readonly running_ = new Set<string>();
   /** Agreed trades (oldest agreement first) that had no inventory to claim against when they were agreed: started by the next tick, from its bag. */
@@ -68,6 +71,7 @@ export class TradeController implements BoardPeer {
       self: deps.self, wallNow: deps.wallNow, log: deps.log,
       find: (id) => this.find(id), tracked: (step) => this.tracked(step), record: (t, event) => this.record(t, event), startAgreed: (t, partner) => startAgreed(this.host, t, partner, this.clocks()),
       waiting: (id) => this.queue.awaiting.has(id), comeTo: (id) => void this.cameDown.add(id),
+      book: deps.book, journal: deps.journal, codeClosed: (partner, now) => this.codeClosed(partner, now),
     });
     this.shown = new PartnerRecord({ book: deps.book, board: deps.board, gives: this.gives, log: deps.log, find: (id) => this.find(id), givePending: (id) => this.queue.givePending(id) || this.running_.has(id), heldWindow: () => this.heldWindow(), giveIfCovered: (t, partner) => giveIfCovered(this.host, t, partner) });
     this.host = {
@@ -85,6 +89,17 @@ export class TradeController implements BoardPeer {
   partnerEnded(tradeId: string, by: string, why: TradeEndWhy): Promise<void> { return this.peer.partnerEnded(tradeId, by, why); }
   receivedFor(tradeId: string): readonly ItemCount[] | null { return this.peer.receivedFor(tradeId); }
   cannotReach(tradeId: string, by: string): Promise<void> { return this.peer.cannotReach(tradeId, by); }
+  askAnswered(by: string, heardAt: number, answer: RequestAnswer): Promise<void> { return this.peer.askAnswered(by, heardAt, answer); }
+
+  /** Code closed one of my requests to `partner` at `now` (the board's answer): the model's own refusal or done for it is not counted for a while. */
+  codeClosed(partner: string, now: number): void {
+    this.closedByCode.set(partner.toLowerCase(), now);
+  }
+
+  /** Whether code closed one of my requests to `partner` at or after `since`. */
+  codeClosedSince(partner: string, since: number): boolean {
+    return (this.closedByCode.get(partner.toLowerCase()) ?? -Infinity) >= since;
+  }
 
   /** An agreed trade I ended or broke: the partner bot of this brain is told, so its record ends the same trade. A proposal is answered through the board's offer instead. */
   private tellEnd(trade: Trade, why: TradeEndWhy): void {

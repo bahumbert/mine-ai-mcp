@@ -6,6 +6,8 @@ const MAX_OPEN_REQUESTS = 3;
 /** An agreed request nobody reports done is forgotten after this long, with no score. */
 const AGREED_FORGET_MS = 30 * MINUTE_MS;
 const MAX_WHAT = 200;
+/** A line heard within this of an ask is the answer to that ask: the two are one chat line. */
+export const HEARD_MATCH_MS = 10_000;
 
 export type RequestAnswer = "agreed" | "refused" | "done";
 
@@ -33,6 +35,31 @@ export function answerRequest(r: Relation, n: number, answer: RequestAnswer, now
   return answer === "refused"
     ? withScoreEvent(closed, { kind: "request_refused", why: `refused your request for ${request.what}` }, now, s)
     : withScoreEvent(closed, { kind: "request_helped", why: `helped with your request for ${request.what}` }, now, s);
+}
+
+/** The 1-based number of the newest open request asked within `HEARD_MATCH_MS` of `heardAt`; 0 when none. */
+function requestHeardAt(r: Relation, heardAt: number): number {
+  for (let i = r.requests.length - 1; i >= 0; i--) {
+    const q = r.requests[i];
+    if (q !== undefined && Math.abs(heardAt - q.at) <= HEARD_MATCH_MS) return i + 1;
+  }
+  return 0;
+}
+
+/** Another bot of this brain answered my ask on the board: the request it was heard for is answered as `answerRequest` does, and an agreement is marked `byCode`. None: `r` unchanged. */
+export function answerHeard(r: Relation, heardAt: number, answer: RequestAnswer, now: number, s: Scoring): Relation {
+  const n = requestHeardAt(r, heardAt);
+  if (n === 0) return r;
+  const next = answerRequest(r, n, answer, now, s);
+  if (answer !== "agreed") return next;
+  return { ...next, requests: next.requests.map((q, i) => (i === n - 1 ? { ...q, byCode: true as const } : q)) };
+}
+
+/** Whether the model's `answer` to my request `n` still counts: not for a request code already answered, nor for a refusal or a done while code closed a request of that partner just before (`closedByCode`: the numbers moved under the model). */
+export function modelAnswerCounts(r: Relation, n: number, answer: RequestAnswer, closedByCode: boolean): boolean {
+  const request = r.requests[n - 1];
+  if (request === undefined || request.byCode === true) return false;
+  return answer === "agreed" || !closedByCode;
 }
 
 /** A line from the partner was heard at `at`: each request asked before it is answered (its silence is never scored). The same record when none changes, so nothing is written. */

@@ -191,7 +191,7 @@ const scoreEvent = z.object({
   kind: z.enum(SCORE_KINDS),
   delta: z.number(), why: z.string(), at: z.number(), tradeId: z.string().optional(),
 });
-const openRequest = z.object({ what: z.string(), at: z.number(), inRange: z.boolean(), agreed: z.boolean(), heard: z.boolean().default(false) });
+const openRequest = z.object({ what: z.string(), at: z.number(), inRange: z.boolean(), agreed: z.boolean(), heard: z.boolean().default(false), byCode: z.literal(true).optional() });
 const relationBase = {
   partner: z.string().min(1),
   facts: z.object({

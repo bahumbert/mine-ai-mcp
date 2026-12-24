@@ -14,6 +14,7 @@ const OBEY_CURVE = { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100 };
 import { TradeBoard } from "./board.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
+import { openRequest } from "./requests.ts";
 import type { RelationEvent } from "./types.ts";
 
 /** A test on its own mocked clock: installed for the body (`using`) and gone when it returns; its waits and yields move that clock. */
@@ -1051,4 +1052,30 @@ mockedTest("a missed strike with none claimed writes nothing", async (timers) =>
   const { relations } = relationsWithClock(timers);
   await relations.strikeMissed("Theo");
   assert.equal(relations.book.get("Theo"), null);
+});
+
+mockedTest("a my_request refused for another open request just after scores nothing", async (timers) => {
+  const board = new TradeBoard();
+  const { relations, rows, time } = relationsWithClock(timers, { board });
+  await relations.book.update("Theo", (r) => openRequest(openRequest(r, "5 oak_log", time.at, true), "bread", time.at, true));
+  await board.askAnswered("Ayla", "Theo", time.at, "refused");
+  const before = relations.book.get("Theo")!;
+  assert.deepEqual(before.requests.map((q) => q.what), ["5 oak_log"], "the other bot refused the newest ask, so code closed it");
+  rows.length = 0;
+  await relations.answered(refusal(1), "Theo");
+  const after = relations.book.get("Theo")!;
+  assert.deepEqual([after.score, after.requests.map((q) => q.what), rows.map((r) => r.scoreKind)], [before.score, ["5 oak_log"], []]);
+});
+
+mockedTest("a my_request on a byCode request scores nothing", async (timers) => {
+  const board = new TradeBoard();
+  const { relations, rows, time } = relationsWithClock(timers, { board });
+  await relations.book.update("Theo", (r) => openRequest(r, "5 oak_log", time.at, true));
+  await board.askAnswered("Ayla", "Theo", time.at, "agreed");
+  assert.equal(relations.book.get("Theo")!.requests[0]?.byCode, true, "the other bot agreed on the board: the request is marked");
+  const before = relations.book.get("Theo")!;
+  rows.length = 0;
+  await relations.answered({ ...refusal(1), myRequest: { n: 1, answer: "done" } }, "Theo");
+  const after = relations.book.get("Theo")!;
+  assert.deepEqual([after.score, after.requests.length, rows.map((r) => r.scoreKind)], [before.score, 1, []]);
 });

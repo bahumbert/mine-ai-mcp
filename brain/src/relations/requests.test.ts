@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { testScoring } from "../testing.ts";
-import { newRelation } from "./record.ts";
-import { answerRequest, expireRequests, heardFrom, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
+import { newRelation, parseRelationNote, relationNote } from "./record.ts";
+import { HEARD_MATCH_MS, answerHeard, answerRequest, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { Relation } from "./types.ts";
 
 const MIN = 60_000;
@@ -136,4 +136,52 @@ test("an agreed and heard request keeps the 30-min path", () => {
 test("a heard request can still be refused", () => {
   const r = answerRequest(heardFrom(asked(fresh(), "coal"), t0 + 1_000), 1, "refused", t0 + MIN, scoring);
   assert.deepEqual([r.requests, r.ledger.map((e) => e.kind)], [[], ["request_refused"]]);
+});
+
+test("answerHeard answers only the request asked within 10 s of the line", () => {
+  const r = asked(asked(fresh(), "first", t0), "second", t0 + 5 * MIN);
+  const out = answerHeard(r, t0 + 5 * MIN + 4_000, "done", t0 + 6 * MIN, scoring);
+  assert.deepEqual([out.requests.map((q) => q.what), out.ledger.map((e) => [e.kind, e.why])], [["first"], [["request_helped", "helped with your request for second"]]]);
+});
+
+test("answerHeard matches a line up to 10 s either side of the ask, and no further; otherwise the record is the same", () => {
+  const r = asked(fresh(), "bread", t0);
+  const cases: readonly (readonly [number, boolean])[] = [[-HEARD_MATCH_MS - 1, false], [-HEARD_MATCH_MS, true], [HEARD_MATCH_MS, true], [HEARD_MATCH_MS + 1, false]];
+  for (const [offset, matched] of cases) {
+    const out = answerHeard(r, t0 + offset, "refused", t0 + MIN, scoring);
+    if (matched) assert.equal(out.requests.length, 0, `offset ${offset} ms is answered`);
+    else assert.equal(out, r, `offset ${offset} ms is not answered: same record`);
+  }
+});
+
+test("answerHeard answers the newest of two requests both within 10 s of the line", () => {
+  const r = asked(asked(fresh(), "first", t0), "second", t0 + 5_000);
+  const out = answerHeard(r, t0 + 6_000, "refused", t0 + MIN, scoring);
+  assert.deepEqual([out.requests.map((q) => q.what), out.ledger.map((e) => [e.kind, e.why])], [["first"], [["request_refused", "refused your request for second"]]]);
+});
+
+test("answerHeard agreed by code marks the request byCode; a later done at the same line scores +6", () => {
+  const agreed = answerHeard(asked(fresh(), "bread"), t0, "agreed", t0 + MIN, scoring);
+  assert.deepEqual([agreed.requests[0]?.agreed, agreed.requests[0]?.byCode, agreed.ledger], [true, true, []]);
+  const done = answerHeard(agreed, t0, "done", t0 + 2 * MIN, scoring);
+  assert.deepEqual([done.requests, done.ledger.map((e) => [e.kind, e.delta])], [[], [["request_helped", 6]]]);
+});
+
+test("a byCode request survives a note round trip", () => {
+  const agreed = answerHeard(asked(fresh(), "bread"), t0, "agreed", t0 + MIN, scoring);
+  assert.equal(parseRelationNote(relationNote(agreed).note)?.requests[0]?.byCode, true);
+  assert.equal(parseRelationNote(relationNote(heardFrom(asked(fresh(), "bread"), t0 + 1)).note)?.requests[0]?.byCode, undefined);
+});
+
+test("the model's answer counts only for a request code did not answer, and not a refusal or a done code closed just before", () => {
+  const plain = asked(fresh(), "bread");
+  const byCode = answerHeard(plain, t0, "agreed", t0 + MIN, scoring);
+  assert.deepEqual([
+    modelAnswerCounts(plain, 1, "refused", false),
+    modelAnswerCounts(byCode, 1, "done", false),
+    modelAnswerCounts(plain, 1, "refused", true),
+    modelAnswerCounts(plain, 1, "done", true),
+    modelAnswerCounts(plain, 1, "agreed", true),
+    modelAnswerCounts(plain, 2, "refused", false),
+  ], [true, false, false, false, true, false]);
 });

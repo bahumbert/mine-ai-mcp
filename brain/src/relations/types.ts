@@ -78,6 +78,8 @@ export interface OpenRequest {
   readonly agreed: boolean;
   /** A line from the partner was heard after the ask: it is answered, so silence is never scored (the model still may say agreed / refused / done). */
   readonly heard: boolean;
+  /** Code answered it (the other bot of this brain said so on the board): the model's own answer to it is not counted. */
+  readonly byCode?: true;
 }
 
 export type Temperament = Persona["settings"]["relations"]["temperament"];

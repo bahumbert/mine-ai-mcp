@@ -20,14 +20,14 @@ import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { sideText } from "./items.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
-import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
+import { expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
 import { orderTaken, stockGiven, stockShare } from "./asking-cost.ts";
 import { carried, readBag } from "../gathering/stacks.ts";
 import { newRelation } from "./record.ts";
 import { drifted, hitCount, hitRow, isHit, killerOf, killRow, newScoredRows, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
 import { reachOf } from "./trading.ts";
-import type { ItemCount, Relation, RelationEvent, TradeEvent } from "./types.ts";
+import { MINUTE_MS, type ItemCount, type Relation, type RelationEvent, type TradeEvent } from "./types.ts";
 
 /** With only a player's window open (no trade), the tick runs this often at most: it only watches for a payment tossed before the deal. */
 const WATCH_LOOK_MS = 2_000;
@@ -94,7 +94,7 @@ export class AgentRelations {
     this.moods = new ObeyMoods(persona.settings.relations.obey);
     this.book = new RelationBook({ save: (memory) => this.queue(() => this.saveNote(memory)), remove: (context) => this.queue(() => this.forgetNotes(context)), now: () => this.now(), log, scoring: scoringOf(persona.settings.relations) });
     this.trades = new TradeController({
-      self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => Date.now(),
+      self: persona.username, persona, book: this.book, settings: persona.settings.relations, now: () => this.monotonicNow(), wallNow: () => this.now(),
       takeHandoff: deps.takeHandoff, journal: deps.journal, log, ...(deps.board !== undefined && { board: deps.board }),
     });
   }
@@ -223,9 +223,17 @@ export class AgentRelations {
     const mine = decision.myRequest;
     if (mine === undefined) return;
     const before = this.book.get(speaker);
-    if (before === null || before.requests[mine.n - 1] === undefined) return void this.deps.log(`my_request ${mine.n} (${mine.answer}) from ${speaker} names no open request: ignored`);
+    const codeWindow = this.book.scoring.score.requestAnswerMinutes * MINUTE_MS;
+    if (before === null || !modelAnswerCounts(before, mine.n, mine.answer, this.trades.codeClosedSince(speaker, this.now() - codeWindow))) {
+      return void this.deps.log(`my_request ${mine.n} (${mine.answer}) from ${speaker} names no open request, or code answered it or closed another of my requests to them just before: ignored`);
+    }
     await this.scoredUpdate(speaker, (r) => answerRequest(r, mine.n, mine.answer, this.now(), this.book.scoring))
       .catch((error: unknown) => this.deps.log(`could not note ${speaker}'s answer to my request: ${String(error)}`));
+  }
+
+  /** The other bot of this brain `asker` asked is answered (its line heard at `heardAt`): the board tells the asker, which scores it in its own record of me. */
+  askAnswered(asker: string, heardAt: number, answer: RequestAnswer): void {
+    void this.deps.board?.askAnswered(asker, this.deps.persona.username, heardAt, answer);
   }
 
   /** One book update that journals a row for each event it added, and only those (rows are told apart inside the update, so a change queued by another writer is not counted twice). */
