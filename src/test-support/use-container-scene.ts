@@ -48,6 +48,7 @@ function testBot(
   carried: Readonly<Record<string, number>> = { cobblestone: 10 },
   cells: Readonly<Record<string, string | FakeCell>> = {},
   position: Vec3 = new Vec3(0, 64, 0),
+  ticksPerSecond?: number,
 ) {
   const blockName = typeof block === "string" ? block : block.name;
   const harness = createFakeBot({
@@ -56,6 +57,7 @@ function testBot(
     cells: { [CELL]: block, ...cells },
     carried,
     containers: { [CELL]: {} },
+    ...(ticksPerSecond !== undefined && { server: { ticksPerSecond } }),
   });
   const container = containerOf(harness);
   const stacks: readonly ContainerStack[] = typeof contents === "number" ? (contents === 0 ? [] : [{ slot: 0, name: "cobblestone", count: contents }]) : contents;
@@ -78,6 +80,7 @@ export function scene(
     carried,
     cells,
     position,
+    ticksPerSecond,
   }: {
     /** The container at `CELL`: a block name, or a block with its states (a chest's `type` and `facing`). */
     block?: string | BlockWithStates;
@@ -87,10 +90,12 @@ export function scene(
     cells?: Readonly<Record<string, string | FakeCell>>;
     /** The bot's feet; the bot stands at the origin when omitted. */
     position?: Vec3;
+    /** The server's tick rate (`createFakeBot`'s default when omitted): the grant cases run at 20 and 10 (test-writing T4). */
+    ticksPerSecond?: number;
   } = {},
 ) {
   const data = temporaryBotData({ closeAfter: t });
-  const { harness, container } = testBot(block, contents, carried, cells, position);
+  const { harness, container } = testBot(block, contents, carried, cells, position, ticksPerSecond);
   const { bot, inventory, clock } = harness;
   /** A call of the action, run on the fake clock until it ends, with the server's last answer (the close) delivered. */
   const settled = async <T>(call: Promise<T>): Promise<T> => {

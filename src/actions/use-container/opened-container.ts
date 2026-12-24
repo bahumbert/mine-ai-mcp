@@ -10,7 +10,10 @@ import { type ClickWaitTiming, watchClickAnswer } from "./window-answer.js";
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
 export type ContainerBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 type ContainerStack = ReturnType<ContainerWindow["containerItems"]>[number];
-export type ContainerOperationAttempt = { readonly kind: "completed" } | { readonly kind: "failed"; readonly cause: unknown };
+/** `clicked`: whether any click of the attempt was sent before it failed (a refusal before the first click moved nothing). */
+export type ContainerOperationAttempt =
+  | { readonly kind: "completed" }
+  | { readonly kind: "failed"; readonly cause: unknown; readonly clicked: boolean };
 
 export type ContainerLayoutAttempt =
   | { readonly kind: "completed"; readonly movedStacks: number }
@@ -117,18 +120,29 @@ export class OpenedContainer implements Disposable {
   /**
    * Move up to `count` of an item between the inventory and the container by clicks that tell variants apart (`transferByVariant`; Mineflayer's
    * `deposit` and `withdraw` match by `nbt`, null on 1.21.4). An abort rejects the attempt with the signal's reason after the stack in hand went back.
+   * `confirmPickUp` for a take that must not pass `count` (`VariantTransferOptions.confirmPickUp`).
    */
   async transfer(
     operation: "deposit" | "withdraw",
     itemType: number,
     count: number,
     signal?: AbortSignal,
+    confirmPickUp = false,
   ): Promise<ContainerOperationAttempt> {
+    let clicked = false;
+    const onClick = (): void => {
+      clicked = true;
+    };
     try {
-      await transferByVariant(this.bot, this.window, operation, itemType, count, { ...(signal && { signal }), ...(this.timing && { timing: this.timing }) });
+      await transferByVariant(this.bot, this.window, operation, itemType, count, {
+        ...(signal && { signal }),
+        ...(this.timing && { timing: this.timing }),
+        onClick,
+        confirmPickUp,
+      });
       return { kind: "completed" };
     } catch (cause) {
-      return { kind: "failed", cause };
+      return { kind: "failed", cause, clicked };
     }
   }
 

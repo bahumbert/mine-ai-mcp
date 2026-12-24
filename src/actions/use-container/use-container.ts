@@ -2,20 +2,16 @@ import { containerCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import type { SqlBotData } from "../../bot-data/index.js";
 import {
-  containerKey,
   forgetContainerObservation,
   recordContainerObservation,
   type ContainerContent,
 } from "../../bot-data/index.js";
-import { placedContainerByOp } from "../../bot-data/operations/places.js";
 import { createMovements, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
 import type { Position3 } from "../../navigation/world/world.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { asVec3 } from "../../utils/index.js";
 import { chestOpeningObstruction } from "../../world/chest-clearance.js";
-import { chestOwnerOf, containerCells, type Position3 as CellPosition } from "../../world/chest-owner.js";
 import { isLocationOwnedContainer } from "../../world/containers.js";
-import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
@@ -28,6 +24,8 @@ import {
   type ContainerLayoutAttempt,
   type ContainerOperationAttempt,
 } from "./opened-container.js";
+import { ownerGate, type OwnerGate } from "./container-owner.js";
+import { carriedOf, itemCount, reserveTake, settleTake, type TakeGrant, type TakeReservation } from "./take-grant.js";
 import type { ClickWaitTiming } from "./window-answer.js";
 import {
   parseUseContainerRequest,
@@ -55,7 +53,6 @@ interface TransferBatchExecution {
   readonly compaction: ContainerLayoutAttempt | { readonly kind: "not_attempted" };
 }
 
-type ContainerBlockAt = NonNullable<ReturnType<Bot["blockAt"]>>;
 type InspectRequest = Extract<UseContainerRequest, { readonly operation: "inspect" }>;
 type TransferRequest = Extract<UseContainerRequest, { readonly operation: "deposit" | "withdraw" }>;
 type OrganizeRequest = Extract<UseContainerRequest, { readonly operation: "organize" }>;
@@ -119,10 +116,6 @@ function resolveItemTypes(bot: Bot, request: UseContainerRequest): ReadonlyMap<s
   return itemTypes;
 }
 
-function itemCount(contents: readonly ContainerContent[], itemName: string): number {
-  return contents.filter(({ item }) => item === itemName).reduce((total, { count }) => total + count, 0);
-}
-
 function sameStringSet(left: readonly string[], right: readonly string[]): boolean {
   if (left.length !== right.length) return false;
   const rightValues = new Set(right);
@@ -138,11 +131,6 @@ interface ContainerProgress {
 }
 
 type ContainerObservation = Pick<ContainerUseEvidence, "blockName" | "slotCount" | "contents" | "observedAt">;
-
-function carriedOf(bot: Bot, itemName: string): number {
-  const registryItem = bot.registry.itemsByName[itemName];
-  return registryItem ? bot.inventory.count(registryItem.id, null) : 0;
-}
 
 /**
  * How much of each requested item earlier attempts already moved: the smaller of what the inventory changed and what
@@ -172,11 +160,8 @@ function movedByEarlierAttempts(
 
 async function executeTransferBatch(
   bot: Bot,
-  container: OpenedContainer,
-  operation: "deposit" | "withdraw",
-  items: readonly RequestedContainerItem[],
-  itemTypes: ReadonlyMap<string, number>,
-  before: readonly ContainerContent[],
+  { operation, items }: TransferRequest,
+  { container, itemTypes, before, take }: TransferAttempt,
   alreadyMoved: readonly number[],
   signal?: AbortSignal,
 ): Promise<TransferBatchExecution> {
@@ -184,15 +169,16 @@ async function executeTransferBatch(
   for (const [index, item] of items.entries()) {
     if (signal?.aborted) break;
     const itemType = itemTypes.get(item.itemName)!;
-    const available = operation === "deposit" ? bot.inventory.count(itemType, null) : itemCount(before, item.itemName);
+    const available = operation === "deposit" ? bot.inventory.count(itemType, null) : itemCount(before.contents, item.itemName);
     const attempted = Math.min(available, item.count - alreadyMoved[index]!);
     const attempt =
-      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal);
+      attempted <= 0 ? { kind: "not_attempted" as const } : await container.transfer(operation, itemType, attempted, signal, take !== null);
     executions.push({ ...item, available, attempt });
   }
   return {
     items: executions,
-    compaction: operation === "withdraw" ? await container.compact(signal) : { kind: "not_attempted" },
+    // A granted take leaves the owner's chest as it lies: a compaction cut short gives the bot the stack in hand, not granted.
+    compaction: operation === "withdraw" && take === null ? await container.compact(signal) : { kind: "not_attempted" },
   };
 }
 
@@ -278,32 +264,66 @@ function observeContainer(
   return { blockName: block.name, slotCount: container.slotCount, contents, observedAt };
 }
 
+/** What one deposit or withdraw attempt runs on: the open container, its observations and its take grant, if any. */
+interface TransferAttempt {
+  readonly container: OpenedContainer;
+  readonly itemTypes: ReadonlyMap<string, number>;
+  readonly before: ContainerObservation;
+  readonly observeAgain: () => ContainerObservation;
+  readonly take: TakeGrant | null;
+}
+
 /** Deposit or withdraw what earlier attempts have not moved yet, and judge the whole request by what moved in all. */
 async function transferResult(
   bot: Bot,
-  container: OpenedContainer,
   request: TransferRequest,
   progress: ContainerProgress,
-  itemTypes: ReadonlyMap<string, number>,
-  before: ContainerObservation,
-  observeAgain: () => ContainerObservation,
+  attempt: TransferAttempt,
   context: ActionContext,
 ): Promise<UseContainerResult> {
+  const { before, observeAgain, take } = attempt;
   const transferTarget = target(bot, request);
   progress.contentsAtFirstOpening ??= before.contents;
   const alreadyMoved = movedByEarlierAttempts(bot, progress, request.operation, request.items, before.contents);
-  const execution = await executeTransferBatch(
-    bot,
-    container,
-    request.operation,
-    request.items,
-    itemTypes,
-    before.contents,
-    alreadyMoved,
-    context.signal,
-  );
-  const after = observeAgain();
-  context.signal?.throwIfAborted();
+
+  let reservation: TakeReservation | null = null;
+  if (take !== null) {
+    const reserved = await reserveTake(bot, take, request.items, alreadyMoved, before.blockName, asVec3(request));
+    if ("refusal" in reserved) {
+      if (alreadyMoved.every((moved) => moved === 0)) return { status: "failed", error: reserved.refusal, target: transferTarget };
+      // A reflex split an earlier attempt that did move items: report what moved, the rest stays refused.
+      const notAttempted = request.items.map((item) => ({
+        ...item,
+        available: itemCount(before.contents, item.itemName),
+        attempt: { kind: "not_attempted" as const },
+      }));
+      const transfers = settleTransfers(request.operation, notAttempted, before.contents, before.contents, alreadyMoved, (item) =>
+        wornSlot(bot, item),
+      );
+      return { status: "partial", error: reserved.refusal, container: { ...transferTarget, ...before, transfers } };
+    }
+    reservation = reserved.reservation;
+  }
+
+  let execution: TransferBatchExecution | undefined;
+  let after: ContainerObservation | undefined;
+  try {
+    execution = await executeTransferBatch(bot, request, attempt, alreadyMoved, context.signal);
+    after = observeAgain();
+    context.signal?.throwIfAborted();
+  } finally {
+    if (take !== null && reservation !== null) {
+      await settleTake(
+        bot,
+        take,
+        reservation,
+        before.contents,
+        execution,
+        after?.contents,
+        context.signal?.aborted === true,
+      );
+    }
+  }
 
   const transfers = settleTransfers(request.operation, execution.items, before.contents, after.contents, alreadyMoved, (item) =>
     wornSlot(bot, item),
@@ -382,29 +402,6 @@ async function organizeResult(
     : { status: "failed", error, target: organizeTarget, container: containerEvidence };
 }
 
-/**
- * The other owner's name for a container this bot would take things from or put things into (spec D2), or null. The
- * signs around it are scanned first, so a sign that arrived since the last scan is read; with no claim held the store
- * is not read at all.
- */
-async function otherOwnerOf(bot: Bot, data: SqlBotData, block: ContainerBlockAt): Promise<string | null> {
-  await scanSigns(bot);
-  const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
-  if (claims.length === 0) return null;
-  const mine = (cell: CellPosition) =>
-    data.run(placedContainerByOp, { key: containerKey({ dimension: bot.game.dimension, ...cell }), botId: bot.username });
-  const cells = containerCells(block);
-  const placedBySelf = (await Promise.all(cells.map(mine))).every(Boolean);
-  // A container above a cell counts only when another owns it (D1): this bot's own chest stacked on its own does not.
-  const above: CellPosition[] = [];
-  for (const cell of cells) {
-    const upper = bot.blockAt(block.position.offset(cell.x - block.position.x, 1, cell.z - block.position.z));
-    if (!upper || !isLocationOwnedContainer(familyIndexOf(bot), upper.name)) continue;
-    if (chestOwnerOf(claims, [upper.position], [], await mine(upper.position)) !== null) above.push(upper.position);
-  }
-  return chestOwnerOf(claims, cells, above, placedBySelf);
-}
-
 /** One attempt: reach and open the exact container, then do the operation's share of the request still owed. */
 async function attemptContainerUse(
   bot: Bot,
@@ -444,11 +441,18 @@ async function attemptContainerUse(
       };
     }
 
+    let take: TakeGrant | null = null;
     if (request.operation !== "inspect") {
-      const owner = await otherOwnerOf(bot, data, block);
-      if (owner !== null) {
-        return { status: "failed", error: useContainerOutcomes.notYours(block.name, position, owner), target: targetValue };
-      }
+      const gate: OwnerGate = await ownerGate(
+        bot,
+        data,
+        request,
+        block,
+        progress.contentsAtFirstOpening === null,
+        dependencies.now().getTime(),
+      );
+      if ("refusal" in gate) return { status: "failed", error: gate.refusal, target: targetValue };
+      take = gate.take;
     }
 
     const obstruction = chestOpeningObstruction(bot, block.name, position);
@@ -462,7 +466,7 @@ async function attemptContainerUse(
       return { status: "succeeded", container: { ...target(bot, request), ...before } };
     }
     if (request.operation === "organize") return await organizeResult(bot, container, request, observeAgain, context);
-    return await transferResult(bot, container, request, progress, itemTypes, before, observeAgain, context);
+    return await transferResult(bot, request, progress, { container, itemTypes, before, observeAgain, take }, context);
   } catch (cause) {
     context.signal?.throwIfAborted();
     if (cause instanceof UseContainerActionError) {

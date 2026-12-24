@@ -11,7 +11,7 @@ type Operation = "deposit" | "withdraw";
 
 /**
  * Longest a `transferByVariant` call goes on the monotonic wall clock without a source stack settling: the bound renews at each
- * answer, so a 27-stack transfer on a slow server (each stack waits 40 ticks) goes on while the stacks keep settling, and a
+ * answer, so a 27-stack transfer on a slow server (each stack waits 40 ticks, twice with `confirmPickUp`) goes on while the stacks keep settling, and a
  * stall inside one stack's wait is bounded by the click's own `CLICK_STALL_MS` and `CLICK_WALL_MS`. It is a guard against a hang
  * (clicks that take long to write, rounds of recovery), not the transfer's total time: the caller's abort ends a transfer sooner.
  */
@@ -25,6 +25,14 @@ export interface VariantTransferOptions {
   /** The clock of the waits for the server's answers (a test passes the fake clock's); the monotonic wall clock by default. */
   readonly timing?: ClickWaitTiming;
   readonly wallMs?: number;
+  /** Called as each click is sent: a caller tells a refusal before any click (nothing moved) from one after clicks. */
+  readonly onClick?: () => void;
+  /**
+   * For a take that must not pass its count (a grant's): each pick-up waits for the server's answer before anything is put
+   * down, so the placing counts what the hand holds, not what the client believed the slot held (another player may have
+   * filled or swapped the slot meanwhile). Costs one more answer wait per source stack.
+   */
+  readonly confirmPickUp?: boolean;
 }
 
 /** What the cursor holds, as the transfer knows it: the client's own copy of a stack in hand may have lost its components (Prismarine rebuilds a split half without them), so the variant comes from the stack it was taken from. */
@@ -117,6 +125,7 @@ class VariantTransfer {
   private async click(slot: number, mouseButton: number, rescue = false): Promise<void> {
     const stop = this.stopReason(rescue);
     if (stop) throw stop;
+    this.options.onClick?.();
     await this.bot.clickWindow(slot, mouseButton, 0);
   }
 
@@ -142,11 +151,16 @@ class VariantTransfer {
     const sourceSlot = source.slot;
     const key = itemVariantKey(source);
     const destinationBefore = this.destinationCount(key);
-    const answer = watchClickAnswer(this.bot, this.window, this.options.timing);
+    let answer = watchClickAnswer(this.bot, this.window, this.options.timing);
     try {
       this.held = { key, name: source.name, stackSize: source.stackSize, count: 0 };
       await this.click(sourceSlot, 0);
       this.held.count = source.count;
+      if (this.options.confirmPickUp) {
+        await this.confirmPickUp(sourceSlot, answer);
+        // A settled watch hears no more: the clicks to come get their own.
+        answer = watchClickAnswer(this.bot, this.window, this.options.timing);
+      }
       await this.placeAndReturn(sourceSlot, wanted);
       await this.settleAnswer(answer, sourceSlot);
     } finally {
@@ -158,6 +172,32 @@ class VariantTransfer {
       throw new Error(`The server took none of the ${source.name} taken from slot ${sourceSlot}: its answer left the destination as it was. Reopen the container and read what it holds.`);
     }
     return moved;
+  }
+
+  /**
+   * Wait for the server's answer to the pick-up, then count what the hand really holds. A hand without the stack asked for
+   * (the slot was emptied or changed under the click) goes back and fails the call; a cut wait puts the stack back too.
+   */
+  private async confirmPickUp(sourceSlot: number, pickUp: ClickAnswerWatch): Promise<void> {
+    const held = this.held!;
+    try {
+      await this.settleAnswer(pickUp, sourceSlot);
+    } catch (cause) {
+      // The hand's count is unknown here, so none is assumed: one left click on an empty slot puts down all of it, whatever it
+      // is, and does nothing with an empty hand. The slot just picked up from is empty unless it was filled since, and is the
+      // one left to try when the container has no empty slot.
+      const empty = this.window.slots[sourceSlot] ? this.window.firstEmptySlotRange(this.sourceStart, this.sourceEnd) : sourceSlot;
+      // A closed window takes no click (the server gave the stack to the inventory): the cause thrown is the one the model reads.
+      await this.click(empty ?? sourceSlot, 0, true).catch(() => {});
+      throw cause;
+    }
+    const cursor = this.window.selectedItem;
+    if (cursor && itemVariantKey(cursor) === held.key) {
+      held.count = cursor.count;
+      return;
+    }
+    await this.settleCursor(sourceSlot);
+    throw new Error(`The ${held.name} in slot ${sourceSlot} changed before the bot took it: nothing was taken from that slot. Reopen the container and read what it holds.`);
   }
 
   /** Place `wanted` of the stack in hand, then put what is left back; whatever stops the placing (an abort, a full destination, a close) still puts the stack back first. */

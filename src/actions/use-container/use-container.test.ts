@@ -2,12 +2,13 @@ import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { recordContainerObservation, recordPlacedContainer } from "../../bot-data/index.js";
+import { openGrants, recordContainerObservation, recordPlacedContainer } from "../../bot-data/index.js";
 import { recordContainerOp } from "../../bot-data/operations/places.js";
 import { SignMemory } from "../../bot-data/sign-claims.js";
-import { type SignObservation, recordOwnSign } from "../../bot-data/sign-observations.js";
+import { recordOwnSign } from "../../bot-data/sign-observations.js";
 import type { Goal } from "../../navigation/index.js";
 import { holdBotDataRuns } from "../../test-support/bot-data.js";
+import { BREAD, GRANT_NOW, SEEN, THEO_SIGN, WITHDRAW_BREAD, atEachRate, claimsHeldBy, errorOf, notYours, roomOf, takeGrant } from "../../test-support/chest-grant-scene.js";
 import { type ContainerStack, type FakeCell, stackText } from "../../test-support/fake-bot/index.js";
 import { observation } from "../../test-support/navigation.js";
 import { captureStderr } from "../../test-support/stderr.js";
@@ -16,7 +17,7 @@ import { setSignClaimsProvider, setSignScanner } from "../../world/claim-provide
 import { familyIndexOf } from "../../world/item-families.js";
 import type { SignClaim } from "../../world/sign-claim.js";
 import { parseUseContainerRequest } from "./contract.js";
-import { type UseContainerDependencies, formatUseContainerResult } from "./use-container.js";
+import { type UseContainerDependencies, beginUseContainer, formatUseContainerResult } from "./use-container.js";
 
 /** A chest 10 blocks off, beyond the near walk's range: the tests of a far container put theirs here. */
 const FAR_CHEST: Readonly<Record<string, string>> = { "10,64,0": "chest" };
@@ -593,27 +594,6 @@ test("a chest the bot placed and found gone is forgotten as a placed container t
 });
 
 /** Theo's sign, beside the scene's chest at CELL. */
-const THEO_SIGN: SignObservation = {
-  dimension: "overworld", position: { x: 0, y: 65, z: -2 }, block: "oak_sign",
-  front: ["Theo", "", "", ""], back: ["", "", "", ""],
-};
-const SEEN = new Date("2026-12-23T10:00:00.000Z");
-/** A structure claim whose room holds CELL, with the given owner line. */
-const roomOf = (owner: string): SignClaim => ({
-  owner, kind: "structure", pending: false, min: { x: 0, y: 63, z: 0 }, max: { x: 2, y: 66, z: 2 }, door: { x: 0, y: 64, z: -1 },
-});
-/** The text of a refusal of Theo's chest at CELL, the owner line `owner`. */
-const notYours = (owner: string) => `the chest at 1 64 1 is ${JSON.stringify(owner)}'s, not yours: ask them (ask_chest) and wait for their yes`;
-const errorOf = (result: { readonly status: string; readonly error?: string }) => result.error;
-
-/** The bot's sign memory holds `owner`'s room: the rows are read on the store, so the memory answers before the call. */
-async function claimsHeldBy(data: ReturnType<typeof scene>["data"], bot: Bot, owner: string, claim: SignClaim = roomOf(owner)): Promise<void> {
-  const memory = new SignMemory(data, bot.username);
-  memory.record(THEO_SIGN, claim, SEEN);
-  await memory.settled();
-  setSignClaimsProvider(bot, () => memory);
-}
-
 test("another owner's chest: withdraw, deposit and organize are refused before the window opens, and no click is sent", async (t) => {
   const { data, bot, container, use } = scene(t, { contents: [{ slot: 0, name: "cobblestone", count: 4 }] });
   await claimsHeldBy(data, bot, "Theo");
@@ -786,4 +766,157 @@ test("an owner line that is not a player name is refused without the ask", async
   const result = await use({ operation: "withdraw", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 2 }] });
 
   assert.equal(errorOf(result), `the chest at 1 64 1 is "Theo's shop"'s, not yours`);
+});
+
+test("a take grant of 3 bread from Theo's chest: asking for 5 is refused whole, naming the 3 left, and no click is sent", async (t) => {
+  const { data, bot, container, use } = scene(t, { contents: BREAD });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+
+  const result = await use(WITHDRAW_BREAD(5));
+
+  assert.equal(errorOf(result), `you may take 3 bread from "Theo"`);
+  assert.equal(container.moves, 0);
+});
+
+atEachRate("a take grant of 3 bread: withdrawing 3 moves 3 and spends the grant, so the next withdraw is refused as not yours", async (t, ticksPerSecond) => {
+  const { data, bot, carried, use } = scene(t, { ticksPerSecond, contents: BREAD, carried: {} });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+
+  const first = await use(WITHDRAW_BREAD(3));
+  assert.equal(first.status, "succeeded");
+  assert.equal(carried("bread"), 3);
+  assert.deepEqual(await openGrants(data, bot.username, GRANT_NOW), []);
+
+  const second = await use(WITHDRAW_BREAD(3));
+  assert.equal(errorOf(second), notYours("Theo"));
+  assert.equal(carried("bread"), 3);
+});
+
+atEachRate("a take grant of 3 bread from a chest of 2: the attempt moves 2 and gives 1 back, so the grant keeps 1", async (t, ticksPerSecond) => {
+  const { data, bot, carried, use } = scene(t, {
+    ticksPerSecond,
+    contents: [{ slot: 0, name: "bread", count: 2 }],
+    carried: {},
+  });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+
+  const result = await use(WITHDRAW_BREAD(3));
+
+  assert.equal(result.status, "partial");
+  assert.equal(carried("bread"), 2);
+  assert.deepEqual((await openGrants(data, bot.username, GRANT_NOW)).map(({ remaining }) => remaining), [1]);
+});
+
+atEachRate("a take grant of 3 bread with a full inventory: the attempt is refused before any click, with the inventory message, and the grant gives its 3 back", async (t, ticksPerSecond) => {
+  // 35 stacks of cobblestone and one of 63 bread fill the inventory: the withdraw finds no empty slot and sends no click.
+  const { data, bot, container, carried, use } = scene(t, { ticksPerSecond, contents: BREAD, carried: { cobblestone: 35 * 64, bread: 63 } });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+
+  const result = await use(WITHDRAW_BREAD(3));
+
+  assert.equal(result.status, "failed");
+  assert.match(errorOf(result) ?? "", /inventory is full/);
+  assert.equal(container.moves, 0);
+  assert.equal(carried("bread"), 63);
+  // A clean refusal gives the whole reservation back (spec D3): the grant still holds its 3 bread.
+  const grants = await openGrants(data, bot.username, GRANT_NOW);
+  assert.deepEqual(grants.map(({ itemName, remaining }) => ({ itemName, remaining })), [{ itemName: "bread", remaining: 3 }]);
+});
+
+atEachRate("Ayla's grant does not open Theo's chest, and Theo's take grant allows no deposit or organize, only a withdraw", async (t, ticksPerSecond) => {
+  const { data, bot, container, carried, use } = scene(t, { ticksPerSecond, contents: BREAD, carried: {} });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Ayla", [{ itemName: "bread", count: 3 }]);
+
+  const withdrawal = await use(WITHDRAW_BREAD(2));
+  assert.equal(errorOf(withdrawal), notYours("Theo"));
+  assert.equal(container.opened, false);
+
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+  const deposit = await use({ operation: "deposit", x: 1, y: 64, z: 1, items: [{ itemName: "bread", count: 1 }] });
+  assert.equal(errorOf(deposit), notYours("Theo"));
+  const organize = await use({ operation: "organize", x: 1, y: 64, z: 1, itemOrder: ["bread"] });
+  assert.equal(errorOf(organize), notYours("Theo"));
+  assert.equal(container.opened, false);
+
+  // The arm that must stay green: Theo's grant still pays a withdraw of 1.
+  const allowed = await use(WITHDRAW_BREAD(1));
+  assert.equal(allowed.status, "succeeded");
+  assert.equal(carried("bread"), 1);
+});
+
+atEachRate("a take grant of 3 bread: a withdraw whose click a stopped server never answers gives nothing back", async (t, ticksPerSecond) => {
+  // Three stacks of one bread: each stack is two clicks, so clicks are still to come when the server stops after the second.
+  const { data, bot, harness, use, carried } = scene(t, {
+    ticksPerSecond,
+    contents: [0, 1, 2].map((slot) => ({ slot, name: "bread", count: 1 })),
+    carried: {},
+  });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+  let received = 0;
+  harness.windows.onClickReceived(() => void (++received === 2 && harness.server.stop()));
+
+  const result = await use(WITHDRAW_BREAD(3));
+
+  assert.match(errorOf(result) ?? "", /did not answer the click/);
+  // One stack of the three moved before the stop; the grant keeps nothing for it.
+  assert.equal(result.status, "partial");
+  assert.equal(carried("bread"), 1);
+  assert.deepEqual(await openGrants(data, bot.username, GRANT_NOW), []);
+});
+
+atEachRate("a take grant of 3 bread from one stack: a click the stopped server never answers keeps its share spent", async (t, ticksPerSecond) => {
+  // One stack of one bread: the pick-up and the put-down are two clicks; the server stops after the second, so the second is never answered.
+  const { data, bot, harness, use, carried } = scene(t, { ticksPerSecond, contents: [{ slot: 0, name: "bread", count: 1 }], carried: {} });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+  let received = 0;
+  harness.windows.onClickReceived(() => void (++received === 2 && harness.server.stop()));
+
+  const result = await use(WITHDRAW_BREAD(3));
+
+  assert.match(errorOf(result) ?? "", /did not answer the click/);
+  assert.equal(result.status, "partial");
+  assert.equal(carried("bread"), 1);
+  // The unanswered click is in doubt: the grant keeps its 1 spent (3 reserved, 1 moved, 2 would be wrong to return).
+  assert.deepEqual(await openGrants(data, bot.username, GRANT_NOW), []);
+});
+
+atEachRate("a take grant of 3 bread: the owner adds bread to the chest during the withdraw, and the settle gives nothing back for it",async (t, ticksPerSecond) => {
+  const { data, bot, container, harness, use } = scene(t, { ticksPerSecond, contents: BREAD, carried: {} });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+  let received = 0;
+  harness.windows.onClickReceived(() => {
+    if (++received === 1) container.contents = [...BREAD, { slot: 1, name: "bread", count: 4 }];
+  });
+
+  await use(WITHDRAW_BREAD(3));
+
+  // The inventory gained what the grant paid: only the chest's own loss counts, and the owner's deposit hides none of it.
+  assert.deepEqual(await openGrants(data, bot.username, GRANT_NOW), []);
+});
+
+atEachRate("a take grant of 3 bread: a withdraw a reflex splits reports what moved, and the resumed attempt is refused without growing the grant", async (t, ticksPerSecond) => {
+  const { data, bot, harness, dependencies, settled, carried } = scene(t, { ticksPerSecond, contents: BREAD, carried: {} });
+  await claimsHeldBy(data, bot, "Theo");
+  await takeGrant(data, bot, "Theo", [{ itemName: "bread", count: 3 }]);
+  const owner = new AbortController();
+  let received = 0;
+  harness.windows.onClickReceived(() => void (++received === 2 && owner.abort(new Error("hunger reflex"))));
+  const run = beginUseContainer(bot, data, WITHDRAW_BREAD(3), undefined, dependencies);
+  await assert.rejects(settled(run({ signal: owner.signal })), /hunger reflex/);
+  // The second click was written when the reflex cut in: it is in doubt, so the grant keeps nothing for the cut attempt.
+  assert.deepEqual(await openGrants(data, bot.username, GRANT_NOW), []);
+
+  const resumed = await settled(run({ signal: new AbortController().signal }));
+
+  assert.equal(resumed.status, "partial");
+  assert.ok(carried("bread") >= 1 && carried("bread") <= 3);
+  assert.deepEqual(await openGrants(data, bot.username, GRANT_NOW), []);
 });
