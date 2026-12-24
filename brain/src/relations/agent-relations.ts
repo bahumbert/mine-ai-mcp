@@ -21,6 +21,7 @@ import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
+import { orderTaken } from "./asking-cost.ts";
 import { newRelation } from "./record.ts";
 import { drifted, hitCount, hitRow, isHit, killerOf, killRow, newScoredRows, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
 import { reachOf } from "./trading.ts";
@@ -140,6 +141,11 @@ export class AgentRelations {
     const now = this.now();
     const { temperament } = this.book.scoring;
     return drifted(this.book.get(speaker) ?? newRelation(speaker, now, temperament.defaultOpinion), now, temperament).score;
+  }
+
+  /** The character followed an order from `speaker`: its cost is written to their score and journaled; the number is the change (0 for a trusted speaker). */
+  orderTaken(speaker: string): number {
+    return orderTaken({ book: this.book, persona: this.deps.persona, journal: this.deps.journal, clock: { now: () => this.now() }, log: this.deps.log }, speaker);
   }
 
   /** Whether the speaker's offer to me on the board is still the one that was read (`seenOfferId`): a reply that read an offer applies only to it. */

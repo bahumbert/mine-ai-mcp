@@ -211,6 +211,12 @@ export interface Objective {
   readonly handoff?: Handoff;
   /** Taken from a line whose propose or accept was refused: its gives to the requester are refused (spec 2026-11-08-trading-p2-fixes D2). */
   readonly tradeCameToNothing?: true;
+  /**
+   * What following the order cost its requester (0 or below, `orderTaken`, spec 2026-12-23-relation-score-range section 9):
+   * a consent-checked step of the order (a give, drop, release or house) is judged on the score before this cost, so the
+   * order's own cost is not counted against it.
+   */
+  readonly cost?: number;
 }
 
 /** One step already taken for the current objective, as the work tier sees it. */

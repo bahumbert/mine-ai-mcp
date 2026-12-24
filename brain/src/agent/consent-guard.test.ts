@@ -92,7 +92,8 @@ test("repeating the refused step ends the objective", async (t) => {
 });
 
 test("an order whose first step is the give: the share goes, a second order of the same requester gets no more", async (t) => {
-  const f = ayla(t, carrying(40), strangerRated(60), { obeyRandom: () => 0 });
+  // Rated 62: the second order is judged at 60, where the share is 10, so only the tally of the first give refuses it.
+  const f = ayla(t, carrying(40), strangerRated(62), { obeyRandom: () => 0 });
   handsOver(f.runtime, 10);
   await ordered(f, "Mia", "give me 10 logs", give(10), { done: "given" });
   assert.equal(stepEvents(f.events)[0]?.outcome, "done");
@@ -104,7 +105,8 @@ test("an order whose first step is the give: the share goes, a second order of t
 });
 
 test("a give aborted after the toss is tallied", async (t) => {
-  const f = ayla(t, carrying(40), strangerRated(60), { obeyRandom: () => 0 });
+  // Rated 62, as the test above: the second order is judged at 60, so only the tally of the aborted give refuses it.
+  const f = ayla(t, carrying(40), strangerRated(62), { obeyRandom: () => 0 });
   f.runtime.durations.drop_item = 100_000;
   f.chat.reply({ say: "On it.", route: "act", request: "give me 10 logs" }, { say: "Stopping.", route: "stop", request: "" });
   f.action.reply(give(10));
@@ -123,7 +125,9 @@ test("a give aborted after the toss is tallied", async (t) => {
 });
 
 test("a death right after the give tallies only what was taken", async (t) => {
-  const f = ayla(t, carrying(40), strangerRated(60), { obeyRandom: () => 0 });
+  // Rated 62: the first give is judged at 62 (a share of 10 of 40); the order's cost leaves Mia at 60 for the second, judged at 60
+  // (a quarter of the 42). At 58 she is below the friend band and nothing more is shared (spec 2026-12-23 section 9).
+  const f = ayla(t, carrying(40), strangerRated(62), { obeyRandom: () => 0 });
   // The drop settled (Mia took 2), then the bot died before the after status was read: everything else fell. A death
   // during the drop would cancel it instead (src/runtime/minecraft-runtime.ts:398), so this covers the after snapshot's
   // new death, the watch having seen none.
@@ -139,6 +143,20 @@ test("a death right after the give tallies only what was taken", async (t) => {
   const [refused, ran] = stepEvents(f.events).slice(-2);
   assert.match(refused?.detail ?? "", /at most 8 more oak_log/u);
   assert.equal(ran?.outcome, "done", ran?.detail);
+});
+
+test("an order costs its requester before the next one is judged: a friend at 60 gives 5 logs, their next give is judged at 58", async (t) => {
+  // The first give is judged at 60 (its own cost of -2 is not counted against it); the cost lands on Mia's score, so the next give reads 58.
+  const f = ayla(t, carrying(20), strangerRated(60), { obeyRandom: () => 0 });
+  handsOver(f.runtime, 5);
+  await ordered(f, "Mia", "give me 5 logs", give(5), { done: "given" });
+  assert.equal(stepEvents(f.events)[0]?.outcome, "done", stepEvents(f.events)[0]?.detail);
+  const costs = (): number[] => f.events.flatMap((event) => (event.kind === "relation" && event.partner === "Mia" && event.scoreKind === "order_followed" ? [event.score] : []));
+  await until(() => costs().includes(58));
+  await ordered(f, "Mia", "give me 5 more logs", give(5), { give_up: "no more for Mia" });
+  const refused = stepEvents(f.events).at(-1);
+  assert.match(refused?.detail ?? "", /^\[NOT_TRUSTED\] Mia may not take that much of your stock \(you rate them 58\)/u);
+  assert.equal(tosses(f.runtime, "Mia").length, 1, "the second give never reached the body");
 });
 
 test("fetch 20, give 20, then give 1 runs", async (t) => {

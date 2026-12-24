@@ -322,7 +322,7 @@ export class StepRunner {
     return consentRefusal({
       persona: options.persona, otherAgents: options.otherAgents.names(), objective: work.objective, step,
       inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory, this.stock), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
-      tally: this.letGo, now: monotonicNow(), score, fromChests: (item) => fromChestsSince(this.stock.slice(work.stockMark), item),
+      tally: this.letGo, now: monotonicNow(), score: score - (work.objective.cost ?? 0), fromChests: (item) => fromChestsSince(this.stock.slice(work.stockMark), item),
       fromCrafts: madeFromOwnStock(work, snapshot.inventory, this.stock),
     });
   }

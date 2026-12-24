@@ -131,7 +131,10 @@ function takeRequest(host: HandleHost, message: PlayerMessage, line: LineOutcome
     return host.options.journal?.({ kind: "order_refused", speaker: message.username, text: asked.text, reason: "open_orders", open, max });
   }
   if (verdict.log !== undefined) log(verdict.log);
-  const order: Objective = verdict.tradeCameToNothing === true ? { ...asked, tradeCameToNothing: true } : asked;
+  // Following the order costs its requester (0 for a trusted one, and with relations off); its consent-checked steps are judged without that cost (`refusalOf`).
+  const cost = host.relations?.orderTaken(message.username) ?? 0;
+  const priced: Objective = cost === 0 ? asked : { ...asked, cost };
+  const order: Objective = verdict.tradeCameToNothing === true ? { ...priced, tradeCameToNothing: true } : priced;
   // The partner's give runs first: the order was let through because of the trade (spec 2026-11-08-trading-p2-fixes D3).
   if (verdict.duringTrade !== undefined && isGiveTo(topWork(host.stack)?.objective.handoff, message.username)) host.queue(order, whisperTo, verdict.duringTrade);
   else if (routed === "act") host.take(order, whisperTo, verdict.duringTrade);
