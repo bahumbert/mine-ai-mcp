@@ -258,3 +258,31 @@ test("an unflagged plot of a third party is never touched, a village plot of one
     kind: "not_touching",
   }, "a plain ask for another owner does not touch the storing bot's plots");
 });
+
+/** Sixty-four lands, each one home, far apart; `seen` marks them as the zone pass's rows (not counted for the limit). */
+function sixtyFourHomes(owner: string, seen: boolean): LandRow[] {
+  return Array.from({ length: MAX_LANDS }, (_, index) => ({
+    ...plotRow(index + 1, "home", { x: 200 * (index + 1), y: 64, z: 0 }, owner, null),
+    seen: seen || undefined,
+  }));
+}
+
+test("a seen land is not counted: 64 own lands plus a seen ask is created", () => {
+  const rows = sixtyFourHomes("Ann", false);
+  assert.equal(landCount(rows), MAX_LANDS);
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Tom", kind: "home", centre: { x: 20000, y: 64, z: 0 }, seen: true }), {
+    kind: "create",
+    box: plotBox("home", { x: 20000, y: 64, z: 0 }),
+    landId: null,
+  });
+});
+
+test("64 seen lands are not counted: one own ask is created", () => {
+  const rows = sixtyFourHomes("Tom", true);
+  assert.equal(landCount(rows), 0, "seen rows are no land of the limit");
+  assert.deepEqual(decidePlot(rows, { dimension: DIMENSION, owner: "Ann", kind: "home", centre: { x: 20000, y: 64, z: 0 } }), {
+    kind: "create",
+    box: plotBox("home", { x: 20000, y: 64, z: 0 }),
+    landId: null,
+  });
+});

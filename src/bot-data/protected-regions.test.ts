@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { Worker } from "node:worker_threads";
 import { MAX_LANDS } from "../world/plots.js";
 import { commitGate, persistentBotData, temporaryBotData, tmpfsDirectory } from "../test-support/bot-data.js";
@@ -417,13 +417,46 @@ test("unprotect of a row another bot stored, not yet read here, returns not_held
   assert.equal(reopened.list().length, 1, "Tom's row is still stored");
 });
 
-test("unprotect of a seen plain box removes it and records no release (its door is not stored yet)", async (t) => {
+test("unprotect of a seen plain box with no door removes it and records no release", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const store = await ProtectedRegionStore.open(data);
   await store.protect({ ...farBox(1), label: "a free house" });
   markSeen(data, 1);
   assert.equal((await store.unprotect(1)).kind, "removed");
   assert.deepEqual(store.list(), []);
+  assert.deepEqual(await store.released(), []);
+});
+
+/** A seen plain box of Ayla's (`house`), stored by another bot (Tom's zone pass), with its door on its centre block. */
+const seenBoxWithDoor: RegionRequest = { ...house, owner: "Ayla", createdBy: "Tom", seen: true, door: { x: 0, y: 64, z: 0 } };
+
+test("unprotect of a seen plain box records its release under its door, and a second store reads the same", async (t) => {
+  const storage = persistentBotData(t);
+  const store = await ProtectedRegionStore.open(storage.open("seen-box-door"));
+  await store.protect(seenBoxWithDoor);
+  assert.deepEqual(store.list().map((region) => [region.regionId, region.seen, region.plot]), [[1, true, undefined]]);
+  assert.equal((await store.unprotect(1)).kind, "removed");
+  assert.deepEqual(store.list(), []);
+  const released = [{ dimension: "overworld", kind: null, centre: { x: 0, y: 64, z: 0 }, owner: "Ayla" }];
+  assert.deepEqual(await store.released(), released);
+  const reopened = await ProtectedRegionStore.open(storage.open("seen-box-door"));
+  assert.deepEqual(await reopened.released(), released);
+});
+
+test("removeSeen of a seen plain box with a door records no release", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data);
+  await store.protect(seenBoxWithDoor);
+  assert.equal(await store.removeSeen(1), true);
+  assert.deepEqual(store.list(), []);
+  assert.deepEqual(await store.released(), []);
+});
+
+test("a plain box asked with a door and no seen stores no door: its unprotect records nothing", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data, "Ayla");
+  await store.protect({ ...house, door: { x: 0, y: 64, z: 0 } });
+  assert.equal((await store.unprotect(1)).kind, "removed");
   assert.deepEqual(await store.released(), []);
 });
 
@@ -443,4 +476,223 @@ test("a release record with no kind (a plain box) reads back with kind null; the
   assert.deepEqual(await store.released(), [
     { dimension: "overworld", kind: null, centre: { x: 0, y: 64, z: 0 }, owner: "Ayla" },
   ]);
+});
+
+test("a told farm one block off another bot's seen farm answers plot_overlap; the seen rows stay B's and seen", async (t) => {
+  const storage = persistentBotData(t);
+  const bStore = await ProtectedRegionStore.open(storage.open("shared-zone"), "B");
+  await bStore.protectPlot({ ...homePlot, owner: "Ayla", createdBy: "B", seen: true });
+  await bStore.protectPlot({ ...homePlot, owner: "Ayla", createdBy: "B", kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", seen: true });
+  const aStore = await ProtectedRegionStore.open(storage.open("shared-zone"), "A");
+  const told = await aStore.protectPlot({ ...homePlot, owner: "Ayla", createdBy: "A", kind: "farm", centre: { x: 17, y: 64, z: 1 }, label: "card farm" });
+  assert.equal(told.kind, "plot_overlap");
+  assert.equal(told.kind === "plot_overlap" && told.region.heldBy, "B", "the overlapping row is B's");
+  const same = await aStore.protectPlot({ ...homePlot, owner: "Ayla", createdBy: "A", kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm" });
+  assert.equal(same.kind, "existing", "the same plot of B's stays existing");
+  assert.equal((await aStore.protect({ ...house, owner: "Tom", createdBy: "A" })).kind, "created", "a box ask replaces no row of another bot");
+  const reopened = await ProtectedRegionStore.open(storage.open("shared-zone"), "B");
+  assert.deepEqual(reopened.list().map((region) => [region.regionId, region.seen, region.heldBy]), [
+    [1, true, "B"],
+    [2, true, "B"],
+    [3, undefined, "A"],
+  ]);
+});
+
+/** Ayla's store with a seen home of Tom's on 0 64 0 and, when `farm`, a seen farm of Tom's on 17 64 0 (touching it). */
+async function storeWithSeenZone(t: TestContext, farm: boolean) {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data, "Ayla");
+  await store.protectPlot({ ...homePlot, owner: "Tom", label: "Tom's home", seen: true });
+  if (farm) await store.protectPlot({ ...homePlot, owner: "Tom", kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", seen: true });
+  return { data, store };
+}
+
+/** [regionId, seen, landId] of each stored row, in id order. */
+const shape = (store: ProtectedRegionStore) => store.list().map((region) => [region.regionId, region.seen, region.landId]);
+
+test("a told farm one block off a seen farm replaces it: one farm row, not seen", async (t) => {
+  const { store } = await storeWithSeenZone(t, true);
+  const told = await store.protectPlot({ ...homePlot, owner: "Tom", kind: "farm", centre: { x: 17, y: 64, z: 1 }, label: "card farm" });
+  assert.equal(told.kind, "created");
+  // The table has no AUTOINCREMENT: the deleted farm's id 2 is reused by the told farm (ids are max + 1).
+  assert.deepEqual(shape(store), [[1, true, null], [2, undefined, 1]], "the seen farm is gone; the told farm joins the home's land");
+});
+
+test("a told plot on the centre of Tom's seen plot of its kind is the same row, not seen (a farm, a home)", async (t) => {
+  // Case 1: a seen farm beside a seen home. Case 2: only a seen home.
+  const cases = [
+    { farm: true, plot: { kind: "farm" as const, centre: { x: 17, y: 64, z: 0 }, label: "farm" }, expected: [[1, true, null], [2, undefined, 1]] },
+    { farm: false, plot: { kind: "home" as const, centre: { x: 0, y: 64, z: 0 }, label: "Tom's home" }, expected: [[1, undefined, null]] },
+  ];
+  for (const sameCentre of cases) {
+    const { store } = await storeWithSeenZone(t, sameCentre.farm);
+    assert.equal((await store.protectPlot({ ...homePlot, ...sameCentre.plot, owner: "Tom" })).kind, "existing");
+    assert.deepEqual(shape(store), sameCentre.expected);
+  }
+});
+
+test("a told home one block off a seen home takes its place, and joins the land of the farm it touches", async (t) => {
+  const { store } = await storeWithSeenZone(t, true);
+  // The seen home (id 1) is a farm's land root: told one block north (z), the home replaces it and touches the farm (id 2).
+  const told = await store.protectPlot({ ...homePlot, owner: "Tom", centre: { x: 0, y: 64, z: 1 }, label: "Tom's home" });
+  assert.equal(told.kind, "created");
+  assert.deepEqual(shape(store), [[2, true, null], [3, undefined, 2]], "one land: the farm is the root and the told home joins it");
+});
+
+test("an own home sharing a side with a seen row is created", async (t) => {
+  const { store } = await storeWithSeenZone(t, false);
+  const own = await store.protectPlot({ ...homePlot, centre: { x: 21, y: 64, z: 0 }, label: "Ayla's home" });
+  assert.equal(own.kind, "created");
+  assert.deepEqual(shape(store), [[1, true, null], [2, undefined, null]]);
+});
+
+test("a seen ask for the bot's own owner is refused, and nothing is stored", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data, "Ayla");
+  await assert.rejects(store.protectPlot({ ...homePlot, seen: true }));
+  await assert.rejects(store.protect({ ...house, seen: true }));
+  assert.deepEqual(store.list(), []);
+});
+
+const openAyla = (t: TestContext) => ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }), "Ayla");
+
+/** A seen plain box of Tom's, at `house`, stored by Ayla's zone pass. */
+const seenTomBox: RegionRequest = { ...house, owner: "Tom", createdBy: "Ayla", seen: true };
+
+/** Fills the store with `count` lands of Ayla's: plain boxes 100 blocks apart (`farBox`). */
+async function fillLands(store: ProtectedRegionStore, count: number): Promise<void> {
+  for (let index = 0; index < count; index += 1) assert.equal((await store.protect(farBox(index))).kind, "created");
+}
+
+test("a seen row counts no land: with 64 own lands a seen box and a seen plot are still created", async (t) => {
+  const store = await openAyla(t);
+  await fillLands(store, MAX_LANDS);
+  assert.equal((await store.protect({ ...farBox(MAX_LANDS), owner: "Tom", seen: true })).kind, "created", "a seen box");
+  assert.equal(
+    (await store.protectPlot({ ...homePlot, owner: "Tom", centre: { x: 6500, y: 64, z: 0 }, seen: true })).kind,
+    "created",
+    "a seen plot",
+  );
+  assert.deepEqual(await store.protect(farBox(MAX_LANDS + 2)), { kind: "limit_reached" }, "a told box still takes a land");
+});
+
+test("64 seen rows count no land: an own box is still created", async (t) => {
+  const store = await openAyla(t);
+  for (let index = 0; index < MAX_LANDS; index += 1) {
+    assert.equal((await store.protect({ ...farBox(index), owner: "Tom", seen: true })).kind, "created");
+  }
+  assert.equal((await store.protect(farBox(-1))).kind, "created");
+  assert.equal(store.list().filter((region) => region.seen).length, MAX_LANDS);
+});
+
+test("a told box replaces the seen box it overlaps; a told box that shares no block in y leaves it beside", async (t) => {
+  const overlapping = await openAyla(t);
+  await overlapping.protect(seenTomBox);
+  assert.equal((await overlapping.protect({ ...house, owner: "Tom", min: { ...house.min, x: -2 }, max: { ...house.max, x: 2 } })).kind, "created");
+  assert.deepEqual(overlapping.list().map((region) => region.seen), [undefined], "one row, not seen");
+  // The seen box spans y 63 to 70: a told box from y 70 shares that row, one from y 71 shares none.
+  for (const [minY, rows] of [[70, 1], [71, 2]] as const) {
+    const store = await openAyla(t);
+    await store.protect(seenTomBox);
+    await store.protect({ ...house, owner: "Tom", min: { ...house.min, y: minY }, max: { ...house.max, y: minY + 9 } });
+    assert.equal(store.list().length, rows, `a told box from y ${minY}`);
+  }
+});
+
+test("a seen box replaces no row: an overlapping seen box is stored beside it", async (t) => {
+  const store = await openAyla(t);
+  await store.protect(seenTomBox);
+  assert.equal((await store.protect({ ...seenTomBox, min: { ...house.min, x: -2 }, max: { ...house.max, x: 2 } })).kind, "created");
+  assert.equal(store.list().length, 2);
+});
+
+test("a seen plot replaces no row: one that overlaps a seen plot answers plot_overlap", async (t) => {
+  const { store } = await storeWithSeenZone(t, false);
+  assert.equal((await store.protectPlot({ ...homePlot, owner: "Tom", centre: { x: 1, y: 64, z: 0 }, seen: true })).kind, "plot_overlap");
+  assert.deepEqual(shape(store), [[1, true, null]]);
+});
+
+test("the same seen row asked again stays seen: a plot and a plain box", async (t) => {
+  const { store } = await storeWithSeenZone(t, false);
+  assert.equal((await store.protectPlot({ ...homePlot, owner: "Tom", label: "Tom's home", seen: true })).kind, "existing");
+  assert.deepEqual(shape(store), [[1, true, null]]);
+  const box = await openAyla(t);
+  await box.protect(seenTomBox);
+  assert.equal((await box.protect(seenTomBox)).kind, "existing");
+  assert.deepEqual(box.list().map((region) => region.seen), [true]);
+});
+
+test("a told plot in another dimension replaces no seen row of this one", async (t) => {
+  const { store } = await storeWithSeenZone(t, false);
+  assert.equal((await store.protectPlot({ ...homePlot, owner: "Tom", dimension: "nether", label: "nether home" })).kind, "created");
+  assert.deepEqual(shape(store), [[1, true, null], [2, undefined, null]]);
+});
+
+test("an own plot over another bot's seen plot answers plot_overlap, and the seen row stays", async (t) => {
+  const { store } = await storeWithSeenZone(t, false);
+  assert.equal((await store.protectPlot({ ...homePlot, centre: { x: 5, y: 64, z: 0 } })).kind, "plot_overlap");
+  assert.deepEqual(shape(store), [[1, true, null]]);
+});
+
+test("an own box over a seen farm is stored beside it: the seen farm is not replaced", async (t) => {
+  const { store } = await storeWithSeenZone(t, true);
+  const beside = { ...house, min: { ...house.min, x: 17 }, max: { ...house.max, x: 17 } };
+  assert.equal((await store.protect(beside)).kind, "created");
+  assert.deepEqual(shape(store), [[1, true, null], [2, true, 1], [3, undefined, null]]);
+});
+
+test("a told box of Tom's in a seen plot of its land is created inside it, and the plot turns told", async (t) => {
+  const { store } = await storeWithSeenZone(t, false);
+  assert.equal((await store.protect({ ...house, owner: "Tom", label: "Tom's house", land: 1 })).kind, "created");
+  assert.deepEqual(shape(store), [[1, undefined, null], [2, undefined, 1]]);
+});
+
+test("a told village box over a seen box of this bot's is flagged village and told", async (t) => {
+  const store = await openAyla(t);
+  await store.protect(seenTomBox);
+  assert.equal((await store.protect({ ...seenTomBox, seen: false, village: true })).kind, "existing");
+  assert.deepEqual(store.list().map((region) => [region.seen, region.village]), [[undefined, true]]);
+});
+
+test("a told box of another owner replaces no seen row it misses: beside in x, beside in z, below in y, or in another dimension", async (t) => {
+  // Each seen row misses the told box in one axis only (the house box: x -6..0, y 63..70, z -3..3, overworld).
+  const misses: Array<[string, RegionRequest]> = [
+    ["beside in x", { ...seenTomBox, min: { ...house.min, x: 1 }, max: { ...house.max, x: 7 } }],
+    ["beside in z", { ...seenTomBox, min: { ...house.min, z: 4 }, max: { ...house.max, z: 10 } }],
+    ["below in y", { ...seenTomBox, min: { ...house.min, y: 50 }, max: { ...house.max, y: 62 } }],
+    ["in another dimension", { ...seenTomBox, dimension: "nether" }],
+  ];
+  for (const [name, seenRow] of misses) {
+    const store = await openAyla(t);
+    await store.protect(seenRow);
+    // A told box of Bo's (another owner than the seen row's Tom) over the same place: it replaces no row it misses.
+    assert.equal((await store.protect({ ...house, owner: "Bo" })).kind, "created", name);
+    assert.deepEqual(store.list().map((region) => [region.owner, region.seen]), [["Tom", true], ["Bo", undefined]], name);
+  }
+});
+
+test("a told box with no village flag over a seen box of the same corners is not a village row", async (t) => {
+  const store = await openAyla(t);
+  await store.protect(seenTomBox);
+  assert.equal((await store.protect({ ...seenTomBox, seen: false })).kind, "existing");
+  assert.deepEqual(store.list().map((region) => [region.seen, region.village === true]), [[undefined, false]]);
+});
+
+test("a told village box over an already told box of the same corners leaves that row unchanged", async (t) => {
+  const store = await openAyla(t);
+  assert.equal((await store.protect({ ...seenTomBox, seen: false })).kind, "created");
+  assert.equal((await store.protect({ ...seenTomBox, seen: false, village: true })).kind, "existing");
+  assert.deepEqual(store.list().map((region) => [region.seen, region.village === true]), [[undefined, false]]);
+});
+
+test("a seen plain box told by an ask for the same box loses its door: its centre is NULL and no release is made", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data);
+  await store.protect(seenBoxWithDoor);
+  assert.equal((await store.protect({ ...seenBoxWithDoor, seen: false })).kind, "existing");
+  assert.deepEqual(data.read("SELECT seen, plot_kind, centre_x, centre_y, centre_z FROM protected_regions"), [
+    { seen: 0, plot_kind: null, centre_x: null, centre_y: null, centre_z: null },
+  ]);
+  assert.equal((await store.unprotect(1)).kind, "removed");
+  assert.deepEqual(await store.released(), []);
 });

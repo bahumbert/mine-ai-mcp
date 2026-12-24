@@ -38,6 +38,8 @@ export interface LandRow {
   readonly landId: number | null;
   /** A village row (collaboration S1): its plots are touchable by any owner's ask. Absent or false: an ordinary row. */
   readonly village?: boolean;
+  /** A seen row (collaboration S2, D7): the zone pass saw it, so it counts no land. Absent or false: an ordinary row. */
+  readonly seen?: boolean;
 }
 
 export interface PlotAsk {
@@ -49,6 +51,8 @@ export interface PlotAsk {
   readonly village?: boolean;
   /** The bot that stores the plot (its own name); a village ask may touch that bot's plots. */
   readonly self?: string;
+  /** The ask is a seen row (collaboration S2): it counts no land, so the land limit does not refuse it. */
+  readonly seen?: boolean;
 }
 
 export type PlotDecision =
@@ -117,9 +121,9 @@ export function blocksPlot(row: LandRow, owner: string): boolean {
   return row.plot !== undefined || !sameOwner(row.owner, owner);
 }
 
-/** The land count of the rows: distinct COALESCE(landId, regionId). */
+/** The land count of the ordinary rows: distinct COALESCE(landId, regionId). A seen row counts no land. */
 export function landCount(rows: readonly LandRow[]): number {
-  return new Set(rows.map((row) => row.landId ?? row.regionId)).size;
+  return new Set(rows.filter((row) => row.seen !== true).map((row) => row.landId ?? row.regionId)).size;
 }
 
 function isSameCentre(left: PlotCentre, right: PlotCentre): boolean {
@@ -163,6 +167,6 @@ export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision
   if (touching.length === 0 && ask.kind !== "home") return { kind: "not_touching" };
   const first = touching[0];
   const landId = first === undefined ? null : (first.landId ?? first.regionId);
-  if (landId === null && landCount(rows) >= MAX_LANDS) return { kind: "limit_reached" };
+  if (landId === null && ask.seen !== true && landCount(rows) >= MAX_LANDS) return { kind: "limit_reached" };
   return { kind: "create", box: askBox, landId };
 }

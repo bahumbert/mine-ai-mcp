@@ -46,7 +46,7 @@ export interface ProtectedRegion {
   readonly seen?: true;
 }
 
-/** A plot the zone pass released (`released_seen`): the pass does not store it again. */
+/** A plot or plain box the zone pass released (`released_seen`): the pass does not store it again. */
 export interface ReleasedSeen {
   readonly dimension: string;
   /** The plot's kind; null for a plain box. */

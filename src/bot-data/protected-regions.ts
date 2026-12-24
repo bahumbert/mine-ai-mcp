@@ -22,6 +22,10 @@ export interface RegionRequest {
   readonly land?: number;
   /** A village region (collaboration S1): stored flagged; absent or false is an ordinary region. */
   readonly village?: boolean;
+  /** A seen region (collaboration S2, D7): the zone pass's row, stored for another owner; absent or false is an ordinary one. */
+  readonly seen?: boolean;
+  /** A seen plain box's sign door: the block its release is recorded under (stored only with `seen`; no other box keeps one). */
+  readonly door?: BlockCorner;
 }
 
 /**
@@ -37,6 +41,8 @@ export interface PlotRegionRequest {
   readonly reason: string;
   readonly createdBy: string;
   readonly village?: boolean;
+  /** A seen plot (collaboration S2, D7): the zone pass's row, stored for another owner. */
+  readonly seen?: boolean;
 }
 
 export type ProtectOutcome =
@@ -215,7 +221,7 @@ export class ProtectedRegionStore {
     return removed;
   }
 
-  /** The plots the zone pass released (`released_seen`): the pass does not store them again. */
+  /** The plots and plain boxes the zone pass released (`released_seen`): the pass does not store them again. */
   async released(): Promise<readonly ReleasedSeen[]> {
     return this.#data.run(listReleasedOp, undefined);
   }

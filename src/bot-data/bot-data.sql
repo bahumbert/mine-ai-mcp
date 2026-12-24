@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS protected_regions (
   CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
 ) STRICT;
 
--- A plot the zone pass saw and the bot then released: the pass does not store it again. Keyed by the plot's own fields.
+-- A plot or plain box the zone pass saw and the bot then released: the pass does not store it again. Keyed by its own fields (a plain box by its door).
 -- plot_kind is NULL for a plain box. NULL is distinct in a UNIQUE constraint, so the key is an index on COALESCE.
 CREATE TABLE IF NOT EXISTS released_seen (
   released_id INTEGER PRIMARY KEY,
@@ -394,20 +394,20 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'protected_regions', 'created_by_bot_id', 'Bot whose runtime stored the region.'),
   ('main', 'protected_regions', 'created_at', 'UTC timestamp when the region was stored.'),
   ('main', 'protected_regions', 'plot_kind', 'home, farm or pen when the row is a plot of a land; NULL for a built box or a plain box.'),
-  ('main', 'protected_regions', 'centre_x', 'Centre block X of the plot (set exactly when plot_kind is set).'),
-  ('main', 'protected_regions', 'centre_y', 'Centre block Y of the plot (set exactly when plot_kind is set).'),
-  ('main', 'protected_regions', 'centre_z', 'Centre block Z of the plot (set exactly when plot_kind is set).'),
+  ('main', 'protected_regions', 'centre_x', 'Centre block X of the plot; for a seen plain box, the X of its sign door (its release is recorded under it); NULL for any other box.'),
+  ('main', 'protected_regions', 'centre_y', 'Centre block Y of the plot; for a seen plain box, the Y of its sign door (its release is recorded under it); NULL for any other box.'),
+  ('main', 'protected_regions', 'centre_z', 'Centre block Z of the plot; for a seen plain box, the Z of its sign door (its release is recorded under it); NULL for any other box.'),
   ('main', 'protected_regions', 'land_id', 'region_id of the land''s first plot; NULL when the row is its own land (a first plot or a plain box).'),
   ('main', 'protected_regions', 'village', '1 when the region is a village region of another member (only a village farm opens to other bots in wave 1); 0 otherwise.'),
   ('main', 'protected_regions', 'seen', '1 when the zone pass saw the plot or plain box in the zone the bot knows (it may be dropped once it is no longer seen); 0 for a row stored by protect_region or told; never set on a built box.'),
-  ('main', 'released_seen', NULL, 'Plots the zone pass saw and the bot then released (unprotect_region of a seen plot): the pass does not store them again. Written by unprotect_region only.'),
+  ('main', 'released_seen', NULL, 'Plots and plain boxes the zone pass saw and the bot then released (unprotect_region of a seen plot or of a seen box with a door): the pass does not store them again. Written by unprotect_region only.'),
   ('main', 'released_seen', 'released_id', 'Unique identifier of the release record.'),
-  ('main', 'released_seen', 'dimension', 'Dimension the released plot lies in.'),
-  ('main', 'released_seen', 'plot_kind', 'home, farm or pen: the released plot''s kind; NULL for a plain box (no record is written for one yet).'),
-  ('main', 'released_seen', 'centre_x', 'Centre block X of the released plot.'),
-  ('main', 'released_seen', 'centre_y', 'Centre block Y of the released plot.'),
-  ('main', 'released_seen', 'centre_z', 'Centre block Z of the released plot.'),
-  ('main', 'released_seen', 'owner', 'Owner of the released plot, as stored on its row.'),
+  ('main', 'released_seen', 'dimension', 'Dimension the released plot or box lies in.'),
+  ('main', 'released_seen', 'plot_kind', 'home, farm or pen: the released plot''s kind; NULL for a released plain box.'),
+  ('main', 'released_seen', 'centre_x', 'Centre block X of the released plot, or the X of the released box''s door.'),
+  ('main', 'released_seen', 'centre_y', 'Centre block Y of the released plot, or the Y of the released box''s door.'),
+  ('main', 'released_seen', 'centre_z', 'Centre block Z of the released plot, or the Z of the released box''s door.'),
+  ('main', 'released_seen', 'owner', 'Owner of the released plot or box, as stored on its row.'),
   ('main', 'stronghold_throws', NULL, 'Durable Eye of Ender measurements, scoped to a named search, bot and dimension in this world. Reused after cancellation or restart.'),
   ('main', 'stronghold_throws', 'throw_id', 'Unique throw attempt identifier, written before using an eye.'),
   ('main', 'stronghold_throws', 'bot_id', 'Bot that attempted this throw.'),
