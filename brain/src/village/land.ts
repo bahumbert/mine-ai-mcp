@@ -93,9 +93,13 @@ export async function writeMemberHouses(writer: LandWriter, claims: readonly Sig
 export function villageLand(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): Plot[] {
   const plots = landRows(areas, self, dimension);
   const home = plots.find((plot) => plot.kind === "home" && insideColumns({ min: door, max: door }, plot));
-  if (home === undefined) return [];
-  const joined = new Set<number>([home.regionId]);
-  const queue: Plot[] = [home];
+  return home === undefined ? [] : joinedPlots(plots, home);
+}
+
+/** The plots of `plots` joined to `start`, in their order: by a shared land id, or by PLOT_CONTACT blocks of side. */
+export function joinedPlots<Joined extends Plot>(plots: readonly Joined[], start: Plot): Joined[] {
+  const joined = new Set<number>([start.regionId]);
+  const queue: Plot[] = [start];
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     for (const plot of plots) {
       if (joined.has(plot.regionId) || !(plot.landId === next.landId || sharedSide(next, plot) >= PLOT_CONTACT)) continue;
@@ -176,7 +180,7 @@ export function villageMembers(areas: readonly ProtectedArea[], self: string): s
 }
 
 /** The bot's own plots and the village's, in `dimension`, by region id. */
-function landRows(areas: readonly ProtectedArea[], self: string, dimension: string): Plot[] {
+export function landRows(areas: readonly ProtectedArea[], self: string, dimension: string): Plot[] {
   const plots: Plot[] = [];
   for (const area of areas) {
     const plot = plotOf(area);

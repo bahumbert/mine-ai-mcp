@@ -85,6 +85,14 @@ test("nothing to do when everything is in order", () => {
   assert.deepEqual(findOpportunities(settled()), []);
 });
 
+test("another member's farm is told as that member's in every farm hint (move-in Task 7)", () => {
+  const memberFarm = () => "Theo";
+  const older = texts(settled({ farms: [farm()], farmMember: memberFarm }));
+  assert.deepEqual(older, [`(farming) "Theo"'s wheat_seeds farm around 10 63 -5, 11 blocks away, was tended 40 min ago (0 ripe then)`]);
+  const ripe = texts(settled({ farms: [farm({ tendedAt: minutesAgo(5), state: { planted: 70, ripe: 10, empty: 0 } })], farmMember: memberFarm }));
+  assert.deepEqual(ripe, [`(farming) "Theo"'s wheat_seeds farm 11 blocks away was tended 5 min ago (10 ripe then)`]);
+});
+
 test("a farm tended a while ago, or left with ripe crops, could be harvested; one tended just now not yet", () => {
   assert.deepEqual(texts(settled({ farms: [farm()] })), ["(farming) your wheat_seeds farm around 10 63 -5, 11 blocks away, was tended 40 min ago (0 ripe then)"]);
   assert.deepEqual(texts(settled({ farms: [farm({ tendedAt: minutesAgo(5), state: { planted: 70, ripe: 10, empty: 0 } })] })), ["(farming) your wheat_seeds farm 11 blocks away was tended 5 min ago (10 ripe then)"]);

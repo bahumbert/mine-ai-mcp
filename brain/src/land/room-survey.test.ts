@@ -21,13 +21,13 @@ const TEND: Step = { skill: "farm", size: 9 };
 
 test("a farm is offered where a farm is offered; a pen only where a pen is offered, from a home in this dimension", () => {
   assert.deepEqual(offersOf(POSITION, DIM, HOME, { farm: true, pen: true }), [
-    { kind: "farm", at: POSITION },
-    { kind: "pen", at: HOME.door },
+    { kind: "farm", at: POSITION, home: HOME },
+    { kind: "pen", at: HOME.door, home: HOME },
   ]);
-  assert.deepEqual(offersOf(POSITION, DIM, HOME, { farm: false, pen: true }), [{ kind: "pen", at: HOME.door }], "no farm offered: no farm offer");
-  assert.deepEqual(offersOf(POSITION, "minecraft:the_nether", HOME, { farm: true, pen: true }), [{ kind: "farm", at: POSITION }], "another dimension: no pen offer");
-  assert.deepEqual(offersOf(POSITION, DIM, null, { farm: true, pen: true }), [{ kind: "farm", at: POSITION }], "no home: no pen offer");
-  assert.deepEqual(offersOf(POSITION, DIM, HOME, { farm: true, pen: false }), [{ kind: "farm", at: POSITION }], "no pen offered (a situation, or a persona without pens): no pen offer");
+  assert.deepEqual(offersOf(POSITION, DIM, HOME, { farm: false, pen: true }), [{ kind: "pen", at: HOME.door, home: HOME }], "no farm offered: no farm offer");
+  assert.deepEqual(offersOf(POSITION, "minecraft:the_nether", HOME, { farm: true, pen: true }), [{ kind: "farm", at: POSITION, home: HOME }], "another dimension: no pen offer");
+  assert.deepEqual(offersOf(POSITION, DIM, null, { farm: true, pen: true }), [{ kind: "farm", at: POSITION, home: null }], "no home: no pen offer");
+  assert.deepEqual(offersOf(POSITION, DIM, HOME, { farm: true, pen: false }), [{ kind: "farm", at: POSITION, home: HOME }], "no pen offered (a situation, or a persona without pens): no pen offer");
   assert.deepEqual(offersOf(POSITION, DIM, null, { farm: false, pen: false }), [], "nothing offered: no offer");
 });
 

@@ -108,6 +108,16 @@ test("level_area refuses a zone another owner's area reaches into before any til
   assert.deepEqual(builds(runtime), []);
 });
 
+test("level_area refuses a zone over a member's community farm plot: it is not the bot's to level (move-in Task 7)", async () => {
+  const runtime = levelingWorld();
+  runtime.world.set("-10,64,-10", "dirt");
+  runtime.areas = [{ regionId: 9, label: "Theo's farm", owner: "Theo", min: { x: 12, y: 59, z: 12 }, max: { x: 24, y: 73, z: 24 }, plot: { kind: "farm", centre: { x: 18, y: 63, z: 18 } }, landId: 9, dimension: "overworld", village: true }];
+  const result = await runStep(AROUND_TOM, contextFor(runtime, { areas: [], self: "Ayla" }));
+  assert.equal(result.status, "failed", detailOf(result) ?? "no detail");
+  assert.match(detailOf(result) ?? "", /overlaps protected area #9 'Theo's farm' \(owned by Theo\)/u);
+  assert.deepEqual(builds(runtime), []);
+});
+
 test("level_area between markers keeps the markers in every tile, nearest tile first", async () => {
   const runtime = levelingWorld();
   // A 40 x 10 zone x -39..0, z 0..9: tiles x -39..-20 and -19..0; the bot stands in the second one.

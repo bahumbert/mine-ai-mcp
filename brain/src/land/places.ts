@@ -1,11 +1,15 @@
 // Where a new farm or pen plot goes: the places beside each plot of a land, their judged work and the room line, and `findPlot`,
-// which picks the spot a wish names. The plot rows and lands are `plots.ts`; the reservation is `reserve.ts`.
+// which picks the spot a wish names. The plot rows and lands are `plots.ts`, the farm's land and whose it is `farm-land.ts`;
+// the reservation is `reserve.ts`.
 import { PLOT_CONTACT, plotBox, plotHalf, sameOwner, sharedSide, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { claimsOver, describeClaimBlocker } from "../protected-areas.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
 import type { SkillContext } from "../skills.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
+import { plotField } from "../farming/field.ts";
+import { farmLand, ownerWords, type LandPlot } from "./farm-land.ts";
+import { areaKey } from "../runtime-types.ts";
 import { homeWayOut } from "./way-out.ts";
 import { protectPlot } from "./reserve.ts";
 import {
@@ -36,11 +40,31 @@ export interface PlotWish {
 /** The places the room line names, least work first; a place left out of the line is still accepted when named. */
 export const ROOM_PLACES = 6;
 
-/** Whether a `beside` names this plot: its name, its first word (a bare "farm" names any farm plot), or `<kind> 1` for the only plot of a kind. Case and spaces at the ends do not count. */
-export function namesPlot(plot: Plot, land: readonly Plot[], beside: string): boolean {
-  const name = beside.trim().toLowerCase();
-  const own = plotName(plot, land);
+/**
+ * Whether a `beside` names this plot: its name, its first word (a bare "farm" names any farm plot), or `<kind> 1` for the
+ * only plot of a kind; a member's plot with or without its owner in front, quoted or not ("Theo's farm"). Case and spaces
+ * at the ends do not count.
+ */
+export function namesPlot(plot: LandPlot, land: readonly LandPlot[], beside: string): boolean {
+  let name = beside.trim().toLowerCase();
+  if (plot.member !== undefined) {
+    const lead = [`${plot.member}'s `, `${JSON.stringify(plot.member)}'s `].find((words) => name.startsWith(words.toLowerCase()));
+    if (lead !== undefined) name = name.slice(lead.length);
+  }
+  const own = kindName(plot, land);
   return own === name || own.split(" ")[0] === name || (own === plot.kind && name === `${plot.kind} 1`);
+}
+
+/** The plots a `beside` names: the bot's own when one of them has that name, else the members'. */
+export function plotsNamed(land: readonly LandPlot[], beside: string): readonly LandPlot[] {
+  const named = land.filter((plot) => namesPlot(plot, land, beside));
+  const own = named.filter((plot) => plot.member === undefined);
+  return own.length > 0 ? own : named;
+}
+
+/** Another member's home plot: its house is theirs, and no new plot of the bot's is placed by it. */
+function isMemberHome(plot: LandPlot): boolean {
+  return plot.kind === "home" && plot.member !== undefined;
 }
 
 function nearestFirst(list: readonly Position[], standing: Position): Position[] {
@@ -56,10 +80,17 @@ export function sideOf(plot: Plot, at: Position): PlotSide {
   return PLOT_SIDES[Math.round(angle / 45) % 8] ?? "north";
 }
 
-/** "home", "farm", "pen"; numbered by region id when the land has several of the kind: "pen 1", "pen 2". */
-export function plotName(plot: Plot, land: readonly Plot[]): string {
-  const sameKind = land.filter((other) => other.kind === plot.kind).sort(byRegionId);
+/** "home", "farm", "pen"; numbered by region id when its owner has several of the kind on the land: "pen 1", "pen 2". */
+function kindName(plot: LandPlot, land: readonly LandPlot[]): string {
+  const sameKind = land.filter((other) => other.kind === plot.kind && other.member === plot.member).sort(byRegionId);
   return sameKind.length === 1 ? plot.kind : `${plot.kind} ${sameKind.findIndex((other) => other.regionId === plot.regionId) + 1}`;
+}
+
+/** The plot's name on the land: the bot's own by its kind ("pen 2"), a member's led by its owner (`"Theo"'s farm`). */
+export function plotName(plot: LandPlot, land: readonly LandPlot[]): string {
+  // The plot as the land holds it now (a survey's place may keep an older copy of the plot).
+  const held = land.find((other) => other.regionId === plot.regionId) ?? plot;
+  return held.member === undefined ? kindName(held, land) : `${ownerWords(held.member)} ${kindName(held, land)}`;
 }
 
 /** The centres a plot of half-width `half` has on the four faces of `plot`, one block beyond both halves (corners included). */
@@ -76,17 +107,17 @@ function faceCentres(plot: Plot, half: number): { readonly x: number; readonly z
 }
 
 /**
- * Every place with room: per plot of the land (by region id), the centres of a plot of `kind` that share at least
- * PLOT_CONTACT blocks of a side with THAT plot, on the row of the land's nearest plot, that no row of `areas` blocks,
- * grouped by `sideOf(plot, spot)` (sides clockwise from north). A spot touching two plots is in both places. A place
- * with no spot is not in the list.
+ * Every place with room: per plot of the land (by region id; never another member's home plot), the centres of a plot of
+ * `kind` that share at least PLOT_CONTACT blocks of a side with THAT plot, on the row of the land's nearest plot, that no
+ * row of `areas` blocks, grouped by `sideOf(plot, spot)` (sides clockwise from north). A spot touching two plots is in
+ * both places. A place with no spot is not in the list.
  */
-export function plotPlaces(kind: PlotKind, land: readonly Plot[], areas: readonly ProtectedArea[], standing: Position, self: string): readonly PlotPlace[] {
+export function plotPlaces(kind: PlotKind, land: readonly LandPlot[], areas: readonly ProtectedArea[], standing: Position, self: string): readonly PlotPlace[] {
   const anchor = nearestPlot(land, standing);
   if (anchor === undefined) return [];
   const half = plotHalf(kind);
   const places: PlotPlace[] = [];
-  for (const plot of [...land].sort(byRegionId)) {
+  for (const plot of land.filter((other) => !isMemberHome(other)).sort(byRegionId)) {
     const groups = new Map<PlotSide, Position[]>();
     for (const { x, z } of faceCentres(plot, half)) {
       const centre: Position = { x, y: anchor.centre.y, z };
@@ -115,7 +146,7 @@ export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: reado
   const found = new Map<number, ProtectedArea>();
   const boxes: PlotBox[] = [];
   if (anchor === undefined) return { areas: [], boxes };
-  for (const plot of land) {
+  for (const plot of land.filter((other) => !isMemberHome(other))) {
     for (const { x, z } of faceCentres(plot, plotHalf(kind))) {
       const box = plotBox(kind, { x, y: anchor.centre.y, z });
       if (sharedSide(box, plot) < PLOT_CONTACT) continue;
@@ -151,8 +182,9 @@ export function lineOrder(work: readonly PlaceWork[]): PlaceWork[] {
  * "room for a farm: south of your home (flat), north of your pen 1 (35 blocks to level), east of your home (unread)": the
  * places of `work` in {@link lineOrder}, a spot named once (by its first place), at most ROOM_PLACES; null when none.
  */
-export function roomLine(kind: PlotKind, land: readonly Plot[], work: readonly PlaceWork[]): string | null {
-  return placesLine(`room for a ${kind}`, work, (plot) => `your ${plotName(plot, land)}`, (place) => {
+export function roomLine(kind: PlotKind, land: readonly LandPlot[], work: readonly PlaceWork[]): string | null {
+  const whose = (plot: LandPlot) => (land.find((other) => other.regionId === plot.regionId)?.member === undefined ? `your ${plotName(plot, land)}` : plotName(plot, land));
+  return placesLine(`room for a ${kind}`, work, whose, (place) => {
     if ("unread" in place) return " (unread)";
     return place.work === 0 ? " (flat)" : ` (${place.work} blocks to level)`;
   });
@@ -190,17 +222,20 @@ export function unreadWork(places: readonly PlotPlace[]): PlaceWork[] {
 
 const KEEP_HOME_REASON = "Keep my own digging out of my home.";
 
+/** A `beside` a wish cannot take: a name the land lacks, or another member's home plot. */
+type Unwished = { readonly unknownName: string } | { readonly memberHome: string };
+
 /**
  * The places a wish names: both parts, that place; `side` alone, that side of each plot (the land's first plot first); `beside` alone, any side of that
- * plot; none, every place. A bare kind with several plots of it ("pen") means any of them. `unknownName`: the wish names a
- * plot the land has not.
+ * plot; none, every place. A bare kind with several plots of it ("pen") means any of them.
  */
-function wishedPlaces(places: readonly PlotPlace[], land: readonly Plot[], wish: PlotWish): readonly PlotPlace[] | { readonly unknownName: string } {
+function wishedPlaces(places: readonly PlotPlace[], land: readonly LandPlot[], wish: PlotWish): readonly PlotPlace[] | Unwished {
   let wanted = places;
   const beside = wish.beside;
   if (beside !== undefined) {
-    const plots = land.filter((plot) => namesPlot(plot, land, beside));
+    const plots = plotsNamed(land, beside);
     if (plots.length === 0) return { unknownName: beside };
+    if (plots.every(isMemberHome)) return { memberHome: plotName(plots[0]!, land) };
     wanted = wanted.filter((place) => plots.some((plot) => plot.regionId === place.beside.regionId));
   }
   return wish.side === undefined ? wanted : wanted.filter((place) => place.side === wish.side);
@@ -234,7 +269,7 @@ const NO_ROOM_STEP: Record<Exclude<PlotKind, "home">, string> = {
 function spotsOf(
   kind: Exclude<PlotKind, "home">,
   places: readonly PlotPlace[],
-  land: readonly Plot[],
+  land: readonly LandPlot[],
   wish: PlotWish,
   order: SpotOrder,
   work: readonly PlaceWork[],
@@ -245,10 +280,13 @@ function spotsOf(
   if ("unknownName" in wanted) {
     return withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);
   }
+  if ("memberHome" in wanted) return withLine(`${wanted.memberHome} is theirs: a new ${kind} goes beside a farm or pen plot, or your own home, named as "beside"`);
   if (wanted.length > 0) return { spots: order(wanted, wish.beside === undefined && wish.side !== undefined) };
-  if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of your ${wish.beside}`);
+  const named = wish.beside === undefined ? undefined : plotsNamed(land, wish.beside)[0];
+  const at = named?.member === undefined ? `your ${wish.beside}` : plotName(named, land);
+  if (wish.beside !== undefined && wish.side !== undefined) return withLine(`no room for a ${kind} ${wish.side} of ${at}`);
   if (wish.side !== undefined) return withLine(`no room for a ${kind} on the ${wish.side} side of your land`);
-  if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside your ${wish.beside}`);
+  if (wish.beside !== undefined) return withLine(`no room for a ${kind} beside ${at}`);
   return { refused: short ? `no room for a ${kind} touching your land` : `no room for a ${kind} touching your land: ${NO_ROOM_STEP[kind]}` };
 }
 
@@ -290,7 +328,7 @@ export async function findPlot(
   choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string }>,
   short = false,
   noRoom?: (inTheWay: RoomBlockers) => string,
-): Promise<{ readonly centre: Position; readonly land: readonly Plot[] } | { readonly refused: string }> {
+): Promise<{ readonly centre: Position; readonly land: readonly LandPlot[] } | { readonly refused: string }> {
   const status = await context.runtime.status();
   const self = context.self ?? "";
   const home = context.home?.() ?? null;
@@ -308,7 +346,9 @@ export async function findPlot(
     areas = await context.runtime.protectedRegions();
     own = ownPlots(areas, self, status.dimension);
   }
-  const land = kind === "pen" && homeHere !== null ? homeLand(own, homeHere.door) : landNear(own, status.position);
+  // A farm is worked on the worked land (after a move, the land of the new door); a pen stays on its home's land.
+  const penLand = () => (homeHere === null ? landNear(own, status.position) : homeLand(own, homeHere.door));
+  const land: readonly LandPlot[] = kind === "pen" ? penLand() : farmLand(areas, self, status.dimension, homeHere, status.position);
   if (land.length === 0) return { refused: "build a house first: a farm or a pen goes beside your land" };
   const here = areas.filter((area) => sameDimension(area, status.dimension));
   const places = plotPlaces(kind, land, here, status.position, self);
@@ -318,9 +358,15 @@ export async function findPlot(
   // With a named place nothing else is offered: the unnoted farm is another place, and the bot takes none by itself.
   if (kind === "farm" && wish.beside === undefined && wish.side === undefined) {
     const noted = context.farms ?? [];
-    // Of this land only: a farm is made near the bot, and another land's farm is as far as that land.
-    const unnoted = land.find((plot) => plot.kind === "farm" && !noted.some((farm) => sameCentre(farm.centre, plot.centre)));
-    if (unnoted !== undefined) offered.push(unnoted.centre);
+    // Of this land only: a farm is made near the bot, and another land's farm is as far as that land. The bot's own plots come
+    // first; another member's farm is offered only with its farmland standing (a bare plot of theirs is not the bot's to make a farm on).
+    for (const plot of [...land].sort((a, b) => Number(a.member !== undefined) - Number(b.member !== undefined))) {
+      if (plot.kind !== "farm" || noted.some((farm) => sameCentre(farm.centre, plot.centre))) continue;
+      if (plot.member === undefined || (await tendableFarm(context.runtime, plot.centre))) {
+        offered.push(plot.centre);
+        break;
+      }
+    }
   }
   const wished = spotsOf(kind, places, land, wish, judged.order, judged.work(), short);
   // No free spot: the unnoted farm plot is still offered.
@@ -334,4 +380,10 @@ export async function findPlot(
     return { refused: withRoomLine(chosen.refused, kind, land, judged.work()) };
   }
   return { centre: chosen.centre, land };
+}
+
+/** Whether a member's farm can be tended as it stands: farmland around its middle, and water in the middle (the bot waters none of theirs). */
+async function tendableFarm(runtime: SkillContext["runtime"], centre: Position): Promise<boolean> {
+  const { area, field } = await plotField(runtime, centre);
+  return field !== null && field !== "unloaded" && area.blocks.get(areaKey(centre.x, centre.y, centre.z)) === "water";
 }

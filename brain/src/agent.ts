@@ -527,7 +527,7 @@ export class Agent {
     const skills = personaSkills(persona, farmOffered);
     // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
     // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
-    const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime, soil: this.soil, self: persona.username, farms: this.memory.farms }, this.memory.areas, snapshot).catch(() => null) : null;
+    const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime, soil: this.soil, self: persona.username, farms: this.memory.farms, home: () => this.memory.home }, this.memory.areas, snapshot).catch(() => null) : null;
     const offers = offersOf(snapshot.position, snapshot.dimension, this.memory.home, {
       farm: skills.includes("farm") && farmsKept === null,
       pen: offersPen({ hasHome: this.memory.home !== null, situation: work.situation ?? undefined }) && skills.includes("pen"),

@@ -5,13 +5,14 @@
 import type { Step } from "../actions.ts";
 import { KNOWN_FARMS } from "../agent/agent-memory.ts";
 import { farmsInReach } from "../farming/farm-skill.ts";
-import { FARM_WORKS, farmsIn, isPosition, namedFarm } from "../farming/farm-take-up.ts";
+import { FARM_WORKS, farmsOnWorked, isPosition, namedFarm } from "../farming/farm-take-up.ts";
 import type { KnownFarm } from "../memory.ts";
 import type { WorkInput } from "../mind.ts";
 import { SendBack } from "../model-ask.ts";
 import { cellText } from "../skills/pen-note.ts";
+import { farmLand, type LandPlot } from "./farm-land.ts";
 import { namesPlot, plotName } from "./places.ts";
-import { horizontal, landNear, landOutOfReach, ownPlots, sameCentre, type Plot } from "./plots.ts";
+import { horizontal, landOutOfReach, sameCentre } from "./plots.ts";
 import { insideColumns } from "../../../src/world/plots.ts";
 
 type FarmStep = Extract<Step, { skill: "farm" }>;
@@ -19,7 +20,7 @@ type FarmStep = Extract<Step, { skill: "farm" }>;
 /** The land a farm step is read against, with the farms noted in its dimension. */
 interface Land {
   readonly input: WorkInput;
-  readonly plots: readonly Plot[];
+  readonly plots: readonly LandPlot[];
   readonly farms: readonly KnownFarm[];
 }
 
@@ -29,18 +30,20 @@ export function plotStepNotice(step: Step, input: WorkInput): SendBack | null {
 }
 
 /** The key a notice is given once by: the centres of the plots it names, in sorted order (never region ids), so it is told again when that land changes. */
-const landKey = (plots: readonly Plot[]): string => plots.map((plot) => `${plot.centre.x} ${plot.centre.y} ${plot.centre.z}`).sort().join(" | ");
+const landKey = (plots: readonly LandPlot[]): string => plots.map((plot) => `${plot.centre.x} ${plot.centre.y} ${plot.centre.z}`).sort().join(" | ");
 
 function farmNotice(step: FarmStep, input: WorkInput): SendBack | null {
   const { position, dimension } = input.snapshot;
-  const plots = landNear(ownPlots(input.areas, input.persona.username, dimension), position);
+  // The land a farm works (after a move, the new door's): a farm left on the old land is no farm of this one.
+  const home = input.home ?? null;
+  const plots = farmLand(input.areas, input.persona.username, dimension, home, position);
   if (plots.length === 0) return null;
-  const land: Land = { input, plots, farms: farmsIn(input.farms ?? [], dimension) };
+  const land: Land = { input, plots, farms: farmsOnWorked(input.farms ?? [], input.areas, input.persona.username, dimension, home) };
   return besideUnknown(step, land) ?? newFarmAsked(step, land);
 }
 
 /** A plot with its name, and for a farm plot its noted crop and how far it is. */
-function plotEntry(plot: Plot, { input, plots, farms }: Land): string {
+function plotEntry(plot: LandPlot, { input, plots, farms }: Land): string {
   const name = plotName(plot, plots);
   if (plot.kind !== "farm") return name;
   const crop = farms.find((farm) => sameCentre(farm.centre, plot.centre))?.crop;
@@ -49,27 +52,34 @@ function plotEntry(plot: Plot, { input, plots, farms }: Land): string {
 }
 
 /** The farm named by `beside`, as the farm step resolves it. */
-const farmAt = (beside: string, { input }: Land) => namedFarm({ self: input.persona.username, farms: input.farms }, input.areas, input.snapshot, beside);
+const farmAt = (beside: string, { input }: Land) => namedFarm({ self: input.persona.username, farms: input.farms, home: () => input.home ?? null }, input.areas, input.snapshot, beside);
 
-const noted = (plot: Plot, { farms }: Land): boolean => farms.some((farm) => sameCentre(farm.centre, plot.centre));
+const noted = (plot: LandPlot, { farms }: Land): boolean => farms.some((farm) => sameCentre(farm.centre, plot.centre));
 
-/** The most farms kept stand on the land: the farm step makes none and takes none up. A note whose ground is gone does not count there, so the words say "while all stand". */
-const isFull = ({ plots, farms }: Land): boolean => farms.filter((farm) => plots.some((plot) => insideColumns({ min: farm.centre, max: farm.centre }, plot))).length >= KNOWN_FARMS;
+/** The bot's own plot (a member's bare plot is none of its farm to take up or tend). */
+const mine = (plot: LandPlot): boolean => plot.member === undefined;
+
+/** The most farms kept stand on the land: the farm step makes none and takes none up (its own plots' notes, as `keptFarmsText` counts). A note whose ground is gone does not count there, so the words say "while all stand". */
+const isFull = (land: Land): boolean => land.farms.filter((farm) => land.plots.some((plot) => insideColumns({ min: farm.centre, max: farm.centre }, plot) && mine(plot))).length >= KNOWN_FARMS;
 
 const noFifth = `no fifth is made while all ${KNOWN_FARMS} stand`;
 
 /** What a bare farm step does from here, and the plot it does it to. */
-function bareStep(land: Land): { readonly does: string; readonly plot: Plot | undefined } {
+function bareStep(land: Land): { readonly does: string; readonly plot: LandPlot | undefined } {
   const { position, dimension } = land.input.snapshot;
   const near = farmsInReach(land.farms, position, dimension)[0];
   if (near !== undefined) {
     const plot = land.plots.find((candidate) => sameCentre(candidate.centre, near.centre));
     return { does: `tends ${plot === undefined ? `your farm around ${cellText(near.centre)}` : plotName(plot, land.plots)}`, plot };
   }
-  const unnoted = land.plots.find((plot) => plot.kind === "farm" && !noted(plot, land));
+  const unnoted = land.plots.find((plot) => plot.kind === "farm" && !noted(plot, land) && mine(plot));
   if (unnoted !== undefined && !isFull(land)) return { does: `takes up ${plotName(unnoted, land.plots)}`, plot: unnoted };
-  return { does: "asks for a new farm", plot: undefined };
+  const theirs = memberFarm(land);
+  return { does: theirs === undefined ? "asks for a new farm" : `tends ${plotName(theirs, land.plots)} if it is planted, else asks for a new farm`, plot: theirs };
 }
+
+/** The member's farm plot with no note a bare step tends when it is planted (the notice reads no ground); none at the most farms kept. */
+const memberFarm = (land: Land): LandPlot | undefined => (isFull(land) ? undefined : land.plots.find((plot) => plot.kind === "farm" && !noted(plot, land) && !mine(plot)));
 
 /** A `beside` that names no plot of the land and no farm. */
 function besideUnknown(step: FarmStep, land: Land): SendBack | null {
@@ -87,7 +97,7 @@ function besideUnknown(step: FarmStep, land: Land): SendBack | null {
 }
 
 /** Whether `step` tends no farm and takes up no plot: it asks for a new one. */
-function asksNewFarm(step: FarmStep, land: Land, held: readonly Plot[]): boolean {
+function asksNewFarm(step: FarmStep, land: Land, held: readonly LandPlot[]): boolean {
   const { beside, side } = step;
   const { position, dimension } = land.input.snapshot;
   if (beside === undefined) {
@@ -103,21 +113,25 @@ function asksNewFarm(step: FarmStep, land: Land, held: readonly Plot[]): boolean
 /** A new farm asked while the bot holds farm plots. */
 function newFarmAsked(step: FarmStep, land: Land): SendBack | null {
   const { snapshot, farms } = land.input;
-  const held = land.plots.filter((plot) => plot.kind === "farm");
+  // The farm plots the bot holds: its own, and a member's with a note (a member's bare plot is neither taken up nor tended).
+  const held = land.plots.filter((plot) => plot.kind === "farm" && (mine(plot) || noted(plot, land)));
   if (farms === undefined || step.crop === undefined || held.length === 0 || !asksNewFarm(step, land, held)) return null;
   // The farm step refuses this itself, with its own words.
   if (landOutOfReach(land.plots, snapshot, FARM_WORKS) !== null) return null;
   // At the limit the farm step refuses a fifth too, but says nothing of an order already met: told here, with no way to
   // send it for a new one.
   const full = isFull(land);
-  const distance = (plot: Plot) => horizontal(plot.centre, snapshot.position);
+  const distance = (plot: LandPlot) => horizontal(plot.centre, snapshot.position);
   // A noted farm is named: a plot with no note is taken up, not tended, and refused at the limit.
   const tended = held.filter((plot) => noted(plot, land));
   const nearest = (tended.length > 0 ? tended : held).reduce((best, plot) => (distance(plot) < distance(best) ? plot : best));
   // A plot with no note has no crop to plant from: the step that takes it up says one.
   const tend = JSON.stringify({ skill: "farm", ...(tended.length === 0 && { crop: step.crop }), beside: plotName(nearest, land.plots) });
   const list = held.map((plot) => plotEntry(plot, land)).join(", ");
+  // A bare step may tend a member's planted farm instead.
+  const theirs = step.beside === undefined && step.side === undefined ? memberFarm(land) : undefined;
+  const orTends = theirs === undefined ? "" : ` As sent, it tends ${plotName(theirs, land.plots)} instead if it is planted.`;
   const asked = full ? ` and you keep ${KNOWN_FARMS}, the most: ${noFifth}` : ", not one you have";
   const again = full ? "" : "; for a new farm, send the same step again";
-  return new SendBack(`this farm step asks for a new farm${asked}: ${list}. To tend one, send ${tend} with no "side"; if your objective is already met, answer done${again}`, "farm-new", `farm-new ${landKey(held)}`);
+  return new SendBack(`this farm step asks for a new farm${asked}: ${list}.${orTends} To tend one, send ${tend} with no "side"; if your objective is already met, answer done${again}`, "farm-new", `farm-new ${landKey(held)}`);
 }

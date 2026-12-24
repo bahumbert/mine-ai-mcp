@@ -9,6 +9,7 @@ import type { CheapHouse } from "./building/materials.ts";
 import { STRUCTURE_WORDS } from "./building/structures.ts";
 import { resumeStep } from "./building/templates.ts";
 import { carriesFamily } from "./inventory-room.ts";
+import { ownerWords } from "./land/farm-land.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
@@ -42,6 +43,8 @@ export interface OpportunityFacts {
   readonly now: number;
   readonly snapshot: BotSnapshot;
   readonly farms: readonly KnownFarm[];
+  /** The member whose plot a known farm stands on; absent or undefined: her own. */
+  readonly farmMember?: (farm: KnownFarm) => string | undefined;
   readonly nearMinutes?: (farm: KnownFarm) => Near | null;
   readonly unfinished: UnfinishedHouse | null;
   /** The persona's own username: an unfinished house built for another player is named with him (absent: no owner is compared). */
@@ -135,7 +138,7 @@ function minutesSince(iso: string, now: number): number {
 function where(farm: KnownFarm, facts: OpportunityFacts): string {
   const { x, z } = facts.snapshot.position;
   const away = Math.round(Math.hypot(farm.centre.x - x, farm.centre.z - z));
-  return `your ${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}, ${away} blocks away,`;
+  return `${ownerWords(facts.farmMember?.(farm))} ${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}, ${away} blocks away,`;
 }
 
 /** Farms with ripe crops observed, a due estimate, or no usable estimate after the fallback interval. */
@@ -151,7 +154,7 @@ function farmToHarvest(farm: KnownFarm, facts: OpportunityFacts): Opportunity[] 
   const estimatedRipe = usable && near.near >= farm.firstRipeIn;
   if (farm.state.ripe === 0 && !estimatedRipe && (usable || minutes < FARM_RECHECK_MINUTES)) return [];
   const distance = Math.round(Math.hypot(farm.centre.x - facts.snapshot.position.x, farm.centre.z - facts.snapshot.position.z));
-  const shortWhere = `your ${farm.crop} farm ${distance} blocks away`;
+  const shortWhere = `${ownerWords(facts.farmMember?.(farm))} ${farm.crop} farm ${distance} blocks away`;
   if (farm.state.ripe === 0 && estimatedRipe) return [{ activities: ["farming"], text: `${shortWhere}: first crops should be ripe by now (${describeTend(farm, minutes)})` }];
   const { stage, ripeAge } = farm.state;
   const stagePart = stage !== undefined && ripeAge !== undefined ? `; stage ${stage.toFixed(1)}/${ripeAge}` : "";

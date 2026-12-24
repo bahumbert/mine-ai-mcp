@@ -29,7 +29,7 @@ import { lastOfPlay, type ActivityTime } from "../time-spent.ts";
 import { UnfinishedHouseSaver } from "../unfinished-house-saver.ts";
 import { dropPen, keepSeenPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
 import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
-import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
+import { farmPlaces, isNearFarm, keptNotes, type FarmReading } from "./farm-places.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { StayWatch } from "./stay.ts";
 
@@ -137,9 +137,7 @@ export class AgentMemory {
   knownPlaces(): KnownPlace[] {
     // Her farms, as they were at their last tend: the models only know what the situation says (when to come back is
     // their choice).
-    // One general hydration explanation covers every farm; keep each farm's own dry count.
-    const dryFarm = this.farms.find((farm) => farm.state.stage !== undefined && (farm.state.dry ?? 0) > 0);
-    const farms = this.farms.map((farm) => farmPlace(farm, Date.now(), farm === dryFarm));
+    const farms = farmPlaces(this.farms, this.areas, this.username, this.home, Date.now());
     // The home record's house is listed once, as the home, even when a newer place is the same house or eight newer
     // places have pushed its own note out of the list.
     const record = this.home;
@@ -394,7 +392,7 @@ export class AgentMemory {
     if (previous !== undefined && farm.paceFresh === undefined && previous.paceFresh !== undefined) farm = { ...farm, paceFresh: previous.paceFresh };
     if (index >= 0) this.farms.splice(index, 1);
     this.farms.push(farm);
-    if (this.farms.length > KNOWN_FARMS) this.farms.splice(0, this.farms.length - KNOWN_FARMS);
+    this.farms.splice(0, this.farms.length, ...keptNotes(this.farms, this.areas, this.username, KNOWN_FARMS));
     const started = monotonicNow();
     const tally = previous?.tendedAt === farm.tendedAt ? this.farmNearTime.get(previous) : undefined;
     this.farmNearTime.set(farm, tally ?? { started, reading: this.lastPosition, near: 0, unknown: 0 });
@@ -523,14 +521,17 @@ export class AgentMemory {
 
   /** What it knew before this brain started: the memories saved as notes in this world's bot data. Returns what was recalled (conversations and relations are the agent's to load), null when the read failed. */
   async recallMemory(): Promise<Recalled | null> {
-    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
+    // Many farms: the bot's own and members' are each capped once their owners are known.
+    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: 8 * KNOWN_FARMS,times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
     try {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
       const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
       this.places.push(...recalled.places);
       [this.home, this.pens] = [recalled.home, recalled.pens];
       this.lately.push(...recalled.lately);
-      this.farms.push(...recalled.farms);
+      // The rows say whose each farm is; read only when the cap may drop one (a failed read counts them all as own).
+      const areas = recalled.farms.length > KNOWN_FARMS ? await this.options.runtime.protectedRegions().catch(() => []) : [];
+      this.farms.push(...keptNotes(recalled.farms, areas, this.options.persona.username, KNOWN_FARMS));
       for (const use of recalled.animalUses) this.keepAnimalUse(use);
       restoreHerds(this, recalled.herds);
       for (const time of recalled.times) this.spent(time, false);

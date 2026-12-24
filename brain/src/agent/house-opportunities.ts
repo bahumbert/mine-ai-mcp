@@ -11,6 +11,7 @@ import { classicTemplate } from "../building/templates.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
 import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources, type ChestFacts, type CraftOffer } from "../caring-finders.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
+import { farmMember, leftByMove } from "../land/farm-land.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
@@ -116,7 +117,9 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
   const { memory } = source;
   const pens = memory.pens;
   const village = source.village?.opportunityFacts(snapshot);
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), ...caring.houseFacts, ...trading }, drawn, caring.needs);
+  // No hint names a farm a moved home left; another member's is told as theirs.
+  const farms = memory.farms.filter((farm) => !leftByMove(farm, memory.areas, memory.username, memory.home));
+  return findOpportunities({ now: Date.now(), snapshot, farms, farmMember: (farm) => farmMember(memory.areas, memory.username, farm), nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, self: memory.username, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...(village !== undefined && { village }), ...caring.houseFacts, ...trading }, drawn, caring.needs);
 }
 
 /**

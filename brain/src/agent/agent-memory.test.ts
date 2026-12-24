@@ -14,6 +14,7 @@ import { AgentMemory } from "./agent-memory.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
 import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";
 import { censusNow } from "./pen-census.ts";
+import { opportunitiesFor } from "./house-opportunities.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
 /** Moves the installed clock on to `ms` of monotonic time (the clock only goes forward: a case that starts again makes its own clock). */
@@ -1106,6 +1107,70 @@ test("a pen dropped while its note fails to save stays in the list, and the fail
   assert.equal(await memory.dropPen(FENCED), false);
   assert.deepEqual(memory.pens, [FENCED, PEN_B]);
   assert.ok(logs.some((line) => line.startsWith("could not save the note of your pen")), logs.join("\n"));
+});
+
+/** A bot with a home, then moved to `door` (200 blocks east), its old home's rows kept, and a member's farm beside the new one. */
+function movedMemory(): { readonly memory: AgentMemory; readonly runtime: FakeRuntime } {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 63, z: 0 }], owner: "Ayla" });
+  const door = { x: 200, y: 64, z: 0 };
+  runtime.seedLand({ home: door, owner: "Ayla" });
+  const landId = runtime.areas.at(-1)!.regionId;
+  runtime.areas.push({ regionId: 300, label: "Theo's farm", owner: "Theo", min: { x: 211, y: 59, z: -6 }, max: { x: 223, y: 73, z: 6 }, plot: { kind: "farm", centre: { x: 217, y: 63, z: 0 } }, landId, dimension: "overworld", village: true });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...runtime.areas);
+  memory.home = { ...homeA, door, dimension: "overworld", moved: true };
+  return { memory, runtime };
+}
+
+const notedAt = (x: number): KnownFarm => ({ crop: "wheat_seeds", size: 3, centre: { x, y: 63, z: 0 }, madeAt: "t0", tendedAt: new Date(0).toISOString(), dimension: "minecraft:overworld", state: { planted: 8, ripe: 2, empty: 0 } });
+
+test("after a move, the known places and the hints name no old farm, and a member's farm is told as theirs (move-in Task 7)", async () => {
+  const { memory, runtime } = movedMemory();
+  memory.farms.push(notedAt(17), notedAt(217));
+  const farms = memory.knownPlaces().filter((place) => place.name.includes("farm"));
+  assert.deepEqual(farms.map((place) => place.name), [`"Theo"'s wheat_seeds farm`]);
+  const houseFacts = { houseShortfall: [], smallHouse: [], carriedBlocks: [], cheapHouse: undefined, temporaryHouse: null };
+  const source = { memory, runtime, facts: undefined as never, style: undefined, self: "Ayla", log: () => {} };
+  const hints = opportunitiesFor(source, await runtime.status(), ["farming"], { needs: [], houseFacts }).map((hint) => hint.text).filter((text) => text.includes("farm"));
+  assert.equal(hints.length, 1, hints.join("\n"));
+  assert.match(hints[0]!, /^"Theo"'s wheat_seeds farm /u);
+});
+
+test("a member's farm noted never pushes one of four own farms out of mind, in the run or after a restart (move-in Task 7)", async () => {
+  const runtime = new FakeRuntime();
+  const own = [-17, -34, -51, -68].map((x) => ({ x, y: 63, z: 0 }));
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: own, owner: "Ayla" });
+  const member = { x: 17, y: 63, z: 0 };
+  runtime.areas.push({ regionId: 300, label: "Theo's farm", owner: "Theo", min: { x: 11, y: 59, z: -6 }, max: { x: 23, y: 73, z: 6 }, plot: { kind: "farm", centre: member }, landId: runtime.areas[0]!.regionId, dimension: "overworld", village: true });
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...runtime.areas);
+  for (const centre of [...own, member]) memory.learnFarm({ ...notedAt(centre.x), dimension: "overworld" });
+  const held = (farms: readonly KnownFarm[]) => farms.map((farm) => farm.centre.x).sort((a, b) => a - b);
+  assert.deepEqual(held(memory.farms), [-68, -51, -34, -17, 17]);
+  await until(() => runtime.notes.length >= 5);
+  const restarted = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  await restarted.recallAreas();
+  assert.deepEqual(held(restarted.farms), [-68, -51, -34, -17, 17]);
+  restarted.learnFarm({ ...notedAt(-85), dimension: "overworld" });
+  assert.deepEqual(held(restarted.farms), [-85, -68, -51, -34, 17], "an own farm over the four drops the oldest own one");
+});
+
+test("after a restart, members' farms tended since never push an own farm out (move-in Task 7 review)", async () => {
+  const runtime = new FakeRuntime();
+  const own = [-17, -34, -51, -68];
+  const theirs = [17, 34, 51, 68, 85];
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: own.map((x) => ({ x, y: 63, z: 0 })), owner: "Ayla" });
+  const landId = runtime.areas[0]!.regionId;
+  theirs.forEach((x, index) => runtime.areas.push({ regionId: 300 + index, label: "Theo's farm", owner: "Theo", min: { x: x - 6, y: 59, z: -6 }, max: { x: x + 6, y: 73, z: 6 }, plot: { kind: "farm", centre: { x, y: 63, z: 0 } }, landId, dimension: "overworld", village: true }));
+  const memory = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...runtime.areas);
+  for (const x of [...own, ...theirs]) memory.learnFarm({ ...notedAt(x), dimension: "overworld" });
+  await until(() => runtime.notes.length >= 9);
+  const restarted = new AgentMemory({ runtime, log: () => {}, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.farms.map((farm) => farm.centre.x).filter((x) => x < 0).sort((a, b) => a - b), [-68, -51, -34, -17]);
 });
 
 test("dropping a pen that is not in the list answers true and writes no note (plan 2026-12-21-several-pens D1 row o)", async () => {
