@@ -88,7 +88,7 @@ const feelingFixed = (name: keyof EngineSettings["feelingMultipliers"]) => repea
 const MODELS_GONE = "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot";
 
 /** Chance, at each check with someone near, that the character opens a conversation. */
-const sociabilitySchema = z.number().min(0).max(1);
+const sociabilitySchema = wordOrNumber("sociability", WORD_SETTINGS.sociability);
 /** The refusal text of a word-or-number setting: its words, then its number range (`a whole number` when whole). */
 function wordOrNumberMessage(label: string, setting: WordSetting): string {
   const range = setting.whole ? "a whole number" : "a number";
@@ -360,7 +360,7 @@ export const personaSchema = z.strictObject({
       ...(hunger === undefined ? {} : { hungryAt: hunger }),
       // `trusted` is gone: a parse never sets it (the names in `authority` are the trusted ones).
       safety: { ...safety, ...({} as { trusted?: string[] }) },
-      conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
+      conversation: { ...conversation, ...settings.conversation, sociability: wordNumber(WORD_SETTINGS.sociability, sociability ?? settings.conversation.sociability) },
       relations: { ...relations, ...settings.relations, temperament: temperamentNumbers(temperament ?? settings.relations.temperament ?? {}) },
     },
   };

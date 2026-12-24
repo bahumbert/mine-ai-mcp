@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
 import { chatSystemPrompt, describePreferences, workSystemPrompt } from "./llm-mind.ts";
-import { ENGINE_SETTINGS } from "./engine-settings.ts";
+import { ENGINE_SETTINGS, WORD_SETTINGS } from "./engine-settings.ts";
 import { loadPersona, personaSchema, personaSkills, preferencesSchema, type Persona } from "./persona.ts";
 
 test("personaSkills leaves out farm only when it is not offered", () => {
@@ -230,6 +230,23 @@ test("conversation settings default", () => {
   assert.deepEqual(personaSchema.parse(base).settings.conversation, defaults);
   assert.equal(personaSchema.safeParse({ ...base, settings: { conversation: { sociability: 1.5 } } }).success, false);
   assert.deepEqual(personaSchema.parse({ ...base, settings: { conversation: { sociability: 0.6 } } }).settings.conversation, { ...defaults, sociability: 0.6 });
+});
+
+test("sociability takes a word or a number at the top level and in its old place", () => {
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
+  for (const [word, { number }] of Object.entries(WORD_SETTINGS.sociability.words)) {
+    assert.equal(personaSchema.parse({ ...base, sociability: word }).settings.conversation.sociability, number, `${word} at the top level`);
+    assert.equal(personaSchema.parse({ ...base, settings: { conversation: { sociability: word } } }).settings.conversation.sociability, number, `${word} in its old place`);
+  }
+  for (const number of [0, 0.6, 1]) {
+    assert.equal(personaSchema.parse({ ...base, sociability: number }).settings.conversation.sociability, number, `${number} parses unchanged`);
+  }
+  const refusal = "sociability takes one of solitary, reserved, approachable, talkative, gregarious or a number from 0 to 1";
+  for (const sociability of [1.5, "shy"]) {
+    const parsed = personaSchema.safeParse({ ...base, sociability });
+    assert.equal(parsed.success, false, `${String(sociability)} is refused`);
+    assert.equal(parsed.error?.issues[0]?.message, refusal, `${String(sociability)} is refused with the words and the range`);
+  }
 });
 
 test("relations settings default", () => {
