@@ -19,7 +19,8 @@ SqlBotData.open = async (options: SqlBotDataOpenOptions) =>
     callLimitClock,
     onWorker: (worker: Worker) => {
       workers.push(worker);
-      if (killing) setImmediate(() => void worker.terminate());
+      // Bun gives a thread ended before it runs exit code 0, a running one 1, and the case asserts 1.
+      if (killing) worker.once("online", () => void worker.terminate());
     },
   }));
 

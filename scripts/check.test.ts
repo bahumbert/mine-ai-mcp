@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkRun, gitProgram, importerReport, importerTestCommand, missingGitMessage, nothingCheckedRefusal, nothingToCheckLine, parseCheckArgs, quickCommands, runAllInSlot, siblingTests, suiteTestCommand, suiteTestPaths, suiteTestRoots, typecheckPlan } from "./check.js";
+import { allTypecheckEnv, checkRun, gitProgram, importerReport, importerTestCommand, missingGitMessage, nothingCheckedRefusal, nothingToCheckLine, parseCheckArgs, PROJECTS, plainTestParts, queuedAllCommand, quickTypecheckCommands, runAllHere, runAllInSlot, siblingTests, suiteTestCommand, suiteTestPaths, suiteTestRoots, typecheckCommand, typecheckPlan } from "./check.js";
 import { WIDE_SLOT } from "./check-wide.js";
 import { needsSlot, TEST_FAST_SLOT } from "./test-fast-slot.js";
 import { dataReadReport, malformedReport, planDataReads, unmatchedReport } from "./data-readers.js";
@@ -51,13 +51,13 @@ test("a check of nothing names it: a base at HEAD prints NOTHING CHECKED, no bas
   expect(nothingToCheckLine("origin/main", "abc123", "abc123", 1)).toBeUndefined();
 });
 
-test("the quick path's commands: the typechecks as bun run --silent, then one bun test over the selected files; none when nothing is selected", () => {
-  const selection = { typechecks: [{ script: "typecheck", reason: "changed" }], tests: ["src/a.test.ts", "src/b.serial.test.ts"] };
-  expect(quickCommands(selection)).toEqual([
+test("the quick check's typecheck commands: one bun run --silent per selected typecheck, in order, with no argument after the script", () => {
+  const typechecks = [{ script: "typecheck", reason: "changed" }, { script: "typecheck:tests", reason: "changed" }];
+  expect(quickTypecheckCommands(typechecks)).toEqual([
     ["bun", "run", "--silent", "typecheck"],
-    ["bun", "test", "--timeout", String(DEFAULT_TEST_TIMEOUT_MS), "./src/a.test.ts", "./src/b.serial.test.ts"],
+    ["bun", "run", "--silent", "typecheck:tests"],
   ]);
-  expect(quickCommands({ typechecks: [], tests: [] })).toEqual([]);
+  expect(quickTypecheckCommands([])).toEqual([]);
 });
 
 test("needsSlot: the wide run and bun run test each skip the slot only when their own holder variable is 1", () => {
@@ -444,8 +444,72 @@ for (const { name, options } of SLOT_BYPASSES) {
 test("the default check takes no slot; --all takes it, and --no-slot is check's own flag, not bun test's", () => {
   expect(checkRun([])).toEqual({ mode: "quick" });
   expect(checkRun(["origin/main", "--depth", "0"])).toEqual({ mode: "quick" });
-  expect(checkRun(["--all"])).toEqual({ mode: "all", slot: true, testArgs: [] });
-  expect(checkRun(["--all", "--no-slot", "--coverage"])).toEqual({ mode: "all", slot: false, testArgs: ["--coverage"] });
+  expect(checkRun(["--all"])).toEqual({ mode: "all", slot: true, phase: "all", testArgs: [] });
+  expect(checkRun(["--all", "--no-slot", "--coverage"])).toEqual({ mode: "all", slot: false, phase: "all", testArgs: ["--coverage"] });
+});
+
+test("--types-only and --tests-only pick one phase of --all; both together, or a test argument with --types-only, throw", () => {
+  expect(checkRun(["--all", "--types-only"])).toEqual({ mode: "all", slot: true, phase: "types", testArgs: [] });
+  expect(checkRun(["--all", "--tests-only", "--coverage"])).toEqual({ mode: "all", slot: true, phase: "tests", testArgs: ["--coverage"] });
+  expect(() => checkRun(["--all", "--types-only", "--tests-only"])).toThrow("check: --types-only and --tests-only together run nothing");
+  expect(() => checkRun(["--all", "--types-only", "--coverage"])).toThrow("check: --types-only takes no --coverage");
+});
+
+// A step stand-in for runAllHere: records each command and env, answers with result.
+function recorder(result = true) {
+  const calls: { command: string[]; env: Record<string, string> | undefined }[] = [];
+  const step = (command: string[], env?: Record<string, string>): boolean => {
+    calls.push({ command, env });
+    return result;
+  };
+  return { calls, step };
+}
+
+test("--all's phases: --types-only runs the present typechecks with TypeScript 6 and no bun test; a failing typecheck ends it with 1", () => {
+  const { calls, step } = recorder();
+  expect(runAllHere([], "types", step)).toBe(0);
+  const present = PROJECTS.filter((project) => existsSync(project.dir));
+  expect(calls.map((call) => call.command)).toEqual(present.map((project) => typecheckCommand(project.typecheck)));
+  for (const call of calls) expect(call.env?.MINE_AI_TSC).toBe("6");
+
+  const failing = recorder(false);
+  expect(runAllHere([], "types", failing.step)).toBe(1);
+  expect(failing.calls.length).toBe(1);
+});
+
+test("--all's phases: --tests-only runs exactly the suite command; --all typechecks, then tests", () => {
+  const { calls, step } = recorder();
+  expect(runAllHere(["--coverage"], "tests", step)).toBe(0);
+  expect(calls).toEqual([{ command: suiteTestCommand(suiteTestPaths(), ["--coverage"]), env: undefined }]);
+
+  calls.length = 0;
+  expect(runAllHere([], "all", step)).toBe(0);
+  const typechecks = calls.slice(0, -1);
+  expect(typechecks.length).toBe(PROJECTS.filter((project) => existsSync(project.dir)).length);
+  for (const call of typechecks) expect(call.env?.MINE_AI_TSC).toBe("6");
+  expect(calls.at(-1)?.command).toEqual(suiteTestCommand(suiteTestPaths(), []));
+});
+
+test("--all's phases: a failing suite ends --tests-only with 1", () => {
+  expect(runAllHere([], "tests", recorder(false).step)).toBe(1);
+});
+
+test("the queued --all command keeps the phase flags", () => {
+  expect(queuedAllCommand(["--all", "--tests-only", "--coverage"]).slice(-3)).toEqual(["--all", "--tests-only", "--coverage"]);
+});
+
+test("a plain check runs one bun test up to 15 test files, and parts from 16", () => {
+  const files = (count: number): string[] => Array.from({ length: count }, (_, i) => `src/t${i}.test.ts`);
+  expect(plainTestParts(files(15), 24)).toBe(1);
+  expect(plainTestParts(files(16), 24)).toBe(2);
+  expect(plainTestParts([...files(15), "src/s.serial.test.ts"], 24)).toBe(1);
+});
+
+test("--all's typecheck environment pins TypeScript 6 and keeps the rest of the environment", () => {
+  const env = allTypecheckEnv({ MINE_AI_TSC: "7", PATH: "/bin", UNSET: undefined });
+  expect(env.MINE_AI_TSC).toBe("6");
+  expect(env.PATH).toBe("/bin");
+  expect("UNSET" in env).toBe(false);
 });
 
 // A check of nothing is not a pass: a clean tree checked against HEAD, or no change at all, must say so and fail.
