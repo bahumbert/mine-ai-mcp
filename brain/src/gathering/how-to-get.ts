@@ -155,8 +155,8 @@ async function foodWayAt(runtime: BotRuntime, item: string, levels: number, onPa
       return craftWay(runtime, item, await runtime.craftingNeeds([{ item, count: 1 }]), levels, path);
     case "smelt": {
       if (levels === 0) return { way: "none" };
-      // The same furnace recipes `howToGet` reads: a recipe whose inputs are all ore is no way to get the item.
-      const recipes = ((await runtime.smeltingRecipes([item])).recipes[item] ?? []).filter((recipe) => recipe.inputs.some((input) => !isOre(input)));
+      // The same furnace recipes `howToGet` reads (`smeltRecipesOf`).
+      const recipes = smeltRecipesOf((await runtime.smeltingRecipes([item])).recipes, item);
       const inputs = [...new Set(recipes.flatMap((recipe) => recipe.inputs))];
       return combine(item, await foodWaysOf(runtime, inputs, levels - 1, path), true);
     }
@@ -208,12 +208,20 @@ async function craftWay(runtime: BotRuntime, item: string, needs: CraftingNeeds,
 }
 
 /** Whether only planted crops give an item: at least one source, and none of them a wild block (the loot tables, as `sourceBlock` reads them). */
-function onlyPlanted(sources: readonly DropSource[]): boolean {
+export function onlyPlanted(sources: readonly DropSource[]): boolean {
   return sources.length > 0 && sources.every((source) => source.planted);
 }
 
+/**
+ * The furnace recipes of `item` that `howToGet` and the walks read. Ore blocks only cook into what mining them drops (coal,
+ * diamond…): a player mines those, it smelts raw iron, so a recipe whose inputs are all ore is no way to get the item.
+ */
+export function smeltRecipesOf(recipes: Readonly<Record<string, readonly SmeltingRecipe[]>>, item: string): readonly SmeltingRecipe[] {
+  return (recipes[item] ?? []).filter((recipe) => recipe.inputs.some((input) => !isOre(input)));
+}
+
 /** Whether a wild block gives `item` (a bale drops itself, a fern drops a seed): the loot tables. */
-async function isGatheredBlock(runtime: BotRuntime, item: string): Promise<boolean> {
+export async function isGatheredBlock(runtime: BotRuntime, item: string): Promise<boolean> {
   return ((await runtime.blockSources([item]))[item] ?? []).some((source) => !source.planted);
 }
 
@@ -227,7 +235,7 @@ async function recipeWay(runtime: BotRuntime, item: string, needs: CraftingNeeds
  * The items a recipe takes that no edge of the recipe makes: its `recipes` edges, else the planner's `ingredients`, else
  * what it is missing.
  */
-function recipeLeaves(needs: CraftingNeeds): string[] {
+export function recipeLeaves(needs: CraftingNeeds): string[] {
   const edges = needs.recipes ?? [];
   if (edges.length > 0) {
     const made = new Set(edges.map((edge) => edge.result));
@@ -281,8 +289,7 @@ export async function howToGet(runtime: BotRuntime, item: string, knowledge: Kno
   let recipes = knowledge.smelted.get(item);
   if (recipes === undefined) {
     const smelting = await runtime.smeltingRecipes([item]);
-    // Ore blocks only cook into what mining them drops (coal, diamond…): a player mines those, it smelts raw iron.
-    recipes = (smelting.recipes[item] ?? []).filter((recipe) => recipe.inputs.some((input) => !isOre(input)));
+    recipes = smeltRecipesOf(smelting.recipes, item);
     if (Object.keys(smelting.fuels).length > 0) knowledge.fuels = smelting.fuels;
     knowledge.smelted.set(item, recipes);
   }
