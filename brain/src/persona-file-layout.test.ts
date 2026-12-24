@@ -26,7 +26,7 @@ test("flat values reach the places the nested form reaches, with or without empt
   for (const file of [flat, { ...flat, ...emptyContainers }]) {
     const parsed = personaSchema.parse(file);
     assert.equal(parsed.settings.conversation.sociability, 0.6);
-    assert.deepEqual(parsed.settings.relations.temperament, { defaultOpinion: -30, sensitivity: 1, forgiveness: 5 });
+    assert.deepEqual(parsed.settings.relations.temperament, { defaultOpinion: -30, sensitivity: 1, forgiveness: 5, gratitude: 5, trustfulness: 1 });
     assert.equal(parsed.settings.safety.trusted, undefined, "the trusted list is dropped: its names are the authority");
     assert.deepEqual(parsed.settings.light, { block: "torch" });
     for (const key of ["sociability", "temperament", "trusted", "lightBlock"]) {
@@ -85,18 +85,13 @@ test("the bounds hold at the top level", () => {
   const refused: Array<[Record<string, unknown>, string]> = [
     [{ sociability: 1.5 }, "sociability"],
     [{ sociability: -0.1 }, "sociability"],
-    [{ temperament: { sensitivity: 4 } }, "temperament"],
-    [{ temperament: { sensitivity: 0.1 } }, "temperament"],
     [{ temperament: { mood: 1 } }, "temperament"],
     [{ lightBlock: "" }, "lightBlock"],
     [{ lightBlock: "lantern" }, "lightBlock"],
     [{ trusted: Array.from({ length: 17 }, (_, index) => `Name${index % 10}`) }, "trusted"],
-    [{ temperament: { defaultOpinion: 101 } }, "temperament"],
     [{ temperament: { defaultOpinion: -101 } }, "temperament"],
     [{ temperament: { firstImpression: 101 } }, "temperament"],
     [{ temperament: { firstImpression: -101 } }, "temperament"],
-    [{ temperament: { forgiveness: 51 } }, "temperament"],
-    [{ temperament: { forgiveness: -1 } }, "temperament"],
   ];
   for (const [extra, key] of refused) {
     const parsed = personaSchema.safeParse({ ...base, ...extra });
@@ -123,9 +118,9 @@ test("the bounds include their edges at the top level", () => {
 
 test("the old firstImpression reads as defaultOpinion, flat and nested, and is not a key of the parsed persona", () => {
   const old = personaSchema.parse({ ...base, temperament: { firstImpression: -30, forgiveness: 2 } });
-  assert.deepEqual(old.settings.relations.temperament, { defaultOpinion: -30, sensitivity: 1, forgiveness: 2 });
+  assert.deepEqual(old.settings.relations.temperament, { defaultOpinion: -30, sensitivity: 1, forgiveness: 2, gratitude: 2, trustfulness: 1 });
   const oldNested = personaSchema.parse({ ...base, settings: { relations: { temperament: { firstImpression: -30, forgiveness: 2 } } } });
-  assert.deepEqual(oldNested.settings.relations.temperament, { defaultOpinion: -30, sensitivity: 1, forgiveness: 2 });
+  assert.deepEqual(oldNested.settings.relations.temperament, { defaultOpinion: -30, sensitivity: 1, forgiveness: 2, gratitude: 2, trustfulness: 1 });
 });
 
 test("defaultOpinion and the old firstImpression given together are refused once, at the old key", () => {

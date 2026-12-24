@@ -8,7 +8,7 @@ import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES, type Activity } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
-import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, type EngineSettings } from "./engine-settings.ts";
+import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, WORD_SETTINGS, type EngineSettings, type WordSetting } from "./engine-settings.ts";
 import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 export { UNTRUSTED_WINDOW_MAX_MINUTES } from "./engine-settings.ts";
@@ -89,21 +89,56 @@ const MODELS_GONE = "models is not a persona setting now: delete the line, and s
 
 /** Chance, at each check with someone near, that the character opens a conversation. */
 const sociabilitySchema = z.number().min(0).max(1);
-/** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
+/** The refusal text of a word-or-number setting: its words, then its number range (`a whole number` when whole). */
+function wordOrNumberMessage(label: string, setting: WordSetting): string {
+  const range = setting.whole ? "a whole number" : "a number";
+  return `${label} takes one of ${Object.keys(setting.words).join(", ")} or ${range} from ${setting.min} to ${setting.max}`;
+}
+
+/** A persona key that takes one of a setting's words or a number in its range (spec 2026-12-23-temperament-words section 1). */
+function wordOrNumber<S extends WordSetting>(label: string, setting: S): z.ZodType<(keyof S["words"] & string) | number> {
+  const message = wordOrNumberMessage(label, setting);
+  const numberSchema = setting.whole ? z.number().int(message) : z.number();
+  const words = Object.keys(setting.words) as [keyof S["words"] & string, ...Array<keyof S["words"] & string>];
+  return z.union([z.enum(words), numberSchema.min(setting.min, message).max(setting.max, message)], message);
+}
+
+/** The number a word or a number stands for; an absent value gives the default word's number. */
+function wordNumber(setting: WordSetting, value: string | number | undefined): number {
+  if (value === undefined) return setting.words[setting.byDefault]!.number;
+  return typeof value === "number" ? value : setting.words[value]!.number;
+}
+
+/** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design; the words: spec 2026-12-23-temperament-words). The parsed temperament holds numbers only. */
 const temperamentSchema = z.strictObject({
   /** The score of someone new, and what a score drifts back to. */
-  defaultOpinion: z.number().int().min(-100).max(100).optional(),
-  /** The old name of `defaultOpinion` (released files): read as the new one; a file gives one of the two. */
+  defaultOpinion: wordOrNumber("temperament.defaultOpinion", WORD_SETTINGS.defaultOpinion).optional(),
+  /** The old name of `defaultOpinion` (released files): a number, read as the new one; a file gives one of the two. */
   firstImpression: z.number().int().min(-100).max(100).optional(),
   /** Multiplies the amount of every score event. */
-  sensitivity: z.number().min(0.2).max(3).default(1),
-  /** Score points per hour the score drifts back towards the default opinion. */
-  forgiveness: z.number().min(0).max(50).default(5),
+  sensitivity: wordOrNumber("temperament.sensitivity", WORD_SETTINGS.sensitivity).optional(),
+  /** Score points per hour the score drifts back towards the default opinion, on the side of the score's bad opinion. */
+  forgiveness: wordOrNumber("temperament.forgiveness", WORD_SETTINGS.forgiveness).optional(),
+  /** Score points per hour the score drifts back towards the default opinion, on the side of the score's good opinion; a number in `forgiveness` alone sets it too. */
+  gratitude: wordOrNumber("temperament.gratitude", WORD_SETTINGS.gratitude).optional(),
+  /** Multiplies the gains of the score; divides its losses (spec 2026-12-23-temperament-words section 1). */
+  trustfulness: wordOrNumber("temperament.trustfulness", WORD_SETTINGS.trustfulness).optional(),
 }).superRefine((temperament, ctx) => {
   if (temperament.defaultOpinion !== undefined && temperament.firstImpression !== undefined) {
     ctx.addIssue({ code: "custom", path: ["firstImpression"], message: "temperament.defaultOpinion is set twice: delete temperament.firstImpression" });
   }
-}).transform(({ firstImpression, defaultOpinion, ...rest }) => ({ ...rest, defaultOpinion: defaultOpinion ?? firstImpression ?? 0 }));
+});
+
+/** A temperament as written, as numbers: a word read from its table, an absent key its default; a numeric `forgiveness` alone sets `gratitude`; `firstImpression` is the old `defaultOpinion`. */
+function temperamentNumbers({ firstImpression, defaultOpinion, sensitivity, forgiveness, gratitude, trustfulness }: z.infer<typeof temperamentSchema>) {
+  return {
+    defaultOpinion: wordNumber(WORD_SETTINGS.defaultOpinion, defaultOpinion ?? firstImpression),
+    sensitivity: wordNumber(WORD_SETTINGS.sensitivity, sensitivity),
+    forgiveness: wordNumber(WORD_SETTINGS.forgiveness, forgiveness),
+    gratitude: wordNumber(WORD_SETTINGS.gratitude, gratitude ?? (typeof forgiveness === "number" ? forgiveness : undefined)),
+    trustfulness: wordNumber(WORD_SETTINGS.trustfulness, trustfulness),
+  };
+}
 /** Whether the family-safe rule is on. */
 const chatSafetySchema = z.boolean();
 /** The hunger at or under which a bot that carries no food is asked what to do. */
@@ -326,7 +361,7 @@ export const personaSchema = z.strictObject({
       // `trusted` is gone: a parse never sets it (the names in `authority` are the trusted ones).
       safety: { ...safety, ...({} as { trusted?: string[] }) },
       conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
-      relations: { ...relations, ...settings.relations, temperament: temperament ?? settings.relations.temperament ?? temperamentSchema.parse({}) },
+      relations: { ...relations, ...settings.relations, temperament: temperamentNumbers(temperament ?? settings.relations.temperament ?? {}) },
     },
   };
 });

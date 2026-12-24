@@ -237,7 +237,7 @@ test("relations settings default", () => {
   const defaults = {
     enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64,
     obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
-    temperament: { defaultOpinion: 0, sensitivity: 1, forgiveness: 5 },
+    temperament: { defaultOpinion: 0, sensitivity: 1, forgiveness: 5, gratitude: 5, trustfulness: 1 },
     score: {
       amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5 }, repeat: { minutes: 30, share: 0.5 },
       hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 },
@@ -413,7 +413,7 @@ test("a persona file sets its sociability and temperament, a trusted list within
     settings: { conversation: { sociability: 0.6 }, relations: { temperament: { defaultOpinion: -30, sensitivity: 3, forgiveness: 0 } }, safety: { trusted: ["Mia"] } },
   });
   assert.deepEqual(parsed.settings.conversation, { ...ENGINE_SETTINGS.conversation, sociability: 0.6 });
-  assert.deepEqual(parsed.settings.relations, { ...ENGINE_SETTINGS.relations, temperament: { defaultOpinion: -30, sensitivity: 3, forgiveness: 0 } });
+  assert.deepEqual(parsed.settings.relations, { ...ENGINE_SETTINGS.relations, temperament: { defaultOpinion: -30, sensitivity: 3, forgiveness: 0, gratitude: 0, trustfulness: 1 } });
   assert.deepEqual(parsed.settings.safety, ENGINE_SETTINGS.safety, "the trusted list is dropped: Mia is trusted through authority");
   assert.deepEqual(parsed.settings.chat, ENGINE_SETTINGS.chat);
 });
