@@ -681,7 +681,7 @@ function tossNobodySawTaken() {
   board.post({ id: "t1", proposer: "Theo", partner: "Ayla", give: [{ item: "iron_ingot", count: 1 }], get: table, first: "them", postedAt: 0 });
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: new Body(runtime, () => undefined), takeHandoff: () => undefined, isAgent: () => true, lacks: () => [],
-    journal: () => undefined, log: () => undefined, board, hearingRange: 32, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
+    journal: () => undefined, log: () => undefined, board, hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
   });
   return { relations, runtime, table, give: { kind: "give", tradeId: "t1", partner: "Theo", items: table } as const };
 }

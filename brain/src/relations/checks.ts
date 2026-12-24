@@ -48,12 +48,31 @@ function heldPaymentsOf(held: readonly OwedItem[], item: string, speaker: string
   return { count: kept.reduce((sum, h) => sum + h.count, 0), partners: [...new Set(kept.map((h) => h.partner))].join(", ") };
 }
 
+/** The inputs that say what I hold of an item for a deal with the speaker: the check's own, and the offer line's. */
+export type HoldsInput = Pick<CheckInput, "speaker" | "snapshot" | "trades" | "givenOutside" | "held">;
+
+/** My open trade with the speaker when it is a proposal I made that they have not answered: an accept or a propose replaces it. */
+export function answeredWith(trades: readonly Trade[], speaker: string): Trade | undefined {
+  const mine = trades.filter(isOpen).find((t) => t.partner.toLowerCase() === speaker.toLowerCase());
+  return mine?.state === "proposed" ? mine : undefined;
+}
+
+/**
+ * What I hold of one item for a deal with the speaker. `free` is what I may hand over now: carried, plus what the partner
+ * took outside a hand-off, less what other trades promised and held payments; the one count of the decision check and of the
+ * offer line (`offerLine`), so the two never disagree. `carried` includes `given`: what the partner took outside a hand-off.
+ */
+export function holdsOf(i: HoldsInput, item: string, answered: Trade | undefined): { readonly carried: number; readonly given: number; readonly promised: number; readonly held: { readonly count: number; readonly partners: string }; readonly free: number } {
+  const given = i.givenOutside?.get(item) ?? 0;
+  const carried = carriedOf(i.snapshot.inventory, item) + given;
+  const promised = promisedOf(i.trades, item, answered?.id);
+  const held = heldPaymentsOf(i.held ?? [], item, i.speaker);
+  return { carried, given, promised, held, free: carried - promised - held.count };
+}
+
 function whatIsWrongWithMySide(i: CheckInput, answered: Trade | undefined): string | null {
   for (const { item, count } of i.decision.give) {
-    const carried = carriedOf(i.snapshot.inventory, item) + (i.givenOutside?.get(item) ?? 0);
-    const promised = promisedOf(i.trades, item, answered?.id);
-    const held = heldPaymentsOf(i.held ?? [], item, i.speaker);
-    const free = carried - promised - held.count;
+    const { carried, promised, held, free } = holdsOf(i, item, answered);
     if (free < count) {
       // An accept cannot change the offer's terms, so the model is told what it may propose instead (a counter-offer).
       const hint = i.decision.action === "accept" && free > 0 ? `: you may propose ${free} instead` : "";
@@ -96,7 +115,7 @@ export function checkTradeDecision(i: CheckInput): string | null {
   const open = i.trades.filter(isOpen);
   const mine = open.find((t) => t.partner.toLowerCase() === i.speaker.toLowerCase());
   // My own proposal to them is answered by an accept, and replaced by a propose; any later state blocks both.
-  const answered = mine?.state === "proposed" ? mine : undefined;
+  const answered = answeredWith(i.trades, i.speaker);
   if (mine !== undefined && answered === undefined) return `you already have a trade open with ${i.speaker} (${mine.state}): finish or cancel it first`;
   if (open.length - (answered === undefined ? 0 : 1) >= i.maxOpenTrades) return `you already have ${open.length} trades open, the most at once`;
   return whatIsWrongWithMySide(i, answered) ?? whatIsWrongWithRoom(i);

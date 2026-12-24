@@ -11,6 +11,7 @@ import { ROOM_PLACES } from "./land/places.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
+import { offerLine } from "./relations/prompts.ts";
 
 const signal = new AbortController().signal;
 const done = { done: "ok" };
@@ -324,6 +325,22 @@ test("the worst chat prompt with a pen line fits the chat room and keeps the lin
   const input = { ...chatWorst(), pen };
   const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.ok(fitted.text.includes(`Your pen: ${pen}`), "the pen line is not cut");
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+});
+
+test("the worst chat prompt with an offer of four items a side fits the chat room and keeps the offer line whole", () => {
+  const four = [
+    { item: "diamond_chestplate", count: 64 },
+    { item: "enchanted_golden_apple", count: 64 },
+    { item: "cooked_porkchop", count: 64 },
+    { item: "iron_ingot", count: 64 },
+  ];
+  const offer = { id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: four, get: four, first: "me" as const, postedAt: 1 };
+  // The longest bracket: two digits for what I carry, two for the free part, and "not enough" on each of the four items.
+  const line = offerLine("Bruno", offer, () => ({ bag: 63, given: 0, free: 55 }));
+  const input = { ...chatWorst(), relations: { block: line, tradeOn: true, requests: [] } };
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(fitted.text.includes(line), "the offer line is not cut");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
 });
 

@@ -3,7 +3,7 @@ import type { GistPartner, TradeDecision } from "../mind.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { manhattan } from "../conversation/state.ts";
 import type { BoardOffer, BoardPeer, TradeEndWhy } from "./board.ts";
-import { checkTradeDecision, type DecisionSeen, isAskedGift } from "./checks.ts";
+import { answeredWith, checkTradeDecision, type DecisionSeen, type HoldsInput, holdsOf, isAskedGift } from "./checks.ts";
 import type { TradeControllerDeps } from "./controller-deps.ts";
 import { creditArrived, creditGains } from "./credits.ts";
 import { writeGist } from "./gist-nudge.ts";
@@ -16,7 +16,7 @@ import { TradeLedgers } from "./ledgers.ts";
 import { boardPeerHandlers } from "./peer.ts";
 import { OwnProposals } from "./proposals.ts";
 import { PartnerRecord } from "./partner-record.ts";
-import { relationsBlock } from "./prompts.ts";
+import { type OfferHold, relationsBlock } from "./prompts.ts";
 import { heldAwaits, heldOwed } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, settleOpenTrades } from "./trade-writes.ts";
@@ -94,7 +94,22 @@ export class TradeController implements BoardPeer {
   /** Null when a propose or accept can become a trade, else the reason that is sent back to the chat tier once. */
   checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot): string | null {
     const agent = this.deps.anyDistance?.(speaker) === true;
-    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, agent, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
+    return checkTradeDecision({ decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), ...this.holdsInput(speaker, snapshot), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, agent });
+  }
+
+  /** What the decision check counts as mine, per item, for an offer of the speaker: the offer line shows it (`offerLine`), so both read one count. */
+  freeOf(speaker: string, snapshot: BotSnapshot): (item: string) => OfferHold {
+    const input = this.holdsInput(speaker, snapshot);
+    const answered = answeredWith(input.trades, speaker);
+    return (item) => {
+      const h = holdsOf(input, item, answered);
+      return { bag: h.carried - h.given, given: h.given, free: h.free };
+    };
+  }
+
+  /** The inputs `checks.ts` judges a speaker's side by: my trades, what the partner took outside a hand-off, the payments still held. */
+  private holdsInput(speaker: string, snapshot: BotSnapshot): HoldsInput {
+    return { speaker, snapshot, trades: this.deps.book.trades(), givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) };
   }
 
   /**

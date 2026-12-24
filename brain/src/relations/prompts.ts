@@ -1,6 +1,8 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
+import type { BoardOffer } from "./board.ts";
+import { sideText } from "./items.ts";
 import { describeRelation } from "./record.ts";
 import type { Relation, Scoring } from "./types.ts";
 
@@ -28,6 +30,37 @@ export function relationsBlock(summaries: readonly string[], lacks: readonly str
 /** The chat input's line for a speaker who is another agent out of trading reach: the model must not offer to walk to them. */
 export function tooFarLine(speaker: string, away: number | null): string {
   return `${speaker} is too far away to trade with (${away === null ? "out of sight" : `${away} blocks away`}): do not offer to go to them; they can come to you.`;
+}
+
+/**
+ * What I hold of one item for a deal with the speaker (`holdsOf`): `bag` what I carry, `given` what I already handed to the
+ * speaker outside a hand-off, `free` what I may hand over now.
+ */
+export interface OfferHold {
+  readonly bag: number;
+  readonly given: number;
+  readonly free: number;
+}
+
+/** The bracket after an item I would give: what I carry, how much of it is free, and whether it falls short of the count. */
+function youCarry(hold: OfferHold, count: number): string {
+  const free = Math.max(0, hold.free);
+  const short = free < count ? ", not enough" : "";
+  if (free === hold.bag) return `you carry ${hold.bag}${short}`;
+  if (free > hold.bag) return `you carry ${hold.bag}, ${hold.given} already given${short}`;
+  return `you carry ${hold.bag}, ${free} of them free${short}`;
+}
+
+/**
+ * The chat input's line for an offer a speaker made me on the board, still waiting for my answer: what each side gives and who
+ * goes first. `hold` is what I hold of an item now (the decision check's count, `holdsOf`): each item I would give says what I
+ * carry of it, and when something is short the last sentence says I cannot pay this now.
+ */
+export function offerLine(speaker: string, offer: BoardOffer, hold: (item: string) => OfferHold): string {
+  const youGive = offer.get.length === 0 ? "nothing" : offer.get.map(({ item, count }) => `${count} ${item} (${youCarry(hold(item), count)})`).join(", ");
+  const short = offer.get.some(({ item, count }) => hold(item).free < count);
+  const last = short ? 'You cannot pay this now. Put your answer in "trade": decline, or propose your own.' : 'Put your answer in "trade": accept, decline, or propose your own.';
+  return `${speaker} has offered you a trade that waits for your answer: they give ${sideText(offer.give) || "nothing"}, you give ${youGive}, ${offer.first === "me" ? "they" : "you"} first. ${last}`;
 }
 
 const entry = z.object({ item: z.string().min(1), count: z.number().int().min(1).max(MAX_COUNT) });

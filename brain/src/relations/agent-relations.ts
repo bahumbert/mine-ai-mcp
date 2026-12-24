@@ -17,7 +17,7 @@ import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
-import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
+import { notObeyingLine, offerLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import { type DecisionSeen, reachedBy } from "./checks.ts";
 import { newRelation } from "./record.ts";
@@ -43,8 +43,6 @@ export interface AgentRelationsDeps {
   readonly takeHandoff: (h: Handoff) => void;
   /** Whether the name is another agent (a bot of the project), not a player. */
   readonly isAgent: (name: string) => boolean;
-  /** The chat is localized (Localized Chat): an agent out of reach is then told so, as a player is (task 3b). */
-  readonly localized?: boolean;
   /** What the running objective lacks, as the chat tier is told; the inventory of the snapshot at hand, else the last one looked at. */
   readonly lacks: (inventory?: BotSnapshot["inventory"]) => readonly string[];
   readonly journal: (e: TradeEvent | RelationEvent) => void;
@@ -55,6 +53,8 @@ export interface AgentRelationsDeps {
   readonly monotonic?: () => number;
   /** The brain's trade board, when the characters of one process trade with each other. */
   readonly board?: TradeBoard;
+  /** The server has a chat mod (Localized Chat): the relations texts stay as without wild trade (spec 2026-12-24-wild-trade), and an agent out of reach is then told so, as a player is (task 3b). */
+  readonly localized: boolean;
   /** Blocks (Manhattan) my talk carries: Localized Chat's range when the server has it, else the staying distance. */
   readonly hearingRange: number;
   /** Whether the player is in the game now (at the agent's last look). */
@@ -117,11 +117,15 @@ export class AgentRelations {
     // A name the persona lists in `authority` is never rolled (owner 2026-12-22): `obeys` has nothing for it, so its order is taken.
     const rolled = this.deps.persona.authority.some((name) => same(name, speaker)) ? null : this.rollFor(speaker);
     const refusing = rolled === null || rolled.mood.obeys ? "" : notObeyingLine(speaker, rolled.current);
-    const seenOfferId = this.deps.board?.offerFrom(speaker, this.deps.persona.username)?.id;
+    const offer = this.deps.board?.offerFrom(speaker, this.deps.persona.username);
+    const seenOfferId = offer?.id;
     // The conversation lists the speaker too: each name once (any case), so the speaker's summary is not printed twice.
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
+    // The offer the speaker made me on the board: shown after the trade block, so the model answers it in its "trade" field.
+    const shownOffer = offer === undefined || this.deps.localized ? "" : offerLine(speaker, offer, this.trades.freeOf(speaker, snapshot));
+    if (shownOffer !== "") this.deps.log(`trade: offer of ${speaker} shown`);
     return {
-      block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), tooFar, refusing].filter((part) => part !== "").join("\n"),
+      block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), shownOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
       tradeOn: true, requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(seenOfferId !== undefined && { seenOfferId }),
     };
   }

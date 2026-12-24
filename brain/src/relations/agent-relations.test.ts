@@ -34,7 +34,7 @@ function relationsWithClock(timers: FakeClock, over: Partial<AgentRelationsDeps>
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {},
     isAgent: () => false, lacks: () => [], journal: (event) => { if (event.kind === "relation") rows.push(event); }, log: () => {}, clock, monotonic: () => time.at,
-    hearingRange: 32, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, ...over,
+    hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0, ...over,
   });
   const look = async () => { relations.look(new Set(), new Set(), new AbortController().signal); await timers.advance(5); };
   return { relations, time, look, rows, calls: () => statusCalls, timers };
@@ -53,7 +53,7 @@ function relationsOverTime(t: TestContext) {
   const journal = { failOnReceived: false };
   const relations = new AgentRelations({
     persona: testPersona(), mind: scriptedMind().mind, runtime, body: {} as Body, takeHandoff: () => {},
-    isAgent: () => false, lacks: () => [], log: (line) => logs.push(line), hearingRange: 32, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
+    isAgent: () => false, lacks: () => [], log: (line) => logs.push(line), hearingRange: 32, localized: false, isOnline: () => true, waitingFrom: () => false, obeyRandom: () => 0,
     journal: (event) => {
       if (journal.failOnReceived && event.kind === "trade" && event.event === "received") {
         journal.failOnReceived = false;
@@ -614,12 +614,69 @@ mockedTest("a speaker with no record is rolled at the first impression, a player
   }
 });
 
-mockedTest("the chat block keeps the id of the offer the speaker made me", (timers) => {
+mockedTest("the chat block adds the speaker's offer to me as a line after the trade block, keeps its id and logs it", (timers) => {
   const board = new TradeBoard();
-  const h = relationsRating(timers,0, [], { board });
-  assert.equal(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).seenOfferId, undefined);
+  const logs: string[] = [];
+  const h = relationsRating(timers, 0, [], { board, log: (line) => logs.push(line) });
+  const carrying = { ...around({ Bruno: 2 }), inventory: [{ name: "cobblestone", count: 10 }] };
+  const before = h.relations.chatBlock("Bruno", [], carrying);
+  assert.equal(before.seenOfferId, undefined);
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  const { block, seenOfferId } = h.relations.chatBlock("Bruno", [], carrying);
+  assert.equal(block, `${before.block}\nBruno has offered you a trade that waits for your answer: they give 1 cooked_beef, you give 10 cobblestone (you carry 10), you first. Put your answer in "trade": accept, decline, or propose your own.`);
+  assert.equal(seenOfferId, "Bruno-Ayla-1");
+  assert.deepEqual(logs.filter((line) => line.startsWith("trade:")), ["trade: offer of Bruno shown"]);
+});
+
+mockedTest("with the chat mod the chat block keeps the offer's id, adds no line for it and logs none", (timers) => {
+  const board = new TradeBoard();
+  const logs: string[] = [];
+  const h = relationsRating(timers, 0, [], { board, localized: true, log: (line) => logs.push(line) });
+  const before = h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block;
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  const { block, seenOfferId } = h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+  assert.equal(block, before);
+  assert.equal(seenOfferId, "Bruno-Ayla-1");
+  assert.deepEqual(logs.filter((line) => line.startsWith("trade:")), []);
+});
+
+mockedTest("after I decline a board offer the next chat block has no line for it", async (timers) => {
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { board });
   board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "bread", count: 1 }], get: [], first: "me", postedAt: 1 });
-  assert.equal(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).seenOfferId, "Bruno-Ayla-1");
+  assert.match(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, /has offered you a trade/u);
+  await h.relations.trades.onDecision({ action: "decline", give: [], get: [], first: "me" }, "Bruno", around({ Bruno: 2 }));
+  assert.doesNotMatch(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).block, /has offered you a trade/u);
+});
+
+mockedTest("after I decline an offer I cannot pay, the offer is gone and the next chat block has no line for it", async (timers) => {
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { board });
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  const broke = around({ Bruno: 2 });
+  assert.match(h.relations.chatBlock("Bruno", [], broke).block, /you give 10 cobblestone \(you carry 0, not enough\), you first\. You cannot pay this now\./u);
+  await h.relations.trades.onDecision({ action: "decline", give: [], get: [], first: "me" }, "Bruno", broke);
+  assert.doesNotMatch(h.relations.chatBlock("Bruno", [], broke).block, /has offered you a trade/u);
+  assert.equal(h.relations.chatBlock("Bruno", [], broke).seenOfferId, undefined);
+});
+
+mockedTest("the offer line counts what another agreed trade holds back of my cobblestone", async (timers) => {
+  const board = new TradeBoard();
+  const h = relationsWithClock(timers, { board });
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "cooked_beef", count: 1 }], get: [{ item: "cobblestone", count: 10 }], first: "them", postedAt: 1 });
+  await h.relations.trades.onDecision({ action: "accept", give: [{ item: "cobblestone", count: 5 }], get: [{ item: "bread", count: 1 }], first: "me" }, "Theo", around({ Theo: 2 }));
+  const twelve = { ...around({ Bruno: 2 }), inventory: [{ name: "cobblestone", count: 12 }] };
+  assert.match(h.relations.chatBlock("Bruno", [], twelve).block, /you give 10 cobblestone \(you carry 12, 7 of them free, not enough\)/u, "5 of 12 are promised to Theo");
+});
+
+mockedTest("the chat block shows no offer of a third bot to me, nor one I made", (timers) => {
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { board });
+  board.post({ id: "Theo-Ayla-1", proposer: "Theo", partner: "Ayla", give: [{ item: "bread", count: 1 }], get: [], first: "me", postedAt: 1 });
+  board.post({ id: "Ayla-Bruno-2", proposer: "Ayla", partner: "Bruno", give: [{ item: "bread", count: 1 }], get: [], first: "me", postedAt: 2 });
+  const { block, seenOfferId } = h.relations.chatBlock("Bruno", [], around({ Bruno: 2 }));
+  assert.doesNotMatch(block, /has offered you a trade/u);
+  assert.equal(seenOfferId, undefined);
 });
 
 mockedTest("tradeOpenWith names my open trade, else a board offer either way, else null", async (timers) => {
