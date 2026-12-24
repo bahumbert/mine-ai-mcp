@@ -18,6 +18,7 @@ import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
+import type { Stacks } from "./gathering/stacks.ts";
 import type { DeathAt } from "./stock-log.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
@@ -64,6 +65,8 @@ export interface SkillContext {
   readonly tookStock?: (taken: readonly { readonly item: string; readonly count: number }[]) => void;
   /** Told what a recovered death pile brought back, with the death it came from. */
   readonly recoveredPile?: (taken: readonly { readonly item: string; readonly count: number }[], deathAt: DeathAt) => void;
+  /** Told what one craft took out of the bag and made in it, the bag before and after and the recipe materials it consumes (`madeBy`, stock-log.ts). */
+  readonly crafted?: (before: Stacks, after: Stacks, consumed: ReadonlySet<string>) => void;
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;

@@ -78,6 +78,8 @@ export interface ConsentInput {
   readonly gained: (item: string) => number;
   /** How many of an item in its stock came out of its chests or an old death pile (stock-log.ts); undefined: none known. */
   readonly fromChests?: (item: string) => number;
+  /** How many of an item the bag made from its own stock, and the stock kinds the made ones came from (`madeFromStock`, stock-log.ts); undefined: none known. */
+  readonly fromCrafts?: (item: string) => { readonly count: number; readonly of: readonly string[] };
   /** Its own protected areas. */
   readonly areas: readonly ProtectedArea[];
   /** Whom the unfinished house is built for (`UnfinishedHouse.owner`: the asker, or its own username); undefined: none, or an older record. */
@@ -192,9 +194,14 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
     ...(over.some((kind) => kind.allowed > 0) ? [`${verb} fewer`] : []),
   ];
   const hintText = hints.length > 0 ? ` (${hints.join(", or ")})` : "";
-  const chestKinds = over.filter((kind) => (input.fromChests?.(kind.item) ?? 0) > 0);
-  const chestNote = chestKinds.length === 0 ? "" : ` ${chestKinds.map((kind) => `${input.fromChests?.(kind.item) ?? 0} of your ${kind.item}`).join("; ")} came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests first.`;
-  return `on their word you may give or drop ${limits} for now${hintText}.${chestNote} What you fetch from the world for this order you may hand over; your stock they can trade for.${SAY_HINT(requester)}`;
+  const fromChests = over.flatMap((kind) => ((input.fromChests?.(kind.item) ?? 0) > 0 ? [`${input.fromChests?.(kind.item) ?? 0} of your ${kind.item} came out of your chests or an old pile of yours`] : []));
+  const craftNotes = over.flatMap((kind) => {
+    const made = input.fromCrafts?.(kind.item);
+    return made !== undefined && made.count > 0 ? [`${made.count} of your ${kind.item} were made from your own ${made.of.join(" and ")}`] : [];
+  });
+  const stockNotes = [...fromChests, ...craftNotes];
+  const stockNote = stockNotes.length === 0 ? "" : ` ${stockNotes.join("; ")}: collect_block and hunt take from the world, get_items empties your chests and uses what you carry first.`;
+  return `on their word you may give or drop ${limits} for now${hintText}.${stockNote} What you fetch from the world for this order you may hand over; your stock they can trade for.${SAY_HINT(requester)}`;
 }
 
 /**

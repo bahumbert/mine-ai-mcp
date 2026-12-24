@@ -58,7 +58,26 @@ test("a stock refusal says how much of the item came out of chests or an old pil
   assert.equal(consentRefusal(input({ score: 0, step: give(10), fromChests: () => 0 })), plain, "0 adds nothing");
   assert.equal(
     consentRefusal(input({ score: 0, step: give(10), fromChests: (item) => (item === "oak_log" ? 20 : 0) })),
-    stockRefused("Mia", 0, `on their word you may give or drop no more oak_log for now (ask Server). 20 of your oak_log came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests first.${FETCHED_END}`),
+    stockRefused("Mia", 0, `on their word you may give or drop no more oak_log for now (ask Server). 20 of your oak_log came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests and uses what you carry first.${FETCHED_END}`),
+  );
+});
+
+// Stock made from the bot's own materials is stock too (plan 2026-12-23-relation-score-range-a3 Task 6): a craft count is told as its kinds.
+test("a stock refusal says how much of the item was made from the bot's own materials, alone or with a chest count", () => {
+  const made = (item: string) => (item === "oak_planks" ? { count: 12, of: ["oak_log"] } : { count: 0, of: [] });
+  const ending = "collect_block and hunt take from the world, get_items empties your chests and uses what you carry first.";
+  assert.equal(
+    consentRefusal(input({ score: 0, step: give(12, "oak_planks"), inventory: [{ name: "oak_planks", count: 12 }], fromCrafts: made })),
+    stockRefused("Mia", 0, `on their word you may give or drop no more oak_planks for now (ask Server). 12 of your oak_planks were made from your own oak_log: ${ending}${FETCHED_END}`),
+  );
+  assert.equal(
+    consentRefusal(input({ score: 0, step: give(12, "oak_planks"), inventory: [{ name: "oak_planks", count: 16 }], fromChests: (item) => (item === "oak_planks" ? 4 : 0), fromCrafts: made })),
+    stockRefused("Mia", 0, `on their word you may give or drop no more oak_planks for now (ask Server). 4 of your oak_planks came out of your chests or an old pile of yours; 12 of your oak_planks were made from your own oak_log: ${ending}${FETCHED_END}`),
+  );
+  assert.equal(
+    consentRefusal(input({ score: 0, step: give(12, "oak_planks"), fromCrafts: () => ({ count: 0, of: [] }) })),
+    consentRefusal(input({ score: 0, step: give(12, "oak_planks") })),
+    "a count of 0 adds nothing",
   );
 });
 

@@ -4,7 +4,7 @@ import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
 import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { arrivalsSince, type StockEvent, stockLevels } from "../stock-log.ts";
+import { arrivalsSince, madeFromStock, type StockEvent, shortfallLevels, stockLevels } from "../stock-log.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { Misses } from "./searches.ts";
@@ -167,13 +167,34 @@ export function noteStepEnd(work: Work, carried: Work["carried"][number], after:
   work.seen = { totals: inventoryTotals(after.inventory), mark: stock.length };
 }
 
-/** How many of an item `inventory` holds above what the objective started with: what its own work fetched (none before its first step). */
+/**
+ * The stock of the objective since its first step (stock-log.ts): the levels its start and its takes make, the made events
+ * since, and what the bag holds now. Null before the first step.
+ */
+function stockAt(work: Work, inventory: BotSnapshot["inventory"], stock: readonly StockEvent[]): { readonly levels: ReadonlyMap<string, number>; readonly shortfall: ReadonlyMap<string, number>; readonly now: ReadonlyMap<string, number>; readonly since: readonly StockEvent[] } | null {
+  if (work.startInventory === null) return null;
+  const since = stock.slice(work.stockMark);
+  return { levels: stockLevels(work.startInventory, since), shortfall: shortfallLevels(work.startInventory, since), now: inventoryTotals(inventory), since };
+}
+
+/**
+ * How many of an item `inventory` holds above what the objective started with, less what its stock made (a craft of stock
+ * is stock, plan a3 Task 6) and what arrived between its steps from someone else (`arrived`): what its own work fetched
+ * (none before its first step).
+ */
 export function gainedIn(work: Work, inventory: BotSnapshot["inventory"], stock: readonly StockEvent[]): (item: string) => number {
   const now = inventoryTotals(inventory);
   // What the bag holds above the stock it started with: a take from a chest or a death pile is stock, not gained (stock-log.ts);
-  // so is what arrived between its steps from someone else (`arrived`).
+  // so is what arrived between its steps from someone else (`arrived`), and what the objective's stock made.
   const levels = work.startInventory === null ? null : stockLevels(work.startInventory, stock.slice(work.stockMark));
-  return (item) => levels === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (levels.get(item) ?? 0) - (work.arrived.get(item) ?? 0));
+  const made = madeFromOwnStock(work, inventory, stock);
+  return (item) => levels === null ? 0 : Math.max(0, (now.get(item) ?? 0) - (levels.get(item) ?? 0) - (work.arrived.get(item) ?? 0) - made(item).count);
+}
+
+/** What the objective's own stock made of an item (`ConsentInput.fromCrafts`): nothing before its first step. */
+export function madeFromOwnStock(work: Work, inventory: BotSnapshot["inventory"], stock: readonly StockEvent[]): (item: string) => { readonly count: number; readonly of: readonly string[] } {
+  const at = stockAt(work, inventory, stock);
+  return (item) => at === null ? { count: 0, of: [] } : madeFromStock(item, at.since, (kind) => at.shortfall.get(kind) ?? 0, (kind) => at.now.get(kind) ?? 0);
 }
 
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */

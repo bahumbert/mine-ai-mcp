@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { carried, type Stacks } from "../gathering/stacks.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor, HOUSE_RECIPES, needsOnlyTools } from "./skill-fixtures.test.ts";
@@ -183,3 +184,28 @@ test("a craft that answered partial for another reason is part done, with no roo
   assert.deepEqual(result, { status: "done", partly: true, detail: `part done: ${error}` });
   assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "craft_item" || tool === "drop_item"), ["craft_item"]);
 });
+
+// What a craft took and made is told to the stock log (plan 2026-12-23-relation-score-range-a3 Task 6).
+// A craft is told once what it took and what the bag has after: the whole shield (6 planks, none after) and a part-way craft (4 planks used).
+for (const { name, partWay, planksAfter, sticksAfter } of [
+  { name: "a whole craft", partWay: false, planksAfter: 0, sticksAfter: 0 },
+  { name: "a craft that fails part way", partWay: true, planksAfter: 2, sticksAfter: 2 },
+]) {
+  test(`${name} is told what it took and made once: 6 planks before, ${planksAfter} after`, async () => {
+    const runtime = shieldRuntime();
+    if (partWay) {
+      runtime.failNext.craft_item = { status: "partial", error: "[CRAFT_PARTIAL] stopped after 4 planks", effect: () => {
+        runtime.addItem("oak_planks", -4);
+        runtime.addItem("stick", 2);
+      } };
+    }
+    const told: { readonly before: Stacks; readonly after: Stacks }[] = [];
+    const result = await runStep({ skill: "craft_item", item: "shield", count: 1 }, contextFor(runtime, { crafted: (before, after) => told.push({ before, after }) }));
+    if (!partWay) assert.equal(result.status, "done");
+    assert.equal(told.length, 1);
+    assert.equal(carried(told[0]?.before ?? [], "oak_planks"), 6);
+    assert.equal(carried(told[0]?.after ?? [], "oak_planks"), planksAfter);
+    assert.equal(carried(told[0]?.after ?? [], "stick"), sticksAfter);
+    if (!partWay) assert.equal(carried(told[0]?.after ?? [], "shield"), 1);
+  });
+}

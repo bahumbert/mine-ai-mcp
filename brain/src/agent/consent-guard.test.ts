@@ -379,7 +379,7 @@ test("stranger, chest 20: get_items 20 is stock, so give 20 fails no more oak_lo
   const steps = stepEvents(f.events);
   assert.equal(steps[0]?.outcome, "done", steps[0]?.detail);
   assert.equal(steps[1]?.outcome, "failed");
-  assert.match(steps[1]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_log .*20 of your oak_log came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests first\./u);
+  assert.match(steps[1]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_log .*20 of your oak_log came out of your chests or an old pile of yours: collect_block and hunt take from the world, get_items empties your chests and uses what you carry first\./u);
   assert.deepEqual(tosses(f.runtime), []);
 });
 
@@ -624,4 +624,120 @@ test("a stranger's collect set aside part way keeps what it brought: after it re
   await until(() => finished(f.events).length >= 2);
   const gives = stepEvents(f.events).filter((event) => event.step.startsWith("give "));
   assert.equal(gives[0]?.outcome, "done", gives[0]?.detail ?? "no detail");
+});
+
+// What an order crafts from stock is stock (plan 2026-12-23-relation-score-range-a3 Task 6): planks made from the bot's own logs
+// are stock to a stranger; planks made from logs the order fetched are the order's own work and go at the share.
+const TABLE = [{ name: "crafting_table", count: 1 }];
+const CRAFT12 = { step: { skill: "craft_item", item: "oak_planks", count: 12 } };
+const GET3 = { step: { skill: "get_items", items: [{ item: "oak_log", count: 3 }] } };
+const GET12_PLANKS = { step: { skill: "get_items", items: [{ item: "oak_planks", count: 12 }] } };
+const COLLECT3 = { step: { skill: "collect_block", block: "oak_log", count: 3 } };
+const planksGive = (count: number, player = "Mia") => ({ step: { skill: "give_item", player, item: "oak_planks", count } });
+/** Planks take one log for four: 12 planks need 3 logs. */
+function plankRecipe(runtime: FakeRuntime): void {
+  runtime.recipes = { oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] } };
+}
+/** The next give of planks: `count` leave the bag, all of them picked up (the planks' twin of `handsOver`). */
+function plankHandsOver(runtime: FakeRuntime, count: number): void {
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "oak_planks", dropped: count }], recipient: { collected: true, collectedCount: count }, effect: () => runtime.addItem("oak_planks", -count) });
+}
+
+test("stranger, 3 own logs: 12 planks crafted from them are stock, so give 12 fails no more oak_planks and says they were made from your own oak_log", async (t) => {
+  const f = ayla(t, carrying(3, TABLE), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  plankRecipe(f.runtime);
+  await ordered(f, "Mia", "craft 12 planks and give them to me", CRAFT12, planksGive(12), { give_up: "no" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[0]?.outcome, "done", steps[0]?.detail);
+  assert.equal(steps[1]?.outcome, "failed");
+  assert.match(steps[1]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_planks .*12 of your oak_planks were made from your own oak_log: collect_block and hunt take from the world, get_items empties your chests and uses what you carry first\./u);
+  assert.deepEqual(tosses(f.runtime), []);
+});
+
+test("friend rated 100, 3 own logs: 12 planks crafted from them go at the share, give 6 runs and one more fails", async (t) => {
+  const f = ayla(t, carrying(3, TABLE), strangerRated(100), { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  plankRecipe(f.runtime);
+  plankHandsOver(f.runtime, 6);
+  await ordered(f, "Mia", "craft 12 planks and give 6 to me", CRAFT12, planksGive(6), planksGive(1), { give_up: "no" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[1]?.outcome, "done", steps[1]?.detail);
+  assert.equal(steps[2]?.outcome, "failed");
+  assert.match(steps[2]?.detail ?? "", NOT_TRUSTED);
+  assert.equal(tosses(f.runtime, "Mia").length, 1);
+});
+
+// Two empty-bag routes to planks: both are the order's own work, so the give of 12 runs.
+for (const { request, steps } of [
+  { request: "get 3 logs, craft 12 planks and give them to me", steps: [GET3, CRAFT12] },
+  { request: "get 12 planks and give them to me", steps: [GET12_PLANKS] },
+]) {
+  test(`stranger, empty bag: "${request}": the planks from fetched logs are the order's own work, give 12 runs`, async (t) => {
+    const f = ayla(t, carrying(0, TABLE), UNTRUSTING, { obeyRandom: () => 0 });
+    f.runtime.simulateInventory = true;
+    plankRecipe(f.runtime);
+    plankHandsOver(f.runtime, 12);
+    await ordered(f, "Mia", request, ...steps, planksGive(12), { done: "given" });
+    assert.equal(stepEvents(f.events)[steps.length]?.outcome, "done", stepEvents(f.events)[steps.length]?.detail);
+    assert.equal(tosses(f.runtime, "Mia").length, 1);
+  });
+}
+
+test("stranger, 3 own logs: 12 planks crafted, then 3 logs fetched, give 12 runs (the fetched logs make the planks the order's own)", async (t) => {
+  const f = ayla(t, carrying(3, TABLE), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  plankRecipe(f.runtime);
+  plankHandsOver(f.runtime, 12);
+  await ordered(f, "Mia", "craft 12 planks, get 3 logs and give the planks to me", CRAFT12, GET3, planksGive(12), { done: "given" });
+  assert.equal(stepEvents(f.events)[2]?.outcome, "done", stepEvents(f.events)[2]?.detail);
+  assert.equal(tosses(f.runtime, "Mia").length, 1);
+});
+
+test("stranger, 3 own logs: get_items 12 planks is stock, so give 12 fails; after collect_block 3 logs the same give runs", async (t) => {
+  const f = ayla(t, carrying(3, TABLE), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  plankRecipe(f.runtime);
+  plankHandsOver(f.runtime, 12);
+  await ordered(f, "Mia", "get 12 planks and give them to me", GET12_PLANKS, planksGive(12), COLLECT3, planksGive(12), { done: "given" });
+  const steps = stepEvents(f.events);
+  assert.equal(steps[0]?.outcome, "done", steps[0]?.detail);
+  assert.equal(steps[1]?.outcome, "failed");
+  assert.match(steps[1]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_planks .*12 of your oak_planks were made from your own oak_log/u);
+  assert.equal(steps[3]?.outcome, "done", steps[3]?.detail);
+  assert.equal(tosses(f.runtime, "Mia").length, 1);
+});
+
+// Review fix (task review items 1-2, 2026-12-24): the made stock is lent once, in order, and the planks fetched or crafted from
+// the order's own logs are the order's own work. Probes A1, A2 and B of the review, kept as tests.
+const planksStep = (count: number) => ({ step: { skill: "get_items", items: [{ item: "oak_planks", count }] } });
+/** Own logs crafted into 12 planks; the stranger's give of the planks is refused by the stock rule. */
+function ownThree(t: Parameters<typeof journaledAgent>[0]): Fixture {
+  const f = ayla(t, carrying(3, TABLE), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  plankRecipe(f.runtime);
+  plankHandsOver(f.runtime, 12);
+  return f;
+}
+
+test("own logs crafted, then 3 logs collected and crafted: the 12 planks from the fetched logs can be given", async (t) => {
+  const f = ownThree(t);
+  await ordered(f, "Mia", "craft 12 planks, get 3 logs, craft 12 planks and give them to me", CRAFT12, COLLECT3, CRAFT12, planksGive(12), { done: "given" }, { give_up: "no" });
+  assert.equal(stepEvents(f.events)[3]?.outcome, "done", stepEvents(f.events)[3]?.detail);
+});
+
+test("own logs crafted, then get_items 24 planks: 12 of them can be given (the 12 fetched planks are the order's own)", async (t) => {
+  const f = ownThree(t);
+  await ordered(f, "Mia", "craft 12 planks, get 24 planks and give 12 to me", CRAFT12, planksStep(24), planksGive(12), { done: "given" }, { give_up: "no" });
+  assert.equal(stepEvents(f.events)[2]?.outcome, "done", stepEvents(f.events)[2]?.detail);
+});
+
+test("a carried table the craft sets down, fetched logs, then a chest crafted: the chest can be given (a bag loss is not a material)", async (t) => {
+  const f = ayla(t, carrying(0, TABLE), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  f.runtime.recipes = { chest: { makes: 1, needs: [{ item: "oak_planks", count: 8 }] }, oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] } };
+  f.runtime.succeedEffects.craft_item = () => f.runtime.addItem("crafting_table", -1); // crafting-station.ts leaves it standing
+  f.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "chest", dropped: 1 }], recipient: { collected: true, collectedCount: 1 }, effect: () => f.runtime.addItem("chest", -1) });
+  await ordered(f, "Mia", "make me a chest", { step: { skill: "get_items", items: [{ item: "oak_log", count: 2 }] } }, { step: { skill: "craft_item", item: "chest", count: 1 } }, { step: { skill: "give_item", player: "Mia", item: "chest", count: 1 } }, { done: "given" }, { give_up: "no" });
+  assert.equal(stepEvents(f.events)[2]?.outcome, "done", stepEvents(f.events)[2]?.detail);
 });

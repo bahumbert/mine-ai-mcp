@@ -22,7 +22,7 @@ import type { AgentRelations } from "../relations/agent-relations.ts";
 import { heldKinds, owedUsed } from "../relations/items.ts";
 import { GIVE_OUTSIDE_TRADE, stepGiveRefusal } from "../relations/order-refusal.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { fromChestsSince, type DeathAt, type StockEvent } from "../stock-log.ts";
+import { fromChestsSince, madeBy, type DeathAt, type StockEvent } from "../stock-log.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -36,7 +36,7 @@ import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
 import { noteDone, observe } from "./made-so-far.ts";
-import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, noteStepEnd, readBagBeforeStep, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { carriedOf, ENDS, gainedIn, getsAnimalUses, inventoryTotals, madeFromOwnStock, noteStepEnd, readBagBeforeStep, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
 const BODY_RESTARTED = "[BODY_RESTARTED]";
@@ -323,6 +323,7 @@ export class StepRunner {
       persona: options.persona, otherAgents: options.otherAgents.names(), objective: work.objective, step,
       inventory: snapshot.inventory, gained: gainedIn(work, snapshot.inventory, this.stock), areas: memory.areas, houseOwner: memory.building.unfinished?.owner, houseStructure: memory.building.unfinished?.structure,
       tally: this.letGo, now: monotonicNow(), score, fromChests: (item) => fromChestsSince(this.stock.slice(work.stockMark), item),
+      fromCrafts: madeFromOwnStock(work, snapshot.inventory, this.stock),
     });
   }
 
@@ -345,11 +346,12 @@ export class StepRunner {
     for (const gone of letGo(step, snapshot.inventory, after.inventory, gainedIn(work, snapshot.inventory, this.stock))) this.letGo.record(requester, gone.item, gone.count, now);
   }
 
-  /** What a chest gave and what a death pile brought back, told to the stock log (stock-log.ts). */
-  private stockReports(): Pick<SkillContext, "tookStock" | "recoveredPile"> {
+  /** What a chest gave, what a death pile brought back and what a craft made, told to the stock log (stock-log.ts). */
+  private stockReports(): Pick<SkillContext, "tookStock" | "recoveredPile" | "crafted"> {
     return {
       tookStock: (taken) => this.stock.push(...taken.map(({ item, count }) => ({ kind: "taken" as const, item, count }))),
       recoveredPile: (taken, deathAt) => this.stock.push(...taken.map(({ item, count }) => ({ kind: "recovered" as const, item, count, deathAt }))),
+      crafted: (before, after, consumed) => this.stock.push(...madeBy(before, after, consumed)),
     };
   }
 
