@@ -1,5 +1,5 @@
 // Which wooden door a temporary house can have: the carried or own one, else the one the bot can craft from the wood near it.
-import type { BotRuntime, CraftingNeeds, ItemCount } from "../runtime-client.ts";
+import { BodyDown, type BotRuntime, type CraftingNeeds, type ItemCount } from "../runtime-client.ts";
 import type { BotSnapshot } from "../runtime-status.ts";
 import { nearbyWoods, newKnowledge } from "../gathering/how-to-get.ts";
 import { needsTable, TABLE } from "../gathering/plan-round.ts";
@@ -42,6 +42,22 @@ export async function houseDoor(runtime: BotRuntime, own: string | undefined, sn
     return door;
   } catch {
     return own;
+  }
+}
+
+/**
+ * Whether `door` can be had now: carried (`carried`), or crafted from what is carried (a table with it when none is carried or
+ * placed near) (`craftable`); undefined otherwise, and when the planner cannot answer. A body that goes down is thrown on.
+ */
+export async function doorHadNow(runtime: BotRuntime, door: string, inventory: BotSnapshot["inventory"]): Promise<"carried" | "craftable" | undefined> {
+  if (inventory.some((stack) => stack.name === door)) return "carried";
+  try {
+    const table = await needsTable(runtime, inventory);
+    const request: ItemCount[] = table ? [TABLE, { item: door, count: 1 }] : [{ item: door, count: 1 }];
+    return (await runtime.craftingNeeds(request)).status === "ready" ? "craftable" : undefined;
+  } catch (error) {
+    if (error instanceof BodyDown) throw error;
+    return undefined;
   }
 }
 

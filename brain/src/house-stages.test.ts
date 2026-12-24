@@ -153,7 +153,7 @@ test("a resumed stage bills the cells not yet right; a failed read bills the who
     else {
       const detail = detailOf(await runStep(rondavel(), context));
       assert.match(detail, says, name);
-      assert.doesNotMatch(detail, /materials/u, `${name}: a resumed house ignores the step's materials, so no stop offers them`);
+      assert.doesNotMatch(detail, /materials/u, `${name}: this stop names no materials (a resumed house takes none but a door that can be had now)`);
     }
   }
 });

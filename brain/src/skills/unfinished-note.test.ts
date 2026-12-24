@@ -180,6 +180,10 @@ test("a resumed house says the step's materials were not used only when the step
     { why: "a wall, which lacks most parts", template: wall, saved: { foundation: "dirt", wall: "dirt" }, step: ["dirt"], other: false },
     { why: "a role map naming a saved block", saved: dirt, step: { wall: "dirt" }, other: false },
     { why: "a role map naming another block", saved: dirt, step: { wall: "cobblestone" }, other: true },
+    // A block that is the template's own is dropped from the note (`planTemplate`), so it is compared with the palette.
+    { why: "a role map naming the template's own door, which the note does not save", saved: dirt, step: { door: "oak_door" }, other: false },
+    { why: "a role map naming another block for a part the note does not save", saved: oakFloor, step: { wall: "cobblestone" }, other: true },
+    { why: "a role map naming a part the template does not have and the note does not save", template: wall, saved: { wall: "dirt" }, step: { door: "oak_door" }, other: true },
     { why: "a list on a house not built from a list", saved: { wall: "oak_log" }, plain: false, step: ["oak_log", "cobblestone"], other: true },
   ];
   for (const { why, template = small, saved, plain = true, step, other } of rows) {

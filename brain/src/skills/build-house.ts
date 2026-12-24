@@ -67,7 +67,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   // naming herself, in any letter case as Minecraft names go, is hers).
   const own = resumed?.owner === undefined ? step.own === true || asker === undefined || asker.toLowerCase() === context.self?.toLowerCase() : context.self !== undefined && sameOwner(resumed.owner, context.self);
   const toward = own || asker === undefined ? null : findPlayer(snapshot, asker)?.position ?? null;
-  // A resumed house keeps the materials it was started with; the step's are ignored then.
+  // A resumed house keeps the materials it was started with; of the step's, only its door may be taken (`houseDoorChoice`).
   const chosen = resumed === null ? await newHouseMaterials(context, template, step, snapshot, own) : { materials: resumed.materials ?? {}, shapes: resumed.shapes ?? {}, plainRoles: resumed.plainRoles ?? [] };
   if (typeof chosen === "string") return { status: "failed", detail: `cannot build ${what} with those materials: ${chosen}` };
   const { materials } = chosen;

@@ -6,7 +6,7 @@ import { carriedDoor, checkMaterials, roleCells, rolesFromBlocks, shapesForMater
 import { planTemplate, type HousePlan, type Materials } from "../building/plan.ts";
 import { stageCells } from "../building/stage-progress.ts";
 import type { Stage, Template } from "../building/templates.ts";
-import { houseDoor } from "../building/temporary-door.ts";
+import { doorHadNow, houseDoor } from "../building/temporary-door.ts";
 import { areaKey, BodyDown, type BotRuntime, type BotSnapshot, type Position } from "../runtime-client.ts";
 import type { SkillContext, UnfinishedHouse } from "../skills.ts";
 import { DOORS_TAG } from "./house-parts.ts";
@@ -51,7 +51,7 @@ async function withTemporaryDoor(runtime: BotRuntime, template: Template, materi
 /**
  * `plan` with its door chosen again (D5): a temporary house of the bot's `own` with no door standing is made again for
  * the same site with the door the bot can have now ({@link houseDoor}), when that is another; any other plan is returned
- * as it is. A door the house's first step named (`named`) is kept.
+ * as it is. A door a step named (`named`, the house's note) is kept while it is built.
  */
 export async function chooseDoorAgain(context: SkillContext, plan: HousePlan, own: boolean, named?: string): Promise<HousePlan> {
   const { template, site, materials, shapes, plainRoles } = plan;
@@ -75,10 +75,25 @@ async function doorMayStand(runtime: BotRuntime, at: Position): Promise<boolean>
   }
 }
 
+/**
+ * `plan` made again with the door its resumed step names, `asked` (spec D3, part 1): for the same site, when that is a door
+ * block other than the house's, the house's door is not carried, no door stands (or may stand) in the doorway, and `asked`
+ * is carried or craftable now. Undefined otherwise: the house keeps its door.
+ */
+async function askedDoorPlan(context: SkillContext, plan: HousePlan, asked: string, inventory: BotSnapshot["inventory"]): Promise<HousePlan | undefined> {
+  const { template, site, materials, shapes, plainRoles } = plan;
+  const current = materials.door ?? template.palette.door;
+  if (template.palette.door === undefined || asked === current || inventory.some((stack) => stack.name === current)) return undefined;
+  if (await doorMayStand(context.runtime, site.door)) return undefined;
+  if (checkMaterials({ door: asked }, template, await context.runtime.blockKinds([asked])) !== null) return undefined;
+  if ((await doorHadNow(context.runtime, asked, inventory)) === undefined) return undefined;
+  return planTemplate(template, site, { ...materials, door: asked }, shapes, plainRoles);
+}
+
 /** A house as it stands while it is built: its plan, whose door may be chosen again before the stage that hangs it. */
 export interface DoorChoice {
   readonly plan: HousePlan;
-  /** The door the house's first step named, kept while it is built; undefined: code chooses it. */
+  /** The door a step named (the first step's, or a resumed step's that could be had now), kept while it is built; undefined: code chooses it. */
   readonly namedDoor: string | undefined;
   /** Chooses the door again when `stage` hangs it ({@link chooseDoorAgain}); false when the call was cancelled meanwhile. */
   readonly redoorFor: (stage: Stage) => Promise<boolean>;
@@ -95,15 +110,28 @@ interface DoorChoiceOf {
 /** The {@link DoorChoice} of a house from the plan it starts with; a resumed one's door is chosen again here, before anything reads the plan. */
 export async function houseDoorChoice(context: SkillContext, { step, own, resumed, note }: DoorChoiceOf, planned: HousePlan): Promise<DoorChoice> {
   let plan = planned;
-  // A resumed house ignores its step's materials: the door its first step named is in its note.
-  const namedDoor = resumed !== null ? resumed.namedDoor : Array.isArray(step.materials) ? undefined : step.materials?.door;
+  // The door the step names. A resumed house keeps the door its first step named (in its note), unless the step names
+  // another one that can be had now in its place (spec D3).
+  const asked = Array.isArray(step.materials) ? undefined : step.materials?.door;
+  let namedDoor = resumed !== null ? resumed.namedDoor : asked;
+  const saveDoor = (): void => {
+    const record = context.building?.unfinished;
+    if (record !== null && record !== undefined) note(context, { ...record, materials: plan.materials, ...(namedDoor !== undefined && { namedDoor }) });
+  };
   const redoor = async (): Promise<void> => {
     const next = await chooseDoorAgain(context, plan, own, namedDoor);
     if (next === plan) return;
     plan = next;
-    const record = context.building?.unfinished;
-    if (record !== null && record !== undefined) note(context, { ...record, materials: plan.materials });
+    saveDoor();
   };
+  if (resumed !== null && asked !== undefined) {
+    const named = await askedDoorPlan(context, plan, asked, (await context.runtime.status()).inventory);
+    if (named !== undefined) {
+      plan = named;
+      namedDoor = asked;
+      saveDoor();
+    }
+  }
   if (resumed !== null) await redoor();
   return {
     get plan() { return plan; },

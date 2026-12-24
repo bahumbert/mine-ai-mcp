@@ -20,11 +20,12 @@ export function resumedClause(resumed: UnfinishedHouse, template: Template, step
 /**
  * Whether the step names materials the house is not built with. A list against a house from a list of blocks (one with
  * plain roles): a part's block is not listed; a part the note saves no block for is the template's own, and a listed
- * block that fills no part names nothing else. Any other case: a role or a listed block the saved materials do not hold.
+ * block that fills no part names nothing else. A role map: a role's block is neither the saved one nor, where the note
+ * saves none, the template's own. A list against any other house: a listed block the saved materials do not hold.
  */
 function namesOtherMaterials(resumed: UnfinishedHouse, template: Template, listed: Materials | string[]): boolean {
   const saved = resumed.materials ?? {};
-  if (!Array.isArray(listed)) return Object.entries(listed).some(([role, block]) => saved[role as keyof Materials] !== block);
+  if (!Array.isArray(listed)) return Object.entries(listed).some(([role, block]) => (saved[role as keyof Materials] ?? template.palette[role as keyof Materials]) !== block);
   const plain = resumed.plainRoles ?? [];
   if (plain.length === 0) return listed.some((block) => !Object.values(saved).includes(block));
   return plain.some((role) => {

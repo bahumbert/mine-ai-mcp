@@ -175,7 +175,7 @@ const stageName = (plan: HousePlan, index: number) => `the ${plan.stages[index]!
 
 /** The other ways out of a stop besides fetching: another structure of its noun, which a resumed one's record the model gives up first. */
 const otherChoice = (noun: string) => `; or choose another ${noun} ({"skill":"abandon_house"} gives this one up)`;
-/** A new structure's first stage may be built from other blocks the model carries (`build` ignores a step's `materials` on a resumed one). */
+/** A new structure's first stage may be built from other blocks the model carries (`build` ignores a step's `materials` on a resumed one, except a door that can be had now). */
 const otherBlocksChoice = (noun: string) => `; or build that stage from blocks you carry with "materials", or choose another ${noun}`;
 
 /**
