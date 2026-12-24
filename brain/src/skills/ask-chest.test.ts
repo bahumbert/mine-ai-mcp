@@ -37,12 +37,22 @@ test("no goal, work or chat prompt names ask_chest while the owner's chat tier d
   }
 });
 
-test("an owner who is no bot of this brain is refused: the chest is left to them, nothing is whispered", async () => {
-  const runtime = world();
-  const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardWith("Theo") }));
-  assert.deepEqual(result, { status: "failed", detail: '"Ayla" is not a bot you can ask: leave their chest' });
-  assert.deepEqual(runtime.submitted, []);
-});
+/** Ayla left the brain while Theo's ask waited for her answer. */
+function leftMidAsk(): ChestBoard {
+  const chestBoard = boardWith("Theo", "Ayla");
+  chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 1 }], say: "earlier", postedAt: monotonicNow(), dimension: "minecraft:overworld" });
+  chestBoard.leave("Ayla");
+  return chestBoard;
+}
+
+for (const [owner, boardOf] of [["who never joined this brain", () => boardWith("Theo")], ["who left while the ask waited", leftMidAsk]] as const) {
+  test(`an owner ${owner} is refused: the chest is left to them, nothing is whispered`, async () => {
+    const runtime = world();
+    const result = await runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard: boardOf() }));
+    assert.deepEqual(result, { status: "failed", detail: '"Ayla" is not a bot you can ask: leave their chest' });
+    assert.deepEqual(runtime.submitted, []);
+  });
+}
 
 test("with no board at all, an owner is no bot you can ask", async () => {
   const runtime = world();
@@ -104,6 +114,46 @@ for (const end of ["no answer", "refused", "lent"] as const) {
     assert.equal(result.status, "done");
   });
 }
+
+/** The two ways a whisper does not go out: the runtime answers a failed status, or the call throws (a body that is down). */
+const UNSENT = {
+  fails: async () => ({ status: "failed", error: "chat is closed" }),
+  throws: async () => { throw new Error("[RUNTIME_EXITED] gone"); },
+} as const;
+
+for (const end of ["no answer", "refused", "lent"] as const) {
+  for (const how of ["fails", "throws"] as const) {
+    test(`a second ask whose whisper ${how} keeps the earlier one that ended with ${end}`, async () => {
+      const runtime = world();
+      Object.assign(runtime, { say: UNSENT[how] });
+      const chestBoard = boardWith("Theo", "Ayla");
+      const now = monotonicNow();
+      chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 1 }], say: "earlier", postedAt: end === "no answer" ? now - 3 * 60_000 : now, dimension: "minecraft:overworld" });
+      if (end !== "no answer") chestBoard.answer("Ayla", "Theo", end === "lent" ? { lend: "yes", places: [] } : { lend: "no" }, now);
+      const earlier = chestBoard.ask("Ayla", "Theo");
+      const asked = runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard }));
+      if (how === "throws") await assert.rejects(asked, /RUNTIME_EXITED/u);
+      else assert.equal((await asked).status, "failed");
+      assert.equal(chestBoard.ask("Ayla", "Theo"), earlier);
+      assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), end);
+    });
+  }
+}
+
+test("a whisper the owner answered before its send threw keeps the new ask, its answer and its loan", async () => {
+  const runtime = world();
+  const chestBoard = boardWith("Theo", "Ayla");
+  chestBoard.post({ owner: "Ayla", asker: "Theo", items: [{ item: "bread", count: 1 }], say: "earlier", postedAt: monotonicNow(), dimension: "minecraft:overworld" });
+  chestBoard.answer("Ayla", "Theo", { lend: "no" }, monotonicNow());
+  Object.assign(runtime, { say: async () => {
+    chestBoard.answer("Ayla", "Theo", { lend: "yes", places: [] }, monotonicNow());
+    throw new Error("[RUNTIME_EXITED] gone");
+  } });
+  await assert.rejects(runStep(askStep, contextFor(runtime, { self: "Theo", claims: [claimOf("Ayla")], chestBoard })), /RUNTIME_EXITED/u);
+  assert.equal(chestBoard.ask("Ayla", "Theo")?.say, "Could I take 3 bread from your chest, Ayla?");
+  assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "lent");
+  assert.equal(chestBoard.loansTo("Theo")[0]?.ask, chestBoard.ask("Ayla", "Theo"));
+});
 
 /** The asker's own lines, as the step context's hook takes them. */
 function lineRecorder(): { readonly lines: [string, string][]; recordOwnWhisper(text: string, to: string): void } {

@@ -1,14 +1,21 @@
 // The chest board's asks as one bot handles them (spec 2026-12-23-collab-s2a-chests D3-D5, D8): as owner, what its chat
 // call is told and the answer its reply gives; as asker, the grant, the revoke and the score an answer brings.
+import { grantRow, takeGrantSql } from "../bot-data-sql.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
-import type { ChestAsk, ChestBoard, ChestLoan } from "./chest-board.ts";
+import type { ChestAsk, ChestBoard, ChestLoan, ChestPlace } from "./chest-board.ts";
 import type { ItemCount } from "./types.ts";
 
 /** A grant or a revoke the body cannot take is tried again this long after. */
 const RETRY_MS = 5_000;
+
+/**
+ * A grant row ending this much before its loan still shows that grant: 2.5 times the about 2 s step of the WSL wall clock
+ * (`monotonic-clock.ts`), between the write and the read. A wider margin only loses grant.
+ */
+const WRITTEN_SLACK_MS = 5_000;
 
 /** A `knownContainers` reach that takes every chest known in a dimension (the world border is 30 000 000 blocks out). */
 const EVERY_CHEST = 30_000_000;
@@ -16,10 +23,12 @@ const EVERY_CHEST = 30_000_000;
 export interface ChestAsksDeps {
   readonly self: string;
   readonly board: ChestBoard;
-  readonly runtime: Pick<BotRuntime, "knownContainers" | "chestAccess">;
+  readonly runtime: Pick<BotRuntime, "knownContainers" | "chestAccess" | "queryBotData">;
   readonly grantMinutes: number;
   /** The monotonic clock the board's times run on. */
   readonly now: () => number;
+  /** The wall clock a grant's end is written on; `Date.now` when absent. */
+  readonly wallNow?: () => number;
   readonly isOnline: (name: string) => boolean;
   /** Scores one event on this bot's record of `partner`. */
   readonly score: (partner: string, kind: "request_refused" | "request_ignored", why: string) => Promise<void>;
@@ -30,6 +39,12 @@ export interface ChestAsksDeps {
 export interface ShownChest {
   readonly facts?: NonNullable<ChatInput["chest"]>;
   readonly ask?: ChestAsk;
+}
+
+/** An ask with the counts the chat call is shown, and the chests those counts come from. */
+interface CountedAsk {
+  readonly asked: NonNullable<NonNullable<ChatInput["chest"]>["asked"]>;
+  readonly places: readonly ChestPlace[];
 }
 
 const itemsText = (items: readonly ItemCount[]): string => items.map((entry) => `${entry.count} ${entry.item}`).join(" and ");
@@ -50,7 +65,11 @@ export function lendOnly(decision: ChatDecision, speaker: string, log: (line: st
 /** One bot's side of the chest board, as owner and as asker. */
 export class ChestAsks {
   private settling = false;
-  private readonly scored = new WeakSet<ChestAsk>();
+  /** The asks whose end (refused, no answer, owner left) this bot has acted on. */
+  private readonly ended = new WeakSet<ChestAsk>();
+  private readonly lateLogged = new WeakSet<ChestAsk>();
+  /** As owner: the chests behind the counts the chat call was last shown for an ask. */
+  private readonly shownPlaces = new WeakMap<ChestAsk, readonly ChestPlace[]>();
   private readonly written = new WeakSet<ChestLoan>();
   private readonly retryAt = new WeakMap<ChestLoan, number>();
 
@@ -66,25 +85,32 @@ export class ChestAsks {
     const { board, self, now, grantMinutes } = this.deps;
     const ask = board.pending(self, speaker, now());
     const loan = board.loan(self, speaker, now(), grantMinutes * 60_000);
-    const asked = ask === undefined ? undefined : await this.asked(ask, snapshot.position);
-    if (asked === undefined && loan === undefined) return {};
+    const read = ask === undefined ? undefined : await this.asked(ask, snapshot.position);
+    if (ask !== undefined && read !== undefined) this.shownPlaces.set(ask, read.places);
+    if (read === undefined && loan === undefined) return {};
     return {
-      facts: { ...(asked !== undefined && { asked }), ...(loan !== undefined && { lentOpen: { list: loan.ask.items } }) },
-      ...(asked !== undefined && { ask }),
+      facts: { ...(read !== undefined && { asked: read.asked }), ...(loan !== undefined && { lentOpen: { list: loan.ask.items } }) },
+      ...(read !== undefined && { ask }),
     };
   }
 
+  /** As owner: the chat call that was shown `ask` was made, so my silence on it counts. */
+  heard(ask: ChestAsk | undefined): void {
+    if (ask !== undefined) ask.heard = true;
+  }
+
   /** As owner: the reply's `lend`. A yes or a no answers the ask that was shown; a stop takes back the open grant. */
-  async answer(speaker: string, lend: NonNullable<ChatDecision["lend"]>, shown: ChestAsk | undefined, snapshot: BotSnapshot): Promise<void> {
+  answer(speaker: string, lend: NonNullable<ChatDecision["lend"]>, shown: ChestAsk | undefined): void {
     const { board, self, now, log } = this.deps;
     if (lend === "stop") {
       if (board.stop(self, speaker)) log(`took back what I lent ${speaker} from my chests`);
       return;
     }
     if (shown === undefined || board.ask(self, speaker) !== shown) return log(`${speaker}'s chest ask is gone: my ${lend} is not taken`);
-    const places = lend === "yes" ? await this.places(shown, snapshot.position) : [];
-    const taken = board.answer(self, speaker, lend === "yes" ? { lend, places } : { lend }, now());
-    log(taken ? `answered ${speaker}'s chest ask: ${lend}` : `${speaker}'s chest ask had ended: my ${lend} is not taken`);
+    const places = this.shownPlaces.get(shown) ?? [];
+    if (!board.answer(self, speaker, lend === "yes" ? { lend, places } : { lend }, now())) return log(`${speaker}'s chest ask had ended: my ${lend} is not taken`);
+    const none = lend === "yes" && places.length === 0 ? ` (no chest of mine that I know holds ${itemsText(shown.items)})` : "";
+    log(`answered ${speaker}'s chest ask: ${lend}${none}`);
   }
 
   /** As asker: scores a no or a silence once, and writes or revokes the grants of the owners' answers. One run at a time. */
@@ -99,19 +125,25 @@ export class ChestAsks {
     }
   }
 
-  /** The asker's side of one ask: an owner that left the brain ends it; a refusal or no answer in time scores once. */
+  /**
+   * The asker's side of one ask: a late answer is logged; a refusal, no answer in time or an owner that left is acted on
+   * once, and only an owner that had read the ask is scored for its silence. The ask stays for a newer one to replace.
+   */
   private async settleAsk(ask: ChestAsk): Promise<void> {
     const { board, self, now, log } = this.deps;
     const what = itemsText(ask.items);
-    if (ask.ownerLeft === true) {
-      log(`${ask.owner} left the game: my ask for ${what} is over`);
-      return board.withdraw(ask.owner, self);
+    // Before the return on an ended ask: the look at the deadline runs before a late reply lands.
+    if (ask.late !== undefined && !this.lateLogged.has(ask)) {
+      this.lateLogged.add(ask);
+      log(`${ask.owner} answered ${ask.late} too late: nothing is lent`);
     }
     const state = board.state(ask.owner, self, now());
-    if (this.scored.has(ask) || (state !== "refused" && state !== "no answer")) return;
-    this.scored.add(ask);
+    if (this.ended.has(ask) || state === null || state === "waiting" || state === "lent") return;
+    this.ended.add(ask);
+    if (state === "left") return log(`${ask.owner} left the game: my ask for ${what} is over`);
     if (state === "refused") return this.deps.score(ask.owner, "request_refused", `refused to lend you ${what}`);
     if (!this.deps.isOnline(ask.owner)) return log(`no answer to my ask for ${what}: ${ask.owner} is not in the game, so it is not held against them`);
+    if (ask.heard !== true) return log(`${ask.owner} had not read my ask for ${what} in time: no answer is not held against them`);
     return this.deps.score(ask.owner, "request_ignored", `did not answer when you asked for ${what} from their chest`);
   }
 
@@ -127,13 +159,22 @@ export class ChestAsks {
     // The grant ends with the loan, so one written late gets only what is left of it (whole minutes, as the tool takes).
     const access: ChestAccess = loan.stopped ? { operation: "revoke", owner } : { operation: "grant", owner, items, minutes: Math.ceil(left / 60_000) };
     if (!(await this.send(access, loan, at))) return;
-    if (access.operation === "revoke") board.endLoan(loan);
-    else this.written.add(loan);
+    if (access.operation === "revoke") return board.endLoan(loan);
+    this.written.add(loan);
+    const { answer } = loan.ask;
+    if (answer?.lend === "yes" && answer.places.length === 0) this.deps.log(`${owner} said yes but named no chest that holds ${itemsText(items)}`);
   }
 
-  /** Sends one grant or revoke; false when the body could not take it, to be tried again (logged once a loan). A refusal is logged and final. */
+  /**
+   * Sends one grant or revoke; false when the body could not take it, to be tried again (logged once a loan). A grant
+   * whose earlier try threw may be written already, so its rows are read first. A refusal is logged and final.
+   */
   private async send(access: ChestAccess, loan: ChestLoan, at: number): Promise<boolean> {
     try {
+      if (access.operation === "grant" && this.retryAt.has(loan) && (await this.alreadyWritten(loan))) {
+        this.deps.log(`the chest grant for ${access.owner} is already written: not sent again`);
+        return true;
+      }
       const { status, error } = await this.deps.runtime.chestAccess(access);
       if (status !== "succeeded") this.deps.log(`the chest ${access.operation} for ${access.owner} ${status}: ${error ?? "no reason given"}`);
       return true;
@@ -144,32 +185,41 @@ export class ChestAsks {
     }
   }
 
+  /**
+   * Whether the grant rows show the loan's grant: its items and no other, none allowing more than was asked, none ending
+   * before the loan does. A grant sent again after it was applied would give back what was taken since.
+   */
+  private async alreadyWritten(loan: ChestLoan): Promise<boolean> {
+    const { self, runtime, now, grantMinutes, wallNow = Date.now } = this.deps;
+    const sql = takeGrantSql(self, loan.ask.owner);
+    if (sql === null) return false;
+    const rows = (await runtime.queryBotData(sql)).map(grantRow);
+    const end = wallNow() + loan.lentAt + grantMinutes * 60_000 - now();
+    const { items } = loan.ask;
+    return rows.length === items.length && items.every(({ item, count }) => rows.some((row) => row?.item === item && row.remaining <= count && Date.parse(row.expiresAt) >= end - WRITTEN_SLACK_MS));
+  }
+
   /** My chests of the asker's dimension that hold any item of the ask. */
   private async holding(ask: ChestAsk, near: Position): Promise<readonly KnownContainer[]> {
     const chests = await this.deps.runtime.knownContainers(this.deps.self, near, EVERY_CHEST, ask.dimension);
     return chests.filter((chest) => chest.items?.some(({ item }) => ask.items.some((wanted) => wanted.item === item)) === true);
   }
 
-  /** The ask as the chat call shows it, with what my chests hold of each item; undefined when they cannot be read. A body that is away is thrown, so the line waits for it. */
-  private async asked(ask: ChestAsk, near: Position): Promise<NonNullable<ChatInput["chest"]>["asked"]> {
+  /**
+   * The ask as the chat call shows it, with what my chests hold of each item, and the chests those counts come from (a yes
+   * names them); undefined when they cannot be read. A body that is away is thrown, so the line waits for it.
+   */
+  private async asked(ask: ChestAsk, near: Position): Promise<CountedAsk | undefined> {
     try {
-      const stacks = (await this.holding(ask, near)).flatMap((chest) => chest.items ?? []);
+      const wanted = (item: string): boolean => ask.items.some((entry) => entry.item === item);
+      const places = (await this.holding(ask, near)).map(({ x, y, z, blockName, items = [] }) => ({ x, y, z, blockName, items: items.filter(({ item }) => wanted(item)) }));
+      const stacks = places.flatMap((place) => place.items);
       const held = ask.items.map(({ item }) => ({ item, count: stacks.filter((stack) => stack.item === item).reduce((sum, stack) => sum + stack.count, 0) }));
-      return { list: ask.items, held };
+      return { asked: { list: ask.items, held }, places };
     } catch (error) {
       if (bodyAway(error)) throw error;
       this.deps.log(`could not read my chests for ${ask.asker}'s ask, so it is not shown: ${String(error)}`);
       return undefined;
-    }
-  }
-
-  /** Where the chests a yes lends stand; none when they cannot be read (the grant still covers every chest of mine). */
-  private async places(ask: ChestAsk, near: Position): Promise<readonly Position[]> {
-    try {
-      return (await this.holding(ask, near)).map(({ x, y, z }) => ({ x, y, z }));
-    } catch (error) {
-      this.deps.log(`could not read my chests for ${ask.asker}'s yes: ${String(error)}`);
-      return [];
     }
   }
 }

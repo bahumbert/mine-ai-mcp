@@ -284,6 +284,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
+      if (call.made) host.relations?.chests?.heard(chest?.ask);
       const answersOnly = (reply: typeof decision) => lendOnly(answerOnly(reply, village, log), message.username, log);
       decision = answersOnly(decision);
       let checked: BotSnapshot | undefined;

@@ -73,6 +73,22 @@ export function containerRow(row: readonly (string | number | null)[]): KnownCon
 }
 
 /**
+ * The statement listing the take grant `botId` holds from `owner`, as rows `item, remaining, end` (ISO), ended or used up
+ * ones included; `chest_grants` keeps owners in lower case. Null for a name that could break the SQL literals.
+ */
+export function takeGrantSql(botId: string, owner: string): string | null {
+  if (!/^\w{1,16}$/u.test(botId) || !/^\w{1,16}$/u.test(owner)) return null;
+  return `SELECT item_name, remaining, expires_at FROM chest_grants WHERE bot_id = '${botId}' AND owner = '${owner.toLowerCase()}' AND operation = 'take'`;
+}
+
+/** One row of `takeGrantSql`: what the grant still allows of an item, and when it ends; null for a row that is none. */
+export function grantRow(row: readonly (string | number | null)[]): { readonly item: string; readonly remaining: number; readonly expiresAt: string } | null {
+  const [item, remaining, expiresAt] = row;
+  if (typeof item !== "string" || typeof remaining !== "number" || typeof expiresAt !== "string") return null;
+  return { item, remaining, expiresAt };
+}
+
+/**
  * One page of the statement listing the chests of `dimension` whose last opening showed any of `items`, nearest first
  * (horizontally, from `near`), rows `x, y, z, block name, item, count` (one row per chest and item): at most `limit` rows
  * from row `offset`, in an order that ends on the item so the pages are stable. Whose chest it is, the brain judges (chest-facts.ts).

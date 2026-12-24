@@ -14,6 +14,7 @@ import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { say, agentFor, others, spokenTo, steveAt, journaledAgent, onClock, clockUntil, talkOptions } from "./agent-fixtures.test.ts";
+import { ChestAsks } from "../relations/chest-asks.ts";
 import { ChestBoard } from "../relations/chest-board.ts";
 import { requestLines } from "../relations/requests.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -927,6 +928,8 @@ test("a stop during the pen wait is no lost race: nothing is logged (plan 2026-1
 
 // Chest asks (spec 2026-12-23-collab-s2a-chests D4): a bot's whisper with a pending ask, through takeMessage and decideHeard.
 const chestAt = (x: number, item: string, count: number) => ({ x, y: 64, z: 1, blockName: "chest", slotCount: 27, usedSlots: 1, items: [{ item, count }] });
+/** A chest of mine as a yes names it, with the bread it held when it was counted. */
+const breadPlace = (x: number, count: number) => ({ x, y: 64, z: 1, blockName: "chest", items: [{ item: "bread", count }] });
 const askWhisper = { username: "Theo", channel: "whisper" as const, message: "could you help me out?", addressed: false };
 const lendReply = (lend: "yes" | "no" | "stop", extra: object = {}) => ({ spoken_to: ["Ayla"], say: "All right.", route: "talk", request: "", lend, ...extra });
 
@@ -950,7 +953,7 @@ test("a whisper naming nobody from a bot with a pending ask is heard, and a yes 
   chat.reply(lendReply("yes"));
   runtime.inbox.push(askWhisper);
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
-  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [{ x: 1, y: 64, z: 1 }] });
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [breadPlace(1, 10)] });
   assert.match(chat.requests[0]?.[1]?.content ?? "", /"Theo" asks you for 3 bread; your chests hold 10 bread\./u);
   assert.equal(agent["talks"]?.isMember("Theo"), false, "the whisper joins no conversation");
   await clockUntil(clock, () => runtime.said.length === 1);
@@ -1056,7 +1059,7 @@ test("the chests counted and lent are those of the asker's dimension", onClock(a
   chat.reply(lendReply("yes"));
   runtime.inbox.push(askWhisper);
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
-  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [{ x: 3, y: 64, z: 1 }] });
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [breadPlace(3, 4)] });
   assert.match(chat.requests[0]?.[1]?.content ?? "", /your chests hold 4 bread\./u);
 }));
 
@@ -1099,6 +1102,100 @@ test("a chest ask is no request of mine: two open requests to the asker are unto
   await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "refused" && runtime.said.length === 1);
   assert.deepEqual(relations.book.get("Theo")?.requests.map((q) => q.what), ["oak logs", "a torch"]);
   assert.doesNotMatch(requestLines(relations.book.get("Theo")!, "Theo", Date.now()).join("\n"), /bread/u);
+}));
+
+test("a yes names the chests of the read that counted them, though the body is away by the time the reply lands", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  await clockUntil(clock, () => lines.some((line) => line.startsWith("listening as")));
+  const read = runtime.knownContainers.bind(runtime);
+  let reads = 0;
+  runtime.knownContainers = async (...args) => {
+    if (++reads > 1) throw new Error("[BODY_RESTARTED] the body was restarted");
+    return read(...args);
+  };
+  chat.reply(lendReply("yes"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.loansTo("Theo").length === 1);
+  assert.deepEqual(chestBoard.loansTo("Theo")[0]?.ask.answer, { lend: "yes", places: [breadPlace(1, 10)] });
+  assert.ok(lines.includes("answered Theo's chest ask: yes"), "a yes that names its chests says no more");
+}));
+
+test("a yes when no chest of mine that I know holds the items stays a yes, names none, and says so", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  runtime.containers = [chestAt(2, "dirt", 5)];
+  chat.reply(lendReply("yes"));
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chestBoard.state("Ayla", "Theo", monotonicNow()) === "lent");
+  assert.deepEqual(chestBoard.ask("Ayla", "Theo")?.answer, { lend: "yes", places: [] });
+  assert.ok(lines.includes("answered Theo's chest ask: yes (no chest of mine that I know holds 3 bread)"));
+}));
+
+/** Theo's side of the board once the answer time is over: two looks, with what they scored and logged. */
+async function theoLooksLate(chestBoard: ChestBoard) {
+  const scores: string[] = [];
+  const logs: string[] = [];
+  const theo = new ChestAsks({ self: "Theo", board: chestBoard, runtime: new FakeRuntime(), grantMinutes: 10, now: () => monotonicNow() + 2 * 60_000, isOnline: () => true, score: async (partner, kind) => { scores.push(`${kind} ${partner}`); }, log: (line) => logs.push(line) });
+  await theo.settle();
+  await theo.settle();
+  return { scores, logs };
+}
+
+const UNREAD = "Ayla had not read my ask for 3 bread in time: no answer is not held against them";
+const noAnswer = { spoken_to: ["Ayla"], say: "Hm.", route: "talk", request: "" };
+
+test("an ask my chat call showed and I did not answer is held against me", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat } = chestOwner(scope);
+  chat.reply(noAnswer);
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => runtime.said.length === 1);
+  const theo = await theoLooksLate(chestBoard);
+  assert.deepEqual(theo, { scores: ["request_ignored Ayla"], logs: [] });
+}));
+
+test("an ask left out of my chat call because my chests could not be read is not held against me", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  await clockUntil(clock, () => lines.some((line) => line.startsWith("listening as")));
+  runtime.knownContainers = async () => { throw new Error("disk I/O error"); };
+  chat.reply(noAnswer);
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => runtime.said.length === 1);
+  assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /asks you for/u);
+  assert.deepEqual(await theoLooksLate(chestBoard), { scores: [], logs: [UNREAD] });
+}));
+
+test("an ask whose line the chat call failed on is not held against me", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  // No scripted reply: the model call throws an error that is no model outage, so the line is dropped.
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => lines.some((line) => line.startsWith("chat tier failed on")));
+  assert.equal(chat.requests.length, 1);
+  assert.deepEqual(await theoLooksLate(chestBoard), { scores: [], logs: [UNREAD] });
+}));
+
+test("an ask of a line left alone with no model call is not held against me", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, mind, lines } = chestOwner(scope);
+  let calls = 0;
+  mind.chat = async () => { calls += 1; return { route: "ignore", say: "", request: "", asked: false }; };
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => calls === 1 && lines.some((line) => line.startsWith('Theo: "could you help me out?" -> ignore')));
+  assert.deepEqual(await theoLooksLate(chestBoard), { scores: [], logs: [UNREAD] });
+}));
+
+test("a yes whose line its speaker has spoken past still lends, and is not said", onClock(async (clock, scope) => {
+  const { runtime, chestBoard, chat, lines } = chestOwner(scope);
+  chat.reply(lendReply("yes"));
+  const release = chat.hold();
+  runtime.inbox.push(askWhisper);
+  await clockUntil(clock, () => chat.requests.length === 1);
+  runtime.inbox.push({ ...askWhisper, message: "or never mind" });
+  // The poll empties the runtime's inbox as it takes the newer line.
+  await clockUntil(clock, () => runtime.inbox.length === 0);
+  release();
+  await clockUntil(clock, () => lines.some((line) => line.includes("superseded")));
+  assert.equal(chestBoard.state("Ayla", "Theo", monotonicNow()), "lent");
+  assert.equal(chestBoard.loansTo("Theo").length, 1);
+  await clock.advance(5_000);
+  assert.deepEqual(runtime.said, []);
 }));
 
 test("with relations off an ask step asks nobody: no bot could be answered", onClock(async (clock, scope) => {

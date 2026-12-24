@@ -38,14 +38,14 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
   if (findPlayer(snapshot, owner) === undefined) return { status: "failed", detail: `"${owner}" is not in the game` };
   const items = onceEach(step.items);
   // Posted before the whisper: the owner's chat may read the line before the send returns, and it must find the ask then.
-  board.post({ owner, asker, items, say: step.say, postedAt: monotonicNow(), dimension: snapshot.dimension });
+  const takeBack = board.post({ owner, asker, items, say: step.say, postedAt: monotonicNow(), dimension: snapshot.dimension });
   let sent = false;
   try {
     const said = await context.runtime.say(step.say, owner);
     if (said.status !== "succeeded") return { status: "failed", detail: `could not ask "${owner}": ${said.error ?? said.status}` };
     sent = true;
   } finally {
-    if (!sent) board.withdraw(owner, asker);
+    if (!sent) takeBack();
   }
   context.recordOwnWhisper?.(step.say, owner);
   return { status: "done", detail: `asked "${owner}" to take ${itemsText(items)}: no answer yet` };

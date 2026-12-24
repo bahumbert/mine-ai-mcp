@@ -190,7 +190,7 @@ test("a removed bot leaves the chest board: no bot can ask it, and an ask made t
   assert.equal(await clock.settle(h.roster.remove("Ayla"), 10_000), true);
   assert.equal(chestBoard.isLocal("Ayla"), false);
   assert.equal(chestBoard.pending("Ayla", "Vex", monotonicNow()), undefined);
-  assert.equal(chestBoard.state("Ayla", "Vex", monotonicNow()), null);
+  assert.equal(chestBoard.state("Ayla", "Vex", monotonicNow()), "left");
   await clockUntil(clock, () => h.lines.some((line) => line.includes("Ayla left the game: my ask")));
 }));
 

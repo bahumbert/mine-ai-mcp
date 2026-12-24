@@ -54,7 +54,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   // What they said of my requests counts even if the reply below is dropped: it was said. So does an answer to their offer or chest ask.
   await host.relations?.answered(decision, message.username);
   await host.village?.answer(decision, message.username, villageSeenOfferId, snapshot);
-  if (decision.lend !== undefined) await host.relations?.chests?.answer(message.username, decision.lend, chestAsk, snapshot);
+  if (decision.lend !== undefined) host.relations?.chests?.answer(message.username, decision.lend, chestAsk);
   const { route } = decision;
   const request = route === "act" || route === "later" ? ` ${JSON.stringify(decision.request)}` : "";
   log(`${message.username}: ${JSON.stringify(message.message)} -> ${route}${request}, say ${JSON.stringify(decision.say)}${decision.type === undefined ? "" : ` (${decision.type})`}`);

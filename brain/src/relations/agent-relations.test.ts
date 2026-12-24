@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
+import { takeGrantSql } from "../bot-data-sql.ts";
 import { FakeRuntime, movedClocks, scriptedMind, testPersona, until } from "../testing.ts";
 import { clockUntil } from "../agent/agent-fixtures.test.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
@@ -873,8 +874,14 @@ mockedTest("a no scores the owner once and writes no grant", async (timers) => {
   assert.deepEqual(h.runtime.chestAccesses, []);
 });
 
+/** The owner's chat call showed it the ask: what makes its silence count. */
+function markHeard(chestBoard: ChestBoard): void {
+  chestBoard.ask("Theo", "Ayla")!.heard = true;
+}
+
 mockedTest("no answer in the answer minutes scores the owner once, and not before them", async (timers) => {
   const h = askerOf(timers);
+  markHeard(h.chestBoard);
   h.time.at += 2 * MIN - 1;
   await h.look();
   assert.deepEqual(h.scored(), []);
@@ -887,6 +894,7 @@ mockedTest("no answer in the answer minutes scores the owner once, and not befor
 
 mockedTest("an owner who left the game before the answer time is not scored for no answer", async (timers) => {
   const h = askerOf(timers, { isOnline: () => false });
+  markHeard(h.chestBoard);
   h.time.at += 2 * MIN;
   await h.look();
   await h.look();
@@ -930,6 +938,7 @@ for (const operation of ["grant", "revoke"] as const) {
     h.time.at += 10_000;
     await h.look();
     assert.equal(sent(), 2);
+    assert.equal(grantReads(h.runtime).length, operation === "grant" ? 1 : 0, "a revoke is sent again with no read");
     assert.equal(h.logs.filter((line) => line.includes("[RUNTIME_EXITED] gone")).length, 1);
     assert.equal(h.chestBoard.loansTo("Ayla").length, operation === "revoke" ? 0 : 1, "a revoked loan leaves the board");
   });
@@ -964,6 +973,110 @@ mockedTest("a grant written late gets only the minutes the loan has left", async
   h.time.at += 9 * MIN;
   await h.look();
   assert.deepEqual(h.runtime.chestAccesses, [GRANT, { ...GRANT, minutes: 1 }]);
+});
+
+mockedTest("a late yes is logged once, after the silence was scored: no grant is written and the score stays", async (timers) => {
+  const h = askerOf(timers);
+  markHeard(h.chestBoard);
+  h.time.at += 2 * MIN;
+  await h.look();
+  assert.equal(h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at), false);
+  await h.look();
+  await h.look();
+  assert.equal(h.logs.filter((line) => line === "Theo answered yes too late: nothing is lent").length, 1);
+  assert.deepEqual(h.runtime.chestAccesses, []);
+  assert.deepEqual(h.scored(), ["request_ignored Theo: did not answer when you asked for 3 bread from their chest"]);
+});
+
+mockedTest("an owner who left before answering is said once, the ask stays on the board and nothing is scored", async (timers) => {
+  const h = askerOf(timers);
+  markHeard(h.chestBoard);
+  h.chestBoard.leave("Theo", h.time.at);
+  await h.look();
+  h.time.at += 2 * MIN;
+  await h.look();
+  assert.equal(h.logs.filter((line) => line === "Theo left the game: my ask for 3 bread is over").length, 1);
+  assert.equal(h.chestBoard.state("Theo", "Ayla", h.time.at), "left");
+  assert.deepEqual(h.scored(), []);
+});
+
+mockedTest("a yes that names no chest is written all the same and said once; a yes that names one is not", async (timers) => {
+  const none = askerOf(timers, {}, "yes");
+  await none.look();
+  await none.look();
+  assert.deepEqual(none.runtime.chestAccesses, [GRANT]);
+  assert.equal(none.logs.filter((line) => line === "Theo said yes but named no chest that holds 3 bread").length, 1);
+  const named = askerOf(timers);
+  named.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [{ x: 1, y: 64, z: 1, blockName: "chest", items: THREE_BREAD }] }, named.time.at);
+  await named.look();
+  assert.deepEqual(named.runtime.chestAccesses, [GRANT]);
+  assert.deepEqual(named.logs.filter((line) => line.includes("named no chest")), []);
+});
+
+const grantReads = (runtime: FakeRuntime) => runtime.queries.filter((sql) => sql.includes("FROM chest_grants"));
+
+/** A yes whose first grant write threw (the body down, or the reply lost after the write): 5 s later the next look tries again. */
+async function grantThrownOnce(timers: FakeClock, items = THREE_BREAD) {
+  const h = askerOf(timers);
+  h.chestBoard.post({ owner: "Theo", asker: "Ayla", items, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+  h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at);
+  h.runtime.chestAccessFails.push("[RUNTIME_EXITED] gone");
+  await h.look();
+  assert.deepEqual(grantReads(h.runtime), [], "a first write reads no row");
+  h.time.at += 5_000;
+  /** The loan's end on the wall clock, as the next look reads it. */
+  const end = Date.now() + 10 * MIN - 5_000;
+  const row = (item: string, remaining: number, endsAfterLoan = 0): [string, number, string] => [item, remaining, new Date(end + endsAfterLoan).toISOString()];
+  return { ...h, row };
+}
+
+const TWO_ITEMS = [{ item: "bread", count: 3 }, { item: "dirt", count: 1 }];
+
+/** The rows found at the retry, how far the wall clock stepped before it, and whether the grant is sent again. */
+const RETRIES: readonly { readonly name: string; readonly sent: boolean; readonly items?: typeof TWO_ITEMS; readonly stepMs?: number; readonly rows: (row: (item: string, remaining: number, endsAfterLoan?: number) => [string, number, string]) => [string, number, string][] }[] = [
+  { name: "rows as written", sent: false, rows: (row) => [row("bread", 3)] },
+  { name: "rows with all taken", sent: false, rows: (row) => [row("bread", 0)] },
+  { name: "rows ending 4 s before the loan", sent: false, rows: (row) => [row("bread", 3, -4_000)] },
+  { name: "rows ending 6 s before the loan", sent: true, rows: (row) => [row("bread", 3, -6_000)] },
+  { name: "a wall clock 2 s ahead", sent: false, stepMs: 2_000, rows: (row) => [row("bread", 3)] },
+  { name: "a wall clock 6 s ahead", sent: true, stepMs: 6_000, rows: (row) => [row("bread", 3)] },
+  { name: "no row", sent: true, rows: () => [] },
+  { name: "another item's row", sent: true, rows: (row) => [row("dirt", 3)] },
+  { name: "one item more than the loan's", sent: true, rows: (row) => [row("bread", 3), row("dirt", 1)] },
+  { name: "a higher count", sent: true, rows: (row) => [row("bread", 4)] },
+  { name: "both items of the loan", sent: false, items: TWO_ITEMS, rows: (row) => [row("bread", 3), row("dirt", 1)] },
+  { name: "one of the loan's two items", sent: true, items: TWO_ITEMS, rows: (row) => [row("bread", 3)] },
+];
+
+for (const retry of RETRIES) {
+  mockedTest(`a grant tried again with ${retry.name} is ${retry.sent ? "sent" : "not sent"}`, async (timers) => {
+    const h = await grantThrownOnce(timers, retry.items);
+    h.runtime.chestGrantRows = retry.rows(h.row);
+    if (retry.stepMs !== undefined) timers.stepWallClock(retry.stepMs);
+    await h.look();
+    h.time.at += 60_000;
+    await h.look();
+    assert.equal(h.runtime.chestAccesses.length, retry.sent ? 2 : 1);
+    assert.deepEqual(grantReads(h.runtime), [takeGrantSql("Ayla", "Theo")]);
+    assert.equal(h.logs.filter((line) => line === "the chest grant for Theo is already written: not sent again").length, retry.sent ? 0 : 1);
+  });
+}
+
+mockedTest("a grant whose rows cannot be read is not sent, and is read again 5 s later", async (timers) => {
+  const h = await grantThrownOnce(timers);
+  const read = h.runtime.queryBotData.bind(h.runtime);
+  let reads = 0;
+  h.runtime.queryBotData = async (sql) => {
+    if (sql.includes("FROM chest_grants") && ++reads === 1) throw new Error("[RUNTIME_EXITED] still gone");
+    return read(sql);
+  };
+  await h.look();
+  h.time.at += 4_999;
+  await h.look();
+  assert.deepEqual([reads, h.runtime.chestAccesses.length], [1, 1], "no call, and no second read inside 5 s");
+  h.time.at += 1;
+  await h.look();
+  assert.deepEqual([reads, h.runtime.chestAccesses.length], [2, 2]);
 });
 
 mockedTest("a look while a grant is still being written does not write it twice", async (timers) => {

@@ -10,13 +10,14 @@ const MINUTE_MS = 60_000;
 const t0 = 1_000_000;
 const bread = [{ item: "bread", count: 3 }];
 const door: Position = { x: 4, y: 64, z: -2 };
+const lentChest = { ...door, blockName: "chest", items: bread };
 
 function board(): ChestBoard {
   return new ChestBoard({ requestAnswerMinutes: REQUEST_MINUTES });
 }
 
-function askOf(chestBoard: ChestBoard, owner: string, asker: string, now = t0): void {
-  chestBoard.post({ owner, asker, items: bread, say: "could I take 3 bread from your chest?", postedAt: now, dimension: "minecraft:overworld" });
+function askOf(chestBoard: ChestBoard, owner: string, asker: string, now = t0): () => void {
+  return chestBoard.post({ owner, asker, items: bread, say: "could I take 3 bread from your chest?", postedAt: now, dimension: "minecraft:overworld" });
 }
 
 test("a new board knows no bot to ask and holds no ask; a joined name is a bot whatever its case", () => {
@@ -37,7 +38,7 @@ test("an ask is pending for its owner and reads as waiting for its asker until a
 });
 
 test("an owner's yes is lent with its places, an owner's no is refused, and a second answer changes nothing", () => {
-  const yes = { lend: "yes", places: [door] } as const;
+  const yes = { lend: "yes", places: [lentChest] } as const;
   const chestBoard = board();
   askOf(chestBoard, "Ayla", "Theo");
   assert.equal(chestBoard.answer("Ayla", "Theo", yes, t0 + 1), true);
@@ -58,15 +59,45 @@ test("an ask is no answer once requestAnswerMinutes has passed, and the owner ca
   assert.equal(chestBoard.state("Ayla", "Theo",deadline - 1), "waiting", "one millisecond short is still waiting");
   assert.equal(chestBoard.state("Ayla", "Theo",deadline), "no answer");
   assert.equal(chestBoard.pending("Ayla", "Theo", deadline), undefined);
-  assert.equal(chestBoard.answer("Ayla", "Theo", { lend: "yes", places: [door] }, deadline), false);
+  assert.equal(chestBoard.answer("Ayla", "Theo", { lend: "yes", places: [lentChest] }, deadline), false);
 });
 
-test("a withdrawn ask is gone for both sides", () => {
-  const chestBoard = board();
-  askOf(chestBoard, "Ayla", "Theo");
-  chestBoard.withdraw("Ayla", "Theo");
-  assert.equal(chestBoard.ask("Ayla", "Theo"), undefined);
-  assert.equal(chestBoard.state("Ayla", "Theo", t0 + 1), null);
+test("the undo of a post changes nothing once another ask replaced it", () => {
+  const replaced = board();
+  const undoFirst = askOf(replaced, "Ayla", "Theo");
+  askOf(replaced, "Ayla", "Theo", t0 + 5);
+  const second = replaced.ask("Ayla", "Theo");
+  undoFirst();
+  assert.equal(replaced.ask("Ayla", "Theo"), second);
+});
+
+test("the undo of a post does not bring back a yes whose loan was taken back or ended since the post", () => {
+  for (const end of ["stop", "endLoan"] as const) {
+    const chestBoard = lentBoard();
+    const undo = askOf(chestBoard, "Ayla", "Theo", t0 + 5);
+    if (end === "stop") chestBoard.stop("Ayla", "Theo");
+    else chestBoard.endLoan(chestBoard.loansTo("Theo")[0]!);
+    undo();
+    assert.equal(chestBoard.ask("Ayla", "Theo"), undefined, end);
+    assert.equal(chestBoard.state("Ayla", "Theo", t0 + 6), null, end);
+  }
+});
+
+test("an answer after the deadline lends nothing and is kept on the ask as late; an answer in time, or a second one, marks nothing", () => {
+  const deadline = t0 + REQUEST_MINUTES * MINUTE_MS;
+  for (const lend of ["yes", "no"] as const) {
+    const chestBoard = board();
+    askOf(chestBoard, "Ayla", "Theo");
+    assert.equal(chestBoard.answer("Ayla", "Theo", lend === "yes" ? { lend, places: [] } : { lend }, deadline), false);
+    assert.equal(chestBoard.ask("Ayla", "Theo")?.late, lend);
+    assert.equal(chestBoard.state("Ayla", "Theo", deadline), "no answer");
+    assert.deepEqual(chestBoard.loansTo("Theo"), []);
+  }
+  const inTime = board();
+  askOf(inTime, "Ayla", "Theo");
+  assert.equal(inTime.answer("Ayla", "Theo", { lend: "no" }, deadline - 1), true);
+  assert.equal(inTime.answer("Ayla", "Theo", { lend: "yes", places: [] }, deadline), false);
+  assert.equal(inTime.ask("Ayla", "Theo")?.late, undefined);
 });
 
 test("asks of two askers to one owner are kept apart", () => {
@@ -95,7 +126,7 @@ function lentBoard(asker = "Theo"): ChestBoard {
   chestBoard.join("Ayla");
   chestBoard.join(asker);
   askOf(chestBoard, "Ayla", asker);
-  assert.equal(chestBoard.answer("Ayla", asker, { lend: "yes", places: [door] }, t0 + 1), true);
+  assert.equal(chestBoard.answer("Ayla", asker, { lend: "yes", places: [lentChest] }, t0 + 1), true);
   return chestBoard;
 }
 
@@ -151,13 +182,23 @@ test("an owner who leaves the brain cannot answer, its unanswered asks are marke
   const chestBoard = lentBoard("Finn");
   chestBoard.join("Theo");
   askOf(chestBoard, "Ayla", "Theo");
-  chestBoard.leave("Ayla");
+  chestBoard.leave("Ayla", t0 + 2);
   assert.equal(chestBoard.isLocal("Ayla"), false);
   assert.equal(chestBoard.pending("Ayla", "Theo", t0 + 2), undefined);
   assert.equal(chestBoard.answer("Ayla", "Theo", { lend: "no" }, t0 + 2), false);
-  assert.equal(chestBoard.state("Ayla", "Theo", t0 + 2), null, "nothing to wait for");
+  assert.equal(chestBoard.state("Ayla", "Theo", t0 + 2), "left");
   assert.equal(chestBoard.ask("Ayla", "Theo")?.ownerLeft, true, "the asker is told by this mark");
   assert.equal(chestBoard.loansTo("Finn").length, 1, "a yes already given stays");
+});
+
+test("an owner who leaves marks only the asks it could still answer: one past its deadline stays no answer", () => {
+  const deadline = t0 + REQUEST_MINUTES * MINUTE_MS;
+  for (const [leftAt, state] of [[deadline - 1, "left"], [deadline, "no answer"]] as const) {
+    const chestBoard = board();
+    askOf(chestBoard, "Ayla", "Theo");
+    chestBoard.leave("Ayla", leftAt);
+    assert.equal(chestBoard.state("Ayla", "Theo", deadline), state);
+  }
 });
 
 test("an asker who leaves the brain has its asks and loans dropped, the others' stay", () => {
