@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import type { ActOutcome } from "../body.ts";
-import { MAX_TOOL_LOSSES } from "../building/tool-loss.ts";
+import { MAX_STEP_TOOL_LOSSES, MAX_TOOL_LOSSES } from "../building/tool-loss.ts";
 import { consumedBy, FULL_INVENTORY } from "../inventory-room.ts";
 import { NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
@@ -30,10 +30,33 @@ export function lostToolDetail(loss: ReturnType<typeof lostTools>[number]): stri
 /** A fight or a broken tool tier is survival as usual: a setback, not why a source or a station is refused. */
 export const SURVIVAL_SETBACKS: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST"];
 
-/** Stops a gathering once a tool class has been lost too often, including between a walk and its craft. */
+/**
+ * Stops a gathering once a tool class has been lost too often, including between a walk and its craft: `MAX_STEP_TOOL_LOSSES`
+ * in the step, or `MAX_TOOL_LOSSES` with no gain since the last of them (`countLosses`).
+ */
 export function wornOutTool(knowledge: Knowledge | undefined, remakes?: ReadonlyMap<string, number>): string | null {
-  const worn = [...(knowledge?.losses ?? [])].find(([, count]) => count >= MAX_TOOL_LOSSES);
+  const worn = [...(knowledge?.losses ?? [])].find(([toolClass, count]) => count >= MAX_STEP_TOOL_LOSSES || (knowledge?.dryLosses.get(toolClass) ?? 0) >= MAX_TOOL_LOSSES);
   return worn === undefined ? null : `the ${worn[0]} was lost ${worn[1]} times in this step${remakes === undefined ? "" : ` (remade ${remakes.get(worn[0]) ?? 0} times)`}`;
+}
+
+/**
+ * Counts the tool losses of one action into `knowledge`: per class in the step (`losses`, `lost` for the objective) and since
+ * the last gain (`dryLosses`). A collect names the block its loss came on (`lostOn`); a gain on such a block restarts that
+ * class's dry count, the loss of the same action counted after it. A navigation loss names no block, so it counts dry.
+ */
+function countLosses(knowledge: Knowledge, tool: string, input: Record<string, unknown>, result: ActOutcome["result"]): void {
+  const losses = lostTools(result);
+  const block = tool === "collect_block" ? String(input.block_name) : null;
+  if (block !== null) for (const loss of losses) knowledge.lostOn.set(loss.class, new Set([...(knowledge.lostOn.get(loss.class) ?? []), block]));
+  if (block !== null && blocksBroken(result) > 0) {
+    for (const [toolClass, blocks] of knowledge.lostOn) if (blocks.has(block)) knowledge.dryLosses.delete(toolClass);
+  }
+  for (const loss of losses) {
+    knowledge.lost.add(loss.class);
+    knowledge.lostItems.set(loss.class, loss.item);
+    knowledge.losses.set(loss.class, (knowledge.losses.get(loss.class) ?? 0) + 1);
+    knowledge.dryLosses.set(loss.class, (knowledge.dryLosses.get(loss.class) ?? 0) + 1);
+  }
 }
 
 /** Learn only schema-valid seals, keeping a reflex interruption from spending the tool-backed retry. */
@@ -74,11 +97,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   const retrying = seal !== undefined && seal.tools.some((item) => carried(inventory, item) > 0);
   let outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
   if (tool === "collect_block") context.onCollectEvidence?.(outcome.result);
-  for (const loss of lostTools(outcome.result)) {
-    knowledge?.lost.add(loss.class);
-    knowledge?.lostItems.set(loss.class, loss.item);
-    knowledge?.losses.set(loss.class, (knowledge.losses.get(loss.class) ?? 0) + 1);
-  }
+  if (knowledge !== undefined) countLosses(knowledge, tool, input, outcome.result);
   // A succeeded action answers even when a stop came with it: its goal is met, the stop is read by the round (plan 2026-12-20-goal-met-reads-done Task 6b).
   if (context.signal.aborted && outcome.status !== "succeeded") return { status: "stopped" };
   const sealedBlock = tool === "collect_block" ? recordSeal(knowledge, String(input.block_name), outcome, retrying) : undefined;

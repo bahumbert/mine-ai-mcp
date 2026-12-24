@@ -51,29 +51,33 @@ function replacementRuntime(): FakeRuntime {
   return runtime;
 }
 
-/** A loss can stop a collect partial; bind its receipt to that invocation before the shared fake returns it. */
-function loseTool(runtime: FakeRuntime, item = "wooden_pickaxe", kind = "pickaxe", drop = "cobblestone", remaining: string | null = null): void {
+/**
+ * A loss can stop a collect partial; bind its receipt to that invocation before the shared fake returns it. `broken` matching
+ * blocks are broken before the tool goes (a gain of the drop each; 0: the tool breaks on the first block).
+ */
+function loseTool(runtime: FakeRuntime, item = "wooden_pickaxe", kind = "pickaxe", drop = "cobblestone", remaining: string | null = null, broken = 1): void {
   const error = `[TOOL_TIER_LOST] ${item} was lost; family: ${kind}.`;
-  const result = { status: "partial", error, collected: {
-    requested: 2, gained: 1, gainedByItem: { [drop]: 1 }, blocksBroken: 1, lostDrops: 0,
-    brokenAt: [{ ...TUNNEL, distanceFromStart: 47.3 }], toolLost: { item, class: kind, remaining },
+  const status = broken > 0 ? "partial" : "failed"; // collect-block.ts `status`: a gain makes it partial, none failed
+  const result = { status, error, collected: {
+    requested: 2, gained: broken, gainedByItem: broken > 0 ? { [drop]: broken } : {}, blocksBroken: broken, lostDrops: 0,
+    brokenAt: Array.from({ length: broken }, () => ({ ...TUNNEL, distanceFromStart: 47.3 })), toolLost: { item, class: kind, remaining },
   } };
   collectBlockResultSchema.parse(result);
   runtime.failNext.collect_block = {
-    status: "partial", error, result,
+    status, error, result,
     effect: () => {
       const call = runtime.submitted.at(-1)!;
       assert.equal(call.tool, "collect_block");
       result.collected.requested = Number(call.input.count);
       const start = runtime.snapshot.position;
-      result.collected.brokenAt[0]!.distanceFromStart = Math.round(Math.hypot(TUNNEL.x + 0.5 - start.x, TUNNEL.y + 0.5 - start.y, TUNNEL.z + 0.5 - start.z) * 10) / 10;
+      for (const at of result.collected.brokenAt) at.distanceFromStart = Math.round(Math.hypot(TUNNEL.x + 0.5 - start.x, TUNNEL.y + 0.5 - start.y, TUNNEL.z + 0.5 - start.z) * 10) / 10;
       collectBlockResultSchema.parse(result);
       const before = runtime.snapshot.inventory.find(({ name }) => name === drop)?.count ?? 0;
-      runtime.addItem(item, -1); runtime.addItem(drop, 1);
+      runtime.addItem(item, -1); if (broken > 0) runtime.addItem(drop, broken);
       runtime.snapshot = { ...runtime.snapshot, position: TUNNEL };
-      assert.equal(runtime.snapshot.inventory.find(({ name }) => name === drop)?.count, before + result.collected.gained);
+      assert.equal(runtime.snapshot.inventory.find(({ name }) => name === drop)?.count ?? 0, before + result.collected.gained);
       assert.equal(result.collected.blocksBroken, result.collected.brokenAt.length);
-      assert.equal(result.collected.gainedByItem[drop], 1);
+      assert.equal(result.collected.gainedByItem[drop] ?? 0, broken);
     },
   };
 }
@@ -397,7 +401,8 @@ for (const skipped of [false, true]) test(`an inherited class uses its first rea
   assert.deepEqual([...context.toolsLost ?? []], skipped ? ["axe"] : []);
 });
 
-test("the third loss on the final gravel collect makes no third replacement", async () => {
+// A loss after a gain restarts the count of its class (gather-action.ts `countLosses`): each loss here follows a gravel gain.
+test("the third loss on the final gravel collect, after a gravel gain each time, makes a third replacement", async () => {
   const runtime = replacementRuntime();
   runtime.addItem("wooden_pickaxe", -1); runtime.addItem("stone_pickaxe", 1);
   runtime.addItem("cobblestone", 9); runtime.addItem("stick", 4);
@@ -405,10 +410,24 @@ test("the third loss on the final gravel collect makes no third replacement", as
   runtime.succeedEffects.craft_item = () => { remade += 1; loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel"); };
   loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel");
   const context = gathering(runtime);
+  const result = await gatherMaterials(context, [{ item: "gravel", count: 3 }], "gravel", HOME);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(remade, 3, "the third loss was remade, not stopped");
+  await nextEquip(context);
+});
+
+test("the third loss on the final gravel collect with nothing gained in between makes no third replacement", async () => {
+  const runtime = replacementRuntime();
+  runtime.addItem("wooden_pickaxe", -1); runtime.addItem("stone_pickaxe", 1);
+  runtime.addItem("cobblestone", 9); runtime.addItem("stick", 4);
+  let remade = 0;
+  runtime.succeedEffects.craft_item = () => { remade += 1; loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel", null, 0); };
+  loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel", null, 0);
+  const context = gathering(runtime);
   const detail = failedDetail(await gatherMaterials(context, [{ item: "gravel", count: 3 }], "gravel", HOME));
   assert.match(detail, /pickaxe was lost 3 times.*remade 2 times/u);
   assert.equal(remade, 2);
-  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count, 3);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count ?? 0, 0);
   await nextEquip(context);
 });
 

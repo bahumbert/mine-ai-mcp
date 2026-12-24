@@ -1020,9 +1020,14 @@ const BOAT_ASKS = async (wood: string, tags: Record<string, readonly string[]>) 
 
 /** A pickaxe breaking after `stone` blocks; `then` is what the next collect does (another loss, or nothing: it succeeds). */
 function pickaxeLost(runtime: FakeRuntime, stone: number, then?: () => void) {
+  const brokenAt = Array.from({ length: stone }, (_, index) => ({ x: 0, y: 64, z: index, distanceFromStart: index + 1 }));
+  const error = `[TOOL_TIER_LOST] wooden_pickaxe was lost; no pickaxe remains. Broke ${stone} matching blocks.`;
+  const status: "partial" | "failed" = stone > 0 ? "partial" : "failed";
+  const receipt = collectReceipt({ status, error, collected: { requested: 16, gained: stone, gainedByItem: { cobblestone: stone }, blocksBroken: stone, lostDrops: 0, brokenAt, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } } });
   return {
-    error: `[TOOL_TIER_LOST] wooden_pickaxe was lost; no pickaxe remains. Broke ${stone} matching blocks.`,
-    result: { collected: { requested: 16, gained: stone, gainedByItem: { cobblestone: stone }, blocksBroken: stone, brokenAt: [], toolLost: { item: "wooden_pickaxe", class: "pickaxe" } } },
+    status,
+    error,
+    result: receipt,
     effect: () => {
       runtime.addItem("cobblestone", stone);
       runtime.addItem("wooden_pickaxe", -1);
@@ -2412,7 +2417,7 @@ test("an unreadable hunt assessment preserves the failure and honors cancellatio
   }
 });
 
-test("a pickaxe lost twice in one get_items is remade twice and the collect goes on; the third loss stops with the reason", async () => {
+test("a pickaxe lost twice in one get_items is remade twice and the collect goes on; six losses each after a gain stop at the sixth, and three with nothing gained stop at the third", async () => {
   const twice = new FakeRuntime();
   twice.recipes = HOUSE_RECIPES;
   twice.simulateInventory = true;
@@ -2422,12 +2427,28 @@ test("a pickaxe lost twice in one get_items is remade twice and the collect goes
   assert.equal(done.status, "done", JSON.stringify(done));
   assert.deepEqual(twice.submitted.map(describeCall), ["collect stone", "craft wooden_pickaxe at table", "collect stone", "craft wooden_pickaxe at table", "collect stone"]);
 
+  // Each loss that broke blocks first is a gain since the last loss: the count restarts (gather-action.ts `countLosses`), and
+  // only the step cap of six ends the step. The sixth loss stops it and is not remade; the next get_items starts from zero.
+  const gained = new FakeRuntime();
+  gained.recipes = HOUSE_RECIPES;
+  gained.simulateInventory = true;
+  gained.snapshot = { ...gained.snapshot, inventory: [{ name: "oak_log", count: 20 }, { name: "crafting_table", count: 1 }, { name: "wooden_pickaxe", count: 1 }] };
+  const lose = (left: number): void => { gained.failNext.collect_block = pickaxeLost(gained, 2, left > 1 ? () => lose(left - 1) : undefined); };
+  lose(6);
+  const context = contextFor(gained);
+  const stopped6 = await runStep({ skill: "get_items", items: [{ item: "cobblestone", count: 16 }] }, context);
+  assert.equal(stopped6.status, "failed", JSON.stringify(stopped6));
+  assert.match(stopped6.status === "failed" ? stopped6.detail : "", /pickaxe was lost 6 times in this step \(remade 5 times\)/u);
+  assert.equal(gained.submitted.filter((call) => call.tool === "craft_item").length, 5, "remade five times, not after the sixth loss");
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "cobblestone", count: 16 }] }, context)).status, "done", "a new get_items starts from zero");
+
+  // Nothing broken before any of the three losses: the third stops the fetch, as before, and no remake follows it.
   const thrice = new FakeRuntime();
   thrice.recipes = HOUSE_RECIPES;
   thrice.simulateInventory = true;
   thrice.snapshot = { ...thrice.snapshot, inventory: [{ name: "oak_log", count: 20 }, { name: "crafting_table", count: 1 }, { name: "wooden_pickaxe", count: 1 }] };
-  thrice.failNext.collect_block = pickaxeLost(thrice, 2, () => {
-    thrice.failNext.collect_block = pickaxeLost(thrice, 2, () => { thrice.failNext.collect_block = pickaxeLost(thrice, 2); });
+  thrice.failNext.collect_block = pickaxeLost(thrice, 0, () => {
+    thrice.failNext.collect_block = pickaxeLost(thrice, 0, () => { thrice.failNext.collect_block = pickaxeLost(thrice, 0); });
   });
   const stopped = await runStep({ skill: "get_items", items: [{ item: "cobblestone", count: 16 }] }, contextFor(thrice));
   assert.equal(stopped.status, "failed");

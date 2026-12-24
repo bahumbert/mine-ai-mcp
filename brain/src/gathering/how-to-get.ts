@@ -33,8 +33,12 @@ export interface Knowledge {
   readonly lost: Set<string>;
   /** Latest observed broken item per pending class; inherited objective losses have no invented item. */
   readonly lostItems: Map<string, string>;
-  /** Per tool class, how many times its tool broke in this gathering (a tool that keeps dying ends the step). */
+  /** Per tool class, how many times its tool broke in this gathering (a class at `MAX_STEP_TOOL_LOSSES` ends the step). */
   readonly losses: Map<string, number>;
+  /** Per tool class, the losses since the last gain: a block its loss came on was broken again (a class at `MAX_TOOL_LOSSES` ends the step). */
+  readonly dryLosses: Map<string, number>;
+  /** Per tool class, the blocks whose collect lost its tool in this gathering: a gain on one of them restarts the class's `dryLosses`. */
+  readonly lostOn: Map<string, Set<string>>;
   /** Per gathered item, the block collect_block breaks for it (game data: cobblestone from stone); null when none drops it. */
   readonly source: Map<string, string | null>;
   /** Per item, the mob hunted for it (game data: white wool from sheep), passive ones first; null when none drops it. */
@@ -88,7 +92,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), refusedItems: new Set(), cropOnly: new Set(), woods: null, rare: new Map(), refusedFurnaces: new Set(), refusedTables: new Set() };
+  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), dryLosses: new Map(), lostOn: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), refusedItems: new Set(), cropOnly: new Set(), woods: null, rare: new Map(), refusedFurnaces: new Set(), refusedTables: new Set() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */
