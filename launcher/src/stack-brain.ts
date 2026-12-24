@@ -1,10 +1,8 @@
 // The one brain process of the launcher's bots (spec 2026-12-23 D1-D4): it is started on the first add, takes a bot in or
 // out by a line on its stdin, and answers each command by a line on its stdout (`brain/src/roster-protocol.ts`).
-import { join } from "node:path";
 import { parseRosterEvent, rosterCommandLine, type RosterCommand, type RosterEvent } from "../../brain/src/roster-protocol.ts";
 import { appEntry } from "./paths.ts";
-import { writeOtherAgents } from "./stack-bots.ts";
-import { isStopRequested, logFile, waitUntilReady, type RunningBot, type StackState } from "./stack-state.ts";
+import { isStopRequested, logFile, otherAgentsFile, waitUntilReady, writeOtherAgents, type RunningBot, type StackState } from "./stack-state.ts";
 import type { Child } from "./processes.ts";
 
 /** How long a `remove` may wait for its answer before the launcher goes on (the bot is forgotten either way). */
@@ -27,9 +25,9 @@ export interface BrainProcess {
 
 type Command = { readonly cmd: "add"; readonly id: string; readonly persona: string; readonly url: string } | { readonly cmd: "remove"; readonly id: string };
 
-const otherAgentsFile = (state: StackState): string => join(state.root, "run", "other-agents.json");
 const brainLog = (state: StackState): string => logFile(state, "brain");
-const stoppedWhileStarting = (bot: RunningBot): string => `${bot.username} was stopped while it was starting.`;
+/** The line for a bot whose start a stop overtook (the stack's and the bot's own stop say the same). */
+export const stoppedWhileStarting = (bot: RunningBot): string => `${bot.username} was stopped while it was starting.`;
 
 /** The manifest's `brainEnv` plus the model endpoint from the settings: the brain's only configuration besides flags. */
 export function brainEnvironment(state: StackState): Record<string, string> {
@@ -88,7 +86,7 @@ function takeEvent(state: StackState, brain: BrainProcess, event: RosterEvent): 
   if (event.event === "removed" || event.event === "stopped") brain.held.delete(event.id);
 }
 
-/** A character whose run ended by itself: its bot is ended and said so, and the brain gets its `remove`. */
+/** A character whose run ended by itself: its bot is ended and said so, the brain gets its `remove`, and an idle brain stops. */
 function stoppedByBrain(state: StackState, brain: BrainProcess, id: string, error: string): void {
   brain.held.delete(id);
   const bot = state.bots.get(id);
@@ -97,6 +95,7 @@ function stoppedByBrain(state: StackState, brain: BrainProcess, id: string, erro
   writeOtherAgents(state);
   state.deps.say(`The brain stopped playing ${bot.username} (${error}). See ${brainLog(state)}. Start it again with: mine-ai bot start ${bot.id}`);
   sendCommand(brain, { cmd: "remove", id });
+  void stopIdleBrainOrSay(state);
 }
 
 /** Writes one command with the next seq for its id and returns that seq; the id's older answers stop counting. */
@@ -116,7 +115,8 @@ function sendCommand(brain: BrainProcess, command: Command): number {
 export async function addToBrain(state: StackState, bot: RunningBot): Promise<string | null> {
   // A failed stop does not block the next start: the caller of the stop gets its rejection.
   await state.brainEnding.catch(() => undefined);
-  if (isStopRequested(state)) return stoppedWhileStarting(bot);
+  // A stop of the stack or of this bot may have come during that wait: then no add is written, as nothing would take it out.
+  if (isStopRequested(state) || state.bots.get(bot.id) !== bot || bot.status === "stopping" || bot.status === "ended") return stoppedWhileStarting(bot);
   if (bot.personaPath === undefined) return `The brain could not take in ${bot.username}: its persona file is not known.`;
   const brain = state.brain ?? startBrain(state);
   const seq = sendCommand(brain, { cmd: "add", id: bot.id, persona: bot.personaPath, url: `http://127.0.0.1:${bot.hostPort}/mcp` });
@@ -158,6 +158,17 @@ export async function removeFromBrain(state: StackState, bot: RunningBot): Promi
 }
 
 /**
+ * Writes the bot's `remove` and goes on at once, for a host that ended by itself (nothing to wait for; the brain's
+ * answer, if any, is for a seq that no longer counts). With no brain running, nothing is written.
+ */
+export function dropFromBrain(state: StackState, bot: RunningBot): void {
+  const brain = state.brain;
+  if (brain === null) return;
+  sendCommand(brain, { cmd: "remove", id: bot.id });
+  brain.held.delete(bot.id);
+}
+
+/**
  * Ends the brain at once, as each brain is killed today (spec D2: the world is saved as quickly as before): `state.brain` is
  * cleared first, so nothing it prints after this counts, and the child is killed. `state.brainEnding` is the stop, which the
  * next start waits for. Returns that promise.
@@ -170,8 +181,25 @@ export function stopBrain(state: StackState): Promise<unknown> {
   return state.brainEnding;
 }
 
-/** Stops the brain once no bot of the stack is starting or running; otherwise it keeps playing them. */
+/**
+ * Stops the brain once no bot of the stack is left: a bot that is starting, running or stopping (its `remove` may still be
+ * waiting for the talk to be saved) keeps it. A stop forgets its bot before it asks, so the last bot's stop still stops it.
+ */
 export function stopIdleBrain(state: StackState): Promise<unknown> {
-  const busy = [...state.bots.values()].some((bot) => bot.status === "starting" || bot.status === "running");
+  const busy = [...state.bots.values()].some((bot) => bot.status !== "ended");
   return busy ? Promise.resolve() : stopBrain(state);
+}
+
+/** Says a brain that did not stop cleanly on its own line; the caller goes on either way. */
+export function sayBrainStopFailed(state: StackState, error: unknown): void {
+  state.deps.say(`The brain did not stop cleanly (${(error as Error).message}). See ${brainLog(state)}.`);
+}
+
+/** `stopIdleBrain` that never rejects: a failed stop is said (`sayBrainStopFailed`) and the caller goes on. */
+export async function stopIdleBrainOrSay(state: StackState): Promise<void> {
+  try {
+    await stopIdleBrain(state);
+  } catch (error) {
+    sayBrainStopFailed(state, error);
+  }
 }

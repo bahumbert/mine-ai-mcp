@@ -6,7 +6,7 @@ import test from "node:test";
 import { ollamaServeEnv } from "./install/ollama-serve.ts";
 import { saveInstallState } from "./install/state.ts";
 import type { Settings } from "./settings.ts";
-import { writeOtherAgents } from "./stack-bots.ts";
+import { writeOtherAgents } from "./stack-state.ts";
 import { hostHealth, json, stackFixture, startedFixture, type StackFixture } from "./stack-test-support.ts";
 import { bringUpStack, createStack, describeStack, realStackDeps, startBot, startStack, stopBot, stopStack } from "./stack.ts";
 
@@ -15,11 +15,11 @@ const otherAgents = (fixture: StackFixture): string[] => (JSON.parse(readFileSyn
 
 const argValues = (args: readonly string[], flag: string): string[] => args.flatMap((arg, i) => (args[i - 1] === flag ? [arg] : []));
 
-test("starts Ollama, warms the model, starts the server, then host and brain of each bot, in that order", async () => {
+test("starts Ollama, warms the model, starts the server, then the host of each bot and the one brain, in that order", async () => {
   const { fixture } = await startedFixture();
   assert.deepEqual(
     fixture.events.filter((event, i, all) => event !== all[i - 1]),
-    ["fetch GET /api/version", "spawn ollama", "fetch GET /api/version", "fetch POST /api/generate", "spawn server", "start chat commands", "spawn host-ayla", "fetch GET /health", "spawn brain-ayla"],
+    ["fetch GET /api/version", "spawn ollama", "fetch GET /api/version", "fetch POST /api/generate", "spawn server", "start chat commands", "spawn host-ayla", "fetch GET /health", "spawn brain"],
   );
   const warm = fixture.network.requests.find((request) => request.url.endsWith("/api/generate"))!;
   assert.deepEqual(JSON.parse(warm.body), { model: fixture.manifest.ollama.model, prompt: "", stream: false });
@@ -145,13 +145,13 @@ test("a paper server is ready on Paper's own Done line", async () => {
   assert.deepEqual(state.serverTarget, { host: "127.0.0.1", port: 25_565 });
 });
 
-test("a brain is spawned only after the health of its own host answers", async () => {
+test("the brain is spawned only after the health of the first bot's host answers", async () => {
   const fixture = stackFixture();
   hostHealth(fixture, 25_575, 3);
   await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
   const health = fixture.events.map((event, i) => (event === "fetch GET /health" ? i : -1)).filter((i) => i >= 0);
   assert.equal(health.length, 4);
-  assert.ok(fixture.events.indexOf("spawn brain-ayla") > health[3]!);
+  assert.ok(fixture.events.indexOf("spawn brain") > health[3]!);
 });
 
 test("host argv carries the server, the version, the persona's username, a port of its own and the data root", async () => {
@@ -168,17 +168,18 @@ test("host argv carries the server, the version, the persona's username, a port 
   assert.equal(fixture.children.spawns.find((call) => call.name === "host-ayla")!.cmd, "C:/MineAI/bun.exe");
 });
 
-test("a brain gets the other-agents file and no --other-agent, and takes the manifest's env and slots", async () => {
+test("the one brain gets the other-agents file and no --other-agent or --agent, takes the manifest's env and slots, and each bot as an add", async () => {
   const { fixture } = await startedFixture((settings) => ({ ...settings, bots: ["ayla", "brea"] }));
-  const args = fixture.children.argsOf("brain-ayla");
+  const args = fixture.children.argsOf("brain");
   const file = join(fixture.root, "run", "other-agents.json");
   assert.deepEqual(argValues(args, "--other-agents-file"), [file]);
-  assert.deepEqual(argValues(fixture.children.argsOf("brain-brea"), "--other-agents-file"), [file]);
   assert.deepEqual(argValues(args, "--other-agent"), []);
+  assert.deepEqual(argValues(args, "--agent"), []);
   assert.deepEqual(argValues(args, "--model-slots"), [String(fixture.manifest.brainModelSlots)]);
-  const agent = argValues(args, "--agent")[0]!;
-  assert.ok(agent.replaceAll("\\", "/").includes("personas/ayla.json=http://127.0.0.1:25575/mcp"));
-  const env = fixture.children.optionsOf("brain-ayla").env;
+  const adds = fixture.children.brainCommands().filter((command) => command.cmd === "add");
+  assert.deepEqual(adds.map((add) => [add.id, add.url]), [["ayla", "http://127.0.0.1:25575/mcp"], ["brea", "http://127.0.0.1:25576/mcp"]]);
+  assert.ok(adds.every((add) => add.cmd === "add" && add.persona.replaceAll("\\", "/").endsWith("personas/" + add.id + ".json")));
+  const env = fixture.children.optionsOf("brain").env;
   for (const [key, value] of Object.entries(fixture.manifest.brainEnv)) assert.equal(env[key], value);
   assert.equal(env.MINE_AI_LLM_BASE_URL, `${fixture.ollamaUrl}/v1`);
   assert.equal(env.MINE_AI_LLM_MODEL, fixture.settings.llm.model);
@@ -201,7 +202,7 @@ for (const [label, server] of [
 
 test("a remote endpoint gives the brain its URL, key and model, and Ollama is never started", async () => {
   const { fixture } = await startedFixture((settings) => ({ ...settings, llm: { kind: "remote", baseUrl: "https://api.example.test/v1", apiKey: "sk-1", model: "big-model" } }));
-  const env = fixture.children.optionsOf("brain-ayla").env;
+  const env = fixture.children.optionsOf("brain").env;
   assert.equal(env.MINE_AI_LLM_BASE_URL, "https://api.example.test/v1");
   assert.equal(env.MINE_AI_LLM_API_KEY, "sk-1");
   assert.equal(env.MINE_AI_LLM_MODEL, "big-model");
@@ -265,8 +266,8 @@ test("a host that never turns healthy is stopped and reported, and the other bot
   hostHealth(fixture, 25_575, Math.ceil(fixture.manifest.waits.hostHealthMs / 500));
   const state = await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
   assert.ok(fixture.events.includes("stop host-ayla"));
-  assert.ok(!fixture.events.includes("spawn brain-ayla"));
-  assert.ok(fixture.events.includes("spawn brain-brea"));
+  assert.equal(fixture.events.filter((event) => event === "spawn brain").length, 1, "one brain, started for Brea");
+  assert.deepEqual(fixture.children.brainCommands().map((command) => command.id), ["brea"], "Ayla's host never answered: the brain never hears of her");
   assert.ok(fixture.said.some((line) => line.includes("Ayla") && line.includes("host-ayla.log")));
   assert.deepEqual([...state.bots.keys()], ["brea"]);
   assert.ok(fixture.clock.time >= fixture.manifest.waits.hostHealthMs, "the wait ran to its limit before giving up");
@@ -337,14 +338,17 @@ test("an Ollama already answering on our port is used as it is and never stopped
   assert.deepEqual(fixture.killed, []);
 });
 
-test("stopStack ends the brains, the hosts, then the server by its stop line, unloads the model, then ends Ollama", async () => {
+test("stopStack ends the one brain, the hosts, then the server by its stop line, unloads the model, then ends Ollama; a brain that answers nothing passes no time", async () => {
   const { fixture, state } = await startedFixture((settings) => ({ ...settings, bots: ["ayla", "brea"] }));
+  fixture.children.brain = () => {};
+  const before = fixture.clock.time;
   fixture.events.length = 0;
   await stopStack(state, "test");
   assert.deepEqual(
     fixture.events.filter((event) => event.startsWith("stop") || event.includes("/api/generate")),
-    ["stop chat commands", "stop brain-ayla", "stop host-ayla", "stop brain-brea", "stop host-brea", "stop server", "fetch POST /api/generate", "stop ollama"],
+    ["stop chat commands", "stop brain", "stop host-ayla", "stop host-brea", "stop server", "fetch POST /api/generate", "stop ollama"],
   );
+  assert.equal(fixture.clock.time, before, "no time passed on the fake clock");
   assert.equal(fixture.children.stdinText.get("server"), "stop\n");
   assert.equal(fixture.children.stopOptions.get("server")!.timeoutMs, fixture.manifest.waits.serverStopMs);
   const unload = fixture.network.requests.filter((request) => request.url.endsWith("/api/generate")).at(-1)!;
@@ -418,7 +422,9 @@ test("startBot while running: host port skips the control port and the running h
   const outcome = await startBot(state, "brea");
   assert.deepEqual(outcome, { ok: true, message: "Brea is running (host port 25577)." });
   assert.deepEqual(argValues(fixture.children.argsOf("host-brea"), "--listen-port"), ["25577"]);
-  assert.deepEqual(argValues(fixture.children.argsOf("brain-brea"), "--other-agents-file"), [join(fixture.root, "run", "other-agents.json")]);
+  assert.deepEqual(argValues(fixture.children.argsOf("brain"), "--other-agents-file"), [join(fixture.root, "run", "other-agents.json")]);
+  assert.equal(fixture.events.filter((event) => event === "spawn brain").length, 1, "the brain already runs: Brea is added to it, no second brain");
+  assert.deepEqual(fixture.children.brainCommands().map((command) => [command.cmd, command.id]), [["add", "ayla"], ["add", "brea"]]);
   assert.deepEqual(otherAgents(fixture), ["Ayla", "Brea"]);
 });
 
@@ -445,24 +451,17 @@ for (const [label, id] of [
   });
 }
 
-test("stopBot ends the brain then the host and frees the bot; a bot that does not run is no error", async () => {
+test("a bot's host that ends by itself is reported, the bot is marked ended and taken out of the brain", async () => {
   const { fixture, state } = await startedFixture();
-  fixture.events.length = 0;
-  assert.deepEqual(await stopBot(state, "ayla"), { ok: true, message: "Ayla stopped." });
-  assert.deepEqual(fixture.events, ["stop brain-ayla", "stop host-ayla"]);
-  assert.equal(state.bots.size, 0);
-  const again = await stopBot(state, "ayla");
-  assert.equal(again.ok, false);
-  assert.equal(!again.ok && again.reason, "not-running");
-});
-
-test("a bot's brain that ends by itself is reported and the bot is marked ended", async () => {
-  const { fixture, state } = await startedFixture();
-  fixture.children.crash("brain-ayla", 1);
-  await Promise.resolve();
-  await Promise.resolve();
+  fixture.children.crash("host-ayla", 1);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(state.bots.get("ayla")!.status, "ended");
-  assert.ok(fixture.said.some((line) => line.includes("Ayla") && line.includes("brain") && line.includes("code 1")));
+  assert.equal(fixture.children.brainCommands().at(-1)!.cmd, "remove", "the remove is written without waiting for the brain's answer");
+  assert.ok(fixture.said.some((line) => line.includes("Ayla") && line.includes("host") && line.includes("code 1")));
+  // The one bot out of the brain stops it (its idle brain), and a start again spawns a new brain that takes it in.
+  assert.ok(fixture.events.includes("stop brain"));
+  assert.equal((await startBot(state, "ayla")).ok, true);
+  assert.equal(fixture.children.spawns.filter((call) => call.name === "brain").length, 2);
 });
 
 test("describeStack gives the join address, the settings path and each bot", async () => {
@@ -536,36 +535,19 @@ test("a stop asked while a host is still starting ends the start at once and lea
   await bringUpStack(state);
   await stopping;
   assert.equal(describeStack(state).phase, "stopped");
-  assert.ok(!fixture.events.includes("spawn brain-ayla"));
+  assert.ok(!fixture.events.includes("spawn brain"));
   assert.ok(fixture.events.includes("stop host-ayla"));
   assert.ok(fixture.events.includes("stop server"));
   assert.ok(fixture.events.includes("stop ollama"));
   assert.ok(fixture.clock.time < fixture.manifest.waits.hostHealthMs);
 });
 
-test("other-agents.json lists starting and running bots: it is written before each brain spawn and holds the bot being started", async () => {
-  const fixture = stackFixture((settings) => ({ ...settings, bots: ["ayla", "brea"] }));
-  hostHealth(fixture, 25_575);
-  hostHealth(fixture, 25_576);
-  const seen = new Map<string, string[]>();
-  const spawn = fixture.children.spawn.bind(fixture.children);
-  fixture.children.spawn = (name, ...rest) => {
-    if (name.startsWith("brain-")) seen.set(name, otherAgents(fixture));
-    return spawn(name, ...rest);
-  };
-  const state = await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
-  assert.deepEqual(seen.get("brain-ayla"), ["Ayla"]);
-  assert.deepEqual(seen.get("brain-brea"), ["Ayla", "Brea"]);
-  assert.deepEqual(otherAgents(fixture), ["Ayla", "Brea"]);
-  assert.equal(state.listenerJoined, null);
-});
-
-test("a stopping bot is still listed while its processes end, and a stopped bot leaves the file", async () => {
+test("a stopping bot is still listed while its host ends, and a stopped bot leaves the file", async () => {
   const { fixture, state } = await startedFixture((settings) => ({ ...settings, bots: ["ayla", "brea"] }));
   const seen: string[][] = [];
   const stop = fixture.children.stop.bind(fixture.children);
   fixture.children.stop = (name, options) => {
-    if (name === "brain-ayla") seen.push(otherAgents(fixture));
+    if (name === "host-ayla") seen.push(otherAgents(fixture));
     return stop(name, options);
   };
   await stopBot(state, "ayla");
@@ -578,9 +560,8 @@ test("a bot that ends by itself and a bot whose host never turned healthy are no
   hostHealth(fixture, 25_575);
   hostHealth(fixture, 25_576);
   const state = await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
-  fixture.children.crash("brain-ayla", 1);
-  await Promise.resolve();
-  await Promise.resolve();
+  fixture.children.crash("host-ayla", 1);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(state.bots.get("ayla")!.status, "ended");
   assert.deepEqual(otherAgents(fixture), ["Brea"]);
   const failing = stackFixture();
@@ -657,7 +638,7 @@ test("a list that cannot be written is said to the player with its path and neve
   assert.ok(fixture.said.some((line) => line.includes("other-agents.json") && line.includes("may answer")));
 });
 
-test("an unwritable list is said once per failed state, says brains started since have no list, and a later success re-arms the line", async () => {
+test("an unwritable list is said once per failed state, names the chat command listener, and a later success re-arms the line", async () => {
   const fixture = stackFixture((settings) => ({ ...settings, bots: ["ayla", "brea"] }));
   hostHealth(fixture, 25_575);
   hostHealth(fixture, 25_576);
@@ -665,7 +646,7 @@ test("an unwritable list is said once per failed state, says brains started sinc
   const state = await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
   const lines = () => fixture.said.filter((line) => line.includes("other-agents.json"));
   assert.equal(lines().length, 1, "one line, not one per status change");
-  assert.match(lines()[0]!, /answer each other/u);
+  assert.match(lines()[0]!, /If the chat command listener \(MineAI\) is on the server, a bot may answer it as if it were a player\./u);
   assert.match(lines()[0]!, /Delete or fix .*run, then stop and start the bots/u);
   rmSync(join(fixture.root, "run"));
   writeOtherAgents(state);

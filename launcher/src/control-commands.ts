@@ -38,7 +38,7 @@ export function realControlCommandDeps(root: string): ControlCommandDeps {
 
 const controlUrl = (launcher: LauncherLock, path: string): string => `http://127.0.0.1:${launcher.controlPort}${path}`;
 
-/** A bot start waits for its host's health (the manifest allows it `hostHealthMs`), so only the short requests have a timeout. */
+/** A bot start waits for its host's health and then for the brain to take it in (the manifest allows them `hostHealthMs` and `brainAddMs`), so only the short requests have a timeout. */
 async function post(launcher: LauncherLock, path: string, deps: ControlCommandDeps, timeoutMs?: number): Promise<{ ok: boolean; message: string }> {
   const response = await deps.fetch(controlUrl(launcher, path), { method: "POST", headers: { [CONTROL_HEADER]: "1" }, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) });
   return (await response.json()) as { ok: boolean; message: string };

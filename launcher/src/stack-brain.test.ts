@@ -17,6 +17,8 @@ const BOTS: readonly [string, string][] = [
   ["dan", "Dan"],
 ];
 const brainLog = (state: StackState): string => logFile(state, "brain");
+// Read through a function: an assert on `state.brain` narrows it for the rest of a test, so a later read reports `never`.
+const brainHolds = (state: StackState, id: string): boolean | undefined => state.brain?.held.has(id);
 
 function startState(fixture: StackFixture): StackState {
   return createStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps as StackDeps);
@@ -192,22 +194,17 @@ test("a stop asked while an add waits gives the stopped line with no remove; no 
   assert.equal(fixture.children.brainCommands().length, commandsBefore, "no add is written for a bot with no persona file");
 });
 
-test("a stopped character: its bot ends with one line, and the brain gets remove for it", async () => {
-  const fixture = stackFixture();
-  const state = startState(fixture);
-  const bot = startingBot(state, 0);
-  let emitOf: ((event: { event: "stopped"; seq: number; id: string; error: string }) => void) | undefined;
-  fixture.children.brain = (command, emit) => {
-    emitOf = emit;
-    queueMicrotask(() => emit({ event: command.cmd === "add" ? "added" : "removed", seq: command.seq, id: command.id }));
-  };
-  assert.equal(await addToBrain(state, bot), null);
-  bot.status = "running";
-  emitOf!({ event: "stopped", seq: 1, id: "ayla", error: "model failed" });
-  assert.equal(bot.status, "ended");
-  assert.deepEqual(fixture.said, [`The brain stopped playing Ayla (model failed). See ${brainLog(state)}. Start it again with: mine-ai bot start ayla`]);
-  assert.deepEqual(fixture.children.brainCommands().at(-1), { cmd: "remove", seq: 2, id: "ayla" });
-});
+// What a stop or a host's end leaves is refused; a `running` bot is one a restarted brain takes in again.
+for (const [status, refused] of [["starting", false], ["running", false], ["stopping", true], ["ended", true]] as const) {
+  test(`an add of a ${status} bot ${refused ? "writes nothing" : "is written"}`, async () => {
+    const fixture = stackFixture();
+    const state = startState(fixture);
+    const bot = startingBot(state, 0);
+    bot.status = status;
+    assert.equal(await addToBrain(state, bot), refused ? "Ayla was stopped while it was starting." : null);
+    assert.equal(fixture.children.brainCommands().length, refused ? 0 : 1);
+  });
+}
 
 test("a bot stopped while its add waits: the add ends at once with its stopped line, not after brainAddMs", async () => {
   const fixture = stackFixture();
@@ -300,7 +297,7 @@ test("next action after a brain that ends during an add: the next add spawns a s
   assert.equal(state.brainExits.length, 1, "the crash is counted once");
 });
 
-test("next action after a bot ended by its stopped line: its remove is written, a start again is added and the brain holds it", async () => {
+test("next action after a bot ended by its stopped line, the last one running: its remove is written, the idle brain is stopped, and a start again spawns a brain that holds it", async () => {
   const fixture = stackFixture();
   const state = startState(fixture);
   const bot = startingBot(state, 0);
@@ -314,13 +311,35 @@ test("next action after a bot ended by its stopped line: its remove is written, 
   emitOf!({ event: "stopped", seq: 1, id: "ayla", error: "model failed" });
   assert.equal(bot.status, "ended");
   assert.deepEqual(fixture.children.brainCommands().at(-1), { cmd: "remove", seq: 2, id: "ayla" });
-  // The bot is started again: its add takes the next seq, the brain answers it and holds the bot.
+  assert.equal(state.brain, null, "no bot runs: the idle brain is stopped as after a remove");
+  assert.ok(fixture.events.includes("stop brain"));
+  // The bot is started again: a new brain is spawned, its seqs start again, and it holds the bot.
   bot.status = "starting";
   assert.equal(await addToBrain(state, bot), null);
-  assert.deepEqual(fixture.children.brainCommands().map((command) => [command.cmd, command.seq]), [["add", 1], ["remove", 2], ["add", 3]]);
-  assert.equal(state.brain?.held.has("ayla"), true, "the brain holds the bot again");
-  assert.equal(fixture.children.spawns.filter((spawn) => spawn.name === "brain").length, 1, "the same brain takes it in again");
-  assert.equal(fixture.said.length, 1, "only the stopped line was said");
+  assert.equal(fixture.children.spawns.filter((spawn) => spawn.name === "brain").length, 2, "the start spawns a new brain");
+  assert.deepEqual(fixture.children.brainCommands().slice(-1), [{ cmd: "add", seq: 1, id: "ayla", persona: bot.personaPath, url: `http://127.0.0.1:${bot.hostPort}/mcp` }]);
+  assert.equal(brainHolds(state, "ayla"), true, "the new brain holds the bot");
+  assert.deepEqual(fixture.said, [`The brain stopped playing Ayla (model failed). See ${brainLog(state)}. Start it again with: mine-ai bot start ayla`], "only the stopped line was said");
+});
+
+test("a stopped line of one of two running bots keeps the brain", async () => {
+  const fixture = stackFixture();
+  const state = startState(fixture);
+  const ayla = startingBot(state, 0);
+  const brea = startingBot(state, 1);
+  let emitOf: ((event: RosterEvent) => void) | undefined;
+  fixture.children.brain = (command, emit) => {
+    emitOf = emit;
+    queueMicrotask(() => emit({ event: command.cmd === "add" ? "added" : "removed", seq: command.seq, id: command.id }));
+  };
+  assert.equal(await addToBrain(state, ayla), null);
+  assert.equal(await addToBrain(state, brea), null);
+  ayla.status = "running";
+  brea.status = "running";
+  emitOf!({ event: "stopped", seq: 1, id: "ayla", error: "model failed" });
+  assert.equal(ayla.status, "ended");
+  assert.ok(state.brain !== null, "Brea still runs: the brain stays");
+  assert.ok(!fixture.events.includes("stop brain"));
 });
 
 test("next action after stopBrain while an add waits: the add ends inside its bound with the brain's exit, and the next start spawns a brain", async () => {
