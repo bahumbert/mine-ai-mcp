@@ -46,6 +46,8 @@ export const viewStatusSchema = z.object({
       foes: z.array(z.string()).optional(),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
+        /** The loaded dropped items, nearest first; unset from an older runtime. */
+        droppedItems: z.array(z.object({ name: z.string(), count: z.number(), distance: z.number() })).optional(),
         mobs: z.array(z.object({
           name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(),
           /** The group's observed age; unset from an older runtime. */

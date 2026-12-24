@@ -517,6 +517,7 @@ export class SituationDecisions implements SituationHost {
   /** No model call or old-life queued decision may survive a death, even before respawn is reported. */
   private observeLife(snapshot: BotSnapshot): void {
     this.latest = snapshot;
+    this.host.seen?.(snapshot);
     const id = snapshot.lastDeath?.observedAt;
     const died = snapshot.health <= 0 || (this.lifeSeen && id !== undefined && id !== this.deathId);
     this.lifeSeen = true;

@@ -175,10 +175,11 @@ export interface HeldWindow { readonly now: number; readonly ms: number }
 
 /**
  * What the partner handed over for a trade that ended with my side not given, less what I gave back: the payment I hold
- * (nothing for an open trade, a done one, one whose side is out, or - when `within` is given - one that ended before the window).
+ * (nothing for an open trade, a done one, one whose side is out, one I give nothing in - a gift is no debt - or, when
+ * `within` is given, one that ended before the window).
  */
 export function heldPayment(t: Trade, within?: HeldWindow): ItemCount[] {
-  if (isOpen(t) || t.state === "done" || t.gaveAt !== null) return [];
+  if (isOpen(t) || t.state === "done" || t.gaveAt !== null || t.give.length === 0) return [];
   if (within !== undefined && within.now - (t.endedAt ?? within.now) >= within.ms) return [];
   return t.received.map((r) => ({ item: r.item, count: r.count - (t.handedBack.find((h) => h.item === r.item)?.count ?? 0) })).filter((c) => c.count > 0);
 }

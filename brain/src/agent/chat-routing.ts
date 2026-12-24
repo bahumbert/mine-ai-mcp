@@ -274,6 +274,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
   for (;;) {
     try {
       const snapshot = await runtime.status();
+      host.relations?.trades.saw(snapshot);
       state.onlineNames = snapshot.players.map((player) => player.username);
       noteNoPosition(state.noPositionSince, snapshot.players, monotonicNow());
       const conversation = host.talks?.facts();

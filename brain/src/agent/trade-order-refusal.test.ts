@@ -578,52 +578,46 @@ function giftScene(t: Scope, o: { readonly goal?: string } = {}) {
   return { runtime, toss, looks, ...moodyAgent(t, runtime, 0, 0, { preferences: PREFS, ...(o.goal !== undefined && { goal: o.goal }) }) };
 }
 
-for (const [when, tossAfter, expectedLooks] of [["lying near", 0, 1], ["tossed 9 s after the reply", 9_000, 2]] as const) {
-  test(`a player's gift ${when} is picked up and scored with no further line, and no wait for them is taken on`, onClock(async (clock, t) => {
-    const { runtime, toss, looks, agent, chat, events } = giftScene(t);
-    if (tossAfter === 0) toss("cobblestone", 64);
-    chat.reply(gift("cobblestone", 64));
-    await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
-    if (tossAfter > 0) {
-      await clockUntil(clock, () => looks() === 1);
-      await clock.advance(tossAfter);
-      toss("cobblestone", 64);
-    }
-    await clockUntil(clock, () => giftTrades(runtime)[0]?.state === "done", 30_000);
-    assert.deepEqual(scoreRows(events), [["gift_received", 12]]);
-    assert.deepEqual(takenObjectives(events), Array.from({ length: expectedLooks }, () => pickUp("cobblestone", 64)));
-    assert.equal(looks(), expectedLooks);
-  }));
-}
+test("a player's gift tossed right after the reply is picked up and scored with no further line, and no wait for them is taken on", onClock(async (clock, t) => {
+  const { runtime, toss, looks, agent, chat, events } = giftScene(t);
+  chat.reply(gift("cobblestone", 64));
+  await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
+  assert.equal(looks(), 0, "nothing lies there yet");
+  toss("cobblestone", 64);
+  await clockUntil(clock, () => giftTrades(runtime)[0]?.state === "done", 30_000);
+  assert.deepEqual(scoreRows(events), [["gift_received", 12]]);
+  assert.deepEqual(takenObjectives(events), [pickUp("cobblestone", 64)]);
+  assert.equal(looks(), 1);
+}));
 
 test("10 dirt taken as a gift: no score, no cost and no order", onClock(async (clock, t) => {
   const { runtime, toss, agent, chat, events } = giftScene(t);
-  toss("dirt", 10);
   chat.reply(gift("dirt", 10, "act"));
   await agent.handle(say("Theo", "Ayla, a gift for you: 10 dirt"));
+  toss("dirt", 10);
   await clockUntil(clock, () => giftTrades(runtime)[0]?.state === "done");
   assert.deepEqual(scoreRows(events), []);
   assert.deepEqual(takenObjectives(events), [pickUp("dirt", 10)]);
 }));
 
 test("the same gift line twice makes one trade and takes no order", onClock(async (clock, t) => {
-  const { runtime, looks, agent, chat, events, logs } = giftScene(t);
+  const { runtime, agent, chat, events, logs } = giftScene(t);
   chat.reply(gift("cobblestone", 64), gift("cobblestone", 64, "act"));
   await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
-  await clockUntil(clock, () => looks() === 1);
+  await clockUntil(clock, () => giftTrades(runtime).length === 1);
   await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
-  await clockUntil(clock, () => looks() === 2);
+  await clock.advance(10_000);
   assert.deepEqual(giftTrades(runtime).map((trade) => trade.state), ["agreed"]);
   assert.deepEqual(takenObjectives(events).filter((objective) => !objective.startsWith("own: ")), []);
   assert.ok(!logs.some((line) => line.includes("trade refused")), logs.join("\n"));
 }));
 
 test("a gift said again just before its goods are in takes no order, though the trade is done when the model answers", onClock(async (clock, t) => {
-  const { runtime, toss, looks, agent, chat, events, logs } = giftScene(t);
+  const { runtime, toss, agent, chat, events, logs } = giftScene(t);
   // The second reply reads the line as work of hers too: only the gift's own trade keeps it from being an order.
   chat.reply(gift("cobblestone", 64), { ...gift("cobblestone", 64, "act"), work: "mining" });
   await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
-  await clockUntil(clock, () => looks() === 1);
+  await clockUntil(clock, () => giftTrades(runtime).length === 1);
   const release = chat.hold();
   const again = agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
   toss("cobblestone", 64);
@@ -634,8 +628,8 @@ test("a gift said again just before its goods are in takes no order, though the 
   assert.equal(giftTrades(runtime).length, 1);
 }));
 
-test("a gift never tossed: her own step goes on after the looks, and it ends with no score", onClock(async (clock, t) => {
-  const { runtime, agent, chat, action, planner, events } = giftScene(t, { goal: "build yourself a base" });
+test("a gift never tossed: her own step goes on uncut, and it ends with no score", onClock(async (clock, t) => {
+  const { runtime, looks, agent, chat, action, planner, events } = giftScene(t, { goal: "build yourself a base" });
   runtime.durations.collect_block = 1_000_000;
   planner.reply({ objective: "collect 16 oak_log" });
   const step = { step: { skill: "collect_block", block: "oak_log", count: 16 } };
@@ -644,7 +638,7 @@ test("a gift never tossed: her own step goes on after the looks, and it ends wit
   chat.reply(gift("cobblestone", 64));
   await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
   await clock.advance(200_000);
-  assert.equal(runtime.submitted.at(-1)?.tool, "collect_block", "her own step runs again");
+  assert.deepEqual([looks(), runtime.submitted.filter((call) => call.tool === "collect_block").length], [0, 1], "her own step was never cut");
   assert.ok(!takenObjectives(events).some((objective) => objective.startsWith("own: wait for")), takenObjectives(events).join("\n"));
   await clock.advance(8 * 60_000);
   // The journal, not the note: the note's write waits behind her long step.
@@ -653,12 +647,12 @@ test("a gift never tossed: her own step goes on after the looks, and it ends wit
 }));
 
 test("while a gift is still to come, its giver's order is taken and a new trade of theirs is agreed", onClock(async (clock, t) => {
-  const { runtime, looks, agent, chat, action, events, logs } = giftScene(t);
+  const { runtime, agent, chat, action, events, logs } = giftScene(t);
   // The second reply is the order's closing line (narrate tier).
   chat.reply(gift("cobblestone", 64), GIVE_ORDER, { say: "There." }, ACCEPT_THEO);
   action.reply(...GIVE_STEPS);
   await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
-  await clockUntil(clock, () => looks() === 1);
+  await clockUntil(clock, () => giftTrades(runtime).length === 1);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.ok(takenObjectives(events).includes("Theo: give Theo 5 bread"), logs.join("\n"));
   await clockUntil(clock, () => runtime.said.includes("There."));
@@ -678,11 +672,11 @@ test("a gift its giver takes back is cancelled", onClock(async (clock, t) => {
 }));
 
 test("the item of a gift that her own step gathers meanwhile is not the gift", onClock(async (clock, t) => {
-  const { runtime, looks, agent, chat, action, logs } = giftScene(t);
+  const { runtime, agent, chat, action, logs } = giftScene(t);
   action.reply({ step: { skill: "collect_block", block: "cobblestone", count: 16 } }, { done: "got the stone" });
   chat.reply(gift("cobblestone", 64), { say: "On it.", route: "act", request: "collect 16 cobblestone" }, { say: "There." });
   await agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
-  await clockUntil(clock, () => looks() === 1);
+  await clockUntil(clock, () => giftTrades(runtime).length === 1);
   await agent.handle(say("Steve", "Ayla, collect 16 cobblestone"));
   await clockUntil(clock, () => runtime.snapshot.inventory.some((stack) => stack.name === "cobblestone"));
   await clock.advance(10_000);

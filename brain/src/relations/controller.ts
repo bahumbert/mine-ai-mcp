@@ -192,6 +192,11 @@ export class TradeController implements BoardPeer {
         // Before the record: saving an agreed trade takes its id off the board.
         if (offer !== undefined) this.deps.board?.accept(offer.id, this.deps.self);
         await this.record(agreed, "agreed");
+        // A player's gift is one from now, before the next tick reads the bag; what lay there as the line was said is not it.
+        if (this.playersGift(agreed)) {
+          this.expectGift(agreed);
+          this.ledgers.collects.ground.lay(agreed.get, snapshot.droppedItems, seen?.saidAt);
+        }
         await startAgreed(this.host, agreed, speaker, at, this.carriedNow(snapshot));
         await this.capGifts(speaker, now);
         return agreed.id;
@@ -318,6 +323,12 @@ export class TradeController implements BoardPeer {
   /** How a trade ended when the wait for their side is over: its state and note, "gone" when the book has no such trade; null while it is open or once it is done. */
   awaitOver(tradeId: string): string | null { return endedWhileWaiting(this.find(tradeId)); }
 
+  /** A status read, a trade open or not: its dropped items are kept for a gift said before it. */
+  saw(snapshot: BotSnapshot): void { this.ledgers.collects.ground.note(snapshot, this.deps.now()); }
+
+  /** The agent runs a collect for the trade: what reaches the bag meanwhile may be their side. */
+  receiving(tradeId: string): void { this.ledgers.collects.receiving(tradeId); }
+
   /** A wait for their side ended: dropped (a stop, a shelter) it is taken again after a while; any other end is final. */
   awaitEnded(tradeId: string, outcome: HandoffEnd["outcome"]): void {
     this.queue.awaitOver(tradeId);
@@ -339,6 +350,7 @@ export class TradeController implements BoardPeer {
     return this.exclusive(async () => {
       const at = this.clocks();
       const previous = this.previous;
+      this.saw(snapshot);
       this.partners = new Map(snapshot.players.map((p) => [p.username, p.position]));
       this.previous = { inventory: snapshot.inventory, partners: this.partners, outclassed: outclassedKinds(snapshot) };
       this.position = snapshot.position;
@@ -347,12 +359,12 @@ export class TradeController implements BoardPeer {
       if (previous !== null) {
         await creditGains(creditHostOf(this.host), snapshot, previous, ownStepYields, at, ownWork);
         this.ticksCounted += 1; // after the gains were counted: a tick that threw before counted none
-      } else this.ledgers.rebase(this.deps.book.trades(), snapshot.inventory);
+      } else this.ledgers.rebase(this.deps.book.trades(), snapshot);
       await this.proposals.agreePaid(snapshot.inventory, at);
       await creditArrived(creditHostOf(this.host), snapshot.inventory, ownStepYields, at);
       await settleOpenTrades(this.host, at.wallNow);
       await this.shown.claimAll();
-      this.ledgers.startCollects(collectViewOf(this.host), at.now, this.deps.takeHandoff, ownStepYields);
+      this.ledgers.startCollects(collectViewOf(this.host), at.now, this.deps.takeHandoff, { yields: ownStepYields, work: ownWork });
       if (!this.busy()) this.previous = null;
     });
   }
@@ -386,6 +398,7 @@ export class TradeController implements BoardPeer {
 
   /** A hand-off was dropped (a night shelter, a stop): the trade stays due and the give is taken again after a while. */
   handoffDropped(tradeId: string): void {
+    this.ledgers.collects.handoffOver(tradeId);
     this.queue.dropped(tradeId);
   }
 

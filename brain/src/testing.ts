@@ -210,8 +210,13 @@ export class FakeRuntime implements BotRuntime {
   fuels: Readonly<Record<string, number>> = { coal: 8, charcoal: 8, oak_planks: 1.5, spruce_planks: 1.5, oak_log: 1.5, spruce_log: 1.5, stick: 0.5 };
   /** Successful `collect_block`, `craft_item` and `smelt_item` calls change the snapshot's inventory. */
   simulateInventory = false;
-  /** Dropped items on the ground a successful `pick_up_items` takes (with `simulateInventory`), by item. */
-  groundItems: { item: string; count: number }[] = [];
+  /**
+   * Dropped items on the ground: the status lists them as `view_status` does (nearest first, sixteen at most; `distance` 1
+   * unless said), and a successful `pick_up_items` takes those within its radius (with `simulateInventory`), by item.
+   */
+  groundItems: { item: string; count: number; distance?: number }[] = [];
+  /** False: a runtime too old to list `droppedItems` in its status. */
+  listsDroppedItems = true;
   /** Every foreground call, plus chat lines as `send_message` (they do not take the body). */
   readonly submitted: { readonly tool: ForegroundTool | "send_message" | "protect_region" | "unprotect_region"; readonly input: Readonly<Record<string, unknown>> }[] = [];
   readonly cancelled: string[] = [];
@@ -266,11 +271,15 @@ export class FakeRuntime implements BotRuntime {
   async status(): Promise<BotSnapshot> {
     this.answer();
     const inventory = this.snapshot.inventory.map((stack) => stack.families === undefined ? { ...stack, families: vanillaItemFamilies(stack.name) } : stack);
-    const snapshot = { ...this.snapshot, inventory };
+    const snapshot = { ...this.snapshot, inventory, ...(this.listsDroppedItems && { droppedItems: this.droppedItems() }) };
     const held = this.heldStatusReads.shift();
     held?.started();
     if (held !== undefined) await held.released;
     return snapshot;
+  }
+
+  private droppedItems(): NonNullable<BotSnapshot["droppedItems"]> {
+    return this.groundItems.map(({ item, count, distance = 1 }) => ({ name: item, count, distance })).sort((a, b) => a.distance - b.distance).slice(0, 16);
   }
 
   /** Holds the next captured status answer until released, modelling transport latency without changing its facts. */
@@ -881,8 +890,9 @@ export class FakeRuntime implements BotRuntime {
       this.addItem(FAKE_DROPS[block] ?? block, Number(input.count ?? 1));
     }
     if (tool === "pick_up_items") {
-      for (const dropped of this.groundItems.filter((g) => input.item === undefined || g.item === input.item)) this.addItem(dropped.item, dropped.count);
-      this.groundItems = this.groundItems.filter((g) => input.item !== undefined && g.item !== input.item);
+      const taken = new Set(this.groundItems.filter((g) => (input.item === undefined || g.item === input.item) && (g.distance ?? 1) <= Number(input.radius ?? Infinity)));
+      for (const dropped of taken) this.addItem(dropped.item, dropped.count);
+      this.groundItems = this.groundItems.filter((g) => !taken.has(g));
     }
     if (tool === "collect_mob_drop") this.addItem(String(input.drop_name), Number(input.count ?? 1));
     if (tool === "use_bucket") {

@@ -22,6 +22,8 @@ export interface DecisionsHost {
   relationLine(partner: string): string | null;
   /** How many times this partner hit the bot inside the count window, now (0 without relations). */
   recentHits(partner: string): number;
+  /** Each status read of the body, for what is kept from the reads (the trades' ground lists). */
+  seen?(snapshot: BotSnapshot): void;
   runSignal(): AbortSignal;
   wake(): void;
   /** Aborts the work-tier model call in flight, if any: a night or bedtime question just raised makes its answer stale. */

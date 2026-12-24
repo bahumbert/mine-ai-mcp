@@ -6,6 +6,8 @@ export interface Heard {
   readonly message: PlayerMessage;
   /** How many lines were joined into it. */
   readonly lines: number;
+  /** When its first line arrived (the inbox clock), whatever of it was cut since. */
+  readonly firstAt: number;
   /** When its newest line was read (the inbox clock): a request asked after this is not answered by it. */
   readonly readAt: number;
   /** Passed to {@link Inbox.superseded}: later lines of the speaker are newer than this. */
@@ -141,6 +143,7 @@ export class Inbox {
         addressed: burst.lines.some((line) => line.addressed),
       },
       lines: burst.lines.length,
+      firstAt: burst.first,
       readAt: burst.last,
       seq: this.seq,
       dropped: burst.dropped,

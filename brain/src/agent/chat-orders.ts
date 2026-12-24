@@ -53,7 +53,7 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
   if (chat === null) return;
   // `snapshot` is the chat call's start (the payment baseline of a trade it makes); `checked` is the world after the model call.
   const { decision, snapshot, checked, conversation, seenOfferId } = chat;
-  const seen = { heardAt: wallTimeOf(heardAt), ...(seenOfferId !== undefined && { seenOfferId }) };
+  const seen = { heardAt: wallTimeOf(heardAt), saidAt: heard?.firstAt ?? heardAt, ...(seenOfferId !== undefined && { seenOfferId }) };
   // What they said of my requests counts even if the reply below is dropped: it was said.
   await host.relations?.answered(decision, message.username);
   const { route } = decision;

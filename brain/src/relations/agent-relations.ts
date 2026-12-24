@@ -216,7 +216,7 @@ export class AgentRelations {
   }
 
   /** The trade a decision carries becomes a trade (its line was spoken already); its id when one was proposed or agreed, else null. `seen` is what the answered line was read against. */
-  async decided(decision: ChatDecision, speaker: string, snapshot: BotSnapshot, seen?: Pick<DecisionSeen, "heardAt" | "seenOfferId" | "asked">): Promise<string | null> {
+  async decided(decision: ChatDecision, speaker: string, snapshot: BotSnapshot, seen?: Pick<DecisionSeen, "heardAt" | "saidAt" | "seenOfferId" | "asked">): Promise<string | null> {
     if (decision.trade === undefined) return null;
     return this.trades.onDecision(decision.trade, speaker, snapshot, seen === undefined ? undefined : { ...seen, say: decision.say }).catch((error: unknown) => {
       this.deps.log(`could not record the trade with ${speaker}: ${String(error)}`);
@@ -449,6 +449,7 @@ export class AgentRelations {
 
   /** Runs one hand-off and tells the controller how it ended. */
   async runHandoff(h: Handoff, context: SkillContext): Promise<HandoffEnd> {
+    if (h.kind === "collect") this.trades.receiving(h.tradeId);
     if (h.kind === "await") return this.awaitPayment(h.tradeId, h.partner, context);
     let end: HandoffEnd;
     try {

@@ -126,6 +126,8 @@ export function givesCarriedOver(taken: ReadonlyMap<string, number> | undefined,
 /** What the model read when it decided on a line: when that line was heard, and the id of the speaker's offer on the board then. */
 export interface DecisionSeen {
   readonly heardAt: number;
+  /** When the line's first chat line reached the inbox (a monotonic reading): a gift's goods may lie from then on. */
+  readonly saidAt?: number;
   readonly seenOfferId?: string;
   /** The line was routed act or later: the model took the speaker's request, which a gift to them answers. */
   readonly asked?: boolean;

@@ -167,6 +167,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     held: situation.inventory.stacks.filter((stack) => stack.held || stack.location === "off-hand").map((stack) => stack.name),
     foods: situation.inventory.foods,
     ...(situation.inventory.rawFood === undefined ? {} : { rawFood: situation.inventory.rawFood }),
+    ...(situation.nearby.droppedItems === undefined ? {} : { droppedItems: situation.nearby.droppedItems }),
     mobs: mobSpecies(situation.nearby.mobs),
     players: situation.nearby.players,
     ...(situation.foes === undefined ? {} : { foes: situation.foes }),

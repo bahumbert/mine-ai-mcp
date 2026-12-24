@@ -45,6 +45,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly foods: readonly CarriedFood[];
   /** The raw-food rule in force; unset from an older runtime. */
   readonly rawFood?: RawFoodRule;
+  /** Loaded dropped items, nearest first (the runtime lists sixteen at most); unset from an older runtime. */
+  readonly droppedItems?: readonly { readonly name: string; readonly count: number; readonly distance: number }[];
   /** Loaded mob species, nearest first. */
   readonly mobs: readonly NearbyMob[];
   readonly players: readonly NearbyPlayer[];
