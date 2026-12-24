@@ -11,6 +11,7 @@ import type { SqlBotData } from "../bot-data/sql-bot-data.js";
 import { bodyDependsOnBlock, createMovements, customGoal, DIG_REACH, liveBlockReader, watchServerChange, type Navigate } from "../navigation/index.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
 import { raceSignal } from "../utils/race-signal.js";
+import { guardedBreak } from "./chest-owner.js";
 import { observedEyeHeight, visibleBlockAim } from "./block-visibility.js";
 import { describeProtectedRegion, foreignRegionAt, regionChangeRefusal, type BlockCorner, type ProtectedRegion } from "./protected-regions.js";
 
@@ -41,7 +42,8 @@ export interface LifeSavingRemovalContext {
   readonly navigate?: Navigate;
 }
 
-type RemovalAttempt = { readonly kind: "removed" | "changed" } | { readonly kind: "left"; readonly why: string };
+/** `guarded`: another owner's guarded cell, which stays left while its owner's sign stands, so the note does not say to return. */
+type RemovalAttempt = { readonly kind: "removed" | "changed" } | { readonly kind: "left"; readonly why: string; readonly guarded?: true };
 interface RemovalResult { removed: Vec3[]; left: { cell: Vec3; why: string }[] }
 
 /** Runtime composition supplies the connected bot's note store and existing navigator. */
@@ -80,6 +82,14 @@ export function recordLifeSavingPlacement(bot: Bot, cell: Vec3, kind: LifeSaving
 /** The placements still standing in someone else's region, oldest first. */
 export function pendingLifeSavingPlacements(bot: Bot): readonly LifeSavingPlacement[] {
   return ledgers.get(bot) ?? [];
+}
+
+/**
+ * The refusal when another owner now guards a recorded block (`guardedBreak`): it stays left while their sign stands, so
+ * no message about it says to return. Null for water, which is refilled, and for a block the bot may take back.
+ */
+export function guardedPlacementRefusal(bot: Bot, entry: Pick<LifeSavingPlacement, "cell" | "kind">): string | null {
+  return entry.kind === "block" ? guardedBreak(bot, entry.cell) : null;
 }
 
 /** The dig exemption ends as soon as the recorded block or dimension changes. */
@@ -163,8 +173,10 @@ async function removeRecordedBlock(bot: Bot, entry: LifeSavingPlacement, signal:
   const block = bot.blockAt(entry.cell);
   if (!block) return { kind: "left", why: "the cell is unloaded" };
   if (block.name !== entry.block) return { kind: "changed" };
-  const refusal = regionChangeRefusal(bot, entry.cell, "dig");
-  if (refusal) return { kind: "left", why: refusal };
+  const regionRefusal = regionChangeRefusal(bot, entry.cell, "dig");
+  if (regionRefusal) return { kind: "left", why: regionRefusal };
+  const guarded = guardedBreak(bot, entry.cell);
+  if (guarded) return { kind: "left", why: guarded, guarded: true };
   const stop = () => bot.stopDigging();
   const watch = watchServerChange(bot, entry.cell);
   signal.addEventListener("abort", stop, { once: true });
@@ -182,6 +194,11 @@ async function removeRecordedBlock(bot: Bot, entry: LifeSavingPlacement, signal:
 /** One cell is re-observed after travel, so a changed build is never mistaken for our emergency block. */
 async function removePlacement(bot: Bot, entry: LifeSavingPlacement, signal: AbortSignal): Promise<RemovalAttempt> {
   if (!bot.blockAt(entry.cell)) return { kind: "left", why: "the cell is unloaded" };
+  // A guarded recorded block is judged before the walk: a walk to a cell that stays refused would repeat on every action.
+  if (bot.blockAt(entry.cell)?.name === entry.block) {
+    const guarded = guardedPlacementRefusal(bot, entry);
+    if (guarded) return { kind: "left", why: guarded, guarded: true };
+  }
   const approach = await approachPlacement(bot, entry.cell, signal);
   if (approach) return { kind: "left", why: approach };
   signal.throwIfAborted();
@@ -210,7 +227,8 @@ async function settlePlacement(bot: Bot, entry: LifeSavingPlacement, signal: Abo
   }
   if (attempt.kind === "left") {
     const { x, y, z } = entry.cell;
-    const why = `left a ${entry.block} at ${x} ${y} ${z} inside ${describeProtectedRegion(entry.region)}: ${attempt.why}. Return to remove it when safe or ask its owner.`;
+    const ending = attempt.guarded ? "" : " Return to remove it when safe or ask its owner.";
+    const why = `left a ${entry.block} at ${x} ${y} ${z} inside ${describeProtectedRegion(entry.region)}: ${attempt.why}.${ending}`;
     const data = contexts.get(bot)?.data;
     if (!data) throw new Error(`${why} No bot note store is configured.`);
     if (notedFailures.get(entry) !== why) {

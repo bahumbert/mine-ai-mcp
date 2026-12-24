@@ -51,3 +51,19 @@ export async function holdClaim(data: ReturnType<typeof temporaryBotData>, bot: 
 export async function holdRoomClaim(data: ReturnType<typeof temporaryBotData>, bot: FakeBot, owner: string): Promise<void> {
   await holdDoorClaims(data, bot, [[owner, "2026-12-23T10:00:00.000Z", { x: 0, y: 65, z: -2 }, { x: 0, y: 64, z: -1 }]]);
 }
+
+/** The block of a standing sign, set at the position `holdStandingSignClaim` claims from. */
+export const STANDING_SIGN: FakeCell = { name: "oak_sign", properties: { rotation: "0", waterlogged: "false" } };
+
+/**
+ * The bot's sign memory holds `owner`'s claim from a standing sign at `sign`: the column one row each way, no door (a
+ * claim the sign watch writes always has one). It guards the block under the sign once the sign's block stands there.
+ */
+export async function holdStandingSignClaim(data: ReturnType<typeof temporaryBotData>, bot: FakeBot, sign: { x: number; y: number; z: number }, owner: string): Promise<void> {
+  const memory = new SignMemory(data, bot.username);
+  const position = { x: sign.x, y: sign.y, z: sign.z };
+  memory.record({ dimension: "overworld", position, block: "oak_sign", front: [owner, "", "", ""], back: ["", "", "", ""] },
+    { owner, kind: "structure", pending: false, min: { ...position, y: position.y - 1 }, max: { ...position, y: position.y + 1 }, door: null }, new Date("2026-12-23T10:00:00.000Z"));
+  await memory.settled();
+  setSignClaimsProvider(bot, () => memory);
+}

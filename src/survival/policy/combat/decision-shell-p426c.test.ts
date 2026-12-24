@@ -8,6 +8,9 @@ import type { NavigationRuntime } from "../../../navigation/index.js";
 import { MemoryWorld } from "../../../navigation/world/memory-world.js";
 import { combatTestContext } from "../../../test-support/combat.js";
 import { createFakeBot, createFakeClock } from "../../../test-support/fake-bot/index.js";
+import { temporaryBotData } from "../../../test-support/bot-data.js";
+import { holdRoomClaim } from "../../../test-support/sign-claim-room.js";
+import { estimateShelter } from "../../responses/shelter-estimate.js";
 import { recoverCombatHealth } from "../../control/combat/recovery.js";
 import { secureCombatHandoff } from "../../control/combat/handoff.js";
 import { CombatPerception } from "../../perception/combat/observations.js";
@@ -71,6 +74,17 @@ const withoutShelter = (input: CombatDecisionFacts): CombatDecisionFacts => { co
 
 test("1: health 6, a skeleton in contact, the shell cannot close: the old order's evade (hurt), no hide", () => {
   assert.deepEqual(choice(facts({ shelter: UNBUILDABLE })), { kind: "evade", reason: "hurt" });
+});
+
+// The shell comes from the real estimate: the shaft's first cell is Theo's barrel in his room, so the shell cannot close
+// (`shelter-estimate.test.ts`). The old estimate closes on it, so the old order hides here: red before the fix.
+test("1b: the shell's cell is another owner's barrel, the shell cannot close: the evade, no hide", async () => {
+  using data = temporaryBotData();
+  const { bot } = createFakeBot({ position: new Vec3(0.5, 64, 0.5), cells: { "0,63,0": "barrel" }, carried: { cobblestone: 5 } });
+  await holdRoomClaim(data, bot, "Theo");
+  const shelter = estimateShelter(bot, { dig: true, place: true });
+  assert.equal(shelter.closes, false, shelter.why ?? "the shell closes");
+  assert.deepEqual(choice(facts({ shelter })), { kind: "evade", reason: "hurt" });
 });
 
 test("2 and 3: the shell closes, or a capture has no `shelter`: cover as before, deep-equal; the refusal speaks only for a permitted hide", () => {

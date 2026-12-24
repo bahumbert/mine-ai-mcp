@@ -87,16 +87,22 @@ test("shaft construction reserves the native dig answer before opening its first
   }
 });
 
-test("a hide shaft over another owner's barrel fails naming the cell: no dig is sent, the owner's barrel stays", async (t) => {
+for (const [place, next] of [
+  [true, "Another spot or 10 blocks to wall in with would let the hide finish."],
+  [false, "Placing blocks is not permitted, so no shelter can be built here or elsewhere: move away instead."],
+] as const) test(`a hide shaft over another owner's barrel, placing ${place ? "allowed" : "not permitted"}: it fails naming the cell and a next step, no dig is sent`, async (t) => {
   const clock = createFakeClock({ mode: "mocked" });
   const { bot, server } = createFakeBot({ clock, position: new Vec3(0.5, 64, 0.5), cells: { ...ROOM_FRAME_CELLS, "0,63,0": "barrel" } });
   using _installed = clock.install();
   await holdRoomClaim(temporaryBotData({ closeAfter: t }), bot, "Theo");
-  const result = await clock.settle(constructShelterPass(createTestShelterBuild(bot, clock)), 6_000);
+  const build = createTestShelterBuild(bot, clock);
+  const { threatContext } = build.options;
+  const policy = { ...threatContext.policy, terrain: { ...threatContext.policy.terrain, place } };
+  const result = await clock.settle(constructShelterPass({ ...build, options: { ...build.options, threatContext: { ...threatContext, policy } } }), 6_000);
   assert.equal(typeof result, "object", `expected a failure, got ${JSON.stringify(result)}`);
   if (typeof result !== "object") throw new Error("expected a failure");
   assert.equal(result.kind, "failed");
-  assert.match(result.error, /shaft cell barrel at \(0, 63, 0\): it is "Theo"'s barrel: leave it/, result.error);
+  assert.equal(result.error, `shaft cell barrel at (0, 63, 0): it is "Theo"'s barrel: leave it. ${next}`);
   assert.equal(server.packets.filter(({ name }) => name === "block_dig").length, 0);
   assert.equal(bot.blockAt(new Vec3(0, 63, 0))?.name, "barrel");
 });

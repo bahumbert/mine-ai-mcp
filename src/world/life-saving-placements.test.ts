@@ -9,6 +9,7 @@ import { observation } from "../test-support/navigation.js";
 import { footprintStandsOnCell } from "./player-physics.js";
 import { holdBotDataRuns, temporaryBotData } from "../test-support/bot-data.js";
 import { saveNoteOp } from "../bot-data/operations/notes.js";
+import { holdStandingSignClaim, STANDING_SIGN } from "../test-support/sign-claim-room.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { confirmFakeDigs } from "../test-support/life-saving-placements.js";
 import { captureStderr, settleWrites } from "../test-support/stderr.js";
@@ -53,6 +54,77 @@ test("a recorded block is removed in reach, and only that cell is admitted by th
   assert.match(regionChangeRefusal(bot, CELL, "dig")!, /owner Tom/u);
   // A second cleanup is the next action from the now-empty ledger.
   assert.deepEqual(await remove(bot), { removed: [], left: [] });
+});
+
+/** The cell the sign stands in: on top of the recorded one. */
+const SIGN = CELL.offset(0, 1, 0);
+
+for (const [where, x] of [["in reach", 0.5], ["out of reach", -4]] as const) {
+  test(`dirt under another owner's standing sign, ${where}, is left with no walk and no dig, and the next cleanup repeats only that refusal`, async () => {
+    const { bot, world, clock, server } = scene();
+    using data = temporaryBotData();
+    using _timers = clock.install();
+    world.setCell(CELL, "dirt");
+    world.setCell(SIGN, STANDING_SIGN);
+    await holdStandingSignClaim(data, bot, SIGN, "Theo");
+    let walks = 0;
+    placements.setLifeSavingRemovalContext(bot, { data, navigate: async () => {
+      walks += 1;
+      return { status: "stopped", reason: "walk", elapsedMs: 0 };
+    } });
+    placements.recordLifeSavingPlacement(bot, CELL, "block");
+    setProtectedRegionsProvider(bot, () => []);
+    bot.entity.position.x = x;
+    const first = await clock.settle(remove(bot), 1_000);
+    const second = await clock.settle(remove(bot), 1_000);
+    assert.deepEqual(first.removed, []);
+    assert.equal(first.left.length, 1);
+    assert.match(first.left[0]!.why, /it is "Theo"'s dirt: leave it\.$/u);
+    assert.doesNotMatch(first.left[0]!.why, /Return to remove/u, "a guarded block stays left while its owner's sign stands: no return advice");
+    assert.deepEqual(second, first, "the next cleanup finds the same refusal");
+    assert.equal(walks, 0, "the bot does not walk to a block it may not dig");
+    assert.equal(server.packets.filter((packet) => packet.name === "block_dig").length, 0);
+    assert.equal(world.blockAt(CELL)?.name, "dirt");
+    assert.equal(data.read("SELECT * FROM notes").length, 1, "the refusal is noted once");
+  });
+}
+
+test("another owner's sign that appears during the walk stops the dig once in reach", async () => {
+  const { bot, world, clock, server } = scene();
+  using data = temporaryBotData();
+  using _timers = clock.install();
+  world.setCell(CELL, "dirt");
+  // Held before the walk; it guards nothing until the sign's block stands there.
+  await holdStandingSignClaim(data, bot, SIGN, "Theo");
+  let walks = 0;
+  placements.setLifeSavingRemovalContext(bot, { data, navigate: async () => {
+    walks += 1;
+    world.setCell(SIGN, STANDING_SIGN);
+    bot.entity.position.x = 0.5;
+    return { status: "completed", elapsedMs: 0 };
+  } });
+  placements.recordLifeSavingPlacement(bot, CELL, "block");
+  setProtectedRegionsProvider(bot, () => []);
+  bot.entity.position.x = -4;
+  const result = await clock.settle(remove(bot), 1_000);
+  assert.equal(walks, 1, "nothing guarded the block before the walk");
+  assert.deepEqual(result.removed, []);
+  assert.match(result.left[0]!.why, /it is "Theo"'s dirt: leave it\.$/u);
+  assert.equal(server.packets.filter((packet) => packet.name === "block_dig").length, 0);
+  assert.equal(world.blockAt(CELL)?.name, "dirt");
+});
+
+test("dirt under the bot's own standing sign is removed as with no claim", async () => {
+  const { bot, world, clock } = scene();
+  using data = temporaryBotData();
+  using _timers = clock.install();
+  world.setCell(CELL, "dirt");
+  world.setCell(SIGN, STANDING_SIGN);
+  await holdStandingSignClaim(data, bot, SIGN, "Ayla");
+  placements.recordLifeSavingPlacement(bot, CELL, "block");
+  setProtectedRegionsProvider(bot, () => []);
+  const result = await clock.settle(remove(bot), 1_000);
+  assert.deepEqual(result, { removed: [CELL], left: [] });
 });
 
 test("a short real navigation reaches the recorded block without editing the protected ground", async () => {

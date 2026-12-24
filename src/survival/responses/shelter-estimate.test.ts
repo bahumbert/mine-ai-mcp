@@ -4,12 +4,22 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { SEALED_BOX } from "../../test-support/shelter-shell.js";
-import { type ProtectedRegion, setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
+import { holdRoomClaim } from "../../test-support/sign-claim-room.js";
+import { type ProtectedRegion, regionRefusalText, setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { shelterShell } from "./shelter-cells.js";
+import { WALL_IN_BLOCKS } from "./shelter-construction.js";
 import { estimateShelter, type ShelterEstimate } from "./shelter-estimate.js";
 
 const ON = { dig: true, place: true };
 const STONE_CELL = new Vec3(0, 63, 0);
+
+/** The shaft's refusal of a foreign region's cell, then the sentence the estimate adds (`shelter-estimate.ts`). */
+const SHAFT_REGION_WHY = (cell: string, region: ProtectedRegion) =>
+  `shaft cell stone at ${cell}: it is ${regionRefusalText(region)}. Another spot or ${WALL_IN_BLOCKS} blocks to wall in with would let the hide finish.`;
+/** The shaft's refusal of another owner's barrel, then the same sentence. */
+const BARREL_WHY = (name: string, cell: string, owner: string) =>
+  `shaft cell ${name} at ${cell}: it is ${JSON.stringify(owner)}'s barrel: leave it. Another spot or ${WALL_IN_BLOCKS} blocks to wall in with would let the hide finish.`;
 
 /** A bot standing at (0.5, 64, 0.5); the fake's default ground is stone at and below y 63. */
 function botWith(options: { cells?: Record<string, FakeCell>; groundY?: number | null; carried?: Record<string, number>; position?: Vec3 } = {}) {
@@ -113,19 +123,20 @@ test("a foreign protected region over the second shaft cell stops the shaft afte
   };
   setProtectedRegionsProvider(bot, () => [region]);
   assert.deepEqual(summary(estimateShelter(bot, ON)), {
-    path: "shaft", capBlocks: 5, shaftCells: 1, closes: false, why: "the ground under the bot cannot be dug deep enough",
+    path: "shaft", capBlocks: 5, shaftCells: 1, closes: false, why: SHAFT_REGION_WHY("(0, 62, 0)", region),
   });
 });
 
 test("a foreign region over the third shaft cell fails the hide, even with a solid side at the cap", () => {
-  // The construction fails the whole hide at the region (shelter-construction.ts foreignRegionShaftFailure): no cap, no ring.
+  // The construction fails the whole hide at the region (shelter-construction.ts othersShaftCellFailure): no cap, no ring.
   const bot = botWith({ cells: { "1,64,0": "stone" }, carried: { cobblestone: 5 } });
-  setProtectedRegionsProvider(bot, () => [{
+  const region: ProtectedRegion = {
     regionId: 4, dimension: "overworld", owner: "Tom", label: "Tom's cellar", heldBy: "TestBot", peer: false,
     min: { x: -1, y: 58, z: -1 }, max: { x: 1, y: 61, z: 1 },
-  }]);
+  };
+  setProtectedRegionsProvider(bot, () => [region]);
   assert.deepEqual(summary(estimateShelter(bot, ON)), {
-    path: "shaft", capBlocks: 5, shaftCells: 2, closes: false, why: "the ground under the bot cannot be dug deep enough",
+    path: "shaft", capBlocks: 5, shaftCells: 2, closes: false, why: SHAFT_REGION_WHY("(0, 61, 0)", region),
   });
 });
 
@@ -134,14 +145,40 @@ test("a foreign region over the first shaft cell fails the hide, even when the r
   const shell = shelterShell(new Vec3(0, 64, 0)).slice(0, 6);
   const cells = Object.fromEntries(shell.map((cell) => [`${cell.x},${cell.y},${cell.z}`, "stone" as FakeCell]));
   const bot = botWith({ cells, carried: { cobblestone: 5 } });
-  setProtectedRegionsProvider(bot, () => [{
+  const region: ProtectedRegion = {
     regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's cellar", heldBy: "TestBot", peer: false,
     min: { x: -1, y: 63, z: -1 }, max: { x: 1, y: 63, z: 1 },
-  }]);
+  };
+  setProtectedRegionsProvider(bot, () => [region]);
   assert.deepEqual(summary(estimateShelter(bot, ON)), {
-    path: "shaft", capBlocks: 5, shaftCells: 0, closes: false, why: "the ground under the bot cannot be dug deep enough",
+    path: "shaft", capBlocks: 5, shaftCells: 0, closes: false, why: SHAFT_REGION_WHY("(0, 63, 0)", region),
   });
 });
+
+// A barrel and a claim's holder (the claim of holdRoomClaim: its room is x 0-2, y 63-66, z 0-2, its door's home plot
+// reaches further): another owner's barrel on a shaft cell is not dug. Five cobblestone carried, the fake's stone ground.
+const BARREL_CASES: readonly {
+  name: string; barrel: string; shaftCells: number; why: string | null; holder?: "bot"; terrain?: { dig: boolean; place: boolean }; x?: number;
+}[] = [
+  { name: "a barrel of another owner on the first shaft cell is not dug", barrel: "0,63,0", shaftCells: 0, why: BARREL_WHY("barrel", "(0, 63, 0)", "Theo") },
+  { name: "another owner's barrel one cell down: one cell is cut, the barrel stops the shaft", barrel: "0,62,0", shaftCells: 1, why: BARREL_WHY("barrel", "(0, 62, 0)", "Theo") },
+  {
+    name: "with no placing allowed the refusal says so and names moving away, never blocks", barrel: "0,63,0", shaftCells: 0, terrain: { dig: true, place: false },
+    why: `shaft cell barrel at (0, 63, 0): it is "Theo"'s barrel: leave it. Placing blocks is not permitted, so no shelter can be built here or elsewhere: move away instead.`,
+  },
+  { name: "a barrel in the bot's own claim is no other owner's: the shaft closes as with no claim", barrel: "0,63,0", shaftCells: 3, why: null, holder: "bot" },
+  { name: "another owner's barrel below the last shaft cell guards no cell of the shaft", barrel: "0,60,0", shaftCells: 3, why: null },
+  { name: "the next action from the barrel refusal: one column aside over plain stone, the shaft closes", barrel: "0,63,0", shaftCells: 3, why: null, x: 1.5 },
+];
+
+for (const { name, barrel, shaftCells, why, holder, terrain = ON, x = 0.5 } of BARREL_CASES) {
+  test(name, async () => {
+    using data = temporaryBotData();
+    const bot = botWith({ cells: { [barrel]: "barrel" }, carried: { cobblestone: 5 }, position: new Vec3(x, 64, 0.5) });
+    await holdRoomClaim(data, bot, holder === "bot" ? bot.username : "Theo");
+    assert.deepEqual(summary(estimateShelter(bot, terrain)), { path: "shaft", capBlocks: 5, shaftCells, closes: why === null, why });
+  });
+}
 
 test("a body in the air is priced grounded and dry, as on the stone floor", () => {
   const grounded = botWith();
