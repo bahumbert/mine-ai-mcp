@@ -170,8 +170,65 @@ function hostilesBeside(bot: Bot): string[] {
   return [...names].sort();
 }
 
-/** Records each hit a player (by hand or by arrow) lands on the bot as `hurt_by`; mobs, the environment and self-damage record nothing; returns the stop. */
+/** World ticks a hit waits for its health drop: two `update_time` steps, so at least 21 server ticks after the packet. */
+const HURT_HEALTH_WAIT_TICKS = 40;
+/** The real-time backstop of that wait, for a server whose world age stopped. */
+const HURT_HEALTH_BACKSTOP_MS = 10_000;
+
+type PendingHurt = {
+  readonly write: (lost: number) => void;
+  /** The health and the world age the client held at the `damage_event`, which comes before the health drop. */
+  readonly health: number;
+  readonly worldAge: number | undefined;
+  readonly backstop: ReturnType<typeof setTimeout>;
+};
+
+/**
+ * Holds each hit, oldest first, until it is known what it took (`damage_event` carries no amount). A health drop is the
+ * last waiting hit's, and those before it took 0; a hit with no drop is written with 0 once the world age moved
+ * `HURT_HEALTH_WAIT_TICKS`, at the backstop, or at the stop.
+ */
+function holdHurtsForHealth(bot: Bot): { hold(write: PendingHurt["write"]): void; stop(): void } {
+  const waiting: PendingHurt[] = [];
+  /** Writes the oldest `count` hits in order: the last of them took `lastLost`, those before it nothing. */
+  const settle = (count: number, lastLost = 0) => {
+    const settled = waiting.splice(0, count);
+    for (const [index, hit] of settled.entries()) {
+      clearTimeout(hit.backstop);
+      hit.write(index === settled.length - 1 ? lastLost : 0);
+    }
+  };
+  const onHealth = () => {
+    const last = waiting.at(-1);
+    if (last !== undefined && bot.health < last.health) settle(waiting.length, last.health - bot.health);
+  };
+  const onTime = () => {
+    const age = worldAgeOf(bot);
+    if (age === undefined) return;
+    settle(waiting.findLastIndex((hit) => hit.worldAge !== undefined && age - hit.worldAge >= HURT_HEALTH_WAIT_TICKS) + 1);
+  };
+  bot.on("health", onHealth);
+  bot.on("time", onTime);
+  return {
+    hold(write) {
+      const backstop = setTimeout(() => settle(waiting.findIndex((hit) => hit.backstop === backstop) + 1), HURT_HEALTH_BACKSTOP_MS);
+      backstop.unref?.();
+      waiting.push({ write, health: bot.health, worldAge: worldAgeOf(bot), backstop });
+    },
+    stop() {
+      bot.off("health", onHealth);
+      bot.off("time", onTime);
+      settle(waiting.length);
+    },
+  };
+}
+
+/**
+ * Records each hit a player (by hand or by arrow) lands on the bot as `hurt_by`, with the health it took, once that is
+ * known; mobs, the environment and self-damage record nothing; returns the stop, which writes the hits still waiting.
+ */
 function observeHurts(bot: Bot, data: BotDataPoster, guarded: GuardedWrite): () => void {
+  const hits = holdHurtsForHealth(bot);
   const onDamage = (packet: DamagePacket) => {
     if (packet.entityId !== bot.entity?.id) return;
     const cause = damageSourceEntity(bot, packet.sourceCauseId ?? 0)?.entity;
@@ -180,23 +237,30 @@ function observeHurts(bot: Bot, data: BotDataPoster, guarded: GuardedWrite): () 
     const attacker = cause.username;
     const kind = damageKindOf(bot, packet.sourceTypeId);
     const near = hostilesBeside(bot);
-    guarded(() =>
-      recordEvent(data, bot.username, {
-        type: "hurt_by",
-        observedAt: new Date().toISOString(),
-        summary: `${attacker} hurt ${bot.username} (${kind}).`,
-        payload: {
-          attacker,
-          direct: direct === undefined || direct.id === cause.id ? null : (direct.name ?? null),
-          kind,
-          near,
-          at: Date.now(),
-        },
-      }),
+    const observedAt = new Date().toISOString();
+    const hurt = {
+      attacker,
+      direct: direct === undefined || direct.id === cause.id ? null : (direct.name ?? null),
+      kind,
+      near,
+      at: Date.now(),
+    };
+    hits.hold((lost) =>
+      guarded(() =>
+        recordEvent(data, bot.username, {
+          type: "hurt_by",
+          observedAt,
+          summary: `${attacker} hurt ${bot.username} (${kind}).`,
+          payload: { ...hurt, lost },
+        }),
+      ),
     );
   };
   bot._client?.on("damage_event", onDamage);
-  return () => void bot._client?.removeListener("damage_event", onDamage);
+  return () => {
+    bot._client?.removeListener("damage_event", onDamage);
+    hits.stop();
+  };
 }
 
 /**
@@ -228,7 +292,7 @@ function deathListeners(bot: Bot, data: BotDataPoster, cancelForegroundAction: C
     if (packet.playerId !== undefined && packet.playerId !== bot.entity?.id) return;
     lastDeathMessage = deathMessage(bot, packet.message);
     contextAtCause = readDeathContextSafely(bot, lastAlive);
-    ageAtCause = deathWorldAge(bot);
+    ageAtCause = worldAgeOf(bot);
     hasCausePacket = true;
   };
   const onDeath: DeathListener = () => {
@@ -236,7 +300,7 @@ function deathListeners(bot: Bot, data: BotDataPoster, cancelForegroundAction: C
     const cause = lastDeathMessage;
     // No cause packet came: the death handler reads what is left (the server may have cleared the gear).
     const context = contextAtCause ?? readDeathContextSafely(bot, lastAlive);
-    const worldAge = hasCausePacket ? ageAtCause : deathWorldAge(bot);
+    const worldAge = hasCausePacket ? ageAtCause : worldAgeOf(bot);
     lastDeathMessage = null;
     contextAtCause = undefined;
     ageAtCause = undefined;
@@ -248,7 +312,7 @@ function deathListeners(bot: Bot, data: BotDataPoster, cancelForegroundAction: C
 }
 
 /** A world age is unknown until a valid time packet has arrived. */
-function deathWorldAge(bot: Bot): number | undefined {
+function worldAgeOf(bot: Bot): number | undefined {
   const age = bot.time?.age;
   return typeof age === "number" && Number.isSafeInteger(age) && age >= 0 ? age : undefined;
 }

@@ -4,19 +4,32 @@ import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { EveryoneLines } from "./everyone-lines.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { describeTrust } from "./order-consent.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
 import { describeStep, SKILL_NAMES, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { splitNestedSay } from "./bare-step-answer.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
+import { hitSituation } from "./prompt-fixtures-hit.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
+import { personaSchema } from "./persona.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 const signal = new AbortController().signal;
+
+test("the Traits line joins the boldness phrase, the words' phrases and the free traits, in that order; none when all are empty", () => {
+  const traitLine = (prompt: string) => prompt.split("\n").find((line) => line.startsWith("Traits: "));
+  assert.equal(traitLine(personaPrompt(testPersona({ boldness: "steady" }))), undefined, "a steady persona without words or traits has no Traits line");
+  assert.equal(traitLine(personaPrompt(testPersona({ boldness: "cautious", wordTraits: ["slow to trust"], traits: ["dry"] }))), "Traits: cautious about danger, slow to trust, dry.");
+  const parsed = personaSchema.parse({ username: "Xena", stance: "companion", description: "d", voice: "v", boldness: "cautious" });
+  assert.equal(traitLine(personaPrompt({ ...parsed, boldness: "bold" })), "Traits: bold in danger.", "a copied persona prints its own boldness word");
+  assert.equal(traitLine(personaPrompt(testPersona({ boldness: 2.5 }))), undefined, "a number boldness prints no boldness phrase");
+});
 
 test("the work prompt has no farm line while farming is not offered", () => {
   const persona = testPersona();
@@ -205,6 +218,114 @@ test("the work tier may end the objective: done, or given up with a reason", asy
   assert.deepEqual(await mind.next(workInput("build a tower"), signal), { kind: "give_up", reason: "I do not know how to build a tower." });
 });
 
+test("a hit answer's say is read trimmed, at most 200 characters, on a step, a done or a give_up; a blank one is no field", async () => {
+  const { action, mind } = scriptedMind();
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  action.reply(
+    { thought: "He hit first.", step: fight, say: "  Stay back, Bob.  " },
+    { done: "carry on", say: "x".repeat(250) },
+    { give_up: "No.", say: "Not now." },
+    { thought: "Quiet.", step: fight, say: "   " },
+  );
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "He hit first.", say: "Stay back, Bob." });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "done", summary: "carry on", say: "x".repeat(200) });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "give_up", reason: "No.", say: "Not now." });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "Quiet." });
+});
+
+test("a hit answer's say counts code points, a null say is no field, and a later call of the hit's work keeps no say", async () => {
+  const { action, mind } = scriptedMind();
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  const later = workInput("answer Bob", { situation: { ...hitSituation("Bob", null, []), deciding: false } });
+  action.reply(
+    { done: "carry on", say: "\u{1F600}".repeat(201) },
+    { thought: "Quiet.", step: fight, say: null },
+    { thought: "Later.", step: fight, say: "Stay back, Bob." },
+  );
+  assert.deepEqual(await mind.next(hit, signal), { kind: "done", summary: "carry on", say: "\u{1F600}".repeat(200) });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "Quiet." });
+  assert.deepEqual(await mind.next(later, signal), { kind: "step", step: fight, thought: "Later." });
+});
+
+test("a say written inside a work reply's step or done is read as the answer's line, in one call; a line beside wins; a blank one inside is refused unless a line is beside it (plan a5 Task 18)", async () => {
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  const stockRefusal = `[NOT_TRUSTED] Mia may not take that much of your stock (you rate them 0): on their word you may give or drop no more oak_log for now (ask Server). What you fetch from the world for this order you may hand over; your stock they can trade for. Mia does not see this: a "say" in your next answer tells them`;
+  const rows = [
+    { name: "a step", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "  Stay back, Bob.  " } }], want: { kind: "step", step: fight, thought: "He hit first.", say: "Stay back, Bob." }, calls: 1 },
+    { name: "a done", input: hit, replies: [{ step: { done: "carry on", say: "Not now." } }], want: { kind: "done", summary: "carry on", say: "Not now." }, calls: 1 },
+    { name: "a line beside the step wins", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "Inside." }, say: "Outside." }], want: { kind: "step", step: fight, thought: "He hit first.", say: "Outside." }, calls: 1 },
+    { name: "a blank one inside, with a line beside", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "" }, say: "Outside." }], want: { kind: "step", step: fight, thought: "He hit first.", say: "Outside." }, calls: 1 },
+    { name: "a blank one inside, none beside", input: hit, replies: [{ thought: "He hit first.", step: { ...fight, say: "   " } }, { thought: "Quiet.", step: fight }], want: { kind: "step", step: fight, thought: "Quiet." }, calls: 2 },
+    { name: "the order's answer after a stock refusal", input: workInput("give Mia 10 oak_log", { steps: [{ step: "give 10 oak_log", outcome: "failed" as const, detail: stockRefusal }] }), replies: [{ step: { give_up: "No.", say: "Not for free. A trade?" } }], want: { kind: "give_up", reason: "No.", say: "Not for free. A trade?" }, calls: 1 },
+  ];
+  for (const row of rows) {
+    const { action, mind } = scriptedMind();
+    action.reply(...row.replies);
+    assert.deepEqual(await mind.next(row.input, signal), row.want, row.name);
+    assert.equal(action.requests.length, row.calls, `${row.name}: calls`);
+  }
+});
+
+test("an ordinary objective's say inside the step is refused and asked again, as today (a guard: green before and after)", async () => {
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Logs first.", step: { skill: "collect_block", block: "oak_log", count: 5, say: "On it." } }, { thought: "Logs first.", step: { skill: "collect_block", block: "oak_log", count: 5 } });
+  assert.deepEqual(await mind.next(workInput("give Steve 5 oak_log"), signal), { kind: "step", step: { skill: "collect_block", block: "oak_log", count: 5 }, thought: "Logs first." });
+  assert.equal(action.requests.length, 2);
+  assert.match(action.requests[1]?.at(-1)?.content ?? "", /That was not valid \(step: /u);
+});
+
+test("no option of stepSchema has a say field, so a step's say is never a skill's own field (a guard: green before; red shown with a planted field)", () => {
+  for (const option of stepSchema.options) assert.equal("say" in option.shape, false, "a skill schema takes a say field");
+});
+
+test("splitNestedSay takes a string say out of a plain step and returns any other input unchanged, with no say key (plan a5 Task 18)", () => {
+  assert.deepEqual(splitNestedSay({ skill: "go_to", say: "Hi." }), { step: { skill: "go_to" }, say: "Hi." });
+  for (const step of [null, ["go_to"], "go_to", { skill: "go_to" }, { skill: "go_to", say: 3 }]) assert.deepEqual(splitNestedSay(step), { step }, JSON.stringify(step));
+});
+
+test("a retry keeps no stale line: a first answer with a line inside an invalid step, then a valid step with none, has no say (a guard: green before and after)", async () => {
+  const { action, mind } = scriptedMind();
+  const fight = { skill: "fight_player", player: "Bob" };
+  const hit = workInput("answer Bob", { situation: hitSituation("Bob", null, []) });
+  action.reply({ thought: "He hit first.", step: { skill: "no_such_skill", say: "Stay back, Bob." } }, { thought: "Quiet.", step: fight });
+  assert.deepEqual(await mind.next(hit, signal), { kind: "step", step: fight, thought: "Quiet." });
+  assert.equal(action.requests.length, 2);
+});
+
+test("a work reply's say is kept on an order only after a stock refusal is the last step (spec 2026-12-23-relation-score-range-a2 Task 8)", async () => {
+  const { action, mind } = scriptedMind();
+  const stockRefusal = `[NOT_TRUSTED] Mia may not take that much of your stock (you rate them 0): on their word you may give or drop no more oak_log for now (ask Server). What you fetch from the world for this order you may hand over; your stock they can trade for. Mia does not see this: a "say" in your next answer tells them`;
+  const releaseRefusal = "[NOT_TRUSTED] you do not trust Mia enough for that (you rate them 0): only Kev or someone you trust may have you release area #4 'the patch'";
+  const refused = (detail: string) => ({ step: "give 10 oak_log", outcome: "failed" as const, detail });
+  const later = { step: "go to 2 64 0", outcome: "done" as const, detail: "at the spot" };
+  const giveUp = { give_up: "No.", say: "Not for free. A trade?" };
+  action.reply(giveUp, giveUp, giveUp, giveUp);
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused(stockRefusal)] }), signal), { kind: "give_up", reason: "No.", say: "Not for free. A trade?" }, "the last step is a stock refusal: kept");
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused("a fall")] }), signal), { kind: "give_up", reason: "No." }, "another failure: not kept");
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused(releaseRefusal)] }), signal), { kind: "give_up", reason: "No." }, "a release refusal: not kept");
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused(stockRefusal), later] }), signal), { kind: "give_up", reason: "No." }, "a later step follows the refusal: not kept");
+});
+
+test("a say is read for a hit only: on an ordinary objective the work reply's say is no field of the decision", async () => {
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Logs first.", step: { skill: "collect_block", block: "oak_log", count: 5 }, say: "On it." });
+  assert.deepEqual(await mind.next(workInput("give Steve 5 oak_log"), signal), {
+    kind: "step",
+    step: { skill: "collect_block", block: "oak_log", count: 5 },
+    thought: "Logs first.",
+  });
+});
+
+test("a say is read for a hit only: a deciding night's work reply keeps no say either", async () => {
+  const { action, mind } = scriptedMind();
+  const night = { ...hitSituation("Bob", null, []), info: { kind: "night" as const, cause: "Night", raisedAt: 0 } };
+  action.reply({ done: "carry on", say: "Going home now." });
+  assert.deepEqual(await mind.next(workInput("night has fallen", { situation: night }), signal), { kind: "done", summary: "carry on" });
+});
+
 test("a step with fields its skill does not have is sent back naming the fields the skill does accept", async () => {
   const { action, mind } = scriptedMind();
   const bad = { step: { skill: "improve_house", x: 1, y: 64, z: 2 } };
@@ -360,12 +481,14 @@ test("the work tier's coordinates rule has no axes line: its failed bench gate r
 
 // Plan 2026-11-29-destructive-orders-rest T1b step 3: whom the character trusts with what it has, in the authority paragraph.
 test("the init prompt says whom the character trusts with what it has; trusting everybody says nothing", () => {
-  const prompt = personaPrompt(untrustingPersona({ authority: ["Server"] }));
-  // The wording is `describeTrust`'s (order-consent.test.ts); here its place: the end of the authority paragraph.
-  assert.match(prompt, /in character\. You trust Server with what you have: [^\n]* item you carry\. Chatting never stops your work\./u);
+  const persona = untrustingPersona({ authority: ["Server"] });
+  const prompt = personaPrompt(persona);
+  // The wording is `describeTrust`'s (order-consent.test.ts); here only its place: its lines of their own after "Chatting never stops your work.".
+  assert.notEqual(describeTrust(persona), "", "a line for the named one");
+  assert.ok(prompt.includes(`Chatting never stops your work.\n${describeTrust(persona)}\nYou decide how to do things.`), "the trust lines' place");
   const trustsAll = personaPrompt(testPersona({ authority: ["Server"] }));
-  assert.doesNotMatch(trustsAll, /You trust/u);
-  assert.match(trustsAll, /in character\. Chatting never stops your work\./u, "no sentence, no extra space");
+  assert.doesNotMatch(trustsAll, /What you own/u);
+  assert.match(trustsAll, /in character\. Chatting never stops your work\.\nYou decide how to do things\./u, "no line, no extra space");
 });
 
 test("the init prompt carries the style, the own goal, whom it always obeys, and the freedom to decide", () => {
@@ -1811,6 +1934,60 @@ test("at the cap a reply carrying a trade or a stop with a request is not sent b
   assert.equal(stop.route, "stop");
 });
 
+// The roll turned the speaker's orders down (plan 2026-12-23-relation-score-range-a7 Task 29): a yes goes back once.
+const refusingInput = (message: string, orders: readonly string[] = [], open = orders.length): ChatInput => ({
+  ...chatInput(message), canWait: true, relations: { block: "", tradeOn: true, refusing: true },
+  ...(open > 0 && { speakerOrders: { open, max: 3, texts: orders } }),
+});
+const YES = { spoken_to: ["Ayla"], say: "Sure thing!", route: "act", request: "get 5 sand", starts_now: true };
+
+test("a yes on a turned-down roll is sent back once, before the order cap and starts_now, and a second yes is returned at once", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ ...YES, starts_now: false }, { ...YES, starts_now: false });
+  const decision = await mind.chat(refusingInput("Ayla, 5 sand please", ["build a house"], 3), signal);
+  assert.equal(chat.requests.length, 2);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /^That was not valid \(you decided not to do what Steve asks: "route" is "talk", say no in your own words \(you may offer a trade when they want items\)\)/u);
+  assert.deepEqual([decision.route, decision.request, decision.say], ["act", "get 5 sand", "Sure thing!"]);
+  chat.reply({ ...YES, route: "later" }, { ...YES, route: "later" });
+  assert.equal((await mind.chat(refusingInput("Ayla, 5 sand please"), signal)).route, "later", "later is held as act is, and the flag starts anew on each call");
+  assert.equal(chat.requests.length, 4);
+});
+
+test("a talk, a yes repeating an open order, a yes carrying a trade, and a yes with no turned-down roll are not sent back", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: ["Ayla"], say: "No.", route: "talk", request: "" });
+  await mind.chat(refusingInput("Ayla, 5 sand please"), signal);
+  chat.reply({ ...YES, route: "later", say: "No rush!" });
+  await mind.chat(refusingInput("Ayla, thanks, no rush", ["Get 5 sand."]), signal);
+  chat.reply({ ...YES, trade: TRADE });
+  await mind.chat(refusingInput("Ayla, 5 sand please"), signal);
+  chat.reply(YES);
+  await mind.chat({ ...refusingInput("Ayla, 5 sand please"), relations: { block: "", tradeOn: true } }, signal);
+  assert.equal(chat.requests.length, 4, "one call each");
+});
+
+test("with a trade open the roll holds back only a yes to an activity: a yes to no activity is the trade's business", async () => {
+  const { chat, mind } = scriptedMind();
+  const persona = testPersona({ preferences: { loves: ["farming"], likes: ["building"], dislikes: [], hates: [] } });
+  const during = (message: string): ChatInput => ({ ...refusingInput(message), persona, relations: { block: "", tradeOn: true, refusing: true, tradeOpen: true } });
+  for (const work of ["none", "trading"]) {
+    chat.reply({ ...YES, work });
+    await mind.chat(during("Ayla, so, the sand?"), signal);
+  }
+  assert.equal(chat.requests.length, 2, "one call each");
+  chat.reply({ ...YES, work: "building" }, { ...YES, work: "building" });
+  await mind.chat(during("Ayla, build a hut"), signal);
+  assert.equal(chat.requests.length, 4, "the activity goes back once");
+});
+
+test("on a turned-down roll a remark read as act goes back for its type first, and stays talk", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ ...YES, type: "remark" }, YES);
+  const decision = await mind.chat(refusingInput("Ayla, nice sand"), signal);
+  assert.match(chat.requests[1]?.at(-1)?.content ?? "", /a remark is not a request/u);
+  assert.deepEqual([chat.requests.length, decision.route, decision.say], [2, "talk", ""]);
+});
+
 test("sumUpConversation returns the gist", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply({ gist: "Talked with Theo about the mine." });
@@ -2007,6 +2184,127 @@ test("no trade paragraph and no trade read when tradeOn is false", async () => {
   assert.doesNotMatch(chat.requests[0]?.[0]?.content ?? "", /"trade"/u);
   await mind.chat(withRelations(true), signal);
   assert.match(chat.requests[1]?.[0]?.content ?? "", /"trade"/u);
+});
+
+// Plan a7 Task 41: every gift sentence in the chat prompt moved how other lines are read, so the message part is that of 4952394ac.
+test("the message part ends with the language line, with trading on, off or unwired", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ ...TALK, trade: TRADE }, TALK, TALK);
+  const line = JSON.stringify("Ayla, logs for bread?");
+  const message = `New message: Steve says in chat, naming you: ${line}\n("say" is written in this message's language, the one you name in "language".)`;
+  for (const input of [withRelations(true), withRelations(false), chatInput("Ayla, logs for bread?")]) await mind.chat(input, signal);
+  for (const request of chat.requests) assert.ok(request[1]?.content.endsWith(`\n\n${message}`), request[1]?.content);
+  assert.equal(chat.requests.length, 3);
+});
+
+// Plan a7 Task 41: after a talk reply with no trade, one short call asks whether a gift was taken.
+const THANKS = { spoken_to: ["Ayla"], asks: "", language: "English", say: "Thanks!", route: "talk", request: "" };
+const GIFT = { gift: [{ item: "bread", count: 3 }] };
+const GIFT_TRADE = { action: "accept" as const, give: [], get: GIFT.gift, first: "them" as const };
+const GIFT_QUESTION = `You have answered Steve: "Thanks!"\nBefore your answer goes out: does Steve say in that message that they give you, Ayla, items of theirs for nothing, and do you take them? Telling you what they have, or where things are, gives you nothing. Answer with JSON only: {"gift": [{"item": "<item id>", "count": <number>}]} with what they hand you, or {"gift": null}.`;
+
+const offering = (over: Partial<ChatInput> = {}, relations: Partial<NonNullable<ChatInput["relations"]>> = {}): ChatInput => ({ ...chatInput("Ayla, 3 bread for you"), relations: { block: "", tradeOn: true, ...relations }, ...over });
+
+/** A mind over `chat` alone, with its call records and log lines. */
+function recordedMind(chat: ChatModel) {
+  const calls: ModelCall[] = [];
+  const logs: string[] = [];
+  const mind = new LlmMind({ chat, action: chat, planner: chat }, (call) => calls.push(call), undefined, (line) => logs.push(line));
+  return { mind, calls, logs };
+}
+
+test("a talk reply with no trade draws the gift question: the chat call's own text, one empty line, the question", async () => {
+  // A small window after the first reply would refit a second prompt shorter: the question repeats the text as sent.
+  const history = Array.from({ length: 30 }, (_, i) => ({ speaker: "Steve", text: `an old line number ${i} ${"about nothing ".repeat(6)}`, to: ["Ayla"], at: Date.now() }));
+  const chat = new ScriptedModel("chat").replyCounted({ promptTokens: null, contextTokens: 3_000 }, THANKS).giftReply(GIFT);
+  const { mind, calls, logs } = recordedMind(chat);
+  const decision = await mind.chat(offering({ history }), signal);
+  assert.deepEqual([decision.say, decision.trade, decision.tradeFromGiftQuestion], ["Thanks!", GIFT_TRADE, true]);
+  const [reply, question] = [chat.requests[0], chat.giftAsks[0]?.turns];
+  assert.deepEqual(question?.map((turn) => turn.role), ["system", "user"]);
+  assert.equal(question?.[0]?.content, reply?.[0]?.content);
+  assert.equal(question?.[1]?.content, `${reply?.[1]?.content}\n\n${GIFT_QUESTION}`);
+  assert.deepEqual([chat.options, chat.giftAsks.map((ask) => ask.options)], [[{ lane: "chat", priority: 0 }], [{ lane: "chat", priority: 0 }]]);
+  assert.deepEqual(calls.map((call) => [call.tier, call.event]), [["chat", undefined], ["chat", "gift-question"]]);
+  assert.equal(calls[1]?.result, "gift: 3 bread", "words, as the monitor shows them");
+  assert.deepEqual(logs, []);
+});
+
+for (const [what, reply, input, asked] of [
+  ["a talk for her with nothing open", THANKS, offering(), true],
+  ["her name in another case", { ...THANKS, spoken_to: ["ayla"] }, offering(), true],
+  ["a trade field that is no trade", { ...THANKS, trade: "none" }, offering(), true],
+  ["trading off", THANKS, offering({}, { tradeOn: false }), false],
+  ["no relations", THANKS, chatInput("Ayla, 3 bread for you"), false],
+  ["an order", { ...THANKS, route: "act", request: "dig" }, offering(), false],
+  ["a blank line", { ...THANKS, say: "  " }, offering(), false],
+  ["a reply with a trade", { ...THANKS, trade: TRADE }, offering(), false],
+  ["a line to everyone", { ...THANKS, spoken_to: ["everyone"], asks: "bread" }, offering(), false],
+  ["a reply naming nobody", { ...THANKS, spoken_to: [] }, offering(), false],
+  ["another agent speaking", THANKS, offering({ fromAgent: true }), false],
+  ["a swap open with the speaker", THANKS, offering({}, { swapOpen: true }), false],
+] as const) {
+  test(`the gift question is ${asked ? "asked" : "not asked"} for ${what}`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply(reply);
+    await mind.chat(input, signal);
+    assert.deepEqual([chat.requests.length, chat.giftAsks.length], [1, asked ? 1 : 0]);
+  });
+}
+
+const FOUR = [{ item: "bread", count: 1 }, { item: "dirt", count: 64 }, { item: "stick", count: 2 }, { item: "apple", count: 3 }];
+for (const [what, answer, get] of [
+  ["one entry of one", { gift: [{ item: "bread", count: 1 }] }, [{ item: "bread", count: 1 }]],
+  ["four entries, counts 1 and 64", { gift: FOUR }, FOUR],
+  ["five entries", { gift: [...FOUR, { item: "egg", count: 1 }] }, null],
+  ["a count of 0", { gift: [{ item: "bread", count: 0 }] }, null],
+  ["a count of 65", { gift: [{ item: "bread", count: 65 }] }, null],
+  ["null", { gift: null }, null],
+  ["an empty list", { gift: [] }, null],
+  ["no gift field", { say: "Yes." }, null],
+] as const) {
+  test(`the gift question's answer: ${what}`, async () => {
+    const chat = new ScriptedModel("chat").reply(THANKS).giftReply(answer);
+    const { mind, calls, logs } = recordedMind(chat);
+    const decision = await mind.chat(offering(), signal);
+    assert.deepEqual(decision.trade, get === null ? undefined : { ...GIFT_TRADE, get });
+    assert.equal(decision.say, "Thanks!");
+    assert.deepEqual([chat.requests.length, chat.giftAsks.length], [1, 1], "one question, no repair round");
+    assert.deepEqual(logs, []);
+    assert.equal(calls[1]?.result, get === null ? "no gift" : `gift: ${get.map((entry) => `${entry.count} ${entry.item}`).join(", ")}`);
+  });
+}
+
+test("a gift answer that is no JSON leaves the reply as it was, with no repair round and one log line", async () => {
+  const chat = new ScriptedModel("chat").reply(THANKS).giftReply("Yes, the bread.", GIFT);
+  const { mind, calls, logs } = recordedMind(chat);
+  const decision = await mind.chat(offering(), signal);
+  assert.deepEqual([decision.say, decision.route, decision.trade], ["Thanks!", "talk", undefined]);
+  assert.equal(chat.giftAsks.length, 1);
+  assert.equal(logs.length, 1, logs.join("\n"));
+  assert.match(logs[0] ?? "", /\[Ayla\] gift question failed, the reply stands: .*not JSON/u);
+  const record = calls[1];
+  assert.deepEqual([record?.event, record?.replies, record?.turns.map((turn) => turn.role), record?.rounds], ["gift-question", ["Yes, the bread."], ["system", "user"], undefined]);
+});
+
+/** A chat model that answers the first call with {@link THANKS} and leaves every later one to `later`. */
+function thenModel(later: () => Promise<ChatReply>): ChatModel {
+  let made = 0;
+  return { name: "chat", complete: async () => ((made += 1) === 1 ? { text: JSON.stringify(THANKS), promptTokens: null, contextTokens: null } : later()) };
+}
+
+test("a model that is away at the gift question leaves the reply as it was, with one log line", async () => {
+  const { mind, logs } = recordedMind(thenModel(async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: no answer"); }));
+  const decision = await mind.chat(offering(), signal);
+  assert.deepEqual([decision.say, decision.trade], ["Thanks!", undefined]);
+  assert.equal(logs.length, 1, logs.join("\n"));
+});
+
+test("an abort during the gift question ends the chat call, with no log line", async () => {
+  const stop = new AbortController();
+  const { mind, logs } = recordedMind(thenModel(async () => { stop.abort(); throw new DOMException("aborted", "AbortError"); }));
+  await assert.rejects(mind.chat(offering(), stop.signal), { name: "AbortError" });
+  assert.deepEqual(logs, []);
 });
 
 test("the gist returns the partners when relations are given", async () => {

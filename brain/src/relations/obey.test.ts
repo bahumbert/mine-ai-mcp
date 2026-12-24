@@ -3,16 +3,15 @@ import test from "node:test";
 import { ObeyMoods, obeyChance } from "./obey.ts";
 
 const MIN = 60_000;
-const settings = { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 };
+const curve = { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100 };
+const settings = { ...curve, moodMinutes: 5, rerollOnChange: 10 };
 
-test("the chance follows the logistic curve of the score", () => {
-  const pct = (score: number) => Math.round(obeyChance(score, -4, 4) * 100);
-  assert.deepEqual([10, 0, -10, -15, -20].map(pct), [97, 73, 18, 6, 2]);
-  assert.equal(obeyChance(-4, -4, 4), 0.5);
+test("the chance is three straight lines: 0 at -60, 70 % at 0, 100 % at 100", () => {
+  assert.deepEqual([-100, -60, -30, -20, 0, 20, 60, 100].map((score) => Number(obeyChance(score, curve).toFixed(4))), [0, 0, 0.35, 0.4667, 0.7, 0.76, 0.88, 1]);
 });
 
 test("a roll just under the chance obeys and just over does not, at score -15", () => {
-  const chance = obeyChance(-15, -4, 4);
+  const chance = obeyChance(-15, curve);
   const under = new ObeyMoods(settings).moodOf("Bruno", -15, 0, () => chance - 0.001);
   const over = new ObeyMoods(settings).moodOf("Bruno", -15, 0, () => chance + 0.001);
   assert.deepEqual([under.obeys, over.obeys], [true, false]);

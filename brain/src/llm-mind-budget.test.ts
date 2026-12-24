@@ -5,8 +5,11 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
+import { situationEventPart } from "./prompt-parts-event.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { workHitWorst } from "./prompt-fixtures-hit.ts";
+import { penWorst, pensWorst } from "./prompt-fixtures-worst.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
@@ -349,7 +352,7 @@ test("chat, goal and narrate worst prompts fit with every longest preference", (
     { tier: "goal" as const, system: goalSystemPrompt(goalInput.persona, DRAWABLE_ACTIVITIES), parts: goalParts(goalInput) },
     { tier: "narrate" as const, system: narrateSystemPrompt(narrateInput.persona), parts: narrateParts(narrateInput, news, tell) },
   ];
-  const sentence = "You love digging out a cellar, a pond or a tunnel and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
+  const sentence = "You love digging dirt, sand, gravel and clay and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
   for (const { tier, system, parts } of cases) {
     assert.ok(system.includes(sentence), tier);
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], room(tier), 3.4);
@@ -404,9 +407,16 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The join of main with the persona review track (the track's shorter init-prompt texts; plan 2026-12-22-persona-fourth-cut-a2
 // Task 1) moved the edge down 5 tokens, from 10411 to 10406 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
 // budget stays 10411.
-const DEATH_TRIP_FACTS_EDGE = 10406;
+// The join with the relation-score range (plan 2026-12-23-relation-score-range Task 1: the trust line worded by points in the
+// persona prompt) moved the edge up 40 tokens, from 10406 to 10446 (a scan in steps of 1 from 9000 to 11000, 2026-12-23); the
+// budget rose to the edge, 10446.
+// The temperament words as traits (plan 2026-12-23-temperament-words Task 7) moved the edge up 65 tokens, from 10446 to 10511 (a scan in steps of 1 from 9000, 2026-12-24).
+// The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3) moved the edge up 16 tokens, from 10511 to 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24).
+// The Weigh line's boldness part names the five words or the scale (plan 2026-12-23-temperament-words Task 11) moved the edge up 5 tokens, from 10527 to 10532 (a scan in steps of 1 from 10527, 2026-12-24); the budget rises to the edge, 10532.
+// The trust line as three labelled lines (plan 2026-12-23-relation-score-range-a5 Task 19) moved the edge down 9 tokens, from 10532 to 10523 (checked at both sides, 10522 red and 10523 green, 2026-12-24, not a scan in steps of 1); the budget falls to the edge, 10523.
+const DEATH_TRIP_FACTS_EDGE = 10523;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10411);
+  assert.equal(PROMPT_BUDGET.work, 10523);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

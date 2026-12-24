@@ -18,6 +18,8 @@ import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { OwedItem } from "./relations/items.ts";
+import type { Stacks } from "./gathering/stacks.ts";
+import type { DeathAt } from "./stock-log.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
@@ -59,6 +61,12 @@ export interface SkillContext {
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   /** The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its own trip. */
   readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip">;
+  /** Told what a step took from its chests: stock, not fetched work (plan 2026-12-23-relation-score-range-a2 Task 4). */
+  readonly tookStock?: (taken: readonly { readonly item: string; readonly count: number }[]) => void;
+  /** Told what a recovered death pile brought back, with the death it came from. */
+  readonly recoveredPile?: (taken: readonly { readonly item: string; readonly count: number }[], deathAt: DeathAt) => void;
+  /** Told what one craft took out of the bag and made in it, the bag before and after and the recipe materials it consumes (`madeBy`, stock-log.ts). */
+  readonly crafted?: (before: Stacks, after: Stacks, consumed: ReadonlySet<string>) => void;
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;
@@ -274,13 +282,15 @@ export type SkillResult =
     /** The door cell (a wall's start) of the structure the result is about, `x,y,z`; on a failed result too. */
     readonly site?: string;
     readonly light?: LightOutcome;
+    /** For a `fight_player` whose fight began (a failed result too): the hits it landed; absent when none began. */
+    readonly hitsLanded?: number;
   }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
   /** `bill`: a refused build or improve gives its whole bill (and sign), which the step's record keeps; its work keeps the items' names until a build is done (`Work.billed`). `stageBill`: the bill of the stage a staged build was refused for (and its sign): the build starts once this is carried. */
-  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[] }
-  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
-  | { readonly status: "stopped"; readonly light?: LightOutcome };
+  | { readonly status: "failed"; readonly detail: string; readonly reason?: FailReason; readonly site?: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true; readonly bill?: readonly MaterialCount[]; readonly stageBill?: readonly MaterialCount[]; readonly hitsLanded?: number }
+  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). `hitsLanded` 0: a `fight_player` stopped before any fight began. */
+  | { readonly status: "stopped"; readonly light?: LightOutcome; readonly hitsLanded?: 0 };
 
 type BuildStep = Extract<Step, { skill: "build" }>;
 

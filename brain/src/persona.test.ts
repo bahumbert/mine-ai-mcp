@@ -9,7 +9,8 @@ import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
 import { chatSystemPrompt, describePreferences, workSystemPrompt } from "./llm-mind.ts";
 import { ENGINE_SETTINGS } from "./engine-settings.ts";
-import { loadPersona, personaSchema, personaSkills, preferencesSchema, type Persona } from "./persona.ts";
+import { WORD_SETTINGS } from "./persona-words.ts";
+import { BOLDNESS, loadPersona, personaSchema, personaSkills, preferencesSchema, type Persona } from "./persona.ts";
 
 test("personaSkills leaves out farm only when it is not offered", () => {
   const persona = personaSchema.parse({ username: "Xena", stance: "companion", description: "d", voice: "v" });
@@ -232,15 +233,60 @@ test("conversation settings default", () => {
   assert.deepEqual(personaSchema.parse({ ...base, settings: { conversation: { sociability: 0.6 } } }).settings.conversation, { ...defaults, sociability: 0.6 });
 });
 
+test("sociability takes a word or a number at the top level and in its old place", () => {
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
+  for (const [word, { number }] of Object.entries(WORD_SETTINGS.sociability.words)) {
+    assert.equal(personaSchema.parse({ ...base, sociability: word }).settings.conversation.sociability, number, `${word} at the top level`);
+    assert.equal(personaSchema.parse({ ...base, settings: { conversation: { sociability: word } } }).settings.conversation.sociability, number, `${word} in its old place`);
+  }
+  for (const number of [0, 0.6, 1]) {
+    assert.equal(personaSchema.parse({ ...base, sociability: number }).settings.conversation.sociability, number, `${number} parses unchanged`);
+  }
+  const refusal = "sociability takes one of solitary, reserved, approachable, talkative, gregarious or a number from 0 to 1";
+  for (const sociability of [1.5, "shy"]) {
+    const parsed = personaSchema.safeParse({ ...base, sociability });
+    assert.equal(parsed.success, false, `${String(sociability)} is refused`);
+    assert.equal(parsed.error?.issues[0]?.message, refusal, `${String(sociability)} is refused with the words and the range`);
+  }
+});
+
+test("the words a file writes give wordTraits: their phrases, in the table's order; defaults, numbers and boldness give none", () => {
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
+  const traitsOf = (written: Record<string, unknown>) => personaSchema.parse({ ...base, ...written }).wordTraits;
+  assert.deepEqual(traitsOf({ temperament: { forgiveness: "resentful" } }), ["slow to forgive a wrong"]);
+  assert.deepEqual(traitsOf({ temperament: { forgiveness: 3, gratitude: 5 } }), []);
+  assert.deepEqual(traitsOf({ temperament: { gratitude: "devoted", forgiveness: "resentful" } }), ["slow to forgive a wrong", "remembers a kindness for a very long time"]);
+  assert.deepEqual(traitsOf({ boldness: "reckless" }), [], "boldness prints its own phrase in the prompt, never here");
+  assert.deepEqual(traitsOf({ sociability: 0.6, temperament: { sensitivity: 1.4 } }), []);
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { relations: { temperament: { forgiveness: "resentful", gratitude: "devoted" } }, conversation: { sociability: "talkative" } } }).wordTraits,
+    ["slow to forgive a wrong", "remembers a kindness for a very long time", "talkative"], "the old places give the same list");
+  for (const [name, setting] of Object.entries(WORD_SETTINGS)) {
+    if (name === "boldness") continue;
+    const written = (word: string) => (name === "sociability" ? { sociability: word } : { temperament: { [name]: word } });
+    for (const [word, entry] of Object.entries(setting.words)) {
+      assert.deepEqual(traitsOf(written(word)), entry.phrase === null ? [] : [entry.phrase], `${name}: "${word}"`);
+    }
+    assert.deepEqual(traitsOf(written(setting.byDefault)), [], `${name}: its default word gives none`);
+  }
+});
+
+test("the trait phrases follow the table's order of settings, whatever order the file writes its words in", () => {
+  const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
+  const written = { sociability: "talkative", temperament: { defaultOpinion: "like", gratitude: "devoted", forgiveness: "resentful", sensitivity: "intense", trustfulness: "wary" } };
+  assert.deepEqual(personaSchema.parse({ ...base, ...written }).wordTraits,
+    ["slow to trust", "takes everything to heart", "slow to forgive a wrong", "remembers a kindness for a very long time", "likes a stranger from the start", "talkative"]);
+});
+
 test("relations settings default", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const defaults = {
     enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32, seekReach: 64,
-    obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
-    temperament: { firstImpression: 0, sensitivity: 1, forgiveness: 5 },
+    obey: { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100, moodMinutes: 5, rerollOnChange: 10 },
+    temperament: { defaultOpinion: 0, sensitivity: 1, forgiveness: 5, gratitude: 5, trustfulness: 1 },
     score: {
-      amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 10, requestHelped: 6, requestRefused: -3, requestIgnored: -5, hurt: -25 },
-      nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, requestAnswerMinutes: 2, hurtDebounceSeconds: 60,
+      amounts: { tradeDone: 8, keptLate: 3, promiseBroken: -20, giftReceived: 12, requestHelped: 6, requestRefused: -3, requestIgnored: -5, orderFollowed: -2, stockGivenLeast: -1, stockGivenMost: -4 }, repeat: { minutes: 30, share: 0.5 },
+      hit: { pointsPerHealth: 2, killPoints: 30, killerSeconds: 5, countMinutes: 10, countKept: 50, mergeSeconds: 60, firstStrikeMinutes: 5, startedShare: 0.5, settledShare: 0.5 },
+      nudgeMax: 10, ledgerSize: 10, bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 }, requestAnswerMinutes: 2,
     },
   };
   assert.deepEqual(personaSchema.parse(base).settings.relations, defaults);
@@ -251,12 +297,10 @@ test("temperament is bounded", () => {
   const base = { username: "Xena", stance: "companion", description: "d", voice: "v" };
   const ok = (relations: object) => personaSchema.safeParse({ ...base, settings: { relations } }).success;
   assert.equal(ok({ temperament: { sensitivity: 0.1 } }), false);
-  assert.equal(ok({ temperament: { firstImpression: 31 } }), false);
   assert.equal(ok({ temperament: { forgiveness: 51 } }), false);
-  assert.equal(ok({ temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } }), true);
+  assert.equal(ok({ temperament: { defaultOpinion: -100, sensitivity: 3, forgiveness: 0 } }), true);
 });
 
-const BOLDNESS_VALUES = ["cautious", "steady", "bold"];
 const fixtureBase = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 
 /** A temporary folder for fixture personas, removed when the test ends (the private catalog is never written). */
@@ -273,14 +317,21 @@ test("boldness defaults to steady", () => {
   assert.equal(personaSchema.parse(fixtureBase).boldness, "steady");
 });
 
-test("boldness takes cautious, steady or bold", () => {
-  for (const boldness of BOLDNESS_VALUES) {
+test("boldness takes one of its five words or a number from 0 to 4, kept as written", () => {
+  for (const boldness of [...BOLDNESS, 0, 2.5, 4]) {
     assert.equal(personaSchema.parse({ ...fixtureBase, boldness }).boldness, boldness);
   }
 });
 
+test("boldness refuses a number out of range or another word, and the refusal names the words and the range", () => {
+  for (const boldness of [5, -1, "brave"]) {
+    const result = personaSchema.safeParse({ ...fixtureBase, boldness });
+    assert.equal(result.success, false, String(boldness));
+    assert.ok(JSON.stringify(result.error?.issues).includes("boldness takes one of timid, cautious, steady, bold, reckless or a number from 0 to 4"), String(boldness));
+  }
+});
+
 test("the loader takes cautious and bold, and refuses another boldness", () => withFixtureFolder(async (folder) => {
-  assert.equal(personaSchema.safeParse({ ...fixtureBase, boldness: "steady" }).success, true, "a listed value is accepted");
   for (const boldness of ["cautious", "bold"]) {
     const path = join(folder, `${boldness}.json`);
     await writeFile(path, JSON.stringify({ ...fixtureBase, boldness }));
@@ -302,12 +353,12 @@ function catalogFiles(): string[] {
   return folders.flatMap((folder) => readdirSync(folder).filter((name) => name.endsWith(".json")).map((name) => join(folder, name)));
 }
 
-test("every persona file in the private catalog states its boldness itself, one of the three values", noPersonas, async () => {
+test("every persona file in the private catalog states its boldness itself, one of the five words", noPersonas, async () => {
   const files = catalogFiles();
   assert.ok(files.length > 0, "the catalog has files");
   for (const file of files) {
     assert.ok(Object.hasOwn(JSON.parse(readFileSync(file, "utf8")), "boldness"), file);
-    assert.ok(BOLDNESS_VALUES.includes((await loadPersona(file)).boldness), file);
+    assert.ok(BOLDNESS.includes((await loadPersona(file)).boldness as (typeof BOLDNESS)[number]), file);
   }
 });
 
@@ -317,7 +368,7 @@ test("safety settings: no trusted list by default, a trusted list within authori
   // bound case has no authority, so its reason is the bound itself (too_big, too_small), not the custom refusal.
   const safety = (value: Record<string, unknown>, authority?: string[]) => personaSchema.safeParse({ ...base, authority, settings: { safety: value } });
   const codes = (trusted: string[]): string[] => safety({ trusted }).error?.issues.map((issue) => issue.code) ?? [];
-  assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedShare: 0.25, untrustedWindowMinutes: 30 });
+  assert.deepEqual(personaSchema.parse(base).settings.safety, { untrustedWindowMinutes: 30 });
   const names = (count: number) => Array.from({ length: count }, (_, index) => `Player${index}`);
   assert.equal(safety({ trusted: names(16) }, names(16)).success, true);
   assert.ok(codes(names(17)).includes("too_big"));
@@ -362,7 +413,7 @@ function settingsAt(path: string[], value: unknown): Record<string, unknown> {
 
 test("a persona file names no fixed value but the eight it may repeat", () => {
   const paths = leafPaths(ENGINE_SETTINGS);
-  assert.equal(paths.length, 60);
+  assert.equal(paths.length, 74);
   const repeatable = new Set(["goalCallsPerMinute", "digStraightDown", "light.block", "feelingMultipliers.loves", "feelingMultipliers.likes", "feelingMultipliers.neutral", "feelingMultipliers.dislikes", "feelingMultipliers.hates"]);
   let accepted = 0;
   for (const path of paths) {
@@ -410,10 +461,10 @@ test("a persona file sets its sociability and temperament, a trusted list within
   const parsed = personaSchema.parse({
     ...fixtureBase,
     authority: ["Mia"],
-    settings: { conversation: { sociability: 0.6 }, relations: { temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } }, safety: { trusted: ["Mia"] } },
+    settings: { conversation: { sociability: 0.6 }, relations: { temperament: { defaultOpinion: -30, sensitivity: 3, forgiveness: 0 } }, safety: { trusted: ["Mia"] } },
   });
   assert.deepEqual(parsed.settings.conversation, { ...ENGINE_SETTINGS.conversation, sociability: 0.6 });
-  assert.deepEqual(parsed.settings.relations, { ...ENGINE_SETTINGS.relations, temperament: { firstImpression: -30, sensitivity: 3, forgiveness: 0 } });
+  assert.deepEqual(parsed.settings.relations, { ...ENGINE_SETTINGS.relations, temperament: { defaultOpinion: -30, sensitivity: 3, forgiveness: 0, gratitude: 0, trustfulness: 1 } });
   assert.deepEqual(parsed.settings.safety, ENGINE_SETTINGS.safety, "the trusted list is dropped: Mia is trusted through authority");
   assert.deepEqual(parsed.settings.chat, ENGINE_SETTINGS.chat);
 });

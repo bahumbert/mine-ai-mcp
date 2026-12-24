@@ -5,7 +5,7 @@ import { placeText } from "#src/world/place-text.js";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { CHEST_STOCK_ROWS } from "./limits.ts";
-import { carried } from "./stacks.ts";
+import { carried, type Stacks } from "./stacks.ts";
 
 /** One item of one known chest as its last opening showed it; `distance` is horizontal, from where the read was asked. */
 export interface HeldStock {
@@ -95,21 +95,45 @@ export interface ChestTaking {
 export async function takeFromChests(context: SkillContext, stops: readonly ChestStop[]): Promise<ChestTaking> {
   const clauses: string[] = [];
   for (const stop of stops) {
-    const before = (await context.runtime.status()).inventory;
-    context.heading?.({ x: stop.x, z: stop.z });
-    try {
-      const items = stop.takes.map(({ item, count }) => ({ item_name: item, count }));
-      await context.body.act("use_container", { operation: "withdraw", x: stop.x, y: stop.y, z: stop.z, items }, "Take what this chest holds before gathering it.", { signal: context.signal });
-    } finally {
-      context.heading?.(null);
-    }
-    const after = (await context.runtime.status()).inventory;
-    const gave = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
+    const gave = await withdrawAt(context, stop);
     if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}`);
     // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
     if (context.signal.aborted) return { clauses, stopped: true };
   }
   return { clauses, stopped: false };
+}
+
+/**
+ * Withdraws what one stop holds and returns what moved (inventory after against before). What moved is told as stock in the
+ * `finally`, so a withdraw that throws still reports it, and its error goes on unchanged. A status that cannot be read after
+ * it reports the counts the stop asked for.
+ */
+async function withdrawAt(context: SkillContext, stop: ChestStop): Promise<{ readonly item: string; readonly count: number }[]> {
+  const before = (await context.runtime.status()).inventory;
+  context.heading?.({ x: stop.x, z: stop.z });
+  let moved: Moved = { counts: [], read: false };
+  try {
+    const items = stop.takes.map(({ item, count }) => ({ item_name: item, count }));
+    await context.body.act("use_container", { operation: "withdraw", x: stop.x, y: stop.y, z: stop.z, items }, "Take what this chest holds before gathering it.", { signal: context.signal });
+  } finally {
+    context.heading?.(null);
+    moved = await movedFrom(context, stop, before);
+    if (moved.counts.length > 0) context.tookStock?.(moved.counts);
+  }
+  // An unread status says nothing about what moved: the stock gets the asked counts, the clause says nothing.
+  return moved.read ? moved.counts : [];
+}
+
+type Moved = { readonly counts: { readonly item: string; readonly count: number }[]; readonly read: boolean };
+
+async function movedFrom(context: SkillContext, stop: ChestStop, before: Stacks): Promise<Moved> {
+  try {
+    const after = (await context.runtime.status()).inventory;
+    const counts = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
+    return { counts, read: true };
+  } catch {
+    return { counts: stop.takes.map(({ item, count }) => ({ item, count })), read: false };
+  }
 }
 
 /** The end of a detail for the chests a fetch left behind (`; note: you have 200 cobblestone in a chest 1442 blocks away at x=1200 y=64 z=800`), empty for none. */

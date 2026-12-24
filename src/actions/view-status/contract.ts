@@ -224,6 +224,12 @@ export const liveSituationSchema = z.strictObject({
       }),
     )
     .describe("Carried gear better than what the slot holds now (gear-rank: melee by damage per second, armour by armour then toughness, the rest by family rank); [] when the bot wears and holds its best."),
+  gearOutclassed: z
+    .array(z.string())
+    .describe("Names of carried or worn tools, weapons and armour the bot has no use for one more of: a better piece of the same family is held, or two as good are. Wear is not read."),
+  gearOutclassedHeld: z
+    .array(z.strictObject({ item: z.string(), betterHeld: z.boolean(), asGood: z.number().int() }))
+    .describe("The same kinds as gearOutclassed, each with betterHeld (a better piece of its family is carried or worn) and asGood (the pieces of its family as good as it, itself counted)."),
   gearCraftable: z.array(z.strictObject({ slot: z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]), item: z.string(), table: z.boolean() }))
     .describe("The best improvement per slot craftable from what is carried; table is true when a crafting table is needed and none is carried. Each slot is planned independently."),
   toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int(), ready: z.boolean(), table: z.boolean(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })) }).nullable().optional()

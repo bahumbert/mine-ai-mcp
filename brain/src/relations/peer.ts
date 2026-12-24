@@ -1,7 +1,10 @@
 // What a trade controller answers to the board: the partner's answers to a proposal it posted, and the end of an agreed trade.
 import type { BoardPeer } from "./board.ts";
+import type { RelationBook } from "./book.ts";
+import { scoredUpdate } from "./record.ts";
+import { answerHeard, type RequestAnswer } from "./requests.ts";
 import { agreeTrade, cancelTrade, endedByPartner } from "./trade.ts";
-import type { Trade } from "./types.ts";
+import type { RelationEvent, Trade } from "./types.ts";
 
 /** What the board's answers need of the controller that owns them. */
 export interface PeerHost {
@@ -9,6 +12,11 @@ export interface PeerHost {
   /** Wall time: what a trade's own times are written on. */
   readonly wallNow: () => number;
   readonly log: (line: string) => void;
+  /** My records (their scoring too), and the journal the rows a score change adds go to. */
+  readonly book: RelationBook;
+  readonly journal: (e: RelationEvent) => void;
+  /** Code closed one of my requests to `partner` at `now`: the model's own answer to it is not counted for a while. */
+  codeClosed(partner: string, now: number): void;
   find(tradeId: string): Trade | undefined;
   /** An exclusive controller step that `settled()` and `busy()` see. */
   tracked(step: () => Promise<void>): Promise<void>;
@@ -52,5 +60,20 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       if (!host.waiting(tradeId)) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, and I am not waiting for it; nothing to do`);
       host.comeTo(tradeId);
     }),
+    askAnswered: (by, heard, answer, what) => scoreAnswer(host, by, heard, answer, what),
   };
+}
+
+/** The other bot of this brain answered my ask, `heard` being the text it heard: my record of it takes the answer in one update, the rows it scores are journalled, and an answer that closed a request is noted for the model's own answer. `what`: as `answerHeard`. */
+async function scoreAnswer(host: PeerHost, by: string, heard: string, answer: RequestAnswer, what?: string): Promise<void> {
+  // An agreement can open a request (my line was not marked as asking), so a partner with no record yet gets one, as `asked` does.
+  if (answer !== "agreed" && host.book.get(by) === null) return void host.log(`trade: ${by} answered my ask, but I hold no record of it: nothing to score`);
+  const now = host.wallNow();
+  let closed = false;
+  await scoredUpdate(host.book, by, (r) => {
+    const next = answerHeard(r, heard, answer, now, host.book.scoring, what);
+    closed = next.requests.length < r.requests.length;
+    return next;
+  }, host.journal);
+  if (closed) host.codeClosed(by, now);
 }

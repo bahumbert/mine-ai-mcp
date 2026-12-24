@@ -7,7 +7,8 @@ import { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
 import { TradeController } from "./controller.ts";
 import type { Handoff } from "./handoff.ts";
-import type { ItemCount, TradeSettings } from "./types.ts";
+import { openRequest } from "./requests.ts";
+import type { ItemCount, RelationEvent, TradeSettings } from "./types.ts";
 
 const t0 = 1_000_000;
 const settings: TradeSettings = { payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3, tradeReach: 32 };
@@ -19,14 +20,15 @@ function bot(self: string, board: TradeBoard | undefined) {
   const handoffs: Handoff[] = [];
   const lines: string[] = [];
   const notes: string[] = [];
+  const scored: RelationEvent[] = [];
   const book = new RelationBook({ save: async () => {}, remove: async () => {}, now: () => state.now, log: (l) => lines.push(l), scoring: testScoring() });
   const c = new TradeController({
     self, persona: testPersona(), book, settings, now: () => state.now, wallNow: () => state.now, takeHandoff: (h) => { if (h.kind === "give") handoffs.push(h); },
-    journal: (e) => { if ("note" in e) notes.push(e.note); }, log: (l) => lines.push(l), ...(board !== undefined && { board }),
+    journal: (e) => { if ("note" in e) notes.push(e.note); else scored.push(e); }, log: (l) => lines.push(l), ...(board !== undefined && { board }),
   });
   const snapshot = (inventory: BotSnapshot["inventory"] = [{ name: "bread", count: 10 }, { name: "oak_log", count: 10 }]): BotSnapshot => ({ ...new FakeRuntime().snapshot, inventory, players: ["Finn", "Ayla", "Theo", "Lena"].map((username) => ({ username, position: { x: 2, y: 64, z: 0 } })) });
   const latest = (partner: string) => book.get(partner)?.trades.at(-1);
-  return { c, book, handoffs, lines, notes, snapshot, latest };
+  return { c, book, handoffs, lines, notes, scored, snapshot, latest };
 }
 
 const propose = (give: ItemCount[], get: ItemCount[], first: "me" | "them" = "me"): TradeDecision => ({ action: "propose", give, get, first });
@@ -532,4 +534,37 @@ test("a gift to a bot of this brain whose give is not taken twice ends cancelled
   await finn.c.settled();
   for (const trade of [ayla.latest("Finn")!, finn.latest("Ayla")!]) assert.equal(trade.state, "cancelled");
   assert.equal(ayla.book.get("Finn")!.facts.iFailedToPay, 0);
+});
+
+const LOG_ASK = "Ayla, 5 oak_log please";
+
+test("askAnswered 'refused' scores -3 on the asker's record, journals the row, and closes the request for the next 2 minutes only", async () => {
+  state.now = t0;
+  const { board, finn } = pair();
+  await finn.book.update("Ayla", (r) => openRequest(r, "5 oak_log", t0, true, { line: LOG_ASK }));
+  await board.askAnswered("Finn", "Ayla", LOG_ASK, "refused");
+  assert.deepEqual(finn.book.get("Ayla")!.requests, []);
+  assert.deepEqual(finn.book.get("Ayla")!.ledger.map((e) => [e.kind, e.delta]), [["request_refused", -3]]);
+  assert.deepEqual(finn.scored.map((e) => [e.scoreKind, e.delta]), [["request_refused", -3]]);
+  assert.equal(finn.c.codeClosedSince("Ayla", t0), true, "closed at the answer's wall time");
+  assert.equal(finn.c.codeClosedSince("AYLA", t0), true, "the partner's name is matched without case");
+  assert.equal(finn.c.codeClosedSince("Ayla", t0 + 1), false, "a closure before the window start is not counted");
+});
+
+test("askAnswered 'done' that applies 0 points (a repeat at a full score) still closes the request and is noted for the model", async () => {
+  state.now = t0;
+  const { board, finn } = pair();
+  await finn.book.update("Ayla", (r) => ({ ...openRequest(r, "5 oak_log", t0, true, { line: LOG_ASK }), score: 100, repeats: { ...r.repeats, request_helped: [t0 - 1_000] } }));
+  await board.askAnswered("Finn", "Ayla", LOG_ASK, "done");
+  assert.deepEqual(finn.book.get("Ayla")!.requests, [], "the request asked for is closed");
+  assert.deepEqual(finn.book.get("Ayla")!.ledger, [], "a repeat at a full score keeps no ledger line");
+  assert.equal(finn.c.codeClosedSince("Ayla", t0), true, "the closure is noted even with no row");
+});
+
+test("askAnswered from a character that is not of this brain, or about a partner with no record, changes no record", async () => {
+  const { board, finn } = pair();
+  await board.askAnswered("Zed", "Ayla", LOG_ASK, "refused");
+  await board.askAnswered("Finn", "Zed", LOG_ASK, "refused");
+  assert.equal(finn.book.get("Zed"), null, "no record of a stranger is made");
+  assert.equal(finn.book.get("Ayla"), null);
 });

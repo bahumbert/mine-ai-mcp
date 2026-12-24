@@ -12,7 +12,7 @@ import type { SituationKind } from "./agent/situations.ts";
 import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { StepCaves } from "./cave-evidence.ts";
-import type { Boldness } from "./persona.ts";
+import type { BoldnessValue } from "../../src/world/risk-score.ts";
 import type { ExploreOutcome, LightOutcome } from "./skills.ts";
 import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
 
@@ -130,7 +130,7 @@ export type BrainEvent =
   | { readonly kind: "progress"; readonly objective: string; readonly fact: string; readonly asked: boolean }
   /**
    * A message the chat tier read (spec 2026-10-09-chat-handling): `lines` quick lines of one speaker joined into it;
-   * `superseded`: its speaker spoke again while the model thought, so the reply was dropped unspoken.
+   * `superseded`: something said while the model thought overtook the line (`supersededBy`), so the reply was dropped unspoken.
    */
   | {
     readonly kind: "chat";
@@ -145,6 +145,8 @@ export type BrainEvent =
     readonly route: Route;
     readonly say: string;
     readonly superseded: boolean;
+    /** The reply took the order on although the roll turned the speaker's orders down: `say` was not spoken. */
+    readonly unspoken?: true;
     readonly to?: readonly string[];
     /** What the chat tier read besides the route: where the request happens, whether the line starts it now. */
     readonly place?: Place;
@@ -183,7 +185,7 @@ export type BrainEvent =
   | {
     readonly kind: "persona";
     readonly name: string;
-    readonly boldness?: Boldness;
+    readonly boldness?: BoldnessValue;
     /** Whether the persona's family-safe chat rule is on (absent in journals written before the setting). */
     readonly chatSafety?: boolean;
     readonly stance: string;

@@ -3,7 +3,7 @@ import test from "node:test";
 import type { TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { checkTradeDecision, termsDifferFromWords } from "./checks.ts";
+import { checkTradeDecision, isAwaitedGift, isGiftToMe, termsDifferFromWords } from "./checks.ts";
 import type { Trade } from "./types.ts";
 
 const decision = (over: Partial<TradeDecision> = {}): TradeDecision => ({ action: "propose", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me", ...over });
@@ -77,4 +77,23 @@ test("termsDifferFromWords names a number the words give an item of the terms th
   assert.deepEqual(termsDifferFromWords("1 glass pane for 18 cobblestone", terms), []);
   assert.deepEqual(termsDifferFromWords("deal, glass panes for cobblestone", terms), [], "no number: nothing to compare");
   assert.deepEqual(termsDifferFromWords(undefined, terms), []);
+});
+
+test("an awaited gift is an agreed trade I give nothing in, with no bot of this brain", () => {
+  const coming = openTrade({ state: "agreed", get: [{ item: "dirt", count: 10 }] });
+  const nobody = () => false;
+  assert.equal(isAwaitedGift(coming, nobody), true);
+  assert.equal(isAwaitedGift(coming, (name) => name === "Theo"), false, "a bot hands over by itself");
+  assert.equal(isAwaitedGift({ ...coming, give: [{ item: "bread", count: 1 }] }, nobody), false);
+  for (const state of ["proposed", "they_gave", "done", "cancelled"] as const) assert.equal(isAwaitedGift({ ...coming, state }, nobody), false, state);
+});
+
+test("a gift to me is a propose or accept that gives nothing and gets something", () => {
+  const toMe = decision({ action: "accept", give: [] });
+  assert.equal(isGiftToMe(toMe), true);
+  assert.equal(isGiftToMe({ ...toMe, action: "propose" }), true);
+  assert.equal(isGiftToMe({ ...toMe, action: "cancel" }), false);
+  assert.equal(isGiftToMe({ ...toMe, action: "decline" }), false);
+  assert.equal(isGiftToMe({ ...toMe, give: [{ item: "bread", count: 1 }] }), false);
+  assert.equal(isGiftToMe({ ...toMe, get: [] }), false);
 });

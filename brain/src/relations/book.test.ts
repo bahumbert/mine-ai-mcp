@@ -77,7 +77,7 @@ test("openTrades and summaries read the records", async () => {
 
 test("score creates a stranger at the first impression then applies the event", async () => {
   const { book, saved } = makeBook();
-  const friendly = new RelationBook({ save: async (m) => { saved.push(m); }, remove: async () => {}, now: () => t0, log: () => {}, scoring: { ...book.scoring, temperament: { ...book.scoring.temperament, firstImpression: 10 } } });
+  const friendly = new RelationBook({ save: async (m) => { saved.push(m); }, remove: async () => {}, now: () => t0, log: () => {}, scoring: { ...book.scoring, temperament: { ...book.scoring.temperament, defaultOpinion: 10 } } });
   const r = await friendly.score("Theo", { kind: "trade_done", why: "paid" });
   assert.deepEqual([r.score, r.ledger.map((e) => e.delta), r.scoredAt], [18, [8], t0]);
   assert.equal(friendly.get("theo")?.score, 18);
@@ -89,10 +89,10 @@ test("two scores on one partner are serialised", async () => {
   let release = () => {};
   hold(new Promise<void>((resolve) => { release = resolve; }));
   const a = book.score("Theo", { kind: "trade_done", why: "a" });
-  const b = book.score("Theo", { kind: "hurt", why: "b" });
+  const b = book.score("Theo", { kind: "promise_broken", why: "b" });
   release();
   await Promise.all([a, b]);
   assert.equal(saved.length, 2);
   assert.deepEqual(book.get("Theo")?.ledger.map((e) => e.why), ["a", "b"]);
-  assert.equal(book.get("Theo")?.score, -17);
+  assert.equal(book.get("Theo")?.score, -12);
 });

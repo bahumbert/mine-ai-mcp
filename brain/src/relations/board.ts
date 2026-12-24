@@ -1,6 +1,7 @@
 // The trade board: the proposals open between the characters of one brain process, so that both sides of a trade hold
 // the same terms under the same id (spec 2026-10-22 trading F8). In memory only: a restart empties it, the records in
 // the books stay.
+import type { RequestAnswer } from "./requests.ts";
 import type { ItemCount } from "./types.ts";
 
 /** A proposal between two local characters, in the proposer's words: its give is what the proposer hands over. */
@@ -26,6 +27,11 @@ export interface BoardPeer {
   receivedFor(id: string): readonly ItemCount[] | null;
   /** `by` could not reach this character where it stands: its wait for that trade walks to `by` once. */
   cannotReach(id: string, by: string): Promise<void>;
+  /**
+   * `by` answered a request this character made of it, `heard` being the text it heard: this character's record of `by` scores
+   * the answer. `what`: `by`'s words for the order it agreed to, for a request this character's reply did not mark.
+   */
+  askAnswered(by: string, heard: string, answer: RequestAnswer, what?: string): Promise<void>;
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -87,6 +93,13 @@ export class TradeBoard {
     const peer = this.peers.get(partner.toLowerCase());
     if (peer === undefined) return;
     peer.cannotReach(id, by).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${by} cannot reach it for ${id}: ${String(error)}`));
+  }
+
+  /** `by` answered `asker`'s ask (the line it heard as `heard`) with `answer`: the asker's record of `by` scores it (`BoardPeer.askAnswered`). Nothing for an asker outside the brain. */
+  askAnswered(asker: string, by: string, heard: string, answer: RequestAnswer, what?: string): Promise<void> {
+    const peer = this.peers.get(asker.toLowerCase());
+    if (peer === undefined) return Promise.resolve();
+    return peer.askAnswered(by, heard, answer, what).catch((error: unknown) => this.log(`trade board: could not tell ${asker} that ${by} answered ${answer}: ${String(error)}`));
   }
 
   private answer(id: string, tell: (peer: BoardPeer, offer: BoardOffer) => Promise<void>, what: string): void {

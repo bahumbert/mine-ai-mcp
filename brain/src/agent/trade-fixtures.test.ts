@@ -33,7 +33,7 @@ export function moodyAgent(t: Parameters<typeof agentFor>[0], runtime: FakeRunti
   const rolled = { count: 0 };
   const scripted = [rolls].flat();
   const { settings } = testPersona();
-  const settingsRated = { ...settings, relations: { ...settings.relations, temperament: { ...settings.relations.temperament, firstImpression: rated } } };
+  const settingsRated = { ...settings, relations: { ...settings.relations, temperament: { ...settings.relations.temperament, defaultOpinion: rated } } };
   const built = agentFor(t, runtime, { settings: settingsRated, ...persona }, { obeyRandom: () => scripted[Math.min(rolled.count++, scripted.length - 1)]!, log: (line) => logs.push(line), journal: (event) => events.push(event), ...options });
   return { ...built, logs, events, rolled };
 }

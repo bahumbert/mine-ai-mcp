@@ -9,6 +9,7 @@ import { SLOT_OF_FAMILY } from "../actions/equip/contract.js";
 import { effectiveMeleeDps, armourValue, itemAttack, type ItemAttack } from "./combat-data.js";
 import { OFF_HAND_SLOT } from "./equipment-slots.js";
 import { familyIndexOf, type FamilyIndex, type ItemFamily } from "./item-families.js";
+import { ARMOUR_CLASSES, equipmentClass } from "./tool-tiers.js";
 
 export { OFF_HAND_SLOT };
 
@@ -58,6 +59,44 @@ function statsOrder(index: FamilyIndex, data: GearData, slot: GearSlot, a: Item,
   }
   if (measuredA !== null || measuredB !== null) return measuredA !== null ? -1 : 1;
   return rank;
+}
+
+/** The tool or armour class a piece is judged in: its `equipmentClass` when the item belongs to that family; null for a
+ *  bucket, food or anything with no class. */
+function judgedFamily(index: FamilyIndex, item: Item): ItemFamily | null {
+  const kind = equipmentClass(index, item.name);
+  return kind !== null && index.itemFamilies(item.name).includes(kind as ItemFamily) ? (kind as ItemFamily) : null;
+}
+
+/** Whether `a` is better than `b` in `family`: an armour class by its stats in the slot the family
+ *  seats, a tool class by its family rank. Wear is not read: a tool is compared by its name alone. */
+function beatsIn(index: FamilyIndex, data: GearData, family: ItemFamily, a: Item, b: Item): boolean {
+  const seat = SLOT_OF_FAMILY.find(([seated]) => seated === family);
+  if ((ARMOUR_CLASSES as readonly string[]).includes(family) && seat !== undefined) return beatsOnStats(index, data, seat[1], a, b);
+  return index.compareRank({ name: a.name }, { name: b.name }, family) < 0;
+}
+
+/** One carried or worn kind the bot has no use for one more of: whether a better piece of its class is held, and how many
+ *  pieces of the class are as good as it, itself counted. */
+export interface OutclassedHeld {
+  readonly item: string;
+  readonly betterHeld: boolean;
+  readonly asGood: number;
+}
+
+/** The kinds of the carried or worn pieces the bot has no use for one more of: a better piece of the same class is held,
+ *  or two other pieces of its class are as good (three with itself). Each name once, sorted by name. `pieces` holds each window slot once. */
+export function outclassedHeld(index: FamilyIndex, data: GearData, pieces: readonly Item[]): OutclassedHeld[] {
+  const kinds = new Map<string, OutclassedHeld>();
+  for (const piece of pieces) {
+    const family = judgedFamily(index, piece);
+    if (family === null || kinds.has(piece.name)) continue;
+    const peers = pieces.filter((other) => other !== piece && judgedFamily(index, other) === family);
+    const betterHeld = peers.some((other) => beatsIn(index, data, family, other, piece));
+    const asGood = peers.filter((other) => !beatsIn(index, data, family, other, piece) && !beatsIn(index, data, family, piece, other)).length + 1;
+    if (betterHeld || asGood >= 3) kinds.set(piece.name, { item: piece.name, betterHeld, asGood });
+  }
+  return [...kinds.values()].sort((a, b) => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0));
 }
 
 /** An armour slot takes a piece only when it protects: measured armor or toughness above 0, or unmeasured (kept). Other slots always pass. */

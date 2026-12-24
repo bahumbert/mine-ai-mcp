@@ -13,8 +13,8 @@ export type ConversationMemory = Extract<Memory, { kind: "conversation" }>;
 export interface ConversationRelations {
   /** Each named member's record text, given to the gist call (which then also judges them). */
   readonly blocksFor: (names: readonly string[]) => readonly { readonly name: string; readonly block: string }[];
-  /** An opening line asked these names for something: each becomes an open request. */
-  readonly asked: (names: readonly string[], what: string, snapshot: BotSnapshot) => void;
+  /** An opening line, `line`, asked these names for something: each becomes an open request. */
+  readonly asked: (names: readonly string[], what: string, snapshot: BotSnapshot, line: string) => void;
   /** One line per nearby partner for an opening call. */
   readonly openingLines: (names: readonly string[]) => readonly string[];
   /** The gist's judgment of the members, once a gist call returned them. */

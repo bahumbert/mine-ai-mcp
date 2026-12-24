@@ -138,7 +138,7 @@ test("a model's name for a kind of work is read as the activity, by id or as the
   assert.equal(parseActivity("cutting wood"), "woodcutting");
   assert.equal(parseActivity("raising animals"), "ranching");
   assert.equal(parseActivity("ranching"), "ranching");
-  assert.equal(parseActivity("Digging Out A Cellar, A Pond Or A Tunnel"), "digging");
+  assert.equal(parseActivity("Digging Dirt, Sand, Gravel And Clay"), "digging");
   assert.equal(parseActivity("none"), null);
   assert.equal(parseActivity(""), null);
   assert.equal(parseActivity("knitting"), null);

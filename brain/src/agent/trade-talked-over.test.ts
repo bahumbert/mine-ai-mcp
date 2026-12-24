@@ -91,6 +91,27 @@ test("a talked-over accept from a player is dropped as before", async (t) => {
   assert.deepEqual((agent as unknown as { relations: AgentRelations }).relations.book.get("Theo")?.trades ?? [], []);
 });
 
+test("a player's accept talked over by another bot goes through: the trade is agreed and the line spoken (plan 2026-12-23-relation-score-range-a7 Task 29)", async (t) => {
+  const runtime = tradingRuntime();
+  runtime.snapshot = { ...runtime.snapshot, players: [...runtime.snapshot.players, { username: "Vex", position: { x: 3, y: 64, z: 0 } }] };
+  const { agent, chat, logs } = moodyAgent(t, runtime, 0, 0, {}, talkOptions({ otherAgents: others("Vex") }));
+  chat.reply({ ...toAyla, say: "Hi." }, { ...toAyla, say: "Hello." });
+  await agent.handle(say("Vex", "Ayla, got a minute?"));
+  await agent.handle(say("Theo", "Ayla, hello"));
+  const release = chat.hold();
+  chat.reply({ ...ACCEPT, trade: { ...ACCEPT.trade, first: "them" } });
+  const line = say("Theo", "Ayla, 5 iron_ingot for your 5 bread, you after me?");
+  const handling = agent.handle(line, heardOnce(line));
+  await until(() => chat.requests.length === 3);
+  (agent as unknown as { inbox: { push(message: ReturnType<typeof say>): void } }).inbox.push(say("Vex", "nice weather", false));
+  release();
+  await handling;
+  const relations = (agent as unknown as { relations: AgentRelations }).relations;
+  await until(() => relations.book.trades().some((trade) => trade.state === "agreed"));
+  assert.ok(runtime.said.includes("Deal."), runtime.said.join());
+  assert.ok(!logs.some((entry) => entry.startsWith("  superseded")), logs.join("\n"));
+});
+
 test("a hand-off already given ends done without a give and the previous objective resumes", async (t) => {
   const runtime = tradingRuntime();
   runtime.durations.collect_block = 100_000;

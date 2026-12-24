@@ -3,6 +3,8 @@
  * `damage_event` {entityId the bot, type `mob_attack`, cause and direct = the zombie's id + 1} (Mineflayer's `entityHurt(bot,
  * zombie)`), `update_health` with the new health, a knockback `entity_velocity` away from the zombie (0.4 sideways). With no
  * source: type `generic`, cause 0 (`entityHurt(bot)`). The difficulty is easy (a mob's attack scales with it).
+ * The `damage_event` comes before the health drops, so the health held at the packet is the health before the hit: the
+ * runtime's `hurt_by` `lost` reads it that way (`src/runtime/player-events.ts`).
  */
 import assert from "node:assert/strict";
 import type { Entity } from "prismarine-entity";
@@ -36,14 +38,19 @@ export const damageEventToBot: ContractCheck = {
   name: "damage-event-to-bot",
   fixture: { cells: {}, carried: {}, position: [0.5, -60, 0.5], timeOfDay: NIGHT, entities: [{ name: "zombie", position: [2.5, -60, 0.5], nbt: STILL_MOB_NBT }] },
   withoutRuntime: true,
+  fakeTickRates: [20, 10],
   async run(subject) {
     const { bot } = subject;
     const zombie: Entity = await mobAt(subject, "zombie", 2.5, 0.5);
     const events: DamageEvent[] = [];
+    const healthAtDamage: number[] = [];
     const velocities: VelocityPacket[] = [];
     const hurts: { entity: Entity; source: Entity | undefined }[] = [];
     let healthEvents = 0;
-    const onDamage = (event: DamageEvent) => void events.push(event);
+    const onDamage = (event: DamageEvent) => {
+      events.push(event);
+      healthAtDamage.push(bot.health);
+    };
     const onVelocity = (packet: VelocityPacket) => void (packet.entityId === bot.entity.id && velocities.push(packet));
     const onHurt = (entity: Entity, source?: Entity) => void hurts.push({ entity, source });
     const onHealth = () => void (healthEvents += 1);
@@ -57,6 +64,7 @@ export const damageEventToBot: ContractCheck = {
       assert.ok(await holdsWithin(subject, () => bot.health <= 20 - DAMAGE + REGENERATED, ANSWER_WALL_MS), `health is ${bot.health} after ${DAMAGE} damage`);
       assert.ok(bot.health >= 20 - DAMAGE, `health is ${bot.health}, below ${20 - DAMAGE}`);
       assert.equal(events.length, 1);
+      assert.deepEqual(healthAtDamage, [20], "the health dropped before the damage_event");
       assert.deepEqual(fieldsOf(events[0]!), { entityId: bot.entity.id, sourceTypeId: damageTypeId(bot.registry, "mob_attack"), sourceCauseId: zombie.id + 1, sourceDirectId: zombie.id + 1 });
       assert.deepEqual(hurts, [{ entity: bot.entity, source: zombie }], "entityHurt names the bot and the zombie");
       assert.ok(healthEvents >= 1, "no health update");
@@ -70,11 +78,14 @@ export const damageEventToBot: ContractCheck = {
       healthEvents = 0;
       // The first damage's answers all came (health, hurt, velocity: the same tick); the window is server ticks, not a wall time.
       await afterServerTicks(subject, HURT_WINDOW_TICKS, "the hurt window");
+      healthAtDamage.length = 0;
+      const healthBefore = bot.health; // regeneration only raises it until the hit
       await subject.hurtBot(DAMAGE, null);
       await answerArrives(subject, () => events.length >= 1 && hurts.length >= 1, "the second damage sent no damage_event or entityHurt");
       assert.deepEqual(events.map(fieldsOf), [{ entityId: bot.entity.id, sourceTypeId: damageTypeId(bot.registry, "generic"), sourceCauseId: 0, sourceDirectId: 0 }]);
       assert.deepEqual(hurts, [{ entity: bot.entity, source: undefined }]);
-      await answerArrives(subject, () => healthEvents >= 1, "the second damage sent no health update");
+      assert.ok(healthAtDamage[0]! >= healthBefore, `the health dropped before the second damage_event (${healthAtDamage[0]}, was ${healthBefore})`);
+      await answerArrives(subject, () => healthEvents >= 1 && bot.health < healthAtDamage[0]!, "the second damage lowered no health");
     } finally {
       client.off("damage_event", onDamage);
       client.off("entity_velocity", onVelocity);

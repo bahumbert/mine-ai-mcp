@@ -68,6 +68,11 @@ export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade>
   const world = await worldNow(o, o.snapshot);
   const reason = o.trades.checkDecision(o.first.trade, o.speaker, world);
   if (reason === null) return { decision: o.first, snapshot: world };
+  if (o.first.tradeFromGiftQuestion === true) {
+    // The line was right and only the trade came from the question after it: nothing to answer again.
+    o.log(`  gift question's trade refused: ${reason}; dropped`);
+    return { decision: withoutTrade(o.first), snapshot: world };
+  }
   const restated = o.trades.restatement(o.first.trade, o.speaker, { afterRefusal: true, ...(o.heardAt !== undefined && { heardAt: o.heardAt }) });
   if (restated !== undefined) {
     o.log(restatedLine(restated, o.first.trade));
@@ -77,7 +82,8 @@ export async function resendRefusedTrade(o: RefusedTrade): Promise<CheckedTrade>
   const block = `${o.input.relations?.block ?? ""}
 
 The trade in your last reply was refused: ${reason}. Answer again; leave "trade" out or change it so it can be made.`;
-  const second = await o.mind.chat({ ...o.input, relations: { ...o.input.relations, block, tradeOn: true } }, o.signal);
+  // A refused swap is open nowhere: without the mark, the goods offered for it could be taken as a gift by the re-answer.
+  const second = await o.mind.chat({ ...o.input, relations: { ...o.input.relations, block, tradeOn: true, ...(o.first.trade.give.length > 0 && { swapOpen: true }) } }, o.signal);
   if (second.trade === undefined) return { decision: { ...second, tradeDropped: true }, snapshot: world };
   // The re-answer that leaves the trade out still came after a refused one: its order is no plain line.
   const later = await worldNow(o, world);

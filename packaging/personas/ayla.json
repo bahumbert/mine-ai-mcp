@@ -4,5 +4,6 @@
   "traits": ["cheerful", "curious", "loyal", "a bit clumsy"],
   "preferences": { "loves": "farming", "likes": "building", "dislikes": "mob_combat", "hates": "mining" },
   "style": "medieval",
-  "goal": "Live well in this world: build yourself a base in your own style, gather resources, and craft tools, weapons and armour to stay safe and to help your friends."
+  "goal": "Live well in this world: build yourself a base in your own style, gather resources, and craft tools, weapons and armour to stay safe and to help your friends.",
+  "temperament": { "trustfulness": "trusting" }
 }

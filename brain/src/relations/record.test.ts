@@ -19,7 +19,16 @@ const fresh = () => newRelation("Theo", t0, 0);
 test("a new relation is empty", () => {
   const r = fresh();
   assert.deepEqual([r.score, r.scoredAt, r.ledger.length, r.requests.length, r.lastHurt, r.trades.length, r.facts.tradesDone, r.lastDealt], [0, t0, 0, 0, null, 0, 0, t0]);
+  assert.deepEqual([r.grudge, r.hitTimes, r.struckAt], [0, [], null]);
   assert.equal(newRelation("Theo", t0, 15).score, 15, "a new relation starts at the first impression");
+});
+
+test("the grudge, the hit times and when I struck survive a note round trip; a note without them parses with none", () => {
+  const r: Relation = { ...fresh(), grudge: 28, hitTimes: [t0 + 1, t0 + 2], struckAt: t0 + 3, lastHurt: t0 + 2 };
+  assert.deepEqual(parseRelationNote(relationNote(r).note), r);
+  const { grudge: _grudge, hitTimes: _hitTimes, struckAt: _struckAt, ...old } = r;
+  const parsed = parseRelationNote(JSON.stringify({ v: 2, ...old }));
+  assert.deepEqual([parsed?.grudge, parsed?.hitTimes, parsed?.struckAt], [0, [], null]);
 });
 
 test("done after I went first counts a trade done and a promise kept", () => {
@@ -122,7 +131,7 @@ test("S1/S4: the Open line is true for nothing given, part given, a failed give 
 });
 
 test("relation note round trip and a bad note", () => {
-  let r = withScoreEvent(fresh(), { kind: "hurt", why: "hit you" }, t0, scoring);
+  let r = withScoreEvent(fresh(), { kind: "promise_broken", why: "did not pay" }, t0, scoring);
   r = withTrade(r, deal("me"));
   const { note, context } = relationNote(r);
   assert.equal(context, "relation:Theo");
@@ -163,14 +172,14 @@ const ledgerFixture = (): Relation => ({
   ...fresh(), score: 45, scoredAt: t0 + 60 * MIN,
   ledger: [
     { kind: "request_refused", delta: -3, why: "refused your request", at: t0 },
-    { kind: "trade_done", delta: 8, why: "paid 3 iron_ingot for your 5 oak_log", at: t0 + 50 * MIN },
+    { kind: "trade_done", delta: 5, why: "paid 3 iron_ingot for your 5 oak_log", at: t0 + 50 * MIN },
   ],
 });
 
 test("describe shows score band and reasons", () => {
   assert.equal(
     describeRelation(ledgerFixture(), "Theo", t0 + 60 * MIN, scoring),
-    "You and Theo: 45, you like Theo. Lately: +8 paid 3 iron_ingot for your 5 oak_log (10 min ago); -3 refused your request (1 h ago). 0 trades done, 0 kept late, 0 broken.",
+    "You and Theo: 45, you like Theo. Lately: +5 paid 3 iron_ingot for your 5 oak_log (10 min ago); -3 refused your request (1 h ago). 0 trades done, 0 kept late, 0 broken.",
   );
 });
 
@@ -180,7 +189,7 @@ test("describe drifts before showing", () => {
 });
 
 test("stranger shows first impression", () => {
-  const friendly = { ...scoring, temperament: { ...scoring.temperament, firstImpression: 25 } };
+  const friendly = { ...scoring, temperament: { ...scoring.temperament, defaultOpinion: 25 } };
   assert.equal(describeRelation(null, "Theo", t0, friendly), "You have not dealt with Theo before; your first impression is that you like Theo.");
 });
 
@@ -227,6 +236,16 @@ test("a v2 note without heard loads as not heard", () => {
 test("heard round-trips", () => {
   const r = { ...ledgerFixture(), requests: [{ what: "coal", at: t0, inRange: true, agreed: true, heard: true }] };
   assert.deepEqual(parseRelationNote(relationNote(r).note), r);
+});
+
+test("repeat times survive a note round trip; a note without them parses with none", () => {
+  const r: Relation = { ...fresh(), repeats: { trade_done: [t0 + 1], gift_received: [t0 + 2, t0 + 3], order_followed: [t0 + 4], stock_given: [], request_helped: [t0 + 5] } };
+  assert.deepEqual(parseRelationNote(relationNote(r).note)?.repeats, r.repeats);
+  const { repeats: _repeats, ...old } = r;
+  assert.deepEqual(parseRelationNote(JSON.stringify({ v: 2, ...old }))?.repeats, { trade_done: [], gift_received: [], order_followed: [], stock_given: [], request_helped: [] });
+  // A note written before this change holds only the two keys it had: the three new ones default to none.
+  const stored = { trade_done: [t0 + 1], gift_received: [] };
+  assert.deepEqual(parseRelationNote(JSON.stringify({ v: 2, ...old, repeats: stored }))?.repeats, { ...stored, order_followed: [], stock_given: [], request_helped: [] });
 });
 
 test("every score kind round-trips through relationSchema", () => {

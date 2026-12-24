@@ -5,7 +5,7 @@ import { SKILL_NAMES } from "./actions.ts";
 import { caringHints, caringNeeds, chooseShown } from "./caring.ts";
 import { situationView, withoutShelter } from "./agent/situation-options.ts";
 import { describeNoSpot } from "./shelter/spot.ts";
-import { deathCause, type HitFact, type SituationInfo } from "./agent/situations.ts";
+import { deathCause, type SituationInfo } from "./agent/situations.ts";
 import { hungerCause } from "./agent/hunger-watch.ts";
 import type { FoodSource } from "./gathering/food-source.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
@@ -18,21 +18,16 @@ import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import type { OrderCheckInput } from "./order-end-check.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
-import type { KnownPen } from "./memory.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBill } from "./building/pen-parts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import type { PlaceWork, Plot } from "./land/plots.ts";
 import { roomText } from "./land/room.ts";
-import type { Boldness, PreferenceInput } from "./persona.ts";
-import { sideText } from "./relations/items.ts";
-import { describeRelation, heldWindow, newRelation, withEndedTrade, withSaid, withTrade } from "./relations/record.ts";
-import { withScoreEvent } from "./relations/score.ts";
-import { agreeTrade, endedByPartner, failTrade } from "./relations/trade.ts";
-import type { GiveProgress, Trade } from "./relations/types.ts";
-import type { BotSnapshot, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import type { PreferenceInput } from "./persona.ts";
+import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { area, crowdedAreas } from "./prompt-fixtures-areas.ts";
-import { FakeRuntime, testPersona, testScoring, untrustingPersona } from "./testing.ts";
+import { FakeRuntime, testPersona, untrustingPersona } from "./testing.ts";
+import { farmHints, worstCaring } from "./prompt-fixtures-worst.ts";
 
 export { area };
 
@@ -190,8 +185,8 @@ export function goalP50(): GoalInput {
  * The persona of the worst cases: a description long enough for a `personaPrompt` of 1800 characters or more, and no
  * trusted list of its own, so its prompt carries the trust line (`describeTrust`) as a shipped persona's does.
  */
-function bigPersona() {
-  return untrustingPersona({ goal: "build yourself a base", description: filler(1900, "persona") });
+export function bigPersona() {
+  return untrustingPersona({ goal: "build yourself a base", description: filler(1900, "persona"), wordTraits: ["very timid about danger", "trusts far too easily", "takes everything to heart", "takes a very long time to forgive a wrong", "remembers a kindness for a very long time", "likes a stranger from the start", "keeps to oneself"] });
 }
 
 /** Eight of the longest activity descriptions within the persona preference limits. */
@@ -255,7 +250,7 @@ function manyPlaces(): KnownPlace[] {
 }
 
 /** 36 distinct items, 20 players with positions (Player4 is the requester, the 4th nearest), 30 areas, 13 places. */
-function crowdedSnapshotAndAreas() {
+export function crowdedSnapshotAndAreas() {
   const item = (index: number) => `long_item_${index}`.padEnd(20, "x");
   const foods = minecraftData("1.21.4").foodsByName;
   const cookable = (smeltingData("1.21.4")?.recipes ?? []).flatMap((recipe) => recipe.inputs.flatMap((name) => {
@@ -453,153 +448,6 @@ export function workWorst(): WorkInput {
     situation: askedAgainWorst(),
     stay: stayWorst(),
   };
-}
-
-/** The goal prompt's caring hints at their worst, shared by goalWorst and goalWorstApart (the bench measures both, plus goalWorstSafety, in `fixturePrompts` of .agent/bench/prompt-cases.ts): the home, bed, chest and light needs, armour, craftable gear. */
-function worstCaring() {
-  const home = caringNeeds({
-    snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null,
-    smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
-    carriedBlocks: Array.from({ length: 5 }, (_, index) => ({ name: filler(24, `block${index}`), count: 999 })),
-  }, 2);
-  // The gear hints at their worst: four better worn-slot entries, four craftable entries needing a table (one per slot,
-  // the hand left to the weapon need), and the first armour piece once its raw iron is smelted (the feet, empty; 327
-  // characters against 225 for the old six-entry list, which named two slots twice and so could take no piece).
-  // The names are fillers of a real item name's length (16 characters), not game names: the length is what the ledger measures.
-  const gearName = (seed: string) => filler(16, seed).replaceAll(" ", "_");
-  const gearSnapshot = {
-    ...goalP50().snapshot,
-    armourNext: [{ slot: "feet" as const, item: gearName("piece"), table: true, missing: [], smelt: [{ item: gearName("raw"), count: 8 }] }],
-    gearBetter: [
-      { slot: "head" as const, item: gearName("better0"), sourceSlot: 3 },
-      { slot: "torso" as const, item: gearName("better1"), sourceSlot: 4 },
-      { slot: "legs" as const, item: gearName("better2"), sourceSlot: 5 },
-      { slot: "feet" as const, item: gearName("better3"), sourceSlot: 6 },
-    ],
-    gearCraftable: [
-      { slot: "head" as const, item: gearName("craft0"), table: true },
-      { slot: "torso" as const, item: gearName("craft1"), table: true },
-      { slot: "legs" as const, item: gearName("craft2"), table: true },
-      { slot: "off-hand" as const, item: gearName("craft3"), table: true },
-    ],
-  };
-  const gear = caringNeeds({ snapshot: gearSnapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1);
-  const armour = gear.find((need) => need.kind === "armour_unworn")!;
-  const craftable = gear.find((need) => need.kind === "gear_craftable")!;
-  // The chest need at its worst: an own home with no chest in its box, and the longest craft clause (three missing items,
-  // fillers of a real item name's length: the length is what the ledger measures).
-  const chest = caringNeeds({
-    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
-    chest: { item: gearName("chest0"), homeChests: 0, craft: { status: "missing_materials", missing: [0, 1, 2].map((index) => ({ item: gearName(`plank${index}`), count: 8 })) } },
-  }, 1).find((need) => need.kind === "chest")!;
-  // The inside light at its worst: no torch carried, the craft clause with three missing items (fillers, as the chest's).
-  const light = caringNeeds({
-    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
-    homeLight: { interiorUncovered: 3, areaUncovered: null, block: null, lightBlock: "torch", craft: `{"skill":"get_items","items":[{"item":"torch","count":8}]} gets the ${[0, 1, 2].map((index) => `8 ${gearName(`stick${index}`)}`).join(", ")} and makes them` },
-  }, 1).find((need) => need.kind === "home_light")!;
-  return { home: home.filter((need) => need.kind === "home" || need.kind === "bed"), armour, craftable, chest, light, gearName };
-}
-
-/** Four drawn activity hints of 230 characters each. */
-const farmHints = () => Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) }));
-
-/**
- * The pen line at its longest (plan 2026-12-14-animal-farm-herd e4): four kinds of 20-character names, adults and young,
- * the gate open, two gates and three fences missing, a previous census with fewer of each kind, and a gate 424 blocks off
- * on the diagonal (300 on each axis: three digits of distance). Found by the real finder, so the fixture is the line the goal prompt gets.
- */
-export function penWorst(): Opportunity[] {
-  const snapshot = goalP50().snapshot;
-  const { x, y, z } = snapshot.position;
-  return ranchingHints(snapshot, [worstPen({ x: x + 300, y, z: z + 300 })]);
-}
-
-/** The census the worst pen line is made of: four 20-character kinds, adults and young, gate open, two gates and three fences missing, one fewer per kind, seen at {@link WORST_PEN_SEEN}. */
-const WORST_PEN_SEEN = "2026-12-19T10:00:00.000Z";
-
-/** A ready pen at `gate` whose census has every clause of the pen line, for the kinds numbered `kinds` (four by default); `animal` makes it a pen for one kind. */
-function worstPen(gate: Position, animal?: string, kinds: readonly number[] = [0, 1, 2, 3]): KnownPen {
-  const animals = kinds.map((index) => ({ name: filler(20, `kind${index}`), adults: 5 - (index % 4), young: index % 4 }));
-  const census = { seenAt: WORST_PEN_SEEN, changedAt: WORST_PEN_SEEN, animals, gateOpen: true, gateMissing: 2, gone: 3 };
-  const previous = { ...census, animals: animals.map((kind) => ({ ...kind, adults: kind.adults + 1 })) };
-  return { state: "ready", box: { min: gate, max: gate }, gate, facing: "north", size: 5, dimension: "overworld", madeAt: WORST_PEN_SEEN, homeDoor: gate, gates: 2, census, previous, ...(animal !== undefined && { animal }) };
-}
-
-/** The ranching hints the real finder makes for these pens, three minutes after their census: what the goal prompt gets. */
-function ranchingHints(snapshot: GoalInput["snapshot"], pens: readonly KnownPen[]): Opportunity[] {
-  return findOpportunities({ now: Date.parse(WORST_PEN_SEEN) + 3 * 60_000, snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, penNotes: pens }, [], []).filter((hint) => hint.activities.includes("ranching"));
-}
-
-/**
- * The several-pens line at its longest (plan 2026-12-21-several-pens Task 2): four pens, each for a kind with a
- * 20-character name and two kinds of 20-character names (the most a part names, the next pen sharing one), with every
- * clause, so the line has the head with four kinds summed and one more, three parts and the `1 more pen` tail, the gates
- * 424 blocks off on the diagonal.
- */
-export function pensWorst(): Opportunity[] {
-  const snapshot = goalP50().snapshot;
-  const { x, y, z } = snapshot.position;
-  return ranchingHints(snapshot, Array.from({ length: 4 }, (_, index) => worstPen({ x: x + 300 + index, y, z: z + 300 + index }, filler(20, `pen${index}`), [index, index + 1])));
-}
-
-/**
- * The longest relation line the store's caps give (plan 2026-12-05-pvp-by-relationship-w2-a2 T3b step 3): three lately
- * events with the longest reason it writes (an ignored request of 200 characters), every count clause, the three ended
- * trades it keeps (each broken by the partner, still owed), one open trade part given and part paid, a payment held for
- * a give the partner did not take, and what the partner said it has and needs. Each trade side holds the four entries a
- * trade may name, of 30-character item ids. The store caps neither the said items, the held trades nor a failed give's
- * own words, so no longest line exists past these: four said of each, one held, the "did not take" words.
- */
-function fullRelationLine(partner: string): string {
-  const scoring = testScoring();
-  const side = (seed: string, count = 64) => [1, 2, 3, 4].map((index) => ({ item: `${seed}_entry_${index}`.padEnd(30, "x"), count }));
-  // An agreed trade the partner paid half of; `at` is its id, so each is a trade of its own.
-  const halfPaid = (at: number): Trade => ({ ...agreeTrade(null, { self: "Ayla", partner, give: side("give"), get: side("take"), first: "me", now: at }), received: side("take", 32), receivedAt: at });
-  let relation = newRelation(partner, 0, -15);
-  for (let at = 0; at < 3; at += 1) relation = withEndedTrade(relation, endedByPartner({ ...halfPaid(at), state: "i_gave", gaveAt: at }, at, partner, "cancelled")!);
-  const held = failTrade({ ...halfPaid(3), gaveSome: side("give", 32) }, 3, `${partner} did not take ${sideText(side("give"))} (3 tries); I kept them`);
-  relation = withEndedTrade(relation, held, heldWindow(3, scoring));
-  const open = halfPaid(4);
-  relation = withSaid(withTrade(relation, open, heldWindow(4, scoring)), side("have"), side("need"), 4);
-  const why = `did not answer when you asked for ${filler(200, "request")}`;
-  for (let index = 0; index < 3; index += 1) relation = withScoreEvent(relation, { kind: "request_ignored", why }, index, scoring);
-  // The longest band words ("you have no strong feeling about ...") and the gifts clause, which no trade above adds.
-  relation = { ...relation, score: -15, facts: { ...relation.facts, giftsGiven: 64, giftsReceived: 64 } };
-  const progress = (id: string): GiveProgress | undefined => (id === open.id ? { given: side("give", 32), waits: null, nearWithin: 16 } : undefined);
-  return describeRelation(relation, partner, 5, scoring, progress);
-}
-
-/**
- * The worst hit event of the work tier (spec D7): a 16-character attacker hits the bot with a 30-character projectile,
- * three hostiles stand beside it, the health is 2.7, the attacker's relation line is the longest of
- * {@link fullRelationLine}, and the attacker is among the foes. The facts, the Weigh line and the options as the prompt
- * shows them.
- */
-function hitWorstSituation(): NonNullable<WorkInput["situation"]> {
-  const attacker = "Attacker".padEnd(16, "x");
-  return hitSituation(attacker, fullRelationLine(attacker), ["wither_skeleton", "zombie_villager", "piglin_brute"]);
-}
-
-/**
- * A hit event (spec D7) by `attacker` with the relation line `relationLine` (null: no relations), `near` hostiles beside
- * the bot, the bot fighting the attacker at 2.7 health, and the running order of the worst case as its objective.
- */
-export function hitSituation(attacker: string, relationLine: string | null, near: readonly string[], boldness: Boldness = "bold"): NonNullable<WorkInput["situation"]> {
-  const hit: HitFact = { attacker, direct: "long_projectile_name".padEnd(30, "x"), kind: "arrow", near: [...near], relation: relationLine };
-  const info: SituationInfo = { kind: "hit", cause: `${attacker} hit you`, raisedAt: 0, hit };
-  const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, health: 2.7, foes: [attacker] };
-  // The running order is long, so the carry-on option names its 120-character cut (the longest label it can have).
-  const objective: Objective = { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Player4", purpose: null };
-  const view = situationView({
-    info, snapshot, places: [], objective, pushed: false, skills: SKILL_NAMES, boldness, ordinary: objective,
-    deaths: { total: 2, atNight: 1 }, night: false, timeOfDay: 12_100,
-  });
-  return { info, view, objective, running: "get_items", deciding: true };
-}
-
-/** The work tier's worst hit (spec D7): the worst case of {@link workWorst} with the worst hit event in place of the respawn. */
-export function workHitWorst(): WorkInput {
-  return { ...workWorst(), situation: hitWorstSituation() };
 }
 
 /** The goal prompt at its worst: the house line (bed, chest and inside light) as one hint, the armour and craftable hints, four drawn hints. */

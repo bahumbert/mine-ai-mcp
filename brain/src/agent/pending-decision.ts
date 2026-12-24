@@ -20,12 +20,18 @@ export interface DecisionsHost {
   areas(): readonly ProtectedArea[];
   /** The attacker's relation line as the relations write it (spec D7); null without relations. */
   relationLine(partner: string): string | null;
+  /** How many times this partner hit the bot inside the count window, now (0 without relations). */
+  recentHits(partner: string): number;
+  /** Each status read of the body, for what is kept from the reads (the trades' ground lists). */
+  seen?(snapshot: BotSnapshot): void;
   runSignal(): AbortSignal;
   wake(): void;
   /** Aborts the work-tier model call in flight, if any: a night or bedtime question just raised makes its answer stale. */
   stopWorkCall?(reason: Error): void;
   journal(event: BrainEvent): void;
   narrate(order: Work, line: string): void;
+  /** Speaks one chat line now: a hit answer's `say` (spec 2026-12-23-relation-score-range section 5). */
+  speak(line: string): void;
   /** The combat stance's view of the snapshot given; absent when the host has no stance. */
   combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
   /** Whether a trip to this pile was tried from here with the same things carried (`FailedSteps.pileTried`): the respawn menu hides the offer then. */

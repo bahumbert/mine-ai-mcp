@@ -82,8 +82,9 @@ The event log captures these event types:
 - `hurt_by`: A player hurt the bot, by hand or by arrow: the attacker's username, the direct
   entity (`arrow`) when it is not the attacker, the damage kind (the damage type without
   `minecraft:`, `unknown` when the server gives none), the hostiles within 4 blocks of the bot
-  (`near`, sorted, each once), and the wall-clock time. Mobs and the environment record nothing;
-  every hit is a row.
+  (`near`, sorted, each once), the wall-clock time, and `lost`, the health points the hit took (the
+  drop at the next health update, 0 when none came; absent on older rows). Mobs and the environment
+  record nothing; every hit is a row, written once its `lost` is known.
 - `foe_mark`: The brain's mark on a player began or ended: the username, `marked` or
   `unmarked`, and why (`fight_player`, `call_off_fight`, or `death`, which drops every
   mark with the life). Only a real change is a row: marking a player already marked, or

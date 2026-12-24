@@ -1,4 +1,4 @@
-// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the stance a character starts on, the goal-call cap, the food reserve, the light block, chat flood, safety share, conversation, trading and relationship settings): one object every character reads.
+// The fixed engine values (work-loop and chat budgets, activity pulls, digging straight down, the stance a character starts on, the goal-call cap, the food reserve, the light block, chat flood, trust shares, conversation, trading and relationship settings): one object every character reads.
 import { z } from "zod";
 
 /**
@@ -72,10 +72,8 @@ export const engineSettingsSchema = z.strictObject({
     /** The most requests (orders on its stack, later ones included) it holds for one player at a time. */
     openOrdersPerRequester: z.number().int().min(1).max(20).default(3),
   }).prefault({}),
-  /** The share of each item kind that one untrusted speaker's orders may take (spec 2026-11-18-destructive-order-checks A). */
+  /** The window of an untrusted speaker's orders that give or drop items (spec 2026-11-18-destructive-order-checks A); the share it may take is set by its score (`orderShare`). */
   safety: z.strictObject({
-    /** The share of each item kind it carries that one untrusted speaker's orders may take, over the window. */
-    untrustedShare: z.number().min(0).max(1).default(0.25),
     untrustedWindowMinutes: z.number().int().min(1).max(UNTRUSTED_WINDOW_MAX_MINUTES).default(30),
   }).prefault({}),
   /** Conversations with the characters and players in talk range (spec 2026-10-18-conversations-design). */
@@ -119,12 +117,14 @@ export const engineSettingsSchema = z.strictObject({
     tradeReach: z.number().int().min(1).max(256).default(32),
     /** A trade partner is sought (drawn, planned, walked to or called) when seen and at most this many blocks away (Manhattan): the Localized Chat talk range, so a partner who hears the bot counts. The hand-over terms keep `tradeReach`. */
     seekReach: z.number().int().min(1).max(256).default(64),
-    /** Whether an order is taken is a roll on the speaker's score (owner 2026-10-31): the chance is logistic, 50 % at `halfAt`; a name in the persona's `authority` is not rolled. */
+    /** Whether an order is taken is a roll on the speaker's score (owner 2026-10-31): the chance is 0 at `zeroAt`, `chanceAtZero` at 0 and 100 % at `fullAt`, in straight lines; a name in the persona's `authority` is not rolled. */
     obey: z.strictObject({
-      /** The score with a 50 % chance of taking an order. */
-      halfAt: z.number().int().min(-100).max(100).default(-4),
-      /** How gentle the slope is: larger is flatter. */
-      spread: z.number().min(1).max(50).default(4),
+      /** The score at which the chance of taking an order is 0 (-100..-1); the chance rises in a straight line from there to 0. */
+      zeroAt: z.number().int().min(-100).max(-1).default(-60),
+      /** The chance (0..1) of taking an order at score 0. */
+      chanceAtZero: z.number().min(0).max(1).default(0.7),
+      /** The score at which the chance reaches 100 % (1..100); it stays at 100 % above it. */
+      fullAt: z.number().int().min(1).max(100).default(100),
       /** Minutes one roll holds for a speaker. */
       moodMinutes: z.number().min(0.5).max(120).default(5),
       /** A score move of at least this many points since the roll rolls again. */
@@ -133,22 +133,54 @@ export const engineSettingsSchema = z.strictObject({
     /** The one-way score of each partner, -100..100: what moves it and by how much. */
     score: z.strictObject({
       amounts: z.strictObject({
-        tradeDone: scoreAmount(8), keptLate: scoreAmount(3), promiseBroken: scoreAmount(-20), giftReceived: scoreAmount(10),
-        requestHelped: scoreAmount(6), requestRefused: scoreAmount(-3), requestIgnored: scoreAmount(-5), hurt: scoreAmount(-25),
+        tradeDone: scoreAmount(8), keptLate: scoreAmount(3), promiseBroken: scoreAmount(-20), giftReceived: scoreAmount(12),
+        requestHelped: scoreAmount(6), requestRefused: scoreAmount(-3), requestIgnored: scoreAmount(-5),
+        /** An order taken costs this much (before the repeat halving, sensitivity and trustfulness). */
+        orderFollowed: scoreAmount(-2),
+        /** A stock gift costs `stockGivenLeast` at a share of 0 and `stockGivenMost` at 1, between them by the share. */
+        stockGivenLeast: scoreAmount(-1), stockGivenMost: scoreAmount(-4),
       }).prefault({}),
-      /** The largest change one conversation's nudge makes (before sensitivity). */
+      /** A hit, a kill and their settling: the score goes with the health taken, not with a count of hits. */
+      hit: z.strictObject({
+        /** Points one health point taken costs (before trustfulness and sensitivity). */
+        pointsPerHealth: z.number().min(0).max(20).default(2),
+        /** Points my death by their hand costs on top of the health (before trustfulness and sensitivity). */
+        killPoints: z.number().int().min(0).max(100).default(30),
+        /** Seconds before my death within which their last hit makes them my killer. */
+        killerSeconds: z.number().min(1).max(600).default(5),
+        /** Minutes back over which their hits are counted. */
+        countMinutes: z.number().min(1).max(1_440).default(10),
+        /** The most hit times a note keeps. */
+        countKept: z.number().int().min(1).max(1_000).default(50),
+        /** Hits less than this many seconds apart are one line of the ledger. */
+        mergeSeconds: z.number().min(0).max(600).default(60),
+        /** Minutes after I struck first during which their hits count as an answer. */
+        firstStrikeMinutes: z.number().min(0).max(1_440).default(5),
+        /** The share of an answering hit's cost that applies. */
+        startedShare: z.number().min(0).max(1).default(0.5),
+        /** The share of the grudge a revenge gives back. */
+        settledShare: z.number().min(0).max(1).default(0.5),
+      }).prefault({}),
+      /** A trade, gift, request helped, order taken or stock given of a partner scores `share` to the power of how many of the same kind were scored in the last `minutes`. */
+      repeat: z.strictObject({
+        minutes: z.number().min(1).max(1_440).default(30),
+        share: z.number().min(0).max(1).default(0.5),
+      }).prefault({}),
+      /** The largest change one conversation's nudge makes (before trustfulness and sensitivity). */
       nudgeMax: z.number().int().min(0).max(50).default(10),
       /** Events kept in a relation's ledger. */
       ledgerSize: z.number().int().min(3).max(30).default(10),
-      /** Only words the score in prompts ("you dislike him"); no code decides by them. */
+      /** Words for the score in prompts ("you dislike him"); `friend` also sets the trust checks (`orderShare`, `isFriend` in `score.ts`); `dislike` caps a settled score. */
       bands: z.strictObject({
         enemy: z.number().int().min(-100).max(100).default(-60), dislike: z.number().int().min(-100).max(100).default(-20),
         like: z.number().int().min(-100).max(100).default(20), friend: z.number().int().min(-100).max(100).default(60),
       }).refine((b) => b.enemy < b.dislike && b.dislike < b.like && b.like < b.friend, "bands must rise: enemy < dislike < like < friend").prefault({}),
+      /** The share of each item kind an order may take from the stock (owner 2026-12-23): `atFriend` where the friend band starts, `atTop` at score 100, straight between, nothing below the band. */
+      take: z.strictObject({
+        atFriend: z.number().min(0).max(1).default(0.25), atTop: z.number().min(0).max(1).default(0.5),
+      }).refine((t) => t.atFriend <= t.atTop, "take must not fall: atFriend <= atTop").prefault({}),
       /** Minutes a request waits for any answer before it counts as ignored. */
       requestAnswerMinutes: z.number().min(0.5).max(60).default(2),
-      /** Seconds within which hits by one attacker count as one hurt. */
-      hurtDebounceSeconds: z.number().min(1).max(600).default(60),
     }).prefault({}),
   }).prefault({}),
 });

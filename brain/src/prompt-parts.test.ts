@@ -10,11 +10,13 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
+import { situationEventPart } from "./prompt-parts-event.ts";
+import { chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { hitSituation, workHitWorst } from "./prompt-fixtures-hit.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
-import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
+import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, weighBoldness, withoutShelter } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { NearbyMob } from "./status-snapshot.ts";
@@ -200,7 +202,7 @@ test("the pen line follows the home alone: a home with no situation event offers
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
   // Measured at the join into phase5-poc (claude/join-pvp): the hit worst floor is 9450 estimated tokens against
-  // PROMPT_BUDGET.work 10264. At the floor the hit's facts are cut to the kept ones.
+  // PROMPT_BUDGET.work 10264 then (the room since that join; 10523 since 2026-12-24, the floor not re-measured). At the floor the hit's facts are cut to the kept ones.
   const input = workHitWorst();
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
   const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);
@@ -647,6 +649,21 @@ test("a withheld dig's reason is on the options line at both shrink levels, befo
   assert.ok(withheld.view.hidden.includes(`${SHELTER_OPTION_LABEL}: ${reason}`));
 });
 
+test("a hit's options line says the model may add a say line; no other situation's line and no ordinary work prompt says it", () => {
+  const sayLine = 'You may add "say": one short chat line, spoken now.';
+  for (const level of [0, 1]) {
+    const hitOptions = situationEventPart(hitSituation("Bob", null, [])).render(level).split("\n").find((line) => line.startsWith("- What you can do now"))!;
+    assert.ok(hitOptions.endsWith(` ${sayLine}`), `level ${level}: ${hitOptions}`);
+    assert.doesNotMatch(situationEventPart(nightSituation()).render(level), /You may add "say"/u);
+  }
+  for (const part of workParts(workP50())) assert.doesNotMatch(part.render(0), /You may add "say"/u, part.key);
+});
+
+test("a later call of a hit's work offers no say sentence: its line would be spoken by no one", () => {
+  const later = { ...hitSituation("Bob", null, []), deciding: false };
+  for (const level of [0, 1]) assert.doesNotMatch(situationEventPart(later).render(level), /You may add "say"/u, `level ${level}`);
+});
+
 test("worst situation keeps all four options for the budget ledger", () => {
   const options = situationWorst().view.options;
   assert.equal(options[0]?.form, '{"done":"carry on"}');
@@ -681,7 +698,7 @@ test("the situation part lists facts, weigh, then options in order", () => {
   assert.equal(text, [
     '- Event: Night has just fallen (day comes in 2.0 min). Running now: get_items for "gather the iron".',
     '- Facts: your home "Hillcrest" is 3 blocks away (door at 3 64 0)',
-    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal",
+    `- Weigh: ${weighBoldness("steady")}; gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal`,
     '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; go home: {"skill":"go_to","x":3,"y":64,"z":0}; sleep: {"skill":"sleep"}. Any other answer stops the running step at a safe place first.',
   ].join("\n"));
 });
@@ -718,14 +735,14 @@ test("level 1 drops the facts and keeps the weigh line and every form", () => {
   const situation = nightSituation();
   const text = situationEventPart(situation).render(1);
   assert.doesNotMatch(text, /- Facts: /u);
-  assert.ok(text.includes("\n- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal\n- What you can do now"));
+  assert.ok(text.includes(`\n- Weigh: ${weighBoldness("steady")}; gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal\n- What you can do now`));
   for (const option of situation.view.options) assert.ok(text.includes(`${option.label}: ${option.form}`), option.label);
   assert.deepEqual(shrunkLabels(nightSituation()), ["situation-event: facts line dropped"]);
 });
 
 /** A hit by Bob beside a zombie while `get_items` runs for the gathering goal, Bob already among the foes. */
 function bobHit(): NonNullable<WorkInput["situation"]> {
-  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], relation: "You and Bob: 40, you like Bob." } };
+  const info: SituationInfo = { kind: "hit", cause: "Bob hit you", raisedAt: 0, hit: { attacker: "Bob", direct: null, kind: "player_attack", near: ["zombie"], relation: "You and Bob: 40, you like Bob.", hits: 0, minutes: 10 } };
   const snapshot: BotSnapshot = { ...snapshotWith([]), health: 17, foes: ["Bob"], armourPoints: 0, combat: { melee: null, bow: null, arrows: 0, shield: null } };
   const view = situationView({
     info, snapshot, places: [], objective: gather, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: gather,
@@ -737,8 +754,8 @@ function bobHit(): NonNullable<WorkInput["situation"]> {
 test("a hit at level 1 keeps who hit, the hostiles beside and the relation line; the health and the fight go", () => {
   const event = '- Event: Bob hit you. Running now: get_items for "gather the iron".';
   const rest = [
-    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 17/20; food 20/20, no food carried; your own goal",
-    '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; fight back: {"skill":"fight_player","player":"Bob"}. Any other answer stops the running step at a safe place first.',
+    `- Weigh: ${weighBoldness("steady")}; gear: armour 0 points, bare hands; health 17/20; food 20/20, no food carried; your own goal`,
+    '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; fight back: {"skill":"fight_player","player":"Bob"}. Any other answer stops the running step at a safe place first. You may add "say": one short chat line, spoken now.',
   ];
   const part = situationEventPart(bobHit());
   assert.equal(part.render(0), [event, "- Facts: Bob hit you (player_attack); a zombie was beside you; your health 17/20; You and Bob: 40, you like Bob.; you are fighting: Bob", ...rest].join("\n"));

@@ -236,7 +236,9 @@ async function actMisattributed(context: ScenarioContext, roles: HandOverRoles):
     hurtBy(bot, target, 1, "thorns");
     await awaitServer(context, HIT_LANDING_BOUND_TICKS, "the thorns hit on the bot", () => bot.health < healthBeforeThorns);
     const rows = await readHurtByRows(context);
-    assert.ok(rows.some(row => row.kind === "player_attack" && row.near.includes("zombie")), "no player_attack hurt_by row with the zombie beside");
+    const attack = rows.find(row => row.kind === "player_attack" && row.near.includes("zombie"));
+    assert.ok(attack !== undefined, "no player_attack hurt_by row with the zombie beside");
+    assert.ok(attack.lost > 0, `the player_attack hurt_by row says the hit took ${attack.lost} health`);
     assert.ok(rows.some(row => row.kind === "thorns"), "no thorns hurt_by row");
     markPhase(bot, target, DONE);
   } finally {
@@ -245,10 +247,10 @@ async function actMisattributed(context: ScenarioContext, roles: HandOverRoles):
   }
 }
 
-/** Every `hurt_by` row the bot logged (the event page is read until it is empty): its kind and the hostiles beside it. */
-async function readHurtByRows(context: ScenarioContext): Promise<{ kind: string | undefined; near: string[] }[]> {
-  const payloadSchema = z.object({ kind: z.string().optional(), near: z.array(z.string()).optional() });
-  const rows: { kind: string | undefined; near: string[] }[] = [];
+/** Every `hurt_by` row the bot logged (the event page is read until it is empty): its kind, the hostiles beside it and the health it took. */
+async function readHurtByRows(context: ScenarioContext): Promise<{ kind: string | undefined; near: string[]; lost: number }[]> {
+  const payloadSchema = z.object({ kind: z.string().optional(), near: z.array(z.string()).optional(), lost: z.number().optional() });
+  const rows: { kind: string | undefined; near: string[]; lost: number }[] = [];
   let remaining: number;
   do {
     const page = readRecentEventsResultSchema.parse((await context.call("read_recent_events", { limit: 100 })).result);
@@ -256,7 +258,7 @@ async function readHurtByRows(context: ScenarioContext): Promise<{ kind: string 
     for (const event of page.events) {
       if (event.type !== "hurt_by") continue;
       const parsed = payloadSchema.safeParse(event.payload);
-      if (parsed.success) rows.push({ kind: parsed.data.kind, near: parsed.data.near ?? [] });
+      if (parsed.success) rows.push({ kind: parsed.data.kind, near: parsed.data.near ?? [], lost: parsed.data.lost ?? 0 });
     }
     remaining = page.remainingEventCount;
   } while (remaining > 0);

@@ -7,8 +7,9 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES, type Activity } from "./activities.ts";
-import { BOLDNESS } from "../../src/world/risk-score.ts";
+import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
 import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, type EngineSettings } from "./engine-settings.ts";
+import { WORD_SETTINGS, type WordSetting } from "./persona-words.ts";
 import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 export { UNTRUSTED_WINDOW_MAX_MINUTES } from "./engine-settings.ts";
@@ -87,17 +88,75 @@ const feelingFixed = (name: keyof EngineSettings["feelingMultipliers"]) => repea
 
 const MODELS_GONE = "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot";
 
-/** Chance, at each check with someone near, that the character opens a conversation. */
-const sociabilitySchema = z.number().min(0).max(1);
-/** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
+/** Chance, at each check with someone near, that the character opens a conversation (solitary 0.05 to gregarious 0.75, a number 0 to 1; the model may still say no): one try on average after 10 min, 3.3 min, 1.7 min, 1 min, 40 s. */
+const sociabilitySchema = wordOrNumber("sociability", WORD_SETTINGS.sociability);
+/** The refusal text of a word-or-number setting: its words, then its number range (`a whole number` when whole). */
+function wordOrNumberMessage(label: string, setting: WordSetting): string {
+  const range = setting.whole ? "a whole number" : "a number";
+  return `${label} takes one of ${Object.keys(setting.words).join(", ")} or ${range} from ${setting.min} to ${setting.max}`;
+}
+
+/** A persona key that takes one of a setting's words or a number in its range (spec 2026-12-23-temperament-words section 1). The marks `words` and `byDefault` are for the persona forge's form (`scripts/forge-export.ts`). */
+function wordOrNumber<S extends WordSetting>(label: string, setting: S): z.ZodType<(keyof S["words"] & string) | number> {
+  const message = wordOrNumberMessage(label, setting);
+  const numberSchema = setting.whole ? z.number().int(message) : z.number();
+  const words = Object.keys(setting.words) as [keyof S["words"] & string, ...Array<keyof S["words"] & string>];
+  const numbers = Object.fromEntries(Object.entries(setting.words).map(([word, { number }]) => [word, number]));
+  return z.union([z.enum(words), numberSchema.min(setting.min, message).max(setting.max, message)], message).meta({ words: numbers, byDefault: setting.byDefault });
+}
+
+/** The number a word or a number stands for; an absent value gives the default word's number. */
+function wordNumber(setting: WordSetting, value: string | number | undefined): number {
+  if (value === undefined) return setting.words[setting.byDefault]!.number;
+  return typeof value === "number" ? value : setting.words[value]!.number;
+}
+
+/** The one refusal of the old key `firstImpression`, for a bad value of either kind: it is `defaultOpinion` now. */
+const FIRST_IMPRESSION_RENAMED = "temperament.firstImpression is temperament.defaultOpinion now: rename it (it takes a word or a whole number from -100 to 100)";
+
+/** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design; the words: spec 2026-12-23-temperament-words). The parsed temperament holds numbers only. */
 const temperamentSchema = z.strictObject({
-  /** The score of someone new, and what a score drifts back to. */
-  firstImpression: z.number().int().min(-30).max(30).default(0).meta({ description: "What it thinks of someone new.", group: "Behaviour" }),
-  /** Multiplies the amount of every score event. */
-  sensitivity: z.number().min(0.2).max(3).default(1).meta({ description: "How strongly each event changes its opinion.", group: "Behaviour" }),
-  /** Score points per hour the score drifts back towards the first impression. */
-  forgiveness: z.number().min(0).max(50).default(5).meta({ description: "How fast its opinion drifts back, in points per hour.", group: "Behaviour" }),
+  /** The opinion of a stranger, and what every opinion returns to: enemy -70, dislike -30, neutral 0, like 30, friend 70 (a number -100 to 100). A stranger's order is taken 0 %, 35 %, 70 %, 79 %, 91 % of the time. */
+  defaultOpinion: wordOrNumber("temperament.defaultOpinion", WORD_SETTINGS.defaultOpinion).optional().meta({ description: "What it thinks of someone new, and what every opinion comes back to.", group: "Behaviour" }),
+  /** The old name of `defaultOpinion` (released files): a whole number from -100 to 100 still loads as the new one; a word or any other number is refused with the rename text. A file gives one of the two. */
+  firstImpression: z.number({ error: FIRST_IMPRESSION_RENAMED }).int(FIRST_IMPRESSION_RENAMED).min(-100, FIRST_IMPRESSION_RENAMED).max(100, FIRST_IMPRESSION_RENAMED).optional().meta({ deprecated: true }),
+  /** Multiplies every score event alike: a gift +6, +8, +12, +17, +24; a sword hit -5, -7, -10, -14, -20 (stoic 0.5 to intense 2, a number 0.2 to 3). */
+  sensitivity: wordOrNumber("temperament.sensitivity", WORD_SETTINGS.sensitivity).optional().meta({ description: "How strongly each event changes its opinion.", group: "Behaviour" }),
+  /** Points an hour the score heals back towards the default opinion while it is below it: unforgiving 2 to carefree 12, a number 0 to 50; 0 never heals. A sword hit (-10) is gone in 5 h, 3 h 20, 2 h, 1 h 15, 50 min. */
+  forgiveness: wordOrNumber("temperament.forgiveness", WORD_SETTINGS.forgiveness).optional().meta({ description: "How fast it gets over a bad opinion of someone, in points an hour.", group: "Behaviour" }),
+  /** Points an hour the score fades back towards the default opinion while it is above it: ungrateful 12 to devoted 2, a number 0 to 50; 0 never fades. A gift (+12) still counts for 1 h, 1 h 30, 2 h 24, 4 h, 6 h. A number in `forgiveness` alone sets it too. */
+  gratitude: wordOrNumber("temperament.gratitude", WORD_SETTINGS.gratitude).optional().meta({ description: "How fast it forgets the good someone did, in points an hour: the lower, the longer it remembers.", group: "Behaviour" }),
+  /** Multiplies the gains of the score and divides its losses; the two costs of asking are multiplied by it too: suspicious 0.5 to naive 2, a number 0.2 to 3. A sword hit costs 20, 14, 10, 7, 5; going from neutral to friend takes 10, 8, 5, 4, 3 gifts (+12 each at base, more than 30 minutes apart, the fade not counted). */
+  trustfulness: wordOrNumber("temperament.trustfulness", WORD_SETTINGS.trustfulness).optional().meta({ description: "How easily it comes to trust someone: the higher, the more a kindness counts and the less a wrong does.", group: "Behaviour" }),
+}).superRefine((temperament, ctx) => {
+  if (temperament.defaultOpinion !== undefined && temperament.firstImpression !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["firstImpression"], message: "temperament.defaultOpinion is set twice: delete temperament.firstImpression" });
+  }
 });
+
+/** A temperament as written, as numbers: a word read from its table, an absent key its default; a numeric `forgiveness` alone sets `gratitude`; `firstImpression` is the old `defaultOpinion`. */
+function temperamentNumbers({ firstImpression, defaultOpinion, sensitivity, forgiveness, gratitude, trustfulness }: z.infer<typeof temperamentSchema>) {
+  return {
+    defaultOpinion: wordNumber(WORD_SETTINGS.defaultOpinion, defaultOpinion ?? firstImpression),
+    sensitivity: wordNumber(WORD_SETTINGS.sensitivity, sensitivity),
+    forgiveness: wordNumber(WORD_SETTINGS.forgiveness, forgiveness),
+    gratitude: wordNumber(WORD_SETTINGS.gratitude, gratitude ?? (typeof forgiveness === "number" ? forgiveness : undefined)),
+    trustfulness: wordNumber(WORD_SETTINGS.trustfulness, trustfulness),
+  };
+}
+
+/** The word tables whose words print a trait: every table but `boldness`, which `personaPrompt` phrases from `persona.boldness` itself (plan 2026-12-23-temperament-words Task 6). */
+const TRAIT_SETTINGS: ReadonlyArray<readonly [string, WordSetting]> = Object.entries(WORD_SETTINGS).filter(([name]) => name !== "boldness");
+
+/** The phrases of the words a file wrote, in the tables' order: a number, an absent key or a default word prints none. */
+function wordTraitsOf(written: Readonly<Record<string, string | number | undefined>>): readonly string[] {
+  return TRAIT_SETTINGS.flatMap(([name, setting]) => {
+    const value = written[name];
+    const phrase = typeof value === "string" ? setting.words[value]?.phrase : null;
+    return phrase ? [phrase] : [];
+  });
+}
+
 /** Whether the family-safe rule is on. */
 const chatSafetySchema = z.boolean();
 /** The hunger at or under which a bot that carries no food is asked what to do. */
@@ -148,7 +207,8 @@ export const personaSchema = z.strictObject({
   stance: z.enum(STANCES).optional().meta({ deprecated: true }),
   description: z.string().trim().min(1).max(1_000).meta({ description: "Who the character is, how it treats players and other characters, and how it talks.", group: "Identity" }),
   traits: z.array(z.string().trim().min(1).max(40)).max(8).default([]).meta({ description: "A few words about its nature.", group: "Identity" }),
-  boldness: z.enum(BOLDNESS).default("steady").meta({ description: "How much risk it accepts.", group: "Identity" }),
+  /** How often it plays safe when a cave or the night is risky for its gear (timid 90 %, cautious 60 %, steady 30 %, bold 5 %, reckless 0 %, middling gear; a number from 0 to 4 gives the chance of the level between them) and how far from home still counts as close at dusk (92, 107, 122, 137, 152 blocks). */
+  boldness: wordOrNumber("boldness", BOLDNESS_SETTING).default(BOLDNESS_SETTING.byDefault).meta({ description: "How much risk it accepts.", group: "Identity" }),
   /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
   voice: z.string().trim().min(1).max(400).optional().meta({ deprecated: true }),
   /** What it prefers and avoids doing; none: it feels the same about everything. */
@@ -176,7 +236,7 @@ export const personaSchema = z.strictObject({
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional().meta({ description: "The only things it may choose to do. Waiting is always allowed, and building a house also allows looking after it. Choose none to allow everything.", group: "Behaviour" }),
   // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `trusted` and `lightBlock` are read only so that an old file parses or is told why not; the others set something.
   /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
-  sociability: sociabilitySchema.optional().meta({ description: "How likely it is to start a conversation, from 0 to 1.", group: "Behaviour" }),
+  sociability: sociabilitySchema.optional().meta({ description: "How likely it is to start a conversation.", group: "Behaviour" }),
   /** How this character takes what happens with someone. */
   temperament: temperamentSchema.optional().meta({ description: "How it takes what happens between it and someone else.", group: "Behaviour" }),
   /** Gone (2026-12-22): a list within `authority` parses and is dropped; another is refused. */
@@ -307,6 +367,9 @@ export const personaSchema = z.strictObject({
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
   const hunger = hungryAt ?? settings.hungryAt;
+  // The character's own values: the top-level key, else its old place (a top-level key replaces the old place whole).
+  const writtenTemperament = temperament ?? settings.relations.temperament ?? {};
+  const writtenSociability = sociability ?? settings.conversation.sociability;
   return {
     ...persona,
     // The file's food reserve is dropped: the parsed type keeps `foodReserve?: number` for the readers, never set by a parse.
@@ -324,9 +387,10 @@ export const personaSchema = z.strictObject({
       ...(hunger === undefined ? {} : { hungryAt: hunger }),
       // `trusted` is gone: a parse never sets it (the names in `authority` are the trusted ones).
       safety: { ...safety, ...({} as { trusted?: string[] }) },
-      conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
-      relations: { ...relations, ...settings.relations, temperament: temperament ?? settings.relations.temperament ?? temperamentSchema.parse({}) },
+      conversation: { ...conversation, ...settings.conversation, sociability: wordNumber(WORD_SETTINGS.sociability, writtenSociability) },
+      relations: { ...relations, ...settings.relations, temperament: temperamentNumbers(writtenTemperament) },
     },
+    wordTraits: wordTraitsOf({ ...writtenTemperament, sociability: writtenSociability }),
   };
 });
 

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatDecision, ChatInput, TradeDecision } from "../mind.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { FakeRuntime, testPersona, testScoring } from "../testing.ts";
+import { LlmMind } from "../llm-mind.ts";
+import { FakeRuntime, ScriptedModel, testPersona, testScoring } from "../testing.ts";
 import { RelationBook } from "./book.ts";
 import { describeLacks, itemsYieldedBy, resendRefusedTrade } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
@@ -49,6 +50,41 @@ test("A1: the first reply's trade is checked on a snapshot read after the reply,
   assert.equal(decision.trade?.action, "propose", "the bread arrived during the call: accepted where the chat snapshot refuses");
   assert.equal(r.asked.length, 0);
 });
+
+// Plan a7 Task 41 step 4: the line was right, only the trade came from the gift question.
+test("a gift from the gift question that the checks refuse is dropped from the reply, and nothing is sent back", async () => {
+  const asked = (item: string): ChatDecision => ({ say: "Thanks!", route: "talk", request: "", tradeFromGiftQuestion: true, trade: { action: "accept", give: [], get: [{ item, count: 3 }], first: "them" } });
+  const refused = refusal(asked("no_such_item"), { chat: ok([]), fresh: async () => ok([]) });
+  const { decision } = await refused.run();
+  assert.deepEqual([decision.say, decision.trade, decision.tradeDropped], ["Thanks!", undefined, undefined]);
+  assert.equal(refused.asked.length, 0);
+  assert.match(refused.logs.join("\n"), /gift.*"no_such_item" is not a Minecraft item id/u);
+  const fine = refusal(asked("bread"), { chat: ok([]), fresh: async () => ok([]) });
+  assert.equal((await fine.run()).decision.trade?.get[0]?.item, "bread", "one the checks accept stays");
+});
+
+// Task review: "here is the bread for your dirt" with no dirt to give. The goods offered are that swap's payment, never a gift.
+for (const [what, give, get, asks] of [
+  ["a refused swap answered again draws no gift question: what was offered is its payment", [{ item: "dirt", count: 64 }], "bread", 0],
+  ["a refused gift answered again may still be asked about", [], "no_such_item", 1],
+] as const) {
+  test(what, async () => {
+    const persona = testPersona();
+    const talk = { spoken_to: [persona.username], route: "talk", request: "" };
+    const chat = new ScriptedModel("chat").reply(
+      { ...talk, say: "Deal!", trade: { action: "accept", give, get: [{ item: get, count: 3 }], first: "them" } },
+      { ...talk, say: "Sorry, I have none." }).giftReply({ gift: [{ item: "bread", count: 3 }] });
+    const mind = new LlmMind({ chat, action: chat, planner: chat });
+    const signal = new AbortController().signal;
+    const snapshot = ok([]);
+    const input: ChatInput = { persona, message: { username: "Theo", channel: "chat", message: `${persona.username}, here is the bread`, addressed: true }, history: [], snapshot, activity: "idle", places: [], areas: [], relations: { block: "", tradeOn: true } };
+    const book = new RelationBook({ save: async () => {}, remove: async () => {}, now: () => 0, log: () => {}, scoring: testScoring() });
+    const trades = new TradeController({ self: persona.username, persona, book, settings: persona.settings.relations, now: () => 0, wallNow: () => 0, takeHandoff: () => {}, journal: () => {}, log: () => {} });
+    const first = await mind.chat(input, signal);
+    const { decision } = await resendRefusedTrade({ mind, input, first, trades, speaker: "Theo", snapshot, fresh: async () => snapshot, signal, log: () => {} });
+    assert.deepEqual([chat.requests.length, chat.giftAsks.length, decision.trade?.get], [2, asks, asks === 0 ? undefined : [{ item: "bread", count: 3 }]]);
+  });
+}
 
 test("A1: the item given away during the call is refused on what is carried now", async () => {
   const r = refusal(give(5), { chat: ok([{ name: "bread", count: 10 }]), fresh: async () => ok([{ name: "bread", count: 0 }]), second: plain });

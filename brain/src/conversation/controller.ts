@@ -235,7 +235,7 @@ export class ConversationController {
     const said = this.deps.speak(decision.say, to, null, calling && this.deps.localized === true);
     const asked = (decision.asksOf ?? []).filter((name) => to.some((heard) => same(heard, name)));
     // Stamped when the line is sent, not when it is decided: a line heard while it was typed is no answer. A say that failed asks nothing.
-    if (asked.length > 0) void said.then(() => this.deps.relations?.asked(asked, decision.asksWhat ?? "something", o.snapshot), () => undefined);
+    if (asked.length > 0) void said.then(() => this.deps.relations?.asked(asked, decision.asksWhat ?? "something", o.snapshot, decision.say), () => undefined);
     if (o.intent !== undefined && partner !== null) this.askedAt.set(partner.toLowerCase(), now);
     this.journal("opened", c, { conversationKind: kind, topic: c.topic, planned: c.planned });
     return true;

@@ -1,17 +1,20 @@
-// The relationship record's rules: facts counted from ended trades, what a partner said, the note form and its migration.
+// The relationship record's rules: facts counted from ended trades, what a partner said, the note form and its migration, and the journaled write of a scoring change.
 import { z } from "zod";
+import type { RelationBook } from "./book.ts";
 import { sideText } from "./items.ts";
-import { band, drifted } from "./score.ts";
+import { band, drifted, newScoredRows } from "./score.ts";
 import { type HeldWindow, heldPayment, isOpen } from "./trade.ts";
-import { type Band, type GiveProgress, type ItemCount, MINUTE_MS, type Relation, type RelationFacts, type SaidItem, SCORE_KINDS, type ScoreEvent, type Scoring, type Trade } from "./types.ts";
+import { type Band, type GiveProgress, type ItemCount, MINUTE_MS, type Relation, type RelationEvent, type RelationFacts, type Repeats, type SaidItem, SCORE_KINDS, type ScoreEvent, type Scoring, type Trade } from "./types.ts";
 
 const KEPT_ENDED_TRADES = 3;
 
 const NO_FACTS: RelationFacts = { tradesDone: 0, promisesKept: 0, keptLate: 0, promisesBroken: 0, iFailedToPay: 0, giftsGiven: 0, giftsReceived: 0 };
+const NO_REPEATS: Repeats = { trade_done: [], gift_received: [], order_followed: [], stock_given: [], request_helped: [] };
+const NO_HITS: Pick<Relation, "lastHurt" | "grudge" | "hitTimes" | "struckAt"> = { lastHurt: null, grudge: 0, hitTimes: [], struckAt: null };
 
 /** Someone new: the score starts at the character's first impression. */
-export function newRelation(partner: string, now: number, firstImpression: number): Relation {
-  return { partner, score: firstImpression, scoredAt: now, ledger: [], requests: [], lastHurt: null, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
+export function newRelation(partner: string, now: number, defaultOpinion: number): Relation {
+  return { partner, score: defaultOpinion, scoredAt: now, ledger: [], requests: [], ...NO_HITS, repeats: NO_REPEATS, facts: NO_FACTS, trades: [], saidHas: [], saidNeeds: [], lastDealt: now };
 }
 
 /** The window a payment held for an ended trade counts in, at `now`. */
@@ -162,7 +165,7 @@ function eventText(e: ScoreEvent, now: number): string {
 /** The text block the prompts use for one partner; a partner with no record reads as a stranger. */
 export function describeRelation(r: Relation | null, partner: string, now: number, scoring: Scoring, progress?: (tradeId: string) => GiveProgress | undefined): string {
   const { bands } = scoring.score;
-  if (r === null) return `You have not dealt with ${partner} before; your first impression is that ${bandWords(band(scoring.temperament.firstImpression, bands), partner)}.`;
+  if (r === null) return `You have not dealt with ${partner} before; your first impression is that ${bandWords(band(scoring.temperament.defaultOpinion, bands), partner)}.`;
   const current = drifted(r, now, scoring.temperament);
   const shown = Math.round(current.score);
   const lately = r.ledger.slice(-LATELY_SHOWN).reverse().map((e) => eventText(e, now));
@@ -189,7 +192,7 @@ const scoreEvent = z.object({
   kind: z.enum(SCORE_KINDS),
   delta: z.number(), why: z.string(), at: z.number(), tradeId: z.string().optional(),
 });
-const openRequest = z.object({ what: z.string(), at: z.number(), inRange: z.boolean(), agreed: z.boolean(), heard: z.boolean().default(false) });
+const openRequest = z.object({ what: z.string(), at: z.number(), inRange: z.boolean(), agreed: z.boolean(), heard: z.boolean().default(false), byCode: z.literal(true).optional(), byAnswer: z.literal(true).optional(), line: z.string().optional() });
 const relationBase = {
   partner: z.string().min(1),
   facts: z.object({
@@ -206,16 +209,32 @@ const MIGRATED_SCORE_PER_FEELING = 30;
 function migrate({ feeling, word, why, ...old }: Omit<z.infer<typeof relationV1>, "v">): Relation {
   const score = Math.max(-100, Math.min(100, feeling * MIGRATED_SCORE_PER_FEELING));
   const earlier = word === "" ? [] : [{ kind: "earlier" as const, delta: 0, why: `${word}: ${why}`, at: old.lastDealt }];
-  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], lastHurt: null };
+  return { ...old, score: score === 0 ? 0 : score, scoredAt: old.lastDealt, ledger: earlier, requests: [], ...NO_HITS, repeats: NO_REPEATS };
 }
+
+const repeatList = z.array(z.number()).default([]);
+const repeatTimes = z.object({ trade_done: repeatList, gift_received: repeatList, order_followed: repeatList, stock_given: repeatList, request_helped: repeatList });
 
 const relationV2 = z.object({
   ...relationBase, v: z.literal(2), score: z.number(), scoredAt: z.number(), ledger: z.array(scoreEvent),
   requests: z.array(openRequest).default([]), lastHurt: z.number().nullable().default(null),
+  grudge: z.number().default(0), hitTimes: z.array(z.number()).default([]), struckAt: z.number().nullable().default(null),
+  repeats: repeatTimes.default({ trade_done: [], gift_received: [], order_followed: [], stock_given: [], request_helped: [] }),
 }).transform(({ v: _version, ...relation }): Relation => relation);
 
 /** A note of either version; the memory recall reads relation notes through this too. */
 export const relationSchema = z.union([relationV2, relationV1.transform(({ v: _version, ...old }) => migrate(old))]);
+
+/** Applies `change` in one book update and journals a row for each score event it added, and only those: the rows are told apart inside the update, so another writer's queued change is not counted twice. */
+export async function scoredUpdate(book: RelationBook, partner: string, change: (r: Relation) => Relation, journal: (row: RelationEvent) => void): Promise<void> {
+  let rows: RelationEvent[] = [];
+  await book.update(partner, (r) => {
+    const next = change(r);
+    rows = newScoredRows(r, next);
+    return next;
+  });
+  for (const row of rows) journal(row);
+}
 
 /** The record as it is written in a note: marked version 2, so it is not read as an old note. */
 export function versioned(r: Relation): Relation & { readonly v: 2 } {

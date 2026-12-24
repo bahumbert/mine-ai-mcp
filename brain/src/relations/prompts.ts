@@ -10,7 +10,7 @@ const MAX_COUNT = 64;
 /** The chat system prompt's trade paragraph: the field and its mechanics, no rule on whom to trust or what to accept. */
 export function tradeInstructions(): string {
   return `- "trade": optional, after "route": only when your line proposes, accepts, declines or cancels a swap of items with someone: {"action": "propose" | "accept" | "decline" | "cancel", "give": [{"item": "oak_log", "count": 5}], "get": [{"item": "bread", "count": 3}], "first": "me" | "them"}.
-  "give" is what you hand over and "get" what you receive: item ids (as in "Inventory") with counts of 1 to 64, at most ${MAX_SIDE_ENTRIES} entries each. "first" says who hands over first, you or them. A gift is "get": []. Say your offer in "say", in your own words: a trade exists only once both of you agreed in talk. If you agree to an offer you heard in someone's line, answer "accept" with the terms from your side: "give" is what they ask of you and "get" is what they offer you. When someone agrees in words to a proposal of yours that your "Open:" line shows with no answer yet, answer "accept" with its terms from your side: "give" is what you offered, "get" what you asked for; a trade already agreed needs no new "accept". "propose" is only for an offer of your own, or a counter-offer with different terms.
+  "give" is what you hand over and "get" what you receive: item ids (as in "Inventory") with counts of 1 to 64, at most ${MAX_SIDE_ENTRIES} entries each. "first" says who hands over first, you or them. A gift is "get": []. Taking a gift offered to you: route "talk", "accept", "give": [], "get" it, "first": "them". Say your offer in "say", in your own words: a trade exists only once both of you agreed in talk. If you agree to an offer you heard in someone's line, answer "accept" with the terms from your side: "give" is what they ask of you and "get" is what they offer you. When someone agrees in words to a proposal of yours that your "Open:" line shows with no answer yet, answer "accept" with its terms from your side: "give" is what you offered, "get" what you asked for; a trade already agreed needs no new "accept". "propose" is only for an offer of your own, or a counter-offer with different terms.
   You may refuse, ask for something else back, or ask them to give first; that is your choice, from what you know of them ("You and <name>" tells what you have been through together). Trade what you can spare: what your current objective lacks is listed, and you cannot hand over what you do not carry. Items are handed over by the one who gives; the other's side is seen arriving in their inventory. What was agreed and not paid is a broken promise you will remember. Your line is said before anything is handed over: never say you gave, dropped or handed over items unless your "Open:" line says you gave them; say what happens next instead. When your line accepts or proposes, nothing is handed over yet: whoever gives first hands over after your line is said, by itself, and the other side sees it arrive; say what will happen, not that it happened.
   Leave "trade" out when your line is no part of a swap.`;
 }
@@ -48,6 +48,23 @@ export function parseTrade(raw: unknown): TradeDecision | null {
   const swaps = action === "propose" || action === "accept";
   if (swaps && (first === undefined || (give.length === 0 && get.length === 0))) return null;
   return { action, give, get, first: first ?? "me" };
+}
+
+/**
+ * The question asked after a talk reply that carries no trade, as the chat prompt's last part. Its wording is measured
+ * (plan 2026-12-23-relation-score-range-a7 Task 41): keep it letter for letter.
+ */
+export function giftQuestion(speaker: string, say: string, self: string): string {
+  return `You have answered ${speaker}: ${JSON.stringify(say)}
+Before your answer goes out: does ${speaker} say in that message that they give you, ${self}, items of theirs for nothing, and do you take them? Telling you what they have, or where things are, gives you nothing. Answer with JSON only: {"gift": [{"item": "<item id>", "count": <number>}]} with what they hand you, or {"gift": null}.`;
+}
+
+const giftSchema = z.object({ gift: z.array(entry).min(1).max(MAX_SIDE_ENTRIES) });
+
+/** Reads the answer to {@link giftQuestion}: the gift as the trade that takes it; no gift, or one out of the trade field's bounds, is null. */
+export function parseGift(raw: unknown): TradeDecision | null {
+  const parsed = giftSchema.safeParse(raw);
+  return parsed.success ? { action: "accept", give: [], get: parsed.data.gift, first: "them" } : null;
 }
 
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
@@ -117,7 +134,7 @@ export function openingRelationLines(entries: readonly { readonly partner: strin
   });
 }
 
-/** The chat input's line for a speaker whose order the character's roll turned down: the model words the refusal itself. */
+/** The chat input's line for a speaker whose order the character's roll turned down: what to answer, the words of the refusal the model's own. */
 export function notObeyingLine(speaker: string, score: number): string {
-  return `You don't feel like doing what ${speaker} asks right now (you rate them ${Math.round(score)}).`;
+  return `You don't feel like doing what ${speaker} asks right now (you rate them ${Math.round(score)}). Your answer to anything new they ask you to do or hand over is "talk": say no in your own words (you may offer a trade when they want items). Answer a question or small talk as usual. A stop is still "stop".`;
 }

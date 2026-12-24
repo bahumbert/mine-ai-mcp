@@ -20,7 +20,7 @@ import {
   type PromptPart,
 } from "./prompt-budget.ts";
 
-test("the order check's worst case fits its budget at level 0, and 10 tokens less would cut its steps", () => {
+test("the order check's worst case fits its budget at level 0, and one token less would cut its steps", () => {
   const input = orderCheckWorst();
   // The check's persona text: without the family-safe clause (`LlmMind.checkOrder`).
   const system = orderCheckSystemPrompt(personaPrompt(input.persona, true, false));
@@ -29,7 +29,7 @@ test("the order check's worst case fits its budget at level 0, and 10 tokens les
   const fitted = (tokens: number) => fitPrompt(system, orderCheckParts(input), SHRINK_ORDER.check, tokens, DEFAULT_CHARS_PER_TOKEN);
   assert.deepEqual(fitted(PROMPT_BUDGET.check).shrunk, []);
   assert.equal(fitted(PROMPT_BUDGET.check).overBudget, false);
-  assert.deepEqual(fitted(PROMPT_BUDGET.check - 10).shrunk, ["steps: older details cut to 160 characters"]);
+  assert.deepEqual(fitted(PROMPT_BUDGET.check - 1).shrunk, ["steps: older details cut to 160 characters"]);
 });
 
 /** A part that renders `lengths[level]` copies of `char` (level beyond the list: the last one). */
@@ -113,12 +113,12 @@ test("separators: empty renders are skipped with their separator, none before th
 });
 
 test("budgetFor takes the table value, cut by the window minus the reply room, never under MIN_BUDGET", () => {
-  assert.equal(budgetFor("work", null), 10411);
-  assert.equal(budgetFor("work", 16384), 10411);
+  assert.equal(budgetFor("work", null), 10523);
+  assert.equal(budgetFor("work", 16384), 10523);
   assert.equal(budgetFor("goal", null), 6400);
   assert.equal(budgetFor("goal", 16384), 6400);
-  assert.equal(budgetFor("work", 12459), 10411);
-  assert.equal(budgetFor("work", 12458), 10410);
+  assert.equal(budgetFor("work", 12571), 10523);
+  assert.equal(budgetFor("work", 12570), 10522);
   assert.equal(budgetFor("goal", 8448), 6400);
   assert.equal(budgetFor("goal", 8447), 6399);
   assert.equal(budgetFor("work", 4096), 2048);

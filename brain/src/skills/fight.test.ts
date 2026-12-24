@@ -17,6 +17,7 @@ test("a fight that ended well is done, with the end in words, the hits both ways
   runtime.fightEvidence = EVIDENCE;
   const result = await runStep(fightStep({ stop_when: { hits_landed: 3 } }), contextFor(runtime));
   assert.equal(result.status, "done");
+  assert.equal(result.status === "done" ? result.hitsLanded : undefined, 3, "the hits of the fight that began, for the first-strike claim");
   const detail = result.status === "done" ? result.detail : "";
   assert.match(detail, /you stopped: you landed 3 hits \(hits_landed 3\)/u);
   assert.match(detail, /hits landed 3, taken 1/u);
@@ -44,6 +45,7 @@ test("a fight that began and ended partial or failed gives the runtime's error f
     assert.deepEqual(await runStep(fightStep(), contextFor(runtime)), {
       status: "failed",
       detail: `${error}; fought Tom: hits landed 2, taken 1; your health 5, Tom's health 14.8; Tom stays marked: if they hit you, you hit back, until call_off_fight`,
+      hitsLanded: 2,
     });
   }
 });
@@ -122,7 +124,7 @@ test("a stop during that status read ends the step stopped with no walk, whether
       if (fails) throw new Error("runtime down");
       return status();
     };
-    assert.deepEqual(await runStep(fightStep(), contextFor(runtime, { signal: controller.signal })), { status: "stopped" });
+    assert.deepEqual(await runStep(fightStep(), contextFor(runtime, { signal: controller.signal })), { status: "stopped", hitsLanded: 0 });
     assert.deepEqual(calls(runtime), ["fight_player"]);
   }
 });
@@ -182,7 +184,7 @@ test("a stop during the walk ends the step stopped: no second fight, and the ski
     controller.abort();
     return wait(actionId);
   };
-  assert.deepEqual(await runStep(fightStep(), contextFor(runtime, { signal: controller.signal })), { status: "stopped" });
+  assert.deepEqual(await runStep(fightStep(), contextFor(runtime, { signal: controller.signal })), { status: "stopped", hitsLanded: 0 });
   assert.deepEqual(calls(runtime), ["fight_player", "navigate"]);
   assert.equal(runtime.cancelled.length, 1, "the walk was cancelled once");
   assert.deepEqual(runtime.callOffs, []);

@@ -1,12 +1,15 @@
 // Tests of how heard lines score relations and answer open requests: the partner's reply, a whisper, a line naming me, a nameless line, a need heard from a partner and the seek reach.
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
+import { TradeBoard } from "../relations/board.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
 import { FakeRuntime } from "../testing.ts";
 import { agentFor, clockUntil, heardOnce, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
+import { CARRY, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
+import { bodyDownError } from "../skills/skill-fixtures.test.ts";
 import { chatFromFarAgent, MIN, ORDER, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("a line that asks for something opens a request, and the answer to it scores", onClock(async (clock, t) => {
@@ -32,9 +35,98 @@ test("a hurt_by event read from the runtime scores the attacker", onClock(async 
   const runtime = new FakeRuntime();
   const events: BrainEvent[] = [];
   agentFor(t, runtime, {}, { journal: (event) => events.push(event) });
-  runtime.hurtEvents.push({ attacker: "Steve", direct: null, at: Date.now() });
-  await clockUntil(clock, () => events.some((e) => e.kind === "relation" && e.event === "scored" && e.scoreKind === "hurt" && e.partner === "Steve"));
+  runtime.hurtEvents.push({ attacker: "Steve", direct: null, lost: 3, at: Date.now() });
+  await clockUntil(clock, () => events.some((e) => e.kind === "relation" && e.event === "scored" && e.scoreKind === "hurt" && e.partner === "Steve" && e.delta === -6 && e.hits === 1));
 }));
+
+const scored = (events: readonly BrainEvent[], partner: string, kind: string) =>
+  events.flatMap((e) => (e.kind === "relation" && e.event === "scored" && e.partner === partner && e.scoreKind === kind ? [e.delta] : []));
+
+test("a death and a fight end read from the runtime score the killer, then settle with them", onClock(async (clock, t) => {
+  const runtime = new FakeRuntime();
+  const events: BrainEvent[] = [];
+  agentFor(t, runtime, {}, { journal: (event) => events.push(event) });
+  const at = Date.now();
+  runtime.hurtEvents.push({ attacker: "Steve", direct: null, lost: 20, at });
+  runtime.combatEvents.push({ kind: "death", at: at + 50 });
+  await clockUntil(clock, () => scored(events, "Steve", "killed").length === 1);
+  // The death is well before the fight's end, and the end's own window has passed: the next reads settle.
+  runtime.combatEvents.push({ kind: "fight", target: "Steve", outcome: "target_died", hitsLanded: 4, at: at - 6_000 });
+  await clockUntil(clock, () => scored(events, "Steve", "settled").length === 1);
+  assert.deepEqual([scored(events, "Steve", "killed"), scored(events, "Steve", "settled")], [[-30], [35]]);
+}));
+
+type Situation = ReturnType<typeof setup>;
+
+/** How one `fight_player` step of hers on Bob goes, and what his hit of 7 health costs her view of him after it. */
+interface HerFight {
+  /** What the runtime does with the fight. */
+  readonly arrange: (h: Situation) => void;
+  /** Set when the step is stopped, once this tool is sent. */
+  readonly stopAt?: "fight_player" | "navigate";
+  /** The hits landed that the stopped fight's `fight_ended` reports, read with his hit. */
+  readonly ended?: number;
+  /** Half (-7) when her first strike stands, full (-14) when it is taken back. */
+  readonly cost: -7 | -14;
+}
+
+const evidence = (hitsLanded: number) => (h: Situation) => {
+  h.runtime.fightEvidence = { target: "Bob", outcome: "target_lost", met: null, hitsLanded, hitsTaken: 0, swings: 3, targetDistance: null, targetHealth: 11, health: 15, marked: true, reason: "the fight ended" };
+};
+const running = (h: Situation) => { h.runtime.durations.fight_player = 100_000; };
+
+const HER_FIGHTS: Readonly<Record<string, HerFight>> = {
+  "that landed hits keeps the first strike": { arrange: evidence(2), cost: -7 },
+  "with no hit landed takes it back": { arrange: evidence(0), cost: -14 },
+  "the runtime refuses takes it back": { arrange: (h) => { h.runtime.failNext.fight_player = { error: "[FIGHT_TARGET_NOT_LOADED] Bob is not loaded near you." }; }, cost: -14 },
+  "stopped on the walk up, before any swing, takes it back": {
+    arrange: (h) => {
+      h.runtime.snapshot = { ...h.runtime.snapshot, players: [{ username: "Bob", position: { ...h.runtime.snapshot.position, x: h.runtime.snapshot.position.x + 20 } }] };
+      h.runtime.failNext.fight_player = { error: "[FIGHT_TARGET_FAR] Bob is 20.0 blocks away: go to them first (go_to_player)." };
+    },
+    stopAt: "navigate", cost: -14,
+  },
+  "stopped while it runs keeps it until its fight_ended is read": { arrange: running, stopAt: "fight_player", cost: -7 },
+  "stopped while it runs, ending with no hit, takes it back": { arrange: running, stopAt: "fight_player", ended: 0, cost: -14 },
+  "a body that is down throws out of takes it back": {
+    arrange: (h) => {
+      const submit = h.runtime.submit.bind(h.runtime);
+      h.runtime.submit = async (tool, input) => {
+        if (tool !== "fight_player") return submit(tool, input);
+        h.runtime.submitted.push({ tool, input });
+        throw bodyDownError();
+      };
+    },
+    cost: -14,
+  },
+};
+
+async function bobsHitAfter(fight: HerFight): Promise<number | undefined> {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  fight.arrange(h);
+  ordinary(h);
+  h.action.reply({ step: { skill: "fight_player", player: "Bob" } }, CARRY, CARRY);
+  const sent = (tool: string) => h.runtime.submitted.some((call) => call.tool === tool);
+  try {
+    await h.start();
+    await reaches(clock, () => sent(fight.stopAt ?? "fight_player"));
+    if (fight.stopAt !== undefined) (h.agent as unknown as { stopAll(): void }).stopAll();
+    // The step's end is past (its claim kept or taken back) once the fake clock has run on.
+    await clock.advance(1_000);
+    if (fight.ended !== undefined) h.runtime.combatEvents.push({ kind: "fight", target: "Bob", outcome: "interrupted", hitsLanded: fight.ended, at: Date.now() });
+    h.runtime.combatEvents.push({ kind: "hurt", hurt: { attacker: "Bob", direct: null, kind: "player_attack", near: [], lost: 7, at: Date.now() } });
+    await reaches(clock, () => scored(h.events, "Bob", "hurt").length === 1);
+    return scored(h.events, "Bob", "hurt")[0];
+  } finally { await h.stop(); }
+}
+
+for (const [name, fight] of Object.entries(HER_FIGHTS)) {
+  test(`her fight step ${name}: his hit then costs ${fight.cost}`, async () => {
+    assert.equal(await bobsHitAfter(fight), fight.cost);
+  });
+}
 
 const ASK_THEO = { spoken_to: ["Theo"], asks: "", language: "English", say: "Theo, can you spare 4 coal?", route: "talk", request: "", asks_of: ["Theo"], asks_what: "4 coal" };
 
@@ -227,6 +319,80 @@ test("a nameless line soon after its speaker named another character does not an
   await clockUntil(clock, () => chat.requests.length === 3);
   await clock.advance(60);
   assert.equal(theoHeard(relations), false);
+}));
+
+// An ask the model did not mark (plan 2026-12-23-relation-score-range-a7 Task 31): the doer's agreement opens the request.
+const BREAD_LINE = "Theo, could you give me 5 bread?";
+const BREAD_WORDS = "give Ayla 5 bread";
+// The place makes the code write "where you stand" into Theo's own order: Ayla must not read it about herself.
+const BREAD_ORDER = { spoken_to: ["Theo"], say: "On it.", route: "act", request: BREAD_WORDS, place: "you" };
+const BREAD_STEPS = [{ step: { skill: "give_item", player: "Ayla", item: "bread", count: 5 } }, { done: "Ayla has the bread" }] as const;
+
+/** Ayla and Theo on one board, each with 10 bread and the other two blocks away. */
+function askerAndDoer(t: Scope) {
+  const board = new TradeBoard();
+  const bot = (name: string, peer: string) => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "bread", count: 10 }], players: [peer, "Steve"].map((username) => ({ username, position: { x: 2, y: 64, z: 0 } })) };
+    const made = agentFor(t, runtime, { id: name.toLowerCase(), username: name }, talkOptions({ tradeBoard: board, otherAgents: others(peer) }));
+    return { ...made, runtime, relations: (made.agent as unknown as { relations: AgentRelations }).relations };
+  };
+  return { ayla: bot("Ayla", "Theo"), theo: bot("Theo", "Ayla") };
+}
+type BoardBot = ReturnType<typeof askerAndDoer>["ayla"];
+
+/** A player asks Ayla what she needs and she says `BREAD_LINE`; `marks` is what her model marked of it. */
+async function aylaSaysBreadLine(ayla: BoardBot, marks: object) {
+  ayla.chat.reply({ spoken_to: ["Steve"], asks: "", language: "English", say: BREAD_LINE, route: "talk", request: "", ...marks });
+  await ayla.agent.handle(say("Steve", "Ayla, what do you need?"));
+}
+
+/** Theo reads her line as an order, takes it, and will give her the bread once the action tier answers. */
+async function theoTakesBreadOrder(theo: BoardBot) {
+  theo.chat.reply(BREAD_ORDER, { say: "There." });
+  theo.action.reply(...BREAD_STEPS);
+  const left = () => { theo.runtime.snapshot = { ...theo.runtime.snapshot, inventory: [{ name: "bread", count: 5 }] }; };
+  theo.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true }, effect: left });
+  const line = say("Ayla", BREAD_LINE);
+  await theo.agent.handle(line, heardOnce(line));
+}
+
+const theoLedger = (relations: AgentRelations) => relations.book.get("Theo")?.ledger.map((e) => e.kind) ?? [];
+const openAsks = (relations: AgentRelations) => theoRequests(relations).map((q) => [q.what, q.agreed, q.byAnswer === true]);
+
+test("an ask her model did not mark, agreed and done by the other bot, scores once with a doer she had no record of", onClock(async (clock, t) => {
+  const { ayla, theo } = askerAndDoer(t);
+  await aylaSaysBreadLine(ayla, {});
+  await clockUntil(clock, () => ayla.runtime.said.length === 1);
+  assert.equal(ayla.relations.book.get("Theo"), null, "nothing was marked, so no request and no record");
+  const release = theo.action.hold();
+  await theoTakesBreadOrder(theo);
+  await clockUntil(clock, () => theoRequests(ayla.relations).length === 1);
+  assert.deepEqual(openAsks(ayla.relations), [[BREAD_WORDS, true, true]]);
+  release();
+  await clockUntil(clock, () => theoLedger(ayla.relations).length > 0);
+  await clock.advance(100);
+  assert.deepEqual([theoRequests(ayla.relations), theoLedger(ayla.relations), ayla.relations.book.get("Theo")?.score], [[], ["request_helped"], 6]);
+}));
+
+test("a marked ask the other bot agrees to before her own say has ended is one request, and scores once", onClock(async (clock, t) => {
+  const { ayla, theo } = askerAndDoer(t);
+  let sent = () => {};
+  const held = new Promise<void>((resolve) => { sent = resolve; });
+  const say0 = ayla.runtime.say.bind(ayla.runtime);
+  ayla.runtime.say = async (...args) => { await held; return say0(...args); };
+  await aylaSaysBreadLine(ayla, { asks_of: ["Theo"], asks_what: "5 bread" });
+  const release = theo.action.hold();
+  await theoTakesBreadOrder(theo);
+  await clockUntil(clock, () => theoRequests(ayla.relations).length === 1);
+  assert.deepEqual(openAsks(ayla.relations), [[BREAD_WORDS, true, true]], "the agreement came first");
+  sent();
+  await clockUntil(clock, () => theoRequests(ayla.relations)[0]?.what === "5 bread");
+  assert.deepEqual(openAsks(ayla.relations), [["5 bread", true, false]]);
+  release();
+  await clockUntil(clock, () => theoLedger(ayla.relations).length > 0);
+  await clock.advance(100);
+  assert.deepEqual([theoRequests(ayla.relations), theoLedger(ayla.relations), ayla.relations.book.get("Theo")?.score], [[], ["request_helped"], 6]);
 }));
 
 /** Ayla (10 bread) with Theo `theoX` blocks away who said, a minute ago, that he needs bread; trading is the only activity she can draw. */
