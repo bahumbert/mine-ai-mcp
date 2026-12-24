@@ -217,9 +217,9 @@ export const engineSettingsSchema = z.strictObject({
       }).prefault({}),
       /** A hit, a kill and their settling: the score goes with the health taken, not with a count of hits. */
       hit: z.strictObject({
-        /** Points one health point taken costs (before sensitivity). */
+        /** Points one health point taken costs (before trustfulness and sensitivity). */
         pointsPerHealth: z.number().min(0).max(20).default(2),
-        /** Points my death by their hand costs on top of the health (before sensitivity). */
+        /** Points my death by their hand costs on top of the health (before trustfulness and sensitivity). */
         killPoints: z.number().int().min(0).max(100).default(30),
         /** Seconds before my death within which their last hit makes them my killer. */
         killerSeconds: z.number().min(1).max(600).default(5),
@@ -236,12 +236,12 @@ export const engineSettingsSchema = z.strictObject({
         /** The share of the grudge a revenge gives back. */
         settledShare: z.number().min(0).max(1).default(0.5),
       }).prefault({}),
-      /** A trade or gift of a partner scores `share` to the power of how many of the same kind were scored in the last `minutes`. */
+      /** A trade, gift, request helped, order taken or stock given of a partner scores `share` to the power of how many of the same kind were scored in the last `minutes`. */
       repeat: z.strictObject({
         minutes: z.number().min(1).max(1_440).default(30),
         share: z.number().min(0).max(1).default(0.5),
       }).prefault({}),
-      /** The largest change one conversation's nudge makes (before sensitivity). */
+      /** The largest change one conversation's nudge makes (before trustfulness and sensitivity). */
       nudgeMax: z.number().int().min(0).max(50).default(10),
       /** Events kept in a relation's ledger. */
       ledgerSize: z.number().int().min(3).max(30).default(10),
