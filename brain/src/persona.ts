@@ -92,11 +92,11 @@ const sociabilitySchema = z.number().min(0).max(1);
 /** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
 const temperamentSchema = z.strictObject({
   /** The score of someone new, and what a score drifts back to. */
-  firstImpression: z.number().int().min(-30).max(30).default(0),
+  firstImpression: z.number().int().min(-30).max(30).default(0).meta({ description: "What it thinks of someone new.", group: "Behaviour" }),
   /** Multiplies the amount of every score event. */
-  sensitivity: z.number().min(0.2).max(3).default(1),
+  sensitivity: z.number().min(0.2).max(3).default(1).meta({ description: "How strongly each event changes its opinion.", group: "Behaviour" }),
   /** Score points per hour the score drifts back towards the first impression. */
-  forgiveness: z.number().min(0).max(50).default(5),
+  forgiveness: z.number().min(0).max(50).default(5).meta({ description: "How fast its opinion drifts back, in points per hour.", group: "Behaviour" }),
 });
 /** Whether the family-safe rule is on. */
 const chatSafetySchema = z.boolean();
@@ -138,60 +138,65 @@ function obeyedNames(names: readonly string[]): string[] {
  */
 export const personaSchema = z.strictObject({
   /** Fixed for every character (`ENOUGH_FOOD_POINTS`): a file may repeat it, another value is refused with the reason. */
-  foodReserve: z.literal(ENOUGH_FOOD_POINTS, { error: `foodReserve is fixed at ${ENOUGH_FOOD_POINTS} for every character now: delete the line` }).optional(),
+  foodReserve: z.literal(ENOUGH_FOOD_POINTS, { error: `foodReserve is fixed at ${ENOUGH_FOOD_POINTS} for every character now: delete the line` }).optional().meta({ deprecated: true }),
   /** The username; a file that still carries it may hold the username or an old lower-case form of it (superRefine). */
-  id: z.unknown().optional(),
-  username: z.string().regex(USERNAME_PATTERN, "a valid Minecraft username"),
+  id: z.unknown().optional().meta({ deprecated: true }),
+  username: z.string().regex(USERNAME_PATTERN, "a valid Minecraft username").meta({ description: "The name the character logs in with: 3 to 16 letters, digits or underscores.", group: "Identity" }),
   /** Derived from `username` (the name it logs in with); a file that still carries it must carry that value. */
-  displayName: z.unknown().optional(),
+  displayName: z.unknown().optional().meta({ deprecated: true }),
   /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
-  stance: z.enum(STANCES).optional(),
-  description: z.string().trim().min(1).max(1_000),
-  traits: z.array(z.string().trim().min(1).max(40)).max(8).default([]),
-  boldness: z.enum(BOLDNESS).default("steady"),
+  stance: z.enum(STANCES).optional().meta({ deprecated: true }),
+  description: z.string().trim().min(1).max(1_000).meta({ description: "Who the character is, how it treats players and other characters, and how it talks.", group: "Identity" }),
+  traits: z.array(z.string().trim().min(1).max(40)).max(8).default([]).meta({ description: "A few words about its nature.", group: "Identity" }),
+  boldness: z.enum(BOLDNESS).default("steady").meta({ description: "How much risk it accepts.", group: "Identity" }),
   /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
-  voice: z.string().trim().min(1).max(400).optional(),
+  voice: z.string().trim().min(1).max(400).optional().meta({ deprecated: true }),
   /** What it prefers and avoids doing; none: it feels the same about everything. */
-  preferences: personaPreferencesSchema,
+  preferences: personaPreferencesSchema.meta({ description: "What it loves, likes, dislikes and hates doing: a few activities for each.", group: "Tastes" }),
   /** A house style shipped in `brain/building-styles/` (the list is read from the files); another name is refused. */
   style: z.string().trim().refine((name) => STYLES.has(name), {
     error: (issue) => `style "${issue.input}" is not a house style (shipped: ${[...STYLES.keys()].join(", ")}): name one of them, or delete the line`,
-  }).optional(),
+  }).optional().meta({ description: "The way it builds its house.", group: "Tastes" }),
   /** Removed (owner 2026-12-22): every character has the three built-in stances. Any value is refused with the reason. */
-  combatStances: z.never({ error: "combatStances is gone: every character has the three built-in stances and picks one in game: delete it" }).optional(),
+  combatStances: z.never({ error: "combatStances is gone: every character has the three built-in stances and picks one in game: delete it" }).optional().meta({ deprecated: true }),
   /**
    * Removed (owner 2026-12-22): every player is heard, and the chat tier decides whether a line is for this character.
    * A file that still carries the empty list parses; a list of names is refused with the reason.
    */
-  listensTo: z.array(z.string()).max(0, "listensTo is gone: every player is heard; delete the line").optional(),
+  listensTo: z.array(z.string()).max(0, "listensTo is gone: every player is heard; delete the line").optional().meta({ deprecated: true }),
   /**
    * Names whose orders the character always carries out, most important first (ADR-037). The console is always one
    * (added first when the file does not name it); any other player may ask and is answered in character. `*` of older
    * files parses and is dropped.
    */
-  authority: z.array(z.string().min(1).max(16)).default([]),
+  authority: z.array(z.string().min(1).max(16)).default([]).meta({ description: "Players it always obeys and trusts with what it has, the most important first.", group: "Behaviour" }),
   /** The character's own long-term goal, worked on when nobody gives it an order; none = it waits for orders. */
-  goal: z.string().trim().min(1).max(600).optional(),
+  goal: z.string().trim().min(1).max(600).optional().meta({ description: "What it works towards when nobody needs it. Without one it waits for requests.", group: "Tastes" }),
   /** Skills this character's body can use at all; default: the whole catalog. */
-  skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
+  skills: z.array(z.enum(SKILL_NAMES)).min(1).optional().meta({ description: "The only things it may choose to do. Waiting is always allowed, and building a house also allows looking after it. Choose none to allow everything.", group: "Behaviour" }),
   // The values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`. `trusted` and `lightBlock` are read only so that an old file parses or is told why not; the others set something.
   /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
-  sociability: sociabilitySchema.optional(),
+  sociability: sociabilitySchema.optional().meta({ description: "How likely it is to start a conversation, from 0 to 1.", group: "Behaviour" }),
   /** How this character takes what happens with someone. */
-  temperament: temperamentSchema.optional(),
+  temperament: temperamentSchema.optional().meta({ description: "How it takes what happens between it and someone else.", group: "Behaviour" }),
   /** Gone (2026-12-22): a list within `authority` parses and is dropped; another is refused. */
-  trusted: trustedSchema.optional(),
+  trusted: trustedSchema.optional().meta({ deprecated: true }),
   /** The light block is `torch` for every character (`engine-settings.ts`): a file may repeat it. */
-  lightBlock: lightBlockSchema,
+  lightBlock: lightBlockSchema.meta({ deprecated: true }),
   /** The family-safe rule in the init prompt of the tiers that write for players (spec 2026-12-20-family-safe-chat D1); on when absent: a user turns it off only by writing false. */
-  chatSafety: chatSafetySchema.optional(),
-  /** Hunger at or under which a bot that carries no food is asked what to do (the hungry situation; 0 asks only at food 0); `HUNGRY_AT_DEFAULT` (6) when absent. */
-  hungryAt: hungryAtSchema.optional(),
+  // Not offered by the persona forge: the family-safe rule is on unless a user writes this line by hand (spec 2026-12-20-family-safe-chat D1), and a switch on a page would remove that step.
+  chatSafety: chatSafetySchema.optional().meta({ forge: false }),
+  /**
+   * Hunger at or under which a bot that carries no food is asked what to do (the hungry situation; 0 asks only at food 0); `HUNGRY_AT_DEFAULT` (6) when absent.
+   * Not offered by the persona forge: the owner said this should not be a persona property (ADR-038, 2026-12-22: "hungryAt sounds like another property that shouldn't be there"). A file that carries it is still read.
+   */
+  hungryAt: hungryAtSchema.optional().meta({ forge: false }),
   /**
    * Explores for one target in one own objective that went their whole way and found nothing: at this many the objective
    * ends as failed and the goal tier picks again (spec 2026-12-16-l6-explore-enough D2; 50 never ends one before the step cap). Default 4.
+   * Not offered by the persona forge: the owner said this should not be a persona property (ADR-038, 2026-12-22: "Same for maxfruitlessexplores obviously"). A file that carries it is still read.
    */
-  maxFruitlessExplores: maxFruitlessExploresSchema.optional(),
+  maxFruitlessExplores: maxFruitlessExploresSchema.optional().meta({ forge: false }),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
     /** Fixed for every character (`engine-settings.ts`): the stance it starts on is `balanced`; a file that names one is refused with the reason. */
@@ -258,9 +263,9 @@ export const personaSchema = z.strictObject({
       /** The old place of `lightBlock`: a file may repeat `torch` here too; a value given at both places is refused. */
       block: lightBlockSchema,
     }).prefault({}),
-  }).prefault({}),
+  }).prefault({}).meta({ deprecated: true }),
   /** Removed (owner 2026-12-22): models are the process's. An empty object parses, and the parsed persona holds one; anything else is refused. */
-  models: z.record(z.string(), z.unknown(), { error: MODELS_GONE }).refine((models) => Object.keys(models).length === 0, { error: MODELS_GONE }).optional(),
+  models: z.record(z.string(), z.unknown(), { error: MODELS_GONE }).refine((models) => Object.keys(models).length === 0, { error: MODELS_GONE }).optional().meta({ deprecated: true }),
 }).superRefine((file, ctx) => {
   // A value given both at the top level and at its old place: refused, with the old place named (any username).
   for (const { key, place } of FLAT_PAIRS) {
