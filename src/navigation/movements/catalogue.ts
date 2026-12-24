@@ -11,11 +11,13 @@ import {
   isSolid,
   isStandableTop,
   isWater,
+  standsFree,
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";
 import { canOccupyWater } from "./water-admission.js";
 import { type CellRole, ExpansionCells, type FarmlandRefusals, FEET, HEAD, NO_CELL, policyPenalty, refusesFarmlandLanding } from "./expansion-cells.js";
 import { type GeneratedMovements, MovementCandidates } from "./movement-candidates.js";
+import { GAP_SPANS, panelInColumn } from "./gap-jump-spans.js";
 /**
  * The movement catalogue: every transition search may consider from one
  * planning state, priced and with its world effects predicted.
@@ -690,20 +692,6 @@ function diagonalClear(context: MovementGenerationContext, dx: number, dz: numbe
 
 // ── Gap jumps ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Every span a jump may clear. Parkour is the sprint-only gap crossing: it
- * owns the four-block span nothing else reaches and the ascending variants
- * that clear a gap and gain a block at the same time. Generated at a flat two
- * blocks, as it once was, it was an exact duplicate of jump.
- */
-const GAP_SPANS = [
-  { distance: 2, kind: "jump", sprinting: false, rise: 0 },
-  { distance: 3, kind: "sprint_jump", sprinting: true, rise: 0 },
-  { distance: 4, kind: "parkour", sprinting: true, rise: 0 },
-  { distance: 2, kind: "parkour", sprinting: true, rise: 1 },
-  { distance: 3, kind: "parkour", sprinting: true, rise: 1 },
-] as const;
-
 function gapJump(
   context: MovementGenerationContext,
   dx: number,
@@ -737,10 +725,12 @@ function gapJump(
   // Landing one block up also needs the cell above the landing head clear: the
   // arc peaks over the landing, not at it.
   if (rise > 0 && prepareHeadCell(x, y + 2, z, context) === NO_CELL) return;
+  if (panelInColumn(context.cells, x, z, y, y + 1 + rise)) return;
   let crossesGap = false;
   for (let index = 1; index < distance; index += 1) {
     const midX = from.x + dx * index;
     const midZ = from.z + dz * index;
+    if (panelInColumn(context.cells, midX, midZ, from.y, from.y + 3)) return;
     if (!isPassable(look(context, midX, y, midZ))) return;
     if (!isHeadPassable(look(context, midX, y + 1, midZ))) return;
     // A normal jump rises 1.249 blocks; with a 1.8-block body, its head enters
@@ -898,21 +888,6 @@ function pillar(context: MovementGenerationContext, out: MovementCandidates): vo
     .cell(feet)
     .cell(head);
   if (bridgePlacement(context, x, y, z, out)) out.offer();
-}
-
-/**
- * Whether the block at this cell stands free in open air: nothing solid or liquid beside it at its own height.
- * Digging straight down is switched off for fear of dropping into a cave, which starts where the ground does; a
- * column with air on all four sides (a pillar top) is not ground, and without this rule it has no way down but a
- * long placed staircase (live 2026-10-10: Tom, a 21 block pillar, no path for a whole run). Unloaded cells count
- * as solid: nothing is known about them.
- */
-export function standsFree(blockAt: WorldView["blockAt"], x: number, y: number, z: number): boolean {
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-    const side = blockAt(x + dx, y, z + dz);
-    if (side.kind !== "loaded" || !isPassable(side) || side.traits.liquid !== null) return false;
-  }
-  return true;
 }
 
 /** Straight down through the block beneath the bot's feet onto whatever stands under it. */

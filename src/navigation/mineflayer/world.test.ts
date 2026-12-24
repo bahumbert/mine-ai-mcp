@@ -1,6 +1,6 @@
 import { blockClass, isSwimWater, MineflayerWorldView, observeMineflayerBlock, opensByHand } from "./world.js";
 import { WATER_ONLY_BLOCKS } from "../world/deep-water.js";
-import { isSolid, isWater } from "../world/block-geometry.js";
+import { isOpenablePanel, isSolid, isWater } from "../world/block-geometry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
@@ -55,6 +55,21 @@ test("both growing and terminal Nether vine blocks are climbable", () => {
 test("sugar cane and a structure void are blocks lava cannot enter; a nether portal, air, water and stone are not marked", () => {
   for (const name of ["sugar_cane", "structure_void"]) assert.equal(observeMineflayerBlock(realBlock(name)).traits.lavaCannotEnter, true, name);
   for (const name of ["nether_portal", "air", "stone", "grass_block", "lava", "oak_door"]) assert.notEqual(observeMineflayerBlock(realBlock(name)).traits.lavaCannotEnter, true, name);
+});
+
+/** Plan 2026-12-24-r64-body Task 8: what a gap jump may not pass or land in. */
+test("an openable block with a collision box is a panel: a door open or closed, a shut fence gate and nothing else", () => {
+  const door = (open: boolean) => realBlock("oak_door", { half: "lower", facing: "south", hinge: "left", open, powered: false });
+  const gate = (open: boolean) => realBlock("oak_fence_gate", { facing: "south", open, powered: false, in_wall: false });
+  const trapdoor = (open: boolean, half: string) => realBlock("oak_trapdoor", { facing: "south", half, open, powered: false, waterlogged: false });
+  const panel = (block: ReturnType<typeof realBlock>) => isOpenablePanel(observeMineflayerBlock(block));
+  for (const [name, block] of [["door open", door(true)], ["door shut", door(false)], ["gate shut", gate(false)]] as const) {
+    assert.equal(panel(block), true, name);
+  }
+  const others = [["gate open", gate(true)], ["trapdoor open", trapdoor(true, "bottom")], ["trapdoor shut at the top", trapdoor(false, "top")],
+    ["trapdoor shut at the bottom", trapdoor(false, "bottom")], ...["iron_door", "ladder", "vine", "white_carpet", "stone", "water", "air"]
+      .map((name) => [name, realBlock(name)] as const)] as const;
+  for (const [name, block] of others) assert.equal(panel(block), false, name);
 });
 
 test("a cell is read from Prismarine once, and equal cells share one observation", () => {

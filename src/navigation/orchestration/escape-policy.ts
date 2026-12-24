@@ -5,10 +5,10 @@
  * will flow into on its next update is priced, not refused, on this leg: the way out may cross it as the last resort
  * (owner, 2026-10-19), while an ordinary route goes round it.
  */
-import { standsFree } from "../movements/catalogue.js";
 import type { PlannedStep } from "../movements/movement.js";
 import { BREAK_UNDER_WATER, LAVA_SPREAD_REASON, type BreakEvaluation, type MovementPolicy, type PolicyDecision } from "../movements/policy.js";
 import { countStartRefusals, neverLeftStart, type StartRefusals } from "../search/start-refusals.js";
+import { standsFree } from "../world/block-geometry.js";
 import type { BlockObservation, BlockPosition, WorldView } from "../world/world.js";
 import type { NavigationCalculationFailure } from "./process-events.js";
 

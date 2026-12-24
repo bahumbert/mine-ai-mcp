@@ -814,6 +814,106 @@ test("a gap jump rejects a ceiling in the fourth cell above the takeoff feet", (
   }
 });
 
+// ── A gap jump and an openable block's panel (plan 2026-12-24-r64-body Task 8) ───────────────
+
+/** An open door's panel on the cell's east side: a jump along x or z keeps 0.8125 of the width. */
+const EAST_PANEL = { minX: 0.8125, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 };
+const OPEN_DOOR = { stateId: 20, collisionShapes: [EAST_PANEL], traits: { empty: false, openable: true, open: true, activationGroup: "oak_door" } };
+const CLOSED_DOOR = { ...OPEN_DOOR, stateId: 21, traits: { ...OPEN_DOOR.traits, open: false } };
+
+/** One row along x: a gap before the landing at x `span`, which stands `rise` blocks above the takeoff. */
+function gapLane(span: number, rise: 0 | 1): MemoryWorld {
+  const world = runway([-2, span + 2], (x) => x > 0 && x < span, [0, 0]);
+  if (rise === 1) for (let x = span; x <= span + 2; x += 1) world.load({ x, y: 63, z: 0 }, SOLID);
+  return world;
+}
+
+function jumpsTo(world: MemoryWorld, span: number, rise: 0 | 1): boolean {
+  return generateFrom(world, ORIGIN).some(({ step }) =>
+    ["jump", "sprint_jump", "parkour"].includes(step.kind) && step.to.x === span && step.to.y === 63 + rise && step.to.z === 0);
+}
+
+/** One row per cell a jump's body passes or lands in: the panel in that cell alone takes the jump away. */
+const PANEL_CELLS: readonly { readonly name: string; readonly span: number; readonly rise: 0 | 1; readonly cell: readonly [number, number]; readonly door?: typeof CLOSED_DOOR }[] = [
+  { name: "the landing feet, span 2", span: 2, rise: 0, cell: [2, 63] },
+  { name: "the landing feet, span 3", span: 3, rise: 0, cell: [3, 63] },
+  { name: "the landing feet, span 4", span: 4, rise: 0, cell: [4, 63] },
+  { name: "the landing feet, rising span 2", span: 2, rise: 1, cell: [2, 64] },
+  { name: "the landing feet, rising span 3", span: 3, rise: 1, cell: [3, 64] },
+  { name: "the landing head", span: 3, rise: 0, cell: [3, 64] },
+  { name: "the cell above a rising landing's head", span: 3, rise: 1, cell: [3, 66] },
+  { name: "a crossed cell at landing height", span: 3, rise: 0, cell: [1, 63] },
+  { name: "a crossed cell at head height", span: 3, rise: 0, cell: [1, 64] },
+  { name: "a crossed cell two above the landing height", span: 3, rise: 0, cell: [1, 65] },
+  { name: "a crossed cell three above the takeoff", span: 3, rise: 0, cell: [1, 66] },
+  { name: "the lip a rising jump passes at takeoff height", span: 3, rise: 1, cell: [2, 63] },
+  { name: "the landing feet, the door closed for the route to open", span: 3, rise: 0, cell: [3, 63], door: CLOSED_DOOR },
+];
+
+for (const { name, span, rise, cell: [x, y], door = OPEN_DOOR } of PANEL_CELLS) {
+  test(`no gap jump with a door's panel in ${name}`, () => {
+    const world = gapLane(span, rise);
+    assert.ok(jumpsTo(world, span, rise), "the jump is offered without the door");
+    world.load({ x, y, z: 0 }, door);
+    assert.equal(jumpsTo(world, span, rise), false);
+  });
+}
+
+/** Cells just outside the ones a jump's body passes: a panel there takes nothing from it. */
+const CLEAR_CELLS: readonly { readonly name: string; readonly span: number; readonly rise: 0 | 1; readonly cell: readonly [number, number] }[] = [
+  { name: "the gap below the crossed cells", span: 3, rise: 0, cell: [2, 62] },
+  { name: "four above the takeoff", span: 3, rise: 0, cell: [1, 67] },
+  { name: "the gap below a rising jump's lip", span: 3, rise: 1, cell: [2, 62] },
+  { name: "the cell two above a rising landing's head", span: 3, rise: 1, cell: [3, 67] },
+];
+
+for (const { name, span, rise, cell: [x, y] } of CLEAR_CELLS) {
+  test(`a gap jump stays with an open door's panel in ${name}`, () => {
+    const world = gapLane(span, rise);
+    world.load({ x, y, z: 0 }, OPEN_DOOR);
+    assert.ok(jumpsTo(world, span, rise));
+  });
+}
+
+test("a gap jump keeps an openable cell with no box, a thin floor cover and a climbable on its way", () => {
+  const kept = [
+    { name: "an open gate at the landing", cell: [3, 63], block: { stateId: 22, collisionShapes: [], traits: { empty: false, openable: true, open: true } } },
+    { name: "a thin cover at the landing", cell: [3, 63], block: { stateId: 23, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.0625, maxZ: 1 }], traits: { empty: false } } },
+    { name: "a climbable plate crossed at head height", cell: [1, 64], block: { stateId: 24, collisionShapes: [EAST_PANEL], traits: { empty: false, climbable: true } } },
+  ] as const;
+  for (const { name, cell: [x, y], block } of kept) {
+    const world = gapLane(3, 0);
+    world.load({ x, y, z: 0 }, block);
+    assert.ok(jumpsTo(world, 3, 0), name);
+  }
+});
+
+/** A walk and a step up into the cell are run to their end in `execution/door-panel-entry.test.ts`. */
+test("a diagonal is still offered into an open door's cell", () => {
+  const world = runway([-2, 2], () => false, [-1, 1]);
+  world.load({ x: 1, y: 63, z: 1 }, OPEN_DOOR);
+  assert.ok(generateFrom(world, ORIGIN).some((movement) => offers(movement, "*@1,63,1")));
+});
+
+test("with no block to bridge with, a doorway behind a pit is no path", () => {
+  const world = runway([-2, 5], (x) => x === 1, [0, 0]);
+  world.load({ x: 2, y: 63, z: 0 }, OPEN_DOOR);
+  world.load({ x: 2, y: 64, z: 0 }, OPEN_DOOR);
+  const goal = exactBlockGoal({ x: 4, y: 63, z: 0 }).resolve(observation(0, 63, 0));
+  assert.equal(goal.kind, "active");
+  if (goal.kind !== "active") return;
+  const search = new IncrementalSearch({
+    id: "doorway-past-pit",
+    start: planningStart(ORIGIN),
+    goal,
+    now: () => 0,
+    context: { world, policy: createMovementPolicy({ allowDigging: false, allowPlacing: false }), player: WELL_FED, catalogue: createMovementCatalogue() },
+  });
+  const result = search.advance({ maximumExpansions: 20_000 });
+  assert.equal(result.kind, "no_path");
+  assert.ok(result.evidence.visited <= 7, `visited ${result.evidence.visited} of the 7 standable cells`);
+});
+
 test("parkour is enabled by default", () => {
   assert.equal(createMovementPolicy().allowParkour, true);
 });

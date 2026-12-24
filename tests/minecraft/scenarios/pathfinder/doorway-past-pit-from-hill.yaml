@@ -1,0 +1,43 @@
+template: ../../templates/run64-door-house.yaml
+
+name: doorway-past-pit-from-hill
+tags: [regression]
+description: >-
+  Plan 2026-12-24-r64-body Task 7, case 2 (spec D6), the same house and open door as doorway-past-pit. The recorded
+  walk of 03:25:14: from the hill south of the house (run -747.37 110 383.69) to the furnace cell inside it (-748 106 373),
+  range 2, dig and scaffold true, carrying 1 cobblestone and a stone pickaxe. The house is closed but for the north door
+  (and one-high windows), so with nothing dug the walk goes round, crosses the pit in front of the door and goes through
+  the doorway. `dig` is true as recorded and no goal reads the walls.
+  Recorded failure: `repeated_movement_failure` at -747.45 105.16 370.70, against the door.
+  Proves: the walk arrives within range 2 of the furnace, and the bot can then get to the room cell behind the door, range
+  0, nothing dug or placed (marker lapis at 8 -44 7).
+
+players:
+  - name: Actor
+    pos: [0.63, -50.9, 12.69]
+    inventory:
+      - { item: stone_pickaxe, count: 1 }
+      - { item: cobblestone, count: 1 }
+
+# The chest inside the house, placed at 03:23:47, before this walk.
+setup:
+  - "setblock -1 -55 3 chest[facing=north]"
+
+tick:
+  # Marker (lapis) latches while the Actor stands in the room cell behind the door, scene 0 -55 1.
+  - "execute if entity @a[name=Actor,x=0.5,y=-55,z=1.5,distance=..0.5] run setblock 8 -44 7 lapis_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  actions:
+    - { action: navigate, expect: succeeded, input: { x: 0, y: -55, z: 2, range: 2, dig: true, scaffold: true } }
+    # Into the house: the room cell behind the door, with nothing dug or placed. The first walk may end anywhere its own
+    # range allows; a bot left outside cannot get here.
+    - { action: navigate, expect: succeeded, input: { x: 0, y: -55, z: 1, range: 0, dig: false, scaffold: false } }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -44, 7], block: lapis_block }
+    - { kind: completion, who: Actor }

@@ -1,0 +1,41 @@
+template: ../../templates/run64-door-house.yaml
+
+name: doorway-past-pit
+tags: [regression]
+description: >-
+  Plan 2026-12-24-r64-body Task 7 (spec D6), Dara's door of run set 64 (r64b, minute 42.1; analysis
+  2026-12-24-run64set-added-code section 2). The recorded walk of 03:12:08: from run -748.56 106 369.34 to the open oak
+  door at -748 106 371, range 1, dig and scaffold true, carrying 175 dirt, 1 cobblestone and a stone pickaxe. The cell in
+  front of the door has no floor (a pit two deep, its bottom two blocks below the sill) and, with nothing placed, the door
+  cell is reached only by a jump across it. Recorded failure: `repeated_movement_failure`, ending mid-jump at
+  -747.45 105.16 370.70, against the door.
+  Proves: the walk arrives (it may end anywhere within its range, on a block placed over the pit too) and the bot can
+  then get into the house: a second walk to the room cell behind the door, range 0, nothing dug or placed (marker lapis
+  at 8 -44 7).
+
+players:
+  - name: Actor
+    pos: [-0.56, -54.9, -1.66]
+    inventory:
+      - { item: stone_pickaxe, count: 1 }
+      - { item: dirt, count: 175 }
+      - { item: cobblestone, count: 1 }
+
+tick:
+  # Marker (lapis) latches while the Actor stands in the room cell behind the door, scene 0 -55 1.
+  - "execute if entity @a[name=Actor,x=0.5,y=-55,z=1.5,distance=..0.5] run setblock 8 -44 7 lapis_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+params:
+  actions:
+    - { action: navigate, expect: succeeded, input: { x: 0, y: -55, z: 0, range: 1, dig: true, scaffold: true } }
+    # Into the house: the room cell behind the door, with nothing dug or placed. The first walk may end anywhere its own
+    # range allows; a bot left outside cannot get here.
+    - { action: navigate, expect: succeeded, input: { x: 0, y: -55, z: 1, range: 0, dig: false, scaffold: false } }
+
+goal:
+  kind: all
+  timeout: 60
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -44, 7], block: lapis_block }
+    - { kind: completion, who: Actor }
