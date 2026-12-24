@@ -116,6 +116,15 @@ test("the bounds include their edges at the top level", () => {
   }
 });
 
+test("the five defaultOpinion words are the spec's numbers, and a capitalised word is refused at its key", () => {
+  const words: Array<[string, number]> = [["enemy", -70], ["dislike", -30], ["neutral", 0], ["like", 30], ["friend", 70]];
+  for (const [word, number] of words) {
+    assert.equal(personaSchema.parse({ ...base, temperament: { defaultOpinion: word } }).settings.relations.temperament.defaultOpinion, number, `defaultOpinion "${word}" is ${number}`);
+  }
+  const parsed = personaSchema.safeParse({ ...base, temperament: { defaultOpinion: "Friend" } });
+  assert.deepEqual(parsed.error?.issues.map((issue) => [issue.path, issue.message]), [[["temperament", "defaultOpinion"], "temperament.defaultOpinion takes one of enemy, dislike, neutral, like, friend or a whole number from -100 to 100"]], "defaultOpinion \"Friend\" fails at its key with the words and the range");
+});
+
 test("the old firstImpression reads as defaultOpinion, flat and nested, and is not a key of the parsed persona", () => {
   const old = personaSchema.parse({ ...base, temperament: { firstImpression: -30, forgiveness: 2 } });
   assert.deepEqual(old.settings.relations.temperament, { defaultOpinion: -30, sensitivity: 1, forgiveness: 2, gratitude: 2, trustfulness: 1 });
