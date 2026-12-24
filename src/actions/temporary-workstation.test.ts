@@ -166,44 +166,50 @@ test("no_cell after the walk fails with the whole story and does not walk again"
   assert.deepEqual(f.calls, ["place", "move", "place"]);
 });
 
-test("walled in away from home, a free cell out of sight is no cell: closed_in, no walk, no second placement (plan 2026-12-23-r62-fixes D1)", async () => {
-  // A stone box with the bot in its middle; the free cell (2, 62, 0) lies beyond the wall, out of sight.
-  const cells: Record<string, string> = {};
-  for (let x = -6; x <= 6; x += 1) for (let z = -6; z <= 6; z += 1) for (let y = 50; y <= 66; y += 1) cells[`${x},${y},${z}`] = "stone";
-  for (const cell of ["0,62,0", "0,63,0", "2,62,0", "2,63,0"]) cells[cell] = "air";
-  const { bot } = createFakeBot({ cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried: { crafting_table: 1 } });
-  const calls: string[] = [];
-  const operations: WorkstationOperations = {
-    place: async () => {
-      calls.push("place");
-      return { kind: "no_cell" };
+test("walled in away from home, a free cell out of sight is no cell: closed_in, no walk, no second placement (plan 2026-12-23-r62-fixes D1; the words by the tools carried, plan 2026-12-24-r64-words D5)", async () => {
+  // A stone box with the bot in its middle; the free cell (2, 62, 0) lies beyond the wall, out of sight. With only a
+  // table carried, no stone beside gives anything by hand: the words say so. With a stone pickaxe, the dig words stay.
+  const cases: { carried: Record<string, number>; words: string }[] = [
+    {
+      carried: { crafting_table: 1 },
+      words: "you can collect no block beside you with the tools you carry: walk to open ground first (go_to or explore; a walk digs by hand), then try again).",
     },
-    moveToOpenGround: async () => {
-      calls.push("move");
-      return true;
-    },
-    collect: async () => {
-      throw new Error("must not collect");
-    },
-  };
-  const failure = (error: string): ActionResult => ({ status: "failed", error });
-  const result = await useTemporaryWorkstation(
-    bot,
-    "crafting_table",
-    {},
-    operations,
-    async () => {
-      throw new Error("must not execute");
-    },
-    failure,
-  );
-  assert.equal(result.status, "failed");
-  assert.match(
-    result.error ?? "",
-    /\[WORKSTATION_PLACEMENT_FAILED\] crafting_table: closed_in \(you are walled in and see no free cell for it: dig a block beside you to open one, then try again\)\./u,
-  );
-  assert.doesNotMatch(result.error ?? "", /: no_cell/u);
-  assert.deepEqual(calls, ["place"]);
+    { carried: { crafting_table: 1, stone_pickaxe: 1 }, words: "dig a block beside you to open one, then try again)." },
+  ];
+  for (const { carried, words } of cases) {
+    const cells: Record<string, string> = {};
+    for (let x = -6; x <= 6; x += 1) for (let z = -6; z <= 6; z += 1) for (let y = 50; y <= 66; y += 1) cells[`${x},${y},${z}`] = "stone";
+    for (const cell of ["0,62,0", "0,63,0", "2,62,0", "2,63,0"]) cells[cell] = "air";
+    const { bot } = createFakeBot({ cells, groundY: null, position: { x: 0.5, y: 62, z: 0.5 }, carried });
+    const calls: string[] = [];
+    const operations: WorkstationOperations = {
+      place: async () => {
+        calls.push("place");
+        return { kind: "no_cell" };
+      },
+      moveToOpenGround: async () => {
+        calls.push("move");
+        return true;
+      },
+      collect: async () => {
+        throw new Error("must not collect");
+      },
+    };
+    const failure = (error: string): ActionResult => ({ status: "failed", error });
+    const result = await useTemporaryWorkstation(
+      bot,
+      "crafting_table",
+      {},
+      operations,
+      async () => {
+        throw new Error("must not execute");
+      },
+      failure,
+    );
+    assert.equal(result.status, "failed");
+    assert.equal(result.error, `[WORKSTATION_PLACEMENT_FAILED] crafting_table: closed_in (you are walled in and see no free cell for it: ${words}`);
+    assert.deepEqual(calls, ["place"]);
+  }
 });
 
 test("walled in at home, a free cell out of sight is no cell: the walk to open ground stays on offer and says step inside (plan 2026-12-23-r62-fixes D1)", async () => {

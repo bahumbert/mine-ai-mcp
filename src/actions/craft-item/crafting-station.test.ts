@@ -8,6 +8,7 @@ import { setHomePlot } from "../../test-support/home-plot.js";
 import { observation } from "../../test-support/navigation.js";
 import type { WorldBlock } from "../../world/placement.js";
 import { placeCarriedBlockNearby } from "../../world/index.js";
+import { craftItemOutcomes } from "./contract.js";
 import { placedTableAt, prepareCraftingStation, reachCraftingTable, startTableHold } from "./crafting-station.js";
 import { recordPlacementSent } from "../../world/own-placement.js";
 
@@ -446,4 +447,31 @@ test("a carried table with no free cell in sight says how to open one, and stays
     /CRAFTING_TABLE_REQUIRED[\s\S]*No free cell beside the bot is in its sight: dig a block beside it to open one, or move to open ground, then craft again\. A carried table stays carried\./u,
   );
   assert.equal(f.counts.get(f.bot.registry.itemsByName.crafting_table!.id), 1, "the table is still in the inventory");
+});
+
+test("a carried table walled in by stone: the refusal says which blocks the carried tools do not open, and keeps the dig words when a pickaxe opens them (plan 2026-12-24-r64-words D5)", async () => {
+  const cases: { carried: Record<string, number>; words: string }[] = [
+    {
+      carried: { crafting_table: 1 },
+      words: " You can collect no block beside you with the tools you carry: walk to open ground first (go_to or explore; a walk digs by hand), then craft again. A carried table stays carried.",
+    },
+    {
+      carried: { crafting_table: 1, stone_pickaxe: 1 },
+      words: " No free cell beside the bot is in its sight: dig a block beside it to open one, or move to open ground, then craft again. A carried table stays carried.",
+    },
+  ];
+  for (const { carried, words } of cases) {
+    // The bot stands at (0, 64, 0) in a stone shell: the four sides at feet and head height are stone.
+    const cells: Record<string, string> = { "0,64,0": "air", "0,65,0": "air" };
+    for (const cell of ["1,64,0", "-1,64,0", "0,64,1", "0,64,-1", "1,65,0", "-1,65,0", "0,65,1", "0,65,-1"]) cells[cell] = "stone";
+    const f = stationFixture(carried, undefined, cells);
+    f.bot.entity.position = new Vec3(0.5, 64, 0.5);
+    const place: typeof placeCarriedBlockNearby = async () => ({ kind: "no_cell" });
+
+    const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place });
+
+    assert.equal(station.kind, "failed");
+    assert.equal(station.kind === "failed" ? station.error : "", craftItemOutcomes.craftingTableRequired + words, JSON.stringify(carried));
+    assert.equal(f.counts.get(f.bot.registry.itemsByName.crafting_table!.id), 1, "the table is still in the inventory");
+  }
 });

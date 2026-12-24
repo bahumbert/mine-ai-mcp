@@ -3,6 +3,7 @@ import { Vec3 } from "vec3";
 import { z } from "zod";
 import { createMovements, exactBlockGoal, type NavigationRuntime } from "../navigation/index.js";
 import { enclosedInPlace } from "../survival/responses/shelter-cells.js";
+import { openingAdvice } from "./opening-advice.js";
 import { carriedCount } from "../world/inventory-count.js";
 import { awaitOwnPlacement, forgetPlacement, recordPlacementSent, startOwnPlacement, type OwnPlacement } from "../world/own-placement.js";
 import {
@@ -321,7 +322,12 @@ async function setWorkstationDown(
   // Walled in away from home (plan 2026-12-23-r62-fixes D1): no cell beside the bot is in its sight, so a walk to open
   // ground does not help; the refusal says how to open a cell it sees.
   if (placement.kind === "no_cell" && !atHomePlot(bot) && enclosedInPlace(bot)) {
-    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: closed_in (you are walled in and see no free cell for it: dig a block beside you to open one, then try again).`;
+    // Solid blocks that the carried tools cannot open say so; otherwise the dig words stay (plan 2026-12-24-r64-words D5).
+    const advice = openingAdvice(bot);
+    const way = advice.blocked
+      ? `you can collect no block beside you with the tools you carry: walk to open ground first (go_to or explore${advice.byHand ? "; a walk digs by hand" : ""}), then try again`
+      : "dig a block beside you to open one, then try again";
+    return `[WORKSTATION_PLACEMENT_FAILED] ${name}: closed_in (you are walled in and see no free cell for it: ${way}).`;
   }
   // A player standing in water, or in a tunnel too tight to set anything down, takes a few steps first (live
   // 2026-10-02: a bot logged in standing in water; 2026-10-10 run 9: Yuki, no_cell twice). Once.
