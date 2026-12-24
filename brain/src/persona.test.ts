@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
 import { chatSystemPrompt, describePreferences, workSystemPrompt } from "./llm-mind.ts";
-import { ENGINE_SETTINGS, WORD_SETTINGS } from "./engine-settings.ts";
+import { ENGINE_SETTINGS } from "./engine-settings.ts";
+import { WORD_SETTINGS } from "./persona-words.ts";
 import { BOLDNESS, loadPersona, personaSchema, personaSkills, preferencesSchema, type Persona } from "./persona.ts";
 
 test("personaSkills leaves out farm only when it is not offered", () => {

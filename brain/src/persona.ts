@@ -8,7 +8,8 @@ import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES, type Activity } from "./activities.ts";
 import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
-import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, WORD_SETTINGS, type EngineSettings, type WordSetting } from "./engine-settings.ts";
+import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, type EngineSettings } from "./engine-settings.ts";
+import { WORD_SETTINGS, type WordSetting } from "./persona-words.ts";
 import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 export { UNTRUSTED_WINDOW_MAX_MINUTES } from "./engine-settings.ts";
@@ -109,19 +110,22 @@ function wordNumber(setting: WordSetting, value: string | number | undefined): n
   return typeof value === "number" ? value : setting.words[value]!.number;
 }
 
+/** The one refusal of the old key `firstImpression`, for a bad value of either kind: it is `defaultOpinion` now. */
+const FIRST_IMPRESSION_RENAMED = "temperament.firstImpression is temperament.defaultOpinion now: rename it (it takes a word or a whole number from -100 to 100)";
+
 /** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design; the words: spec 2026-12-23-temperament-words). The parsed temperament holds numbers only. */
 const temperamentSchema = z.strictObject({
   /** The opinion of a stranger, and what every opinion returns to: enemy -70, dislike -30, neutral 0, like 30, friend 70 (a number -100 to 100). A stranger's order is taken 0 %, 35 %, 70 %, 79 %, 91 % of the time. */
   defaultOpinion: wordOrNumber("temperament.defaultOpinion", WORD_SETTINGS.defaultOpinion).optional(),
-  /** The old name of `defaultOpinion` (released files): a number, read as the new one; a file gives one of the two. */
-  firstImpression: z.number().int().min(-100).max(100).optional(),
+  /** The old name of `defaultOpinion` (released files): a whole number from -100 to 100 still loads as the new one; a word or any other number is refused with the rename text. A file gives one of the two. */
+  firstImpression: z.number({ error: FIRST_IMPRESSION_RENAMED }).int(FIRST_IMPRESSION_RENAMED).min(-100, FIRST_IMPRESSION_RENAMED).max(100, FIRST_IMPRESSION_RENAMED).optional(),
   /** Multiplies every score event alike: a gift +6, +8, +12, +17, +24; a sword hit -5, -7, -10, -14, -20 (stoic 0.5 to intense 2, a number 0.2 to 3). */
   sensitivity: wordOrNumber("temperament.sensitivity", WORD_SETTINGS.sensitivity).optional(),
   /** Points an hour the score heals back towards the default opinion while it is below it: unforgiving 2 to carefree 12, a number 0 to 50; 0 never heals. A sword hit (-10) is gone in 5 h, 3 h 20, 2 h, 1 h 15, 50 min. */
   forgiveness: wordOrNumber("temperament.forgiveness", WORD_SETTINGS.forgiveness).optional(),
   /** Points an hour the score fades back towards the default opinion while it is above it: ungrateful 12 to devoted 2, a number 0 to 50; 0 never fades. A gift (+12) still counts for 1 h, 1 h 30, 2 h 24, 4 h, 6 h. A number in `forgiveness` alone sets it too. */
   gratitude: wordOrNumber("temperament.gratitude", WORD_SETTINGS.gratitude).optional(),
-  /** Multiplies the gains of the score and divides its losses: suspicious 0.5 to naive 2, a number 0.2 to 3. A sword hit costs 20, 14, 10, 7, 5; going from neutral to friend takes 10, 8, 5, 4, 3 gifts (+12 each at base, more than 30 minutes apart, the fade not counted). */
+  /** Multiplies the gains of the score and divides its losses; the two costs of asking are multiplied by it too: suspicious 0.5 to naive 2, a number 0.2 to 3. A sword hit costs 20, 14, 10, 7, 5; going from neutral to friend takes 10, 8, 5, 4, 3 gifts (+12 each at base, more than 30 minutes apart, the fade not counted). */
   trustfulness: wordOrNumber("temperament.trustfulness", WORD_SETTINGS.trustfulness).optional(),
 }).superRefine((temperament, ctx) => {
   if (temperament.defaultOpinion !== undefined && temperament.firstImpression !== undefined) {

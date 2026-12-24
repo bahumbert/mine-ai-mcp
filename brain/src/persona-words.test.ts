@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { WORD_SETTINGS, type WordSetting } from "./engine-settings.ts";
+import { WORD_SETTINGS, type WordSetting } from "./persona-words.ts";
 import { personaSchema } from "./persona.ts";
 import { bigPersona } from "./prompt-fixtures.ts";
 
@@ -108,7 +108,14 @@ test("a word or number outside its setting is refused at its key with the words 
   for (const [key, value] of [["sensitivity", "Calm"], ["sensitivity", 4], ["sensitivity", 0.1], ["forgiveness", 51], ["forgiveness", -1], ["forgiveness", "slow"], ["forgiveness", "devoted"], ["gratitude", "resentful"], ["gratitude", 51], ["gratitude", -1], ["trustfulness", "open"], ["trustfulness", 0.1], ["trustfulness", 3.1], ["defaultOpinion", 101], ["defaultOpinion", 0.5]] as const) {
     assert.deepEqual(refusalOf({ [key]: value }), [{ path: ["temperament", key], message: REFUSALS[key] }], `${key}=${value}`);
   }
-  assert.deepEqual(refusalOf({ firstImpression: "friend" }).map((issue) => issue.path), [["temperament", "firstImpression"]], "a word under the old key is refused at the old key");
+});
+
+test("a word or a number out of range under the old key firstImpression is refused with one rename text; a whole number from -100 to 100 still loads", () => {
+  const RENAME = "temperament.firstImpression is temperament.defaultOpinion now: rename it (it takes a word or a whole number from -100 to 100)";
+  for (const value of ["friend", 101, -101, 0.5]) {
+    assert.deepEqual(refusalOf({ firstImpression: value }), [{ path: ["temperament", "firstImpression"], message: RENAME }], `firstImpression=${value}`);
+  }
+  for (const value of [-100, 0, 100]) assert.equal(temperamentOf({ firstImpression: value }).defaultOpinion, value, `firstImpression=${value} loads`);
 });
 
 // check-reads: brain/README.md

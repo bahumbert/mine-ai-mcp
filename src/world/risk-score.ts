@@ -1,4 +1,4 @@
-/** A new word is one entry: its number (0 to 4, a whole level: one of the columns of `CAUTION_ANCHORS`) and its trait phrase (null: the default). The word is shown to the model as a fact (the Weigh part) and as a trait phrase (`brain/src/llm-mind.ts`, `boldnessPhrase`). */
+/** A new word is one entry: its number is 0 to 4; between two whole levels the chance is between their columns (`CAUTION_ANCHORS`). Its trait phrase (null: the default). The word is shown to the model as a fact (the Weigh part) and as a trait phrase (`brain/src/llm-mind.ts`, `boldnessPhrase`). */
 export const BOLDNESS_SETTING = {
   byDefault: "steady", min: 0, max: 4,
   words: {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HurtBy } from "../runtime-events.ts";
-import { WORD_SETTINGS } from "../engine-settings.ts";
+import { WORD_SETTINGS } from "../persona-words.ts";
 import { testPersona } from "../testing.ts";
 import { newRelation } from "./record.ts";
 import { band, drifted, hitCount, killerOf, scoredRow, withHit, withKill, withScoreEvent, withSettle, withStrike } from "./score.ts";
