@@ -536,15 +536,17 @@ test("a gift to a bot of this brain whose give is not taken twice ends cancelled
   assert.equal(ayla.book.get("Finn")!.facts.iFailedToPay, 0);
 });
 
+const LOG_ASK = "Ayla, 5 oak_log please";
+
 test("askAnswered 'refused' scores -3 on the asker's record, journals the row, and closes the request for the next 2 minutes only", async () => {
   state.now = t0;
   const { board, finn } = pair();
-  await finn.book.update("Ayla", (r) => openRequest(r, "5 oak_log", t0, true));
-  await board.askAnswered("Finn", "Ayla", t0 + 1_000, "refused");
+  await finn.book.update("Ayla", (r) => openRequest(r, "5 oak_log", t0, true, { line: LOG_ASK }));
+  await board.askAnswered("Finn", "Ayla", LOG_ASK, "refused");
   assert.deepEqual(finn.book.get("Ayla")!.requests, []);
   assert.deepEqual(finn.book.get("Ayla")!.ledger.map((e) => [e.kind, e.delta]), [["request_refused", -3]]);
   assert.deepEqual(finn.scored.map((e) => [e.scoreKind, e.delta]), [["request_refused", -3]]);
-  assert.equal(finn.c.codeClosedSince("Ayla", t0), true, "closed at the line's wall time");
+  assert.equal(finn.c.codeClosedSince("Ayla", t0), true, "closed at the answer's wall time");
   assert.equal(finn.c.codeClosedSince("AYLA", t0), true, "the partner's name is matched without case");
   assert.equal(finn.c.codeClosedSince("Ayla", t0 + 1), false, "a closure before the window start is not counted");
 });
@@ -552,8 +554,8 @@ test("askAnswered 'refused' scores -3 on the asker's record, journals the row, a
 test("askAnswered 'done' that applies 0 points (a repeat at a full score) still closes the request and is noted for the model", async () => {
   state.now = t0;
   const { board, finn } = pair();
-  await finn.book.update("Ayla", (r) => ({ ...openRequest(r, "5 oak_log", t0, true), score: 100, repeats: { ...r.repeats, request_helped: [t0 - 1_000] } }));
-  await board.askAnswered("Finn", "Ayla", t0 + 1_000, "done");
+  await finn.book.update("Ayla", (r) => ({ ...openRequest(r, "5 oak_log", t0, true, { line: LOG_ASK }), score: 100, repeats: { ...r.repeats, request_helped: [t0 - 1_000] } }));
+  await board.askAnswered("Finn", "Ayla", LOG_ASK, "done");
   assert.deepEqual(finn.book.get("Ayla")!.requests, [], "the request asked for is closed");
   assert.deepEqual(finn.book.get("Ayla")!.ledger, [], "a repeat at a full score keeps no ledger line");
   assert.equal(finn.c.codeClosedSince("Ayla", t0), true, "the closure is noted even with no row");
@@ -561,8 +563,8 @@ test("askAnswered 'done' that applies 0 points (a repeat at a full score) still 
 
 test("askAnswered from a character that is not of this brain, or about a partner with no record, changes no record", async () => {
   const { board, finn } = pair();
-  await board.askAnswered("Zed", "Ayla", t0, "refused");
-  await board.askAnswered("Finn", "Zed", t0, "refused");
+  await board.askAnswered("Zed", "Ayla", LOG_ASK, "refused");
+  await board.askAnswered("Finn", "Zed", LOG_ASK, "refused");
   assert.equal(finn.book.get("Zed"), null, "no record of a stranger is made");
   assert.equal(finn.book.get("Ayla"), null);
 });

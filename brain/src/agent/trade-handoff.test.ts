@@ -5,7 +5,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { agentFor, bodyCalls, clockUntil, onClock, say, steveAt } from "./agent-fixtures.test.ts";
-import { ACCEPT, MIN, PREFS, savedRelations, takenObjectives,tradingRuntime } from "./trade-fixtures.test.ts";
+import { ACCEPT, MIN, PREFS, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("work resumes after a trade hand-off", onClock(async (clock, t) => {
   const runtime = tradingRuntime();

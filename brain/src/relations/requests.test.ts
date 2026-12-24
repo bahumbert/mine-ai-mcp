@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { toChatLines } from "../body.ts";
+import { Inbox } from "../inbox.ts";
 import { testScoring } from "../testing.ts";
 import { newRelation, parseRelationNote, relationNote } from "./record.ts";
-import { HEARD_MATCH_MS, answerHeard, answerRequest, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
+import { answerHeard, answerRequest,expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { Relation } from "./types.ts";
 
 const MIN = 60_000;
@@ -138,44 +140,139 @@ test("a heard request can still be refused", () => {
   assert.deepEqual([r.requests, r.ledger.map((e) => e.kind)], [[], ["request_refused"]]);
 });
 
-test("answerHeard answers only the request asked within 10 s of the line", () => {
-  const r = asked(asked(fresh(), "first", t0), "second", t0 + 5 * MIN);
-  const out = answerHeard(r, t0 + 5 * MIN + 4_000, "done", t0 + 6 * MIN, scoring);
-  assert.deepEqual([out.requests.map((q) => q.what), out.ledger.map((e) => [e.kind, e.why])], [["first"], [["request_helped", "helped with your request for second"]]]);
+const lineFor = (what: string) => `Theo, could you give me ${what}?`;
+/** A record after my line asked for `what`: the line is kept with the request. */
+const saying = (r: Relation, what: string, line = lineFor(what), at = t0, doerOnBoard = false) => openRequest(r, what, at, true, { line, doerOnBoard });
+const open = (r: Relation) => r.requests.map((q) => [q.what, q.byCode === true]);
+const kinds = (r: Relation) => r.ledger.map((e) => e.kind);
+
+test("answerHeard answers the request whose line was heard, not the newest one", () => {
+  const r = saying(saying(fresh(), "5 oak_log"), "3 bread", lineFor("3 bread"), t0 + 6_000);
+  const out = answerHeard(r, lineFor("5 oak_log"), "refused", t0 + 20_000, scoring);
+  assert.deepEqual([out.requests.map((q) => q.what), out.ledger.map((e) => e.why)], [["3 bread"], ["refused your request for 5 oak_log"]]);
 });
 
-test("answerHeard matches a line up to 10 s either side of the ask, and no further; otherwise the record is the same", () => {
-  const r = asked(fresh(), "bread", t0);
-  const cases: readonly (readonly [number, boolean])[] = [[-HEARD_MATCH_MS - 1, false], [-HEARD_MATCH_MS, true], [HEARD_MATCH_MS, true], [HEARD_MATCH_MS + 1, false]];
-  for (const [offset, matched] of cases) {
-    const out = answerHeard(r, t0 + offset, "refused", t0 + MIN, scoring);
-    if (matched) assert.equal(out.requests.length, 0, `offset ${offset} ms is answered`);
-    else assert.equal(out, r, `offset ${offset} ms is not answered: same record`);
+test("a heard line that asked nothing answers nothing, even a piece of the asking line: the record is the same", () => {
+  const r = saying(fresh(), "5 oak_log", "Theo, come here and give me 5 oak_log.");
+  for (const heard of ["come over here", "Theo, come here", "give me 5 oak_log.", "", "   "]) {
+    for (const answer of ["refused", "agreed"] as const) assert.equal(answerHeard(r, heard, answer, t0 + 5_000, scoring), r, `${JSON.stringify(heard)} ${answer}`);
+  }
+  const oldNote = asked(fresh(), "bread");
+  assert.equal(answerHeard(oldNote, lineFor("bread"), "refused", t0 + MIN, scoring), oldNote, "a request with no line kept is answered by no heard text");
+});
+
+test("the kept line holds both chat lines of the longest say, and no more", () => {
+  for (const [length, kept] of [[514, 514], [515, 514]] as const) assert.equal(saying(fresh(), "bread", "x".repeat(length)).requests[0]?.line?.length, kept, `${length}`);
+});
+
+test("a burst that holds the asking line answers it, long after it was asked", () => {
+  let now = 0;
+  const inbox = new Inbox(1_500, { maxLines: 8, maxChars: 800, maxMs: 8_000 }, () => now);
+  const say = (message: string) => ({ username: "Ayla", channel: "chat" as const, message, addressed: true });
+  inbox.push(say(lineFor("5 bread")));
+  now = 12_000;
+  inbox.push(say("It is cold here."));
+  now = 14_000;
+  const heard = inbox.next()!;
+  const out = answerHeard(saying(fresh(), "5 bread"), heard.message.message, "refused", t0 + 20_000, scoring);
+  assert.deepEqual([out.requests, kinds(out)], [[], ["request_refused"]]);
+});
+
+test("each part of a line the chat cut in two answers it, said, whispered or past the second line's end", () => {
+  const long = `Theo, ${"I am building the roof of the house and it is not finished yet. ".repeat(4)}Could you give me 5 bread?`;
+  const tooLong = `Theo, could you give me 5 bread? ${"The roof of the house is not finished yet ".repeat(20)}`;
+  const WHISPER = 233;
+  for (const [line, limit] of [[long, undefined], [long, WHISPER], [tooLong, undefined]] as const) {
+    const parts = toChatLines(line, limit);
+    assert.equal(parts.length, 2, "the chat sends two lines");
+    const r = saying(fresh(), "5 bread", line);
+    for (const part of parts) assert.deepEqual(answerHeard(r, part, "refused", t0 + MIN, scoring).requests, [], part);
   }
 });
 
-test("answerHeard answers the newest of two requests both within 10 s of the line", () => {
-  const r = asked(asked(fresh(), "first", t0), "second", t0 + 5_000);
-  const out = answerHeard(r, t0 + 6_000, "refused", t0 + MIN, scoring);
-  assert.deepEqual([out.requests.map((q) => q.what), out.ledger.map((e) => [e.kind, e.why])], [["first"], [["request_refused", "refused your request for second"]]]);
+test("white space is made single on both sides", () => {
+  const r = saying(fresh(), "5 bread", "Theo,  could you\ngive me 5 bread? ");
+  assert.deepEqual(answerHeard(r, " Theo, could  you give me 5 bread?", "refused", t0 + MIN, scoring).requests, []);
+});
+
+test("a request whose line lies in the heard text wins over one the heard text is only a chat line of", () => {
+  const r = saying(saying(fresh(), "bread", "Give me bread."), "cake", `${"a".repeat(250)}. Give me bread.`);
+  assert.deepEqual(answerHeard(r, "Give me bread.", "refused", t0 + MIN, scoring).requests.map((q) => q.what), ["cake"]);
+});
+
+test("of several requests the heard text holds, the newest is answered", () => {
+  const r = saying(saying(fresh(), "first"), "second");
+  const out = answerHeard(r, `${lineFor("first")} ${lineFor("second")}`, "refused", t0 + MIN, scoring);
+  assert.deepEqual(out.requests.map((q) => q.what), ["first"]);
+});
+
+test("one line asked twice: agreed marks one request at a time, and done closes the agreed one, not the newer ask", () => {
+  const twice = saying(saying(fresh(), "bread"), "bread again", lineFor("bread"));
+  const once = answerHeard(twice, lineFor("bread"), "agreed", t0 + MIN, scoring);
+  assert.deepEqual(open(once), [["bread", false], ["bread again", true]]);
+  assert.deepEqual(open(answerHeard(once, lineFor("bread"), "agreed", t0 + MIN, scoring)), [["bread", true], ["bread again", true]]);
+  const older = answerHeard(saying(fresh(), "bread"), lineFor("bread"), "agreed", t0 + MIN, scoring);
+  const asked2 = saying(older, "bread again", lineFor("bread"));
+  assert.deepEqual(open(answerHeard(asked2, lineFor("bread"), "done", t0 + 2 * MIN, scoring)), [["bread again", false]]);
 });
 
 test("answerHeard agreed by code marks the request byCode; a later done at the same line scores +6", () => {
-  const agreed = answerHeard(asked(fresh(), "bread"), t0, "agreed", t0 + MIN, scoring);
+  const agreed = answerHeard(saying(fresh(), "bread"), lineFor("bread"), "agreed", t0 + MIN, scoring);
   assert.deepEqual([agreed.requests[0]?.agreed, agreed.requests[0]?.byCode, agreed.ledger], [true, true, []]);
-  const done = answerHeard(agreed, t0, "done", t0 + 2 * MIN, scoring);
+  const done = answerHeard(agreed, lineFor("bread"), "done", t0 + 2 * MIN, scoring);
   assert.deepEqual([done.requests, done.ledger.map((e) => [e.kind, e.delta])], [[], [["request_helped", 6]]]);
 });
 
-test("a byCode request survives a note round trip", () => {
-  const agreed = answerHeard(asked(fresh(), "bread"), t0, "agreed", t0 + MIN, scoring);
-  assert.equal(parseRelationNote(relationNote(agreed).note)?.requests[0]?.byCode, true);
-  assert.equal(parseRelationNote(relationNote(heardFrom(asked(fresh(), "bread"), t0 + 1)).note)?.requests[0]?.byCode, undefined);
+test("dropped closes the agreed request with no score", () => {
+  const agreed = answerHeard(saying(fresh(), "bread"), lineFor("bread"), "agreed", t0 + MIN, scoring);
+  const out = answerHeard(agreed, lineFor("bread"), "dropped", t0 + 2 * MIN, scoring);
+  assert.deepEqual([out.requests, out.ledger, out.score], [[], [], agreed.score]);
+});
+
+const agreedByCode = (r: Relation) => answerHeard(r, lineFor("a house"), "agreed", t0 + MIN, scoring);
+
+test("a request code agreed is kept past 30 minutes while its doer is on the board, and done then scores +6", () => {
+  const r = agreedByCode(saying(fresh(), "a house"));
+  const later = expireRequests(r, t0 + 31 * MIN, 2, { doerOnBoard: true });
+  assert.equal(later.relation, r);
+  assert.deepEqual(kinds(answerHeard(later.relation, lineFor("a house"), "done", t0 + 31 * MIN, scoring)), ["request_helped"]);
+});
+
+test("a request code agreed is dropped with no score 30 minutes on once its doer left the board", () => {
+  const r = agreedByCode(saying(fresh(), "a house"));
+  assert.equal(expireRequests(r, t0 + 29 * MIN, 2).relation.requests.length, 1);
+  const dropped = withExpiredRequests(r, t0 + 31 * MIN, scoring);
+  assert.deepEqual([dropped.requests, dropped.ledger], [[], []]);
+});
+
+test("a request code agreed is dropped at load: the brain that would report its end is gone", () => {
+  const r = agreedByCode(saying(fresh(), "a house"));
+  const loaded = withExpiredRequests(r, t0 + 2 * MIN, scoring, { atLoad: true, doerOnBoard: true });
+  assert.deepEqual([loaded.requests, loaded.ledger], [[], []]);
+});
+
+test("the cap of three keeps a request code agreed while its doer is on the board, and the new one", () => {
+  let r = agreedByCode(saying(fresh(), "a house"));
+  for (const what of ["a", "b", "c", "d"]) r = saying(r, what, lineFor(what), t0, true);
+  assert.deepEqual(open(r), [["a house", true], ["c", false], ["d", false]]);
+  let kept = fresh();
+  for (const what of ["a", "b", "c"]) kept = answerHeard(saying(kept, what, lineFor(what), t0, true), lineFor(what), "agreed", t0, scoring);
+  assert.deepEqual(open(saying(kept, "d", lineFor("d"), t0, true)).map(([what]) => what), ["a", "b", "c", "d"]);
+  const gone = saying(kept, "d");
+  assert.deepEqual(open(gone).map(([what]) => what), ["b", "c", "d"], "the doer left the board: the oldest goes");
+});
+
+test("a byCode request and its line survive a note round trip", () => {
+  const agreed = answerHeard(saying(fresh(), "bread"), lineFor("bread"), "agreed", t0 + MIN, scoring);
+  const back = parseRelationNote(relationNote(agreed).note)?.requests[0];
+  assert.deepEqual([back?.byCode, back?.line], [true, lineFor("bread")]);
+  const plain = parseRelationNote(relationNote(heardFrom(asked(fresh(), "bread"), t0 + 1)).note)?.requests[0];
+  assert.deepEqual([plain?.byCode, plain?.line], [undefined, undefined]);
 });
 
 test("the model's answer counts only for a request code did not answer, and not a refusal or a done code closed just before", () => {
-  const plain = asked(fresh(), "bread");
-  const byCode = answerHeard(plain, t0, "agreed", t0 + MIN, scoring);
+  const plain = saying(fresh(), "bread");
+  const byCode = answerHeard(plain, lineFor("bread"), "agreed", t0 + MIN, scoring);
   assert.deepEqual([
     modelAnswerCounts(plain, 1, "refused", false),
     modelAnswerCounts(byCode, 1, "done", false),

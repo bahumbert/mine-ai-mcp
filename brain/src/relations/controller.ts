@@ -96,7 +96,7 @@ export class TradeController implements BoardPeer {
   partnerEnded(tradeId: string, by: string, why: TradeEndWhy): Promise<void> { return this.peer.partnerEnded(tradeId, by, why); }
   receivedFor(tradeId: string): readonly ItemCount[] | null { return this.peer.receivedFor(tradeId); }
   cannotReach(tradeId: string, by: string): Promise<void> { return this.peer.cannotReach(tradeId, by); }
-  askAnswered(by: string, heardAt: number, answer: RequestAnswer): Promise<void> { return this.peer.askAnswered(by, heardAt, answer); }
+  askAnswered(by: string, heard: string, answer: RequestAnswer): Promise<void> { return this.peer.askAnswered(by, heard, answer); }
 
   /** Code closed one of my requests to `partner` at `now` (the board's answer): the model's own refusal or done for it is not counted for a while. */
   codeClosed(partner: string, now: number): void {

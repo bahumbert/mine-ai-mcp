@@ -110,7 +110,7 @@ export function stepRunnerFor(runtime: FakeRuntime, persona: PersonaOverrides = 
 /** A board peer for `name` that records each answer the board tells it (a bot of this brain is not needed to hear them). */
 export function answersTo(board: TradeBoard, name: string): string[] {
   const answers: string[] = [];
-  board.join(name, { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], askAnswered: async (_by, _heardAt, answer) => { answers.push(answer); } });
+  board.join(name, { offerAccepted: async () => undefined, offerDeclined: async () => undefined, partnerEnded: async () => undefined, cannotReach: async () => undefined, receivedFor: () => [], askAnswered: async (_by, _heard, answer) => { answers.push(answer); } });
   return answers;
 }
 

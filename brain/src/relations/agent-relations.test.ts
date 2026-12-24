@@ -3,19 +3,19 @@ import test, { type TestContext } from "node:test";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
 import { FakeRuntime, movedClocks, scriptedMind, testPersona, until } from "../testing.ts";
-import { clockUntil } from "../agent/agent-fixtures.test.ts";
+import { answersTo, clockUntil } from "../agent/agent-fixtures.test.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { AgentRelations, type AgentRelationsDeps } from "./agent-relations.ts";
+import { TradeBoard } from "./board.ts";
 import { EARLIER_GAIN_MS, EARLIER_GIVE_MS } from "./earlier.ts";
 import { obeyChance } from "./obey.ts";
-
-const OBEY_CURVE = { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100 };
-import { TradeBoard } from "./board.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
 import { newRelation, parseRelationNote, relationNote, withTrade } from "./record.ts";
 import { openRequest } from "./requests.ts";
 import type { RelationEvent } from "./types.ts";
+
+const OBEY_CURVE = { zeroAt: -60, chanceAtZero: 0.7, fullAt: 100 };
 
 /** A test on its own mocked clock: installed for the body (`using`) and gone when it returns; its waits and yields move that clock. */
 function mockedTest(name: string, body: (timers: FakeClock) => void | Promise<void>): void {
@@ -350,9 +350,9 @@ mockedTest("a name that is neither in the book nor online asks nothing", async (
 
 mockedTest("opening's asks_of opens a request", async (timers) => {
   const { relations } = relationsWithClock(timers);
-  relations.forConversations().asked(["theo"], "iron_ingot", around({ Theo: 5 }));
+  relations.forConversations().asked(["theo"], "iron_ingot", around({ Theo: 5 }), "Theo, got iron?");
   await clockUntil(timers,() => relations.book.get("Theo")?.requests.length === 1);
-  assert.deepEqual(relations.book.get("Theo")?.requests.map((q) => [q.what, q.inRange, q.agreed]), [["iron_ingot", true, false]]);
+  assert.deepEqual(relations.book.get("Theo")?.requests.map((q) => [q.what, q.inRange, q.agreed, q.line]), [["iron_ingot", true, false, "Theo, got iron?"]]);
 });
 
 mockedTest("a reply stuck in the model queue is not ignored", async (timers) => {
@@ -370,6 +370,29 @@ mockedTest("a reply stuck in the model queue is not ignored", async (timers) => 
   time.at += 10 * MIN;
   await look();
   assert.equal(relations.book.get("Theo")!.ledger.length, 1);
+});
+
+mockedTest("an ask the other bot agreed to outlasts 30 minutes of its work and three later asks, and its done then scores request_helped", async (timers) => {
+  const board = new TradeBoard();
+  const { relations, time, look, rows } = relationsWithClock(timers, { board });
+  answersTo(board, "Theo");
+  const line = "Theo, could you build me a house?";
+  relations.asked(["Theo"], "a house", null, around({ Theo: 3 }), line);
+  await clockUntil(timers, () => relations.book.get("Theo")?.requests.length === 1);
+  await board.askAnswered("Ayla", "Theo", line, "agreed");
+  time.at += 31 * MIN;
+  await look();
+  for (const what of ["bread", "wool", "coal"]) relations.asked(["Theo"], what, null, around({ Theo: 3 }), `Theo, any ${what}?`);
+  await clockUntil(timers, () => relations.book.get("Theo")?.requests.some((q) => q.what === "coal") === true);
+  await board.askAnswered("Ayla", "Theo", line, "done");
+  assert.deepEqual([relations.book.get("Theo")!.requests.map((q) => q.what), rows.map((r) => r.scoreKind)], [["wool", "coal"], ["request_helped"]]);
+});
+
+mockedTest("restart drops an ask code agreed: the order it waits for is gone with the old brain", (timers) => {
+  const { relations, time } = relationsWithClock(timers);
+  const agreed = { what: "a house", at: time.at - MIN, inRange: true, agreed: true, heard: true, byCode: true as const, line: "Theo, a house?" };
+  relations.load({ relations: [{ ...newRelation("Theo", time.at - MIN, 0), requests: [agreed] }], skipped: 0 });
+  assert.deepEqual([relations.book.get("Theo")?.requests, relations.book.get("Theo")?.ledger], [[], []]);
 });
 
 mockedTest("restart drops stale requests", (timers) => {
@@ -1079,10 +1102,10 @@ mockedTest("a missed strike with none claimed writes nothing", async (timers) =>
 mockedTest("a my_request refused for another open request just after scores nothing", async (timers) => {
   const board = new TradeBoard();
   const { relations, rows, time } = relationsWithClock(timers, { board });
-  await relations.book.update("Theo", (r) => openRequest(openRequest(r, "5 oak_log", time.at, true), "bread", time.at, true));
-  await board.askAnswered("Ayla", "Theo", time.at, "refused");
+  await relations.book.update("Theo", (r) => openRequest(openRequest(r, "5 oak_log", time.at, true, { line: "Theo, 5 oak_log?" }), "bread", time.at, true, { line: "Theo, bread?" }));
+  await board.askAnswered("Ayla", "Theo", "Theo, bread?", "refused");
   const before = relations.book.get("Theo")!;
-  assert.deepEqual(before.requests.map((q) => q.what), ["5 oak_log"], "the other bot refused the newest ask, so code closed it");
+  assert.deepEqual(before.requests.map((q) => q.what), ["5 oak_log"], "the other bot refused the line that asked for bread, so code closed it");
   rows.length = 0;
   await relations.answered(refusal(1), "Theo");
   const after = relations.book.get("Theo")!;
@@ -1092,8 +1115,8 @@ mockedTest("a my_request refused for another open request just after scores noth
 mockedTest("a my_request on a byCode request scores nothing", async (timers) => {
   const board = new TradeBoard();
   const { relations, rows, time } = relationsWithClock(timers, { board });
-  await relations.book.update("Theo", (r) => openRequest(r, "5 oak_log", time.at, true));
-  await board.askAnswered("Ayla", "Theo", time.at, "agreed");
+  await relations.book.update("Theo", (r) => openRequest(r, "5 oak_log", time.at, true, { line: "Theo, 5 oak_log?" }));
+  await board.askAnswered("Ayla", "Theo", "Theo, 5 oak_log?", "agreed");
   assert.equal(relations.book.get("Theo")!.requests[0]?.byCode, true, "the other bot agreed on the board: the request is marked");
   const before = relations.book.get("Theo")!;
   rows.length = 0;

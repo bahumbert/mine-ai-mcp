@@ -811,7 +811,7 @@ test("an own goal's give of 5 to Mia charges Mia's record with stock_given", asy
 });
 
 // Answers to a bot of this brain (plan 2026-12-23-relation-score-range-a3 Task 16): an order taken is "agreed"; its end is "done" when
-// it ended done, "refused" when the share refused a give and nothing reached the requester; anything else says nothing.
+// it ended done, "refused" when the share refused a give and nothing reached the requester; any other end is "dropped" (a6 Task 24).
 const LOGS_ORDER = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 20 logs" };
 const DIRT_ORDER = { spoken_to: ["Ayla"], say: "Sure!", route: "act", request: "collect 3 dirt", starts_now: true };
 const BUILD_WITH_WORK = { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "build a small shelter", work: "building" };
@@ -844,9 +844,9 @@ const ANSWERS_TO_A_BOT: readonly AnswerCase[] = [
   { name: "a refused drop_item, then give_up: refused", steps: [DROP_ALL, GIVE_UP], answers: ["agreed", "refused"] },
   { name: "a refused give, then a toss nobody picks up, then give_up: refused", steps: [give(20, "Theo"), give(10, "Theo"), GIVE_UP], tosses: [[10, 0]], answers: ["agreed", "refused"] },
   { name: "a refused give, then a give a third player takes, then give_up: refused", steps: [give(20, "Theo"), give(10, "Mia"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed", "refused"] },
-  { name: "a refused give, then a give the asker takes, then give_up: nothing more", steps: [give(20, "Theo"), give(10, "Theo"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed"] },
-  { name: "give_up with no stock refusal: nothing more", steps: [GIVE_UP], answers: ["agreed"] },
-  { name: "a refused release_area is no stock refusal: nothing more", rated: 0, steps: [{ step: { skill: "release_area", area: 4 } }, GIVE_UP], logged: /\[NOT_TRUSTED\] .*release area #4/u, answers: ["agreed"] },
+  { name: "a refused give, then a give the asker takes, then give_up: dropped", steps: [give(20, "Theo"), give(10, "Theo"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed", "dropped"] },
+  { name: "give_up with no stock refusal: dropped", steps: [GIVE_UP], answers: ["agreed", "dropped"] },
+  { name: "a refused release_area is no stock refusal: dropped", rated: 0, steps: [{ step: { skill: "release_area", area: 4 } }, GIVE_UP], logged: /\[NOT_TRUSTED\] .*release area #4/u, answers: ["agreed", "dropped"] },
   { name: "taken during a trade: agreed", offer: true, lines: [[BUILD_WITH_WORK]], logged: /^taken during trade Theo-Ayla-1/u, answers: ["agreed"] },
   { name: "refused for a trade under way: nothing", offer: true, lines: [[{ ...LOGS_ORDER, work: "none" }]], logged: /^not taken: Theo and I have trade/u, answers: [] },
   { name: "the same request again: nothing more", lines: [[LOGS_ORDER], [LOGS_ORDER]], logged: /^already on/u, answers: ["agreed"] },

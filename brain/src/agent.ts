@@ -30,7 +30,7 @@ import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import type { AgentOptions } from "./agent/agent-options.ts";
 import { BodyWait } from "./agent/body-wait.ts";
-import { answerOrderEnd, handleLine, type HandleHost } from "./agent/chat-orders.ts";
+import { answerOrderEnd, dropStoppedAsk, handleLine, type HandleHost } from "./agent/chat-orders.ts";
 import { chatPenLine, takeMessage, type TalkState } from "./agent/chat-routing.ts";
 import { ConversationLook } from "./agent/conversation-look.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
@@ -628,7 +628,7 @@ export class Agent {
     this.situations.stopFor(speaker);
     const before = [...this.stack];
     stopWorkOf(this.stack, speaker);
-    for (const work of before) if (!this.stack.includes(work)) this.situations.closed(work, `stopped by ${speaker}`);
+    for (const work of before) if (!this.stack.includes(work)) { this.situations.closed(work, `stopped by ${speaker}`); dropStoppedAsk(this.relations, work); }
     this.journalState(null);
     this.wake?.();
   }

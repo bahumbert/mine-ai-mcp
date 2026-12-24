@@ -259,6 +259,14 @@ export function toChatLines(text: string, limit = MAX_CHAT_LENGTH): string[] {
   return [line.slice(0, at).trim(), cutAtWord(line.slice(at).trim(), limit)];
 }
 
+/** The chat lines a long `text` is cut into when it is said, whispered or shouted; none when it fits one line. */
+export function cutChatLines(text: string): string[] {
+  return [MAX_CHAT_LENGTH, MAX_WHISPER_LENGTH, MAX_SHOUT_LENGTH].flatMap((limit) => {
+    const lines = toChatLines(text, limit);
+    return lines.length > 1 ? lines : [];
+  });
+}
+
 /** `text` as it is when it fits, else cut at a word and ended with "...". */
 function cutAtWord(text: string, limit: number): string {
   if (text.length <= limit) return text;

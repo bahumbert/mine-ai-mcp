@@ -1,8 +1,8 @@
 // What a trade controller answers to the board: the partner's answers to a proposal it posted, and the end of an agreed trade.
 import type { BoardPeer } from "./board.ts";
 import type { RelationBook } from "./book.ts";
+import { scoredUpdate } from "./record.ts";
 import { answerHeard, type RequestAnswer } from "./requests.ts";
-import { newScoredRows } from "./score.ts";
 import { agreeTrade, cancelTrade, endedByPartner } from "./trade.ts";
 import type { RelationEvent, Trade } from "./types.ts";
 
@@ -60,22 +60,19 @@ export function boardPeerHandlers(host: PeerHost): BoardPeer {
       if (!host.waiting(tradeId)) return void host.log(`trade: ${by} cannot reach me for ${tradeId}, and I am not waiting for it; nothing to do`);
       host.comeTo(tradeId);
     }),
-    askAnswered: (by, heardAt, answer) => scoreAnswer(host, by, heardAt, answer),
+    askAnswered: (by, heard, answer) => scoreAnswer(host, by, heard, answer),
   };
 }
 
-/** The other bot of this brain answered my ask, heard at `heardAt`: my record of it takes the answer in one update, the rows it scores are journalled, and a refusal or a done that closed a request is noted for the model's own answer. */
-async function scoreAnswer(host: PeerHost, by: string, heardAt: number, answer: RequestAnswer): Promise<void> {
+/** The other bot of this brain answered my ask, `heard` being the text it heard: my record of it takes the answer in one update, the rows it scores are journalled, and an answer that closed a request is noted for the model's own answer. */
+async function scoreAnswer(host: PeerHost, by: string, heard: string, answer: RequestAnswer): Promise<void> {
   if (host.book.get(by) === null) return void host.log(`trade: ${by} answered my ask, but I hold no record of it: nothing to score`);
   const now = host.wallNow();
-  let rows: RelationEvent[] = [];
   let closed = false;
-  await host.book.update(by, (r) => {
-    const next = answerHeard(r, heardAt, answer, now, host.book.scoring);
-    rows = newScoredRows(r, next);
+  await scoredUpdate(host.book, by, (r) => {
+    const next = answerHeard(r, heard, answer, now, host.book.scoring);
     closed = next.requests.length < r.requests.length;
     return next;
-  });
-  for (const row of rows) host.journal(row);
+  }, host.journal);
   if (closed) host.codeClosed(by, now);
 }

@@ -217,8 +217,8 @@ export interface Objective {
    * order's own cost is not counted against it.
    */
   readonly cost?: number;
-  /** Set when the requester is another bot: the wall time its asking line arrived. Its answer (refused, agreed, done) goes to the asker's record of that line. */
-  readonly askedAt?: number;
+  /** Set when the requester is another bot: the text of the line that asked, as heard. Its answer (refused, agreed, done, dropped) goes to the asker's record of that line. */
+  readonly askedLine?: string;
 }
 
 /** One step already taken for the current objective, as the work tier sees it. */

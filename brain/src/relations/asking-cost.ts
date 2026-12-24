@@ -3,8 +3,8 @@ import { carried, type Stacks } from "../gathering/stacks.ts";
 import { isTrusted } from "../order-consent.ts";
 import type { Persona } from "../persona.ts";
 import type { RelationBook } from "./book.ts";
-import { newRelation } from "./record.ts";
-import { drifted, newScoredRows, withScoreEvent } from "./score.ts";
+import { newRelation, scoredUpdate } from "./record.ts";
+import { drifted, withScoreEvent } from "./score.ts";
 import type { Relation, RelationEvent, Scoring, ScoreInput } from "./types.ts";
 
 export interface AskingCostDeps {
@@ -46,16 +46,7 @@ function charge(deps: AskingCostDeps, partner: string, input: ScoreInput): numbe
   if (next === prev) return 0;
   const number = chargeOf(prev, input, now, s);
   ahead.set(key, next);
-  let rows: RelationEvent[] = [];
-  void deps.book
-    .update(partner, (r) => {
-      const written = withScoreEvent(r, input, now, s);
-      rows = newScoredRows(r, written);
-      return written;
-    })
-    .then(() => {
-      for (const row of rows) deps.journal(row);
-    })
+  void scoredUpdate(deps.book, partner, (r) => withScoreEvent(r, input, now, s), deps.journal)
     .catch((error: unknown) => deps.log?.(`could not note a cost of asking from ${partner}: ${String(error)}`))
     .finally(() => {
       if (ahead.get(key) === next) ahead.delete(key);

@@ -27,8 +27,8 @@ export interface BoardPeer {
   receivedFor(id: string): readonly ItemCount[] | null;
   /** `by` could not reach this character where it stands: its wait for that trade walks to `by` once. */
   cannotReach(id: string, by: string): Promise<void>;
-  /** `by` answered a request this character made of it, its line heard at `heardAt`: this character's record of `by` scores the answer. */
-  askAnswered(by: string, heardAt: number, answer: RequestAnswer): Promise<void>;
+  /** `by` answered a request this character made of it, `heard` being the text it heard: this character's record of `by` scores the answer. */
+  askAnswered(by: string, heard: string, answer: RequestAnswer): Promise<void>;
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -92,11 +92,11 @@ export class TradeBoard {
     peer.cannotReach(id, by).catch((error: unknown) => this.log(`trade board: could not tell ${partner} that ${by} cannot reach it for ${id}: ${String(error)}`));
   }
 
-  /** `by` answered `asker`'s ask (heard at `heardAt`) with `answer`: the asker's record of `by` scores it. Nothing for an asker outside the brain. */
-  askAnswered(asker: string, by: string, heardAt: number, answer: RequestAnswer): Promise<void> {
+  /** `by` answered `asker`'s ask (the line it heard as `heard`) with `answer`: the asker's record of `by` scores it. Nothing for an asker outside the brain. */
+  askAnswered(asker: string, by: string, heard: string, answer: RequestAnswer): Promise<void> {
     const peer = this.peers.get(asker.toLowerCase());
     if (peer === undefined) return Promise.resolve();
-    return peer.askAnswered(by, heardAt, answer).catch((error: unknown) => this.log(`trade board: could not tell ${asker} that ${by} answered ${answer}: ${String(error)}`));
+    return peer.askAnswered(by, heard, answer).catch((error: unknown) => this.log(`trade board: could not tell ${asker} that ${by} answered ${answer}: ${String(error)}`));
   }
 
   private answer(id: string, tell: (peer: BoardPeer, offer: BoardOffer) => Promise<void>, what: string): void {

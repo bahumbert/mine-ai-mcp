@@ -1,15 +1,17 @@
 // The requests I make of a partner: opened when my line asks, answered by their next lines, ignored when nobody answers in time.
+import { cutChatLines } from "../body.ts";
 import { withScoreEvent } from "./score.ts";
 import { MINUTE_MS, type OpenRequest, type Relation, type Scoring } from "./types.ts";
 
 const MAX_OPEN_REQUESTS = 3;
-/** An agreed request nobody reports done is forgotten after this long, with no score. */
+/** An agreed request nobody reports done is forgotten after this long, with no score (not one a doer's code still has to report: `awaitsCode`). */
 const AGREED_FORGET_MS = 30 * MINUTE_MS;
 const MAX_WHAT = 200;
-/** A line heard within this of an ask is the answer to that ask: the two are one chat line. */
-export const HEARD_MATCH_MS = 10_000;
+/** Two chat lines of 256 characters, the space between and one more: a kept line is cut for the chat as the said one is. */
+const MAX_LINE = 514;
 
-export type RequestAnswer = "agreed" | "refused" | "done";
+/** What a partner bot's code answers to my ask: "dropped" is an order that ended with no answer. */
+export type RequestAnswer = "agreed" | "refused" | "done" | "dropped";
 
 export interface ExpireOptions {
   /** The brain just started: requests older than the answer time were not watched, so they are dropped, never ignored. */
@@ -18,37 +20,71 @@ export interface ExpireOptions {
   readonly waiting?: boolean;
   /** The partner is no longer in the game: what is due is dropped, never ignored. */
   readonly offline?: boolean;
+  /** The partner is a character of this brain, on the board: what its code agreed to stays until its code reports the end. */
+  readonly doerOnBoard?: boolean;
 }
 
-/** A new request to the partner; the oldest goes when three are open. */
-export function openRequest(r: Relation, what: string, at: number, inRange: boolean): Relation {
-  const request: OpenRequest = { what: what.trim().slice(0, MAX_WHAT), at, inRange, agreed: false, heard: false };
-  return { ...r, requests: [...r.requests, request].slice(-MAX_OPEN_REQUESTS) };
+export interface AskOptions {
+  /** My line that asks. */
+  readonly line?: string;
+  /** As `ExpireOptions.doerOnBoard`. */
+  readonly doerOnBoard?: boolean;
 }
 
-/** The partner's line answered open request `n` (1-based, in `requestLines` order); a refusal or a done closes it and scores, an agreement keeps it open. No request `n`: unchanged. */
+/** Runs of white space made single, the ends cut: an asking line and a heard text are compared so. */
+const oneSpaced = (text: string): string => text.replace(/\s+/gu, " ").trim();
+
+/** Whether the doer's code still has to report this request's end. */
+const awaitsCode = (q: OpenRequest, doerOnBoard: boolean | undefined): boolean => doerOnBoard === true && q.byCode === true;
+
+/** At most three open: the oldest go, never the new one, nor one the doer's code still has to report. */
+function capped(requests: readonly OpenRequest[], doerOnBoard: boolean | undefined): OpenRequest[] {
+  let over = requests.length - MAX_OPEN_REQUESTS;
+  return requests.filter((q, i) => {
+    if (over <= 0 || i === requests.length - 1 || awaitsCode(q, doerOnBoard)) return true;
+    over -= 1;
+    return false;
+  });
+}
+
+/** A new request to the partner; the oldest goes when three are open (`capped`). */
+export function openRequest(r: Relation, what: string, at: number, inRange: boolean, o: AskOptions = {}): Relation {
+  const line = oneSpaced(o.line ?? "").slice(0, MAX_LINE);
+  const request: OpenRequest = { what: what.trim().slice(0, MAX_WHAT), at, inRange, agreed: false, heard: false, ...(line !== "" && { line }) };
+  return { ...r, requests: capped([...r.requests, request], o.doerOnBoard) };
+}
+
+/** The partner's line answered open request `n` (1-based, in `requestLines` order); a refusal or a done closes it and scores, "dropped" closes it with no score, an agreement keeps it open. No request `n`: unchanged. */
 export function answerRequest(r: Relation, n: number, answer: RequestAnswer, now: number, s: Scoring): Relation {
   const request = r.requests[n - 1];
   if (request === undefined) return r;
   if (answer === "agreed") return request.agreed ? r : { ...r, requests: r.requests.map((q) => (q === request ? { ...q, agreed: true } : q)) };
   const closed = { ...r, requests: r.requests.filter((q) => q !== request) };
+  if (answer === "dropped") return closed;
   return answer === "refused"
     ? withScoreEvent(closed, { kind: "request_refused", why: `refused your request for ${request.what}` }, now, s)
     : withScoreEvent(closed, { kind: "request_helped", why: `helped with your request for ${request.what}` }, now, s);
 }
 
-/** The 1-based number of the newest open request asked within `HEARD_MATCH_MS` of `heardAt`; 0 when none. */
-function requestHeardAt(r: Relation, heardAt: number): number {
-  for (let i = r.requests.length - 1; i >= 0; i--) {
-    const q = r.requests[i];
-    if (q !== undefined && Math.abs(heardAt - q.at) <= HEARD_MATCH_MS) return i + 1;
-  }
-  return 0;
+/**
+ * The 1-based number of the open request the heard text answers, 0 when none: only the one made in that very line. Those
+ * whose line lies in `heard` (a burst joins lines), else those of whose line `heard` is one of the two chat lines a long
+ * say is cut into. Of several, the newest still to be answered: for "agreed" one code has not agreed to, for the end of
+ * an order one it has, so a line asked twice leaves no agreed request behind.
+ */
+function requestSaidIn(r: Relation, heard: string, answer: RequestAnswer): number {
+  const text = oneSpaced(heard);
+  if (text === "") return 0;
+  const asked = r.requests.flatMap((q, i) => (q.line === undefined ? [] : [{ n: i + 1, line: q.line, byCode: q.byCode === true }]));
+  const within = asked.filter((q) => text.includes(q.line));
+  const matched = within.length > 0 ? within : asked.filter((q) => cutChatLines(q.line).includes(text));
+  const agreedByCode = answer !== "agreed";
+  return (matched.findLast((q) => q.byCode === agreedByCode) ?? matched.at(-1))?.n ?? 0;
 }
 
-/** Another bot of this brain answered my ask on the board: the request it was heard for is answered as `answerRequest` does, and an agreement is marked `byCode`. None: `r` unchanged. */
-export function answerHeard(r: Relation, heardAt: number, answer: RequestAnswer, now: number, s: Scoring): Relation {
-  const n = requestHeardAt(r, heardAt);
+/** Another bot of this brain answered my ask on the board, `heard` being the text it heard: the request of that line is answered as `answerRequest` does, and an agreement is marked `byCode`. None: `r` unchanged. */
+export function answerHeard(r: Relation, heard: string, answer: RequestAnswer, now: number, s: Scoring): Relation {
+  const n = requestSaidIn(r, heard, answer);
   if (n === 0) return r;
   const next = answerRequest(r, n, answer, now, s);
   if (answer !== "agreed") return next;
@@ -84,7 +120,9 @@ export function expireRequests(r: Relation, now: number, answerMinutes: number, 
   const heardDropped: OpenRequest[] = [];
   for (const q of r.requests) {
     const age = now - q.at;
-    if (q.agreed ? age <= AGREED_FORGET_MS : age < answerMinutes * MINUTE_MS) kept.push(q);
+    // After a restart the order code agreed to is gone, so nothing will report it: dropped.
+    if (o.atLoad === true && q.byCode === true) continue;
+    if (awaitsCode(q, o.doerOnBoard) || (q.agreed ? age <= AGREED_FORGET_MS : age < answerMinutes * MINUTE_MS)) kept.push(q);
     else if (q.agreed) continue;
     else if (q.heard) heardDropped.push(q);
     else if (q.inRange && o.atLoad !== true && o.offline !== true) ignored.push(q);

@@ -1,12 +1,10 @@
 // Tests of orders a roll or an open trade refuses: mood rolls, orders during a trade not taken, the line re-stating the agreed trade.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { monotonicNow } from "../monotonic-clock.ts";
 import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { obeyChance } from "../relations/obey.ts";
-import { HEARD_MATCH_MS } from "../relations/requests.ts";
 import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
 import { agentFor, answersTo, clockUntil, heardOnce, onClock, others, restingAgent, say, type Scope, talkOptions, toAyla } from "./agent-fixtures.test.ts";
@@ -274,18 +272,28 @@ function botOn(t: Scope, board: TradeBoard, name: string, peer: string, persona:
   return { name, runtime, ...agentFor(t, runtime, { id: name.toLowerCase(), username: name, ...persona }, talkOptions({ tradeBoard: board, otherAgents: others(peer) })) };
 }
 
+const ASK_LINE = (doer: string) => `${doer}, could you give me 5 bread?`;
+/** Longer than the 10 s the old time match allowed, shorter than the 2 minutes an ask waits for its answer. */
+const LATE_MS = 60_000;
+
+/** `asking`'s own line asks `doer` for 5 bread; resolves once its record holds the ask. */
+async function askFor(clock: FakeClock, asking: ReturnType<typeof botOn>, doer: string) {
+  const recordOfDoer = () => savedRelations(asking.runtime).find((r) => r.partner === doer);
+  asking.chat.reply(ASK(doer, asking.name));
+  // A player asks the asker: a bot's line outside a conversation is not heard by the chat tier.
+  await asking.agent.handle(say("Steve", `${asking.name}, what do you need?`));
+  await clockUntil(clock, () => recordOfDoer()?.requests.length === 1);
+  return recordOfDoer;
+}
+
 /**
- * `asking` asks `doing` for 5 bread and `doing` gives it; the line reaches `doing` `heardAgoMs` before it is handled (a busy
+ * `asking` asks `doing` for 5 bread and `doing` gives it; the line reaches `doing` `waitedMs` after it was asked (a busy
  * inbox). Resolves with the asker's record of the doer once the answer is in.
  */
-async function askedAndHelped(clock: FakeClock, asking: ReturnType<typeof botOn>, doing: ReturnType<typeof botOn>, heardAgoMs = 0) {
+async function askedAndHelped(clock: FakeClock, asking: ReturnType<typeof botOn>, doing: ReturnType<typeof botOn>, waitedMs = 0) {
   const asker = asking.name;
-  const recordOfDoer = () => savedRelations(asking.runtime).find((r) => r.partner === doing.name);
-  asking.chat.reply(ASK(doing.name, asker));
-  // A player asks the asker: a bot's line outside a conversation is not heard by the chat tier.
-  await asking.agent.handle(say("Steve", `${asker}, what do you need?`));
-  await clockUntil(clock, () => recordOfDoer()?.requests.length === 1);
-  if (heardAgoMs > 0) await clock.advance(heardAgoMs);
+  const recordOfDoer = await askFor(clock, asking, doing.name);
+  if (waitedMs > 0) await clock.advance(waitedMs);
   doing.chat.reply(GIVE_BREAD(asker), { say: "There." });
   doing.action.reply(...GIVE_BREAD_STEPS(asker));
   const left = () => {
@@ -293,15 +301,15 @@ async function askedAndHelped(clock: FakeClock, asking: ReturnType<typeof botOn>
     doing.runtime.snapshot = { ...doing.runtime.snapshot, inventory };
   };
   doing.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5, settled: true }, effect: left });
-  const line = say(asker, `${doing.name}, could you give me 5 bread?`);
-  await doing.agent.handle(line, { ...heardOnce(line), readAt: monotonicNow() - heardAgoMs });
+  const line = say(asker, ASK_LINE(doing.name));
+  await doing.agent.handle(line, heardOnce(line));
   await clockUntil(clock, () => recordOfDoer()?.ledger.some((entry) => entry.kind === "request_helped") === true);
   return recordOfDoer()!;
 }
 
 test("a bot's order done, its line handled long after it arrived: the asker's record of the doer journals request_helped +6", onClock(async (clock, t) => {
   const board = new TradeBoard();
-  const theo = await askedAndHelped(clock, botOn(t, board, "Ayla", "Theo"), botOn(t, board, "Theo", "Ayla"), HEARD_MATCH_MS + 1_000);
+  const theo = await askedAndHelped(clock, botOn(t, board, "Ayla", "Theo"), botOn(t, board, "Theo", "Ayla"), LATE_MS);
   assert.deepEqual([theo.requests, theo.ledger.map((entry) => entry.kind), theo.score], [[], ["request_helped"], 6]);
 }));
 
@@ -330,14 +338,44 @@ test("a bot's order its roll turns down, handled long after it arrived: the aske
   asking.chat.reply(ASK("Theo"));
   await asking.agent.handle(say("Steve", "Ayla, what do you need?"));
   await clockUntil(clock, () => savedRelations(askerRuntime)[0]?.requests.length === 1);
-  await clock.advance(HEARD_MATCH_MS + 1_000);
+  await clock.advance(LATE_MS);
   giving.chat.reply(GIVE_BREAD("Ayla"));
-  const line = say("Ayla", "Theo, could you give me 5 bread?");
-  await giving.agent.handle(line, { ...heardOnce(line), readAt: monotonicNow() - HEARD_MATCH_MS - 1_000 });
+  const line = say("Ayla", ASK_LINE("Theo"));
+  await giving.agent.handle(line, heardOnce(line));
   await clockUntil(clock, () => savedRelations(askerRuntime)[0]?.ledger.length === 1);
   const theo = savedRelations(askerRuntime)[0]!;
   assert.deepEqual([theo.requests, theo.ledger.map((entry) => entry.kind), theo.score], [[], ["request_refused"], -3]);
   assert.ok(giving.logs.some((line) => line.startsWith("not taken: Ayla rated -8")), giving.logs.join("\n"));
+}));
+
+test("a line that asks nothing, turned down by the roll seconds after an ask, scores nothing on the asker's record", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const ayla = botOn(t, board, "Ayla", "Theo");
+  const theo = moodyAgent(t, breadNear("Ayla"), -8, REFUSING_ROLL, { id: "theo", username: "Theo" }, talkOptions({ tradeBoard: board, otherAgents: others("Ayla") }));
+  const recordOfTheo = await askFor(clock, ayla, "Theo");
+  theo.chat.reply({ spoken_to: ["Ayla"], say: "No.", route: "act", request: "come to Ayla" });
+  await theo.agent.handle(say("Ayla", "Theo, come here"));
+  assert.ok(theo.logs.some((line) => line.startsWith("not taken: Ayla rated -8")), theo.logs.join("\n"));
+  await clock.advance(1_000);
+  assert.deepEqual([recordOfTheo()!.requests.length, recordOfTheo()!.ledger], [1, []]);
+}));
+
+test("an order its asker stops leaves the asker no open ask of it, and no score", onClock(async (clock, t) => {
+  const board = new TradeBoard();
+  const ayla = botOn(t, board, "Ayla", "Theo");
+  const theo = botOn(t, board, "Theo", "Ayla");
+  const recordOfTheo = await askFor(clock, ayla, theo.name);
+  theo.chat.reply(GIVE_BREAD("Ayla"), { say: "There." });
+  const release = theo.action.hold();
+  const line = say("Ayla", ASK_LINE("Theo"));
+  await theo.agent.handle(line, heardOnce(line));
+  await clockUntil(clock, () => recordOfTheo()?.requests[0]?.byCode === true);
+  theo.chat.reply({ spoken_to: ["Ayla"], say: "Okay.", route: "stop", request: "" }, { say: "There." });
+  await theo.agent.handle(say("Ayla", "Theo, stop"));
+  await clockUntil(clock, () => recordOfTheo()?.requests.length === 0);
+  assert.deepEqual(recordOfTheo()!.ledger, []);
+  theo.action.reply({ give_up: "stopped" });
+  release();
 }));
 
 test("a player's order is taken and answered on no board", async () => {

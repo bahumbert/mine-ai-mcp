@@ -24,8 +24,8 @@ import { expireRequests, heardFrom, modelAnswerCounts, openRequest, answerReques
 import type { DecisionSeen } from "./checks.ts";
 import { orderTaken, stockGiven, stockShare } from "./asking-cost.ts";
 import { carried, readBag } from "../gathering/stacks.ts";
-import { newRelation } from "./record.ts";
-import { drifted, hitCount, hitRow, isHit, killerOf, killRow, newScoredRows, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
+import { newRelation, scoredUpdate } from "./record.ts";
+import { drifted, hitCount, hitRow, isHit, killerOf, killRow, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
 import { reachOf } from "./trading.ts";
 import { MINUTE_MS, type ItemCount, type Relation, type RelationEvent, type TradeEvent } from "./types.ts";
 
@@ -227,35 +227,29 @@ export class AgentRelations {
     if (before === null || !modelAnswerCounts(before, mine.n, mine.answer, this.trades.codeClosedSince(speaker, this.now() - codeWindow))) {
       return void this.deps.log(`my_request ${mine.n} (${mine.answer}) from ${speaker} names no open request, or code answered it or closed another of my requests to them just before: ignored`);
     }
-    await this.scoredUpdate(speaker, (r) => answerRequest(r, mine.n, mine.answer, this.now(), this.book.scoring))
+    await scoredUpdate(this.book, speaker, (r) => answerRequest(r, mine.n, mine.answer, this.now(), this.book.scoring), this.deps.journal)
       .catch((error: unknown) => this.deps.log(`could not note ${speaker}'s answer to my request: ${String(error)}`));
   }
 
-  /** The other bot of this brain `asker` asked is answered (its line heard at `heardAt`): the board tells the asker, which scores it in its own record of me. */
-  askAnswered(asker: string, heardAt: number, answer: RequestAnswer): void {
-    void this.deps.board?.askAnswered(asker, this.deps.persona.username, heardAt, answer);
+  /** The ask of the other bot of this brain `asker`, in the line I heard as `heard`, is answered: the board tells the asker, which scores it in its own record of me. */
+  askAnswered(asker: string, heard: string, answer: RequestAnswer): void {
+    void this.deps.board?.askAnswered(asker, this.deps.persona.username, heard, answer);
   }
 
-  /** One book update that journals a row for each event it added, and only those (rows are told apart inside the update, so a change queued by another writer is not counted twice). */
-  private async scoredUpdate(partner: string, change: (r: Relation) => Relation): Promise<void> {
-    let rows: RelationEvent[] = [];
-    await this.book.update(partner, (r) => {
-      const next = change(r);
-      rows = newScoredRows(r, next);
-      return next;
-    });
-    for (const row of rows) this.deps.journal(row);
+  /** Whether `name` is a character of this brain: what its code agreed to stays open until its code reports the end. */
+  private onBoard(name: string): boolean {
+    return this.deps.board?.isLocal(name) === true;
   }
 
-  /** My own line asked these characters for something: each becomes an open request (heard, or not, when it was said). */
-  asked(names: readonly string[], what: string, whisperTo: string | null, snapshot: BotSnapshot): void {
+  /** My own line `line` asked these characters for something: each becomes an open request (heard, or not, when it was said). */
+  asked(names: readonly string[], what: string, whisperTo: string | null, snapshot: BotSnapshot, line?: string): void {
     const now = this.now();
     for (const name of names) {
       const online = snapshot.players.find((p) => same(p.username, name));
       const known = this.book.get(name);
       if (same(name, this.deps.persona.username) || (online === undefined && known === null)) continue;
       const heard = online !== undefined && ((whisperTo !== null && same(whisperTo, name)) || (online.position !== null && manhattan(online.position, snapshot.position) <= this.deps.hearingRange));
-      void this.book.update(online?.username ?? known?.partner ?? name, (r) => openRequest(r, what, now, heard)).catch((error: unknown) => this.deps.log(`could not note my request to ${name}: ${String(error)}`));
+      void this.book.update(online?.username ?? known?.partner ?? name, (r) => openRequest(r, what, now, heard, { doerOnBoard: this.onBoard(name), ...(line !== undefined && { line }) })).catch((error: unknown) => this.deps.log(`could not note my request to ${name}: ${String(error)}`));
     }
   }
 
@@ -375,13 +369,13 @@ export class AgentRelations {
     const now = this.now();
     const { requestAnswerMinutes } = this.book.scoring.score;
     for (const r of this.book.records()) {
-      const o = { waiting: this.deps.waitingFrom(r.partner), offline: !this.deps.isOnline(r.partner) };
+      const o = { waiting: this.deps.waitingFrom(r.partner), offline: !this.deps.isOnline(r.partner), doerOnBoard: this.onBoard(r.partner) };
       if (expireRequests(r, now, requestAnswerMinutes, o).relation === r) continue;
-      void this.scoredUpdate(r.partner, (current) => {
+      void scoredUpdate(this.book, r.partner, (current) => {
         // Read inside the update: a line queued before it may have marked a request heard since this look.
         for (const q of expireRequests(current, now, requestAnswerMinutes, o).heardDropped) this.deps.log(`request to ${r.partner} for ${q.what} dropped: they spoke since`);
         return withExpiredRequests(current, now, this.book.scoring, o);
-      })
+      }, this.deps.journal)
         .catch((error: unknown) => this.deps.log(`could not close my requests to ${r.partner}: ${String(error)}`));
     }
   }
@@ -396,7 +390,7 @@ export class AgentRelations {
     return {
       blocksFor: (names) => names.map((name) => ({ name, block: this.book.summaries([name], (id) => this.trades.giveProgress(id))[0] ?? "" })),
       openingLines: (names) => openingRelationLines(names.map((partner) => ({ partner, relation: this.book.get(partner) })), this.deps.lacks(), Date.now(), this.book.scoring),
-      asked: (names, what, snapshot) => this.asked(names, what, null, snapshot),
+      asked: (names, what, snapshot, line) => this.asked(names, what, null, snapshot, line),
       ended: (partners) => void this.trades.onConversationEnded(partners).catch((error: unknown) => this.deps.log(`could not note a conversation's judgments: ${String(error)}`)),
     };
   }

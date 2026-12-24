@@ -1,9 +1,10 @@
-// The relationship record's rules: facts counted from ended trades, what a partner said, the note form and its migration.
+// The relationship record's rules: facts counted from ended trades, what a partner said, the note form and its migration, and the journaled write of a scoring change.
 import { z } from "zod";
+import type { RelationBook } from "./book.ts";
 import { sideText } from "./items.ts";
-import { band, drifted } from "./score.ts";
+import { band, drifted, newScoredRows } from "./score.ts";
 import { type HeldWindow, heldPayment, isOpen } from "./trade.ts";
-import { type Band, type GiveProgress, type ItemCount, MINUTE_MS, type Relation, type RelationFacts, type Repeats, type SaidItem, SCORE_KINDS, type ScoreEvent, type Scoring, type Trade } from "./types.ts";
+import { type Band, type GiveProgress, type ItemCount, MINUTE_MS, type Relation, type RelationEvent, type RelationFacts, type Repeats, type SaidItem, SCORE_KINDS, type ScoreEvent, type Scoring, type Trade } from "./types.ts";
 
 const KEPT_ENDED_TRADES = 3;
 
@@ -191,7 +192,7 @@ const scoreEvent = z.object({
   kind: z.enum(SCORE_KINDS),
   delta: z.number(), why: z.string(), at: z.number(), tradeId: z.string().optional(),
 });
-const openRequest = z.object({ what: z.string(), at: z.number(), inRange: z.boolean(), agreed: z.boolean(), heard: z.boolean().default(false), byCode: z.literal(true).optional() });
+const openRequest = z.object({ what: z.string(), at: z.number(), inRange: z.boolean(), agreed: z.boolean(), heard: z.boolean().default(false), byCode: z.literal(true).optional(), line: z.string().optional() });
 const relationBase = {
   partner: z.string().min(1),
   facts: z.object({
@@ -223,6 +224,17 @@ const relationV2 = z.object({
 
 /** A note of either version; the memory recall reads relation notes through this too. */
 export const relationSchema = z.union([relationV2, relationV1.transform(({ v: _version, ...old }) => migrate(old))]);
+
+/** Applies `change` in one book update and journals a row for each score event it added, and only those: the rows are told apart inside the update, so another writer's queued change is not counted twice. */
+export async function scoredUpdate(book: RelationBook, partner: string, change: (r: Relation) => Relation, journal: (row: RelationEvent) => void): Promise<void> {
+  let rows: RelationEvent[] = [];
+  await book.update(partner, (r) => {
+    const next = change(r);
+    rows = newScoredRows(r, next);
+    return next;
+  });
+  for (const row of rows) journal(row);
+}
 
 /** The record as it is written in a note: marked version 2, so it is not read as an old note. */
 export function versioned(r: Relation): Relation & { readonly v: 2 } {

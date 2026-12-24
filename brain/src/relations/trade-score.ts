@@ -2,8 +2,8 @@
 import type { RelationBook } from "./book.ts";
 import { sideText } from "./items.ts";
 import { stackSizeOf } from "./item-ids.ts";
-import { heldWindow, withEndedTrade } from "./record.ts";
-import { newScoredRows, withScoreEvent } from "./score.ts";
+import { heldWindow, scoredUpdate, withEndedTrade } from "./record.ts";
+import { withScoreEvent } from "./score.ts";
 import type { Relation, RelationEvent, ScoreInput, Scoring, Trade } from "./types.ts";
 
 /** What the partner gave that no trade took, per item kind (the earlier ledger's read). */
@@ -83,11 +83,7 @@ export function withTradeEnd(r: Relation, trade: Trade, now: number, s: Scoring,
 
 /** Saves the ended trade and its score in one write; the journal rows of the score events that write added (none when the trade scored nothing or its end was seen before). */
 export async function scoreEndedTrade(book: RelationBook, trade: Trade, now: number, outclassed: readonly OutclassedKind[] = [], kept: KeptCount = noKept): Promise<RelationEvent[]> {
-  let rows: RelationEvent[] = [];
-  await book.update(trade.partner, (r) => {
-    const next = withTradeEnd(r, trade, now, book.scoring, outclassed, kept);
-    rows = newScoredRows(r, next);
-    return next;
-  });
+  const rows: RelationEvent[] = [];
+  await scoredUpdate(book, trade.partner, (r) => withTradeEnd(r, trade, now, book.scoring, outclassed, kept), (row) => rows.push(row));
   return rows;
 }
