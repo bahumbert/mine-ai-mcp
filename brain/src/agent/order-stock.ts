@@ -124,6 +124,8 @@ export class OrderStock {
   /** What the bot took from chests and death piles, what arrived, what it crafted and what its deaths set aside (stock-log.ts). */
   private readonly log: StockEvent[] = [];
   private lastDeathAt: DeathAt = undefined;
+  /** The bot's last bag read, whichever order it was for, and the log's length then: what left since is logged once. */
+  private lastRead: { readonly inventory: Stacks; readonly mark: number } | null = null;
   /** What untrusted requesters' orders let go lately, per requester and item (an in-memory budget). */
   private readonly tally = new LetGoTally();
   private readonly fetched = new FetchedFor();
@@ -158,13 +160,14 @@ export class OrderStock {
   }
 
   /**
-   * The bag before one of `work`'s steps: the first read is its start; a later one logs what arrived since its last.
-   * What is kept for its requester then counts as the order's own work.
+   * The bag before one of `work`'s steps: what left since the bot's last read is logged; the order's first read is its
+   * start, a later one logs what arrived since its last. What is kept for its requester then counts as the order's own work.
    */
   noteBagBeforeStep(persona: Persona, work: Work, snapshot: BotSnapshot): void {
     this.noteReading(snapshot);
     // A dead bot's bag says nothing of what it keeps: the read after the respawn does.
     if (snapshot.health <= 0) return;
+    this.noteLostSinceLastRead(snapshot.inventory);
     const totals = inventoryTotals(snapshot.inventory);
     if (work.startInventory === null) {
       work.startInventory = totals;
@@ -174,6 +177,7 @@ export class OrderStock {
     this.fetched.keepHeld(totals);
     this.takeFetched(persona, work, snapshot.inventory);
     work.seen = { totals, mark: this.log.length };
+    this.keepRead(snapshot.inventory);
   }
 
   /** The bag after one of `work`'s steps (null or a dead bot's: unread). */
@@ -182,6 +186,21 @@ export class OrderStock {
     const totals = inventoryTotals(after.inventory);
     work.seen = { totals, mark: this.log.length };
     this.fetched.keepHeld(totals);
+    this.keepRead(after.inventory);
+  }
+
+  private keepRead(inventory: Stacks): void {
+    this.lastRead = { inventory, mark: this.log.length };
+  }
+
+  /**
+   * Logs what left the bag since the bot's last read with no step to log it (a hand-off, food, a step with no bag after
+   * it). Not across a death: its `died` event sets the loss aside.
+   */
+  private noteLostSinceLastRead(inventory: Stacks): void {
+    if (this.lastRead === null) return;
+    const since = this.log.slice(this.lastRead.mark);
+    if (!since.some((event) => event.kind === "died")) this.log.push(...goneBy(this.lastRead.inventory, inventory, since));
   }
 
   /** What `work`'s own work fetched of an item `inventory` holds (none before its first step). `upTo`: the log's length it is read at. */
@@ -204,15 +223,14 @@ export class OrderStock {
    * length when it started.
    */
   noteStepEnd(relations: AgentRelations | null, persona: Persona, work: Work, step: Step, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
-    // A pile brought back restores what its death set aside (`reports`): nothing left the bag and nothing is newly fetched.
-    if (step.skill === "recover_items") return;
     if (step.skill === "give_item" || step.skill === "drop_item") {
       // The count of what was let go reads the bag before the step, so the step's own losses are logged after it.
       this.noteLetGo(relations, persona, work, step, run, snapshot, startMark);
       this.noteGone(run, snapshot, startMark);
     } else {
       this.noteGone(run, snapshot, startMark);
-      this.noteFetched(persona, work, run, snapshot, startMark);
+      // A pile brought back restores what its death set aside (`reports`): nothing of it is newly fetched.
+      if (step.skill !== "recover_items") this.noteFetched(persona, work, run, snapshot, startMark);
     }
   }
 
@@ -220,6 +238,8 @@ export class OrderStock {
   private noteGone(run: StepRun, snapshot: BotSnapshot, startMark: number): void {
     if (run.after === null || bagUnreadAfter(run, snapshot)) return;
     this.log.push(...goneBy(snapshot.inventory, run.after.inventory, this.log.slice(startMark)));
+    // Logged: the next read measures from here, even when the step's record is cut before `noteBagAfterStep`.
+    this.keepRead(run.after.inventory);
   }
 
   /**

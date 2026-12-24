@@ -194,7 +194,7 @@ test("every frontier reader stays within its CPU budget over 31 355 seen chunks"
     ["frontier_navigation", 150, () => data.read("SELECT * FROM frontier_navigation WHERE bot_id = 'bot1' AND dimension = 'overworld' ORDER BY distance_blocks LIMIT 20")],
     // The session reads its counts once, at its start, and keeps them in memory: this read stands where each
     // `countChunksWithMaterial` and the observed-chunk count stood (the start reads every material and the chunk count).
-    ["frontier start (material counts)", 110,() => data.run(frontierStartOperation, undefined)],
+    ["frontier start (material counts)", 110, () => data.run(frontierStartOperation, undefined)],
     ["recordedBoundary", 50, () => recordedBoundary(data, DIMENSION, { x: 1, z: 0 })],
     ["observedChunks count", 50, () => data.read("SELECT COUNT(*) AS count FROM frontier_chunks")],
     ["view-frontier bounds", 50, () => querySqlQuery(data, frontierMapBoundsQuery.bind({ dimension: DIMENSION }))],

@@ -93,6 +93,67 @@ test("a step the bot dies in logs nothing gone: with its pile back, the planks a
   assert.equal(stock.gainedIn(order, held.inventory)("oak_planks"), 40);
 });
 
+// Task 36 of the same plan: what leaves the bag between two steps (a hand-off, food, a read that failed) is logged at the
+// next read, once for the bot.
+/** `planksThenLogsBack` with the order gone on once, so its claim is written on the 15 logs held. */
+function planksClaimedOn15Logs() {
+  const made = planksThenLogsBack();
+  const held = bag({ oak_planks: 40, oak_log: 15 });
+  fetched(made.stock, made.order, held, held);
+  return { ...made, held };
+}
+const freePlanks = (stock: OrderStock, order: Work, held: BotSnapshot) => stock.gainedIn(order, held.inventory)("oak_planks");
+
+test("40 planks of own logs stay stock after the 15 logs claimed for Mia left by no step of an order", () => {
+  const { stock, order } = planksClaimedOn15Logs();
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({ oak_planks: 40 }));
+  assert.equal(freePlanks(stock, order, bag({ oak_planks: 40 })), 0);
+});
+
+test("40 planks of own logs stay stock after the 15 logs claimed for Mia left during a recover_items step", () => {
+  const { stock, order, held } = planksClaimedOn15Logs();
+  const left = bag({ oak_planks: 40 });
+  stepped(stock, order, { skill: "recover_items" }, held, left);
+  stock.noteBagBeforeStep(UNTRUSTING, order, left);
+  assert.equal(freePlanks(stock, order, left), 0);
+});
+
+test("15 logs a step let go of with no bag read after it are logged at the next read", () => {
+  const { stock, order, held } = planksClaimedOn15Logs();
+  stock.noteBagBeforeStep(UNTRUSTING, order, held);
+  stock.noteStepEnd(null, UNTRUSTING, order, COLLECT, { ...ran(0, held), after: null }, held, stock.mark);
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({ oak_planks: 40 }));
+  assert.equal(freePlanks(stock, order, bag({ oak_planks: 40 })), 0);
+});
+
+// 5 logs gone leave 5 of the 10 own logs the planks were made of short: 20 planks stay free. Not logged, all 40 would;
+// logged twice, none.
+test("5 logs that left between two steps are logged once, whichever orders read the bag next", () => {
+  const { stock, order } = planksClaimedOn15Logs();
+  const left = bag({ oak_planks: 40, oak_log: 10 });
+  for (const reader of [orderOf("other"), order, order]) stock.noteBagBeforeStep(UNTRUSTING, reader, left);
+  assert.equal(freePlanks(stock, order, left), 20);
+});
+
+for (const recorded of [true, false]) {
+  test(`5 logs a step let go of are not logged again at the next read, the step's record ${recorded ? "finished" : "cut short"}`, () => {
+    const { stock, order, held } = planksClaimedOn15Logs();
+    const left = bag({ oak_planks: 40, oak_log: 10 });
+    stock.noteBagBeforeStep(UNTRUSTING, order, held);
+    stock.noteStepEnd(null, UNTRUSTING, order, { skill: "drop_item", item: "oak_log", count: 5 }, ran(0, left), held, stock.mark);
+    if (recorded) stock.noteBagAfterStep(order, left);
+    stock.noteBagBeforeStep(UNTRUSTING, order, left);
+    assert.equal(freePlanks(stock, order, left), 20);
+  });
+}
+
+test("a death between two steps logs nothing gone: with its pile back, the planks are judged as before it", () => {
+  const { stock, order, held } = planksClaimedOn15Logs();
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({}, DIED));
+  stock.reports().recoveredPile?.([{ item: "oak_planks", count: 40 }, { item: "oak_log", count: 15 }], "death-1");
+  assert.equal(freePlanks(stock, order, held), 40);
+});
+
 test("logs that arrive after a craft turn none of the planks made before them into stock", () => {
   const stock = new OrderStock(() => 0);
   const order = orderOf("collect 3, craft 12 planks");

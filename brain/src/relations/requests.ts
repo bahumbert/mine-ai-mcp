@@ -83,6 +83,9 @@ function openedByAnswer(r: Relation, heard: string, what: string, now: number): 
   return { ...r, requests: capped([...r.requests, request], true) };
 }
 
+/** How my prompt line and score reasons name a request: my words are a thing I asked for, the doer's (`byAnswer`) a sentence, so quoted. */
+const named = (q: OpenRequest): string => (q.byAnswer === true ? `(${JSON.stringify(q.what)})` : `for ${q.what}`);
+
 /** The partner's line answered open request `n` (1-based, in `requestLines` order); a refusal or a done closes it and scores, "dropped" closes it with no score, an agreement keeps it open. No request `n`: unchanged. */
 export function answerRequest(r: Relation, n: number, answer: RequestAnswer, now: number, s: Scoring): Relation {
   const request = r.requests[n - 1];
@@ -91,21 +94,22 @@ export function answerRequest(r: Relation, n: number, answer: RequestAnswer, now
   const closed = { ...r, requests: r.requests.filter((q) => q !== request) };
   if (answer === "dropped") return closed;
   return answer === "refused"
-    ? withScoreEvent(closed, { kind: "request_refused", why: `refused your request for ${request.what}` }, now, s)
-    : withScoreEvent(closed, { kind: "request_helped", why: `helped with your request for ${request.what}` }, now, s);
+    ? withScoreEvent(closed, { kind: "request_refused", why: `refused your request ${named(request)}` }, now, s)
+    : withScoreEvent(closed, { kind: "request_helped", why: `helped with your request ${named(request)}` }, now, s);
 }
 
 /**
  * The 1-based number of the open request the heard text answers, 0 when none: only the one made in that very line. Those
- * whose line lies in `heard` (a burst joins lines), else those of whose line `heard` is one of the two chat lines a long
- * say is cut into. Of several, the newest still to be answered: for "agreed" one code has not agreed to, for the end of
- * an order one it has, so a line asked twice leaves no agreed request behind.
+ * whose line is `heard`, else those whose line lies in it (a burst joins lines), else those of whose line `heard` is one
+ * of the two chat lines a long say is cut into. Of several, the newest still to be answered: for "agreed" one code has
+ * not agreed to, for the end of an order one it has, so a line asked twice leaves no agreed request behind.
  */
 function requestSaidIn(r: Relation, heard: string, answer: RequestAnswer): number {
   const text = oneSpaced(heard);
   if (text === "") return 0;
   const asked = r.requests.flatMap((q, i) => (q.line === undefined ? [] : [{ n: i + 1, line: q.line, byCode: q.byCode === true }]));
-  const within = asked.filter((q) => text.includes(q.line));
+  const equal = asked.filter((q) => q.line === text);
+  const within = equal.length > 0 ? equal : asked.filter((q) => text.includes(q.line));
   const matched = within.length > 0 ? within : asked.filter((q) => cutChatLines(q.line).includes(text));
   const agreedByCode = answer !== "agreed";
   return (matched.findLast((q) => q.byCode === agreedByCode) ?? matched.at(-1))?.n ?? 0;
@@ -114,12 +118,14 @@ function requestSaidIn(r: Relation, heard: string, answer: RequestAnswer): numbe
 /**
  * Another bot of this brain answered my ask on the board, `heard` being the text it heard: the request of that line is
  * answered as `answerRequest` does, and an agreement is marked `byCode`. No request holds the line: an agreement opens
- * one with `what`, the doer's words for its order; any other answer leaves `r` unchanged.
+ * one with `what`, the doer's words for its order; any other answer leaves `r` unchanged. A request still marked
+ * `byAnswer` may come of a line that asked nothing, so a refusal of it closes it with no score.
  */
 export function answerHeard(r: Relation, heard: string, answer: RequestAnswer, now: number, s: Scoring, what?: string): Relation {
   const n = requestSaidIn(r, heard, answer);
   if (n === 0) return answer === "agreed" && what !== undefined ? openedByAnswer(r, heard, what, now) : r;
-  const next = answerRequest(r, n, answer, now, s);
+  const unasked = answer === "refused" && r.requests[n - 1]?.byAnswer === true;
+  const next = answerRequest(r, n, unasked ? "dropped" : answer, now, s);
   if (answer !== "agreed") return next;
   return { ...next, requests: next.requests.map((q, i) => (i === n - 1 ? { ...q, byCode: true as const } : q)) };
 }
@@ -171,5 +177,5 @@ export function withExpiredRequests(r: Relation, now: number, s: Scoring, o: Exp
 
 /** "1. You asked Theo for 5 oak_log 1 min ago." for each open request, numbered as `answerRequest` counts. */
 export function requestLines(r: Relation, partner: string, now: number): string[] {
-  return r.requests.map((q, i) => `${i + 1}. You asked ${partner} for ${q.what} ${Math.max(0, Math.floor((now - q.at) / MINUTE_MS))} min ago${q.agreed ? "; they agreed" : ""}.`);
+  return r.requests.map((q, i) => `${i + 1}. You asked ${partner} ${named(q)} ${Math.max(0, Math.floor((now - q.at) / MINUTE_MS))} min ago${q.agreed ? "; they agreed" : ""}.`);
 }
