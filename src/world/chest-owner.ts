@@ -4,8 +4,10 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import type { OwnedClaim } from "../bot-data/sign-claims.js";
+import type { DoorHinge } from "./block-states.js";
 import { readSignClaims } from "./claim-provider.js";
 import { isLocationOwnedContainer } from "./containers.js";
+import { hingeSideOffset } from "./door-hinge.js";
 import { facingVector, HORIZONTAL_FACINGS, type HorizontalFacing } from "./facing.js";
 import { familyIndexOf } from "./item-families.js";
 import { plotBox } from "./plots.js";
@@ -156,24 +158,84 @@ function containerOwner(bot: Bot, claims: readonly OwnedClaim[], block: NonNulla
   return judgeContainerOwner(claims, cells, containersAbove(bot, cells), NOT_PLACED_HERE);
 }
 
-/** The owner of a claim's sign, of its door (both halves), of the block under its door or of the block its sign stands on or hangs on, at a cell. */
+/** The states of the door half `half` standing at a cell, or null (the game's door tag, read from the block the bot sees). */
+function doorHalfStates(bot: Bot, cell: Position3, half: "lower" | "upper") {
+  const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
+  if (!block || !familyIndexOf(bot).blockFamilies(block.name).includes("door")) return null;
+  const states = block.getProperties();
+  return states.half === half ? states : null;
+}
+
+/**
+ * The lower cells of a claimed door and of its double door. The second leaf is the door away from the claimed one's hinge
+ * with the same facing and the other hinge, both its halves standing; any other door beside it is a door of its own. Two
+ * owners' doors set that way read as one double door: their states tell nothing apart.
+ */
+function doubleDoorLowers(bot: Bot, door: Position3): Position3[] {
+  const claimed = doorHalfStates(bot, door, "lower");
+  if (!claimed) return [door];
+  const hingeSide = hingeSideOffset(claimed.facing as HorizontalFacing, claimed.hinge as DoorHinge);
+  const leaf = { x: door.x - hingeSide.x, y: door.y, z: door.z - hingeSide.z };
+  const lower = doorHalfStates(bot, leaf, "lower");
+  const paired = lower !== null && lower.facing === claimed.facing && lower.hinge !== claimed.hinge && doorHalfStates(bot, shifted(leaf, 1), "upper") !== null;
+  return paired ? [door, leaf] : [door];
+}
+
+/**
+ * Whether a cell is part of a claim's door: the block under the door or under any leaf of its double door (whatever block
+ * it is), and, for a door block (the door family), the lower and upper halves of a leaf. Only cells within one block of
+ * the door are read, so the world is read near a door alone.
+ */
+function isDoorPart(bot: Bot, door: Position3, cell: Position3, families: readonly string[]): boolean {
+  if (Math.abs(cell.x - door.x) + Math.abs(cell.z - door.z) > 1 || Math.abs(cell.y - door.y) > 1) return false;
+  return doubleDoorLowers(bot, door).some(
+    (lower) => sameCell(shifted(lower, -1), cell) || (families.includes("door") && (sameCell(lower, cell) || sameCell(shifted(lower, 1), cell))),
+  );
+}
+
+/** Whether a cell is a claim's sign, or the block that sign stands on or hangs on. */
+function isSignPart(bot: Bot, claim: OwnedClaim, cell: Position3, families: readonly string[]): boolean {
+  if (families.includes("sign") && sameCell(claim.sign, cell)) return true;
+  if (!adjacent(claim.sign, cell)) return false;
+  const support = supportOf(bot, claim.sign);
+  return support !== null && sameCell(support, cell);
+}
+
+/**
+ * The owner of a double door, judged by the oldest claim holding any of its leaves: an own claim older than another's
+ * keeps the door, and a later sign beside it by another (on the other leaf) does not take it over. Null when no claim
+ * holds the door or the oldest is the bot's own.
+ */
+function doorOwnerAt(bot: Bot, claims: readonly OwnedClaim[], door: Position3): string | null {
+  const leaves = doubleDoorLowers(bot, door);
+  const holding = claims.filter((claim) => {
+    const held = claim.door;
+    return held !== null && leaves.some((leaf) => sameCell(held, leaf));
+  });
+  return holding.length === 0 ? null : ownerOfOldest(holding);
+}
+
+/**
+ * The owner of a claim's sign or the block it stands on, or of a claim's door part (a half, the block under it, a second
+ * leaf) by the door's oldest claim, at a cell. Null when no other owner's part holds it.
+ */
 function partOwner(bot: Bot, claims: readonly OwnedClaim[], cell: Position3, families: readonly string[]): string | null {
   for (const claim of claims) {
-    if (claim.own) continue;
-    if (families.includes("sign") && sameCell(claim.sign, cell)) return claim.owner;
-    if (families.includes("door") && claim.door !== null && (sameCell(claim.door, cell) || sameCell(shifted(claim.door, 1), cell))) return claim.owner;
-    if (claim.door !== null && sameCell(shifted(claim.door, -1), cell)) return claim.owner;
-    if (!adjacent(claim.sign, cell)) continue;
-    const support = supportOf(bot, claim.sign);
-    if (support !== null && sameCell(support, cell)) return claim.owner;
+    if (!claim.own && isSignPart(bot, claim, cell, families)) return claim.owner;
+    if (claim.door !== null && isDoorPart(bot, claim.door, cell, families)) {
+      const owner = doorOwnerAt(bot, claims, claim.door);
+      if (owner !== null) return owner;
+    }
   }
   return null;
 }
 
 /**
  * The refusal of a break of one cell that another owner guards (spec 2026-12-23-collab-s2a-chests D2): a location-owned
- * container of theirs (either half of a double chest, or one set on theirs), a claim's sign, its door (both halves), or
- * the block its sign stands on or hangs on. Null when no other owner guards the cell, which is the common case: judged
+ * container of theirs (either half of a double chest, or one set on theirs), a claim's sign and the block it stands on
+ * or hangs on, and a claim's door: its halves, the block under it, and for a double door each leaf and the block under
+ * it. A door is judged by the oldest claim holding any of its leaves (an own older claim keeps it). Null when no other
+ * owner guards the cell, which is the common case: judged
  * first from the claims alone. Synchronous: this bot's own placements are not read here, so `placedBySelf` is false and
  * a chest it placed on a neighbour's plot reads as theirs for breaks (conservative).
  */
