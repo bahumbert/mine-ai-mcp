@@ -24,6 +24,7 @@ import { movedOffDetail, watchMovedOff, type MovedOffWatch } from "./boat-moved-
 import { type BoatLeft, boatLeftAfter, takeBoatBack, takeBoatBackReport } from "./boat-take-back.js";
 import { MOUNT_WALL_MS, mountBoat } from "./boat-mount.js";
 import { PLAYER_HALF_WIDTH } from "../../world/player-physics.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { foreignRegionAt } from "../../world/protected-regions.js";
 import { currentVehicle, ridersOf } from "./vehicle-sync.js";
 import { SERVER_CLOCK_STOPPED_MS, waitForServerAnswer } from "../../world/world-age.js";
@@ -157,8 +158,13 @@ export async function crossByBoat(bot: Bot, heading: { readonly x: number; reado
   const riding = seat !== null && isBoatEntity(seat) ? seat : null;
   if (item === undefined && riding === null) return { status: "failed", blocks: 0, detail: "no boat is carried" };
   const origin = bot.entity.position.clone();
-  const boat = riding ?? (item === undefined ? null : await launchBoat(bot, item, heading));
-  if (boat === null) return { status: "failed", blocks: 0, detail: "could not put the boat in the water here" };
+  const attempt = { tried: false };
+  const boat = riding ?? (item === undefined ? null : await launchBoat(bot, item, heading, () => { attempt.tried = true; }));
+  if (boat === null) {
+    // A cell at her feet or head another owner keeps is why the water could not be reached: the detail names it.
+    const kept = attempt.tried ? keptAtBody(bot) : null;
+    return { status: "failed", blocks: 0, detail: `could not put the boat in the water here${kept === null ? "" : `: ${kept}; step a block aside and cross again`}` };
+  }
 
   if (riding === null && !(await mountBoat(bot, boat, timing.mountWallMs ?? MOUNT_WALL_MS, signal))) {
     // The boat she put in the water is hers to take back (a boat left floating is lost to the next bot, and to her).
@@ -270,13 +276,15 @@ export interface CrossingTiming {
  * blocks out or more (closer, it would touch the shore), the way on first, then turning away from it as the shore
  * allows (live 2026-10-04: straight on was the shore bend).
  */
-export async function launchBoat(bot: Bot, item: Item, heading: { readonly x: number; readonly z: number }): Promise<Entity | null> {
+export async function launchBoat(bot: Bot, item: Item, heading: { readonly x: number; readonly z: number }, onTry?: () => void): Promise<Entity | null> {
   await bot.equip(item, "hand");
   // A plant at the feet or the head stops the server look ray: cleared first.
   for (const dy of [0, 1]) {
     const plant = bot.blockAt(bot.entity.position.floored().offset(0, dy, 0));
-    // A plant in another owner's region stays (ADR-012): the launch looks for another heading, as with any plant left.
+    // A plant in another owner's region stays (ADR-012), and so does a guarded cell of another owner's (a chest, a door, a
+    // sign's support): the launch looks for another heading, as with any plant left.
     if (plant !== null && foreignRegionAt(bot, plant.position) !== null) continue;
+    if (plant !== null && guardedBreak(bot, plant.position) !== null) continue;
     if (plant !== null && !isAir(plant.name) && plant.name !== "water" && plant.boundingBox === "empty") await bot.dig(plant, true).catch(() => undefined);
   }
   await bot.equip(item, "hand");
@@ -296,6 +304,7 @@ export async function launchBoat(bot: Bot, item: Item, heading: { readonly x: nu
     const surface = waterSurface(bot, Math.floor(at.x), Math.floor(at.z), level);
     if (surface === null) continue;
     attempts += 1;
+    onTry?.();
     await bot.lookAt(new Vec3(at.x, surface + 0.9, at.z), true);
     // Mineflayer turns the head a few degrees a tick, and the server places a boat by the look it last received
     // (live 2026-10-04: still 56 degrees off after 300 ms, nothing placed): the look is sent at once.
@@ -315,6 +324,18 @@ export async function launchBoat(bot: Bot, item: Item, heading: { readonly x: nu
     const appeared = nearestBoat(bot, bot.entity.position, 6, (entity) => !known.has(entity.id));
     const boat = appeared ?? (boatsCarried(bot) < before ? nearestBoat(bot, bot.entity.position, BOAT_REACH) : null);
     if (boat !== null) return boat;
+  }
+  return null;
+}
+
+/** The first cell at her feet or head that another owner keeps (guarded break), as `(x, y, z) <why>`, or null. */
+export function keptAtBody(bot: Bot): string | null {
+  for (const dy of [0, 1]) {
+    const cell = bot.entity.position.floored().offset(0, dy, 0);
+    // Air names nothing to leave: a standing sign's support reads as guarded air, and the sign itself is the cell to name.
+    if (isAir(bot.blockAt(cell)?.name)) continue;
+    const why = guardedBreak(bot, cell);
+    if (why !== null) return `(${cell.x}, ${cell.y}, ${cell.z}) ${why}`;
   }
   return null;
 }

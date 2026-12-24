@@ -6,6 +6,7 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import type { MineflayerBlock } from "../../navigation/index.js";
 import { holdsWater } from "../../navigation/world/deep-water.js";
+import { guardedBreak } from "../../world/chest-owner.js";
 import { regionChangeRefusal } from "../../world/protected-regions.js";
 
 /** How far ahead the ride looks for the far shore, so it stops a block of water short of it. */
@@ -84,18 +85,35 @@ function climbable(bot: Bot, x: number, z: number, surface: number): boolean {
 }
 
 /**
+ * Judges the two blocks of a bank column above the water's surface before any dig: the first refusal says why, and the
+ * blocks to dig come back only when the column is clear, so a refusal of the upper one leaves the lower one standing.
+ * Another owner's chest, door or sign support (ADR-012, the guarded break) is not dug by a boat's bank step either.
+ */
+function judgeBankColumn(bot: Bot, x: number, z: number, surface: number): { readonly blocks: MineflayerBlock[]; readonly refusal: string } {
+  const blocks: MineflayerBlock[] = [];
+  for (const y of [surface + 2, surface + 3]) {
+    const block = bot.blockAt(new Vec3(x, y, z));
+    if (block === null || block.boundingBox === "empty") continue;
+    if (!bot.canDigBlock(block)) return { blocks, refusal: `the bank ahead (${block.name}) cannot be dug from the boat` };
+    const refusal = regionChangeRefusal(bot, block.position, "dig");
+    if (refusal !== null) return { blocks, refusal: `the bank ahead (${block.name}) cannot be cut: ${refusal}` };
+    const guard = guardedBreak(bot, block.position);
+    if (guard !== null) return { blocks, refusal: `the bank ahead (${block.name}) cannot be cut: (${block.position.x}, ${block.position.y}, ${block.position.z}) ${guard}; cross somewhere else` };
+    blocks.push(block);
+  }
+  return { blocks, refusal: "" };
+}
+
+/**
  * Makes the bank ahead climbable from the water: the blocks of its first dry column above one over the water dug out,
  * so its top is a step up. A ledge over the water (nothing under it at the water's level, live 2026-10-04: grass over a
  * gap) is dug open and the column behind it is the bank. "" when done or nothing was needed, else why not.
  */
 export async function cutStep(bot: Bot, from: { readonly x: number; readonly z: number }, heading: { readonly x: number; readonly z: number }, surface: number): Promise<string> {
   const dig = async (x: number, z: number): Promise<string> => {
-    for (const y of [surface + 2, surface + 3]) {
-      const block = bot.blockAt(new Vec3(x, y, z));
-      if (block === null || block.boundingBox === "empty") continue;
-      if (!bot.canDigBlock(block)) return `the bank ahead (${block.name}) cannot be dug from the boat`;
-      const refusal = regionChangeRefusal(bot, block.position, "dig");
-      if (refusal !== null) return `the bank ahead (${block.name}) cannot be cut: ${refusal}`;
+    const column = judgeBankColumn(bot, x, z, surface);
+    if (column.refusal !== "") return column.refusal;
+    for (const block of column.blocks) {
       try {
         await bot.dig(block, true);
       } catch (error) {
