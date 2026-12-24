@@ -109,6 +109,8 @@ export const engineSettingsSchema = z.strictObject({
     payBackMinutes: z.number().positive().max(1_440).default(10),
     /** Minutes before an unanswered proposal is cancelled, and before "nobody has given yet" is told. */
     startMinutes: z.number().positive().max(1_440).default(3),
+    /** Minutes after the first step, or after the last new higher count, before a taken help need is over; paused while the taker holds its items (spec D4: the quiet clock). */
+    helpQuietMinutes: z.number().min(1).max(60).default(15),
     /** A gain in the inventory may come from a partner at most this many blocks away (Manhattan). */
     handoffDistance: z.number().int().min(1).max(64).default(4),
     /** Minutes after which what a partner said it has or needs is forgotten. */

@@ -1,0 +1,52 @@
+// The village's journal lines and the two notes the needs and the hauling keep in memory (collaboration S2b, spec D6, D8).
+// memory.ts reads the two note schemas beside its other kinds; the journal line goes to the Mind tab.
+import { z } from "zod";
+import { ACTIVITIES, type Activity } from "../activities.ts";
+import type { ItemCount } from "../runtime-client.ts";
+import type { NeedEnd } from "./need.ts";
+import { position } from "./memory-note.ts";
+
+/** A need's journal line (kind `village`): posted, taken, declined, or over (with `why`). Each is written once. */
+export interface NeedJournalEvent {
+  readonly kind: "village";
+  readonly event: "need" | "need_taken" | "need_declined" | "need_over";
+  readonly id: string;
+  readonly poster: string;
+  readonly activity: Activity;
+  /** What the need asks for (`need` only). */
+  readonly items?: readonly ItemCount[];
+  /** The members the need is asked of (`need` only). */
+  readonly to?: readonly string[];
+  /** The member that took or declined the need (`need_taken`, `need_declined`). */
+  readonly by?: string;
+  /** How the need ended (`need_over`). */
+  readonly why?: NeedEnd;
+}
+
+/** The "help" note (spec D6): per activity, the name of the taker that covered the poster's work of it; the newest note wins. */
+export const helpNoteSchema = z.object({
+  kind: z.literal("help"),
+  covered: z.partialRecord(z.enum(ACTIVITIES), z.string().min(1)),
+});
+
+/** The "haul" note (spec D8): the old base's door, what the bot carries, and the doors and centres it released. */
+export const haulNoteSchema = z.object({
+  kind: z.literal("haul"),
+  oldDoor: position.nullable(),
+  carried: z.array(z.object({ item: z.string().min(1), count: z.number().int().min(0) })),
+  released: z.object({ doors: z.array(position), centres: z.array(position) }),
+});
+
+export type HelpNote = z.infer<typeof helpNoteSchema>;
+export type HaulNote = z.infer<typeof haulNoteSchema>;
+
+/** One sentence of a village note, as memory's recall reads it. */
+export function describeVillageNote(note: HelpNote | HaulNote): string {
+  if (note.kind === "help") {
+    const entries = Object.entries(note.covered).map(([activity, by]) => `${activity} by ${by}`);
+    return entries.length === 0 ? "No help covered my work yet." : `Help covered my work: ${entries.join(", ")}.`;
+  }
+  const door = note.oldDoor === null ? "none" : `${note.oldDoor.x} ${note.oldDoor.y} ${note.oldDoor.z}`;
+  const carried = note.carried.map(({ count, item }) => `${count} ${item}`).join(", ") || "nothing";
+  return `My haul: old door ${door}, carrying ${carried}, released ${note.released.doors.length} doors and ${note.released.centres.length} centres.`;
+}

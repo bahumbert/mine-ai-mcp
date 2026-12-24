@@ -1,0 +1,102 @@
+// A need on the village board (collaboration S2b, spec D4): a member asks the village for items of an activity it
+// dislikes, a member that likes it takes the need, and the need ends by its bounds. This module holds the record and its
+// pure rules (the clocks, the progress, the coverage); `board.ts` keeps the needs and tells the members.
+import type { Activity } from "../activities.ts";
+import type { ItemCount } from "../runtime-client.ts";
+
+/** Why a need ended. */
+export type NeedEnd = "delivered" | "lapsed" | "declined" | "failed" | "cancelled";
+
+/** The three bounds of a need, in milliseconds (settings `requestAnswerMinutes`, `payBackMinutes`, `helpQuietMinutes`). */
+export interface NeedBounds {
+  /** From the last whisper sent, with no yes. */
+  readonly answerMs: number;
+  /** From the yes, with no first step. */
+  readonly startMs: number;
+  /** From the first step, or from the last new high of the count; paused while the taker holds its items. */
+  readonly quietMs: number;
+}
+
+/** What a poster posts: the need before anyone answers it. */
+export interface NeedDraft {
+  readonly id: string;
+  readonly poster: string;
+  readonly items: readonly ItemCount[];
+  readonly activity: Activity;
+  /** The members the need is asked of, before any whisper is refused. */
+  readonly to: readonly string[];
+  readonly bounds: NeedBounds;
+}
+
+/**
+ * A posted need. Times are monotonic milliseconds. `postedAt` is the last whisper sent (null until one is sent: nothing
+ * lapses before it); `taker` is the member that said yes; `high` is the most of the needed items the taker has carried
+ * or given at once; `taken` and `received` are what each side reports given, per item, never past the item's count;
+ * `heldSince` is when the current holding began (null when not holding), so the quiet clock can pause for it.
+ */
+export interface Need extends NeedDraft {
+  readonly postedAt: number | null;
+  readonly taker: string | null;
+  readonly takenAt: number | null;
+  readonly startedAt: number | null;
+  readonly progressAt: number | null;
+  readonly high: number;
+  readonly taken: readonly ItemCount[];
+  readonly received: readonly ItemCount[];
+  readonly holding: boolean;
+  readonly heldSince: number | null;
+}
+
+/** Whether the need's clock ends it at `now`: no yes within its answer bound, no first step within its start bound, or no
+ *  new high within its quiet bound. An unwhispered need never lapses, and a need holding its items is not ended by the clock. */
+export function clockLapsed(need: Need, now: number): boolean {
+  if (need.taker === null) return need.postedAt !== null && now - need.postedAt > need.bounds.answerMs;
+  if (need.startedAt === null) return need.takenAt !== null && now - need.takenAt > need.bounds.startMs;
+  if (need.holding || need.progressAt === null) return false;
+  return now - need.progressAt > need.bounds.quietMs;
+}
+
+/**
+ * One step of the taker's errand: the first step starts the quiet clock; a carried count above the last high (`high`)
+ * restarts it. Holding pauses it: when a holding stops, the time held is not counted, so the clock resumes where it was
+ * (`progressAt` moves forward by the held time). Only a new high restarts it (spec D4).
+ */
+export function reachStep(need: Need, carried: number, holding: boolean, now: number): Need {
+  let next = need.startedAt === null ? { ...need, startedAt: now, progressAt: now } : need;
+  if (carried > next.high) next = { ...next, high: carried, progressAt: now };
+  if (holding && !next.holding) next = { ...next, heldSince: now };
+  if (!holding && next.holding && next.heldSince !== null && next.progressAt !== null) {
+    const resumed = next.progressAt + now - Math.max(next.heldSince, next.progressAt);
+    next = { ...next, progressAt: resumed, heldSince: null };
+  }
+  return { ...next, holding };
+}
+
+/** The count of `item` in a list of counts, 0 when it is not there. */
+export function countOf(list: readonly ItemCount[], item: string): number {
+  return list.find((entry) => entry.item === item)?.count ?? 0;
+}
+
+/** The list with `item` raised to `count` when that is higher than it was, never past the need's count for the item. */
+export function raiseCount(need: Need, list: readonly ItemCount[], item: string, count: number): ItemCount[] {
+  const wanted = need.items.find((entry) => entry.item === item);
+  if (wanted === undefined) return [...list];
+  const raised = Math.min(count, wanted.count);
+  if (raised <= countOf(list, item)) return [...list];
+  return [...list.filter((entry) => entry.item !== item), { item, count: raised }];
+}
+
+/** The total of the needed items given so far: per item the higher of the two sides' counts (spec D5), never past its count. */
+export function givenTotal(need: Need): number {
+  return need.items.reduce((sum, wanted) => sum + Math.max(countOf(need.taken, wanted.item), countOf(need.received, wanted.item)), 0);
+}
+
+/** Whether every needed item is covered by the higher of the two sides' counts. */
+export function covered(need: Need): boolean {
+  return need.items.every((wanted) => Math.max(countOf(need.taken, wanted.item), countOf(need.received, wanted.item)) >= wanted.count);
+}
+
+/** Whether any item has been given (by either side): a lapse after a part is not counted as a failure of the offer. */
+export function partGiven(need: Need): boolean {
+  return need.taken.some((entry) => entry.count > 0) || need.received.some((entry) => entry.count > 0);
+}

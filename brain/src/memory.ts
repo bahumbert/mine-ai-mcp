@@ -11,6 +11,7 @@ import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
 import { position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
+import { describeVillageNote, haulNoteSchema, helpNoteSchema, type HaulNote, type HelpNote } from "./village/notes.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -162,7 +163,11 @@ export type Memory =
   /** The house it calls home: the latest note wins (see {@link HomeRecord}). */
   | { readonly kind: "home"; readonly home: HomeRecord }
   /** A village move: the offer, the pending move and the refusal kept for the next talk (see memory-note.ts). */
-  | VillageMemory;
+  | VillageMemory
+  /** Per activity, who covered the bot's work of it: the newest note wins (see notes.ts). */
+  | HelpNote
+  /** What the bot hauls from its old base, and what it released there (see notes.ts). */
+  | HaulNote;
 
 export interface PastConversation {
   readonly id: string;
@@ -355,6 +360,8 @@ const memorySchema = z.discriminatedUnion("kind", [
     home: z.object({ name: z.string().min(1), door: position, facing, dimension: z.string().min(1), min: position, max: position, house: houseSchema, moved: z.literal(true).optional() }),
   }),
   villageMemorySchema,
+  helpNoteSchema,
+  haulNoteSchema,
   z.object({ kind: z.literal("pen"), pen: penSchema.nullable() }),
   z.object({ kind: z.literal("pens"), pens: z.array(penSchema) }),
 ]);
@@ -424,6 +431,7 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
     }
     case "pen": return memory.pen === null ? "I have no pen any more." : describePen(memory.pen);
     case "pens": return memory.pens.length === 0 ? "I have no pen any more." : memory.pens.map(describePen).join(" ");
+    case "help": case "haul": return describeVillageNote(memory);
   }
 }
 

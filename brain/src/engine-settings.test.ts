@@ -14,7 +14,7 @@ test("the fixed values are the ones every character ran on", () => {
       groupReplyJitterMs: [1_000, 4_000], openingDistance: 16, stayingDistance: 32, gistLines: 60,
     },
     relations: {
-      enabled: true, payBackMinutes: 10, startMinutes: 3, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3,
+      enabled: true, payBackMinutes: 10, startMinutes: 3, helpQuietMinutes: 15, handoffDistance: 4, offersForgetMinutes: 60, maxOpenTrades: 3,
       tradeReach: 32, seekReach: 64,
       obey: { halfAt: -4, spread: 4, moodMinutes: 5, rerollOnChange: 10 },
       score: {
@@ -50,6 +50,10 @@ test("the moved bounds still refuse and accept what they did", () => {
   assert.equal(ok({ conversation: { gistLines: 200 } }), true);
   assert.equal(ok({ relations: { payBackMinutes: 0 } }), false);
   assert.equal(ok({ relations: { payBackMinutes: 20 } }), true);
+  assert.equal(ok({ relations: { helpQuietMinutes: 0 } }), false);
+  assert.equal(ok({ relations: { helpQuietMinutes: 1 } }), true);
+  assert.equal(ok({ relations: { helpQuietMinutes: 60 } }), true);
+  assert.equal(ok({ relations: { helpQuietMinutes: 61 } }), false);
   assert.equal(ok({ relations: { enabled: false } }), true);
   assert.equal(ok({ relations: { score: { bands: { enemy: -10, dislike: -20 } } } }), false);
   assert.equal(ok({ relations: { score: { bands: { like: 70 } } } }), false);

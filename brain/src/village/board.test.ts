@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { LandCard } from "./card.ts";
 import { VillageBoard, type VillagePeer } from "./board.ts";
+import type { Need, NeedDraft, NeedEnd } from "./need.ts";
+import { describeVillageNote, type NeedJournalEvent } from "./notes.ts";
+import type { Position } from "../runtime-client.ts";
 import type { VillageFacts, VillageOffer } from "./offer.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 
@@ -206,4 +209,561 @@ test("a name nobody has on the board ends nothing", () => {
   b.propose(posted);
   b.leave("Theo");
   assert.deepEqual(b.offerBetween("Finn", "Ayla"), posted);
+});
+
+// Needs (spec D4 bounds table): a need is posted, whispered, taken and ended by its bounds on the injected clock.
+const bounds = { answerMs: 2 * minute, startMs: 10 * minute, quietMs: 15 * minute };
+const needDraft = (overrides: Partial<NeedDraft> = {}): NeedDraft => ({
+  id: "need-1", poster: "Finn", items: [{ item: "spruce_log", count: 64 }], activity: "woodcutting", to: ["Ayla", "Theo"], bounds, ...overrides,
+});
+
+/** A board of needs on a manual fake clock, with the journal it writes. */
+function needBoard() {
+  const clock = createFakeClock({ mode: "manual", startMs: t0 });
+  const journal: NeedJournalEvent[] = [];
+  const b = new VillageBoard({ startMinutes: 3, now: () => clock.now(), log: () => {}, journal: (event) => journal.push(event) });
+  return { b, clock, journal };
+}
+
+/** A member on the board: it records the needs it is told to expect and the ends it hears of, and stands at `at`. */
+function member(at: Position | null = null) {
+  const ended: { id: string; why: NeedEnd }[] = [];
+  const expected: string[] = [];
+  const fake: VillagePeer & { ended: typeof ended; expected: string[] } = {
+    ended,
+    expected,
+    needEnded: (need: Need, why: NeedEnd) => { ended.push({ id: need.id, why }); },
+    expect: (need: Need) => { expected.push(need.id); },
+    position: () => at,
+  };
+  return fake;
+}
+
+test("a posted need is open for its poster and activity; a second need of that activity is refused", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  assert.equal(b.postNeed(needDraft()), true);
+  assert.equal(b.openNeed("finn", "woodcutting")?.id, "need-1", "the poster's name matches in any case");
+  assert.equal(b.postNeed(needDraft({ id: "need-2" })), false, "a second need of the same activity is refused");
+  assert.equal(b.postNeed(needDraft({ id: "need-3", activity: "mining" })), true, "another activity is posted");
+});
+
+test("a need nobody is whispered to does not lapse, however long it waits", async () => {
+  const { b, clock } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.postNeed(needDraft());
+  await clock.advance(60 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "nothing starts its answer clock but a whisper");
+  assert.deepEqual(finn.ended, []);
+});
+
+test("whispering starts the answer clock: open at requestAnswerMinutes, lapsed a millisecond later, and the poster is told", async () => {
+  const { b, clock } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  await clock.advance(2 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "exactly requestAnswerMinutes after the whisper: still open");
+  await clock.advance(1);
+  b.lapse(clock.now());
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "lapsed" }], "lapse() alone ends it and tells, before any read");
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "one millisecond later: lapsed");
+});
+
+test("a whisper refused for one member leaves the others, and only the members whispered are told to expect the need", () => {
+  const { b } = needBoard();
+  const finn = member();
+  const ayla = member();
+  const theo = member();
+  b.join("Finn", finn);
+  b.join("Ayla", ayla);
+  b.join("Theo", theo);
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Theo"]);
+  assert.deepEqual(b.openNeed("Finn", "woodcutting")?.to, ["Theo"]);
+  assert.deepEqual(theo.expected, ["need-1"]);
+  assert.deepEqual(ayla.expected, [], "Ayla's whisper was refused: it is not told to expect the need");
+});
+
+test("a whisper refused for every member ends the need failed, and the poster is told once", () => {
+  const { b } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ id: "need-2", activity: "mining" }));
+  b.whispered("need-2", []);
+  assert.equal(b.openNeed("Finn", "mining"), null);
+  assert.deepEqual(finn.ended, [{ id: "need-2", why: "failed" }]);
+});
+
+test("takeNeed is true once for a member in `to`: false for a second taker and for a name not in `to`", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  assert.equal(b.takeNeed("need-1", "Theo"), true);
+  assert.equal(b.takeNeed("need-1", "Ayla"), false, "a second taker");
+  b.postNeed(needDraft({ id: "need-2", activity: "mining", to: ["Ayla"] }));
+  b.whispered("need-2", ["Ayla"]);
+  assert.equal(b.takeNeed("need-2", "Theo"), false, "a name not in `to`");
+  assert.equal(b.takeNeed("need-2", "AYLA"), true, "names match in any case");
+});
+
+test("a taken need with no first step within startMs lapses; exactly startMs after the yes it is still open", async () => {
+  const { b, clock } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  await clock.advance(minute);
+  b.takeNeed("need-1", "Theo");
+  await clock.advance(10 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "exactly startMs after the yes: still open");
+  await clock.advance(1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "one millisecond later, with no first step: lapsed");
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "lapsed" }]);
+});
+
+test("after the first step, 15 quiet minutes lapse the need; exactly 15 minutes it is still open", async () => {
+  const { b, clock } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  await clock.advance(5 * minute);
+  b.progressNeed("need-1", 0, false);
+  await clock.advance(15 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "exactly 15 quiet minutes after the first step, 20 after the yes: still open");
+  await clock.advance(1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "one millisecond later: lapsed");
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "lapsed" }]);
+});
+
+test("a carried count equal to or below the last high does not restart the quiet clock", async () => {
+  for (const again of [4, 3]) {
+    const { b, clock } = needBoard();
+    b.join("Finn", member());
+    b.join("Ayla", member());
+    b.join("Theo", member());
+    b.postNeed(needDraft());
+    b.whispered("need-1", ["Ayla", "Theo"]);
+    b.takeNeed("need-1", "Theo");
+    b.progressNeed("need-1", 4, false);
+    await clock.advance(10 * minute);
+    b.progressNeed("need-1", again, false);
+    await clock.advance(5 * minute + 1);
+    assert.equal(b.openNeed("Finn", "woodcutting"), null, `a count of ${again} after a high of 4: 15 minutes and a millisecond after the last new high, lapsed`);
+  }
+});
+
+test("a new high of the carried count restarts the quiet clock: 15 minutes after it the need is still open", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.progressNeed("need-1", 4, false);
+  await clock.advance(10 * minute);
+  b.progressNeed("need-1", 5, false);
+  await clock.advance(15 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "15 minutes after the new high: still open");
+  await clock.advance(1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "a millisecond later: lapsed");
+});
+
+test("while holding (all carried, or a give running) the clock does not end the need, and the holding time does not count toward its 15 minutes", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.progressNeed("need-1", 1, false);
+  await clock.advance(10 * minute);
+  b.progressNeed("need-1", 1, true);
+  await clock.advance(10 * minute);
+  b.progressNeed("need-1", 1, true);
+  await clock.advance(20 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "holding: the clock does not end it");
+  assert.equal(b.heldBy("THEO"), 1, "the taker holds one need");
+  assert.equal(b.heldBy("Ayla"), 0, "another member holds none");
+  b.progressNeed("need-1", 1, false);
+  await clock.advance(5 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "10 quiet minutes before the hold and 5 after it: 15, still open");
+  await clock.advance(1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "a millisecond later: lapsed (the hold restarted nothing)");
+});
+
+test("a new high reached while holding gets no held time added: 15 quiet minutes from the release", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"] }));
+  b.whispered("need-1", ["Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.progressNeed("need-1", 1, true);
+  await clock.advance(10 * minute);
+  b.progressNeed("need-1", 2, true);
+  await clock.advance(10 * minute);
+  b.progressNeed("need-1", 2, false);
+  await clock.advance(15 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "exactly 15 minutes after the release: still open");
+  await clock.advance(1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "a millisecond later: lapsed");
+});
+
+test("the poster's receipt of what the taker gave is no new high: the two sides are not summed", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"] }));
+  b.whispered("need-1", ["Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.givenNeed("need-1", "taker", "spruce_log", 10);
+  await clock.advance(10 * minute);
+  b.givenNeed("need-1", "poster", "spruce_log", 10);
+  await clock.advance(5 * minute + 1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "15 minutes and a millisecond after the give: lapsed");
+});
+
+test("a poster's receipt counts as the taker's progress: 14 minutes after the first step, 10 received restarts the quiet clock", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.progressNeed("need-1", 1, false);
+  await clock.advance(14 * minute);
+  assert.equal(b.givenNeed("need-1", "poster", "spruce_log", 10), "open");
+  await clock.advance(2 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "16 minutes after the first step, but 2 after the receipt: still open");
+});
+
+test("the two sides' counts of an item are not added: a poster's 1 and a taker's 1 of 2 stone leave it short", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ items: [{ item: "stone", count: 2 }] }));
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  assert.equal(b.givenNeed("need-1", "poster", "stone", 1), "open");
+  assert.equal(b.givenNeed("need-1", "taker", "stone", 1), "open", "the higher of 1 and 1 stands: 1 of 2");
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1");
+  assert.equal(b.givenNeed("need-1", "taker", "stone", 1), "open", "a side's count is its running total: 1 reported twice is 1, not 2");
+  assert.equal(b.givenNeed("need-1", "taker", "stone", 2), "done");
+});
+
+test("a count above the need's count is capped, so the clock counts the capped count and a higher one restarts it", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ items: [{ item: "spruce_log", count: 4 }, { item: "stone", count: 2 }] }));
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  assert.equal(b.givenNeed("need-1", "taker", "spruce_log", 9), "open", "9 given of 4 needed: capped at 4");
+  await clock.advance(10 * minute);
+  b.progressNeed("need-1", 5, false);
+  await clock.advance(15 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "5 is a new high above the capped 4: 15 minutes after it, still open");
+  await clock.advance(1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "a millisecond later: lapsed");
+});
+
+test("a taker's given count that is a new high restarts the quiet clock", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  assert.equal(b.givenNeed("need-1", "taker", "spruce_log", 2), "open");
+  await clock.advance(10 * minute);
+  assert.equal(b.givenNeed("need-1", "taker", "spruce_log", 3), "open");
+  await clock.advance(15 * minute);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "15 minutes after the new high of 3: still open");
+  await clock.advance(1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "a millisecond later: lapsed");
+});
+
+test("only a raised count is a step: a report of 0 or a poster's receipt before the first step leaves the start bound", async () => {
+  for (const [side, count] of [["taker", 0], ["poster", 0], ["poster", 10]] as const) {
+    const { b, clock } = needBoard();
+    b.join("Finn", member());
+    b.join("Theo", member());
+    b.postNeed(needDraft({ to: ["Theo"] }));
+    b.whispered("need-1", ["Theo"]);
+    b.takeNeed("need-1", "Theo");
+    await clock.advance(minute);
+    assert.equal(b.givenNeed("need-1", side, "spruce_log", count), "open");
+    await clock.advance(9 * minute + 1);
+    assert.equal(b.openNeed("Finn", "woodcutting"), null, `a ${side} report of ${count}: no step, so startMs after the yes it has lapsed`);
+  }
+});
+
+test("after the first step, a report that raises no count does not restart the quiet clock", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"] }));
+  b.whispered("need-1", ["Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.givenNeed("need-1", "poster", "spruce_log", 10);
+  b.progressNeed("need-1", 1, false);
+  await clock.advance(10 * minute);
+  b.givenNeed("need-1", "taker", "spruce_log", 0);
+  await clock.advance(5 * minute + 1);
+  assert.equal(b.openNeed("Finn", "woodcutting"), null, "15 minutes and a millisecond after the first step: lapsed");
+});
+
+test("the taker's first give is the first step, also when the poster reported the receipt first: the quiet clock replaces the start bound", async () => {
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ to: ["Theo"] }));
+  b.whispered("need-1", ["Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.givenNeed("need-1", "poster", "spruce_log", 2);
+  b.givenNeed("need-1", "taker", "spruce_log", 2);
+  await clock.advance(10 * minute + 1);
+  assert.equal(b.openNeed("Finn", "woodcutting")?.id, "need-1", "past startMs after the yes: still open");
+});
+
+test("a taker that leaves ends its need at once, and rejoining does not restore it", () => {
+  const { b } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.leave("Theo");
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "lapsed" }], "over at once, before any later read");
+  b.join("Theo", member());
+  assert.equal(b.openNeed("Finn", "woodcutting"), null);
+  assert.equal(b.heldBy("Theo"), 0);
+});
+
+test("a poster that leaves ends its need at once: the taker is told", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  const theo = member();
+  b.join("Theo", theo);
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.leave("Finn");
+  assert.deepEqual(theo.ended, [{ id: "need-1", why: "lapsed" }]);
+});
+
+test("when every member in `to` declines, the need ends declined and the poster is told", () => {
+  const { b } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.declineNeed("need-1", "Ayla");
+  assert.deepEqual(b.openNeed("Finn", "woodcutting")?.to, ["Theo"]);
+  b.declineNeed("need-1", "Theo");
+  assert.equal(b.openNeed("Finn", "woodcutting"), null);
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "declined" }]);
+});
+
+test("givenNeed takes the higher side per item, never past the count: open until every item is covered, then delivered", () => {
+  const { b } = needBoard();
+  const finn = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft({ items: [{ item: "spruce_log", count: 4 }, { item: "stone", count: 2 }] }));
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  assert.equal(b.givenNeed("need-1", "taker", "spruce_log", 4), "open");
+  assert.equal(b.givenNeed("need-1", "poster", "stone", 1), "open", "stone is one of two");
+  assert.equal(b.givenNeed("need-1", "poster", "spruce_log", 9), "open", "the poster's 9 is capped at the 4 needed: stone is still short");
+  assert.equal(b.givenNeed("need-1", "taker", "stone", 2), "done", "the taker's 2 covers the stone");
+  assert.equal(b.openNeed("Finn", "woodcutting"), null);
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "delivered" }]);
+});
+
+test("a late no after the take changes nothing: the need stays Theo's, and nothing is journalled", () => {
+  const { b, journal } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  const before = journal.length;
+  b.declineNeed("need-1", "Ayla");
+  assert.equal(b.openNeed("Finn", "woodcutting")?.taker, "Theo");
+  assert.equal(journal.length, before);
+});
+
+test("after any end, the poster can post a need of the same activity again", async () => {
+  const ends: [string, (b: VillageBoard, clock: { advance(ms: number): Promise<void> }) => Promise<void>][] = [
+    ["delivered", async (b) => { b.takeNeed("need-1", "Theo"); b.givenNeed("need-1", "taker", "spruce_log", 64); }],
+    ["lapsed", async (b, clock) => { b.whispered("need-1", ["Ayla", "Theo"]); await clock.advance(2 * minute + 1); }],
+    ["declined", async (b) => { b.declineNeed("need-1", "Ayla"); b.declineNeed("need-1", "Theo"); }],
+    ["failed", async (b) => { b.whispered("need-1", []); }],
+    ["cancelled", async (b) => { b.endNeed("need-1", "cancelled"); }],
+  ];
+  for (const [why, end] of ends) {
+    const { b, clock } = needBoard();
+    b.join("Finn", member());
+    b.join("Ayla", member());
+    b.join("Theo", member());
+    b.postNeed(needDraft());
+    if (why !== "lapsed") b.whispered("need-1", why === "failed" ? [] : ["Ayla", "Theo"]);
+    await end(b, clock);
+    assert.equal(b.postNeed(needDraft({ id: "need-2" })), true, `after ${why}: a new need is posted`);
+  }
+});
+
+test("a need ends once: cancelling it tells the poster and the taker, and a second end tells nobody", () => {
+  const { b } = needBoard();
+  const finn = member();
+  const theo = member();
+  b.join("Finn", finn);
+  b.join("Ayla", member());
+  b.join("Theo", theo);
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.endNeed("need-1", "cancelled");
+  b.endNeed("need-1", "cancelled");
+  assert.deepEqual(finn.ended, [{ id: "need-1", why: "cancelled" }]);
+  assert.deepEqual(theo.ended, [{ id: "need-1", why: "cancelled" }]);
+  assert.equal(b.heldBy("Theo"), 0, "an ended need is no longer held");
+});
+
+test("endedLately is true for every end but a delivery, and for a lapse with no part given", async () => {
+  const ends: [string, (b: VillageBoard) => void][] = [
+    ["cancelled", (b) => b.endNeed("need-1", "cancelled")],
+    ["failed", (b) => b.whispered("need-1", [])],
+    ["declined", (b) => { b.declineNeed("need-1", "Ayla"); b.declineNeed("need-1", "Theo"); }],
+  ];
+  for (const [why, end] of ends) {
+    const { b } = needBoard();
+    b.join("Finn", member());
+    b.join("Ayla", member());
+    b.join("Theo", member());
+    b.postNeed(needDraft());
+    end(b);
+    assert.equal(b.endedLately("Finn", "woodcutting", 10 * minute), true, why);
+  }
+  const { b, clock } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  await clock.advance(2 * minute + 1);
+  b.lapse(clock.now());
+  assert.equal(b.endedLately("Finn", "woodcutting", 10 * minute), true, "lapsed, nothing given");
+});
+
+test("endedLately is false for a delivery, for a lapse after a part, and for an end outside the window", async () => {
+  const delivered = needBoard();
+  delivered.b.join("Finn", member());
+  delivered.b.join("Ayla", member());
+  delivered.b.join("Theo", member());
+  delivered.b.postNeed(needDraft({ items: [{ item: "spruce_log", count: 2 }] }));
+  delivered.b.takeNeed("need-1", "Theo");
+  delivered.b.givenNeed("need-1", "taker", "spruce_log", 2);
+  assert.equal(delivered.b.endedLately("Finn", "woodcutting", 10 * minute), false, "a delivery");
+
+  const part = needBoard();
+  part.b.join("Finn", member());
+  part.b.join("Ayla", member());
+  part.b.join("Theo", member());
+  part.b.postNeed(needDraft());
+  part.b.whispered("need-1", ["Ayla", "Theo"]);
+  part.b.takeNeed("need-1", "Theo");
+  part.b.givenNeed("need-1", "taker", "spruce_log", 10);
+  await part.clock.advance(15 * minute + 1);
+  part.b.lapse();
+  assert.equal(part.b.endedLately("Finn", "woodcutting", 10 * minute), false, "a lapse after 10 of 64 were given");
+
+  const window = needBoard();
+  window.b.join("Finn", member());
+  window.b.join("Ayla", member());
+  window.b.postNeed(needDraft());
+  window.b.endNeed("need-1", "cancelled");
+  await window.clock.advance(10 * minute);
+  assert.equal(window.b.endedLately("Finn", "woodcutting", 10 * minute), true, "exactly the window after the end: still lately");
+  await window.clock.advance(1);
+  assert.equal(window.b.endedLately("Finn", "woodcutting", 10 * minute), false, "a millisecond past the window: not lately");
+});
+
+test("the help note's sentence names each covered activity, and says so when none is covered yet", () => {
+  assert.equal(describeVillageNote({ kind: "help", covered: {} }), "No help covered my work yet.");
+  assert.equal(describeVillageNote({ kind: "help", covered: { woodcutting: "Ayla" } }), "Help covered my work: woodcutting by Ayla.");
+});
+
+test("positionOf gives a member's own position, and null for a name not on the board", () => {
+  const { b } = needBoard();
+  b.join("Ayla", member({ x: 3, y: 64, z: -7 }));
+  assert.deepEqual(b.positionOf("AYLA"), { x: 3, y: 64, z: -7 });
+  assert.equal(b.positionOf("Theo"), null);
+});
+
+test("needFor gives a member the open need it was asked to take, and nothing once a member took it", () => {
+  const { b } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  assert.equal(b.needFor("Ayla", "Finn")?.id, "need-1");
+  assert.equal(b.needFor("Mira", "Finn"), null, "a member not asked");
+  b.takeNeed("need-1", "Theo");
+  assert.equal(b.needFor("Ayla", "Finn"), null, "taken by Theo");
+});
+
+test("a need's post, take, decline and end are each journalled once, with the need's id", () => {
+  const { b, journal } = needBoard();
+  b.join("Finn", member());
+  b.join("Ayla", member());
+  b.join("Theo", member());
+  b.postNeed(needDraft());
+  b.whispered("need-1", ["Ayla", "Theo"]);
+  b.takeNeed("need-1", "Theo");
+  b.endNeed("need-1", "cancelled");
+  b.postNeed(needDraft({ id: "need-2", activity: "mining", to: ["Ayla"] }));
+  b.whispered("need-2", ["Ayla"]);
+  b.declineNeed("need-2", "Ayla");
+  assert.deepEqual(journal[0], { kind: "village", event: "need", id: "need-1", poster: "Finn", activity: "woodcutting", items: [{ item: "spruce_log", count: 64 }], to: ["Ayla", "Theo"] });
+  assert.deepEqual(journal[1], { kind: "village", event: "need_taken", id: "need-1", poster: "Finn", activity: "woodcutting", by: "Theo" });
+  assert.deepEqual(journal[2], { kind: "village", event: "need_over", id: "need-1", poster: "Finn", activity: "woodcutting", why: "cancelled" });
+  assert.deepEqual(journal[4], { kind: "village", event: "need_declined", id: "need-2", poster: "Finn", activity: "mining", by: "Ayla" });
+  assert.deepEqual(journal.map((event) => event.event), ["need", "need_taken", "need_over", "need", "need_declined", "need_over"]);
+  assert.deepEqual(journal.filter((event) => event.event === "need_over").map((event) => event.why), ["cancelled", "declined"]);
+  assert.deepEqual(journal.map((event) => event.id), ["need-1", "need-1", "need-1", "need-2", "need-2", "need-2"]);
 });

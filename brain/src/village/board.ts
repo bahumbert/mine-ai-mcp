@@ -1,14 +1,19 @@
-// The village board (collaboration S1, spec D4): the open moves between bots of this process, the land cards each bot told
-// the others, and the lapse of a move nobody answers. One board per brain process, beside the trade board; a restart loses
-// its open moves and its cards (the village rows and notes stay, spec D4 "restart").
+// The village board (collaboration S1 and S2b, spec D4): the open moves between bots of this process, the land cards each
+// bot told the others, the needs posted for items of an activity, and the lapse of a move or a need nobody answers. One
+// board per brain process, beside the trade board; a restart loses its open moves, its needs and its cards (the village
+// rows and notes stay, spec D4 "restart").
+import type { Activity } from "../activities.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
+import { clockLapsed, countOf, covered, givenTotal, partGiven, raiseCount, reachStep, type Need, type NeedDraft, type NeedEnd } from "./need.ts";
 import type { VillageOffer } from "./offer.ts";
+import type { NeedJournalEvent } from "./notes.ts";
 
 export type VillageOutcome = "accepted" | "refused" | "cancelled" | "lapsed";
 export type Proposed = "posted" | "answer_theirs" | "not_best_friend";
 
-/** A bot's handle on the board. Both calls are its own facts, never read from another bot's record. */
+/** A bot's handle on the board. Each call is its own fact, never read from another bot's record. */
 export interface VillagePeer {
   /** Its best-liked friend at the friend band (its own score), null when there is none. */
   bestFriend?(): string | null;
@@ -16,6 +21,12 @@ export interface VillagePeer {
   offerClosed?(offer: VillageOffer, outcome: VillageOutcome): void;
   /** The other side of an agreed move ended it (the offer is gone from the board by then). */
   moveEnded?(by: string): void;
+  /** The need ended: its poster and its taker are told, once. */
+  needEnded?(need: Need, why: NeedEnd): void;
+  /** A member whose whisper was not refused is asked to take the need. */
+  expect?(need: Need): void;
+  /** Where the bot stands now (null when it does not say). */
+  position?(): Position | null;
 }
 
 export interface VillageBoardOptions {
@@ -24,6 +35,8 @@ export interface VillageBoardOptions {
   /** Monotonic clock (`monotonicNow()` by default): durations only, never wall time. */
   readonly now?: () => number;
   readonly log: (line: string) => void;
+  /** Writes a need's journal line (kind `village`); none by default. */
+  readonly journal?: (event: NeedJournalEvent) => void;
 }
 
 const MINUTE_MS = 60_000;
@@ -32,14 +45,19 @@ export class VillageBoard {
   private readonly peers = new Map<string, VillagePeer>();
   private readonly offers = new Map<string, VillageOffer>();
   private readonly cards = new Map<string, LandCard>();
+  private readonly needs = new Map<string, Need>();
+  /** The latest end of each poster's need per activity: when, and whether it counts as lately ended (`endedLately`). */
+  private readonly ends = new Map<string, { at: number; lately: boolean }>();
   private readonly startMs: number;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
+  private readonly journal: (event: NeedJournalEvent) => void;
 
   constructor(options: VillageBoardOptions) {
     this.startMs = options.startMinutes * MINUTE_MS;
     this.now = options.now ?? monotonicNow;
     this.log = options.log;
+    this.journal = options.journal ?? (() => {});
   }
 
   /** A bot of this process joins the board with its peer handle. */
@@ -104,12 +122,16 @@ export class VillageBoard {
     }
   }
 
-  /** A bot leaves: each open move it is in ends (the other bot is told, as `end` does), and the board forgets its peer. */
+  /**
+   * A bot leaves: each open move it is in ends (the other bot is told, as `end` does), the board forgets its peer, and each
+   * need it posted or takes ends at once (spec D4: "taker or poster leaves the game: over at once").
+   */
   leave(name: string): void {
     for (const offer of [...this.offers.values()]) {
       if (same(offer.proposer, name) || same(offer.partner, name)) this.end(offer.id, name, "cancelled");
     }
     this.peers.delete(key(name));
+    this.lapse();
   }
 
   /** The owner's card, told to the reader: it is kept for that reader only. */
@@ -122,26 +144,185 @@ export class VillageBoard {
     return this.cards.get(cardKey(reader, owner)) ?? null;
   }
 
-  /** Removes each move unanswered for longer than `startMinutes` and tells both bots. */
-  private lapse(): void {
-    const t = this.now();
+  /**
+   * Ends what its clock ends at `now`: each move unanswered for longer than `startMinutes` (both bots are told), and each
+   * need past its bound, or whose poster or taker is no longer on the board (its peers are told). The relations poll of
+   * each character calls it, so a need ends with no step and no chat (spec D4 "Who reads the board").
+   */
+  lapse(now: number = this.now()): void {
     for (const offer of [...this.offers.values()]) {
-      if (t - offer.postedAt <= this.startMs) continue;
+      if (now - offer.postedAt <= this.startMs) continue;
       this.offers.delete(offer.id);
       this.notify([offer.proposer, offer.partner], offer, "lapsed");
+    }
+    for (const need of [...this.needs.values()]) {
+      const gone = !this.isLocal(need.poster) || (need.taker !== null && !this.isLocal(need.taker));
+      if (gone || clockLapsed(need, now)) this.endNeed(need.id, "lapsed", now);
+    }
+  }
+
+  /** Posts a need of its poster. Refused when the poster already has an open need of the same activity. Not whispered yet: its clock has not started. */
+  postNeed(draft: NeedDraft): boolean {
+    this.lapse();
+    if (this.openNeed(draft.poster, draft.activity) !== null) return false;
+    this.needs.set(draft.id, {
+      ...draft, postedAt: null, taker: null, takenAt: null, startedAt: null, progressAt: null, high: 0, taken: [], received: [], holding: false, heldSince: null,
+    });
+    this.journalNeed("need", draft, { items: draft.items, to: draft.to });
+    return true;
+  }
+
+  /** The open need of a poster for an activity, or null. */
+  openNeed(poster: string, activity: Activity): Need | null {
+    this.lapse();
+    for (const need of this.needs.values()) {
+      if (same(need.poster, poster) && need.activity === activity) return need;
+    }
+    return null;
+  }
+
+  /** The untaken need a member was asked to take by a poster, or null. */
+  needFor(reader: string, poster: string): Need | null {
+    this.lapse();
+    for (const need of this.needs.values()) {
+      if (need.taker === null && same(need.poster, poster) && need.to.some((name) => same(name, reader))) return need;
+    }
+    return null;
+  }
+
+  /**
+   * The whispers went out: `to` are the members whose whisper was not refused (the others leave the need). The answer
+   * clock starts now. With no member left, the need ends failed. Each member left is told to expect the need.
+   */
+  whispered(id: string, to: readonly string[]): void {
+    const now = this.now();
+    this.lapse(now);
+    const need = this.needs.get(id);
+    if (need === undefined || need.taker !== null) return;
+    const kept = need.to.filter((name) => to.some((other) => same(name, other)));
+    if (kept.length === 0) {
+      this.endNeed(id, "failed", now);
+      return;
+    }
+    const next: Need = { ...need, to: kept, postedAt: now };
+    this.needs.set(id, next);
+    for (const name of kept) this.telling(name, "expecting need", (peer) => peer.expect?.(next));
+  }
+
+  /** A member of the need's `to` says yes: it is the taker, and the first-step clock starts. True once; false for a second taker and for a name not in `to`. */
+  takeNeed(id: string, by: string): boolean {
+    const now = this.now();
+    this.lapse(now);
+    const need = this.needs.get(id);
+    if (need === undefined || need.taker !== null || !need.to.some((name) => same(name, by))) return false;
+    this.needs.set(id, { ...need, taker: by, takenAt: now });
+    this.journalNeed("need_taken", need, { by });
+    return true;
+  }
+
+  /** A member of the need's `to` says no, before it is taken: when none is left, the need ends declined. */
+  declineNeed(id: string, by: string): void {
+    const now = this.now();
+    this.lapse(now);
+    const need = this.needs.get(id);
+    if (need === undefined || need.taker !== null || !need.to.some((name) => same(name, by))) return;
+    this.journalNeed("need_declined", need, { by });
+    const to = need.to.filter((name) => !same(name, by));
+    if (to.length === 0) this.endNeed(id, "declined", now);
+    else this.needs.set(id, { ...need, to });
+  }
+
+  /** The taker's step: `carried` is how many of the needed items it carries or has given, `holding` whether it holds them now. */
+  progressNeed(id: string, carried: number, holding: boolean): void {
+    const now = this.now();
+    this.lapse(now);
+    const need = this.needs.get(id);
+    if (need === undefined || need.taker === null) return;
+    this.needs.set(id, reachStep(need, carried, holding, now));
+  }
+
+  /**
+   * One side reports an item given: `count` is that side's running total of `item` for this need (`taker`: the taker gave
+   * it; `poster`: the poster received it). Per item the higher of the two sides' counts stands, never past the need's
+   * count. Once a taker is in, only a report that raises that side's count is a step: the taker's can be the errand's first
+   * step, the poster's receipt counts from the first step on, and a new high of the total restarts the quiet clock. Returns
+   * "done" when this report covers every item and the need ends delivered; "open" otherwise, and when the need is already over.
+   */
+  givenNeed(id: string, side: "taker" | "poster", item: string, count: number): "open" | "done" {
+    const now = this.now();
+    this.lapse(now);
+    const need = this.needs.get(id);
+    if (need === undefined || !need.items.some((wanted) => wanted.item === item)) return "open";
+    const reported = side === "taker"
+      ? { ...need, taken: raiseCount(need, need.taken, item, count) }
+      : { ...need, received: raiseCount(need, need.received, item, count) };
+    if (covered(reported)) {
+      this.endNeed(id, "delivered", now);
+      return "done";
+    }
+    const raised = countOf(side === "taker" ? reported.taken : reported.received, item) > countOf(side === "taker" ? need.taken : need.received, item);
+    const isStep = raised && need.taker !== null && (side === "taker" || need.startedAt !== null);
+    this.needs.set(id, isStep ? reachStep(reported, givenTotal(reported), reported.holding, now) : reported);
+    return "open";
+  }
+
+  /** Ends a need: the poster and the taker are told once, the poster's activity records it (`endedLately`), and the journal writes it. */
+  endNeed(id: string, why: NeedEnd, at: number = this.now()): void {
+    const need = this.needs.get(id);
+    if (need === undefined) return;
+    this.needs.delete(id);
+    this.ends.set(endKey(need.poster, need.activity), { at, lately: why !== "delivered" && !(why === "lapsed" && partGiven(need)) });
+    this.journalNeed("need_over", need, { why });
+    const names = need.taker === null || same(need.taker, need.poster) ? [need.poster] : [need.poster, need.taker];
+    for (const name of names) this.telling(name, "telling of an ended need", (peer) => peer.needEnded?.(need, why));
+  }
+
+  /** How many open needs a member holds as taker. */
+  heldBy(name: string): number {
+    this.lapse();
+    let held = 0;
+    for (const need of this.needs.values()) {
+      if (need.taker !== null && same(need.taker, name)) held += 1;
+    }
+    return held;
+  }
+
+  /** Whether a poster's latest need for the activity ended, not delivered, within `withinMs` (no part given for a lapse). */
+  endedLately(poster: string, activity: Activity, withinMs: number): boolean {
+    this.lapse();
+    const end = this.ends.get(endKey(poster, activity));
+    return end !== undefined && end.lately && this.now() - end.at <= withinMs;
+  }
+
+  /** The position a member gave the board, or null when it is not on the board or does not say. */
+  positionOf(name: string): Position | null {
+    return this.peers.get(key(name))?.position?.() ?? null;
+  }
+
+  private journalNeed(event: NeedJournalEvent["event"], need: NeedDraft, detail: NeedJournalDetail = {}): void {
+    this.journal({ kind: "village", event, id: need.id, poster: need.poster, activity: need.activity, ...detail });
+  }
+
+  /** Runs one peer's call; a call that throws is logged, never left to end the board's work. */
+  private telling(name: string, what: string, action: (peer: VillagePeer) => void): void {
+    const peer = this.peers.get(key(name));
+    if (peer === undefined) return;
+    try {
+      action(peer);
+    } catch (error) {
+      this.log(`village: ${what} for ${name} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
   private notify(names: readonly string[], offer: VillageOffer, outcome: VillageOutcome): void {
     for (const name of names) {
-      try {
-        this.peers.get(key(name))?.offerClosed?.(offer, outcome);
-      } catch (error) {
-        this.log(`village: telling ${name} that ${offer.id} ${outcome} failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      this.telling(name, `telling that ${offer.id} ${outcome}`, (peer) => peer.offerClosed?.(offer, outcome));
     }
   }
 }
+
+/** The extra fields of a need's journal line: the items and whom it is asked of (`need`), the member and the end. */
+type NeedJournalDetail = Pick<NeedJournalEvent, "by" | "why" | "items" | "to">;
 
 /** Minecraft names are case-insensitive, and the board matches them the way the trade board does: one key per name. */
 function key(name: string): string {
@@ -150,6 +331,10 @@ function key(name: string): string {
 
 function same(a: string, b: string): boolean {
   return key(a) === key(b);
+}
+
+function endKey(poster: string, activity: Activity): string {
+  return `${key(poster)}\u0000${activity}`;
 }
 
 function cardKey(reader: string, owner: string): string {

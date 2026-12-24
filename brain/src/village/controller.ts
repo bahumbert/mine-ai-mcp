@@ -80,7 +80,7 @@ export class VillageController implements VillagePeer {
   private state: VillageNote = { pending: null, refusedBy: null };
   /** The players the last status listed (lower case), and where the bot stood then. */
   private online = new Set<string>();
-  private position: Position | null = null;
+  private lastPosition: Position | null = null;
   private dimension = FIRST_DIMENSION;
   /** The own farms and pens last told to the members. */
   private toldPlots = "";
@@ -142,7 +142,7 @@ export class VillageController implements VillagePeer {
     const theirs = this.knows.landOf(partner);
     const mine = this.knows.ownLand();
     const their = this.knows.homeOf(partner) ?? fallback;
-    const from = this.deps.memory.home?.door ?? this.position;
+    const from = this.deps.memory.home?.door ?? this.lastPosition;
     const blocks = their === null || from === null ? null : Math.round(Math.hypot(their.x - from.x, their.z - from.z));
     const side = (land: typeof theirs) => ({ home: land.home, plots: land.farms + land.pens });
     const mover = !proposed ? defaultMover(side(mine), side(theirs)) : defaultMover(side(theirs), side(mine)) === "me" ? "them" : "me";
@@ -380,7 +380,7 @@ export class VillageController implements VillagePeer {
 
   private see(snapshot: BotSnapshot): void {
     this.online = new Set(snapshot.players.map((player) => player.username.toLowerCase()));
-    this.position = snapshot.position;
+    this.lastPosition = snapshot.position;
     this.dimension = snapshot.dimension;
   }
 
