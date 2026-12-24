@@ -420,9 +420,12 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // tokens, from 10411 to 10449 (a scan in steps of 1 from 10000 to 11000: red up to 10448, green from 10449); the budget is the edge, 10449.
 // The farm usage line's "on an objective of your own" (plan 2026-12-22-live-test-faults Task 3) is 30 characters longer and moved
 // the edge up 9 tokens, from 10449 to 10458 (a scan in steps of 1 from 10400 to 10500, 2026-12-23); the budget is the edge, 10458.
-const DEATH_TRIP_FACTS_EDGE = 10458;
+// The offer label's repeat part (plan 2026-12-23-trips-and-hunts T1, spec D1) in the worst respawn (two deaths at the pile, 999 items
+// lost, the trips at their cap of 8) moved the edge up 115 tokens, from 10458 to 10573 (a scan in steps of 1 from 10000 to 12500,
+// 2026-12-23: red up to 10572, green from 10573); the budget is the edge, 10573.
+const DEATH_TRIP_FACTS_EDGE = 10573;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10458);
+  assert.equal(PROMPT_BUDGET.work, 10573);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };

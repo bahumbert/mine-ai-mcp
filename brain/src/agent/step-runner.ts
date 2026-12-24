@@ -208,7 +208,7 @@ export class StepRunner {
       }
     } catch (error) {
       // A body the supervisor keeps down is no failed step: nothing is recorded or remembered; the work loop waits.
-      if (error instanceof BodyDown) throw error;
+      if (error instanceof BodyDown) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw error; }
       result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };
     } finally {
       delete running.requestShelterExit;
@@ -223,7 +223,7 @@ export class StepRunner {
     sealed = true;
     // The body was stopped during the step: it is no failed step and nothing is recorded; the work loop waits for the host.
     const stopped = options.runtime.bodyStopped();
-    if (stopped !== null) throw stopped;
+    if (stopped !== null) { if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTripSpan(); throw stopped; }
     // The end of a pile trip is kept now, where the death is joined: no wait for the step's record (`FailedSteps.endPileTrip`).
     if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();

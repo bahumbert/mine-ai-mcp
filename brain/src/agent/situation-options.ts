@@ -13,7 +13,7 @@ import { distanceBetween } from "../skills/positions.ts";
 import { placeText } from "#src/world/place-text.js";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
-import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pileOfferLabel, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
 import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 import { animalMobs, freeAnimals, waterClause } from "../animals-nearby.ts";
@@ -96,6 +96,8 @@ export interface SituationViewInput {
   readonly chosen?: string;
   /** Whether a trip to this pile was already tried from here with the same things carried (`FailedSteps.pileTried`); absent: never. */
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  /** How the bot's last pile trips went (`FailedSteps.tripOutcomes`), named in the go-back offer's label; absent: none went. */
+  readonly tripOutcomes?: { readonly trips: number; readonly died: number };
   /** A hungry question's food sources as last read, nearest first; absent or empty: the menu names none. */
   readonly foods?: readonly FoodSource[];
 }
@@ -348,7 +350,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
     if (input.pileTried?.(found.pile, snapshot) === true) {
       const deaths = pileDeathsClause(found.pile, snapshot);
       hide(RECOVER_FORM, "go back for your things", `already tried from here with the same things; it is offered again when where you stand or what you carry changes${deaths === null ? "" : `; ${deaths}`}`);
-    } else result.push({ label: "go back for your things", form: RECOVER_FORM });
+    } else result.push({ label: pileOfferLabel(found.pile, snapshot, input.tripOutcomes ?? { trips: 0, died: 0 }), form: RECOVER_FORM });
   } else if (found !== null && found.pile === null) {
     hide(RECOVER_FORM, "go back for your things", nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
   }

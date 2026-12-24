@@ -54,6 +54,7 @@ interface Input {
   readonly bedShelter?: boolean;
   readonly chosen?: string;
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  readonly tripOutcomes?: { readonly trips: number; readonly died: number };
   readonly recovering?: boolean;
 }
 function view(input: Input = {}) {
@@ -69,6 +70,7 @@ function view(input: Input = {}) {
     ...(input.bedShelter === undefined ? {} : { bedShelter: input.bedShelter }),
     ...(input.chosen === undefined ? {} : { chosen: input.chosen }),
     ...(input.pileTried === undefined ? {} : { pileTried: input.pileTried }),
+    ...(input.tripOutcomes === undefined ? {} : { tripOutcomes: input.tripOutcomes }),
     ...(input.recovering === undefined ? {} : { recovering: input.recovering }),
   });
 }
@@ -484,6 +486,29 @@ test("an earlier pile is offered at 800 blocks from the bot and not at 801", () 
     assert.equal(hasOption(v, "go back for your things"), offered, `pile at ${x}`);
     assert.equal(v.hidden.includes("go back for your things: you lost nothing"), !offered, `hidden at ${x}`);
   }
+});
+
+// Spec D1: the offer says how the last trips and the deaths at the pile ended (pileOfferLabel, death-danger.ts).
+const BREAD_PILE = [{ item: "bread", count: 18 }];
+const TRIP_LABEL = "go back for your things";
+test("go back says how the recent trips for lost things ended when the bot died on them", () => {
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: BREAD_PILE, worldTicksAgo: 14400 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost] }), tripOutcomes: { trips: 4, died: 3 } });
+  assert.ok(hasOption(v, `${TRIP_LABEL} (you lost 18 items there 12 game min ago, you died during or within 10 min after 3 of your 4 trips for lost things in the last 30 min, you carry nothing)`));
+});
+
+test("go back stays the bare label for one death and no trip that killed the bot", () => {
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: BREAD_PILE, worldTicksAgo: 14400 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost] }), tripOutcomes: { trips: 1, died: 0 } });
+  assert.ok(hasOption(v, TRIP_LABEL), "the label is exactly go back for your things");
+});
+
+test("go back on an iron gear pile still offers recover_items, with the count of its two kinds", () => {
+  const gear = [{ item: "iron_sword", count: 1 }, { item: "iron_chestplate", count: 1 }];
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: gear, worldTicksAgo: 14400 });
+  const again = death({ position: { x: 110, y: 64, z: 0 }, worldTicksAgo: 6000 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost, again] }) });
+  assert.equal(option(v, `${TRIP_LABEL} (you lost 2 items there 12 game min ago, you died 2 times within 16 blocks of it in the last 20 game min, you carry nothing)`)?.form, '{"skill":"recover_items"}');
 });
 
 test("respawn facts show the six largest lost kinds and omit unknown game age", () => {

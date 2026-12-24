@@ -219,6 +219,29 @@ for (const [name, ended, offered] of [["a trip still running, no death since its
   } finally { await h.stop(); }
 });
 
+// Spec D1: the offer names a death that followed a trip for lost things, counted from the trip's own span (its start to 10 min after its end).
+test("the respawn offer names a death 3 min after a trip for lost things ended, from the trip's own records", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  h.action.reply(HOME, CARRY);
+  try {
+    await h.start();
+    h.runtime.die("Zombie");
+    const trips = h.agent["failedSteps"];
+    trips.beginPileTrip(h.runtime.snapshot);
+    trips.endPileTrip({ status: "done", detail: "recovered stone +4; observed 1, collected 1" }, false);
+    // Wall time only: the trip's window is monotonic and the death is compared with wall stamps (`stepWallClock`, fake-clock.ts).
+    clock.stepWallClock(3 * 60_000);
+    // The runtime lists every death in `recentDeaths` with its wall time (`src/bot-data/last-death.ts`); the fake's `die` does neither.
+    const second = { dimension: "overworld", position: h.runtime.snapshot.position, observedAt: new Date(Date.now()).toISOString(), minutesAgo: 0, cause: "Zombie", worldTicksAgo: null, carried: null };
+    h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: second, recentDeaths: [second] };
+    await h.sample({});
+    await reaches(clock, () => h.action.requests.length >= 1);
+    assert.match(h.action.requests.at(-1)?.at(-1)?.content ?? "", /you died during or within 10 min after 1 of your 1 trip for lost things in the last 30 min/u);
+  } finally { await h.stop(); }
+});
+
 // Set 58 (T8 point 3): the respawn answer `go back for your things` while the trip runs keeps the running step (neither stopped nor begun again).
 test("a respawn answer that picks go back while its trip runs keeps the running step: not stopped, no second pick", async () => {
   const clock = createFakeClock({ mode: "mocked" });

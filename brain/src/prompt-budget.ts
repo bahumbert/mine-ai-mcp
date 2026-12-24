@@ -64,7 +64,10 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The merge of main (10264) into level 6 (9378 = 9216 + 162 of level-6 text): both sides' work texts are in one prompt: the death-trip facts line is red at every budget from 9000 to 10410 and green from 10411 (estimate 10411) to 11000 (a scan in steps of 1, 2026-12-23); 10411 is the smallest budget that keeps it whole (the sum of the two sides' raises, 10264 + 162 = 10426, was 15 over).
   // The health line of the shelter (plan 2026-12-23-r62-fixes T3, spec D3: the dig_shelter usage and fact texts name the closed cell and the food clause): the death-trip facts line is red at every budget from 10000 to 10448 and green from 10449 (estimate 10449) to 11000 (a scan in steps of 1, 2026-12-23); raise 10411 -> 10449, the smallest budget that keeps it whole (38 over the old edge).
   // The farm usage line's "on an objective of your own" (plan 2026-12-22-live-test-faults Task 3, 30 characters): the death-trip facts line is red at every budget from 10400 to 10457 and green from 10458 (estimate 10458) to 10500 (a scan in steps of 1, 2026-12-23); raise 10449 -> 10458, the smallest budget that keeps it whole (9 over the old edge, as measured).
-  work: 10458,
+  // The offer label's repeat part (plan 2026-12-23-trips-and-hunts T1, spec D1; the worst respawn of prompt-fixtures `situationWorst`:
+  // two deaths at the pile, 999 items lost, the trips at 8 of 8), with that farm line: the death-trip facts line is red at every budget
+  // from 10000 to 10572 and green from 10573 (a scan in steps of 1 to 12500, 2026-12-23); raise 10458 -> 10573 (115 over the old edge).
+  work: 10573,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

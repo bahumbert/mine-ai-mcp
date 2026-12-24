@@ -30,6 +30,8 @@ export interface DecisionsHost {
   combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
   /** Whether a trip to this pile was tried from here with the same things carried (`FailedSteps.pileTried`): the respawn menu hides the offer then. */
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  /** How the bot's recent pile trips went (`FailedSteps.tripOutcomes`): the go-back offer's label names them; absent: none. */
+  readonly tripOutcomes?: (snapshot: BotSnapshot) => { readonly trips: number; readonly died: number };
 }
 
 export interface PendingDecision {

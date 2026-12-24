@@ -312,14 +312,14 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
     dimension: "overworld", position: { x: -300, y: 59, z: -13 }, observedAt: `2026-11-07T09:59:${String(index).padStart(2, "0")}Z`,
     minutesAgo: 1, worldTicksAgo: 2000 + index, carried: null, cause: null,
   })));
-  // No melee and no arrows: the weapon fact (spec D3) at its full length; the bow and shield ids keep their 30 characters.
-  const lastDeath: LastDeath = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: null, carried: null, place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species };
-  const snapshot: BotSnapshot = { ...crowded, recentDeaths, lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 } };
+  // No melee and no arrows: the weapon fact (spec D3) at its full length; the bow and shield ids keep their 30 characters. Two pile deaths in `recentDeaths` (16 blocks, the last 20 game min) make the offer label's repeat part (spec D1); the pile's loss and 8 of 8 trips make the longest label.
+  const lastDeath: LastDeath = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: 99_000, carried: [{ item: "dummy", count: 999 }], place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species };
+  const snapshot: BotSnapshot = { ...crowded, recentDeaths: [...recentDeaths, ...[[-640, 1000], [-650, 2000]].map(([x, worldTicksAgo]): LastDeath => ({ dimension: "overworld", position: { x: x!, y: 53, z: -27 }, observedAt: "2026-11-07T09:58:00Z", minutesAgo: 2, cause: null, worldTicksAgo: worldTicksAgo!, carried: null }))], lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 } };
   // The respawn cause is the real `deathCause` text (plan 2026-12-11-l5-death-trips T2 step 3), not a hand-written string.
   const info: SituationInfo = { kind: "respawn", cause: deathCause(lastDeath, snapshot, true, [home]), raisedAt: 0 };
   const view = situationView({
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,
-    deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance,
+    deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance, tripOutcomes: { trips: 8, died: 8 },
   });
   return { info, view, objective: order, running: "get_items", deciding: true };
 }

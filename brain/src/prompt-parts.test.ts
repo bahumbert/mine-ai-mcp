@@ -650,7 +650,10 @@ test("a withheld dig's reason is on the options line at both shrink levels, befo
 test("worst situation keeps all four options for the budget ledger", () => {
   const options = situationWorst().view.options;
   assert.equal(options[0]?.form, '{"done":"carry on"}');
-  assert.deepEqual(options.slice(1).map((o) => o.label), ["go home", "dig an emergency shelter here", "go back for your things"]);
+  assert.deepEqual(options.slice(1, 3).map((o) => o.label), ["go home", "dig an emergency shelter here"]);
+  // The go-back label is the longest one (its trip part is the worst case the budget is measured on, `prompt-budget.ts`).
+  assert.ok(options[3]?.label.startsWith("go back for your things (you lost 999 items there"), options[3]?.label);
+  assert.ok(options[3]?.label.includes("you died during or within 10 min after 8 of your 8 trips for lost things in the last 30 min"), options[3]?.label);
 });
 
 test("the worst respawn menu keeps the fight reflex option with its stance and fights", () => {
