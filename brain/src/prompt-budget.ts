@@ -72,7 +72,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The trust line of the persona in its new wording (plan 2026-12-23-relation-score-range-a2 Task 3: the stock rule in words, the friend band and the top
   // from the settings): the death-trip facts line is red at 10526 and green from 10527 (a scan in steps of 1 from 10011 to 11011, 2026-12-24); raise
   // 10511 -> 10527, the smallest budget that keeps it whole.
-  work: 10527,
+  // The Weigh line's boldness part names the five words or the scale (plan 2026-12-23-temperament-words Task 11, `weighBoldness`): the death-trip
+  // facts line is red at 10531 and green from 10532 (a scan in steps of 1 from 10527, 2026-12-24); raise 10527 -> 10532, the smallest budget that keeps it whole.
+  work: 10532,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

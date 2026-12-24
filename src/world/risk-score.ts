@@ -1,4 +1,4 @@
-/** A new word is one entry: its number (0 to 4, between the columns of the caution table) and its trait phrase (null: the default). The word is shown to the model as a fact and as a trait phrase (`brain` persona, `wordTraits`). */
+/** A new word is one entry: its number (0 to 4, a whole level: one of the columns of `CAUTION_ANCHORS`) and its trait phrase (null: the default). The word is shown to the model as a fact (the Weigh part) and as a trait phrase (`brain` persona, `boldnessPhrase`). */
 export const BOLDNESS_SETTING = {
   byDefault: "steady", min: 0, max: 4,
   words: {
@@ -16,6 +16,9 @@ export type BoldnessValue = Boldness | number;
 export const BOLDNESS = (Object.keys(BOLDNESS_SETTING.words) as Boldness[]).sort(
   (a, b) => BOLDNESS_SETTING.words[a].number - BOLDNESS_SETTING.words[b].number,
 );
+
+/** A list of words as a sentence reads it: "a, b or c" (the one joiner of the boldness texts). */
+export const wordsOr = (words: readonly string[]): string => `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
 
 export const OVERWORLD_CAVE_DANGER = 1;
 // ADR-030 (owner 2026-12-04): the night chance equals the cave chance.

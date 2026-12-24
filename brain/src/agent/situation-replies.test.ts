@@ -5,6 +5,7 @@ import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-
 import { describeStep, stepKey } from "../actions.ts";
 import { testPersona } from "../testing.ts";
 import { say } from "./agent-fixtures.test.ts";
+import { weighBoldness } from "./situation-options.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { newWork } from "./work.ts";
 
@@ -264,10 +265,10 @@ for (const requester of [null, "Bob"]) for (const nested of [false, true]) test(
     const whose = requester === null ? "your own goal" : "order from Bob";
     const { health, food } = h.runtime.snapshot;
     const vitals = [`health ${health}/20`, `food ${food}/20, no food carried`];
-    assert.ok(prompt.includes(`- Weigh: boldness cautious (cautious, steady or bold); gear: armour 0 points, bare hands; ${vitals.join("; ")}; ${whose}`));
+    assert.ok(prompt.includes(`- Weigh: ${weighBoldness("cautious")}; gear: armour 0 points, bare hands; ${vitals.join("; ")}; ${whose}`));
     const raised = h.situations().find((event) => event.event === "raised");
     assert.ok(raised);
-    assert.deepEqual(raised.weigh, ["boldness cautious (cautious, steady or bold)", "gear: armour 0 points, bare hands", ...vitals, whose]);
+    assert.deepEqual(raised.weigh, [weighBoldness("cautious"), "gear: armour 0 points, bare hands", ...vitals, whose]);
     assert.equal("hidden" in raised, false);
   } finally { await h.stop(); }
 });

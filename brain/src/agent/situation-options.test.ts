@@ -11,9 +11,9 @@ import type { Boldness } from "../persona.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FailedSteps } from "./failed-steps.ts";
-import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView, withoutShelter } from "./situation-options.ts";
+import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView, weighBoldness, withoutShelter } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
-import type { CautionDraw } from "../../../src/world/risk-score.ts";
+import type { BoldnessValue, CautionDraw } from "../../../src/world/risk-score.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
   ...snapshotWith([]),
@@ -44,7 +44,7 @@ interface Input {
   readonly objective?: Objective | null;
   readonly pushed?: boolean;
   readonly skills?: readonly SkillName[];
-  readonly boldness?: Boldness;
+  readonly boldness?: BoldnessValue;
   readonly ordinary?: Objective | null;
   readonly deaths?: { readonly total: number; readonly atNight: number };
   readonly night?: boolean;
@@ -579,8 +579,10 @@ test("a pushed situation: option 1 reads leave this event", () => {
   assert.deepEqual(v.options[0], { label: "leave this event", form: '{"done":"carry on"}' });
 });
 
-test("boldness is shown with its scale", () => {
-  assert.equal(view({ boldness: "cautious" }).weigh[0], "boldness cautious (cautious, steady or bold)");
+test("boldness is shown with its scale: a word with the five words, a number with the scale's two ends", () => {
+  assert.equal(view({ boldness: "steady" }).weigh[0], "boldness steady (timid, cautious, steady, bold or reckless)");
+  assert.equal(view({ boldness: 2.5 }).weigh[0], "boldness 2.5 on a scale from 0 (timid) to 4 (reckless)");
+  assert.ok(view({ boldness: 0 }).weigh[0]?.startsWith("boldness 0 on a scale"), "0 is a number, not no boldness");
 });
 
 test("boldness is the only difference", () => {
@@ -831,7 +833,7 @@ test("a hit states how many times the attacker hit in the window, in the facts a
 });
 
 test("night, respawn and low health keep no fact at the shrink floor and read as before", () => {
-  const weigh = ["boldness steady (cautious, steady or bold)", "gear: unknown", "health 6/20", "food 20/20, no food carried", "no work"];
+  const weigh = [weighBoldness("steady"), "gear: unknown", "health 6/20", "food 20/20, no food carried", "no work"];
   const carryOn = { label: "go back to your own goals", form: '{"done":"carry on"}' };
   const dig = { label: "dig an emergency shelter here", form: '{"skill":"dig_shelter"}' };
   const { armourPoints: _points, combat: _combat, armour: _armour, ...ungeared } = snapshot({ health: 6 });

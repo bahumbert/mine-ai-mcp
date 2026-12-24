@@ -26,6 +26,7 @@ test("the Traits line joins the boldness phrase, the words' phrases and the free
   assert.equal(traitLine(personaPrompt(testPersona({ boldness: "cautious", wordTraits: ["slow to trust"], traits: ["dry"] }))), "Traits: cautious about danger, slow to trust, dry.");
   const parsed = personaSchema.parse({ username: "Xena", stance: "companion", description: "d", voice: "v", boldness: "cautious" });
   assert.equal(traitLine(personaPrompt({ ...parsed, boldness: "bold" })), "Traits: bold in danger.", "a copied persona prints its own boldness word");
+  assert.equal(traitLine(personaPrompt(testPersona({ boldness: 2.5 }))), undefined, "a number boldness prints no boldness phrase");
 });
 
 test("the work prompt has no farm line while farming is not offered", () => {

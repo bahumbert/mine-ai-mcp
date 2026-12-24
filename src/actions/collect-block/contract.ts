@@ -7,13 +7,13 @@ import type { BlockColour } from "@aibengineering/minecraft-block-highlighter";
 import { actionOutputSchema, actionResultSchema, type ActionOutput } from "../action.js";
 import { asVec3, type Position3 } from "../../utils/index.js";
 import { isLiquid } from "../../world/block-classification.js";
-import { BOLDNESS, BOLDNESS_SETTING, CAUTION_CURVE_VERSION, type BoldnessValue } from "../../world/risk-score.js";
+import { BOLDNESS, BOLDNESS_SETTING, CAUTION_CURVE_VERSION, type BoldnessValue, wordsOr } from "../../world/risk-score.js";
 import { sealWallWords } from "../../navigation/processes/mining/sealed-group.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────────────────
 
 /** The boldness words from the table, for the MCP description: "timid, cautious, steady, bold or reckless". */
-const BOLDNESS_WORDS = `${BOLDNESS.slice(0, -1).join(", ")} or ${BOLDNESS[BOLDNESS.length - 1]}`;
+const BOLDNESS_WORDS = wordsOr(BOLDNESS);
 /** A word of the table or a number from its range (0 is a value). */
 const boldnessInput = z.union([z.enum(BOLDNESS), z.number().min(BOLDNESS_SETTING.min).max(BOLDNESS_SETTING.max)]);
 

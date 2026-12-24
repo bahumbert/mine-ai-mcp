@@ -5,6 +5,7 @@ import { getEventListeners } from "node:events";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { scriptedMind, testPersona } from "../testing.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
+import { weighBoldness } from "./situation-options.ts";
 import { ModelQueue } from "../model-queue.ts";
 import { LlmMind } from "../llm-mind.ts";
 import { ModelUnavailable } from "../chat-model.ts";
@@ -332,7 +333,7 @@ test("a skipped one-option night journals normal or low vitals, finishes work an
       assert.deepEqual(last?.offeredForms, ['{"done":"carry on"}']);
       assert.deepEqual(last?.caution, { curveVersion: "overworld-v1", danger: 1, factor: 1, chance: 0, draw: 0, playSafe: false, boldness: "bold", exposure: .24 });
       assert.deepEqual(last?.hidden, ["dig an emergency shelter here: chance 0, draw 0: off"]);
-      assert.deepEqual(last?.weigh, ["boldness bold (cautious, steady or bold)", "gear: armour 0 points, bare hands; risk with this gear 24% (100% = no gear)", low ? "health 8/20" : "health 20/20", low ? "food 5/20, you do not heal by yourself, you cannot sprint, no food carried" : "food 20/20, no food carried", "your own goal"]);
+      assert.deepEqual(last?.weigh, [weighBoldness("bold"), "gear: armour 0 points, bare hands; risk with this gear 24% (100% = no gear)", low ? "health 8/20" : "health 20/20", low ? "food 5/20, you do not heal by yourself, you cannot sprint, no food carried" : "food 20/20, no food carried", "your own goal"]);
       await reaches(clock, () => work.steps.some((step) => step.outcome === "done"));
       await h.sample({ clock: { timeOfDay: 2_000, phase: "day", minutesUntilChange: 10, sleeping: false }, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } });
       await h.night();

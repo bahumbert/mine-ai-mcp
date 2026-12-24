@@ -9,7 +9,7 @@ import { skillUsage } from "./actions.ts";
 import { STYLES } from "./building/styles.ts";
 import { chatSystemPrompt, describePreferences, workSystemPrompt } from "./llm-mind.ts";
 import { ENGINE_SETTINGS, WORD_SETTINGS } from "./engine-settings.ts";
-import { loadPersona, personaSchema, personaSkills, preferencesSchema, type Persona } from "./persona.ts";
+import { BOLDNESS, loadPersona, personaSchema, personaSkills, preferencesSchema, type Persona } from "./persona.ts";
 
 test("personaSkills leaves out farm only when it is not offered", () => {
   const persona = personaSchema.parse({ username: "Xena", stance: "companion", description: "d", voice: "v" });
@@ -300,7 +300,6 @@ test("temperament is bounded", () => {
   assert.equal(ok({ temperament: { defaultOpinion: -100, sensitivity: 3, forgiveness: 0 } }), true);
 });
 
-const BOLDNESS_VALUES = ["cautious", "steady", "bold"];
 const fixtureBase = { username: "Xena", stance: "companion", description: "d", voice: "v" };
 
 /** A temporary folder for fixture personas, removed when the test ends (the private catalog is never written). */
@@ -317,14 +316,21 @@ test("boldness defaults to steady", () => {
   assert.equal(personaSchema.parse(fixtureBase).boldness, "steady");
 });
 
-test("boldness takes cautious, steady or bold", () => {
-  for (const boldness of BOLDNESS_VALUES) {
+test("boldness takes one of its five words or a number from 0 to 4, kept as written", () => {
+  for (const boldness of [...BOLDNESS, 0, 2.5, 4]) {
     assert.equal(personaSchema.parse({ ...fixtureBase, boldness }).boldness, boldness);
   }
 });
 
+test("boldness refuses a number out of range or another word, and the refusal names the words and the range", () => {
+  for (const boldness of [5, -1, "brave"]) {
+    const result = personaSchema.safeParse({ ...fixtureBase, boldness });
+    assert.equal(result.success, false, String(boldness));
+    assert.ok(JSON.stringify(result.error?.issues).includes("boldness takes one of timid, cautious, steady, bold, reckless or a number from 0 to 4"), String(boldness));
+  }
+});
+
 test("the loader takes cautious and bold, and refuses another boldness", () => withFixtureFolder(async (folder) => {
-  assert.equal(personaSchema.safeParse({ ...fixtureBase, boldness: "steady" }).success, true, "a listed value is accepted");
   for (const boldness of ["cautious", "bold"]) {
     const path = join(folder, `${boldness}.json`);
     await writeFile(path, JSON.stringify({ ...fixtureBase, boldness }));
@@ -346,12 +352,12 @@ function catalogFiles(): string[] {
   return folders.flatMap((folder) => readdirSync(folder).filter((name) => name.endsWith(".json")).map((name) => join(folder, name)));
 }
 
-test("every persona file in the private catalog states its boldness itself, one of the three values", noPersonas, async () => {
+test("every persona file in the private catalog states its boldness itself, one of the five words", noPersonas, async () => {
   const files = catalogFiles();
   assert.ok(files.length > 0, "the catalog has files");
   for (const file of files) {
     assert.ok(Object.hasOwn(JSON.parse(readFileSync(file, "utf8")), "boldness"), file);
-    assert.ok(BOLDNESS_VALUES.includes((await loadPersona(file)).boldness), file);
+    assert.ok(BOLDNESS.includes((await loadPersona(file)).boldness as (typeof BOLDNESS)[number]), file);
   }
 });
 

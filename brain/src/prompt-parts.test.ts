@@ -14,7 +14,7 @@ import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRI
 import { chatP50, chatWorst, goalP50, goalWorst, hints, hitSituation, narrateWorst, orderCheckWorst, players, situationWorst, snapshotWith, stanceWorst, workHitWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { orderCheckParts } from "./order-end-check.ts";
 import { SKILL_NAMES } from "./actions.ts";
-import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
+import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, weighBoldness, withoutShelter } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { BotSnapshot, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { NearbyMob } from "./status-snapshot.ts";
@@ -200,7 +200,7 @@ test("the pen line follows the home alone: a home with no situation event offers
 
 test("the worst hit event fits the work budget with the room reserved; its event, kept facts, Weigh line and options stay whole", () => {
   // Measured at the join into phase5-poc (claude/join-pvp): the hit worst floor is 9450 estimated tokens against
-  // PROMPT_BUDGET.work 10264 then (the room since that join; 10527 since 2026-12-24, the floor not re-measured). At the floor the hit's facts are cut to the kept ones.
+  // PROMPT_BUDGET.work 10264 then (the room since that join; 10532 since 2026-12-24, the floor not re-measured). At the floor the hit's facts are cut to the kept ones.
   const input = workHitWorst();
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true);
   const fit = (tokens: number) => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4);
@@ -696,7 +696,7 @@ test("the situation part lists facts, weigh, then options in order", () => {
   assert.equal(text, [
     '- Event: Night has just fallen (day comes in 2.0 min). Running now: get_items for "gather the iron".',
     '- Facts: your home "Hillcrest" is 3 blocks away (door at 3 64 0)',
-    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal",
+    `- Weigh: ${weighBoldness("steady")}; gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal`,
     '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; go home: {"skill":"go_to","x":3,"y":64,"z":0}; sleep: {"skill":"sleep"}. Any other answer stops the running step at a safe place first.',
   ].join("\n"));
 });
@@ -733,7 +733,7 @@ test("level 1 drops the facts and keeps the weigh line and every form", () => {
   const situation = nightSituation();
   const text = situationEventPart(situation).render(1);
   assert.doesNotMatch(text, /- Facts: /u);
-  assert.ok(text.includes("\n- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal\n- What you can do now"));
+  assert.ok(text.includes(`\n- Weigh: ${weighBoldness("steady")}; gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal\n- What you can do now`));
   for (const option of situation.view.options) assert.ok(text.includes(`${option.label}: ${option.form}`), option.label);
   assert.deepEqual(shrunkLabels(nightSituation()), ["situation-event: facts line dropped"]);
 });
@@ -752,7 +752,7 @@ function bobHit(): NonNullable<WorkInput["situation"]> {
 test("a hit at level 1 keeps who hit, the hostiles beside and the relation line; the health and the fight go", () => {
   const event = '- Event: Bob hit you. Running now: get_items for "gather the iron".';
   const rest = [
-    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 17/20; food 20/20, no food carried; your own goal",
+    `- Weigh: ${weighBoldness("steady")}; gear: armour 0 points, bare hands; health 17/20; food 20/20, no food carried; your own goal`,
     '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; fight back: {"skill":"fight_player","player":"Bob"}. Any other answer stops the running step at a safe place first. You may add "say": one short chat line, spoken now.',
   ];
   const part = situationEventPart(bobHit());

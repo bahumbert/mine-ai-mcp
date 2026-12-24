@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES, type Activity } from "./activities.ts";
-import { BOLDNESS } from "../../src/world/risk-score.ts";
+import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
 import { ENGINE_SETTINGS, ENOUGH_FOOD_POINTS, WORD_SETTINGS, type EngineSettings, type WordSetting } from "./engine-settings.ts";
 import { STYLES } from "./building/styles.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
@@ -202,8 +202,8 @@ export const personaSchema = z.strictObject({
   stance: z.enum(STANCES).optional(),
   description: z.string().trim().min(1).max(1_000),
   traits: z.array(z.string().trim().min(1).max(40)).max(8).default([]),
-  /** How often it plays safe when a cave or the night is risky for its gear (timid 90 %, cautious 60 %, steady 30 %, bold 5 %, reckless 0 %, middling gear) and how far from home still counts as close at dusk (92, 107, 122, 137, 152 blocks). */
-  boldness: z.enum(BOLDNESS).default("steady"),
+  /** How often it plays safe when a cave or the night is risky for its gear (timid 90 %, cautious 60 %, steady 30 %, bold 5 %, reckless 0 %, middling gear; a number from 0 to 4 gives the chance of the level between them) and how far from home still counts as close at dusk (92, 107, 122, 137, 152 blocks). */
+  boldness: wordOrNumber("boldness", BOLDNESS_SETTING).default(BOLDNESS_SETTING.byDefault),
   /** Not documented since 2026-12-22 (the description says it); a file that carries it still reaches the prompt. */
   voice: z.string().trim().min(1).max(400).optional(),
   /** What it prefers and avoids doing; none: it feels the same about everything. */
