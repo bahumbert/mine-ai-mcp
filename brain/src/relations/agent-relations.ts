@@ -27,6 +27,7 @@ import { orderTaken, stockGiven, stockShare } from "./asking-cost.ts";
 import { carried, readBag, type Stacks } from "../gathering/stacks.ts";
 import { newRelation, scoredUpdate } from "./record.ts";
 import { drifted, hitCount, hitRow, isHit, killerOf, killRow, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
+import { isOpen } from "./trade.ts";
 import { reachOf } from "./trading.ts";
 import { MINUTE_MS, type ItemCount, type Relation, type RelationEvent, type TradeEvent } from "./types.ts";
 
@@ -136,8 +137,16 @@ export class AgentRelations {
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
     return {
       block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), tooFar, refusing].filter((part) => part !== "").join("\n"),
-      tradeOn: true, ...(refusing !== "" && { refusing: true, ...(this.tradeOpenWith(speaker) !== null && { tradeOpen: true }) }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(seenOfferId !== undefined && { seenOfferId }),
+      tradeOn: true, ...(this.swapOpenWith(speaker) && { swapOpen: true }), ...(refusing !== "" && { refusing: true, ...(this.tradeOpenWith(speaker) !== null && { tradeOpen: true }) }), requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(seenOfferId !== undefined && { seenOfferId }),
     };
+  }
+
+  /** Whether something of mine rides on a trade or board offer open with the speaker; a gift they owe me is none. */
+  private swapOpenWith(speaker: string): boolean {
+    const { board, persona } = this.deps;
+    return this.book.trades().some((t) => isOpen(t) && same(t.partner, speaker) && t.give.length > 0)
+      // An offer's sides are its proposer's: theirs asks of me in `get`, mine in `give`.
+      || (board?.offerFrom(speaker, persona.username)?.get.length ?? 0) > 0 || (board?.offerFrom(persona.username, speaker)?.give.length ?? 0) > 0;
   }
 
   /** Whether the speaker's orders are taken now: the stored roll while it holds, else a new one on the drifted score (the first impression for a stranger). */

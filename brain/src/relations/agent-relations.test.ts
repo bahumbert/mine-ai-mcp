@@ -674,6 +674,32 @@ mockedTest("the chat block keeps the id of the offer the speaker made me", (time
   assert.equal(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).seenOfferId, "Bruno-Ayla-1");
 });
 
+// Plan a7 Task 41: with something of mine riding on a trade, goods the speaker hands over are its payment, so no gift is asked about.
+mockedTest("the chat block marks a swap open with the speaker by a board offer that asks something of mine, either way", (timers) => {
+  const bread = [{ item: "bread", count: 1 }];
+  const open = (proposer: string, partner: string, give: typeof bread, get: typeof bread) => {
+    const board = new TradeBoard();
+    board.post({ id: `${proposer}-${partner}-1`, proposer, partner, give, get, first: "me", postedAt: 1 });
+    return relationsRating(timers, 0, [], { board }).relations.chatBlock("Bruno", [], around({ Bruno: 2 })).swapOpen;
+  };
+  assert.deepEqual(
+    [open("Bruno", "Ayla", [], bread), open("Ayla", "Bruno", bread, []), open("Bruno", "Ayla", bread, []), open("Ayla", "Bruno", [], bread)],
+    [true, true, undefined, undefined],
+  );
+});
+
+mockedTest("the chat block marks a swap open with the speaker by my own trades, a gift they owe me aside", async (timers) => {
+  const mark = async (give: { item: string; count: number }[], action: "propose" | "accept") => {
+    const h = relationsRating(timers, 0, []);
+    const before = h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).swapOpen;
+    await h.relations.trades.onDecision({ action, give, get: [{ item: "bread", count: 1 }], first: "them" }, "Bruno", around({ Bruno: 2 }));
+    assert.equal(h.relations.book.get("Bruno")?.trades.length, 1);
+    return [before, h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).swapOpen];
+  };
+  const dirt = [{ item: "dirt", count: 1 }];
+  assert.deepEqual([await mark(dirt, "accept"), await mark(dirt, "propose"), await mark([], "accept"), await mark([], "propose")], [[undefined, true], [undefined, true], [undefined, undefined], [undefined, undefined]]);
+});
+
 mockedTest("tradeOpenWith names my open trade, else a board offer either way, else null", async (timers) => {
   const board = new TradeBoard();
   const h = relationsRating(timers,0, [], { board });

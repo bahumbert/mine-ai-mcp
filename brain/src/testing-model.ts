@@ -94,7 +94,24 @@ export class ScriptedModel implements ChatModel {
     return this;
   }
 
+  /**
+   * The gift questions asked after a talk reply, told by their text and kept apart: `reply`, `requests`, `hold` and
+   * `unavailable` stay those of the other calls. Each is answered from {@link giftReply}, else "no gift".
+   */
+  readonly giftAsks: { readonly turns: readonly ChatTurn[]; readonly options: CompleteOptions | undefined }[] = [];
+  private readonly giftReplies: string[] = [];
+
+  /** Queue answers to the next gift questions, as objects (sent as JSON) or raw text. */
+  giftReply(...answers: (string | object)[]): this {
+    this.giftReplies.push(...answers.map((answer) => (typeof answer === "string" ? answer : JSON.stringify(answer))));
+    return this;
+  }
+
   async complete(turns: readonly ChatTurn[], _signal?: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
+    if (turns.at(-1)?.content.includes("\nBefore your answer goes out: ") === true) {
+      this.giftAsks.push({ turns: [...turns], options });
+      return { text: this.giftReplies.shift() ?? '{"gift":null}', ...NO_COUNTS };
+    }
     this.requests.push([...turns]);
     this.options.push(options);
     const hold = this.holds.shift();

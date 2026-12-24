@@ -2186,19 +2186,125 @@ test("no trade paragraph and no trade read when tradeOn is false", async () => {
   assert.match(chat.requests[1]?.[0]?.content ?? "", /"trade"/u);
 });
 
-// Plan a7 Task 40: said only in the system prompt, the gift rule lost to the thanks already in the talk.
-test("the gift rule is the very last line, after the language line, only when a trade is offered", async () => {
+// Plan a7 Task 41: every gift sentence in the chat prompt moved how other lines are read, so the message part is that of 4952394ac.
+test("the message part ends with the language line, with trading on, off or unwired", async () => {
   const { chat, mind } = scriptedMind();
-  chat.reply(TALK, TALK, TALK);
+  chat.reply({ ...TALK, trade: TRADE }, TALK, TALK);
   const line = JSON.stringify("Ayla, logs for bread?");
-  const language = `("say" is written in this message's language, the one you name in "language".)`;
+  const message = `New message: Steve says in chat, naming you: ${line}\n("say" is written in this message's language, the one you name in "language".)`;
   for (const input of [withRelations(true), withRelations(false), chatInput("Ayla, logs for bread?")]) await mind.chat(input, signal);
-  const [on, off, none] = chat.requests.map((request) => request[1]?.content ?? "");
-  assert.ok(on?.endsWith(`${line}\n${language}\n("trade": a gift offered to you is taken by "accept"; a thank-you alone leaves it.)`), on);
-  for (const without of [off, none]) {
-    assert.ok(without?.endsWith(`${line}\n${language}`), without);
-    assert.doesNotMatch(without ?? "", /gift offered to you/u);
-  }
+  for (const request of chat.requests) assert.ok(request[1]?.content.endsWith(`\n\n${message}`), request[1]?.content);
+  assert.equal(chat.requests.length, 3);
+});
+
+// Plan a7 Task 41: after a talk reply with no trade, one short call asks whether a gift was taken.
+const THANKS = { spoken_to: ["Ayla"], asks: "", language: "English", say: "Thanks!", route: "talk", request: "" };
+const GIFT = { gift: [{ item: "bread", count: 3 }] };
+const GIFT_TRADE = { action: "accept" as const, give: [], get: GIFT.gift, first: "them" as const };
+const GIFT_QUESTION = `You have answered Steve: "Thanks!"\nBefore your answer goes out: does Steve say in that message that they give you, Ayla, items of theirs for nothing, and do you take them? Telling you what they have, or where things are, gives you nothing. Answer with JSON only: {"gift": [{"item": "<item id>", "count": <number>}]} with what they hand you, or {"gift": null}.`;
+
+const offering = (over: Partial<ChatInput> = {}, relations: Partial<NonNullable<ChatInput["relations"]>> = {}): ChatInput => ({ ...chatInput("Ayla, 3 bread for you"), relations: { block: "", tradeOn: true, ...relations }, ...over });
+
+/** A mind over `chat` alone, with its call records and log lines. */
+function recordedMind(chat: ChatModel) {
+  const calls: ModelCall[] = [];
+  const logs: string[] = [];
+  const mind = new LlmMind({ chat, action: chat, planner: chat }, (call) => calls.push(call), undefined, (line) => logs.push(line));
+  return { mind, calls, logs };
+}
+
+test("a talk reply with no trade draws the gift question: the chat call's own text, one empty line, the question", async () => {
+  // A small window after the first reply would refit a second prompt shorter: the question repeats the text as sent.
+  const history = Array.from({ length: 30 }, (_, i) => ({ speaker: "Steve", text: `an old line number ${i} ${"about nothing ".repeat(6)}`, to: ["Ayla"], at: Date.now() }));
+  const chat = new ScriptedModel("chat").replyCounted({ promptTokens: null, contextTokens: 3_000 }, THANKS).giftReply(GIFT);
+  const { mind, calls, logs } = recordedMind(chat);
+  const decision = await mind.chat(offering({ history }), signal);
+  assert.deepEqual([decision.say, decision.trade, decision.tradeFromGiftQuestion], ["Thanks!", GIFT_TRADE, true]);
+  const [reply, question] = [chat.requests[0], chat.giftAsks[0]?.turns];
+  assert.deepEqual(question?.map((turn) => turn.role), ["system", "user"]);
+  assert.equal(question?.[0]?.content, reply?.[0]?.content);
+  assert.equal(question?.[1]?.content, `${reply?.[1]?.content}\n\n${GIFT_QUESTION}`);
+  assert.deepEqual([chat.options, chat.giftAsks.map((ask) => ask.options)], [[{ lane: "chat", priority: 0 }], [{ lane: "chat", priority: 0 }]]);
+  assert.deepEqual(calls.map((call) => [call.tier, call.event]), [["chat", undefined], ["chat", "gift-question"]]);
+  assert.equal(calls[1]?.result, "gift: 3 bread", "words, as the monitor shows them");
+  assert.deepEqual(logs, []);
+});
+
+for (const [what, reply, input, asked] of [
+  ["a talk for her with nothing open", THANKS, offering(), true],
+  ["her name in another case", { ...THANKS, spoken_to: ["ayla"] }, offering(), true],
+  ["a trade field that is no trade", { ...THANKS, trade: "none" }, offering(), true],
+  ["trading off", THANKS, offering({}, { tradeOn: false }), false],
+  ["no relations", THANKS, chatInput("Ayla, 3 bread for you"), false],
+  ["an order", { ...THANKS, route: "act", request: "dig" }, offering(), false],
+  ["a blank line", { ...THANKS, say: "  " }, offering(), false],
+  ["a reply with a trade", { ...THANKS, trade: TRADE }, offering(), false],
+  ["a line to everyone", { ...THANKS, spoken_to: ["everyone"], asks: "bread" }, offering(), false],
+  ["a reply naming nobody", { ...THANKS, spoken_to: [] }, offering(), false],
+  ["another agent speaking", THANKS, offering({ fromAgent: true }), false],
+  ["a swap open with the speaker", THANKS, offering({}, { swapOpen: true }), false],
+] as const) {
+  test(`the gift question is ${asked ? "asked" : "not asked"} for ${what}`, async () => {
+    const { chat, mind } = scriptedMind();
+    chat.reply(reply);
+    await mind.chat(input, signal);
+    assert.deepEqual([chat.requests.length, chat.giftAsks.length], [1, asked ? 1 : 0]);
+  });
+}
+
+const FOUR = [{ item: "bread", count: 1 }, { item: "dirt", count: 64 }, { item: "stick", count: 2 }, { item: "apple", count: 3 }];
+for (const [what, answer, get] of [
+  ["one entry of one", { gift: [{ item: "bread", count: 1 }] }, [{ item: "bread", count: 1 }]],
+  ["four entries, counts 1 and 64", { gift: FOUR }, FOUR],
+  ["five entries", { gift: [...FOUR, { item: "egg", count: 1 }] }, null],
+  ["a count of 0", { gift: [{ item: "bread", count: 0 }] }, null],
+  ["a count of 65", { gift: [{ item: "bread", count: 65 }] }, null],
+  ["null", { gift: null }, null],
+  ["an empty list", { gift: [] }, null],
+  ["no gift field", { say: "Yes." }, null],
+] as const) {
+  test(`the gift question's answer: ${what}`, async () => {
+    const chat = new ScriptedModel("chat").reply(THANKS).giftReply(answer);
+    const { mind, calls, logs } = recordedMind(chat);
+    const decision = await mind.chat(offering(), signal);
+    assert.deepEqual(decision.trade, get === null ? undefined : { ...GIFT_TRADE, get });
+    assert.equal(decision.say, "Thanks!");
+    assert.deepEqual([chat.requests.length, chat.giftAsks.length], [1, 1], "one question, no repair round");
+    assert.deepEqual(logs, []);
+    assert.equal(calls[1]?.result, get === null ? "no gift" : `gift: ${get.map((entry) => `${entry.count} ${entry.item}`).join(", ")}`);
+  });
+}
+
+test("a gift answer that is no JSON leaves the reply as it was, with no repair round and one log line", async () => {
+  const chat = new ScriptedModel("chat").reply(THANKS).giftReply("Yes, the bread.", GIFT);
+  const { mind, calls, logs } = recordedMind(chat);
+  const decision = await mind.chat(offering(), signal);
+  assert.deepEqual([decision.say, decision.route, decision.trade], ["Thanks!", "talk", undefined]);
+  assert.equal(chat.giftAsks.length, 1);
+  assert.equal(logs.length, 1, logs.join("\n"));
+  assert.match(logs[0] ?? "", /\[Ayla\] gift question failed, the reply stands: .*not JSON/u);
+  const record = calls[1];
+  assert.deepEqual([record?.event, record?.replies, record?.turns.map((turn) => turn.role), record?.rounds], ["gift-question", ["Yes, the bread."], ["system", "user"], undefined]);
+});
+
+/** A chat model that answers the first call with {@link THANKS} and leaves every later one to `later`. */
+function thenModel(later: () => Promise<ChatReply>): ChatModel {
+  let made = 0;
+  return { name: "chat", complete: async () => ((made += 1) === 1 ? { text: JSON.stringify(THANKS), promptTokens: null, contextTokens: null } : later()) };
+}
+
+test("a model that is away at the gift question leaves the reply as it was, with one log line", async () => {
+  const { mind, logs } = recordedMind(thenModel(async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: no answer"); }));
+  const decision = await mind.chat(offering(), signal);
+  assert.deepEqual([decision.say, decision.trade], ["Thanks!", undefined]);
+  assert.equal(logs.length, 1, logs.join("\n"));
+});
+
+test("an abort during the gift question ends the chat call, with no log line", async () => {
+  const stop = new AbortController();
+  const { mind, logs } = recordedMind(thenModel(async () => { stop.abort(); throw new DOMException("aborted", "AbortError"); }));
+  await assert.rejects(mind.chat(offering(), stop.signal), { name: "AbortError" });
+  assert.deepEqual(logs, []);
 });
 
 test("the gist returns the partners when relations are given", async () => {

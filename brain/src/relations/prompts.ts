@@ -50,6 +50,23 @@ export function parseTrade(raw: unknown): TradeDecision | null {
   return { action, give, get, first: first ?? "me" };
 }
 
+/**
+ * The question asked after a talk reply that carries no trade, as the chat prompt's last part. Its wording is measured
+ * (plan 2026-12-23-relation-score-range-a7 Task 41): keep it letter for letter.
+ */
+export function giftQuestion(speaker: string, say: string, self: string): string {
+  return `You have answered ${speaker}: ${JSON.stringify(say)}
+Before your answer goes out: does ${speaker} say in that message that they give you, ${self}, items of theirs for nothing, and do you take them? Telling you what they have, or where things are, gives you nothing. Answer with JSON only: {"gift": [{"item": "<item id>", "count": <number>}]} with what they hand you, or {"gift": null}.`;
+}
+
+const giftSchema = z.object({ gift: z.array(entry).min(1).max(MAX_SIDE_ENTRIES) });
+
+/** Reads the answer to {@link giftQuestion}: the gift as the trade that takes it; no gift, or one out of the trade field's bounds, is null. */
+export function parseGift(raw: unknown): TradeDecision | null {
+  const parsed = giftSchema.safeParse(raw);
+  return parsed.success ? { action: "accept", give: [], get: parsed.data.gift, first: "them" } : null;
+}
+
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
 const words = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : []);
 

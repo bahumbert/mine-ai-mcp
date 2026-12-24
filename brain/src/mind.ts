@@ -145,7 +145,7 @@ export interface ChatInput {
   /** For a line to everyone that asks nothing: true for the one bot that answers it (the nearest the speaker); absent: none does. */
   readonly claimEveryoneLine?: () => boolean;
   /** The relations block of the speaker and the other members, and whether the trade field is offered (spec 2026-10-19-relations-trading-design). */
-  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The roll turned the speaker's orders down: a reply that takes a new one on goes back once. */ readonly refusing?: true; /** Set with `refusing` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
+  readonly relations?: { readonly block: string; readonly tradeOn: boolean; /** The roll turned the speaker's orders down: a reply that takes a new one on goes back once. */ readonly refusing?: true; /** Set with `refusing` while a trade or offer is open with the speaker: the roll then decides only a request for an activity. */ readonly tradeOpen?: true; /** Something of mine rides on a trade or offer open with the speaker, or on the one just refused for this line: goods they hand over are its payment, so no gift is asked about. */ readonly swapOpen?: true; /** The numbered requests I made of the speaker and have no answer to. */ readonly requests?: readonly string[]; /** The id of the offer the speaker had on the board for me when the block was built: an accept closes only this one. */ readonly seenOfferId?: string };
 }
 
 /** The chat tier's trade decision on a line: propose, accept, decline or cancel a swap; sides are item ids with counts. */
@@ -185,6 +185,8 @@ export interface ChatDecision {
   readonly close?: boolean;
   /** A swap of items the line proposes, accepts, declines or cancels; only read when `ChatInput.relations.tradeOn`. */
   readonly trade?: TradeDecision;
+  /** `trade` came from the gift question asked after the reply, not from the reply: the checks refusing it drop it, with no send-back. */
+  readonly tradeFromGiftQuestion?: true;
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */

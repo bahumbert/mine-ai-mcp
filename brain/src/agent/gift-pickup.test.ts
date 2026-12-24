@@ -84,6 +84,17 @@ for (const after of [9_000, 90_000]) {
   }));
 }
 
+// Plan a7 Task 41: the reply only thanks; the gift question's answer agrees the gift.
+test("a player's gift line thanked for with no trade is agreed by the gift question and scored when the goods arrive", onClock(async (clock, t) => {
+  const s = scene(t);
+  s.chat.reply({ ...gift("cobblestone", 64), trade: undefined, spoken_to: ["Ayla"] }).giftReply({ gift: [{ item: "cobblestone", count: 64 }] });
+  await clock.settle(s.agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone")), 30_000);
+  await clockUntil(clock, () => s.trades().length === 1, 30_000);
+  s.toss("cobblestone", 64);
+  await clockUntil(clock, () => s.trades()[0]?.state === "done", 30_000);
+  assert.deepEqual([s.received(), s.scores(), s.chat.requests.length, s.chat.giftAsks.length], [[{ item: "cobblestone", count: 64 }], [["gift_received", 12]], 1, 1]);
+}));
+
 test("goods tossed while she is still answering the line are the gift", onClock(async (clock, t) => {
   const s = scene(t);
   const release = s.chat.hold();

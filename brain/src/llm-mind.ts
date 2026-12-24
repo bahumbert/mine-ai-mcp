@@ -1,16 +1,15 @@
 import { z } from "zod";
-import { describeStep, describeStepError, endOfWorkReply, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, describeStepError, endOfWorkReply, stepKey, stepSchema } from "./actions.ts";
 import { bareStepAnswer, splitNestedSay } from "./bare-step-answer.ts";
-import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { BOLDNESS_SETTING } from "../../src/world/risk-score.ts";
 import { styleOrDefault } from "./building/plan.ts";
-import { TEMPLATES } from "./building/templates.ts";
 import type { ChatModel } from "./chat-model.ts";
 import { placedRequest } from "./chat-place.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, replySay, withSay, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
+import { answeringOnce, asOneRound, giftWords, withGiftAsked } from "./relations/gift-question.ts";
 import { askFieldsInstructions, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -34,6 +33,7 @@ import { orderCheckParts, orderCheckSystemPrompt, readOrderCheck, type OrderChec
 import { goalReplySchema, gistReplySchema, narrateReplySchema, openingReplySchema } from "./mind-reply-schemas.ts";
 import { doneAfterPartSendBack, repeatSendBack } from "./work-send-backs.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
+import { offeredSkillLines, skillList } from "./work-skill-lines.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
 /** A disposition, not a rule: what the character does with a request stays its own call (Rule #0). */
@@ -65,7 +65,7 @@ const workReplySchema = z.object({ thought: z.string().default(""), step: z.unkn
 /** A {@link Mind} backed by chat models answering in JSON, one per tier. */
 export class LlmMind implements Mind {
   /** `onCall`: told about every model call (the brain log, read by the monitor). */
-  constructor(private readonly models: TierModels, private readonly onCall?: (call: ModelCall) => void, private readonly localizedChat?: LocalizedChat) {}
+  constructor(private readonly models: TierModels, private readonly onCall?: (call: ModelCall) => void, private readonly localizedChat?: LocalizedChat, private readonly log: (line: string) => void = console.warn) {}
 
   /** What each model has shown about its tokens and window: the budget of its next call is fitted to it. */
   private readonly calibration = new ModelCalibration();
@@ -96,16 +96,17 @@ export class LlmMind implements Mind {
    * token), sent as one text that every repair round repeats; the first reply teaches the calibration. The lane and the
    * order of the call come from its tier, and for the chat tier from the line (`tierCall`, `model-lanes.ts`).
    */
-  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string } = {}): Promise<T> {
-    const { line, badReplyFallback, event } = extras;
+  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extras: { readonly line?: LineFacts; readonly badReplyFallback?: T; readonly event?: string; /** Hears the user message as fitted. */ readonly fittedText?: (text: string) => void; /** No repair round; the result is recorded in these words. */ readonly oneReply?: (result: T) => string } = {}): Promise<T> {
+    const { line, badReplyFallback, event, fittedText, oneReply } = extras;
     const tokens = budgetFor(tier, this.calibration.window(model.name));
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], tokens, this.calibration.charsPerToken(model.name));
+    fittedText?.(fitted.text);
     const budget: PromptBudgetUse = { tokens, estimated: fitted.estimated, shrunk: fitted.shrunk, overBudget: fitted.overBudget };
     const condition = parts.find((part) => part.key === "condition")?.render(0);
     const learn = (promptTokens: number | null, contextTokens: number | null) => this.calibration.learn(model.name, system.length + fitted.text.length, promptTokens, contextTokens);
     // The lane and the order of this call go with every round of it (`model-ask.ts` knows none).
     const laned: ChatModel = { name: model.name, complete: (turns, stop) => model.complete(turns, stop, tierCall(tier, line)) };
-    return ask(laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...call, budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn, badReplyFallback });
+    return ask(oneReply ? answeringOnce(laned) : laned, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...(oneReply ? asOneRound(call, oneReply) : call), budget, ...(condition === undefined ? {} : { condition }), ...(event === undefined ? {} : { event }) }), learn, badReplyFallback });
   }
 
   async chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
@@ -137,7 +138,10 @@ export class LlmMind implements Mind {
     // (review 2026-10-19: the greeting the nearest bot claimed went unanswered by all after one send-back).
     let claimed: boolean | undefined;
     const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
-    return this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true), parts, signal, (json) => {
+    const system = chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true);
+    const line: LineFacts = { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" };
+    let sent = "";
+    const decision = await this.ask<ChatDecision>("chat", this.models.chat, system, parts, signal, (json) => {
       const reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
       // Not addressed and no conversation going on: hers only when read as spoken to everyone around, and not when the
@@ -182,7 +186,8 @@ export class LlmMind implements Mind {
       }
       if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
       return decision;
-    }, { line: { fromAgent: input.fromAgent === true, addressed: message.addressed || message.channel === "whisper" } });
+    }, { line, fittedText: (text) => { sent = text; } });
+    return withGiftAsked(input, decision, { sent, signal, log: this.log, ask: (asked, read) => this.ask("chat", this.models.chat, system, asked, signal, read, { line, event: "gift-question", oneReply: giftWords }) });
   }
 
   /** Send-back keys already used per objective: a repeat step's label, "done after part" (work-send-backs.ts), a notice. */
@@ -499,24 +504,6 @@ export function signLinesSystemPrompt(persona: Persona): string {
   return `${personaPrompt(persona)}\nReply with only a JSON object: {"lines": ["..."]}.`;
 }
 
-/** The skills the work prompt offers: the one filter behind its skill lines and behind the refusals that name a skill (plan 2026-12-19-animal-farm-pen-a4 f3). */
-function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): SkillName[] {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed"));
-}
-
-function skillLine(skill: SkillName, persona: Persona): string {
-  return skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, BUILT_IN_STANCES);
-}
-
-/** The usage line of each skill the work prompt offers, by skill name: a refused field that names one of them is told its line (`describeStepError`). */
-function offeredSkillLines(input: WorkInput): Map<string, string> {
-  return new Map(offeredSkills(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, offeredLines(input)).map((skill): [string, string] => [skill, skillLine(skill, input.persona)]));
-}
-
-function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): string {
-  return offeredSkills(persona, improveHouse, hasHome, farmOffered, lines).map((skill) => `- ${skillLine(skill, persona)}`).join("\n");
-}
-
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name `use_on`, `pen` or `breed`. */
 export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, lines: OfferedLines = {}): string {
   return `${personaPrompt(persona, false, false)}
@@ -588,7 +575,7 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("unread-lines", input.unreadLines === undefined || input.unreadLines <= 0 ? "" : unreadLinesNote(input.unreadLines, message.username)),
     fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
-    // 2026-10-07). The gift rule too, when a trade is offered: in the system prompt alone, a second gift got thanks only.
-    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)${input.relations?.tradeOn === true ? `\n("trade": a gift offered to you is taken by "accept"; a thank-you alone leaves it.)` : ""}` },
+    // 2026-10-07).
+    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },
   ];
 }
