@@ -2,12 +2,14 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import { PEN_SIZES, type PenPlan } from "../building/pen.ts";
 import { choosePenSite, isFlatSite, penPlanBeside, penSitesBox, penSpotsReadBox, supportsStay, type IsJudged } from "../building/pen-site.ts";
+import { levelBox } from "../building/terrain.ts";
 import { buildLevel } from "../land/build-level.ts";
 import { findPlot, type PlotWish } from "../land/places.ts";
 import type { Plot } from "../land/plots.ts";
 import { protectBuilt, protectPlot, releasePlot } from "../land/reserve.ts";
 import type { KnownPen } from "../memory.ts";
-import { areaKey, type BlockArea, type BotRuntime, type Position } from "../runtime-client.ts";
+import { claimsOver, claimsToKeepOff, describeClaimBlocker, ignoreClaimsClause, type Box } from "../protected-areas.ts";
+import { areaKey, type BlockArea, type BotRuntime, type Position, type SignClaimFact } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone, planLevelFor } from "./level-zone.ts";
 import { PEN_LABEL, PEN_REASON, cellText, fail, penPlotOf, penStep, penWords, regionOf } from "./pen-note.ts";
@@ -35,11 +37,36 @@ async function sizesThatFit(runtime: BotRuntime, spots: readonly Position[], lan
   return sizes.filter((size) => "plan" in choosePenSite(spots, land, size, area, isJudged));
 }
 
-/** The place of a new pen among the land's pen places (the wished one, or the first that takes a pen), reserving no pen plot. */
-export async function findPenSite(context: SkillContext, wish: PlotWish, size: number): Promise<PenSite | { readonly refused: string }> {
+/** The spots whose levelled ground meets no claim of another's sign, and the claims that met one (none when there are no claims). */
+function spotsClearOf(spots: readonly Position[], claims: readonly SignClaimFact[], size: number): { readonly spots: readonly Position[]; readonly met: readonly SignClaimFact[] } {
+  if (claims.length === 0) return { spots, met: [] };
+  const clear: Position[] = [];
+  const met = new Set<SignClaimFact>();
+  for (const spot of spots) {
+    const claimed = claimsOver(claims, levelledGround(spot, size));
+    if (claimed.length === 0) clear.push(spot);
+    for (const claim of claimed) met.add(claim);
+  }
+  return { spots: clear, met: [...met] };
+}
+
+/** The box a new pen's levelling works in at a spot: the ground a sign claim must not meet to keep the spot (spec 2026-12-24-small-homes D7a). */
+function levelledGround(spot: Position, size: number): Box {
+  const { zone, level } = buildLevel("pen", spot, size);
+  return levelBox(zone, level);
+}
+
+/**
+ * The place of a new pen among the land's pen places (the wished one, or the first that takes a pen), reserving no pen plot.
+ * Others' sign claims are kept off unless `ignoreClaims` (the step's `ignore_claims`, spec 2026-11-25-sign-claims D6).
+ */
+export async function findPenSite(context: SkillContext, wish: PlotWish, size: number, ignoreClaims?: boolean): Promise<PenSite | { readonly refused: string }> {
   const { runtime } = context;
   const isJudged: IsJudged = (spot) => context.landSurvey?.judged("pen", spot) === true;
-  const found = await findPlot(context, "pen", wish, async (spots, land) => {
+  const claims = claimsToKeepOff(context, ignoreClaims);
+  const found = await findPlot(context, "pen", wish, async (allSpots, land) => {
+    const { spots, met } = spotsClearOf(allSpots, claims, size);
+    if (spots.length === 0 && met.length > 0) return { refused: `the pen places here overlap ${met.map(describeClaimBlocker).join("; ")}${ignoreClaimsClause("build the pen")}`, groundUnjudged: true as const };
     const site = choosePenSite(spots, land, size, await readSpots(runtime, spots, land, size, isJudged), isJudged);
     if ("plan" in site) return { centre: site.middle };
     const fits = await sizesThatFit(runtime, spots, land, isJudged);

@@ -71,14 +71,14 @@ const COMPASS_WORDS = Object.keys(COMPASS_HEADINGS) as [keyof typeof COMPASS_HEA
 const MAX_EXPLORE_CHUNKS = 8;
 
 /** The fields of a `pen` step, the ones each form takes or refuses (`PEN_FORMS`). */
-type PenField = "size" | "animal" | "keep" | "beside" | "side";
+type PenField = "size" | "animal" | "keep" | "beside" | "side" | "ignore_claims";
 
 /**
  * What each `pen` form takes and needs (plan 2026-12-14-animal-farm-pen a6, herd e5, capture b6). One map: the schema's
  * refine accepts or refuses a step by it, and the refusal names the fields to remove or the field to add from it.
  */
 const PEN_FORMS: Record<"build" | "bring" | "cull" | "release", { required: readonly PenField[]; allowed: readonly PenField[]; takes: string; needs: string }> = {
-  build: { required: ["size"], allowed: ["size", "beside", "side", "animal"], takes: `size (${PEN_SIZES.min}-${PEN_SIZES.max}), beside, side, animal`, needs: `size (${PEN_SIZES.min}-${PEN_SIZES.max})` },
+  build: { required: ["size"], allowed: ["size", "beside", "side", "animal", "ignore_claims"], takes: `size (${PEN_SIZES.min}-${PEN_SIZES.max}), beside, side, animal`, needs: `size (${PEN_SIZES.min}-${PEN_SIZES.max})` },
   bring: { required: ["animal"], allowed: ["animal"], takes: "animal", needs: "animal" },
   cull: { required: ["animal"], allowed: ["animal", "keep"], takes: "animal, keep", needs: "animal" },
   release: { required: [], allowed: ["animal"], takes: "animal", needs: "" },
@@ -199,10 +199,10 @@ export const stepSchema = z.discriminatedUnion("skill", [
   // `build` asks a size (the fences it takes) and takes an `animal` (its kind's pen, plan 2026-12-21-several-pens Task 4a); `release` frees the pen of that kind, or the one for any kind with none named (plan 2026-12-14-animal-farm-pen a6).
   // `cull` kills the grown animals of one kind beyond `keep`, the model's own number (no default, plan 2026-12-14-animal-farm-herd e5); a cull sent with no `keep` parses and the skill answers what it needs.
   // `bring` leads animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6): the kind only, the pen and the food are the bot's own.
-  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional(), beside: besideField, side: sideField })
+  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional(), beside: besideField, side: sideField, ignore_claims: ignoreClaims })
     .superRefine((step, ctx) => {
       const form = PEN_FORMS[step.do];
-      const extra = (["size", "animal", "keep", "beside", "side"] as const).filter((field) => step[field] !== undefined && !form.allowed.includes(field));
+      const extra = (["size", "animal", "keep", "beside", "side", "ignore_claims"] as const).filter((field) => step[field] !== undefined && !form.allowed.includes(field));
       const missing = form.required.filter((field) => step[field] === undefined);
       if (extra.length > 0) ctx.addIssue({ code: "custom", message: `pen ${step.do} takes ${form.takes}${form.allowed.length > 0 ? " only" : ""}: remove ${extra.join(", ")}`, input: step });
       else if (missing.length > 0) ctx.addIssue({ code: "custom", message: `pen ${step.do} needs ${form.needs}`, input: step });

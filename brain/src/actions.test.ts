@@ -187,6 +187,14 @@ test("build accepts ignore_claims and its line does not name it", () => {
   assert.doesNotMatch(skillUsage("build", "europe", fixture), /ignore_claims/u);
 });
 
+test("pen build takes ignore_claims, a boolean, and its usage line does not name it (plan 2026-12-24-small-homes Task 8e)", () => {
+  const step = stepSchema.parse({ skill: "pen", do: "build", size: 5, ignore_claims: true });
+  assert.equal(step.skill === "pen" && "ignore_claims" in step && step.ignore_claims, true);
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, ignore_claims: "yes" }).success, false, "a boolean only");
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "release", ignore_claims: true }).success, false, "build only");
+  assert.doesNotMatch(skillUsage("pen", "europe", fixture), /ignore_claims/u);
+});
+
 // The structure registry (plan 2026-11-29-build-engine-stages-order-registry T4): the step's words and refusals stay
 // those taken on the code before it (1eb0273f), so a house build reads the same to the model.
 // The step's words read the structure too: "build the japanese-small house for yourself" and "build a small house" above.

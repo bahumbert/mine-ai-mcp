@@ -109,7 +109,7 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   const counts = planPen(home.door, "north", size);
   const bill = shortBill(`a size ${size} pen`, { fences: counts.fences, gates: counts.gates.length }, parts);
   if (bill !== null) return fail(bill);
-  const site = await findPenSite(context, { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) }, size);
+  const site = await findPenSite(context, { ...(step.beside !== undefined && { beside: step.beside }), ...(step.side !== undefined && { side: step.side }) }, size, step.ignore_claims);
   if ("refused" in site) return fail(site.refused);
   const reserved = await reservePen(context, site);
   if ("refused" in reserved) return fail(`could not protect the site of a size ${size} pen: ${reserved.refused}`);

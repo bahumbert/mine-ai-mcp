@@ -310,14 +310,14 @@ async function judgedPlaces(
  * wished place (none there: refused with the room line, no other place taken), or of every place, in the order of the
  * room line (nearest first without a survey). With no wish, an own farm plot with no farm note is offered first. An old
  * home with no plot gets its plot on its door first. `choose` judges the ground of the list; its refusal holds the place
- * of the first spot it passed. `short`: the no-room refusal names no step (a caller whose text ends a success). `noRoom`:
+ * of the first spot it passed (none when it says `groundUnjudged`, and then no room line either). `short`: the no-room refusal names no step (a caller whose text ends a success). `noRoom`:
  * the last words of a refusal for a land with no place at all, from what is in the way (not with `short`).
  */
 export async function findPlot(
   context: SkillContext,
   kind: Exclude<PlotKind, "home">,
   wish: PlotWish,
-  choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string }>,
+  choose: (spots: readonly Position[], land: readonly Plot[]) => Promise<{ readonly centre: Position } | { readonly refused: string; readonly groundUnjudged?: true }>,
   short = false,
   noRoom?: (inTheWay: RoomBlockers) => string,
 ): Promise<{ readonly centre: Position; readonly land: readonly Plot[] } | { readonly refused: string }> {
@@ -359,6 +359,8 @@ export async function findPlot(
   const spots = "refused" in wished ? [] : wished.spots;
   const chosen = await choose([...offered, ...spots], land);
   if ("refused" in chosen) {
+    // A refusal that judged no ground (a claim over every spot, spec 2026-12-24-small-homes D7a): no place is held, no room line.
+    if (chosen.groundUnjudged === true) return { refused: chosen.refused };
     const [first] = spots;
     // A stopped step judged nothing: no place is held for it.
     if (first !== undefined && !context.signal.aborted) context.landSurvey?.hold(kind, land, first);
