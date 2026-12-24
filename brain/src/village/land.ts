@@ -114,6 +114,25 @@ export function workedPlots(areas: readonly ProtectedArea[], self: string, dimen
   return home.moved === true ? villageLand(areas, self, dimension, home.door) : landRows(areas, self, dimension);
 }
 
+/** A box the wall line is drawn around: a plot of the village land (`house` false), or a plain village row touching one (`house` true). */
+export type LandBox = PlotBox & { readonly house: boolean };
+
+/**
+ * The boxes of the village land around `door`: the plots of `villageLand`, then each plain village row (a house as its
+ * claim's box, no plot) that touches one of them by PLOT_CONTACT blocks of side or overlaps it. A box listed twice is kept once.
+ */
+export function landBoxes(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): LandBox[] {
+  const land = villageLand(areas, self, dimension, door);
+  const boxes: LandBox[] = land.map((plot) => ({ min: plot.min, max: plot.max, house: false }));
+  for (const area of areas) {
+    if (area.village !== true || area.plot !== undefined || !sameDimension(area, dimension)) continue;
+    if (boxes.some((box) => sameCentre(box.min, area.min) && sameCentre(box.max, area.max))) continue;
+    const box: PlotBox = { min: area.min, max: area.max };
+    if (land.some((plot) => meetsPlot(box, plot))) boxes.push({ min: area.min, max: area.max, house: true });
+  }
+  return boxes;
+}
+
 /**
  * The plots a bot lights on its home's land: with a village row on that land, the land's plots the bot owns (a member's
  * farm joined to the host's home by contact is lit by its owner only); with none, the bot's home land as before

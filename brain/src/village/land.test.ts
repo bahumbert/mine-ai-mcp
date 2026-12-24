@@ -5,8 +5,9 @@ import type { Plot } from "../land/plots.ts";
 import { homeLand, ownPlots } from "../land/plots.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { litPlots, memberHouses, onVillageLand, villageLand, villageMembers, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
+import { landBoxes, litPlots, memberHouses, onVillageLand, villageLand, villageMembers, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
 import { writeCard, type LandCard } from "./card.ts";
+import { wallLine } from "./wall-line.ts";
 
 const DIM = "minecraft:overworld";
 const HOST_DOOR: Position = { x: 0, y: 64, z: 0 };
@@ -352,4 +353,55 @@ test("workedPlots: moved, it is the village land of the home door only", () => {
   const areas = [...villageRows(), plotRow(5, "farm", { x: 0, y: 64, z: 100 }, "self")];
   const plots = workedPlots(areas, "self", DIM, { door: HOST_DOOR, moved: true });
   assert.deepEqual(plots.map((plot) => plot.regionId), [1, 2, 3]);
+});
+
+/** A plain village row: a house as its claim's box (no plot), owned by `owner`, from x0..x1 and z0..z1 at height 64 to 67. */
+function houseBoxRow(regionId: number, owner: string, x0: number, z0: number, x1: number, z1: number): ProtectedArea {
+  return { regionId, label: `house of ${owner}`, owner, min: { x: x0, y: 64, z: z0 }, max: { x: x1, y: 67, z: z1 }, landId: regionId, dimension: DIM, village: true };
+}
+
+test("landBoxes: a plot of the village land is a box with house false, a plain village box touching the land is a box with house true", () => {
+  const areas = [plotRow(1, "home", HOST_DOOR, "self"), houseBoxRow(2, "alice", 11, -5, 13, 5)];
+  const boxes = landBoxes(areas, "self", DIM, HOST_DOOR);
+  assert.equal(boxes.length, 2);
+  assert.deepEqual(boxes.map((box) => box.house), [false, true]);
+  assert.deepEqual(boxes[1], { min: { x: 11, y: 64, z: -5 }, max: { x: 13, y: 67, z: 5 }, house: true });
+});
+
+test("landBoxes: a house stored as a claim box beside the land is inside the wall line, the same in both orders of the rows", () => {
+  const home = plotRow(1, "home", HOST_DOOR, "self");
+  const house = houseBoxRow(2, "alice", 11, -5, 13, 5);
+  const first = landBoxes([home, house], "self", DIM, HOST_DOOR);
+  const second = landBoxes([house, home], "self", DIM, HOST_DOOR);
+  assert.deepEqual(second, first);
+  const line = wallLine(first).map((column) => `${column.x},${column.z}`);
+  assert.ok(!line.includes("12,0"), "the house's inner column is on the line");
+  assert.ok(line.includes("13,0"), "the house's east edge is not on the line: it borders the outside at 14,0");
+});
+
+test("landBoxes: two village rows with the same box give one box", () => {
+  const house = houseBoxRow(2, "alice", 11, -5, 13, 5);
+  const boxes = landBoxes([plotRow(1, "home", HOST_DOOR, "self"), house, { ...house, regionId: 3 }], "self", DIM, HOST_DOOR);
+  assert.deepEqual(boxes.map((box) => box.house), [false, true]);
+});
+
+test("landBoxes: a village row against the home plot in another dimension is no box", () => {
+  const house = { ...houseBoxRow(2, "alice", 11, -5, 13, 5), dimension: "minecraft:the_nether" };
+  const boxes = landBoxes([plotRow(1, "home", HOST_DOOR, "self"), house], "self", DIM, HOST_DOOR);
+  assert.deepEqual(boxes.map((box) => box.house), [false]);
+});
+
+test("landBoxes: a plain village row against the home plot (x -10..10, z -10..10) is a box at 4 shared blocks or an overlap, and none at 3, at a corner only, or far away", () => {
+  const home = plotRow(1, "home", HOST_DOOR, "self");
+  const cases: ReadonlyArray<readonly [string, number, number, number, number, boolean]> = [
+    ["4 shared blocks of side", 11, 7, 13, 11, true],
+    ["3 shared blocks of side", 11, 8, 13, 12, false],
+    ["an overlap", 8, -2, 12, 2, true],
+    ["a corner only", 11, 11, 13, 13, false],
+    ["far away", 40, 0, 42, 4, false],
+  ];
+  for (const [label, x0, z0, x1, z1, inside] of cases) {
+    const boxes = landBoxes([home, houseBoxRow(2, "alice", x0, z0, x1, z1)], "self", DIM, HOST_DOOR);
+    assert.equal(boxes.length, inside ? 2 : 1, `${label}: ${boxes.length} boxes`);
+  }
 });
