@@ -1,7 +1,8 @@
 /**
- * The zone pass (collaboration S1c, spec D2-D4, D7): from the claims, signs and stored rows a bot knows, the homes, farms
- * and pens of every signed zone to store as seen rows, and whose each is. Claims, signs and rows count wherever the bot
- * stands; farms and pens are read from the world only beside a zone plot near its feet.
+ * The zone pass (collaboration S1c, spec D2-D5, D7): from the claims, signs, stored rows and releases a bot knows, the
+ * homes, farms and pens of every signed zone to store as seen rows, the seen rows that are no longer there, and the
+ * village flag of the others. Claims, signs and rows count wherever the bot stands; new farms and pens are read from the
+ * world only beside a zone plot near its feet, and a stored row is dropped only with every chunk of its box loaded.
  */
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
@@ -10,8 +11,8 @@ import { isOwnClaim, type StoredClaim, type StoredSign } from "../bot-data/sign-
 import { cellKey } from "../utils/index.js";
 import { PLOT_CONTACT, PLOT_SIDE, plotBox, plotGap, sameOwner, sharedSide, type PlotBox, type PlotKind } from "./plots.js";
 import { isOwnPlot, regionHolds, type BlockCorner, type ProtectedRegion, type ReleasedSeen } from "./protected-regions.js";
-import { doorBeside } from "./sign-claim.js";
-import { farmWaters, penMiddles } from "./zone-ground.js";
+import { doorBeside, signOwner, signStandsBeside } from "./sign-claim.js";
+import { farmWaters, holdsPenRing, holdsTilledSoil, isAreaLoaded, penMiddles } from "./zone-ground.js";
 
 /** How far from the feet a plot may be for the farms and pens beside it to be read, in blocks (spec D2). */
 export const ZONE_REACH = 48;
@@ -22,6 +23,8 @@ export const MAX_PEN_SPAN = 13;
 const GROUND_RADIUS = ZONE_REACH + PLOT_SIDE.home + PLOT_SIDE.pen;
 
 const SEEN_REASON = "a signed home seen here";
+/** The label of a free house's row: what tells it from a claimed home's (spec D3). */
+const FREE_HOUSE_LABEL = "house";
 
 /** What a pass reads: the bot's name, its stored rows and releases, and every claim and sign it remembers. */
 export interface ZonePassInput {
@@ -44,10 +47,10 @@ interface PlotWrite {
   readonly kind: PlotKind;
   readonly label: string;
   /** The claim naming the plot: its signer and box. Without one the world showed it, and it takes its chain's owner. */
-  readonly claim?: { readonly owner: string; readonly claimBox: PlotBox };
+  readonly claim?: { readonly owner: string; readonly claimBox: PlotBox; readonly pending: boolean };
 }
 
-/** A plot a chain runs through: a signed door, a free house, farm or pen, or a stored plot row. */
+/** A plot a chain runs through: a signed door, a free house, farm or pen, a stored row or a release record. */
 interface ZonePlot {
   readonly centre: BlockCorner;
   readonly box: PlotBox;
@@ -55,10 +58,12 @@ interface ZonePlot {
   readonly signer: string | null;
   /** The bot's own home plot or a row it was told: its chain is the bot's village (spec D7). */
   readonly member: boolean;
-  /** What to write for it; null where it only links: a stored row, or a home the bot signed for another. */
+  /** What to write for it; null where it only links: a stored row, a release, or a home the bot signed for another. */
   readonly write: PlotWrite | null;
   /** A pen's roundings of one ring, the lower first: the first of them that links is the pen. */
   readonly roundings?: readonly ZonePlot[];
+  /** The seen row stored for this plot: its village flag follows its chain (spec D7). */
+  readonly seenRow?: ProtectedRegion;
 }
 
 /** A chain of linked plots holding a signed home, in chain order; `owner`: the signer of its first plot. */
@@ -107,24 +112,34 @@ function claimedHomes(claims: readonly StoredClaim[], self: string, toldBoxes: r
     if (homes.get(key)?.write === null) continue;
     const write: PlotWrite | null = isOwnClaim(claim, self)
       ? null
-      : { kind: "home", label: "home", claim: { owner, claimBox: { min: claim.min, max: claim.max } } };
+      : { kind: "home", label: "home", claim: { owner, claimBox: { min: claim.min, max: claim.max }, pending: claim.pending } };
     const member = toldBoxes.some((region) => regionHolds(region, door.x, door.y, door.z));
     homes.set(key, { centre: door, box: plotBox("home", door), signer: owner, member, write });
   }
   return [...homes.values()];
 }
 
-/** The stored plots a chain may run through (spec D3): the bot's own, the told and seen ones, and another's holding a signed door. */
+/**
+ * The stored plots a chain may run through (spec D3): the bot's own, the told and seen ones, and another's holding a signed
+ * door. A seen plain box stands for the home plot of its door.
+ */
 function storedPlots(regions: readonly ProtectedRegion[], signed: readonly ZonePlot[], self: string): ZonePlot[] {
   return regions.flatMap((region) => {
-    if (region.plot === undefined) return [];
+    const centre = region.plot?.centre ?? region.door;
+    if (centre === undefined) return [];
     const own = isOwnPlot(region, self);
     const told = isTold(region);
-    const holdsDoor = !sameOwner(region.owner, self) && signed.some(({ centre }) => regionHolds(region, centre.x, centre.y, centre.z));
+    const holdsDoor = !sameOwner(region.owner, self) && signed.some((home) => regionHolds(region, home.centre.x, home.centre.y, home.centre.z));
     if (!own && !told && region.seen !== true && !holdsDoor) return [];
-    const member = told || (own && region.plot.kind === "home");
-    return [{ centre: region.plot.centre, box: { min: region.min, max: region.max }, signer: null, member, write: null }];
+    const member = told || (own && region.plot?.kind === "home");
+    const box = region.plot === undefined ? plotBox("home", centre) : { min: region.min, max: region.max };
+    return [{ centre, box, signer: null, member, write: null, ...(region.seen === true ? { seenRow: region } : {}) }];
   });
+}
+
+/** The released plots (spec D5): each still links its chain, from its record, with no world read; a plain box as its house. */
+function releasedPlots(released: readonly ReleasedSeen[]): ZonePlot[] {
+  return released.map(({ kind, centre }) => ({ centre, box: plotBox(kind ?? "home", centre), signer: null, member: false, write: null }));
 }
 
 /** A free house's sign: line 1 empty, another line written (spec D3). */
@@ -139,7 +154,7 @@ function freeHouses(bot: Bot, signs: readonly StoredSign[], claims: readonly Sto
   return signs.filter(isFreeHouseSign).flatMap((sign) => {
     const door = doorBeside(bot, sign.position);
     if (door === null || namedDoors.has(cellKey(door))) return [];
-    return [foundPlot("home", "house", { x: door.x, y: door.y, z: door.z })];
+    return [foundPlot("home", FREE_HOUSE_LABEL, { x: door.x, y: door.y, z: door.z })];
   });
 }
 
@@ -187,7 +202,9 @@ function groundReveal(feet: Vec3, ground: () => readonly ZonePlot[], taken: read
  */
 function nextPlot(reached: Map<ZonePlot, number>, rest: Set<ZonePlot>, held: readonly PlotBox[]): ZonePlot | undefined {
   const fits = (plot: ZonePlot): boolean => !isFound(plot) || !overlaps(plot.box, held);
-  for (const [plot] of [...reached].sort(([a, near], [b, far]) => near - far || byPlace(a, b))) {
+  // At one place, a plot to write goes before the record or row that only links, so its neighbours follow it.
+  const linksOnly = (plot: ZonePlot): number => Number(plot.write === null);
+  for (const [plot] of [...reached].sort(([a, near], [b, far]) => near - far || byPlace(a, b) || linksOnly(a) - linksOnly(b))) {
     if (fits(plot)) return plot.roundings?.find((rounding) => reached.has(rounding) && fits(rounding)) ?? plot;
     reached.delete(plot);
     rest.delete(plot);
@@ -254,11 +271,13 @@ function isBoxStored(regions: readonly ProtectedRegion[], owner: string, claimBo
 
 /**
  * Whether that owner released this plot (spec D5): the record of its kind at its middle, a plain box's record being a
- * house's. A claimed house also stays out for a record at any door its claim's room holds.
+ * house's. An even pen is one ring under two middles: a record at either keeps it out. A claimed house also stays out for a
+ * record at any door its claim's room holds.
  */
-function isReleased(released: readonly ReleasedSeen[], owner: string, centre: BlockCorner, { kind, claim }: PlotWrite): boolean {
+function isReleased(released: readonly ReleasedSeen[], owner: string, plot: ZonePlot, { kind, claim }: PlotWrite): boolean {
+  const middles = new Set((plot.roundings ?? [plot]).map(({ centre }) => cellKey(centre)));
   return released.some((row) => (row.kind ?? "home") === kind && sameOwner(row.owner, owner)
-    && (cellKey(row.centre) === cellKey(centre) || (claim !== undefined && holds(claim.claimBox, row.centre))));
+    && (middles.has(cellKey(row.centre)) || (claim !== undefined && holds(claim.claimBox, row.centre))));
 }
 
 /**
@@ -275,11 +294,97 @@ function plotRow(
   if (write === null) return null;
   const { kind, label, claim } = write;
   const owner = claim?.owner ?? chainOwner;
-  if (isReleased(known.released, owner, centre, write) || isStored(known.regions, owner, box)) return null;
+  if (isReleased(known.released, owner, plot, write) || isStored(known.regions, owner, box)) return null;
   if (!overlaps(box, taken)) return { box, row: { kind, centre, owner, label } };
   if (claim === undefined || isBoxStored(known.regions, owner, claim.claimBox, centre)) return null;
   const { min, max } = claim.claimBox;
   return { box: claim.claimBox, row: { min, max, door: centre, owner, label } };
+}
+
+/** Whether the chain is the bot's village: it holds a home of its own or a row it was told (spec D7). */
+const isVillage = (chain: ZoneChain): boolean => chain.plots.some((plot) => plot.member);
+
+/** A free house, farm or pen: nobody signs it, so its row holds only while a chain of signed land reaches it. */
+const holdsByChain = ({ plot, label }: ProtectedRegion): boolean => plot !== undefined && (plot.kind !== "home" || label === FREE_HOUSE_LABEL);
+
+/**
+ * A seen free house, farm or pen whose owner signs no home of its chain any more is written again from its own row, with
+ * no world read, for the chain's owner (spec D7). While its box is not all loaded the row stays, so nothing is written over it.
+ */
+function handOver(chain: ZoneChain): ZoneChain {
+  const signers = new Set(chain.plots.flatMap(({ signer }) => (signer === null ? [] : [signer.toLowerCase()])));
+  const plots = chain.plots.map((plot) => {
+    const row = plot.seenRow;
+    if (row?.plot === undefined || !holdsByChain(row) || signers.has(row.owner.toLowerCase())) return plot;
+    return { ...plot, write: { kind: row.plot.kind, label: row.label } };
+  });
+  return { ...chain, plots };
+}
+
+/** The seen free houses, farms and pens that no chain keeps as they are: unreached, or handed to another owner. */
+function unkeptRows(bot: Bot, chains: readonly ZoneChain[], regions: readonly ProtectedRegion[]): Set<number> {
+  const kept = new Set(chains.flatMap(({ plots }) =>
+    plots.flatMap(({ seenRow, write }) => (seenRow !== undefined && write === null ? [seenRow.regionId] : []))));
+  const unkept = regions.filter((row) => row.seen === true && holdsByChain(row) && !kept.has(row.regionId) && isAreaLoaded(bot, row));
+  return new Set(unkept.map((row) => row.regionId));
+}
+
+/** The village flags to set: each seen row a chain keeps takes its chain's (spec D7). */
+function villageFlags(chains: readonly ZoneChain[], dropped: ReadonlySet<number>): ZonePassResult["village"] {
+  return chains.flatMap((chain) => {
+    const village = isVillage(chain);
+    return chain.plots.flatMap(({ seenRow }) => {
+      if (seenRow === undefined || dropped.has(seenRow.regionId) || (seenRow.village === true) === village) return [];
+      return [{ regionId: seenRow.regionId, village }];
+    });
+  });
+}
+
+/** What the seen rows' homes and boxes are judged against. */
+interface SignEvidence {
+  readonly claims: readonly StoredClaim[];
+  readonly signs: readonly StoredSign[];
+  readonly signed: readonly ZonePlot[];
+  readonly self: string;
+}
+
+/** Whether a remembered sign passing `names` stands beside the door, its claim naming no other door. */
+function signStandsAt(door: BlockCorner, { claims, signs }: SignEvidence, names: (sign: StoredSign) => boolean): boolean {
+  const namesAnotherDoor = ({ position }: StoredSign): boolean =>
+    claims.some((claim) => claim.door !== null && cellKey(claim.sign) === cellKey(position) && cellKey(claim.door) !== cellKey(door));
+  return signs.some((sign) => names(sign) && signStandsBeside(door, sign.position) && !namesAnotherDoor(sign));
+}
+
+/** Whether the claim the pass would write for a box's door, not pending, has other corners: the room changed (spec D5). */
+function isBoxOutgrown(row: ProtectedRegion, door: BlockCorner, signed: readonly ZonePlot[]): boolean {
+  const home = signed.find((plot) => cellKey(plot.centre) === cellKey(door) && plot.signer !== null && sameOwner(plot.signer, row.owner));
+  const claim = home?.write?.claim;
+  return claim !== undefined && !claim.pending && !isSameBox(row, claim.claimBox);
+}
+
+/** Whether the signs and claims no longer give a seen home, free house or plain box its row (spec D5). */
+function isSignLost(row: ProtectedRegion, door: BlockCorner, evidence: SignEvidence): boolean {
+  // A sign of the bot's own on the door naming the owner: it is building there for them (spec D3).
+  const ownSign = evidence.claims.some((claim) =>
+    claim.door !== null && cellKey(claim.door) === cellKey(door) && sameOwner(claim.owner, row.owner) && isOwnClaim(claim, evidence.self));
+  if (ownSign) return true;
+  if (row.label === FREE_HOUSE_LABEL) return !signStandsAt(door, evidence, isFreeHouseSign);
+  // A sign read again (read_signs) has its new text before its claim is computed again. The adds come from the claim, so
+  // the row stays while either names the owner: dropping it would add it back on every pass.
+  const namesOwner = ({ front, position }: StoredSign): boolean =>
+    sameOwner(signOwner(front) ?? "", row.owner)
+    || evidence.claims.some((claim) => cellKey(claim.sign) === cellKey(position) && sameOwner(claim.owner, row.owner));
+  if (!signStandsAt(door, evidence, namesOwner)) return true;
+  return row.plot === undefined && isBoxOutgrown(row, door, evidence.signed);
+}
+
+/** Whether a seen row is no longer there (spec D5): a farm or pen by the world, a home or box by its signs. */
+function isGone(bot: Bot, row: ProtectedRegion, evidence: SignEvidence): boolean {
+  if (row.plot?.kind === "farm") return !holdsTilledSoil(bot, row, row.plot.centre.y);
+  if (row.plot?.kind === "pen") return !holdsPenRing(bot, row, row.plot.centre.y);
+  const door = row.plot?.centre ?? row.door;
+  // A plain box that kept no door has nothing to be judged by.
+  return door !== undefined && isSignLost(row, door, evidence);
 }
 
 /** The seen rows of the chains, in chain order. A free house, farm or pen takes its chain's owner (spec D4). */
@@ -291,7 +396,7 @@ function zoneAdds(
   const add: ZonePassResult["add"] = [];
   const taken: PlotBox[] = [...regions];
   for (const chain of chains) {
-    const village = chain.plots.some((plot) => plot.member) ? { village: true } : {};
+    const village = isVillage(chain) ? { village: true } : {};
     for (const plot of chain.plots) {
       const found = plotRow(plot, chain.owner, known, taken);
       if (found === null) continue;
@@ -303,38 +408,47 @@ function zoneAdds(
 }
 
 /**
- * The rows to add for the zones of `plots`. A claim's box written as a plain box takes its ground, as a stored row does on
- * the next pass: the chains are built again until no free house, farm or pen lies on one, so every pass links the same.
+ * The rows to add for the zones of `plots`, with their chains and the rows those do not keep. A claim's box written as a
+ * plain box takes its ground, as a stored row does on the next pass: the chains are built again until no free house, farm
+ * or pen lies on one, so every pass links the same.
  */
 function zoneRows(
   bot: Bot,
   plots: { readonly signed: readonly ZonePlot[]; readonly stored: readonly ZonePlot[]; readonly houses: readonly ZonePlot[] },
   known: Parameters<typeof zoneAdds>[1],
-): ZonePassResult["add"] {
+): { add: ZonePassResult["add"]; chains: ZoneChain[]; unkept: Set<number> } {
   const ground = groundReader(bot);
   const feet = bot.entity.position.floored();
   // A plot the world shows is signed for nobody: it gives way to every stored row and every signed home.
   const taken: PlotBox[] = [...known.regions, ...plots.signed.map((plot) => plot.box)];
   for (;;) {
     const houses = plots.houses.filter((plot) => !overlaps(plot.box, taken));
-    const chains = zoneChains([...plots.signed, ...plots.stored, ...houses], groundReveal(feet, ground, taken));
-    const add = zoneAdds(chains, known);
+    const chains = zoneChains([...plots.signed, ...plots.stored, ...houses], groundReveal(feet, ground, taken)).map(handOver);
+    const unkept = unkeptRows(bot, chains, known.regions);
+    const add = zoneAdds(chains, { ...known, regions: known.regions.filter((row) => !unkept.has(row.regionId)) });
     const newBoxes = add.flatMap((row) => ("min" in row && !taken.some((box) => isSameBox(box, row)) ? [row] : []));
-    if (newBoxes.length === 0) return add;
+    if (newBoxes.length === 0) return { add, chains, unkept };
     taken.push(...newBoxes);
   }
 }
 
-/** The seen rows of this dimension's signed zones, for the store to write; the pass itself writes nothing. */
+/** What the store is to write for this dimension's signed zones; the pass itself writes nothing. */
 export function zonePass(bot: Bot, input: ZonePassInput): ZonePassResult {
   const dimension = bot.game.dimension;
   const here = <Row extends { readonly dimension: string }>(rows: readonly Row[]): Row[] => rows.filter((row) => row.dimension === dimension);
   const claims = here(input.claims);
   const regions = here(input.regions);
   const signed = claimedHomes(claims, input.self, regions.filter((region) => region.plot === undefined && isTold(region)));
-  // With no home signed by another there is no zone, and nothing of the world is read (spec D2, D3).
-  if (signed.length === 0) return { add: [], drop: [], village: [] };
-  const plots = { signed, stored: storedPlots(regions, signed, input.self), houses: freeHouses(bot, here(input.signs), claims) };
-  const add = zoneRows(bot, plots, { regions, released: here(input.released), self: input.self, dimension });
-  return { add, drop: [], village: [] };
+  // With no home signed by another and no seen row there is no zone to find or to keep: nothing is read (spec D2, D3).
+  if (signed.length === 0 && !regions.some((region) => region.seen === true)) return { add: [], drop: [], village: [] };
+  const signs = here(input.signs);
+  const released = here(input.released);
+  const evidence: SignEvidence = { claims, signs, signed, self: input.self };
+  const gone = new Set(regions.flatMap((row) => (row.seen === true && isAreaLoaded(bot, row) && isGone(bot, row, evidence) ? [row.regionId] : [])));
+  const left = regions.filter((row) => !gone.has(row.regionId));
+  const stored = [...storedPlots(left, signed, input.self), ...releasedPlots(released)];
+  const plots = { signed, stored, houses: freeHouses(bot, signs, claims) };
+  const { add, chains, unkept } = zoneRows(bot, plots, { regions: left, released, self: input.self, dimension });
+  const drop = regions.flatMap(({ regionId }) => (gone.has(regionId) || unkept.has(regionId) ? [regionId] : []));
+  return { add, drop, village: villageFlags(chains, unkept) };
 }

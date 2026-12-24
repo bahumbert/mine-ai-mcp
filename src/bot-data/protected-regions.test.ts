@@ -472,6 +472,22 @@ test("unprotect of a seen plain box records its release under its door, and a se
   assert.deepEqual(await reopened.released(), released);
 });
 
+test("a seen plain box reads its door back, after reload too; a box with no door, not seen, or a peer's has none", async (t) => {
+  const storage = persistentBotData(t);
+  const store = await ProtectedRegionStore.open(storage.open("seen-box-read"), "Tom");
+  const stored = await store.protect(seenBoxWithDoor);
+  assert.equal(stored.kind, "created");
+  const readDoor = () => store.list().map((region) => ["door" in region ? region.door : "no door", region.plot]);
+  assert.deepEqual(readDoor(), [[{ x: 0, y: 64, z: 0 }, undefined]]);
+  await store.reload();
+  assert.deepEqual(readDoor(), [[{ x: 0, y: 64, z: 0 }, undefined]]);
+  await store.protect({ ...farBox(1), owner: "Ayla", createdBy: "Tom", seen: true });
+  await store.protect({ ...farBox(2), door: { x: 0, y: 64, z: 0 } });
+  assert.deepEqual(store.list().slice(1).map((region) => "door" in region), [false, false]);
+  const rival = await ProtectedRegionStore.open(storage.open("seen-box-read"), "Rival");
+  assert.deepEqual(rival.list().map((region) => [region.peer, "door" in region]), [[true, false], [true, false], [true, false]]);
+});
+
 test("removeSeen of a seen plain box with a door records no release", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   const store = await ProtectedRegionStore.open(data);

@@ -110,7 +110,12 @@ function parseRegion(row: SqlBotDataRow, ownBotId: string | null): ProtectedRegi
     // kind) is kept by its land, so the zone pass never drops it.
     ...(parsed.seen === 1 && !peer && (parsed.plot_kind !== null || parsed.land_id === null) ? { seen: true as const } : {}),
   };
-  if (parsed.plot_kind === null) return Object.freeze(base);
+  if (parsed.plot_kind === null) {
+    // Only a seen plain box keeps a centre with no plot kind: its sign's door (collaboration S1c).
+    const { centre_x: x, centre_y: y, centre_z: z } = parsed;
+    if (base.seen !== true || x === null || y === null || z === null) return Object.freeze(base);
+    return Object.freeze({ ...base, door: Object.freeze({ x, y, z }) });
+  }
   if (parsed.centre_x === null || parsed.centre_y === null || parsed.centre_z === null) {
     throw new Error(`Protected region ${parsed.region_id} is a plot with no centre.`);
   }

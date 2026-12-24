@@ -1,15 +1,17 @@
 /**
- * What the loaded world shows of a zone's farms and pens (collaboration S1c, spec D2, D3): the water cells beside tilled
- * soil, and the middles of the fence rings with a gate. What is not loaded is not there.
+ * What the loaded world shows of a zone's farms and pens (collaboration S1c, spec D2, D3, D5): the water cells beside
+ * tilled soil, the middles of the fence rings with a gate, and what a stored farm or pen box still holds. What is not
+ * loaded is not there.
  */
 import type { Bot } from "mineflayer";
-import type { Vec3 } from "vec3";
+import { Vec3 } from "vec3";
 import { isWater, liveBlockReader } from "../navigation/index.js";
 import { cellKey } from "../utils/index.js";
 import { tagsOf } from "./block-tags.js";
 import { farmlandStateIds } from "./farmland.js";
 import { HORIZONTAL } from "./liquid.js";
 import { findLoadedBlockPositions } from "./loaded-block-scan.js";
+import type { PlotBox } from "./plots.js";
 import type { BlockCorner } from "./protected-regions.js";
 
 /** The game's block tags of a pen's gate and of everything its ring is made of. */
@@ -34,14 +36,42 @@ export function farmWaters(bot: Bot, feet: Vec3, radius: number): BlockCorner[] 
   return [...waters.values()];
 }
 
-/** Every state id of every gate. */
-function gateStateIds(bot: Bot): Set<number> {
+/** Every state id of every block carrying one of these tags. */
+function stateIdsTagged(bot: Bot, tags: ReadonlySet<string>): Set<number> {
   const ids = new Set<number>();
   for (const block of bot.registry.blocksArray) {
-    if (!tagsOf(block.name, bot.version).includes(GATE_TAG)) continue;
+    if (!tagsOf(block.name, bot.version).some((tag) => tags.has(tag))) continue;
     for (let id = block.minStateId!; id <= block.maxStateId!; id++) ids.add(id);
   }
   return ids;
+}
+
+/** Whether every chunk of the box's columns is loaded: only then is what is missing from it evidence (spec D5). */
+export function isAreaLoaded(bot: Bot, { min, max }: PlotBox): boolean {
+  for (let x = min.x >> 4; x <= max.x >> 4; x++) {
+    for (let z = min.z >> 4; z <= max.z >> 4; z++) if (!bot.world.getColumn(x, z)) return false;
+  }
+  return true;
+}
+
+/** Whether a cell of the box's columns, from one row below `y` to one above, holds one of these states. */
+function holdsState(bot: Bot, { min, max }: PlotBox, y: number, stateIds: ReadonlySet<number>): boolean {
+  const columnHolds = (x: number, z: number): boolean =>
+    [y - 1, y, y + 1].some((row) => stateIds.has(bot.world.getBlockStateId(new Vec3(x, row, z))));
+  for (let x = min.x; x <= max.x; x++) {
+    for (let z = min.z; z <= max.z; z++) if (columnHolds(x, z)) return true;
+  }
+  return false;
+}
+
+/** Whether tilled soil is left in a farm's box, on the rows around its water (spec D5). */
+export function holdsTilledSoil(bot: Bot, farm: PlotBox, y: number): boolean {
+  return holdsState(bot, farm, y, farmlandStateIds(bot));
+}
+
+/** Whether a gate, fence or wall is left in a pen's box, on the rows around its middle (spec D5). */
+export function holdsPenRing(bot: Bot, pen: PlotBox, y: number): boolean {
+  return holdsState(bot, pen, y, stateIdsTagged(bot, RING_TAGS));
 }
 
 /** Whether a pen's ring may run through the cell. */
@@ -102,7 +132,7 @@ function middlesOf(ring: ReadonlyMap<string, Vec3>, y: number): BlockCorner[] {
  */
 export function penMiddles(bot: Bot, feet: Vec3, radius: number, maxSpan: number): BlockCorner[][] {
   const walked = new Set<string>();
-  return positionsOf(bot, feet, radius, gateStateIds(bot)).flatMap((gate) => {
+  return positionsOf(bot, feet, radius, stateIdsTagged(bot, new Set([GATE_TAG]))).flatMap((gate) => {
     if (walked.has(cellKey(gate))) return [];
     const ring = ringFrom(bot, gate, maxSpan);
     if (ring === null) return [];

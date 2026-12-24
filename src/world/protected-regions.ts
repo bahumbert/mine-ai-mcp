@@ -44,6 +44,11 @@ export interface ProtectedRegion {
    * Absent when not seen, and for a peer's row.
    */
   readonly seen?: true;
+  /**
+   * The sign door of a seen plain box, which has no plot middle: the zone pass judges it there (collaboration S1c). Set on
+   * no other row.
+   */
+  readonly door?: BlockCorner;
 }
 
 /** A plot or plain box the zone pass released (`released_seen`): the pass does not store it again. */
