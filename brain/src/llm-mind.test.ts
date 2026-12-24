@@ -2267,3 +2267,32 @@ test("a call whose second round waits for a slot and then fails sums the waits o
   assert.equal(calls[0]?.rounds?.repairs, 1);
   assert.equal(calls[0]?.waitMs, 1800, "300 ms from the first round and 1500 ms held for the second");
 });
+
+const askedChest: ChatInput["chest"] = { asked: { list: [{ item: "bread", count: 3 }], held: [{ item: "bread", count: 10 }] } };
+
+test("a chat with an asked chest shows the ask, and the reply's lend comes back on the decision", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "fine", lend: "yes" });
+  const input = { ...chatInput("Ayla, can I have 3 bread from your chest?"), chest: askedChest };
+  const decision = await mind.chat(input, signal);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /"Steve" asks you for 3 bread; your chests hold 10 bread\./u);
+  assert.equal(decision.lend, "yes");
+});
+
+test("a chat with no chest facts shows no lend line, and an empty chest is the same prompt", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "Ayla", route: "talk", say: "hi", lend: "yes" }, { spoken_to: "Ayla", route: "talk", say: "hi", lend: "yes" });
+  const decision = await mind.chat(chatInput("Ayla, hi"), signal);
+  await mind.chat({ ...chatInput("Ayla, hi"), chest: {} }, signal);
+  assert.equal(decision.lend, undefined, "lend is dropped with no facts");
+  assert.equal(chat.requests.length, 2);
+  assert.equal(chat.requests[0]?.[1]?.content, chat.requests[1]?.[1]?.content);
+  assert.doesNotMatch(chat.requests[0]?.[1]?.content ?? "", /"lend"/u);
+});
+
+test("a line left alone still carries the owner's lend answer", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ spoken_to: "unclear", route: "ignore", lend: "yes" });
+  const decision = await mind.chat({ ...chatInput("can I have some bread?", false), chest: askedChest }, signal);
+  assert.deepEqual({ route: decision.route, lend: decision.lend }, { route: "ignore", lend: "yes" });
+});

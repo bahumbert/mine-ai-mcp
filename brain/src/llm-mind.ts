@@ -10,8 +10,8 @@ import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
-import { askFieldsInstructions, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
-import { villageFactsLine, villageInstructions, villageOfferBlock, villageReplyFields } from "./village/prompts.ts";
+import { askFieldsInstructions, chestLines, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
+import { villageFactsLine, villageInstructions, villageOfferBlock } from "./village/prompts.ts";
 import { moveUsage, withMoveRoom } from "./village/move.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -19,7 +19,7 @@ import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
 import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold } from "./chat-reply-checks.ts";
-import { addressees, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
+import { addressees, answerFields, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
@@ -147,8 +147,8 @@ export class LlmMind implements Mind {
       // lets answer a greeting.
       if (!open) {
         const toEveryone = to.some((name) => name.toLowerCase() === "everyone");
-        if (answering !== null || !toEveryone) return { ...leftAlone(), ...villageReplyFields(input, reply) };
-        if (reply.asks.trim() === "" && !claimEveryoneLine()) return { ...leftAlone(), ...villageReplyFields(input, reply) };
+        if (answering !== null || !toEveryone) return { ...leftAlone(), ...answerFields(input, reply) };
+        if (reply.asks.trim() === "" && !claimEveryoneLine()) return { ...leftAlone(), ...answerFields(input, reply) };
       }
       // Only checks read from the reply's own fields (spec 2026-10-09-chat-handling, B, ADR-017): a reply that
       // contradicts itself goes back. What the history shows is given in the prompt beforehand, and nothing here reads
@@ -160,7 +160,7 @@ export class LlmMind implements Mind {
       const speaksToHer = speaksTo(to, input.persona.username);
       if (!speaksToHer && !carriesTrade(input, reply)) typeHold.note(reply.route, reply.type);
       const notHers = listenerHold.check(reply.route, to, speaksToHer);
-      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...villageReplyFields(input, reply) };
+      if (notHers !== null) return { to: notHers, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
       checkReplyAgainstFacts(reply, input, { to, given, listeners, called, answering, canWait });
       const atCap = capSentBack ? null : orderCapSendBack(reply.route, carriesTrade(input, reply), input.speakerOrders, message.username); // sent back once (spec 2026-11-18-chat-flood-bounds D4)
       if (atCap !== null) {
@@ -175,7 +175,7 @@ export class LlmMind implements Mind {
       const acts = reply.route === "act" || reply.route === "later";
       // Only a request is taken on; a reply carrying a trade is decided by the trade path (C6).
       if (acts && !carriesTrade(input, reply)) {
-        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }), ...villageReplyFields(input, reply) };
+        if (typeHold.type !== null) return { ...(to.length > 0 && { to }), say: "", route: "talk", request: "", type: typeHold.type, ...(input.persona.preferences !== undefined && { work: "none" }), ...answerFields(input, reply) };
         typeHold.check(reply.route, reply.type);
       }
       if (acts && reply.request.trim() === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
@@ -580,6 +580,8 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("this-conversation", input.conversation === undefined ? "" : conversationBlock(input.conversation)),
     fixed("relations", input.relations === undefined ? "" : input.relations.block),
     fixed("requests", input.relations?.requests === undefined ? "" : requestsBlock(message.username, input.relations.requests)),
+    // The speaker's chest ask and open grant (spec 2026-12-23-collab-s2a-chests D4): the lines that name the "lend" answer.
+    fixed("lending", chestLines(message.username, input.chest)),
     // Living together (spec D5): the agreement's facts, then the open offer with its feeling line right under it, by the message.
     fixed("village-facts", villageFactsLine(input.village)),
     // The feelings sit with the line too: in the system prompt alone they were lost under a long situation (ticket 10).

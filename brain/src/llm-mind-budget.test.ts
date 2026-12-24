@@ -5,6 +5,7 @@ import type { ChatInput } from "./mind.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
+import { chestLines } from "./relations/prompts.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
@@ -345,6 +346,17 @@ test("the worst chat prompt with a pen line fits the chat room and keeps the lin
   const input = { ...chatWorst(), pen };
   const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
   assert.ok(fitted.text.includes(`Your pen: ${pen}`), "the pen line is not cut");
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+});
+
+test("the worst chat prompt with an ask and a grant, 16-character names and 21-character items at two items, fits the chat room and keeps both lines whole", () => {
+  const twoItems = [{ item: "stripped_dark_oak_log", count: 64 }, { item: "stripped_dark_oak_log", count: 64 }];
+  const base = chatWorst();
+  const input = { ...base, message: { ...base.message, username: "Player_sixteen_x" }, chest: { asked: { list: twoItems, held: twoItems }, lentOpen: { list: twoItems } } };
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(fitted.text.includes(chestLines(input.message.username, input.chest)), "both chest lines are not cut");
+  assert.match(fitted.text, /asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log; your chests hold 64 stripped_dark_oak_log, 64 stripped_dark_oak_log\./u, "the ask line is whole");
+  assert.match(fitted.text, /You lent "Player_sixteen_x" 64 stripped_dark_oak_log, 64 stripped_dark_oak_log from your chests, not yet taken/u, "the grant line is whole");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
 });
 

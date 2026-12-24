@@ -1,8 +1,10 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
+import { quotedSignText } from "../prompt-parts.ts";
 import { describeRelation } from "./record.ts";
-import type { Relation, Scoring } from "./types.ts";
+import { sideText } from "./items.ts";
+import type { ItemCount, Relation, Scoring } from "./types.ts";
 
 const MAX_SIDE_ENTRIES = 4;
 const MAX_COUNT = 64;
@@ -120,4 +122,30 @@ export function openingRelationLines(entries: readonly { readonly partner: strin
 /** The chat input's line for a speaker whose order the character's roll turned down: the model words the refusal itself. */
 export function notObeyingLine(speaker: string, score: number): string {
   return `You don't feel like doing what ${speaker} asks right now (you rate them ${Math.round(score)}).`;
+}
+
+const LEND_ANSWERS = ["yes", "no", "stop"] as const;
+
+/** What this bot's chests hold of the asked items, as the line says it: "none of it" when they hold none. */
+function heldText(held: readonly ItemCount[]): string {
+  return held.length === 0 ? "none of it" : sideText(held);
+}
+
+/**
+ * The owner's chest lines for the speaker (spec 2026-12-23-collab-s2a-chests D4): the ask pending from it, what this bot's
+ * chests hold of it, and the "lend" answer; and a grant open to it, with its "stop". "" when neither is open, so a prompt
+ * without chest facts is unchanged.
+ */
+export function chestLines(speaker: string, chest: ChatInput["chest"]): string {
+  const asked = chest?.asked === undefined ? "" : `${quotedSignText(speaker)} asks you for ${sideText(chest.asked.list)}; your chests hold ${heldText(chest.asked.held)}. Answer "lend": "yes" to lend it out of your chests, "lend": "no" to refuse; leave "lend" out to say nothing about it.`;
+  const lent = chest?.lentOpen === undefined ? "" : `You lent ${quotedSignText(speaker)} ${sideText(chest.lentOpen.list)} from your chests, not yet taken: "lend": "stop" takes the grant back; leave "lend" out to keep it as it is.`;
+  return [asked, lent].filter((line) => line !== "").join("\n");
+}
+
+/** Reads the reply's `lend`: "yes" or "no" only when an ask is shown, "stop" only when a grant is open; anything else is dropped. */
+export function chestReplyFields(input: Pick<ChatInput, "chest">, reply: { readonly lend?: unknown }): Pick<ChatDecision, "lend"> {
+  const lend = LEND_ANSWERS.find((answer) => answer === reply.lend);
+  if (lend === undefined) return {};
+  const shown = lend === "stop" ? input.chest?.lentOpen !== undefined : input.chest?.asked !== undefined;
+  return shown ? { lend } : {};
 }

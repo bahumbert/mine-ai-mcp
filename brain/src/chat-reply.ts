@@ -3,7 +3,7 @@ import { z } from "zod";
 import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type MessageType, type Place } from "./mind.ts";
 import { othersNamed } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
-import { relationReplyFields } from "./relations/prompts.ts";
+import { chestReplyFields, relationReplyFields } from "./relations/prompts.ts";
 import { villageReplyFields } from "./village/prompts.ts";
 
 export const chatReplySchema = z.object({
@@ -31,6 +31,8 @@ export const chatReplySchema = z.object({
   trade: z.unknown().optional(),
   // Only offered when the village field is (a move beside a friend, spec 2026-12-23-collab-s1-move-in D5): read by `villageReplyFields`, a malformed one is dropped.
   village: z.unknown().optional(),
+  // Only offered when a chest ask or grant of the speaker is shown (spec 2026-12-23-collab-s2a-chests D4): read by `chestReplyFields`, a malformed one is dropped.
+  lend: z.unknown().optional(),
   // Only offered when relations are on: read by `relationReplyFields` (`parseAsks` / `parseMyRequest`), a malformed one is dropped.
   asks_of: z.unknown().optional(),
   asks_what: z.unknown().optional(),
@@ -69,6 +71,11 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
   return relationReplyFields(input, reply).trade !== undefined;
 }
 
+/** The village and chest answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
+export function answerFields(input: ChatInput, reply: ChatReply): ReturnType<typeof villageReplyFields> & ReturnType<typeof chestReplyFields> {
+  return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply) };
+}
+
 /** The decision of a reply that passed every check; `type` is the one held for the line, else the reply's; `mayShout`: a server that limits talk, outside a conversation. */
 export function chatDecisionOf(input: ChatInput, reply: ChatReply, to: readonly string[], type: MessageType | undefined, mayShout: boolean): ChatDecision {
   const acts = reply.route === "act" || reply.route === "later";
@@ -87,7 +94,7 @@ export function chatDecisionOf(input: ChatInput, reply: ChatReply, to: readonly 
     ...(mayShout && reply.shout === true && { shout: true }),
     ...(inTalk && reply.close === true && { close: true }),
     ...(acts && reply.place !== undefined && { place: reply.place }),
-    ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }), ...relationReplyFields(input, reply), ...villageReplyFields(input, reply),
+    ...(acts && reply.starts_now !== undefined && { startsNow: reply.starts_now }), ...relationReplyFields(input, reply), ...answerFields(input, reply),
   };
 }
 

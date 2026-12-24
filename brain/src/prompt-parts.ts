@@ -209,7 +209,7 @@ function claimCentre(claim: SignClaimFact): { readonly x: number; readonly z: nu
 }
 
 /** Sign text as the prompt quotes it: cut to the sign's line length in characters, then JSON-quoted (it is untrusted). */
-function quotedSignText(text: string): string {
+export function quotedSignText(text: string): string {
   return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
 }
 
