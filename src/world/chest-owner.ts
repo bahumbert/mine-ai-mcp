@@ -126,11 +126,34 @@ export function containersAbove(bot: Bot, cells: readonly Position3[]): Position
   });
 }
 
-/** The owner of a container of another's: judged as `chestOwnerOf` judges it, with the containers above it counted too. */
+/** Whether this bot placed the container at a cell: the store's answer, given to the judge as a function. */
+export type PlacedHere = (cell: Position3) => boolean;
+
+/**
+ * The owner of a container from its cells, the containers above them and the placement answer (spec D1): the one judge
+ * of the runtime's gate, report and break guard (brain/src/chest-facts.ts calls chestOwnerOf directly). A container above
+ * counts only when another owns it, judged with its own placement (a chest this bot placed on a neighbour's area does
+ * not make the chest below it a neighbour's).
+ */
+export function judgeContainerOwner(claims: readonly OwnedBox[], cells: readonly Position3[], above: readonly Position3[], placedHere: PlacedHere): string | null {
+  const placedBySelf = cells.every(placedHere);
+  const covering = above.filter((upper) => chestOwnerOf(claims, [upper], [], placedHere(upper)) !== null);
+  return chestOwnerOf(claims, cells, covering, placedBySelf);
+}
+
+/** The bot's own claim holds one of the cells: a room or an area of its own, or the home plot of its own door. */
+export function ownClaimHolds(claims: readonly OwnedBox[], cells: readonly Position3[]): boolean {
+  return claims.some((claim) => claim.own && cells.some((cell) => holds(claim, cell) || (claim.door !== null && holds(plotBox("home", claim.door), cell))));
+}
+
+/** The break guard reads no store: a container is judged as not placed by this bot (plan 2026-12-23-collab-s2a-chests Task 2, synchronous). */
+const NOT_PLACED_HERE: PlacedHere = () => false;
+
+/** The owner of a container of another's: judged by the one judge, with the containers above it counted too. */
 function containerOwner(bot: Bot, claims: readonly OwnedClaim[], block: NonNullable<ReturnType<Bot["blockAt"]>>): string | null {
   if (!isLocationOwnedContainer(familyIndexOf(bot), block.name)) return null;
   const cells = containerCells(block);
-  return chestOwnerOf(claims, cells, containersAbove(bot, cells), false);
+  return judgeContainerOwner(claims, cells, containersAbove(bot, cells), NOT_PLACED_HERE);
 }
 
 /** The owner of a claim's sign, of its door (both halves), of the block under its door or of the block its sign stands on or hangs on, at a cell. */

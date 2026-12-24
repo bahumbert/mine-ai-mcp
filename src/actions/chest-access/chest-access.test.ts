@@ -11,6 +11,9 @@ import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.
 import { setSignClaimsProvider } from "../../world/claim-provider.js";
 import type { SignClaim } from "../../world/sign-claim.js";
 import { roomClaim } from "../../test-support/room-claim.js";
+import { guardedBreak, type Position3 } from "../../world/chest-owner.js";
+import { ownerGate } from "../use-container/container-owner.js";
+import { parseUseContainerRequest } from "../use-container/contract.js";
 import { createChestAccessAction } from "./chest-access.js";
 import { parseChestAccessRequest } from "./contract.js";
 
@@ -353,3 +356,80 @@ test("report: a double chest's other half is written only when it already has a 
   assert.deepEqual(one.stored, [CELL]);
   assert.equal(observedRows(withoutRow, otherKey).length, 0, "no row is created for the other half");
 });
+
+/** The owner a refusal, an error or a break guard names (`is "Theo"'s ...`), or null when it names none. */
+const ownerNamed = (text: string | null | undefined): string | null => text?.match(/is "([^"]+)"'s/)?.[1] ?? null;
+
+/** A plot of Theo's door: its home plot covers the cell at 1 64 1 (10 blocks each way from the door at -9 64 1). */
+const PLOT_DOOR = { x: -9, y: 64, z: 1 };
+/** An area far from every cell the table asks about: only the door's plot can hold them. */
+const FAR_AREA: Box = [100, 60, 100, 101, 61, 101];
+const ABOVE_CELL = { x: 1, y: 65, z: 1 };
+
+/**
+ * One world of the owner table: the chest at CELL (or `block`), the containers `cells` beside it, the claims, and the
+ * cells this bot placed. `owner` is the other owner each caller must name; `breaks`, when set, is the break guard's
+ * answer, which reads no store and so judges a cell this bot placed as not placed (plan 2026-12-23-collab-s2a-chests Task 2,
+ * synchronous).
+ */
+interface OwnerCase {
+  readonly name: string;
+  readonly block?: { name: string; properties: Record<string, string | boolean> };
+  readonly cells?: Readonly<Record<string, string>>;
+  readonly claims: readonly SignClaim[];
+  readonly placed?: readonly Position3[];
+  readonly owner: string | null;
+  readonly breaks?: string | null;
+}
+
+const OWNER_CASES: readonly OwnerCase[] = [
+  { name: "no claim", claims: [], owner: null },
+  { name: "the bot's own sign", claims: [roomClaim("StorageBot")], owner: null },
+  { name: "another's sign", claims: [roomClaim("Theo")], owner: "Theo" },
+  { name: "another's home plot", claims: [claimOver("Theo", "area", FAR_AREA, PLOT_DOOR)], owner: "Theo" },
+  {
+    name: "the other half of a double chest",
+    block: { name: "chest", properties: { type: "left", facing: "north", waterlogged: false } },
+    claims: [claimOver("Theo", "structure", [2, 63, 0, 2, 66, 2])],
+    owner: "Theo",
+  },
+  { name: "a container above another's chest", cells: { "1,65,1": "chest" }, claims: [claimOver("Theo", "structure", [0, 65, 0, 2, 65, 2])], owner: "Theo" },
+  {
+    name: "the bot's own chest on a neighbour's plot",
+    claims: [claimOver("Theo", "area", FAR_AREA, PLOT_DOOR)],
+    placed: [CELL],
+    owner: null,
+    breaks: "Theo",
+  },
+  {
+    name: "the bot's own chest above, on a neighbour's area",
+    cells: { "1,65,1": "chest" },
+    claims: [claimOver("Theo", "area", [0, 65, 0, 2, 65, 2])],
+    placed: [ABOVE_CELL],
+    owner: null,
+    breaks: "Theo",
+  },
+];
+
+for (const row of OWNER_CASES) {
+  test(`the owner of the chest, ${row.name}: the gate, the report and the break guard name the same owner`, async (t) => {
+    const data = temporaryBotData({ closeAfter: t });
+    const bot = world(row.block ?? "chest", row.cells);
+    await claimsOn(data, bot, row.claims);
+    for (const cell of row.placed ?? []) {
+      await data.run(recordPlacedContainerOp, {
+        key: containerKey({ dimension: "overworld", ...cell }), location: { dimension: "overworld", ...cell }, blockName: "chest", botId: "StorageBot", placedAt: BEFORE_NOW,
+      });
+    }
+    const deposit = parseUseContainerRequest({ operation: "deposit", x: CELL.x, y: CELL.y, z: CELL.z, items: [{ item_name: "cobblestone", count: 1 }] });
+    if (deposit.operation === "inspect") assert.fail("a deposit request parses as a deposit");
+    const gate = await ownerGate(bot, data, deposit, bot.blockAt(new Vec3(CELL.x, CELL.y, CELL.z))!, true, NOW);
+    const action = createChestAccessAction(bot, data, { wallNow: () => new Date(NOW) });
+    const reported = await action.execute(action.parse(report()), {});
+    const breaks = guardedBreak(bot, CELL);
+
+    assert.equal("refusal" in gate ? ownerNamed(gate.refusal) : null, row.owner, "the gate");
+    assert.equal(reported.status === "failed" ? ownerNamed(reported.error) : null, row.owner, "the report");
+    assert.equal(ownerNamed(breaks), row.breaks === undefined ? row.owner : row.breaks, "the break guard");
+  });
+}

@@ -4,7 +4,7 @@ import { containerKey, type SqlBotData } from "../../bot-data/index.js";
 import { placedContainerByOp } from "../../bot-data/operations/places.js";
 import { asVec3 } from "../../utils/index.js";
 import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
-import { chestOwnerOf, containerCells, containersAbove, type Position3 as CellPosition } from "../../world/chest-owner.js";
+import { type PlacedHere, type Position3 as CellPosition, containerCells, containersAbove, judgeContainerOwner } from "../../world/chest-owner.js";
 import { useContainerOutcomes, type UseContainerRequest } from "./contract.js";
 import { takeShortfall, type TakeGrant } from "./take-grant.js";
 
@@ -15,6 +15,21 @@ type OwnedRequest = Exclude<UseContainerRequest, { readonly operation: "inspect"
 export type OwnerGate = { readonly refusal: string } | { readonly take: TakeGrant | null };
 
 /**
+ * Which of `cells` in `dimension` this bot placed, read from the store once: the judge's answer for them (a set of the
+ * keys read, so the judge itself reads no store).
+ */
+export async function readPlacedHere(bot: Bot, data: SqlBotData, dimension: string, cells: readonly CellPosition[]): Promise<PlacedHere> {
+  const placed = new Set<string>();
+  await Promise.all(
+    cells.map(async (cell) => {
+      const key = containerKey({ dimension, ...cell });
+      if (await data.run(placedContainerByOp, { key, botId: bot.username })) placed.add(key);
+    }),
+  );
+  return (cell) => placed.has(containerKey({ dimension, ...cell }));
+}
+
+/**
  * The other owner's name for a container this bot would take things from or put things into (spec D2), or null. The
  * signs around it are scanned first, so a sign that arrived since the last scan is read; with no claim held the store
  * is not read at all.
@@ -23,16 +38,9 @@ async function otherOwnerOf(bot: Bot, data: SqlBotData, block: ContainerBlockAt)
   await scanSigns(bot);
   const claims = readSignClaims(bot)?.all(bot.game.dimension) ?? [];
   if (claims.length === 0) return null;
-  const mine = (cell: CellPosition) =>
-    data.run(placedContainerByOp, { key: containerKey({ dimension: bot.game.dimension, ...cell }), botId: bot.username });
   const cells = containerCells(block);
-  const placedBySelf = (await Promise.all(cells.map(mine))).every(Boolean);
-  // A container above a cell counts only when another owns it (D1): this bot's own chest stacked on its own does not.
-  const above: CellPosition[] = [];
-  for (const upper of containersAbove(bot, cells)) {
-    if (chestOwnerOf(claims, [upper], [], await mine(upper)) !== null) above.push(upper);
-  }
-  return chestOwnerOf(claims, cells, above, placedBySelf);
+  const above = containersAbove(bot, cells);
+  return judgeContainerOwner(claims, cells, above, await readPlacedHere(bot, data, bot.game.dimension, [...cells, ...above]));
 }
 
 /**

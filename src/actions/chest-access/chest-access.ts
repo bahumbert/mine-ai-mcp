@@ -3,14 +3,11 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { containerKey } from "../../bot-data/container-observations.js";
 import { revokeGrants, setGrant } from "../../bot-data/operations/chest-grants.js";
-import { placedContainerByOp } from "../../bot-data/operations/places.js";
 import { type SqlBotData, sqlWrite } from "../../bot-data/sql-bot-data.js";
 import { readSignClaims, scanSigns } from "../../world/claim-provider.js";
-import { isLocationOwnedContainer } from "../../world/containers.js";
-import { chestOwnerOf, containerCells, type OwnedBox, type Position3 } from "../../world/chest-owner.js";
-import { familyIndexOf } from "../../world/item-families.js";
-import { plotBox } from "../../world/plots.js";
+import { containerCells, containersAbove, judgeContainerOwner, ownClaimHolds, type Position3 } from "../../world/chest-owner.js";
 import { defineAction } from "../action.js";
+import { readPlacedHere } from "../use-container/container-owner.js";
 import {
   CHEST_ACCESS,
   CHEST_ACCESS_DESCRIPTION,
@@ -59,16 +56,6 @@ const UPDATE_SQL = `
   WHERE container_key = ? AND observed_at <= ?
 `;
 
-/** Whether `cell` lies inside the box `box` (min and max both inclusive). */
-function holds(box: { readonly min: Position3; readonly max: Position3 }, cell: Position3): boolean {
-  return cell.x >= box.min.x && cell.x <= box.max.x && cell.y >= box.min.y && cell.y <= box.max.y && cell.z >= box.min.z && cell.z <= box.max.z;
-}
-
-/** The bot's own claim holds one of the cells: a room or an area of its own, or the home plot of its own door. */
-function ownClaimHolds(claims: readonly OwnedBox[], cells: readonly Position3[]): boolean {
-  return claims.some((claim) => claim.own && cells.some((cell) => holds(claim, cell) || (claim.door !== null && holds(plotBox("home", claim.door), cell))));
-}
-
 /** The cells this chest occupies, read from the loaded world when it is in this dimension and still there; else its own cell. */
 function cellsOf(bot: Bot, request: Report): Position3[] {
   const here = { x: request.x, y: request.y, z: request.z };
@@ -77,34 +64,20 @@ function cellsOf(bot: Bot, request: Report): Position3[] {
   return block && block.name === request.blockName ? containerCells(block) : [here];
 }
 
-/** The container above a cell, when it is another owner's: a hopper put below another's chest is theirs too (spec D1). */
-async function ownedAbove(bot: Bot, data: SqlBotData, claims: readonly OwnedBox[], cells: readonly Position3[]): Promise<Position3[]> {
-  const above: Position3[] = [];
-  const mine = (cell: Position3) => data.run(placedContainerByOp, { key: containerKey({ dimension: bot.game.dimension, ...cell }), botId: bot.username });
-  for (const cell of cells) {
-    const upper = bot.blockAt(new Vec3(cell.x, cell.y + 1, cell.z));
-    if (!upper || !isLocationOwnedContainer(familyIndexOf(bot), upper.name)) continue;
-    if (chestOwnerOf(claims, [upper.position], [], await mine(upper.position)) !== null) above.push(upper.position);
-  }
-  return above;
-}
-
 /**
  * The owner's name for a chest the report may not write: another owner's, or this bot's own claim or placement missing.
- * Null when this bot may report it.
+ * Null when this bot may report it. The owner is the one judge's (spec D1), read with the containers above it when the
+ * chest is in this bot's loaded world.
  */
 async function reportRefusal(bot: Bot, data: SqlBotData, request: Report, cells: readonly Position3[]): Promise<string | null> {
   const local = request.dimension === bot.game.dimension;
   if (local) await scanSigns(bot);
   const claims = readSignClaims(bot)?.all(request.dimension) ?? [];
-  const placedBySelf = (await Promise.all(cells.map((cell) => data.run(placedContainerByOp, {
-    key: containerKey({ dimension: request.dimension, ...cell }),
-    botId: bot.username,
-  })))).every(Boolean);
-  const above = local ? await ownedAbove(bot, data, claims, cells) : [];
-  const owner = chestOwnerOf(claims, cells, above, placedBySelf);
+  const above = local ? containersAbove(bot, cells) : [];
+  const placedHere = await readPlacedHere(bot, data, request.dimension, [...cells, ...above]);
+  const owner = judgeContainerOwner(claims, cells, above, placedHere);
   if (owner !== null) return chestAccessOutcomes.notOwnersChest(request, owner);
-  if (!placedBySelf && !ownClaimHolds(claims, cells)) return chestAccessOutcomes.notHeld(request);
+  if (!cells.every(placedHere) && !ownClaimHolds(claims, cells)) return chestAccessOutcomes.notHeld(request);
   return null;
 }
 

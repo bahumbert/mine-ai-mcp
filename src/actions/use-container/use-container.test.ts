@@ -8,9 +8,10 @@ import { SignMemory } from "../../bot-data/sign-claims.js";
 import { recordOwnSign } from "../../bot-data/sign-observations.js";
 import type { Goal } from "../../navigation/index.js";
 import { holdBotDataRuns } from "../../test-support/bot-data.js";
-import { BREAD, GRANT_NOW, SEEN, THEO_SIGN, WITHDRAW_BREAD, atEachRate, claimsHeldBy, errorOf, notYours, roomOf, takeGrant } from "../../test-support/chest-grant-scene.js";
+import { BREAD, GRANT_NOW, SEEN, THEO_SIGN, WITHDRAW_BREAD, atEachRate, claimsHeldBy, errorOf, notYours, takeGrant } from "../../test-support/chest-grant-scene.js";
 import { type ContainerStack, type FakeCell, stackText } from "../../test-support/fake-bot/index.js";
 import { observation } from "../../test-support/navigation.js";
+import { roomClaim } from "../../test-support/room-claim.js";
 import { captureStderr } from "../../test-support/stderr.js";
 import { CELL, scene } from "../../test-support/use-container-scene.js";
 import { setSignClaimsProvider, setSignScanner } from "../../world/claim-provider.js";
@@ -636,7 +637,7 @@ test("a sign whose text arrives after the watch's last scan still refuses the wi
   const memory = new SignMemory(data, bot.username);
   await memory.settled();
   setSignClaimsProvider(bot, () => memory);
-  setSignScanner(bot, () => memory.record(THEO_SIGN, roomOf("Theo"), SEEN));
+  setSignScanner(bot, () => memory.record(THEO_SIGN, roomClaim("Theo"), SEEN));
 
   const result = await use({ operation: "withdraw", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 2 }] });
 
@@ -746,7 +747,7 @@ test("a sign this bot placed for Theo is still Theo's: the withdraw is refused",
   const { data, bot, container, use } = scene(t, { contents: STACK });
   recordOwnSign(data, bot.username, THEO_SIGN);
   const memory = new SignMemory(data, bot.username);
-  memory.record(THEO_SIGN, roomOf("Theo"), SEEN);
+  memory.record(THEO_SIGN, roomClaim("Theo"), SEEN);
   await memory.settled();
   setSignClaimsProvider(bot, () => memory);
   const [claim] = memory.all("overworld");

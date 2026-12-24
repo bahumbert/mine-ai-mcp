@@ -1102,6 +1102,47 @@ requested transfer or reorganization completed, and the resulting slot layout
 was committed to SQLite. A container with no clear line from a standing place within reach (a wall or a closed door between them) is not opened: `CONTAINER_NOT_IN_SIGHT`. Defined in
 [src/actions/use-container/contract.ts](../../src/actions/use-container/contract.ts).
 
+### `chest_access`
+
+Use `chest_access` for the chest rules between this bot and another owner. Its
+`operation` is one of three, and each reads only its own fields; a field of
+another operation is refused. The tool is served only to a client that declares
+the experimental capability `mine-ai/chest-grants`; any other client gets
+`[CHEST_GRANTS_UNSUPPORTED] chest_access is served only to a client that declares
+the mine-ai/chest-grants capability.`
+
+- `grant`: `owner` (the other owner's name), `kind` (`"take"`, the only kind),
+  `items` (one or two rows of `item_name` and `count`, 1 to 64 each, each item
+  named once, the owner's name at most 64 characters) and `minutes` (1 to 60).
+  The grant lets this bot take those items from any chest of that owner, through
+  `use_container` `withdraw`, until it is used up, its minutes pass, or the owner
+  revokes it. A new grant from the same owner replaces the earlier one, all its
+  items. The grant is kept in this bot's own data, so it survives a restart.
+- `revoke`: `owner`. Ends every grant this bot holds from that owner.
+- `report`: `dimension`, `x`, `y`, `z`, `block_name`, `slot_count`, `contents`,
+  `by` (the bot that saw the chest) and `observed_at` (ISO 8601 UTC). It stores
+  what a chest holds in the observed-containers table. It is refused on another
+  owner's chest, and unless this bot's own claim holds the chest or this bot
+  placed it. A double chest's other half is written only when it already has a
+  row.
+
+Results: a grant says `Recorded "Theo"'s grant: this bot may take 3 bread until
+<time>.`, a revoke `Ended the grants from "Theo".`, a report how many cells it
+stored and how many it kept newer. Refusals of a report:
+`the chest at x y z is "Theo"'s: only its owner can report it` and
+`no claim of yours holds the chest at x y z and you did not place it: nothing
+reported`.
+
+Whose chest a cell is comes from one judge (spec `2026-12-23-collab-s2a-chests`
+D1), used by `use_container`, `chest_access` and the break guard: a structure
+claim holding the cell decides first (the oldest one); then, when this bot did
+not place the container, the areas and the home plots of doors together, the
+oldest first. A double chest is another's when either half is, and a container
+with another's container above it is theirs too. The break guard reads no store, so for it a chest this bot placed
+on a neighbour's plot still reads as the neighbour's (its refusal names them).
+Defined in
+[src/actions/chest-access/contract.ts](../../src/actions/chest-access/contract.ts).
+
 ### `use_bucket`
 
 Use `use_bucket` to scoop a water or lava source into a carried bucket,
