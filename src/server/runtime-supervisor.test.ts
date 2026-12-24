@@ -269,6 +269,7 @@ test("a start-up that stays silent past its deadline is killed and started again
   const { url, clock, children } = runtime;
   await clock.advance(2_000);
   assert.equal((await restartsOf(url)).startRetries, 1, "the silent start-up counts as a failed start-up");
+  await whenStartRetryArmed(url);
   assert.equal(children.length, 1, "no spawn before the start-up delay");
   await clock.advance(30_000);
   assert.equal(children.length, 2, "the retry spawns after 30 s");
@@ -315,7 +316,11 @@ const mcpListCall = (url: string, id: number) =>
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }),
   });
-const whenState = async (url: string, state: string) => { while ((await stateOf(url)) !== state) await nextTurn(); };
+/**
+ * After a failed start-up, wait for `starting` before the clock moves: the retry's timer is set only once the incident
+ * is written (`failing` until then). Call only once the failure is decided (suite red 2026-12-24).
+ */
+const whenStartRetryArmed = async (url: string) => { while ((await stateOf(url)) !== "starting") await nextTurn(); };
 const restartsOf = async (url: string) => (await (await fetch(`${url}/diagnostics/runtime`)).json()).restarts;
 /** The restart decision of the rule `window` for the failure `/health` shows: the `restart` of its `runtime_failure` incident row. */
 async function decisionOf(status: { runtime: { failure: { incident: { artifact: { path: string } } } } }): Promise<unknown> {
@@ -464,7 +469,7 @@ test("a child that exits while starting is started again after the start-up dela
   await whenHealthy(url);
   await restartLeftUnready(runtime);
   children.at(-1)!.exit(1, null); // A start-up failure: the restarted child dies before `ready`.
-  await whenState(url, "starting");
+  await whenStartRetryArmed(url);
   assert.equal((await mcpListCall(url, 92)).status, 503, "a call during the start-up delay is answered 503");
   assert.equal((await restartsOf(url)).startRetries, 1);
   await clock.advance(29_999);
@@ -500,7 +505,7 @@ test("a killed child's late exit during a start-up delay is not a second failed 
   const killed = children[0]!;
   killed.kill = () => true;
   await clock.advance(2_000);
-  await whenState(url, "starting");
+  await whenStartRetryArmed(url);
   killed.exit(null, "SIGKILL");
   assert.equal((await restartsOf(url)).startRetries, 1, "the late exit is not a second failed start-up");
   await clock.advance(30_000);
@@ -516,7 +521,7 @@ test("four failed start-ups in a row are final", async (t) => {
   await restartLeftUnready(runtime);
   for (let failure = 1; failure <= 3; failure++) {
     children.at(-1)!.exit(1, null);
-    await whenState(url, "starting");
+    await whenStartRetryArmed(url);
     await clock.advance(30_000);
   }
   children.at(-1)!.exit(1, null);
@@ -536,7 +541,7 @@ test("a stop during a start-up delay spawns nothing", async (t) => {
   await whenHealthy(url);
   await restartLeftUnready(runtime);
   children.at(-1)!.exit(1, null);
-  await whenState(url, "starting");
+  await whenStartRetryArmed(url);
   await supervisor.close();
   await clock.advance(30_000);
   assert.equal(children.length, 2, "the close cancels the delayed spawn");
