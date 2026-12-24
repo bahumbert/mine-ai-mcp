@@ -6,6 +6,7 @@ import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.t
 import { areaNamed } from "../skills/protected-areas.ts";
 import type { SkillContext } from "../skills.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
+import { plotSaid } from "./plot-said.ts";
 import { homeWayOut } from "./way-out.ts";
 import { protectPlot } from "./reserve.ts";
 import {
@@ -64,6 +65,17 @@ export function readWish(land: readonly Plot[], wish: PlotWish): PlotWish {
   const plot = text.slice(at + " of your ".length).trim();
   if (!isPlotSide(side) || !land.some((candidate) => namesPlot(candidate, land, plot))) return wish;
   return { beside: plot, side };
+}
+
+/**
+ * A pen's `beside` that names its plot by the bot's own area (a number, a label, a box or a point, `plotSaid`) is that plot's
+ * name, so the wish reads as the plot's name. A `beside` naming a plot of the land, or no plot the bot's areas say, is the same wish back.
+ */
+function besideSaid(kind: Exclude<PlotKind, "home">, wish: PlotWish, land: readonly Plot[], here: readonly ProtectedArea[], self: string): PlotWish {
+  const beside = wish.beside;
+  if (kind !== "pen" || beside === undefined || land.some((plot) => namesPlot(plot, land, beside))) return wish;
+  const plot = plotSaid(land, here, self, beside);
+  return plot === undefined ? wish : { ...wish, beside: plotName(plot, land) };
 }
 
 function isPlotSide(text: string): text is PlotSide {
@@ -331,7 +343,7 @@ export async function findPlot(
   const here = areas.filter((area) => sameDimension(area, status.dimension));
   const places = plotPlaces(kind, land, here, status.position, self);
   const judged = await judgedPlaces(context, kind, land, here, places, status.position);
-  const read = readWish(land, wish);
+  const read = readWish(land, besideSaid(kind, wish, land, here, self));
 
   const offered: Position[] = [];
   // With a named place nothing else is offered: the unnoted farm is another place, and the bot takes none by itself.

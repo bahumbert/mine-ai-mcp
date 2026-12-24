@@ -58,10 +58,11 @@ test("every place the room line writes passes the step schema as beside: the lon
   }
 });
 
-test("a beside name is 1 to 32 characters (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+test("a beside name is 1 to 96 characters (plan 2026-12-24-r64-houses-and-pens Task 6)", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "" }).success, false);
-  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(33) }).success, false);
-  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(32) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(97) }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(96) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "#1 small rustic house (-11600 129 -23610 to -11400 143 -23410)" }).success, true);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x" }).success, true);
   assert.equal(stepSchema.safeParse({ skill: "farm", beside: "home\nfront" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, beside: "pen\t1" }).success, false);
