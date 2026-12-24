@@ -134,6 +134,7 @@ const OWN_TEST = new Set([
   "measure-farmland.ts", // measure-farmland.test.ts runs both parts in a lane to their end on a fake clock, with a chat stand-in that answers its queries; this census stand-in answers none of the chat queries, so it cannot see them.
   "player-hit.ts", "fight-player.ts", // both need a second player's entity; player-hit.test.ts and the pvp/ scenarios run them.
   "spectator-unlisted.ts", // a physical-only driver: its second client joins the Actor's own server (the stand-in has no socket); its commands name fixed cells of an exclusive scene, never shifted to a lane.
+  "door-sides.ts", // door-sides.test.ts runs it in a lane: framed pad, door, start and end cells; this census stand-in answers no /tp or /setblock, so the driver stops at its first read-back.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);

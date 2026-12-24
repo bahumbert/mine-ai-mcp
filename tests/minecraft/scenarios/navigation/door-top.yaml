@@ -1,0 +1,58 @@
+template: ../../templates/flat-single-action.yaml
+
+name: door-top
+tags: [regression]
+description: >-
+  Plan 2026-12-24-door-first-a2 Task 9: walks over the top of an open door that stands with no wall beside it. Bedrock walks
+  lead to the door's column from the four sides at door-top height, and only the door is under it. The door faces north with its
+  hinge left, so the open panel is on the cell's west side: a north or south walk passes beside the panel, where nothing holds
+  the body for 0.4 block. A case is ok when its walk succeeds, ends on its cell and the body never drops under the door's top.
+  The driver (door-sides.ts) says what each line of its detail holds.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # A door broken by the last run's fill lies loose, and in a shared lane it spoiled later runs.
+  - "kill @e[type=item,x=-16,y=-59,z=-16,dx=36,dy=19,dz=32]"
+
+geometry:
+  # The door's footing, the four walks at door-top height, and the far pad where the last case's failed edges are forgotten.
+  - fill: { block: bedrock, from: [0, -56, 0], to: [0, -56, 0] }
+  - fill: { block: bedrock, from: [-3, -54, 0], to: [-1, -54, 0] }
+  - fill: { block: bedrock, from: [1, -54, 0], to: [3, -54, 0] }
+  - fill: { block: bedrock, from: [0, -54, -3], to: [0, -54, -1] }
+  - fill: { block: bedrock, from: [0, -54, 1], to: [0, -54, 3] }
+  - fill: { block: bedrock, from: [-12, -56, -1], to: [-10, -56, 3] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/door-sides.ts]
+
+params:
+  # Arena-local cells; north is -z. The walks' feet are at y -53, the top of the door.
+  door: { x: 0, y: -55, z: 0 }
+  open: true
+  pad: { x: -11, y: -55, z: 0 }
+  # The door's top is y -53: a sample under this is a fall into the doorway or off a walk.
+  minTopY: -53.2
+  cases:
+    - { name: top-we, from: { x: -3, y: -53, z: 0 }, to: { x: 3, y: -53, z: 0 } }
+    - { name: top-ew, from: { x: 3, y: -53, z: 0 }, to: { x: -3, y: -53, z: 0 } }
+    - { name: top-ns, from: { x: 0, y: -53, z: -3 }, to: { x: 0, y: -53, z: 3 } }
+    - { name: top-sn, from: { x: 0, y: -53, z: 3 }, to: { x: 0, y: -53, z: -3 } }
+
+# Measured 2026-12-24 (plan door-first-a2 Task 9), 15 trials a rate, 60 of 60 walks ok at each: the longest trial took 9.2 s at
+# 20 tps (184 server ticks) and 8.9 s at 10 tps (89). timeout (game seconds; the budget is timeout x 20 server ticks) is
+# 2 x 184 ticks, rounded up to a second. The scene does not wait on purpose, so the joined 520-tick still guard stays (S1).
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 19
+  goals:
+    - { kind: completion, who: Actor }
