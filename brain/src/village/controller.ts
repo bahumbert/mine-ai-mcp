@@ -10,6 +10,7 @@ import type { EngineSettings } from "../engine-settings.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { OpportunityFacts } from "../opportunities.ts";
+import type { Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
@@ -34,6 +35,8 @@ export interface VillageDeps {
   readonly otherAgents: () => readonly string[];
   readonly journal: (event: Extract<BrainEvent, { kind: "village" }>) => void;
   readonly log: (line: string) => void;
+  /** The persona's own preference lists, carried on the card (absent when it has none). */
+  readonly tastes?: Preferences;
   /** Wall clock, for the note's times (kept across restarts). */
   readonly wallNow?: () => number;
   /** The board's monotonic clock, which an offer's posting time is compared with. */
@@ -49,6 +52,7 @@ export function createVillage(
   if (options.villageBoard === undefined || relations === null) return null;
   return new VillageController({
     self: options.persona.username, settings: options.persona.settings.relations, board: options.villageBoard, runtime: options.runtime, memory,
+    tastes: options.persona.preferences,
     rating: (name) => relations.rating(name), otherAgents: () => options.otherAgents.names(),
     journal: (event) => options.journal?.(event), log: options.log,
   });
@@ -86,6 +90,10 @@ export class VillageController implements VillagePeer {
   private dimension = FIRST_DIMENSION;
   /** The own farms and pens last told to the members. */
   private toldPlots = "";
+  /** Members already known on the land: those of the run's first status (told by the start) and those told since. */
+  private knownMembers: Set<string> | null = null;
+  /** The start told the bots of the board this bot's card: from then on it greets a newcomer with it. */
+  private started = false;
   private readonly knows: VillageKnowledge;
   private readonly rows: VillageRows;
 
@@ -307,6 +315,10 @@ export class VillageController implements VillagePeer {
     if (this.state.pending !== null && sameOwner(this.state.pending.partner, by)) this.endPending(`ended by ${by}`);
   }
 
+  greet(newcomer: string): void {
+    if (this.started) this.told([newcomer]);
+  }
+
   // --- the pending move ---
 
   private notePending(role: VillageMove["role"], partner: string): void {
@@ -360,14 +372,28 @@ export class VillageController implements VillagePeer {
       this.endPending(`I no longer count ${pending.partner} a friend`);
       this.deps.board.endMove(this.deps.self, pending.partner);
     }
-    return this.rows.writeCards(snapshot.dimension, () => ({
+    const written = this.rows.writeCards(snapshot.dimension, () => ({
       owners: this.knows.friendsOfTheLand(), moveTo: this.state.pending?.role === "mover" ? this.state.pending.partner : null,
     }));
+    // A member whose house is first written on the land is told this card once; the first status only sets the baseline.
+    const members = villageMembers(this.deps.memory.areas, this.deps.self);
+    if (this.knownMembers === null) this.knownMembers = new Set(members);
+    for (const member of members) {
+      if (this.knownMembers.has(member)) continue;
+      this.knownMembers.add(member);
+      this.deps.board.tell(this.deps.self, member, this.knows.card());
+    }
+    return written;
   }
 
-  /** The first status of a run: what it allows, and the members are told this bot's land. */
+  /**
+   * The first status of a run: what it allows, every bot of the board is told this bot's card (one that joins later is
+   * greeted with it), and the members are told this bot's land.
+   */
   async startRun(snapshot: BotSnapshot): Promise<void> {
     await this.atStatus(snapshot);
+    this.started = true;
+    this.told(this.deps.otherAgents());
     this.tellMembers();
   }
 

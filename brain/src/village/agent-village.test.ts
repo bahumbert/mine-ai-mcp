@@ -92,14 +92,20 @@ for (const action of ["accept", "refuse"] as const) {
   for (const route of ["ignore", "talk", "act"] as const) {
     test(`a proposal to a bot that dislikes the proposer is asked of its model with the hint, and ${action} on a ${route} line ends it`, async (t) => {
       const { board, ayla, dirk } = await pair(t, -40);
+      // Each start tell gave the other its card already, so a card told anew is judged by its being another object.
+      const atStart = board.cardOf("Dirk", "Ayla");
       const offer = await proposes(ayla, "Dirk");
+      assert.notEqual(board.cardOf("Dirk", "Ayla"), atStart, "the line is told with the proposer's card");
+      const before = board.cardOf("Ayla", "Dirk");
       dirk.chat.reply(reply(action, route));
       dirk.runtime.inbox.push(offer);
       await ends(action, ayla, dirk);
       assert.match(prompt(dirk, 0), /You do not feel like accepting: /u);
       assert.match(prompt(dirk, 0), /Ayla proposed living together, they would move/u);
-      assert.match(prompt(dirk, 0), /their land: home, 1 farms, 0 pens/u, "the line was told with the proposer's card");
-      assert.equal(board.cardOf("Ayla", "Dirk") !== null, action === "accept" || route !== "ignore", "an accept or a sent line tells the asked bot's card; a silent refusal does not");
+      assert.match(prompt(dirk, 0), /their land: home, 1 farms, 0 pens/u, "the proposer's land is read from its card");
+      const after = board.cardOf("Ayla", "Dirk");
+      if (action === "accept" || route !== "ignore") assert.notEqual(after, before, "an accept or a sent line tells Ayla Dirk's card anew");
+      else assert.equal(after, before, "a silent refusal tells nothing new");
       assert.deepEqual(spokenTo(dirk.runtime), route === "ignore" ? [] : ["Ayla"]);
     });
   }

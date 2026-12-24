@@ -44,6 +44,19 @@ test("an offer posted by one bot is found from either side", () => {
   assert.deepEqual(b.offerBetween("Ayla", "Finn"), posted);
 });
 
+test("each bot on the board is told of a newcomer once it is on it, never of itself, and one that throws stops no other", () => {
+  const lines: string[] = [];
+  const b = new VillageBoard({ startMinutes: 3, log: (line) => lines.push(line) });
+  const greeted: string[] = [];
+  const greeter = (name: string): VillagePeer => ({ greet: (newcomer) => { greeted.push(`${name} greets ${newcomer}, on the board: ${b.isLocal(newcomer)}`); } });
+  b.join("Finn", { greet: () => { throw new Error("no card"); } });
+  b.join("Ayla", greeter("Ayla"));
+  b.join("Theo", greeter("Theo"));
+  b.join("THEO", greeter("Theo"));
+  assert.deepEqual(greeted, ["Ayla greets Theo, on the board: true", "Ayla greets THEO, on the board: true"]);
+  assert.deepEqual(lines.map((line) => /newcomer (\w+) .*no card/u.exec(line)?.[1]), ["Ayla", "Theo", "THEO"], "each failed greeting is logged with its newcomer and its error");
+});
+
 test("a second proposal between the same two bots, either way, is answered, not posted", () => {
   const { b, offer } = board();
   b.join("Finn", peer());

@@ -35,6 +35,8 @@ export interface VillagePeer {
   expect?(need: Need): void;
   /** Where the bot stands now (null when it does not say). */
   position?(): Position | null;
+  /** A bot joined the board: a peer whose own start is over tells it its card. */
+  greet?(newcomer: string): void;
 }
 
 export interface VillageBoardOptions {
@@ -70,9 +72,12 @@ export class VillageBoard {
     this.journal = options.journal ?? (() => {});
   }
 
-  /** A bot of this process joins the board with its peer handle. */
+  /** A bot of this process joins the board with its peer handle, and each other bot of the board greets it. */
   join(name: string, peer: VillagePeer): void {
     this.peers.set(key(name), peer);
+    for (const other of [...this.peers.keys()]) {
+      if (other !== key(name)) this.telling(other, `telling of the newcomer ${name}`, (present) => present.greet?.(name));
+    }
   }
 
   /** Whether the bot is on this board (in this process, joined). */

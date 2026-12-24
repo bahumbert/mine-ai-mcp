@@ -3,6 +3,7 @@
 import type { BrainEvent } from "../brain-log.ts";
 import type { Memory } from "../memory.ts";
 import type { ChatDecision, HomeRecord, KnownPlace } from "../mind.ts";
+import type { Preferences } from "../persona.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
@@ -46,6 +47,8 @@ interface Spec {
   readonly rates?: Readonly<Record<string, number>>;
   /** Plot rows of its own besides the home: farm or pen at a centre. */
   readonly plots?: readonly { readonly kind: PlotKind; readonly centre: Position }[];
+  /** Its persona's preference lists; absent: it has none. */
+  readonly tastes?: Preferences;
 }
 
 /** One bot: a controller over its own fake runtime, the memory it keeps beside, and what it wrote. */
@@ -68,7 +71,7 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };
   const controller = new VillageController({
-    self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory,
+    self: name, settings: testPersona().settings.relations, board: world.board, runtime, memory, tastes: spec.tastes,
     rating: (other) => spec.rates?.[other] ?? 0, otherAgents: () => world.names.filter((other) => other !== name),
     journal: (event) => events.push(event), log: (line) => logs.push(line), wallNow: () => world.wall, now: () => world.time,
   });

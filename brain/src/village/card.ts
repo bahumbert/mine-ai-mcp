@@ -4,6 +4,7 @@ import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { protectPlot } from "../land/reserve.ts";
+import type { Preferences } from "../persona.ts";
 import type { Position } from "../runtime-client.ts";
 import type { LandWriter } from "./land.ts";
 
@@ -30,6 +31,8 @@ export interface LandCard {
   readonly temporary: boolean;
   readonly houses: readonly CardHouse[];
   readonly plots: readonly CardPlot[];
+  /** The owner's own persona lists (spec D1: not stored; absent when its persona has none). */
+  readonly tastes?: Preferences;
 }
 
 /**

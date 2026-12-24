@@ -113,9 +113,11 @@ export class VillageKnowledge {
       return door === null ? [] : [{ owner, door }];
     });
     const dimension = home?.dimension ?? this.view().dimension;
+    const tastes = this.deps.tastes;
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
+      ...(tastes !== undefined && { tastes }),
     };
   }
 

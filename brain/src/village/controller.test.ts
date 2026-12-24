@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatDecision } from "../mind.ts";
+import type { Preferences } from "../persona.ts";
 import type { Position } from "../runtime-client.ts";
 import { answerOnly } from "./controller.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, MINUTE, plotRow, proposed, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
@@ -251,4 +252,89 @@ test("the answer to an open offer is an answer: its act or later route, request 
   assert.equal(answerOnly({ ...give, route: "stop" }, village, () => {}).request, "");
   assert.deepEqual(answerOnly(give, { ...village, offered: false }, () => {}), give, "no offer shown: an ordinary line");
   assert.deepEqual(answerOnly({ ...give, village: { action: "propose" } }, village, () => {}).route, "act");
+});
+
+const TASTES: Preferences = { loves: ["woodcutting"], likes: ["farming"], dislikes: ["mining"], hates: ["hunting"] };
+const TOM_DOOR: Position = { x: 200, y: 64, z: 0 };
+type Name = "Ayla" | "Dirk" | "Tom";
+const DOORS: Record<Name, Position> = { Ayla: AYLA_DOOR, Dirk: DIRK_DOOR, Tom: TOM_DOOR };
+const LISTS: Record<Name, Preferences> = {
+  Ayla: TASTES, Dirk: { loves: ["farming"], likes: [], dislikes: [], hates: [] }, Tom: { loves: [], likes: ["mining"], dislikes: ["woodcutting"], hates: [] },
+};
+
+test("the card a bot tells carries its persona's four lists, a persona with none tells a card with no tastes, and a bot alone in its brain is given no village fact for its goals", async () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, tastes: TASTES });
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR });
+  villager(world, "Tom", { door: TOM_DOOR });
+  ayla.controller.told(["Dirk"]);
+  dirk.controller.told(["Ayla"]);
+  assert.deepEqual(world.board.cardOf("Dirk", "Ayla")?.tastes, TASTES);
+  assert.equal(world.board.cardOf("Tom", "Ayla"), null, "a bot not told gets no card");
+  const bare = world.board.cardOf("Ayla", "Dirk");
+  assert.notEqual(bare, null);
+  assert.equal("tastes" in bare!, false, "Dirk's persona has no lists, so its card has no tastes key");
+  const lone = villager(new World(["Ayla"]), "Ayla", { door: AYLA_DOOR, tastes: TASTES });
+  await lone.controller.startRun(lone.snapshot());
+  assert.equal(lone.controller.opportunityFacts(lone.snapshot()), undefined, "no village fact in its goal prompt");
+});
+
+for (const order of [["Ayla", "Dirk", "Tom"], ["Tom", "Dirk", "Ayla"]] as const) {
+  test(`three bots started one after another (${order.join(", ")}): no card before a start, then each knows the other two's tastes, told once each`, async () => {
+    const world = new World(["Ayla", "Dirk", "Tom"]);
+    const tells: string[] = [];
+    const tell = world.board.tell.bind(world.board);
+    world.board.tell = (from, to, card) => { tells.push(`${from} to ${to}`); tell(from, to, card); };
+    for (const name of order) {
+      const bot = villager(world, name, { door: DOORS[name], tastes: LISTS[name] });
+      assert.equal(world.board.cardOf(order[0], name), null, `${name} told nothing before its start`);
+      await bot.controller.startRun(bot.snapshot());
+    }
+    for (const reader of order) for (const owner of order) {
+      if (reader === owner) continue;
+      assert.deepEqual(world.board.cardOf(reader, owner)?.tastes, LISTS[owner], `${reader} knows ${owner}'s tastes`);
+    }
+    assert.deepEqual(tells.toSorted(), ["Ayla to Dirk", "Ayla to Tom", "Dirk to Ayla", "Dirk to Tom", "Tom to Ayla", "Tom to Dirk"]);
+  });
+}
+
+test("a bot that joins the board is told the card of a bot that has started, not of one still starting", async () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, tastes: TASTES });
+  await ayla.controller.startRun(ayla.snapshot());
+  const tom = villager(world, "Tom", { door: TOM_DOOR, tastes: LISTS.Tom });
+  const starting = tom.controller.startRun(tom.snapshot()); // still writing what it was told
+  villager(world, "Dirk", { door: DIRK_DOOR });
+  assert.deepEqual(world.board.cardOf("Dirk", "Ayla")?.tastes, TASTES);
+  assert.equal(world.board.cardOf("Dirk", "Tom"), null, "Tom tells its card when its own start is over");
+  await starting;
+  assert.deepEqual(world.board.cardOf("Dirk", "Tom")?.tastes, LISTS.Tom);
+});
+
+test("a bot that leaves the board and joins again is told the cards again, as they are now", async () => {
+  const { world, ayla, dirk } = friends();
+  await ayla.controller.startRun(ayla.snapshot());
+  await dirk.controller.startRun(dirk.snapshot());
+  world.board.leave("Dirk");
+  const farm = { x: 0, y: 64, z: 17 };
+  ayla.memory.areas.push(plotRow(100, "farm", farm, "Ayla"));
+  villager(world, "Dirk", { door: DIRK_DOOR });
+  assert.deepEqual(world.board.cardOf("Dirk", "Ayla")?.plots, [{ kind: "farm", centre: farm, owner: "Ayla" }]);
+});
+
+test("three bots on one land: each member's house is told the card once, when it first stands there", async () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const bots = (["Ayla", "Dirk", "Tom"] as const).map((name) => villager(world, name, { door: DOORS[name], tastes: LISTS[name] }));
+  for (const bot of bots) await bot.controller.atStatus(bot.snapshot()); // the baseline: no member yet, nothing told
+  let region = 300;
+  for (const bot of bots) for (const other of bots) {
+    if (other === bot) continue;
+    bot.memory.areas.push(plotRow(region++, "home", DOORS[other.name as Name], other.name, { village: true }));
+  }
+  for (const bot of bots) await bot.controller.atStatus(bot.snapshot());
+  const pairs = bots.flatMap((reader) => bots.filter((owner) => owner !== reader).map((owner) => ({ reader, owner })));
+  for (const { reader, owner } of pairs) assert.deepEqual(world.board.cardOf(reader.name, owner.name)?.tastes, LISTS[owner.name as Name], `${reader.name} knows ${owner.name}'s tastes`);
+  const first = pairs.map(({ reader, owner }) => world.board.cardOf(reader.name, owner.name));
+  for (const bot of bots) await bot.controller.atStatus(bot.snapshot());
+  pairs.forEach(({ reader, owner }, index) => assert.equal(world.board.cardOf(reader.name, owner.name), first[index], `${reader.name}'s card of ${owner.name} is not told again`));
 });
