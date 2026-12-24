@@ -2,6 +2,7 @@
 // (plan 2026-12-21-land-plots-w2 Task 12). Runs through `runStep`, the dispatch the model's steps reach.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../../src/world/plots.ts";
 import type { KnownPen } from "../memory.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
@@ -45,6 +46,58 @@ test("protect_area for itself is refused with what to do", async () => {
   assert.equal(result.status, "failed");
   assert.equal(result.detail, OWN_LAND_REFUSAL);
   assert.equal(runtime.plotRequests.length, 0);
+});
+
+// A seen row (collaboration S1c) is another's land read from a sign: only its owner may open it, whatever the case of the name.
+const SEEN_VILLAGE_BOX: ProtectedArea = { regionId: 5, label: "house of Ayla", owner: "Ayla", min: { x: 20, y: 60, z: -2 }, max: { x: 22, y: 70, z: 2 }, landId: 5, village: true, seen: true };
+const SEEN_PLAIN_BOX: ProtectedArea = { regionId: 5, label: "Ayla's box", owner: "Ayla", min: { x: 20, y: 60, z: -2 }, max: { x: 22, y: 70, z: 2 }, landId: 5, seen: true };
+const SEEN_HOME_PLOT: ProtectedArea = { regionId: 5, label: "Ayla's home", owner: "Ayla", ...plotBox("home", { x: 21, y: 64, z: 0 }), plot: { kind: "home", centre: { x: 21, y: 64, z: 0 } }, landId: 5, village: true, seen: true };
+
+for (const [row, name, requester, opens] of [
+  [SEEN_VILLAGE_BOX, "a seen village box", "ayla", true],
+  [SEEN_VILLAGE_BOX, "a seen village box", "AYLA", true],
+  [SEEN_VILLAGE_BOX, "a seen village box", "Tom", false],
+  [SEEN_VILLAGE_BOX, "a seen village box", undefined, false],
+  [SEEN_PLAIN_BOX, "a seen plain box", "ayla", true],
+  [SEEN_PLAIN_BOX, "a seen plain box", "Tom", false],
+  [SEEN_PLAIN_BOX, "a seen plain box", undefined, false],
+  [SEEN_HOME_PLOT, "a seen home plot", "ayla", true],
+  [SEEN_HOME_PLOT, "a seen home plot", "Tom", false],
+] as const) {
+  test(`release_area of ${name} of Ayla, asked by ${requester ?? "nobody"}: ${opens ? "given back" : "refused, nothing removed"}`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.areas.push({ ...row });
+    const result = await runStep({ skill: "release_area", area: 5 }, contextFor(runtime, { self: "Dirk", requester }));
+    if (opens) {
+      assert.deepEqual(result, { status: "done", detail: "released area #5: I may dig and place blocks there again" });
+      assert.equal(runtime.submitted.filter((call) => call.tool === "unprotect_region").length, 1);
+    } else {
+      assert.deepEqual(result, { status: "failed", detail: 'that is "Ayla"\'s land, seen from a sign: only "Ayla" may open it' });
+      assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false);
+      assert.equal(runtime.areas.length, 1);
+    }
+  });
+}
+
+test("protect_area for Tom is not answered already protected by his seen farm after the store refuses the plot", async () => {
+  const runtime = withTomInView(new FakeRuntime());
+  const farm = plotBox("farm", { x: 20, y: 64, z: 0 });
+  runtime.areas.push({ regionId: 1, label: "Tom's farm", owner: "Tom", min: farm.min, max: farm.max, plot: { kind: "farm", centre: { x: 20, y: 64, z: 0 } }, landId: 1, dimension: "minecraft:overworld", seen: true });
+  const bob = plotBox("home", { x: 0, y: 64, z: 0 });
+  runtime.areas.push({ regionId: 2, label: "Bob's home", owner: "Bob", min: bob.min, max: bob.max, plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: 2, dimension: "minecraft:overworld" });
+  const result = await runStep({ skill: "protect_area", player: "Tom", label: "Tom's home" }, aylaContext(runtime));
+  const detail = "detail" in result ? result.detail : undefined;
+  assert.notEqual(detail, "Tom's home is already protected as #1", "a seen row of Tom's is not protection");
+});
+
+test("protect_area for Tom over his own seen home asks the store, which tells the row: it is not seen any more", async () => {
+  const runtime = withTomInView(new FakeRuntime());
+  const home = plotBox("home", { x: 10, y: 64, z: -4 });
+  runtime.areas.push({ regionId: 1, label: "Tom's home", owner: "Tom", min: home.min, max: home.max, plot: { kind: "home", centre: { x: 10, y: 64, z: -4 } }, landId: 1, dimension: "minecraft:overworld", seen: true });
+  const result = await runStep({ skill: "protect_area", player: "Tom", label: "Tom's home" }, aylaContext(runtime));
+  assert.equal(result.status, "done");
+  assert.equal(runtime.plotRequests.length, 1, "the seen row is not counted as already protected: the store is asked");
+  assert.equal(runtime.areas[0]?.seen, undefined);
 });
 
 // release_area: one row of the table per case; each names the area it releases or refuses, and what the store keeps.

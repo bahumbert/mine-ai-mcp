@@ -112,6 +112,28 @@ test("writeHouses: the same door under another owner replaces the row, and no ot
   assert.equal(writer.areas.filter((area) => area.owner === "self" && area.plot?.kind === "home").length, 1);
 });
 
+test("writeHouses: a member's house over a seen home of the same door is written as a plot and the row is told: not kept, not seen", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  const door = { x: 21, y: 64, z: 0 };
+  runtime.areas.push({ ...plotRow(9, "home", door, "Ayla"), seen: true });
+  const writer = writerOf(runtime);
+  const outcome = await writeHouses(writer, [{ owner: "Ayla", door, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }]);
+  assert.deepEqual(outcome.map((entry) => entry.written), ["plot"]);
+  const row = runtime.areas.find((area) => area.regionId === 9);
+  assert.equal(row?.seen, undefined);
+  assert.equal(row?.village, true);
+});
+
+test("writeHouses: a seen box of another owner that overlaps the house's home plot does not make it a box", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: HOST_DOOR });
+  runtime.areas.push({ regionId: 9, label: "seen box", owner: "Dirk", min: { x: 30, y: 64, z: -1 }, max: { x: 32, y: 67, z: 1 }, landId: 9, dimension: DIM, seen: true });
+  const writer = writerOf(runtime);
+  const outcome = await writeHouses(writer, [{ owner: "Ayla", door: { x: 21, y: 64, z: 0 }, min: { x: 20, y: 64, z: -1 }, max: { x: 22, y: 67, z: 1 } }]);
+  assert.deepEqual(outcome.map((entry) => entry.written), ["plot"]);
+});
+
 test("writeHouses: the same door with a changed box replaces the plain row with the new box", async () => {
   const runtime = new FakeRuntime();
   runtime.seedLand({ home: HOST_DOOR });

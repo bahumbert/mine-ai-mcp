@@ -26,12 +26,13 @@ export async function protectArea(context: SkillContext, step: Extract<Step, { s
   if (seen === null) return { status: "failed", detail: `cannot see ${step.player} to protect the area around them: ${unseenPlayer(snapshot, step.player, context.requester)}` };
   const cell = { x: Math.floor(seen.x), y: Math.floor(seen.y), z: Math.floor(seen.z) };
   const areas = await context.runtime.protectedRegions();
-  const theirs = areas.find((area) => area.plot !== undefined && sameOwner(area.owner, step.player) && sameDimension(area, snapshot.dimension) && boxesOverlap(area, { min: cell, max: cell }));
+  const theirs = areas.find((area) => area.plot !== undefined && area.seen !== true && sameOwner(area.owner, step.player) && sameDimension(area, snapshot.dimension) && boxesOverlap(area, { min: cell, max: cell }));
   if (theirs !== undefined) return { status: "done", detail: `${step.player}'s home is already protected as #${theirs.regionId}` };
   const reserved = await protectPlot(context, "home", cell, step.label, `I chose to protect ${step.label}.`, step.player);
   if ("refused" in reserved) {
     // The row that blocks the plot, read from the stored rows (the store's refusal text is not parsed).
-    const blocking = homePlotClash(areas, step.player, snapshot.dimension, cell);
+    // A seen row of the player's own is no protection (it is asked of the store), so it does not count as their plot.
+    const blocking = homePlotClash(areas.filter((area) => area.seen !== true || !sameOwner(area.owner, step.player)), step.player, snapshot.dimension, cell);
     if (blocking === undefined) return { status: "failed", detail: reserved.refused };
     // Their own plot beside where they stand: their home is protected already; another owner's: they stand in it.
     if (sameOwner(blocking.owner, step.player)) return { status: "done", detail: `${step.player}'s home is already protected as #${blocking.regionId}` };
@@ -106,6 +107,11 @@ export async function releaseAreaStep(context: SkillContext, regionId: number): 
     const home = await homePlotHoldingBox(context, regions, area);
     if (home !== undefined) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its home plot: release_area #${home.regionId}` };
     return { status: "failed", detail: await releaseRefusal(context, regions, regionId, area) };
+  }
+  // A seen row (a sign's land, not told to the store) is given back only to its owner, a village row included.
+  if (area?.seen === true) {
+    if (sameOwner(area.owner, context.requester ?? "")) return await releaseArea(context, regionId);
+    return { status: "failed", detail: `that is ${JSON.stringify(area.owner)}'s land, seen from a sign: only ${JSON.stringify(area.owner)} may open it` };
   }
   // A village row is another member's house or farm on the shared land: it stays protected whoever asks.
   if (area?.village === true && !sameOwner(area.owner, context.self ?? "")) return { status: "failed", detail: `that is a house or farm of ${JSON.stringify(area.owner)} on your shared land: it stays protected` };

@@ -195,7 +195,7 @@ function meetsPlot(box: PlotBox, plot: Plot): boolean {
 }
 
 async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWritten> {
-  const held = writer.areas.filter((area) => area.village === true && sameDimension(area, writer.dimension) && isDoorRow(area, house.door));
+  const held = writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && isDoorRow(area, house.door));
   if (held.length > 0 && held.every((area) => holdsHouse(area, house))) return "kept";
   for (const area of held) {
     const outcome = await writer.runtime.unprotectRegion(area.regionId);
@@ -206,7 +206,7 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
     writer.areas.splice(writer.areas.findIndex((known) => known.regionId === area.regionId), 1);
   }
   const home = plotBox("home", house.door);
-  const clash = writer.areas.some((area) => sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
+  const clash = writer.areas.some((area) => area.seen !== true && sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
   return clash ? await writeBox(writer, house) : await writePlot(writer, house);
 }
 
