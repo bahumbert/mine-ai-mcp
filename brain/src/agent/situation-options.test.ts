@@ -675,6 +675,41 @@ test("low health at night with a close home hides the dig with the night menu's 
   assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
 });
 
+// A starter home whose door does not hang yet is no shelter: its close place does not withhold the dig (task 2c; Task 2e
+// replaces this rule with the door's own check).
+const starterHouse = (name: string, x: number, hung?: boolean): KnownPlace => {
+  const place = house(name, x);
+  return { ...place, house: { ...place.house!, template: "small-home-europe", starter: true, ...(hung !== undefined && { hung }) } };
+};
+
+test("low health at night with a starter home close: its dig is offered with no hung door, hidden with one", () => {
+  // [the door hung, the dig offered]: an unhung starter is no shelter; a hung one is the close home (its reason).
+  for (const [hung, offered] of [[undefined, true], [true, false]] as const) {
+    const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, hung)] });
+    assert.equal(hasOption(v, "dig an emergency shelter here"), offered, `hung: ${hung ?? "unset"}`);
+    assert.deepEqual(v.hidden, offered ? [] : ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"], `hung: ${hung ?? "unset"}`);
+  }
+});
+
+// The starter note is read at the close home's own door: another place with the same name does not decide it.
+test("low health at night: an unhung starter and a hung one at the close home's door hide the dig", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3), starterHouse("Home", 3, true)] });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), false);
+  assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+});
+
+test("low health at night: a hung starter at the close home hides the dig, an unhung one far off does not decide it", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3, true), starterHouse("Home", 30)] });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), false);
+  assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+});
+
+test("low health at night: a hung starter far off does not hide the dig when the close starter is unhung", () => {
+  const v = view({ info: lowHealthInfo, places: [starterHouse("Home", 3), starterHouse("Home", 30, true)] });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), true);
+  assert.deepEqual(v.hidden, []);
+});
+
 test("low health while dig_shelter runs hides the dig before the close-home reason", () => {
   for (const places of [[], [house("Home", 3)]]) {
     const v = view({ info: lowHealthInfo, sheltering: true, places });

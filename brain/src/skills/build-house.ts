@@ -33,7 +33,7 @@ import { areaNamed } from "./protected-areas.ts";
 import { sameCell, type Cell } from "./structure-audit.ts";
 import { droppedByReplacing, previousOfReplaced, resumedClause, type PreviousNote } from "./unfinished-note.ts";
 import { prepareSite } from "./site-prep.ts";
-import { smallHomePlanAt, smallHomeShort } from "./small-home-build.ts";
+import { smallHomePlanAt, smallHomeShort, standingSmallHome } from "./small-home-build.ts";
 
 export { houseBox, siteBox };
 
@@ -70,6 +70,9 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   // A resumed house keeps the materials it was started with; of the step's, only its door may be taken (`houseDoorChoice`).
   // A small home takes none: its blocks are chosen from those carried (`smallHomePlan`).
   const small = smallOf(template);
+  // A build at the door of its own starter house finishes that house, never a new site (spec 2026-12-24-small-homes D2).
+  const standing = resumed === null && small !== undefined && (own || at !== null) ? await standingSmallHome(context, template, at, snapshot) : null;
+  if (standing !== null) return standing;
   const chosen = resumed === null && small === undefined ? await newHouseMaterials(context, template, step, snapshot, own) : { materials: resumed?.materials ?? {}, shapes: resumed?.shapes ?? {}, plainRoles: resumed?.plainRoles ?? [] };
   if (typeof chosen === "string") return { status: "failed", detail: `cannot build ${what} with those materials: ${chosen}` };
   const { materials } = chosen;

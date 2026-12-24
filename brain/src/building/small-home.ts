@@ -37,6 +37,11 @@ function fillOrder(carried: ReadonlyMap<string, number>, kindOf: KindOf, exclude
     .map(([name]) => name);
 }
 
+/** A solid block that does not fall, is no replaceable one and no tree canopy: a table or a fence of the player's, which no wall keeps but which is not dug. */
+function isHeld(kind: BlockKind | null | undefined): boolean {
+  return kind?.solid === true && kind.falls !== true && !(kind.tags ?? []).includes("replaceable") && !isCanopy(kind);
+}
+
 /** The level of the door's cell: the ground lies below it, the house from it up. */
 function doorLevelOf(cells: readonly WorldCell[]): number {
   const door = cells.find((cell) => cell.role === "door");
@@ -84,8 +89,15 @@ export function fillStarter(cells: readonly WorldCell[], world: BlockArea | null
     const key = areaKey(cell.x, cell.y, cell.z);
     const standing = world?.blocks.get(key);
     const kept = standing !== undefined && qualifies(standing, kindOf, excluded) ? standing : undefined;
+    // A held block stands as it is: it is neither dug nor billed, and no block is short for its cell.
+    const held = kept === undefined && standing !== undefined && isHeld(kindOf(standing)) ? standing : undefined;
     if (cell.y < doorLevel) {
-      if (kept !== undefined) blocks.set(key, kept);
+      const under = kept ?? held;
+      if (under !== undefined) blocks.set(key, under);
+      continue;
+    }
+    if (held !== undefined) {
+      blocks.set(key, held);
       continue;
     }
     const name = kept ?? takeCarried(remaining);

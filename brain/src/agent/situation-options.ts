@@ -10,6 +10,7 @@ import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type HitFact, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
+import { sameCell } from "../skills/structure-audit.ts";
 import { placeText } from "#src/world/place-text.js";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
@@ -327,6 +328,10 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const score = nightScore(input.boldness, snapshot);
   const limit = homeCloseBlocks(score);
   const close = distance !== null && distance <= limit;
+  // A starter whose door does not hang yet is no shelter, so its close place does not withhold the dig (task 2c; Task 2e
+  // replaces this rule with the door's own check). The notes read are those at the close home's door.
+  const homeNotes = home === null ? [] : places.flatMap((place) => place.house?.starter === true && sameCell(place.house.door, home.door) ? [place.house] : []);
+  const unhungStarter = homeNotes.length > 0 && !homeNotes.some((house) => house.hung === true);
   // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
   const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
   const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
@@ -341,7 +346,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   if ((nightEvent || lowHealthNight) && has("dig_shelter")) {
     if (lowHealthNight && input.sheltering === true) hideDig(`${input.bedShelter === true ? "sleep" : "dig_shelter"} is running`);
     else if (bedSleep) hideDig(BED_DIG_REASON);
-    else if (close) hideDig(`home ${distance} blocks away (close: ${limit} or less)`);
+    else if (close && !unhungStarter) hideDig(`home ${distance} blocks away (close: ${limit} or less)`);
     else if (!playSafe) hideDig(drawReason);
     else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }

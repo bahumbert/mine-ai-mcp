@@ -127,6 +127,24 @@ export class FakeRuntime implements BotRuntime {
     this.signReads.push(at);
     return this.signs.filter(({ position }) => position.x === at.x && position.y === at.y && position.z === at.z);
   }
+  /** Whether a succeeding `place_sign` reports the sign it stood (`placesSigns()`); the default reports no block. */
+  private standsSigns = false;
+  /**
+   * A succeeding `place_sign` with a `sign_item` stands that sign at its cell: the reading holds its block (the sign item's
+   * block, reported as the runtime reports the block at the cell, `src/actions/place-sign/place-sign.ts:57`), and one carried
+   * sign of the item is taken. Whether the game takes the item before the placement is confirmed is **(unverified)**.
+   */
+  placesSigns(): void {
+    this.standsSigns = true;
+    this.succeedEffects.place_sign = (input) => {
+      const item = typeof input.sign_item === "string" ? input.sign_item : null;
+      if (item === null) return;
+      const at = { x: Number(input.x), y: Number(input.y), z: Number(input.z) };
+      const lines = [...(input.lines as string[]), "", "", "", ""].slice(0, 4) as [string, string, string, string];
+      this.signs = [...this.signs.filter(({ position }) => position.x !== at.x || position.y !== at.y || position.z !== at.z), { position: at, block: item, known: true, front: lines, back: ["", "", "", ""] }];
+      this.addItem(item, -1);
+    };
+  }
 
   /** The cover report a foreground route leaves cover at, as the runtime sends it while `report_open_sky` is on (the shape the scenario `navigation/report-open-sky` reported: `.agent/knowledge/facts/navigation-and-boats.md`). */
   planCoverExit(at: Position): void {
@@ -957,7 +975,7 @@ export class FakeRuntime implements BotRuntime {
       // It reaches the ground asked for, at the height it stands.
       this.snapshot = { ...this.snapshot, position: { x: Number(action.input.x), y: this.snapshot.position.y, z: Number(action.input.z) } };
     }
-    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
+    const result = action.tool === "fight_player" && this.fightEvidence !== null ? { status: "succeeded", fight: this.fightEvidence, handoff: null } : action.tool === "tend_crops" ? this.tendResult(action.input) : action.tool === "collect_block" ? this.collectResult(action.input) : action.tool === "place_sign" ? { status: "succeeded", sign: { target: { x: action.input.x, y: action.input.y, z: action.input.z }, block: this.standsSigns && typeof action.input.sign_item === "string" ? action.input.sign_item : null, facing: action.input.facing, attach: action.input.attach ?? "ground", lines: [...(action.input.lines as string[]), "", "", ""].slice(0, 4), confirmed: true, placed: action.input.fill_blank !== true } } : undefined;
     if (action.tool === "tend_crops" && this.tendSkipped !== null) {
       const cells = Object.values(this.tendSkipped).reduce((sum, list) => sum + list.length, 0);
       return { state: "settled", actionId, status: this.tendSkippedStatus, error: `[TEND_INCOMPLETE] ${cells} cells could not be farmed; see skipped.`, result };

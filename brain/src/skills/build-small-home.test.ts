@@ -53,7 +53,7 @@ test("31 mixed blocks and grass ground: done with a mix, no door, a starter home
   const { context } = agent(runtime);
   const result = await runStep(STEP, context);
   assert.equal(result.status, "done", detailOf(result));
-  assert.equal(detailOf(result), "built a small europe home, door at x=0 y=64 z=2 facing north; it has no door yet");
+  assert.equal(detailOf(result), "built a small europe home, door at x=0 y=64 z=2 facing north; it has no door yet: fetch a door, then build again at x=0 y=64 z=2");
   // The ground under the door is the test's own block: the mix is read above it.
   const mix = new Set(placed(runtime).filter((cell) => cell.y >= 64).map((cell) => cell.block_name));
   assert.ok(mix.size >= 2, `a mix of blocks was placed: ${[...mix].join(", ")}`);
@@ -73,7 +73,7 @@ test("31 mixed blocks and grass ground: done with a mix, no door, a starter home
 
 test("a carried door hangs (hung record, its wood remembered); the build is told complete only once a sign of her own is placed", async () => {
   const sign = { name: "oak_sign", count: 1, families: ["sign"] };
-  const open = /^built a small europe home, door at x=0 y=64 z=2 facing north$/u;
+  const open = /^built a small europe home, door at x=0 y=64 z=2 facing north; it has no sign yet: fetch a sign, then build again at x=0 y=64 z=2$/u;
   for (const { name, door, extra, owed, signs, detail } of [
     { name: "no sign: the words of a finished build wait for it", door: "birch_door", extra: [], owed: [], signs: 0, detail: open },
     { name: "a carried sign", door: "oak_door", extra: [sign], owed: [], signs: 1, detail: /; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$/u },
@@ -366,9 +366,172 @@ const failed = (result: SkillResult) => {
 test("over its own small home and its plot: the refusals name the house or the clearance, never a swap or an improvement", async () => {
   const { context } = await builtHome();
   // 8 blocks from the first door: clear of the house's box, and 1 short of the 9 two small plots need.
-  for (const [step, words] of [[STEP, /yours: the house you built there/u], [{ ...STEP, x: 8, y: 64, z: 2 }, /its home plot would overlap your home #\d+: build at least 9 blocks from that door; the nearest site clear of them/u]] as const) {
-    const detail = failed(await runStep(step, context));
-    assert.match(detail, words);
-    assert.doesNotMatch(detail, /improve/u);
+  // A step at the standing home's door (none given, the bot in range) is the standing home's, not a new site (spec D2).
+  assert.match(detailOf(await runStep(STEP, context)), /^your small home at x=0 y=64 z=2 now /u);
+  const detail = failed(await runStep({ ...STEP, x: 8, y: 64, z: 2 }, context));
+  assert.match(detail, /its home plot would overlap your home #\d+: build at least 9 blocks from that door; the nearest site clear of them/u);
+  assert.doesNotMatch(detail, /improve/u);
+});
+
+// Spec D2 steps 2-3: a later call at the standing home's door hangs its door and sign, sends no air cell, and never
+// writes a note or gives the home up.
+test("a standing home takes a carried door and sign: one door cell, no air cell, the sign placed, the build complete; the record holds them; again: nothing placed", async () => {
+  const { runtime, context } = await builtHome();
+  // A bed the player set in the room: its cells are air in the plan, so none is sent.
+  runtime.world.set("1,64,3", "white_bed");
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "birch_door", count: 1 }, { name: "oak_sign", count: 1, families: ["sign"] }] };
+  runtime.placesSigns();
+  const before = builds(runtime).length;
+  const done = await runStep(AT_DOOR, context);
+  assert.equal(done.status, "done", detailOf(done));
+  assert.match(detailOf(done), /^your small home at x=0 y=64 z=2 now has its door; claim sign placed: Ayla; .*; the build is complete: nothing of it is left to build$/u);
+  const sent = builds(runtime).slice(before).flatMap((call) => call.blocks);
+  assert.deepEqual(sent.filter((cell) => cell.block_name === "air"), [], "no air cell is sent");
+  assert.equal(sent.filter((cell) => cell.block_name.endsWith("_door")).length, 1, "one door cell");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, 1);
+  assert.equal(context.home!()?.house.hung, true);
+  assert.equal(context.home!()?.house.materials.door, "birch_door", "the door hung is the record's material");
+  assert.ok(context.home!()?.house.claim, "the claim is kept in the record");
+  const after = builds(runtime).length;
+  const again = await runStep(AT_DOOR, context);
+  assert.equal(again.status, "done", detailOf(again));
+  assert.match(detailOf(again), /^your small home at x=0 y=64 z=2 now has its door/u);
+  const resent = builds(runtime).slice(after).flatMap((call) => call.blocks);
+  assert.ok(resent.every((cell) => runtime.world.get(`${cell.x},${cell.y},${cell.z}`) === cell.block_name), "nothing placed: every cell sent already stands");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, 1);
+  assert.equal(context.building?.unfinished ?? null, null, "no unfinished house note");
+});
+
+test("a standing home's door call cancelled: stopped with no note and the home kept; refused twice, the next call hangs the door", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = (tool, input) => {
+    if (tool === "build_structure") controller.abort();
+    return submit(tool, input);
+  };
+  const submitted = runtime.submitted.length;
+  const stopped = await runStep(AT_DOOR, { ...context, signal: controller.signal });
+  assert.equal(stopped.status, "stopped");
+  assert.equal(context.building?.unfinished ?? null, null, "no note");
+  assert.equal(context.home!()?.house.starter, true, "the home is kept");
+  assert.deepEqual(runtime.submitted.slice(submitted).filter((call) => /release|unprotect/u.test(call.tool)), [], "the box and the plot are held");
+  runtime.submit = submit;
+  for (let refusal = 0; refusal < 2; refusal += 1) {
+    runtime.failNext.build_structure = refusedBuild([{ x: 0, y: 64, z: 2, detail: "refused" }]);
+    assert.equal((await runStep(AT_DOOR, context)).status, "failed", `refusal ${refusal + 1}`);
+    assert.equal(context.home!()?.house.starter, true, "a refused cell never gives the home up");
+    assert.equal(context.building?.unfinished ?? null, null, "and writes no note");
   }
+  const hung = await runStep(AT_DOOR, context);
+  assert.equal(hung.status, "done", detailOf(hung));
+  assert.equal(context.home!()?.house.hung, true);
+});
+
+// A later call at a standing home's door, from beyond the bot's reach of it: the claim sign's cell is out of reach where the
+// bot stands, so the bot walks back to the site first, as a build does (`build-house.ts`).
+test("a later call from beyond reach walks back to the home first: the sign is hung, a failed walk fails, a cancelled one stops", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.placesSigns();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  assert.equal((await runStep(AT_DOOR, context)).status, "done");
+  const farSign = () => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 20.5, y: 64, z: 0.5 }, inventory: [{ name: "oak_sign", count: 1, families: ["sign"] }] };
+  };
+  farSign();
+  runtime.failNext.navigate = { error: "[TIMEOUT] the walk did not arrive" };
+  assert.match(failed(await runStep(AT_DOOR, context)), /^could not reach the site of a small europe home at x=0 y=64 z=2: .*\[TIMEOUT\].*; \{"skill":"build",.*\} tries again$/u);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, 0, "no sign placed from a failed walk");
+  const controller = new AbortController();
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = (tool, input) => {
+    if (tool === "navigate") controller.abort();
+    return submit(tool, input);
+  };
+  assert.equal((await runStep(AT_DOOR, { ...context, signal: controller.signal })).status, "stopped");
+  runtime.submit = submit;
+  farSign();
+  const done = await runStep(AT_DOOR, context);
+  assert.equal(done.status, "done", detailOf(done));
+  assert.match(detailOf(done), /the build is complete: nothing of it is left to build$/u);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, 1, "the sign is hung once");
+});
+
+// A signed home told on a later call: its claim sign stands and the sign it was placed with is no longer carried, so the
+// build is complete with no fetch of a sign.
+test("a home whose claim sign stands is told the build is complete on a later call, not to fetch a sign", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.placesSigns();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }, { name: "oak_sign", count: 1, families: ["sign"] }] };
+  assert.equal((await runStep(AT_DOOR, context)).status, "done");
+  assert.deepEqual(runtime.snapshot.inventory.filter((stack) => stack.name === "oak_sign"), [], "the sign was placed and is no longer carried");
+  const again = await runStep(AT_DOOR, context);
+  assert.equal(again.status, "done", detailOf(again));
+  assert.doesNotMatch(detailOf(again), /fetch a sign/u);
+  assert.match(detailOf(again), /the build is complete: nothing of it is left to build$/u);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "place_sign").length, 1, "no second sign");
+});
+
+// Another player's order (`for`) names no house of the bot's own: its step at a near spot is not the bot's standing home.
+test("a build for another player near the bot's own home is not the bot's standing home", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  const other = await runStep({ ...STEP, own: false, for: "Tom" }, context);
+  assert.doesNotMatch(detailOf(other), /^your small home at/u);
+  assert.equal(context.home!()?.house.hung, undefined, "the bot's own home keeps its door open");
+});
+
+// A player's block in a wall cell of a standing home is not dug out by a later call (spec D2: adds what is missing, digs nothing).
+test("a later call leaves a player's block in a wall cell standing and sends nothing at it", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.world.set("-1,64,2", "crafting_table");
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  const before = builds(runtime).length;
+  const done = await runStep(AT_DOOR, context);
+  assert.equal(done.status, "done", detailOf(done));
+  assert.equal(runtime.world.get("-1,64,2"), "crafting_table", "the player's block stands");
+  const sent = builds(runtime).slice(before).flatMap((call) => call.blocks);
+  const atTable = sent.filter((cell) => cell.x === -1 && cell.y === 64 && cell.z === 2);
+  assert.ok(atTable.every((cell) => cell.block_name === "crafting_table"), `a cell sent there names the table, or none: ${JSON.stringify(atTable)}`);
+});
+
+// A door hung over a recorded birch door: the record keeps the door that now hangs, not the one that was taken down.
+test("a replaced door is recorded as the palette door: the old birch door's wood is not kept in the record", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "birch_door", count: 1 }] };
+  assert.equal((await runStep(AT_DOOR, context)).status, "done");
+  assert.equal(context.home!()?.house.materials.door, "birch_door");
+  runtime.world.set("0,64,2", "air");
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_door", count: 1 }] };
+  assert.equal((await runStep(AT_DOOR, context)).status, "done");
+  assert.equal(context.home!()?.house.materials.door, undefined, "the palette door is not a recorded material");
+});
+
+// A step with no coordinates takes the nearest starter within RESUME_RANGE (6 blocks, the bounds of the rule; test-writing T10).
+const STANDING_PREFIX = /^your small home at x=0 y=64 z=2 now /u;
+
+test("a step with no coordinates finds its starter at 6 blocks from the bot, and not at 7", async () => {
+  const { runtime, context } = await builtHome();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 6, y: 64, z: 2 } };
+  assert.match(detailOf(await runStep(STEP, context)), STANDING_PREFIX);
+  const { runtime: far, context: farContext } = await builtHome();
+  far.snapshot = { ...far.snapshot, position: { x: 7, y: 64, z: 2 } };
+  assert.doesNotMatch(detailOf(await runStep(STEP, farContext)), STANDING_PREFIX);
+});
+
+test("a step with no coordinates does not take its starter from another dimension", async () => {
+  const { runtime, context } = await builtHome();
+  assert.match(detailOf(await runStep(STEP, context)), STANDING_PREFIX, "in its dimension, the starter is found");
+  runtime.snapshot = { ...runtime.snapshot, dimension: "the_nether" };
+  assert.doesNotMatch(detailOf(await runStep(STEP, context)), STANDING_PREFIX);
+});
+
+test("two starters within reach: a step with no coordinates builds at the nearer door", async () => {
+  const { runtime, context } = await builtHome();
+  const home = context.home!()!;
+  // Doors 10 blocks apart (at least the 9 a plot needs); the bot at x=5.5 is 5.7 from the first and 4.7 from the second.
+  context.remember?.({ name: "Second", detail: "", own: true, house: { template: "small-home-europe", starter: true, door: { x: 10, y: 64, z: 2 }, facing: "north", materials: {}, dimension: home.dimension } });
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 5.5, y: 64, z: 0.5 } };
+  assert.match(detailOf(await runStep(STEP, context)), /^your small home at x=10 y=64 z=2 now /u);
 });

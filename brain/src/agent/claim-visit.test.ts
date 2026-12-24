@@ -267,3 +267,50 @@ test("a visit that places the carried sign: the step's after inventory no longer
   assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 1, "the visit placed the sign");
   assert.equal(run.after?.inventory.some(({ name }) => name === "oak_sign"), false, "after is read after the visit's placement");
 });
+
+// A starter home is claimed at a visit only once its door stands (spec 2026-12-24-small-homes, task 2c): before that the
+// sign would be crafted and placed for a house that is not finished, and its door cell may be unloaded.
+const STARTER: KnownPlace = { ...HOME, house: { ...HOME.house!, template: "small-home-europe", starter: true } };
+
+/** A starter home at its door with the carried stock of a sign; `door` is the block the door cell holds (none: air). */
+function starterVisit(door?: string) {
+  const f = fixture();
+  f.memory.places.splice(0, 1, STARTER);
+  f.runtime.signs = [];
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_planks", count: 8 }, { name: "stick", count: 1 }] };
+  f.runtime.itemFamilies = { sign: ["oak_sign"] };
+  f.runtime.recipes = { oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }, { item: "stick", count: 1 }] } };
+  if (door !== undefined) f.runtime.world.set("0,64,0", door);
+  return f;
+}
+
+test("a starter home with no door, or whose door cell is unloaded, is skipped at a visit: no craft, no sign", async () => {
+  for (const door of [undefined, "unloaded"]) {
+    const f = starterVisit(door);
+    await f.run();
+    assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 0, `door: ${door ?? "none"}`);
+    assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 0, `door: ${door ?? "none"}`);
+    assert.equal(f.calls.readSigns, 0, `door: ${door ?? "none"}`);
+  }
+});
+
+test("a starter home whose door stands is claimed at a visit: one craft, one sign", async () => {
+  const f = starterVisit("oak_door");
+  f.runtime.blockTags = { ...f.runtime.blockTags, oak_door: ["doors"] };
+  await f.run();
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 1);
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 1);
+});
+
+test("an unfinished starter house with no door at its site is not claimed at a visit", async () => {
+  const f = fixture();
+  f.memory.places.splice(0);
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_planks", count: 8 }, { name: "stick", count: 1 }] };
+  f.runtime.itemFamilies = { sign: ["oak_sign"] };
+  f.runtime.recipes = { oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }, { item: "stick", count: 1 }] } };
+  f.memory.building.unfinished = { kind: "small europe home", template: "small-home-europe", site: { door: DOOR, facing: "north" }, part: 0, owner: "Ayla", dimension: "overworld" };
+  await f.run();
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 0);
+  assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 0);
+  assert.equal(f.calls.readSigns, 0);
+});

@@ -78,15 +78,21 @@ export async function finishHouse(context: SkillContext, finished: FinishedHouse
 async function rememberHouse(context: SkillContext, { own, plan, identity }: Pick<FinishedHouse, "own" | "plan" | "identity">, name: string, claim: UnfinishedHouse["claim"]): Promise<void> {
   const { template } = plan;
   const { door, facing } = plan.site;
-  const roof = plan.roofTop;
   const memory = { door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }), ...smallHomeMarks(plan) };
   // A classic file is remembered by its size and style as before; any other template by its id and family.
   const house: NonNullable<KnownPlace["house"]> = template.classic === undefined
     ? { template: template.id, family: template.family, ...memory }
     : { size: template.classic.size, style: template.classic.style, ...memory };
   const firstOwn = own && context.setHome !== undefined && context.home?.() === null && (context.ownHouses?.().length ?? 0) === 0;
-  context.remember?.({ name, detail: `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`, ...(own && { own: true }), house });
+  context.remember?.({ name, detail: houseDetail(plan), ...(own && { own: true }), house });
   if (firstOwn) context.setHome?.({ name, door, facing, dimension: identity.dimension ?? (await context.runtime.status()).dimension, ...houseBox(plan.batches.flat()), house });
+}
+
+/** The detail a remembered house is listed with: its door, its facing and the roof to stand on. */
+export function houseDetail(plan: HousePlan): string {
+  const { door, facing } = plan.site;
+  const roof = plan.roofTop;
+  return `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`;
 }
 
 /**
