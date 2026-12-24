@@ -5,6 +5,7 @@ import { Agent } from "./agent.ts";
 import { loadAgentPersonas, otherAgentsFor } from "./brain-args.ts";
 import type { BrainLog } from "./brain-log.ts";
 import type { ConversationBudget } from "./conversation/controller.ts";
+import type { ChestBoard } from "./relations/chest-board.ts";
 import type { EveryoneLines } from "./everyone-lines.ts";
 import type { LocalizedChat } from "./llm-mind.ts";
 import type { Mind } from "./mind.ts";
@@ -34,6 +35,8 @@ export interface RosterDeps {
 /** What every bot of the process shares (`main.ts` builds it once, before the first bot). */
 export interface RosterShared {
   readonly tradeBoard: TradeBoard;
+  /** The chest board: a bot joins it on start (its Agent gets the board too); no leave yet (chest slice Task 10). */
+  readonly chestBoard?: ChestBoard;
   /** The village board: a bot joins it on start and leaves it on remove, like the trade board. */
   readonly village: VillageBoard;
   readonly everyone: EveryoneLines;
@@ -139,8 +142,9 @@ export class BrainRoster {
       this.shared.queue.useFile(join(dirname(dirname(dirname(brainLog.path))), MODEL_QUEUE_FILE));
     }
     const others = new OtherAgents(persona.username, otherAgentsFor(persona.username, [], this.shared.extraOthers), this.shared.otherAgentsFile, { log });
-    // The village peer: no best friend yet, as `main.ts` joins it today (Task 2b moves the board's creation here).
+    // The village peer: no best friend yet (the live asking of a move's partner is Task 5b's).
     this.shared.village.join(persona.username, { bestFriend: () => null });
+    this.shared.chestBoard?.join(persona.username);
     const agent = new Agent({
       persona,
       runtime,
@@ -152,6 +156,7 @@ export class BrainRoster {
       speakerBudget: this.shared.speakerBudget,
       stopWords: this.shared.stopWords,
       tradeBoard: this.shared.tradeBoard,
+      ...(this.shared.chestBoard !== undefined && { chestBoard: this.shared.chestBoard }),
       conversations: {
         budget: this.shared.budget,
         modelFree: () => this.shared.queue.freeFor(persona.id),

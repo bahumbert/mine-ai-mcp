@@ -16,6 +16,7 @@ import { monotonicNow } from "./monotonic-clock.ts";
 import { MODEL_QUEUE_FILE, ModelQueue } from "./model-queue.ts";
 import type { Persona } from "./persona.ts";
 import { TradeBoard } from "./relations/board.ts";
+import { ChestBoard } from "./relations/chest-board.ts";
 import { BrainRoster, type RosterDeps, type RosterShared, type PreparedAgent } from "./roster.ts";
 import { SpeakerBudget } from "./speaker-budget.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
@@ -476,4 +477,16 @@ test("a chat trade proposed to a bot of the roster is posted on the trade board 
   await clockUntil(clock, () => h.shared.tradeBoard.offerFrom("Ayla", "Vex") === undefined, ORDER_WAIT_MS);
   await clockUntil(clock, () => savedRelations(vex)[0]?.trades[0]?.agreedAt !== undefined, ORDER_WAIT_MS);
   await clockUntil(clock, () => savedRelations(ayla)[0]?.trades[0]?.agreedAt !== undefined, ORDER_WAIT_MS);
+}));
+
+test("a bot of a roster with a chest board gives that board to its Agent: an ask_chest to another bot of the roster gets past the board's name check", onClock(async (clock, scope) => {
+  const h = harness(clock, scope, { chestBoard: new ChestBoard({ requestAnswerMinutes: 5 }) });
+  await add(h, "Ayla");
+  await add(h, "Vex");
+  const ayla = h.runtimes.get(urlOf("Ayla"))!;
+  h.tiers.get("Ayla")!.chat.reply({ ...ORDER_REPLY("Ayla"), request: "ask Vex for 2 bread" });
+  h.tiers.get("Ayla")!.action.reply({ step: { skill: "ask_chest", owner: "Vex", op: "take", items: [{ item: "bread", count: 2 }], say: "a little bread?" } });
+  ayla.inbox.push(chatTo("Ayla", "ask Vex for 2 bread"));
+  // Vex is a bot of this brain, so the Agent's ask_chest passes "not a bot you can ask" and stops at the claim check.
+  await clockUntil(clock, () => JSON.stringify(h.tiers.get("Ayla")!.action.requests).includes("claims no chest you know of"), ORDER_WAIT_MS);
 }));
