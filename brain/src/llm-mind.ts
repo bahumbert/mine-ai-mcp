@@ -209,7 +209,7 @@ export class LlmMind implements Mind {
     const refused = input.refused ?? new Map<string, number>();
     const offeredUsage = offeredSkillLines(input);
     let say: string | undefined;
-    return withSay(await this.ask("work", this.models.action,workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offeredLines(input)), workParts(input), signal, (json) => {
+    return withSay(await this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offeredLines(input)), workParts(input), signal, (json) => {
       const reply = workReplySchema.parse(json);
       // A line written inside "step" is read as the answer's line (bench 2026-12-24: 11 send-backs of 13 unwarned fights);
       // a line beside the step wins. When a line is kept, the step is read without its string `say`; otherwise it stands as sent.

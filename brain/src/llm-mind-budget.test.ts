@@ -5,8 +5,11 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
+import { situationEventPart } from "./prompt-parts-event.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { workHitWorst } from "./prompt-fixtures-hit.ts";
+import { penWorst, pensWorst } from "./prompt-fixtures-worst.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";

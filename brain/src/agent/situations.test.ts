@@ -6,7 +6,7 @@ import { dayPhase } from "../../../src/world/daylight.ts";
 import type { LastDeath } from "../last-death.ts";
 import type { KnownPlace } from "../mind.ts";
 import { SKILL_NAMES } from "../actions.ts";
-import { situationEventPart } from "../prompt-parts.ts";
+import { situationEventPart } from "../prompt-parts-event.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { SituationWatch, inOverworld, lowHealthAt, minutesToDay, nightFor, restsOnLand, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { skillUsage } from "./actions.ts";
 import { BOLDNESS } from "./persona.ts";
-import { hitSituation } from "./prompt-fixtures.ts";
-import { situationEventPart } from "./prompt-parts.ts";
+import { hitSituation } from "./prompt-fixtures-hit.ts";
+import { situationEventPart } from "./prompt-parts-event.ts";
 import { describeRelation, newRelation } from "./relations/record.ts";
 import { testScoring } from "./testing.ts";
 

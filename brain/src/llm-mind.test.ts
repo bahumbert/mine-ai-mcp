@@ -14,7 +14,7 @@ import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
-import { hitSituation } from "./prompt-fixtures.ts";
+import { hitSituation } from "./prompt-fixtures-hit.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
 import { personaSchema } from "./persona.ts";

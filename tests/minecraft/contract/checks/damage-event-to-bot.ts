@@ -65,7 +65,7 @@ export const damageEventToBot: ContractCheck = {
       assert.ok(bot.health >= 20 - DAMAGE, `health is ${bot.health}, below ${20 - DAMAGE}`);
       assert.equal(events.length, 1);
       assert.deepEqual(healthAtDamage, [20], "the health dropped before the damage_event");
-      assert.deepEqual(fieldsOf(events[0]!), { entityId: bot.entity.id,sourceTypeId: damageTypeId(bot.registry, "mob_attack"), sourceCauseId: zombie.id + 1, sourceDirectId: zombie.id + 1 });
+      assert.deepEqual(fieldsOf(events[0]!), { entityId: bot.entity.id, sourceTypeId: damageTypeId(bot.registry, "mob_attack"), sourceCauseId: zombie.id + 1, sourceDirectId: zombie.id + 1 });
       assert.deepEqual(hurts, [{ entity: bot.entity, source: zombie }], "entityHurt names the bot and the zombie");
       assert.ok(healthEvents >= 1, "no health update");
       const knock = velocities[0];

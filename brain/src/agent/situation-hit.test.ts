@@ -6,7 +6,7 @@ import { FIGHT_SKILL_NAMES, SKILL_NAMES, skillUsage } from "../actions.ts";
 import type { KnownPlace } from "../mind.ts";
 import { workSystemPrompt } from "../llm-mind.ts";
 import { snapshotWith, workP50 } from "../prompt-fixtures.ts";
-import { situationEventPart } from "../prompt-parts.ts";
+import { situationEventPart } from "../prompt-parts-event.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { testPersona, type FakeRuntime } from "../testing.ts";
 import { situationView, type SituationViewInput } from "./situation-options.ts";

@@ -1,9 +1,6 @@
 // Serial situation decisions beside the work loop, with captured work and detached late answers.
-import { randomUUID } from "node:crypto";
 import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
-import { CAUTION_CURVE_VERSION, NIGHT_FACTOR, OVERWORLD_CAVE_DANGER, nightCautionChance } from "../../../src/world/risk-score.ts";
 import { describeStep, SKILL_TRAITS } from "../actions.ts";
-import type { SituationLogEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import { bodyAway } from "../runtime-errors.ts";
@@ -20,12 +17,11 @@ import { HungerFoods, hungerObjective } from "./hunger-watch.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
 import type { DecisionsHost, PendingDecision, PendingStop } from "./pending-decision.ts";
 import { checkShelterOffer } from "./shelter-ground.ts";
-import { situationView, type SituationCaution, type SituationView } from "./situation-options.ts";
+import { situationView, type SituationView } from "./situation-options.ts";
+import { eventEvidence, evidence, journalEvidence } from "./situation-evidence.ts";
 import { bedtimeCause, bedtimeEligible, deathCause, restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { pushSituation, topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
-
-type JournalEvidence = Pick<SituationLogEvent, "eventId" | "caution" | "offeredForms" | "home" | "noGround" | "options" | "hidden">;
 
 /** A `sleep` step in the shelter it dug for its bed (spec 2026-12-07-l4b-shelter-bed D5). */
 function inBedShelterPhase(running: Work["running"] | undefined): boolean {
@@ -61,7 +57,6 @@ export class SituationDecisions implements SituationHost {
   private readonly stops = new Set<PendingStop>();
   private readonly endings = new Map<Work, string>();
   private readonly closedWorks = new WeakSet<Work>();
-  private readonly evidence = new WeakMap<SituationInfo, { readonly eventId: string; readonly caution?: SituationCaution }>();
   private lifeSeen = false;
   private deathId: string | null = null;
   private observations = 0;
@@ -207,7 +202,7 @@ export class SituationDecisions implements SituationHost {
     };
     this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, offered: view, controller: new AbortController(), yielding: new AbortController(), told: false });
     this.active?.yielding.abort();
-    this.host.journal({ kind: "situation", event: "raised", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), options: view.options.map(({ label }) => label), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}), weigh: view.weigh, running: label, setAside: running === undefined ? null : { text: running.objective.text, requester: running.objective.requester } });
+    this.host.journal({ kind: "situation", event: "raised", situation: info.kind, text: info.cause, ...journalEvidence(info, view), options: view.options.map(({ label }) => label), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}), weigh: view.weigh, running: label, setAside: running === undefined ? null : { text: running.objective.text, requester: running.objective.requester } });
     if (info.kind === "night" || info.kind === "bedtime") this.host.stopWorkCall?.(new Error(`[WORK_CALL_STOPPED] a ${info.kind} question was raised`));
     this.startNext();
   }
@@ -240,7 +235,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   private skipped(info: SituationInfo, view: SituationView): void {
-    this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), reason: "one option", hidden: view.hidden, weigh: view.weigh });
+    this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, ...journalEvidence(info, view), reason: "one option", hidden: view.hidden, weigh: view.weigh });
   }
 
   /** The offer against the ground, keeping out of what the dig flow keeps out of: her own plots are hers to dig in. */
@@ -261,7 +256,7 @@ export class SituationDecisions implements SituationHost {
     const withheld = withheldMatch(situation.view, answer.step);
     if (withheld === undefined) return false;
     const pick = JSON.stringify(answer.step);
-    this.host.journal({ kind: "situation", event: "refused", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, situation.view), choiceForm: pick, reason: withheld.text });
+    this.host.journal({ kind: "situation", event: "refused", situation: pending.info.kind, text: pending.info.cause, ...journalEvidence(pending.info, situation.view), choiceForm: pick, reason: withheld.text });
     pending.input = { ...pending.input, situation: { ...situation, refused: { pick, reason: withheld.text } } };
     return true;
   }
@@ -289,7 +284,7 @@ export class SituationDecisions implements SituationHost {
         this.refreshRefusal(pending);
         const view = pending.input.situation!.view;
         if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
-        this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, view), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}) });
+        this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...journalEvidence(pending.info, view), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}) });
         pending.input = { ...pending.input, farmOffered: this.host.farmOffered() };
         const answer = await this.host.options.mind.next(pending.input, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
@@ -351,7 +346,7 @@ export class SituationDecisions implements SituationHost {
     if (!this.isCurrent(pending) || pending.controller.signal.aborted) return false;
     if (snapshot === null || !this.bedtimeStillEligible(snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return false; }
     const info = { ...pending.info, cause: bedtimeCause(snapshot) };
-    this.evidence.set(info, this.evidence.get(pending.info)!);
+    evidence.set(info, evidence.get(pending.info)!);
     pending.info = info;
     pending.running = this.host.stack.at(-1); pending.runningStep = pending.running?.running ?? null;
     pending.ordinary = topWork(this.host.stack); pending.order = pending.ordinary?.objective.requester != null ? pending.ordinary : null;
@@ -425,7 +420,7 @@ export class SituationDecisions implements SituationHost {
   /** A choice that never started is journalled `dropped` with the step it was, then no longer waits. */
   private dropChoice(work: Work, by: string): void {
     const { info } = work.situation!;
-    this.host.journal({ kind: "situation", event: "dropped", situation: info.kind, text: info.cause, eventId: this.evidence.get(info)?.eventId, answer: describeStep(work.planned!.step), detail: `replaced by ${by}` });
+    this.host.journal({ kind: "situation", event: "dropped", situation: info.kind, text: info.cause, eventId: evidence.get(info)?.eventId, answer: describeStep(work.planned!.step), detail: `replaced by ${by}` });
     work.planned = null;
     delete work.situation!.canStart;
   }
@@ -487,13 +482,13 @@ export class SituationDecisions implements SituationHost {
 
   private decided(pending: PendingDecision, answer: string, choiceForm: string | null = null): void {
     const context = pending.input.situation!;
-    this.host.journal({ kind: "situation", event: "decided", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, context.view), choiceForm, answer, latencyMs: Math.round(monotonicNow() - pending.info.raisedAt), ...(pending.info.kind === "bedtime" ? { options: context.view.options.map(({ label }) => label), hidden: context.view.hidden, weigh: context.view.weigh, running: context.running, setAside: context.objective === null ? null : { text: context.objective.text, requester: context.objective.requester } } : {}) });
+    this.host.journal({ kind: "situation", event: "decided", situation: pending.info.kind, text: pending.info.cause, ...journalEvidence(pending.info, context.view), choiceForm, answer, latencyMs: Math.round(monotonicNow() - pending.info.raisedAt), ...(pending.info.kind === "bedtime" ? { options: context.view.options.map(({ label }) => label), hidden: context.view.hidden, weigh: context.view.weigh, running: context.running, setAside: context.objective === null ? null : { text: context.objective.text, requester: context.objective.requester } } : {}) });
     this.tell(pending, answer === "no usable answer" ? "carried on" : answer);
     if (pending.info.kind === "bedtime" && answer === "no usable answer") this.ended(pending.info, answer);
     if (pending.info.kind === "hungry" && answer !== "no usable answer") this.watch.hungerAnswered();
   }
   private ended(info: SituationInfo, detail: string): void {
-    this.host.journal({ kind: "situation", event: "ended", situation: info.kind, text: info.cause, eventId: this.evidence.get(info)?.eventId, detail });
+    this.host.journal({ kind: "situation", event: "ended", situation: info.kind, text: info.cause, eventId: evidence.get(info)?.eventId, detail });
   }
 
   /** A requester hears one answer or detachment detail for each captured decision. */
@@ -596,26 +591,6 @@ export class SituationDecisions implements SituationHost {
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {
-    return situationView({ info: withRecentHits(info, (partner) => this.host.recentHits(partner)), snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), recovering: running?.running?.step.skill === "recover_items", foods: this.foods.sourcesOf(info), ...(chosen === undefined ? {} : { chosen }), ...(this.host.pileTried === undefined ? {} : { pileTried: this.host.pileTried }), ...this.eventEvidence(info, snapshot) });
-  }
-
-  /** The event owns one draw, including skipped events; fresh menu facts never reroll it. */
-  private eventEvidence(info: SituationInfo, snapshot: BotSnapshot) {
-    const stored = this.evidence.get(info);
-    if (stored !== undefined) return stored;
-    const eventId = `risk-curve/v1/${this.persona.id}/${this.deathId ?? "startup"}/${info.kind}/${info.raisedAt}/${randomUUID()}`;
-    const boldness = this.persona.boldness;
-    const exposure = snapshot.combat?.exposure ?? null;
-    const chance = nightCautionChance(boldness, exposure ?? 1);
-    const draw = info.kind === "night" ? this.random() : null;
-    const entry = { eventId, ...(draw === null ? {} : { caution: Object.freeze({ curveVersion: CAUTION_CURVE_VERSION, danger: OVERWORLD_CAVE_DANGER, factor: NIGHT_FACTOR, chance, draw, playSafe: draw < chance, boldness, exposure }) }) };
-    this.evidence.set(info, entry);
-    return entry;
-  }
-
-  /** Journal exact menu forms beside evidence without adding another opportunity on later calls. */
-  private journalEvidence(info: SituationInfo, view: SituationView): JournalEvidence {
-    const asked = view.noGround === undefined ? {} : { noGround: view.noGround, options: view.options.map(({ label }) => label), hidden: view.hidden };
-    return { ...this.evidence.get(info), offeredForms: view.options.map(({ form }) => form), home: view.home, ...asked };
+    return situationView({ info: withRecentHits(info, (partner) => this.host.recentHits(partner)), snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), recovering: running?.running?.step.skill === "recover_items", foods: this.foods.sourcesOf(info), ...(chosen === undefined ? {} : { chosen }), ...(this.host.pileTried === undefined ? {} : { pileTried: this.host.pileTried }), ...eventEvidence(this.persona, this.deathId, this.random, info, snapshot) });
   }
 }
