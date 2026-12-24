@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { unfinishedName } from "../building/house-facts.ts";
 import { templateFor } from "../building/templates.ts";
-import type { UnfinishedHouse } from "../skills.ts";
+import { runStep, type UnfinishedHouse } from "../skills.ts";
 import type { KnownPlace } from "../mind.ts";
 import { memoryNote } from "../memory.ts";
+import { brain } from "../skills/unfinished-note-fixtures.test.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, until } from "../testing.ts";
 import { agentFor, bodyDownAt, say } from "./agent-fixtures.test.ts";
 
@@ -33,6 +34,39 @@ test("a house whose template is gone gives no facts and no failure", async (t) =
   const request = await goalRequestWithHouse(t, { template: "no-such-house", door: { x: 0, y: 64, z: 2 }, facing: "north", materials: { wall: "dirt" } });
   assert.doesNotMatch(request, /is temporary/u);
   assert.match(request, /Places you know: the house you built/u);
+});
+
+// Plan 2026-12-24-small-homes Task 2b: a small home's blocks cannot be swapped yet, so it is no temporary house.
+test("a small home is no temporary house: no temporary words, bill or improve_house for it, and a temporary normal house beside it is the one offered", async (t) => {
+  const starter = { template: "small-home-europe", family: "europe", door: { x: 0, y: 64, z: 2 }, facing: "north" as const, materials: { wall: "dirt", roof: "dirt" }, starter: true };
+  const normal = { size: "small" as const, style: "medieval", door: { x: 40, y: 64, z: 2 }, facing: "north" as const, materials: { wall: "cobblestone" } };
+  const home = memoryNote({ kind: "home", home: { name: "home", door: starter.door, facing: "north", dimension: "overworld", min: { x: -2, y: 64, z: 2 }, max: { x: 2, y: 67, z: 6 }, house: starter } });
+  const place = (name: string, house: NonNullable<KnownPlace["house"]>) => memoryNote({ kind: "place", place: { name, detail: `door ${house.door.x} 64 2 facing north`, own: true, house } });
+  const small = place("the small home you built", starter);
+  const none = "you have no temporary house of your own to improve";
+  for (const { name, notes, offered, refusal } of [
+    { name: "alone", notes: [small, home], offered: null, refusal: "your small home's blocks cannot be swapped yet" },
+    { name: "beside a temporary normal house", notes: [place("the house you built", normal), small, home], offered: normal.door, refusal: null },
+    { name: "no longer the home", notes: [small], offered: null, refusal: none },
+  ]) {
+    const asked = new FakeRuntime();
+    asked.notes = [...notes];
+    const { planner } = agentFor(t, asked, { goal: "live well", style: "medieval" });
+    planner.reply({ objective: "rest a while" });
+    await until(() => planner.requests.length === 1);
+    const request = planner.requests[0]?.[1]?.content ?? "";
+    if (offered === null) assert.doesNotMatch(request, /is temporary|improving your house/u, name);
+    else assert.match(request, /your house at door 40 64 2 is temporary: wall cobblestone/u, name);
+    const runtime = new FakeRuntime();
+    runtime.notes = [...notes];
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: templateFor("medieval-small")!.palette.wall!, count: 400 }] };
+    const { memory, context } = brain(runtime);
+    await memory.recallMemory();
+    assert.deepEqual(memory.houseToImprove()?.house?.door ?? null, offered, name);
+    const result = await runStep({ skill: "improve_house" }, { ...context, ownHouse: () => memory.houseToImprove(), home: () => memory.home, remember: () => undefined });
+    if (refusal === null) assert.equal(result.status, "done", `${name}: ${JSON.stringify(result)}`);
+    else assert.deepEqual(result, { status: "failed", detail: refusal }, name);
+  }
 });
 
 test("an unfinished house is named in the places with the step that resumes it, and in the opportunities", async (t) => {

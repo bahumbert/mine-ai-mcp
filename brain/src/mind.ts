@@ -85,6 +85,9 @@ export interface KnownPlace {
     readonly shapes?: Variants;
     /** The roles built as plain full blocks even with the style's own block (a house from a list of blocks); older notes have none. */
     readonly plainRoles?: readonly BlockRole[];
+    /** A small first home (a starter template), and whether its door hangs; older notes have neither. */
+    readonly starter?: boolean;
+    readonly hung?: boolean;
     readonly owner?: string;
     readonly dimension?: string;
     readonly claim?: NonNullable<ClaimResult["claim"]>;

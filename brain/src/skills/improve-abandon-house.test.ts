@@ -71,12 +71,13 @@ test("improve_house keeps its bill and the roof's scaffold on its walk to the ho
   assert.ok(DEFAULT_POLICY.scaffoldBlocks!.every((kind) => !keep.includes(kind)), "no admitted kind is kept by name");
 });
 
-// Spec 2026-12-24-small-homes D7: an improve at home keeps its home plot, 9 x 9 for a starter house, 21 x 21 for the others.
-test("improve_house at home asks for the plot of its own size: small for a starter house, the normal one for a classic house", async () => {
+// Spec 2026-12-24-small-homes D7: an improve at home keeps its home plot, 21 x 21 for a normal house; a starter house's
+// blocks cannot be swapped yet (plan 2026-12-24-small-homes Task 2b), so it asks for no plot at all.
+test("improve_house at home asks for the normal plot for a classic house, and refuses a starter house before any request", async () => {
   const starterWall = templateFor("small-home-europe")!.palette.wall!;
-  for (const { name, house, small } of [
-    { name: "a starter house", house: { template: "small-home-europe", family: "europe" }, small: true as const },
-    { name: "a classic house", house: { size: "small" as const, style: "medieval" }, small: undefined },
+  for (const { name, house, refused } of [
+    { name: "a starter house", house: { template: "small-home-europe", family: "europe", starter: true }, refused: true },
+    { name: "a classic house", house: { size: "small" as const, style: "medieval" }, refused: false },
   ]) {
     const runtime = new FakeRuntime();
     runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: starterWall, count: 400 }] };
@@ -84,10 +85,15 @@ test("improve_house at home asks for the plot of its own size: small for a start
     const knownHouse = { ...house, door: HUT_DOOR, facing: "north" as const, materials: { wall: "dirt" } };
     const place: KnownPlace = { name: `the ${name} you built`, detail: "door 0 64 2 facing north; stand on its roof at 0 70 0", own: true, house: knownHouse };
     const home = { name: "home", door: HUT_DOOR, facing: "north" as const, dimension: "overworld", min: { x: -5, y: 64, z: -3 }, max: { x: 5, y: 64, z: 7 }, house: knownHouse };
-    const result = await runStep({ skill: "improve_house" }, contextFor(runtime, { home: () => home, ownHouse: () => place, remember: () => undefined }));
-    assert.equal(result.status, "done", `${name}: ${JSON.stringify(result)}`);
-    assert.equal(runtime.plotRequests[0]?.kind, "home", name);
-    assert.equal(runtime.plotRequests[0]?.small, small, name);
+    // The memory offers no small home to improve (`houseToImprove`).
+    const result = await runStep({ skill: "improve_house" }, contextFor(runtime, { home: () => home, ownHouse: () => (refused ? null : place), remember: () => undefined }));
+    assert.equal(result.status, refused ? "failed" : "done", `${name}: ${JSON.stringify(result)}`);
+    assert.equal(runtime.plotRequests[0]?.kind, refused ? undefined : "home", name);
+    assert.equal(runtime.plotRequests[0]?.small, undefined, name);
+    if (refused) {
+      assert.deepEqual(result, { status: "failed", detail: "your small home's blocks cannot be swapped yet" });
+      assert.equal(runtime.submitted.length, 0, `${name}: nothing is sent`);
+    }
   }
 });
 

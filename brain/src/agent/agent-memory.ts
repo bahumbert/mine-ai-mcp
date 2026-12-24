@@ -107,6 +107,9 @@ function isHomePlace(place: KnownPlace, home: HomeRecord): boolean {
   return place.house !== undefined && isHomeHouse(home, place.house.door, place.house.dimension);
 }
 
+/** A small home's blocks cannot be swapped yet, so it is no temporary house: plan 2026-12-24-small-homes Task 3 removes this. */
+const swappable = (house: KnownPlace["house"]) => house?.starter !== true;
+
 export class AgentMemory {
   readonly stay = new StayWatch();
   readonly places: KnownPlace[] = [];
@@ -385,15 +388,12 @@ export class AgentMemory {
     return ownHousesOf(this.places, this.home).length > 0 || this.farms.length > 0;
   }
 
-  /**
-   * The house `improve_house` works on: the home when its house still has temporary parts, else the latest own house
-   * that does ({@link temporaryHouse}).
-   */
+  /** The house `improve_house` works on: the home when its house still has temporary parts, else the latest own house that does ({@link temporaryHouse}). */
   houseToImprove(): KnownPlace | null {
     const home = this.homePlace();
     const house = home?.house;
     const template = house === undefined ? undefined : templateOfHouse(house);
-    if (house !== undefined && template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0) return home;
+    if (house !== undefined && swappable(house) && template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0) return home;
     return this.temporaryHouse();
   }
 
@@ -403,7 +403,7 @@ export class AgentMemory {
     const latest = new Map<string, KnownPlace>();
     // The home record's own house is the home, never a temporary house of its own: its learned copy is left out.
     for (const place of this.places) if (record === null || !isHomePlace(place, record)) latest.set(place.name, place);
-    return [...latest.values()].reverse().find((place) => place.own === true && Object.keys(place.house?.materials ?? {}).length > 0) ?? null;
+    return [...latest.values()].reverse().find((place) => place.own === true && swappable(place.house) && Object.keys(place.house?.materials ?? {}).length > 0) ?? null;
   }
 
   learnPlace(place: KnownPlace): void {

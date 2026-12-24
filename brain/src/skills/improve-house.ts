@@ -26,7 +26,9 @@ import { isHomeHouse } from "./set-home.ts";
 export async function improveHouse(context: SkillContext, step: Extract<Step, { skill: "improve_house" }>): Promise<SkillResult> {
   const place = context.ownHouse?.() ?? null;
   const house = place?.house;
-  if (place === null || house === undefined) return { status: "failed", detail: "you have no temporary house of your own to improve" };
+  // A small home is never the house offered (today's swap would open its roof and dig under its door): as the home with no
+  // other temporary house, it is told why (plan 2026-12-24-small-homes Task 3 removes this).
+  if (place === null || house === undefined) return { status: "failed", detail: context.home?.()?.house.starter === true ? "your small home's blocks cannot be swapped yet" : "you have no temporary house of your own to improve" };
   const template = templateOfHouse(house, context.templates);
   if (template === undefined) return { status: "failed", detail: `${place.name} is no longer a house you know how to build: its temporary parts stay as they are` };
   // Temporary parts: other blocks than the template's, and full-block parts the template would shape (a house from a list of blocks).
