@@ -113,8 +113,15 @@ test("tradeInstructions say that a gift taken is an accept of nothing for it, th
   for (const sentence of [
     'cancels a swap or a gift of items with someone: {"action"',
     'When someone offers you a gift, thanking them does not take it: to take it, route "talk" and "trade" with "accept", "give": [], "get" what they offer, "first": "them", for each gift they offer. Say your offer',
-    'Leave "trade" out when your line is no part of a swap or a gift.',
   ]) assert.ok(text.includes(sentence), sentence);
+});
+
+// Plan a7 Task 39: an optional last field was left out once the model had thanked for one gift; it is now always written.
+test("tradeInstructions say that the trade field is always written, null when the line is no part of a swap or a gift", () => {
+  const text = tradeInstructions();
+  assert.ok(text.startsWith('- "trade": always, after "request": null, or when your line proposes, accepts, declines or cancels a swap or a gift of items with someone: {"action"'), text);
+  assert.ok(text.endsWith('\n  "trade" is null when your line is no part of a swap or a gift.'), text);
+  assert.doesNotMatch(text, /optional|[Ll]eave "trade"/u);
 });
 
 test("tradeInstructions forbids claiming a hand-over", () => {

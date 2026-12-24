@@ -588,7 +588,7 @@ export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: Lo
     fixed("unread-lines", input.unreadLines === undefined || input.unreadLines <= 0 ? "" : unreadLinesNote(input.unreadLines, message.username)),
     fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
     // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
-    // 2026-10-07).
-    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },
+    // 2026-10-07). The gift rule too, when a trade is offered: in the system prompt alone, a second gift got thanks only.
+    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}${input.relations?.tradeOn === true ? `\n(When this message offers you a gift, a thank-you alone leaves it: "trade" with "accept" takes it.)` : ""}\n("say" is written in this message's language, the one you name in "language".)` },
   ];
 }

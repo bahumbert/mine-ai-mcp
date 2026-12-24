@@ -137,6 +137,8 @@ test("a different count is resent and dropped as today", async () => {
   const r = refusal(different, { chat: world, fresh: async () => world, trades: [agreedWith("Theo")], second: different });
   const { decision } = await r.run();
   assert.equal(r.asked.length, 1);
+  // The trade field is always written (a7 Task 39): the second call never asks for a reply without it.
+  assert.match(r.asked[0]?.relations?.block ?? "", /Answer again; make "trade" null or change it so it can be made\.$/u);
   assert.equal(decision.trade, undefined);
   assert.equal(decision.tradeDropped, true);
 });
