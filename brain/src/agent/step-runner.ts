@@ -139,7 +139,10 @@ export class StepRunner {
   /** What each order's requester may have of the bag: the stock log, the tally and the fetches (order-stock.ts). */
   private readonly orderStock = new OrderStock();
 
-  constructor(private readonly host: StepRunnerHost) {}
+  constructor(private readonly host: StepRunnerHost) {
+    // A gift's hand-off reads and uses up the same record of what was fetched as the order's steps.
+    host.relations?.keepStock(this.orderStock);
+  }
 
   /** A status the step reads is recorded under the stance in force, and a pen the bot stands in is noted for its gate (record only: no policy set, no read of its own). */
   private recordReading(snapshot: BotSnapshot): BotSnapshot {

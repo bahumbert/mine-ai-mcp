@@ -1093,6 +1093,18 @@ mockedTest("their hit that answers my first claim keeps that claim when a second
   assert.equal(await costOfTheirHit(c), 7, "a later hit of theirs is halved, as my first strike answers it");
 });
 
+// Plan 2026-12-23-relation-score-range-a6 Task 27 (second review W5): the hit reads the claim before mine inside its own update.
+mockedTest("a hit queued right behind a second strike of mine still finds my first claim", async (timers) => {
+  const c = relationsWithClock(timers);
+  await c.relations.struckFirst("Theo");
+  const first = c.time.at;
+  c.time.at += 4 * MIN;
+  const second = c.relations.struckFirst("Theo");
+  const theirs = c.relations.hurt(hit("Theo", 7, c.time.at - 1_000));
+  await Promise.all([second, theirs]);
+  assert.equal(c.relations.book.get("Theo")?.struckAt, first, "their hit is inside 5 min of my first strike: that claim stands");
+});
+
 mockedTest("a missed strike with none claimed writes nothing", async (timers) => {
   const { relations } = relationsWithClock(timers);
   await relations.strikeMissed("Theo");

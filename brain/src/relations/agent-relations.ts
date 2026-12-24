@@ -1,4 +1,5 @@
 // What an agent holds for relations: the book (saved as notes), the trade controller, and the calls the agent makes into them.
+import type { OrderStock } from "../agent/order-stock.ts";
 import type { Body } from "../body.ts";
 import { BodyDown } from "../body-down.ts";
 import type { ConversationRelations } from "../conversation/controller.ts";
@@ -23,7 +24,7 @@ import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, modelAnswerCounts, openRequest, answerRequest, requestLines, withExpiredRequests, type RequestAnswer } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
 import { orderTaken, stockGiven, stockShare } from "./asking-cost.ts";
-import { carried, readBag } from "../gathering/stacks.ts";
+import { carried, readBag, type Stacks } from "../gathering/stacks.ts";
 import { newRelation, scoredUpdate } from "./record.ts";
 import { drifted, hitCount, hitRow, isHit, killerOf, killRow, scoringOf, settleRow, withHit, withKill, withSettle, withStrike } from "./score.ts";
 import { reachOf } from "./trading.ts";
@@ -38,6 +39,9 @@ const REQUEST_CHECK_MS = 5_000;
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 export type LookAnswer = "ticked" | "busy_wait" | "idle";
+
+/** What a gift's hand-off asks of the record of what was fetched for each player (`OrderStock`). */
+export type KeptStock = Pick<OrderStock, "keptFor" | "handedOver">;
 
 export interface AgentRelationsDeps {
   readonly persona: Persona;
@@ -88,6 +92,8 @@ export class AgentRelations {
   private readonly struckBefore = new Map<string, number | null>();
   /** The gift trades whose stock was charged already (asking-cost.ts `stockGiven`): one charge per trade. */
   private readonly chargedTrades = new Set<string>();
+  /** What was fetched for each player, the step runner's (`keepStock`); null before it: nothing was. */
+  private keptStock: KeptStock | null = null;
 
   constructor(private readonly deps: AgentRelationsDeps) {
     const { persona, log } = deps;
@@ -264,9 +270,9 @@ export class AgentRelations {
   hurt(h: HurtBy): Promise<void> {
     if (!isHit(h)) return Promise.resolve();
     const now = this.now();
-    // The claim before my latest one (kept by struckFirst): a hit that came before that claim may still answer it.
-    const earlier = this.struckBefore.get(h.attacker.toLowerCase()) ?? null;
-    return this.scoreFight(h.attacker, `the hit by ${h.attacker}`, (r) => withHit(r, h, now, this.book.scoring, earlier), (next, delta) => hitRow(next, h, delta));
+    // The claim before my latest one (kept by struckFirst): a hit that came before that claim may still answer it. Read
+    // inside the update, as `strikeMissed` does: a strike queued before this hit has moved it by then.
+    return this.scoreFight(h.attacker, `the hit by ${h.attacker}`, (r) => withHit(r, h, now, this.book.scoring, this.struckBefore.get(h.attacker.toLowerCase()) ?? null), (next, delta) => hitRow(next, h, delta));
   }
 
   /**
@@ -461,18 +467,15 @@ export class AgentRelations {
       const taken: ItemCount[] = [];
       // A gift (nothing back) is charged by its share of the stock it took: the bag as it was before the hand-off tells that share.
       // (A failed read leaves the hand-off running; only its stock charge is skipped.)
-      const bagBefore = h.kind === "give" && this.trades.asksNothing(h.tradeId) ? await readBag(context.runtime) : null;
+      const gift = h.kind === "give" && this.trades.asksNothing(h.tradeId) ? h : null;
+      const bagBefore = gift === null ? null : await readBag(context.runtime);
       if (h.kind === "give") this.trades.giveRunning(h.tradeId, true);
       const back = { getBackMs: Math.max(0, this.trades.payBackLeftMs(h.tradeId) - GIVE_ALLOWANCE_MS), stillDue: () => this.trades.closedAs(h.tradeId) === null };
       end = handoffOutcome(await runHandoff({ ...context, owed: () => this.trades.owed() }, { ...h, items: left }, (credit) => taken.push(credit), back, this.witnessOf(h)));
       // What the partner took counts even when the rest was not taken: the retake gives only what is left.
       if (taken.length > 0) await this.trades.tookInHandoff(h.tradeId, taken);
-      // Only goods the bag held before are stock: a gift of goods it never held has no share to take (a check refuses such a trade anyway).
-      const stock = bagBefore === null ? [] : taken.filter(({ item }) => carried(bagBefore, item) > 0);
-      if (h.kind === "give" && bagBefore !== null && stock.length > 0) this.stockGiven(h.partner, Math.max(...stock.map(({ item, count }) => stockShare(bagBefore, () => 0, item, count))), sideText(stock), h.tradeId);
+      if (gift !== null) this.settleGift(gift, bagBefore, taken);
     } catch (error) {
-      // A body the supervisor keeps down is no failed give: the trade keeps its attempts and the work loop retries when it is back.
-      // A body the supervisor keeps down is no failed give: the trade keeps its attempts and the work loop retries when it is back.
       // A body the supervisor keeps down is no failed give: the trade keeps its attempts and the work loop retries when it is back.
       if (error instanceof BodyDown) throw error;
       end = { outcome: "failed", detail: error instanceof Error ? error.message : String(error) };
@@ -482,6 +485,29 @@ export class AgentRelations {
     if (end.outcome === "dropped") this.trades.handoffDropped(h.tradeId);
     else await this.trades.handoffEnded(h.tradeId, end.outcome, end.detail);
     return end;
+  }
+
+  /** The step runner's record of what was fetched for each player, which a gift's hand-off reads and uses up. */
+  keepStock(stock: KeptStock): void {
+    this.keptStock = stock;
+  }
+
+  /**
+   * What a gift's hand-off gave: what was fetched for the partner costs it nothing and is used up by what it took; the rest
+   * costs by its share of the stock in the bag before (`bagBefore`, null when unread: no cost). A paid trade never comes
+   * here and uses up nothing: the partner paid for what it got, so what was fetched for it stays its own.
+   */
+  private settleGift({ partner, tradeId }: Extract<Handoff, { kind: "give" }>, bagBefore: Stacks | null, taken: readonly ItemCount[]): void {
+    const kept = (item: string) => this.keptStock?.keptFor(this.deps.persona, partner, item) ?? 0;
+    const totals = new Map<string, number>();
+    for (const { item, count } of taken) totals.set(item, (totals.get(item) ?? 0) + count);
+    // Only goods the bag held before are stock: a gift of goods it never held has no share to take (a check refuses such a trade anyway).
+    const charged = [...totals].flatMap(([item, count]) => {
+      const beyond = count - Math.min(count, kept(item));
+      return bagBefore !== null && beyond > 0 && carried(bagBefore, item) > 0 ? [{ item, count: beyond }] : [];
+    });
+    if (bagBefore !== null && charged.length > 0) this.stockGiven(partner, Math.max(...charged.map(({ item, count }) => stockShare(bagBefore, kept, item, count))), sideText(charged), tradeId);
+    this.keptStock?.handedOver(partner, taken);
   }
 
   /** What a give to a character of this brain may ask of the partner: its own record of the trade, and a call to come down; undefined for a player. */

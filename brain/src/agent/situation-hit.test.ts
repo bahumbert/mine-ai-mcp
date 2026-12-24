@@ -378,7 +378,7 @@ test("a planned fight back waits for a model call after a night answer above it:
   } finally { await h.stop(); }
 });
 
-// A hit answer's `say` (spec 2026-12-23-relation-score-range D5): spoken once when the answer is accepted.
+// A hit answer's `say` (spec 2026-12-23-relation-score-range section 5): spoken once when the answer is accepted.
 const SAY_BOB = "Stay back, Bob.";
 const hitDecided = (h: ReturnType<typeof setup>) => h.situations().some((event) => event.event === "decided" && event.situation === "hit");
 

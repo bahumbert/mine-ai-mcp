@@ -346,7 +346,7 @@ export interface WorkInput {
 
 /**
  * The work tier's answer: the next step, or the objective is over. `say` is one chat line, on a deciding hit situation's
- * answer (spec 2026-12-23-relation-score-range D5) or on an order's answer after a stock refusal (`replySay`); absent otherwise.
+ * answer (spec 2026-12-23-relation-score-range section 5) or on an order's answer after a stock refusal (`replySay`); absent otherwise.
  */
 export type WorkDecision =
   | { readonly kind: "step"; readonly step: Step; readonly thought: string; readonly say?: string }
@@ -359,7 +359,7 @@ export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-repl
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /**
- * A work reply's chat line (spec 2026-12-23-relation-score-range D5, a2 Task 8): kept on a deciding hit situation's
+ * A work reply's chat line (spec 2026-12-23-relation-score-range section 5, a2 Task 8): kept on a deciding hit situation's
  * answer, or on an order's answer (no situation) when its last step was a stock refusal, so the requester hears why
  * nothing was given. Trimmed, at most 200 characters; undefined when it is not text or is blank.
  */

@@ -146,12 +146,12 @@ const dies = (f: Fixture, keeps: (name: string) => boolean = () => false) => () 
 };
 const diesKeepingBag = (f: Fixture) => dies(f, () => true);
 
-/** Mia's order walks (set aside), then `other` runs a whole order, then Mia's order resumes with `steps`. */
-async function setAsideFor(f: Fixture, other: { readonly requester: string; readonly steps: object[] }, steps: object[]): Promise<void> {
+/** Mia's order runs `first`, then walks (set aside); `other` runs a whole order; then Mia's order resumes with `steps`. */
+async function setAsideFor(f: Fixture, other: { readonly requester: string; readonly steps: object[] }, steps: object[], first: object[] = []): Promise<void> {
   f.runtime.durations.navigate = 100_000;
   const asked = f.runtime.submitted.length;
   f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "walk over and give me some" });
-  f.action.reply(WALK);
+  f.action.reply(...first, WALK);
   void f.agent.handle(say("Mia", "Ayla, walk over and give me some"));
   await until(() => f.runtime.submitted.slice(asked).some((call) => call.tool === "navigate"));
   f.runtime.durations.navigate = 0;
@@ -378,5 +378,136 @@ test("a full bag of stock on a stranger's order: the failure names storing, not 
 test("a friend's give above the share with nothing owed is refused", async (t) => {
   const f = scene(t, 40, strangerRated(60));
   await ordered(f, "Mia", "give me 11 logs", give(11), GIVE_UP);
+  assertRefused(f);
+});
+
+// Plan 2026-12-23-relation-score-range-a6 Task 27 (second review F2): what was fetched for a player is theirs outside their
+// own order too, in an own goal's give and in a gift's hand-off; a paid trade uses up none of it.
+for (const { how, after, died } of [{ how: "", after: bag({}), died: null }, { how: " that the bot dies in", after: bag({}, DIED), died: "[DIED] the bot died" }]) {
+  test(`an own goal's give of the logs fetched for Mia${how} costs her no stock, and uses them up`, () => {
+    const rows: unknown[][] = [];
+    const relations = { trades: { owedTo: () => 0, giftTradeFor: () => null }, stockGiven: (...row: unknown[]) => { rows.push(row); return -4; } } as unknown as AgentRelations;
+    const stock = new OrderStock(() => 0);
+    fetched(stock, orderOf("fetch 10 logs"), bag({}), bag({ oak_log: 10 }));
+    const own = newWork({ text: "bring Mia her logs", requester: null, purpose: null });
+    stock.noteBagBeforeStep(UNTRUSTING, own, bag({ oak_log: 10 }));
+    const mark = stock.mark;
+    if (died !== null) stock.noteReading(after);
+    stock.noteStepEnd(relations, UNTRUSTING, own, giveStep("oak_log", 10), { ...ran(10, after), died }, bag({ oak_log: 10 }), mark);
+    assert.deepEqual(rows, []);
+    assert.equal(stock.keptFor(UNTRUSTING, "Mia", "oak_log"), 0, "she has them");
+  });
+}
+
+test("what is kept for a player is read by name in any case, and ends with the window", () => {
+  let now = 0;
+  const stock = new OrderStock(() => now);
+  fetched(stock, orderOf("fetch me 10 logs"), bag({}), bag({ oak_log: 10 }));
+  assert.equal(stock.keptFor(UNTRUSTING, "mia", "oak_log"), 10);
+  assert.equal(stock.keptFor(UNTRUSTING, "Tom", "oak_log"), 0);
+  stock.handedOver("MIA", [{ item: "oak_log", count: 4 }]);
+  now = WINDOW_MS;
+  assert.equal(stock.keptFor(UNTRUSTING, "Mia", "oak_log"), 6);
+  now = WINDOW_MS + 1;
+  assert.equal(stock.keptFor(UNTRUSTING, "Mia", "oak_log"), 0);
+});
+
+/** Mia asks for a gift of `count` logs (`trade`: the terms' other half) and Ayla agrees: runs until the logs are handed over. */
+async function handedToMia(f: Fixture, count: number, trade: object = { action: "propose", give: [{ item: "oak_log", count }], get: [], first: "me" }): Promise<void> {
+  const ended = finished(f.events).length;
+  f.chat.reply({ spoken_to: ["Ayla"], say: "Here!", route: "act", request: "give me the logs", trade }, { say: "There." });
+  await f.agent.handle(say("Mia", "Ayla, give me the logs you fetched"));
+  await until(() => finished(f.events).length > ended || f.events.some((event) => event.kind === "trade" && event.event === "gave"));
+}
+
+/** The next hand-off's first status read, the bag read before its gift, fails (trade-handoff.test.ts); returns the fails. */
+function failGiftBagRead(f: Fixture): () => number {
+  const { relations } = f.agent as unknown as { relations: AgentRelations };
+  const handoff = relations.runHandoff.bind(relations);
+  let failed = 0;
+  relations.runHandoff = (h, context) => {
+    const status = f.runtime.status;
+    f.runtime.status = async () => {
+      f.runtime.status = status;
+      failed += 1;
+      throw new Error("status unavailable");
+    };
+    return handoff(h, context);
+  };
+  return () => failed;
+}
+
+for (const readFails of [false, true]) {
+  test(`a gift of the logs fetched for Mia${readFails ? ", its bag read failing," : ""} costs her no stock, and uses them up`, async (t) => {
+    const f = scene(t, 10);
+    handsOver(f.runtime, 10);
+    handsOver(f.runtime, 10);
+    await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+    const fails = readFails ? failGiftBagRead(f) : () => 0;
+    await handedToMia(f, 10);
+    assert.equal(fails(), readFails ? 1 : 0);
+    assert.deepEqual(stockRows(f.events), []);
+    await ordered(f, "Mia", "give me 10 logs", give(10), GIVE_UP);
+    assertRefused(f, "she has her 10: these are own logs");
+  });
+}
+
+test("a gift of more than was fetched for Mia costs the share of the rest only", async (t) => {
+  const f = scene(t, 10);
+  handsOver(f.runtime, 18);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await handedToMia(f, 18);
+  await until(() => stockRows(f.events).length === 1);
+  // 8 of the 10 own logs, a share of 0.8: -3 (0.4, had the 10 fetched counted in the stock, is -2).
+  assert.deepEqual(stockRows(f.events).map((event) => [event.why, event.delta]), [["you gave 8 oak_log", -3]]);
+});
+
+test("a paid trade of 10 logs leaves the 10 fetched for Mia free", async (t) => {
+  const f = scene(t, 10);
+  handsOver(f.runtime, 10);
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await handedToMia(f, 10, { action: "accept", give: [{ item: "oak_log", count: 10 }], get: [{ item: "bread", count: 5 }], first: "me" });
+  f.runtime.addItem("bread", 5);
+  await until(() => f.events.some((event) => event.kind === "trade" && event.event === "done"));
+  await ordered(f, "Mia", "give me my logs", give(10), GIVE_UP);
+  assertGiven(f, "she paid for the first 10");
+});
+
+// Plan 2026-12-23-relation-score-range-a6 Task 27 (second review F1): a craft is judged on the stock and the bag of its own
+// time, so a fetch that came after it does not turn goods made from the bot's own logs into fetched ones.
+const bothRefused = (f: Fixture) => assert.deepEqual(gives(f).map((event) => event.outcome), ["failed", "failed"], gives(f).map((event) => event.detail).join("; "));
+
+for (const fetcher of ["Mia", "Tom"]) {
+  test(`planks made of own logs stay stock when ${fetcher === "Mia" ? "her" : "Tom's"} other order fetched logs before her order resumed`, async (t) => {
+    const f = scene(t, 10);
+    plankHandsOver(f.runtime, 20);
+    await setAsideFor(f, { requester: fetcher, steps: [collect(5), DONE] }, [planksGive(40), planksGive(20), GIVE_UP], [craftPlanks(40)]);
+    bothRefused(f);
+    assertRefused(f, "half of them are own planks too");
+  });
+}
+
+test("own planks lent to a craft before a claim are not taken off a later craft's own planks again", async (t) => {
+  const f = ayla(t, carrying(0, [{ name: "oak_planks", count: 4 }, ...TABLE]), UNTRUSTING, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  f.runtime.recipes = { stick: { makes: 4, needs: [{ item: "oak_planks", count: 2 }] }, chest: { makes: 1, needs: [{ item: "oak_planks", count: 8 }] } };
+  chestOf(f.runtime, 4, "oak_planks");
+  f.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "chest", dropped: 1 }], recipient: { collected: true, collectedCount: 1 }, effect: () => f.runtime.addItem("chest", -1) });
+  // Mia's order makes sticks of the 4 own planks; her second order collects 4; hers takes 4 own ones from the chest (the
+  // second get_items sent) and makes a chest of the 8.
+  await setAsideFor(f,
+    { requester: "Mia", steps: [{ step: { skill: "collect_block", block: "oak_planks", count: 4 } }, DONE] },
+    [get(4, "oak_planks"), get(4, "oak_planks"), { step: { skill: "craft_item", item: "chest", count: 1 } }, { step: { skill: "give_item", player: "Mia", item: "chest", count: 1 } }, GIVE_UP],
+    [{ step: { skill: "craft_item", item: "stick", count: 8 } }]);
+  assertRefused(f, "half of the chest is own planks");
+});
+
+test("planks another order made of own logs, while logs were kept for Mia, stay stock in her order", async (t) => {
+  const f = scene(t, 10);
+  plankHandsOver(f.runtime, 20);
+  await ordered(f, "Mia", "fetch 5 logs", collect(5), DONE);
+  await setAsideFor(f, { requester: "Tom", steps: [craftPlanks(40), DONE] }, [planksGive(40), planksGive(20), GIVE_UP]);
+  bothRefused(f);
   assertRefused(f);
 });

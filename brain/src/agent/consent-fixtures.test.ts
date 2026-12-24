@@ -61,11 +61,11 @@ export async function ordered(f: Fixture, requester: string, request: string, ..
 }
 
 export const GET20 = { step: { skill: "get_items", items: [{ item: "oak_log", count: 20 }] } };
-/** A chest of `count` oak_log in reach: the any-chest read answers one row, and a withdraw puts what it asks in the bag (as get-items-chests.test.ts). */
-export function chestOf(runtime: FakeRuntime, count: number): void {
+/** A chest of `count` of `item` in reach: the any-chest read answers one row, and a withdraw puts what it asks in the bag (as get-items-chests.test.ts). */
+export function chestOf(runtime: FakeRuntime, count: number, item = "oak_log"): void {
   runtime.queryBotData = async (sql) => {
     runtime.queries.push(sql);
-    return sql.includes("observed_container_items") ? [[10, 64, 0, "chest", "oak_log", count]] : [];
+    return sql.includes("observed_container_items") ? [[10, 64, 0, "chest", item, count]] : [];
   };
   runtime.succeedEffects.use_container = (input) => {
     if (input.operation !== "withdraw") return;

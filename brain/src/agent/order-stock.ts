@@ -47,6 +47,18 @@ class FetchedFor {
     return items.flatMap(([item, claim]) => (claim.at >= since && claim.count > 0 ? [[item, claim.count] as const] : []));
   }
 
+  /** What of `item` is kept for `requester` by a fetch at `since` or later; what the deaths `deaths` set aside of it counts too. */
+  kept(requester: string, item: string, since: number, deaths: readonly DeathAt[]): number {
+    const claim = this.claims.get(requester.toLowerCase())?.get(item);
+    if (claim === undefined || claim.at < since) return 0;
+    return this.lostTo(claim, deaths).reduce((sum, entry) => sum + entry.count, claim.count);
+  }
+
+  /** What the deaths `deaths` set aside of `claim`. */
+  private lostTo(claim: Claim, deaths: readonly DeathAt[]): Lost[] {
+    return deaths.flatMap((deathAt) => this.lost.get(deathAt) ?? []).filter((entry) => entry.claim === claim);
+  }
+
   /** `count` of `item` more fetched for `requester`; a claim last added to before `since` is over, not added to. */
   add(requester: string, item: string, count: number, now: number, since: number): void {
     const key = requester.toLowerCase();
@@ -65,7 +77,7 @@ class FetchedFor {
     const claim = this.claims.get(requester.toLowerCase())?.get(item);
     let left = Math.max(0, count);
     if (claim === undefined) return left;
-    for (const from of [claim, ...deaths.flatMap((deathAt) => this.lost.get(deathAt) ?? []).filter((entry) => entry.claim === claim)]) {
+    for (const from of [claim, ...this.lostTo(claim, deaths)]) {
       const used = Math.min(left, from.count);
       from.count -= used;
       left -= used;
@@ -197,9 +209,23 @@ export class OrderStock {
   }
 
   /**
+   * What of `item` is still kept for `player`: fetched for them inside the window and not handed to them, so theirs, free of
+   * the share and of its cost. `deaths`: what these set aside of it counts too (a give the bot died in).
+   */
+  keptFor(persona: Persona, player: string, item: string, deaths: readonly DeathAt[] = []): number {
+    return this.fetched.kept(player, item, this.since(persona), deaths);
+  }
+
+  /** `items` were handed to `player` outside an order's step (a gift's hand-off): what was fetched for them is used up. */
+  handedOver(player: string, items: readonly { readonly item: string; readonly count: number }[]): void {
+    for (const { item, count } of items) this.fetched.useUp(player, item, count);
+  }
+
+  /**
    * What a give or drop step let go: its stock is charged (`chargeStock`), an untrusted requester's share of it counts in
    * the tally for the window, whatever the step's end, and what was fetched for the receiver is used up. After a death, or
-   * with the inventory after unread, the bag no longer tells: only what the recipient took of a give counts.
+   * with the inventory after unread, the bag no longer tells: only what the recipient took of a give counts. A give of its
+   * own goal takes what was fetched for the receiver as free.
    */
   private noteLetGo(relations: AgentRelations | null, persona: Persona, work: Work, step: Extract<Step, { skill: "give_item" | "drop_item" }>, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
     const { requester, handoff } = work.objective;
@@ -207,7 +233,8 @@ export class OrderStock {
     const receiver = requester ?? (step.skill === "give_item" ? step.player : null);
     if (receiver === null) return;
     const unread = bagUnreadAfter(run, snapshot);
-    const free = requester === null ? () => 0 : this.gainedIn(work, snapshot.inventory, unread ? startMark : this.log.length);
+    const deaths = this.deathsSince(startMark);
+    const free = requester === null ? (item: string) => this.keptFor(persona, receiver, item, deaths) : this.gainedIn(work, snapshot.inventory, unread ? startMark : this.log.length);
     if (relations !== null) chargeStock(relations, work, step, run, snapshot, free);
     const owed = (item: string) => (step.skill === "give_item" && same(step.player, receiver) ? relations?.trades.owedTo(receiver, item) ?? 0 : 0);
     const taken = step.skill === "give_item" && run.result.status === "done" ? [{ item: step.item, count: run.result.taken ?? 0 }] : [];
@@ -218,15 +245,19 @@ export class OrderStock {
         : letGo(step, snapshot.inventory, run.after.inventory, (item) => free(item) + owed(item));
       for (const gone of counted) this.tally.record(requester, gone.item, gone.count, this.now());
     }
-    this.useUpFetched(relations, requester, step, left, startMark);
+    this.useUpFetched(relations, requester, step, left, deaths);
+  }
+
+  /** The deaths read since the log was `mark` long. */
+  private deathsSince(mark: number): DeathAt[] {
+    return this.log.slice(mark).flatMap((event) => (event.kind === "died" ? [event.deathAt] : []));
   }
 
   /**
    * What left the bag uses up what was fetched for the player it was given to, then for the order's requester; what
-   * paid a debt (`owedTo`) uses up none. A death during the step has already set the claim aside (`FetchedFor.useUp`).
+   * paid a debt (`owedTo`) uses up none. A death during the step has already set the claim aside (`deaths`).
    */
-  private useUpFetched(relations: AgentRelations | null, requester: string | null, step: Step, left: readonly { readonly item: string; readonly count: number }[], startMark: number): void {
-    const deaths = this.log.slice(startMark).flatMap((event) => (event.kind === "died" ? [event.deathAt] : []));
+  private useUpFetched(relations: AgentRelations | null, requester: string | null, step: Step, left: readonly { readonly item: string; readonly count: number }[], deaths: readonly DeathAt[]): void {
     const to = step.skill === "give_item" ? step.player : null;
     for (const { item, count } of left) {
       let rest = count - (to === null ? 0 : relations?.trades.owedTo(to, item) ?? 0);

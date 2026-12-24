@@ -49,26 +49,94 @@ interface SetAside {
   readonly left: Map<string, number>;
 }
 
-/** The fold of `stockLevels`: the levels, and what each death set aside, in the order of the deaths. */
-function foldLevels(start: ReadonlyMap<string, number>, since: readonly StockEvent[]): { readonly levels: Map<string, number>; readonly deaths: ReadonlyMap<DeathAt, SetAside> } {
+interface FoldedLevels {
+  readonly levels: Map<string, number>;
+  /** What each death set aside, in the order of the deaths. */
+  readonly deaths: ReadonlyMap<DeathAt, SetAside>;
+  /** What each `claimed` event took off its level and each `recovered` one put back: its count, or less. */
+  readonly moved: ReadonlyMap<StockEvent, number>;
+}
+
+/** The fold of `stockLevels`, with what its deaths and claims took off the levels and its piles put back. */
+function foldLevels(start: ReadonlyMap<string, number>, since: readonly StockEvent[]): FoldedLevels {
   const levels = new Map(start);
   const deaths = new Map<DeathAt, SetAside>();
+  const moved = new Map<StockEvent, number>();
   const add = (item: string, count: number) => levels.set(item, (levels.get(item) ?? 0) + count);
   for (const event of since) {
     if (event.kind === "taken" || event.kind === "arrived") {
       add(event.item, event.count);
     } else if (event.kind === "claimed") {
-      add(event.item, -Math.min(event.count, levels.get(event.item) ?? 0));
+      const took = Math.min(event.count, levels.get(event.item) ?? 0);
+      moved.set(event, took);
+      add(event.item, -took);
     } else if (event.kind === "died") {
       deaths.set(event.deathAt, setAsideLost(levels, event.held));
     } else if (event.kind === "recovered") {
       const left = deaths.get(event.deathAt)?.left;
       const back = left === undefined ? event.count : Math.min(event.count, left.get(event.item) ?? 0);
       left?.set(event.item, (left.get(event.item) ?? 0) - back);
+      moved.set(event, back);
       add(event.item, back);
     }
   }
-  return { levels, deaths };
+  return { levels, deaths, moved };
+}
+
+/**
+ * The levels as each event of a log saw them, replayed in order: what a chest, a pile or others brought later is taken off
+ * them, what later claims and deaths took is given back.
+ */
+class LevelsAtTheTime {
+  private readonly folded: FoldedLevels;
+  /** The deaths not replayed yet. */
+  private readonly deathsAhead: SetAside[];
+  /** What came after the event being replayed: from chests, from others, and from the piles of deaths already replayed. */
+  private readonly cameLater = new Map<string, number>();
+  private readonly claimedLater = new Map<string, number>();
+
+  constructor(start: ReadonlyMap<string, number>, events: readonly StockEvent[]) {
+    this.folded = foldLevels(start, events);
+    this.deathsAhead = [...this.folded.deaths.values()];
+    for (const event of events) {
+      if (event.kind === "arrived" || event.kind === "taken") count(this.cameLater, event.item, event.count);
+      else if (event.kind === "recovered" && !this.folded.deaths.has(event.deathAt)) count(this.cameLater, event.item, event.count);
+      else if (event.kind === "claimed") count(this.claimedLater, event.item, this.folded.moved.get(event) ?? 0);
+    }
+  }
+
+  /** How many of `item` came after the event being replayed: the bag did not hold them then. */
+  came(item: string): number {
+    return this.cameLater.get(item) ?? 0;
+  }
+
+  /** The level of `item` at the event being replayed. */
+  level(item: string): number {
+    const kept = this.deathsAhead.reduce((sum, death) => sum + (death.left.get(item) ?? 0), this.folded.levels.get(item) ?? 0);
+    return Math.max(0, kept - this.came(item) + (this.claimedLater.get(item) ?? 0));
+  }
+
+  /** Moves the replay past `event`, and returns what it took off the levels: a death's losses, a claim's take. */
+  pass(event: StockEvent): Iterable<readonly [string, number]> {
+    if (event.kind === "arrived" || event.kind === "taken") count(this.cameLater, event.item, -event.count);
+    else if (event.kind === "recovered") count(this.cameLater, event.item, -(this.folded.moved.get(event) ?? 0));
+    else if (event.kind === "claimed") {
+      const took = this.folded.moved.get(event) ?? 0;
+      count(this.claimedLater, event.item, -took);
+      return [[event.item, took]];
+    } else if (event.kind === "died") {
+      const death = this.deathsAhead.shift();
+      if (death === undefined) return [];
+      // What its piles give back comes later than this point.
+      for (const [item, lost] of death.lost) count(this.cameLater, item, lost - (death.left.get(item) ?? 0));
+      return death.lost;
+    }
+    return [];
+  }
+}
+
+function count(counts: Map<string, number>, item: string, more: number): void {
+  counts.set(item, (counts.get(item) ?? 0) + more);
 }
 
 /** Lowers each level to what the bag still holds, and returns what that sets aside. */
@@ -152,35 +220,28 @@ type MadeStock = Map<string, { count: number; of: Set<string> }>;
 /**
  * The made stock after `events`, read against the levels (`start` folded with them) and the bag now (`now`). A material the
  * bag is short of (its level above what it holds) lends that shortfall once, in order, to the crafts that took it: a
- * craft's made count is own stock by the share of its uses that the shortfall covered. Each life has its own shortfall:
- * what a death set aside lends to the crafts before it only, and what arrives after a craft lends it nothing. A material
- * already made from the bot's own stock is used after the fetched units when a later craft takes it, so what was fetched
- * is used first and is not stock; a death sets aside the made units the bag lost, and a pile of that death gives them back.
+ * craft's made count is own stock by the share of its uses that the shortfall covered. Each craft is judged on the level
+ * and the bag of its own time (`LevelsAtTheTime`): what came after it is in neither. What was lent out of what a death or
+ * a claim took off a level is spent with it, so each life has its own shortfall. A material already made from the bot's
+ * own stock is used after the fetched units when a later craft takes it, so what was fetched is used first and is not
+ * stock; a death sets aside the made units the bag lost, and a pile of that death gives them back.
  */
 function madeStockAfter(events: readonly StockEvent[], start: ReadonlyMap<string, number>, now: (kind: string) => number): MadeStock {
-  const { levels, deaths } = foldLevels(start, events);
-  const ahead = [...deaths.values()];
+  const replay = new LevelsAtTheTime(start, events);
   const bag: MadeStock = new Map();
   const lent = new Map<string, number>();
   const piles = new Map<DeathAt, MadeStock>();
-  // What arrives later than the event being replayed.
-  const later = new Map<string, number>();
-  const arrives = (item: string, count: number) => later.set(item, (later.get(item) ?? 0) + count);
-  for (const event of events) if (event.kind === "arrived") arrives(event.item, event.count);
-  const level = (kind: string) => Math.max(0, ahead.reduce((sum, death) => sum + (death.left.get(kind) ?? 0), levels.get(kind) ?? 0) - (later.get(kind) ?? 0));
-  const shortOf = (kind: string) => Math.max(0, level(kind) - now(kind) - (lent.get(kind) ?? 0));
+  const level = (kind: string) => replay.level(kind);
+  const shortOf = (kind: string) => Math.max(0, level(kind) - Math.max(0, now(kind) - replay.came(kind)) - (lent.get(kind) ?? 0));
   for (const event of events) {
+    for (const [kind, taken] of replay.pass(event)) lent.set(kind, Math.max(0, (lent.get(kind) ?? 0) - taken));
     if (event.kind === "died") {
-      // What was lent out of what this death set aside is spent with it.
-      for (const [kind, count] of ahead.shift()?.lost ?? []) lent.set(kind, Math.max(0, (lent.get(kind) ?? 0) - count));
       piles.set(event.deathAt, setAsideMade(bag, event.held));
     } else if (event.kind === "recovered") {
       const pile = piles.get(event.deathAt);
       if (pile !== undefined) giveBack(bag, pile, event);
     } else if (event.kind === "made") {
       applyMade(bag, lent, event, level, shortOf);
-    } else if (event.kind === "arrived") {
-      arrives(event.item, -event.count);
     }
   }
   return bag;

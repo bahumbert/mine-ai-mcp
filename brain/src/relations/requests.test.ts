@@ -4,7 +4,7 @@ import { toChatLines } from "../body.ts";
 import { Inbox } from "../inbox.ts";
 import { testScoring } from "../testing.ts";
 import { newRelation, parseRelationNote, relationNote } from "./record.ts";
-import { answerHeard, answerRequest,expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
+import { answerHeard, answerRequest, expireRequests, heardFrom, modelAnswerCounts, openRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { Relation } from "./types.ts";
 
 const MIN = 60_000;
@@ -238,7 +238,7 @@ test("a request code agreed is kept past 30 minutes while its doer is on the boa
   assert.deepEqual(kinds(answerHeard(later.relation, lineFor("a house"), "done", t0 + 31 * MIN, scoring)), ["request_helped"]);
 });
 
-test("a request code agreed is dropped with no score 30 minutes on once its doer left the board", () => {
+test("a request code agreed is dropped with no score 30 minutes on when its doer is no character of this brain", () => {
   const r = agreedByCode(saying(fresh(), "a house"));
   assert.equal(expireRequests(r, t0 + 29 * MIN, 2).relation.requests.length, 1);
   const dropped = withExpiredRequests(r, t0 + 31 * MIN, scoring);
@@ -259,7 +259,7 @@ test("the cap of three keeps a request code agreed while its doer is on the boar
   for (const what of ["a", "b", "c"]) kept = answerHeard(saying(kept, what, lineFor(what), t0, true), lineFor(what), "agreed", t0, scoring);
   assert.deepEqual(open(saying(kept, "d", lineFor("d"), t0, true)).map(([what]) => what), ["a", "b", "c", "d"]);
   const gone = saying(kept, "d");
-  assert.deepEqual(open(gone).map(([what]) => what), ["b", "c", "d"], "the doer left the board: the oldest goes");
+  assert.deepEqual(open(gone).map(([what]) => what), ["b", "c", "d"], "the doer is no character of this brain: the oldest goes");
 });
 
 test("a byCode request and its line survive a note round trip", () => {
