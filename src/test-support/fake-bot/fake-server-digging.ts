@@ -48,14 +48,7 @@ export function attachServerDigging(bot: FakeBot, server: FakeServer, world: Fak
   // The bed is read when the dig starts: the client sets the dug cell to air at its timer's end, before the server answers (fake-bot-digging.ts `finish`).
   let pending: { position: Vec3; startedTick: number; ticks: number; finished: boolean; bed: Bed | null } | undefined;
   const answer = () => {
-    if (!pending?.finished) return;
-    // A finish on an air cell breaks nothing and sends nothing: a block that lands there later stays (contract check
-    // `dig-started-on-air`, real 1.21.4, 3 runs at 20 tps and 3 at 10).
-    if (isAir(world.blockAt(pending.position))) {
-      pending = undefined;
-      return;
-    }
-    if (server.gameTime - pending.startedTick < pending.ticks) return;
+    if (!pending?.finished || server.gameTime - pending.startedTick < pending.ticks) return;
     const { position, bed } = pending;
     pending = undefined;
     // The partner is read again at the answer: a bed whose other half is no longer the bed breaks as one cell, with no drop.
@@ -79,7 +72,11 @@ export function attachServerDigging(bot: FakeBot, server: FakeServer, world: Fak
     const packet = data as { status: number; location: Vec3 };
     if (packet.status === 0) {
       const block = world.blockAt(packet.location);
-      if (block) pending = { position: block.position.clone(), startedTick: server.gameTime, ticks: Math.ceil(bot.digTime(block) / 50), finished: false, bed: bedOf(bot, world, block.position) };
+      pending = undefined;
+      // A dig started on an air cell is never answered: a block that lands there later stays (contract check
+      // `dig-started-on-air`, real 1.21.4, 3 runs at 20 tps and 3 at 10). Read at the start only: this world is the
+      // client's too, and the client writes its predicted air there before the server answers the finish.
+      if (block && !isAir(block)) pending = { position: block.position.clone(), startedTick: server.gameTime, ticks: Math.ceil(bot.digTime(block) / 50), finished: false, bed: bedOf(bot, world, block.position) };
     } else if (packet.status === 1) {
       pending = undefined;
     } else if (packet.status === 2 && pending?.position.equals(packet.location)) {
