@@ -1,7 +1,7 @@
 // The bot's stock: what it took from its chests and its old death piles, and what a death set aside (plan 2026-12-23-relation-score-range-a2 Task 4).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arrivalsSince, eventsOfOrder, fromChestsSince, madeBy, madeFromStock, stockLevels, type StockEvent } from "./stock-log.ts";
+import { arrivalsSince, eventsOfOrder, fromChestsSince, goneBy, madeBy, madeFromStock, stockLevels, type StockEvent } from "./stock-log.ts";
 
 /** The levels a start and a list of events make, as a plain object for assert.deepEqual. */
 const levels = (start: Record<string, number>, since: readonly StockEvent[]): Record<string, number> =>
@@ -189,7 +189,8 @@ test("logs taken from a chest and crafted are stock: the level holds the take", 
 
 // A craft is judged on the levels and the bag of its own time (plan 2026-12-23-relation-score-range-a6 Task 27).
 const arrivedLogs = (count: number): StockEvent => ({ kind: "arrived", item: "oak_log", count, order: {} });
-const claimedLogs = (count: number): StockEvent => ({ kind: "claimed", item: "oak_log", count, order: {} });
+/** `held`: the logs in the bag when the claim was written. */
+const claimedLogs = (count: number, held: number): StockEvent => ({ kind: "claimed", item: "oak_log", count, held, order: {} });
 /** 10 logs made into 40 planks. */
 const CRAFTED_TEN = madeBy(logs(10), planks(40), LOG);
 const OWN_TEN = { oak_log: 10 };
@@ -199,14 +200,14 @@ const PLANKS_FETCHED = { item: "oak_planks", expected: { count: 0, of: [] } };
 /** `start`: the levels at the order's start; `held`: the bag now; `item`: what is asked what of it was made of own stock. */
 const AT_ITS_OWN_TIME: readonly { readonly name: string; readonly start: Record<string, number>; readonly events: readonly StockEvent[]; readonly held: Record<string, number>; readonly item: string; readonly expected: { readonly count: number; readonly of: readonly string[] } }[] = [
   { name: "own logs crafted, then 5 arrive and 15 are claimed: the planks stay own stock", start: OWN_TEN,
-    events: [...CRAFTED_TEN, arrivedLogs(5), claimedLogs(15)], held: { oak_log: 5, oak_planks: 40 }, ...PLANKS_MADE },
+    events: [...CRAFTED_TEN, arrivedLogs(5), claimedLogs(15, 5)], held: { oak_log: 5, oak_planks: 40 }, ...PLANKS_MADE },
   { name: "a claim and a death after a craft are both given back to the level the craft saw", start: OWN_TEN,
-    events: [...CRAFTED_TEN, arrivedLogs(5), claimedLogs(5), { kind: "died", deathAt: "death-1", held: new Map([["oak_planks", 40]]) }], held: { oak_planks: 40 }, ...PLANKS_MADE },
+    events: [...CRAFTED_TEN, arrivedLogs(5), claimedLogs(5, 5), { kind: "died", deathAt: "death-1", held: new Map([["oak_planks", 40]]) }], held: { oak_planks: 40 }, ...PLANKS_MADE },
   { name: "what a claim took of a level lent to a craft is spent with it: a later craft draws its own shortfall", start: { oak_planks: 4 },
     events: [
       ...madeBy(planks(4), sticks(8), PLANKS),
       { kind: "arrived", item: "oak_planks", count: 4, order: {} },
-      { kind: "claimed", item: "oak_planks", count: 8, order: {} },
+      { kind: "claimed", item: "oak_planks", count: 8, held: 4, order: {} },
       { kind: "taken", item: "oak_planks", count: 4 },
       ...madeBy(planks(8), [{ name: "chest", count: 1 }], PLANKS),
     ], held: { chest: 1, stick: 8 }, item: "chest", expected: { count: 1, of: ["oak_planks"] } },
@@ -218,13 +219,34 @@ const AT_ITS_OWN_TIME: readonly { readonly name: string; readonly start: Record<
   { name: "the pile of the death before a craft of fetched logs, recovered after it, leaves its planks fetched", start: OWN_TEN,
     events: [{ kind: "died", deathAt: "death-1" }, ...CRAFTED_TEN, { kind: "recovered", item: "oak_log", count: 10, deathAt: "death-1" }, arrivedLogs(5)], held: { oak_log: 10, oak_planks: 40 }, ...PLANKS_FETCHED },
   { name: "a claim gives a craft back only what it took off the level: planks of fetched logs stay fetched", start: {},
-    events: [...CRAFTED_TEN, claimedLogs(10)], held: { oak_planks: 40 }, ...PLANKS_FETCHED },
+    events: [...CRAFTED_TEN, claimedLogs(10, 0)], held: { oak_planks: 40 }, ...PLANKS_FETCHED },
+  // Plan 2026-12-23-relation-score-range-a7 Task 28: a craft before a claim is judged on the bag the claim saw.
+  { name: "logs fetched after a claim do not stand in for the own logs a craft before it used", start: OWN_TEN,
+    events: [...CRAFTED_TEN, arrivedLogs(5), claimedLogs(15, 5)], held: { oak_log: 15, oak_planks: 40 }, ...PLANKS_MADE },
+  { name: "what left the bag after a claim is not in the count the craft is judged on", start: OWN_TEN,
+    events: [...CRAFTED_TEN, arrivedLogs(5), claimedLogs(15, 15), { kind: "gone", item: "oak_log", count: 15 }], held: { oak_planks: 40 }, ...PLANKS_MADE },
+  { name: "logs the claim saw back in the bag leave the planks made before it free, the later craft of claimed logs too", start: { oak_log: 15 },
+    events: [...madeBy(logs(15), [...logs(12), ...planks(12)], LOG), arrivedLogs(5), claimedLogs(8, 22), ...madeBy([...logs(22), ...planks(12)], [...logs(15), ...planks(40)], LOG)],
+    held: { oak_log: 15, oak_planks: 40 }, ...PLANKS_FETCHED },
+  { name: "an older death's pile between a craft and the claim is off the bag the craft saw", start: OWN_TEN,
+    events: [...CRAFTED_TEN, { kind: "recovered", item: "oak_log", count: 10, deathAt: "death-0" }, claimedLogs(5, 10)], held: { oak_log: 10, oak_planks: 40 }, ...PLANKS_MADE },
+  { name: "a death and its own pile between a craft and the claim put nothing in the bag the craft did not hold", start: OWN_TEN,
+    events: [...CRAFTED_TEN, { kind: "died", deathAt: "death-1", held: new Map([["oak_planks", 40]]) }, { kind: "recovered", item: "oak_log", count: 10, deathAt: "death-1" }, claimedLogs(5, 10)],
+    held: { oak_log: 10, oak_planks: 40 }, ...PLANKS_FETCHED },
 ];
 for (const { name, start, events, held, item, expected } of AT_ITS_OWN_TIME) {
   test(name, () => {
     assert.deepEqual(madeFromStock(item, events, new Map(Object.entries(start)), bagOf(held)), expected);
   });
 }
+
+test("what a step let go is each fall of the bag beyond what its crafts took, one craft's two outputs counted once", () => {
+  assert.deepEqual(goneBy(logs(10), logs(4), []), [{ kind: "gone", item: "oak_log", count: 6 }]);
+  assert.deepEqual(goneBy(logs(3), logs(5), []), [], "a rise is no loss");
+  const crafted = madeBy(logs(10), [...logs(6), ...planks(12), ...sticks(4)], LOG);
+  assert.equal(crafted.length, 2);
+  assert.deepEqual(goneBy(logs(10), [...logs(1), ...planks(12), ...sticks(4)], crafted), [{ kind: "gone", item: "oak_log", count: 5 }]);
+});
 
 test("a before and after with no rise make no made event", () => {
   assert.deepEqual(madeBy(logs(3), logs(2), LOG), []);

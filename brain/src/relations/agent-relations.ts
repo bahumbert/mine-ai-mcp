@@ -471,10 +471,13 @@ export class AgentRelations {
       const bagBefore = gift === null ? null : await readBag(context.runtime);
       if (h.kind === "give") this.trades.giveRunning(h.tradeId, true);
       const back = { getBackMs: Math.max(0, this.trades.payBackLeftMs(h.tradeId) - GIVE_ALLOWANCE_MS), stillDue: () => this.trades.closedAs(h.tradeId) === null };
-      end = handoffOutcome(await runHandoff({ ...context, owed: () => this.trades.owed() }, { ...h, items: left }, (credit) => taken.push(credit), back, this.witnessOf(h)));
-      // What the partner took counts even when the rest was not taken: the retake gives only what is left.
-      if (taken.length > 0) await this.trades.tookInHandoff(h.tradeId, taken);
-      if (gift !== null) this.settleGift(gift, bagBefore, taken);
+      try {
+        end = handoffOutcome(await runHandoff({ ...context, owed: () => this.trades.owed() }, { ...h, items: left }, (credit) => taken.push(credit), back, this.witnessOf(h)));
+      } finally {
+        // What the partner took counts even when the rest was not taken, an error included: the retake gives only what is left.
+        if (taken.length > 0) await this.trades.tookInHandoff(h.tradeId, taken);
+        if (gift !== null) this.settleGift(gift, bagBefore, taken);
+      }
     } catch (error) {
       // A body the supervisor keeps down is no failed give: the trade keeps its attempts and the work loop retries when it is back.
       if (error instanceof BodyDown) throw error;

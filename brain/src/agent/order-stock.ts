@@ -9,7 +9,7 @@ import type { Persona } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { arrivalsSince, eventsOfOrder, fromChestsSince, madeBy, madeFromStock, stockLevels, type DeathAt, type StockEvent } from "../stock-log.ts";
+import { arrivalsSince, eventsOfOrder, fromChestsSince, goneBy, madeBy, madeFromStock, stockLevels, type DeathAt, type StockEvent } from "../stock-log.ts";
 import { bagUnreadAfter, chargeStock } from "./stock-charge.ts";
 import { inventoryTotals, type StepRun, type Work } from "./work.ts";
 
@@ -199,13 +199,27 @@ export class OrderStock {
   }
 
   /**
-   * After a step: what a give or drop let go is counted, and what another step brought or used up of the order's own work
-   * is noted for its requester. `snapshot`: the bag before the step; `startMark`: the log's length when it started.
+   * After a step: what a give or drop let go is counted, what left the bag is logged, and what another step brought or used
+   * up of the order's own work is noted for its requester. `snapshot`: the bag before the step; `startMark`: the log's
+   * length when it started.
    */
   noteStepEnd(relations: AgentRelations | null, persona: Persona, work: Work, step: Step, run: StepRun, snapshot: BotSnapshot, startMark: number): void {
-    if (step.skill === "give_item" || step.skill === "drop_item") this.noteLetGo(relations, persona, work, step, run, snapshot, startMark);
-    // A pile brought back restores what its death set aside (`reports`): it is no new fetch.
-    else if (step.skill !== "recover_items") this.noteFetched(persona, work, run, snapshot, startMark);
+    // A pile brought back restores what its death set aside (`reports`): nothing left the bag and nothing is newly fetched.
+    if (step.skill === "recover_items") return;
+    if (step.skill === "give_item" || step.skill === "drop_item") {
+      // The count of what was let go reads the bag before the step, so the step's own losses are logged after it.
+      this.noteLetGo(relations, persona, work, step, run, snapshot, startMark);
+      this.noteGone(run, snapshot, startMark);
+    } else {
+      this.noteGone(run, snapshot, startMark);
+      this.noteFetched(persona, work, run, snapshot, startMark);
+    }
+  }
+
+  /** Logs what the step let go of the bag (`goneBy`); nothing when the bag after it no longer tells (a death, no read). */
+  private noteGone(run: StepRun, snapshot: BotSnapshot, startMark: number): void {
+    if (run.after === null || bagUnreadAfter(run, snapshot)) return;
+    this.log.push(...goneBy(snapshot.inventory, run.after.inventory, this.log.slice(startMark)));
   }
 
   /**
@@ -284,9 +298,10 @@ export class OrderStock {
     const { requester, handoff } = work.objective;
     if (requester === null || handoff !== undefined) return;
     const beyond = this.beyondStock(work, inventory, this.log.length);
+    const held = inventoryTotals(inventory);
     for (const [item, count] of this.fetched.of(requester, this.since(persona))) {
       const missing = count - beyond(item);
-      if (missing > 0) this.log.push({ kind: "claimed", item, count: missing, order: work });
+      if (missing > 0) this.log.push({ kind: "claimed", item, count: missing, held: held.get(item) ?? 0, order: work });
     }
   }
 

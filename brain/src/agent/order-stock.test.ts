@@ -2,6 +2,7 @@
 // after a death, after what others made between two steps, after a trade's debt and in the requester's next order.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Step } from "../actions.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -45,12 +46,52 @@ const refusalFor = (stock: OrderStock, order: Work, held: BotSnapshot, item: str
 
 /** A step that ended done, its give taken in full, with `after` in the bag. */
 const ran = (taken: number, after: BotSnapshot): StepRun => ({ label: "step", result: { status: "done", detail: "", taken }, started: 0, actions: [], phases: [], after, stalled: null, died: null });
-/** One step of `order` that takes the bag from `before` to `after`, as a collect does. */
-function fetched(stock: OrderStock, order: Work, before: BotSnapshot, after: BotSnapshot): void {
+/** One `step` of `order` that takes the bag from `before` to `after`; `during`: what it reports while it runs. */
+function stepped(stock: OrderStock, order: Work, step: Step, before: BotSnapshot, after: BotSnapshot, during: () => void = () => undefined): void {
   stock.noteBagBeforeStep(UNTRUSTING, order, before);
-  stock.noteStepEnd(null, UNTRUSTING, order, { skill: "collect_block", block: "oak_log", count: 1 }, ran(0, after), before, stock.mark);
+  const mark = stock.mark;
+  during();
+  stock.noteStepEnd(null, UNTRUSTING, order, step, ran(0, after), before, mark);
   stock.noteBagAfterStep(order, after);
 }
+const COLLECT = { skill: "collect_block" as const, block: "oak_log", count: 1 };
+const fetched = (stock: OrderStock, order: Work, before: BotSnapshot, after: BotSnapshot) => stepped(stock, order, COLLECT, before, after);
+
+/**
+ * Mia's order makes 40 planks of 10 own logs and fetches 10 logs; her other order fetches 5, so the first one claims the
+ * 15 when it goes on. Returns the two orders' stock and the first order.
+ */
+function planksThenLogsBack(): { readonly stock: OrderStock; readonly order: Work } {
+  const stock = new OrderStock(() => 0);
+  const order = orderOf("make planks, get logs back");
+  const [logs, planks] = [bag({ oak_log: 10 }), bag({ oak_planks: 40 })];
+  stepped(stock, order, { skill: "craft_item", item: "oak_planks", count: 40 }, logs, planks, () => stock.reports().crafted?.(logs.inventory, planks.inventory, new Set(["oak_log"])));
+  fetched(stock, order, planks, bag({ oak_planks: 40, oak_log: 10 }));
+  fetched(stock, orderOf("fetch 5 logs"), bag({ oak_planks: 40, oak_log: 10 }), bag({ oak_planks: 40, oak_log: 15 }));
+  return { stock, order };
+}
+
+// Plan 2026-12-23-relation-score-range-a7 Task 28 (task review): what a later step lets go of the bag is not in the count
+// the claim saw any more, so the own logs are short again and the planks made of them are stock.
+for (const { how, step } of [
+  { how: "built with", step: { skill: "improve_house" as const } },
+  { how: "dropped", step: { skill: "drop_item" as const, item: "oak_log", count: 15 } },
+  { how: "given to her", step: giveStep("oak_log", 15) },
+]) {
+  test(`40 planks of own logs stay stock after the 15 logs claimed for Mia were ${how}`, () => {
+    const { stock, order } = planksThenLogsBack();
+    stepped(stock, order, step, bag({ oak_planks: 40, oak_log: 15 }), bag({ oak_planks: 40 }));
+    assert.equal(stock.gainedIn(order, bag({ oak_planks: 40 }).inventory)("oak_planks"), 0);
+  });
+}
+
+test("a step the bot dies in logs nothing gone: with its pile back, the planks are judged as before it", () => {
+  const { stock, order } = planksThenLogsBack();
+  const held = bag({ oak_planks: 40, oak_log: 15 });
+  stepped(stock, order, COLLECT, held, bag({}, DIED), () => stock.noteReading(bag({}, DIED)));
+  stock.reports().recoveredPile?.([{ item: "oak_planks", count: 40 }, { item: "oak_log", count: 15 }], "death-1");
+  assert.equal(stock.gainedIn(order, held.inventory)("oak_planks"), 40);
+});
 
 test("logs that arrive after a craft turn none of the planks made before them into stock", () => {
   const stock = new OrderStock(() => 0);
@@ -510,4 +551,29 @@ test("planks another order made of own logs, while logs were kept for Mia, stay 
   await setAsideFor(f, { requester: "Tom", steps: [craftPlanks(40), DONE] }, [planksGive(40), planksGive(20), GIVE_UP]);
   bothRefused(f);
   assertRefused(f);
+});
+
+// Plan 2026-12-23-relation-score-range-a7 Task 28 (third review S1, S2): a craft before a claim is judged on the bag the
+// claim saw, so what was fetched after it does not stand in for the own logs the craft used, and the other way round.
+test("40 planks of own logs stay stock when 15 logs were claimed for Mia before she was given either", async (t) => {
+  const f = scene(t, 10);
+  plankHandsOver(f.runtime, 40);
+  handsOver(f.runtime, 15);
+  await setAsideFor(f, { requester: "Mia", steps: [collect(5), DONE] }, [collect(10), planksGive(40), give(15), GIVE_UP], [craftPlanks(40)]);
+  assert.equal(gives(f)[0]?.outcome, "failed", gives(f).map((event) => event.detail).join("; "));
+});
+
+test("the same work in one order: the 40 planks are given and the 15 logs then are refused", async (t) => {
+  const f = scene(t, 10);
+  plankHandsOver(f.runtime, 40);
+  handsOver(f.runtime, 15);
+  await ordered(f, "Mia", "do", craftPlanks(40), collect(15), planksGive(40), give(15), GIVE_UP);
+  assert.deepEqual(gives(f).map((event) => event.outcome), ["done", "failed"]);
+});
+
+test("40 planks are free when 10 logs fetched for Mia went into 28 of them", async (t) => {
+  const f = scene(t, 15);
+  plankHandsOver(f.runtime, 40);
+  await setAsideFor(f, { requester: "Mia", steps: [collect(5), DONE] }, [craftPlanks(28), planksGive(40), GIVE_UP], [craftPlanks(12), collect(5)]);
+  assert.equal(gives(f)[0]?.outcome, "done", gives(f)[0]?.detail);
 });

@@ -5,6 +5,9 @@ import { BodyDown } from "../body-down.ts";
 import { FakeRuntime, movedClocks, scriptedMind, testPersona, until } from "../testing.ts";
 import { answersTo, clockUntil } from "../agent/agent-fixtures.test.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { OrderStock } from "../agent/order-stock.ts";
+import { newWork } from "../agent/work.ts";
+import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { AgentRelations, type AgentRelationsDeps } from "./agent-relations.ts";
 import { TradeBoard } from "./board.ts";
@@ -789,6 +792,43 @@ test("B3: a wait for the partner's side whose trade I cancelled ends failed and 
   assert.equal(end.outcome, "failed");
   assert.match(end.detail, /the trade ended \(cancelled: I cancelled\) before Theo gave/u);
 });
+
+/** A stock that keeps `count` of `item` for `player`: an order of theirs fetched it. */
+function fetchedFor(player: string, item: string, count: number): OrderStock {
+  const stock = new OrderStock(() => 0);
+  const order = newWork({ text: "fetch it", requester: player, purpose: null });
+  const [before, after] = [snapshotWith([]), snapshotWith([{ name: item, count }])];
+  stock.noteBagBeforeStep(testPersona(), order, before);
+  stock.noteStepEnd(null, testPersona(), order, { skill: "collect_block", block: item, count }, { label: "collect", result: { status: "done", detail: "" }, started: 0, actions: [], phases: [], after, stalled: null, died: null }, before, stock.mark);
+  return stock;
+}
+
+for (const { how, failure } of [
+  { how: "fails", failure: new Error("status unavailable") },
+  { how: "meets a body the supervisor keeps down", failure: new BodyDown(null, new Error("[RUNTIME_UNRESPONSIVE] Runtime event-loop heartbeat absent")) },
+]) {
+  test(`a gift of two items whose second hand-off ${how} still credits and settles the first`, async (t) => {
+    const h = relationsOverTime(t);
+    h.runtime.walkOnNavigate = true;
+    h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "bread", count: 10 }, { name: "oak_log", count: 10 }], players: [{ username: "Theo", position: { x: 2, y: 64, z: 0 } }] };
+    const items = [{ item: "bread", count: 5 }, { item: "oak_log", count: 3 }];
+    await h.relations.trades.onDecision({ action: "accept", give: items, get: [], first: "me" }, "Theo", h.runtime.snapshot);
+    const stock = fetchedFor("Theo", "bread", 8);
+    h.relations.keepStock(stock);
+    const status = h.runtime.status;
+    // The first toss is taken; the next read of the status, the second item's walk, throws.
+    h.runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "bread", dropped: 5 }], recipient: { collected: true, collectedCount: 5 }, effect: () => {
+      h.runtime.status = async () => { h.runtime.status = status; throw failure; };
+    } });
+    const tradeId = h.trade()!.id;
+    const context = { runtime: h.runtime, body: new Body(h.runtime, () => undefined), signal: new AbortController().signal };
+    const run = h.relations.runHandoff({ kind: "give", tradeId, partner: "Theo", items }, context);
+    if (failure instanceof BodyDown) await assert.rejects(run, BodyDown);
+    else assert.equal((await run).outcome, "failed");
+    assert.deepEqual(h.relations.trades.leftToGive(tradeId), [{ item: "oak_log", count: 3 }], "the bread is credited as given");
+    assert.equal(stock.keptFor(testPersona(), "Theo", "bread"), 3, "5 of the 8 kept for Theo are used up, once");
+  });
+}
 
 /** An agreed trade with Theo in which I give 5 bread (and get 5 iron ingots), and the refusal text `giveOutsideTrade` gives for it. */
 async function agreedBreadTrade(t: TestContext) {
