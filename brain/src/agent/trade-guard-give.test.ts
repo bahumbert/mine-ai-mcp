@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrainEvent } from "../brain-log.ts";
+import { memoryNote } from "../memory.ts";
 import { obeyChance } from "../relations/obey.ts";
-import { testPersona, until } from "../testing.ts";
+import { newRelation } from "../relations/record.ts";
+import { testPersona, untrustingPersona, until } from "../testing.ts";
 import { say } from "./agent-fixtures.test.ts";
 import { ACCEPT, BUILD_ORDER, GIVE_STEPS, PREFS, THEO_OFFER, duringTrade, moodyAgent, savedRelations, takenObjectives, tradingRuntime, withAgreedTrade, ACCEPT_THEO } from "./trade-fixtures.test.ts";
 
@@ -85,17 +87,45 @@ for (const { player, name } of GUARD_CASES) {
   });
 }
 
-test("a give the agreed trade owes runs inside a taken order", async (t) => {
+/** Ayla trusting nobody but the console, so the consent check runs on every give of an order. */
+const UNTRUSTING = { ...untrustingPersona({ authority: ["Server"] }), preferences: PREFS };
+const stockRows = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "stock_given" ? [event] : []));
+
+test("a give the agreed trade owes runs inside a taken order of an untrusted partner, and costs no stock", async (t) => {
   const runtime = tradingRuntime();
-  const { agent, chat, action } = moodyAgent(t, runtime, 0, 0, { preferences: PREFS });
+  const { agent, chat, action, events } = moodyAgent(t, runtime, 0, 0, UNTRUSTING);
   // Theo pays first: the trade is agreed with my 5 bread still owed, and my hand-off only waits for his side.
   chat.reply(ACCEPT_THEO, BUILD_ORDER);
   action.reply(GIVE_STEPS[0], { done: "built and given" });
   await agent.handle(say("Theo", "Ayla, take the deal"));
   await until(() => savedRelations(runtime)[0]?.trades[0]?.state === "agreed");
   await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
-  await until(() => runtime.submitted.some((call) => call.tool === "drop_item"));
+  await until(() => stepEvents(events).length > 0);
+  assert.equal(stepEvents(events)[0]?.outcome, "done", stepEvents(events)[0]?.detail);
+  await until(() => finishedEvents(events).length === 1);
+  assert.deepEqual(stockRows(events), []);
 });
+
+// A payment held for an ended trade is owed back to its payer (`trades.owedTo`): their order may take it, and no more.
+for (const player of ["Theo", "theo"]) {
+  test(`a held payment given back on an untrusted order runs, up to what is held, and costs no stock (the step names ${player})`, async (t) => {
+    const runtime = tradingRuntime();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_ingot", count: 8 }] };
+    const now = Date.now();
+    const trade = { id: "Ayla-Theo-1", partner: "Theo", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "them" as const, state: "cancelled" as const, createdAt: now, agreedAt: now, receivedAt: now, gaveAt: null, received: [{ item: "iron_ingot", count: 5 }], endedAt: now, brokenBy: null, late: false, note: "", handedBack: [], gaveSome: [] };
+    runtime.notes = [memoryNote({ kind: "relation", relation: { ...newRelation("Theo", now, 0), trades: [trade] } })];
+    const { agent, chat, action, events } = moodyAgent(t, runtime, 0, 0, UNTRUSTING);
+    const give = (count: number, to = player) => ({ step: { skill: "give_item", player: to, item: "iron_ingot", count } });
+    chat.reply({ say: "On it.", route: "act", request: "give me back my iron", work: "building" }, { say: "There." });
+    action.reply(give(6), give(5, "Steve"), give(5), { done: "given back" });
+    await agent.handle(say("Theo", "Ayla, give me back my iron"));
+    await until(() => finishedEvents(events).length === 1);
+    assert.deepEqual(stepEvents(events).map((step) => step.outcome), ["failed", "failed", "done"], stepEvents(events).map((step) => step.detail).join("\n"));
+    assert.match(stepEvents(events)[0]?.detail ?? "", /^\[NOT_TRUSTED\] Theo .*at most 5 more iron_ingot/u);
+    assert.match(stepEvents(events)[1]?.detail ?? "", /^\[NOT_TRUSTED\]/u, "a third player is owed nothing");
+    assert.deepEqual(stockRows(events), []);
+  });
+}
 
 test("an order taken after a cancel carries no mark: its later give step runs", async (t) => {
   const runtime = tradingRuntime();

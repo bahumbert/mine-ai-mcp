@@ -1,0 +1,382 @@
+// Tests of what a step's order may take of the bot's stock (order-stock.ts, plan 2026-12-23-relation-score-range-a6 Task 23):
+// after a death, after what others made between two steps, after a trade's debt and in the requester's next order.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { snapshotWith } from "../prompt-fixtures.ts";
+import type { AgentRelations } from "../relations/agent-relations.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
+import { until } from "../testing.ts";
+import { say } from "./agent-fixtures.test.ts";
+import { OrderStock, type ConsentFacts } from "./order-stock.ts";
+import { newWork, type StepRun, type Work } from "./work.ts";
+import { ayla, carrying, chestOf, finished, type Fixture, give, handsOver, ordered, pickupOf, plankHandsOver, plankRecipe, planksGive, stepEvents, stockRows, strangerRated, TABLE, tosses, UNTRUSTING } from "./consent-fixtures.test.ts";
+
+const collect = (count: number) => ({ step: { skill: "collect_block", block: "oak_log", count } });
+const get = (count: number, item = "oak_log") => ({ step: { skill: "get_items", items: [{ item, count }] } });
+const craftPlanks = (count: number) => ({ step: { skill: "craft_item", item: "oak_planks", count } });
+const RECOVER = { step: { skill: "recover_items" } };
+const DONE = { done: "done" };
+const GIVE_UP = { give_up: "no" };
+const WALK = { thought: "Walk over.", step: { skill: "go_to", x: 2, y: 64, z: 0 } };
+
+const WINDOW_MS = UNTRUSTING.settings.safety.untrustedWindowMinutes * 60_000;
+const orderOf = (text: string) => newWork({ text, requester: "Mia", purpose: null });
+const STRANGER: ConsentFacts = { persona: UNTRUSTING, otherAgents: [], areas: [], houseOwner: undefined, houseStructure: undefined, score: 0 };
+
+for (const { after, free } of [{ after: WINDOW_MS, free: true }, { after: WINDOW_MS + 1, free: false }]) {
+  test(`what an order fetched is ${free ? "still" : "no longer"} free for its requester ${after} ms later`, () => {
+    let now = 0;
+    const stock = new OrderStock(() => now);
+    fetched(stock, orderOf("fetch me 10 logs"), bag({}), bag({ oak_log: 10 }));
+    now = after;
+    const next = orderOf("give me my logs");
+    stock.noteBagBeforeStep(UNTRUSTING, next, bag({ oak_log: 10 }));
+    const refusal = refusalFor(stock, next, bag({ oak_log: 10 }), "oak_log", 10);
+    assert.equal(refusal === null, free, refusal ?? "");
+  });
+}
+
+/** A bag of `counts` per item (none of an item at 0), and `extra` of the snapshot. */
+const bag = (counts: Record<string, number>, extra: Partial<BotSnapshot> = {}): BotSnapshot => ({ ...snapshotWith(Object.entries(counts).filter(([, count]) => count > 0).map(([name, count]) => ({ name, count }))), ...extra });
+const DIED = { lastDeath: { dimension: "overworld", position: { x: 0, y: 64, z: 0 }, observedAt: "death-1", minutesAgo: 0, cause: null, worldTicksAgo: null, carried: null } };
+const DEAD = { ...DIED, health: 0 };
+const giveStep = (item: string, count: number) => ({ skill: "give_item" as const, item, count, player: "Mia" });
+const refusalFor = (stock: OrderStock, order: Work, held: BotSnapshot, item: string, count: number, facts = STRANGER) => stock.refusalOf(order, giveStep(item, count), held.inventory, facts);
+
+/** A step that ended done, its give taken in full, with `after` in the bag. */
+const ran = (taken: number, after: BotSnapshot): StepRun => ({ label: "step", result: { status: "done", detail: "", taken }, started: 0, actions: [], phases: [], after, stalled: null, died: null });
+/** One step of `order` that takes the bag from `before` to `after`, as a collect does. */
+function fetched(stock: OrderStock, order: Work, before: BotSnapshot, after: BotSnapshot): void {
+  stock.noteBagBeforeStep(UNTRUSTING, order, before);
+  stock.noteStepEnd(null, UNTRUSTING, order, { skill: "collect_block", block: "oak_log", count: 1 }, ran(0, after), before, stock.mark);
+  stock.noteBagAfterStep(order, after);
+}
+
+test("logs that arrive after a craft turn none of the planks made before them into stock", () => {
+  const stock = new OrderStock(() => 0);
+  const order = orderOf("collect 3, craft 12 planks");
+  fetched(stock, order, bag({}), bag({ oak_log: 3 }));
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({ oak_log: 3 }));
+  stock.reports().crafted?.(bag({ oak_log: 3 }).inventory, bag({ oak_planks: 12 }).inventory, new Set(["oak_log"]));
+  stock.noteBagAfterStep(order, bag({ oak_planks: 12 }));
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({ oak_planks: 12, oak_log: 5 }));
+  stock.noteBagAfterStep(order, bag({ oak_planks: 12 }));
+  assert.equal(refusalFor(stock, order, bag({ oak_planks: 12 }), "oak_planks", 12), null);
+});
+
+test("an order whose first read is a dead bot's empty bag counts no recovered pile as gained", () => {
+  const stock = new OrderStock(() => 0);
+  const order = orderOf("bring your things back");
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({}, DEAD));
+  stock.noteReading(bag({}, DIED));
+  stock.reports().recoveredPile?.([{ item: "oak_log", count: 40 }], "death-1");
+  stock.noteBagAfterStep(order, bag({ oak_log: 40 }, DIED));
+  assert.notEqual(refusalFor(stock, order, bag({ oak_log: 40 }), "oak_log", 40), null);
+});
+
+for (const read of ["before", "after"] as const) {
+  test(`a dead bot's empty bag read ${read} a step forgets nothing fetched: kept at the respawn, it is still hers`, () => {
+    const stock = new OrderStock(() => 0);
+    const [fetch, other, next] = [orderOf("fetch 10 logs"), newWork({ text: "other", requester: "Tom", purpose: null }), orderOf("give me my logs")];
+    fetched(stock, fetch, bag({}), bag({ oak_log: 10 }));
+    stock.noteBagBeforeStep(UNTRUSTING, other, bag({ oak_log: 10 }));
+    if (read === "before") stock.noteBagBeforeStep(UNTRUSTING, other, bag({}, DEAD));
+    else stock.noteBagAfterStep(other, bag({}, DEAD));
+    stock.noteReading(bag({ oak_log: 10 }, DIED));
+    stock.noteBagBeforeStep(UNTRUSTING, next, bag({ oak_log: 10 }, DIED));
+    assert.equal(refusalFor(stock, next, bag({ oak_log: 10 }), "oak_log", 10), null);
+  });
+}
+
+/** Relations in which Mia is owed `owed.count` of any item. */
+const owing = (owed: { count: number }) => ({ trades: { owedTo: () => owed.count, giftTradeFor: () => null }, stockGiven: () => 0 }) as unknown as AgentRelations;
+
+/** `order` gives Mia the 5 she is owed out of `held` logs. */
+function payOwed(stock: OrderStock, order: Work, held: number): void {
+  const owed = { count: 5 };
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({ oak_log: held }));
+  stock.noteStepEnd(owing(owed), UNTRUSTING, order, giveStep("oak_log", 5), ran(5, bag({ oak_log: held - 5 })), bag({ oak_log: held }), stock.mark);
+  owed.count = 0;
+  stock.noteBagAfterStep(order, bag({ oak_log: held - 5 }));
+  stock.noteBagBeforeStep(UNTRUSTING, order, bag({ oak_log: held - 5 }));
+}
+
+test("a give that pays a debt uses up nothing fetched for the one owed", () => {
+  const stock = new OrderStock(() => 0);
+  const next = orderOf("give me what you owe, then mine");
+  fetched(stock, orderOf("fetch 10 logs"), bag({ oak_log: 5 }), bag({ oak_log: 15 }));
+  payOwed(stock, next, 15);
+  assert.equal(refusalFor(stock, next, bag({ oak_log: 10 }), "oak_log", 10), null);
+});
+
+test("a give that pays a debt counts nothing against the share", () => {
+  const stock = new OrderStock(() => 0);
+  const order = orderOf("give me what you owe, then some");
+  payOwed(stock, order, 40);
+  // Half of the 35 left, at the top rating: 17. Had the 5 owed counted against it, 15.
+  assert.equal(refusalFor(stock, order, bag({ oak_log: 35 }), "oak_log", 17, { ...STRANGER, score: 100 }), null);
+});
+
+/** A stranger-facing Ayla whose world changes the bag as her actions do. */
+function scene(t: Parameters<typeof ayla>[0], logs: number, persona = UNTRUSTING): Fixture {
+  const f = ayla(t, carrying(logs, TABLE), persona, { obeyRandom: () => 0 });
+  f.runtime.simulateInventory = true;
+  plankRecipe(f.runtime);
+  return f;
+}
+
+/** Every give step of the run, as `outcome: detail`. */
+const gives = (f: Fixture) => stepEvents(f.events).filter((event) => event.step.startsWith("give "));
+const lastGive = (f: Fixture) => gives(f).at(-1);
+const assertGiven = (f: Fixture, why = "") => assert.equal(lastGive(f)?.outcome, "done", `${why} ${lastGive(f)?.detail}`);
+const assertRefused = (f: Fixture, why = "") => {
+  assert.equal(lastGive(f)?.outcome, "failed", `${why} ${lastGive(f)?.detail}`);
+  assert.match(lastGive(f)?.detail ?? "", /^\[NOT_TRUSTED\] /u, why);
+};
+
+/** The next `times` collects each run `then` after the block is in the bag. */
+function onCollect(f: Fixture, ...then: (() => void)[]): void {
+  let n = 0;
+  f.runtime.succeedEffects.collect_block = () => then[n++]?.();
+}
+/** A death that loses the whole bag but what `keeps` names. */
+const dies = (f: Fixture, keeps: (name: string) => boolean = () => false) => () => {
+  f.runtime.die("zombie", { cancelRunning: false });
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: f.runtime.snapshot.inventory.filter((stack) => keeps(stack.name)) };
+};
+const diesKeepingBag = (f: Fixture) => dies(f, () => true);
+
+/** Mia's order walks (set aside), then `other` runs a whole order, then Mia's order resumes with `steps`. */
+async function setAsideFor(f: Fixture, other: { readonly requester: string; readonly steps: object[] }, steps: object[]): Promise<void> {
+  f.runtime.durations.navigate = 100_000;
+  const asked = f.runtime.submitted.length;
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "walk over and give me some" });
+  f.action.reply(WALK);
+  void f.agent.handle(say("Mia", "Ayla, walk over and give me some"));
+  await until(() => f.runtime.submitted.slice(asked).some((call) => call.tool === "navigate"));
+  f.runtime.durations.navigate = 0;
+  const ended = finished(f.events).length;
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "other work" }, { say: "There." });
+  f.action.reply(...other.steps, ...steps);
+  await f.agent.handle(say(other.requester, "Ayla, other work"));
+  await until(() => finished(f.events).length >= ended + 2);
+}
+
+// B1: a death that keeps the bag (keepInventory) sets nothing aside.
+test("a death that keeps the bag: the 40 own logs stay stock, in that order and the next", async (t) => {
+  const f = scene(t, 40);
+  onCollect(f, diesKeepingBag(f));
+  handsOver(f.runtime, 40);
+  await ordered(f, "Mia", "collect a log and give me all", collect(1), give(40), DONE);
+  assertRefused(f, "all own logs to a stranger");
+  await ordered(f, "Mia", "give me your logs", give(40), GIVE_UP);
+  assertRefused(f, "in the next order");
+  assert.deepEqual(tosses(f.runtime), []);
+});
+
+// S1: each life has its own shortfall.
+test("own logs lost in a death, 3 collected after it and crafted: the 12 planks can be given; no more in the next order", async (t) => {
+  const f = scene(t, 40);
+  onCollect(f, dies(f, (name) => name === "crafting_table"));
+  plankHandsOver(f.runtime, 12);
+  await ordered(f, "Mia", "get 3 logs, craft 12 planks and give them to me", collect(1), collect(3), craftPlanks(12), planksGive(12), DONE);
+  assertGiven(f, "planks from the logs collected after the death");
+  await ordered(f, "Mia", "give me a plank", planksGive(1), GIVE_UP);
+  assertRefused(f);
+});
+
+// S2: what another order made between two steps is stock for this order, counted once.
+test("another order collects logs and crafts them between two steps: Mia's order is refused the planks", async (t) => {
+  const f = scene(t, 0);
+  plankHandsOver(f.runtime, 12);
+  await setAsideFor(f, { requester: "Tom", steps: [collect(3), craftPlanks(12), DONE] }, [planksGive(12), DONE]);
+  assertRefused(f, "Tom's planks are not Mia's work");
+  await ordered(f, "Mia", "give me the planks", planksGive(12), GIVE_UP);
+  assertRefused(f, "in her next order too");
+});
+
+test("another order crafts from own logs between two steps: counted once, so what Mia's order then fetches is hers", async (t) => {
+  const f = scene(t, 3);
+  plankHandsOver(f.runtime, 12);
+  await setAsideFor(f, { requester: "Tom", steps: [craftPlanks(12), DONE] }, [{ step: { skill: "collect_block", block: "oak_planks", count: 12 } }, planksGive(12), DONE]);
+  assertGiven(f, "the 12 planks Mia's order collected");
+  await ordered(f, "Mia", "give me a plank", planksGive(1), GIVE_UP);
+  assertRefused(f, "the made planks are still stock");
+});
+
+// S3: what arrived between two steps is set aside by a death and given back by its recovery, as stock.
+test("logs that arrived between two steps, lost in a death and recovered, stay stock", async (t) => {
+  const f = scene(t, 0);
+  // Tom's collect is the first one: nothing happens to it; Mia's own later collect dies.
+  onCollect(f, () => undefined, dies(f, (name) => name === "crafting_table"));
+  f.runtime.succeedNext.pick_up_items = { result: pickupOf("oak_log", 5), effect: () => f.runtime.addItem("oak_log", 5) };
+  handsOver(f.runtime, 5);
+  await setAsideFor(f, { requester: "Tom", steps: [collect(5), DONE] }, [collect(1), RECOVER, give(5), DONE]);
+  assertRefused(f, "Tom's 5, recovered from the pile");
+  await ordered(f, "Mia", "give me the logs", give(5), GIVE_UP);
+  assertRefused(f, "in her next order too");
+});
+
+// S4: what an order fetched and did not hand over stays free for that requester's next orders.
+test("logs fetched for Mia and not handed over are hers in her next order, once", async (t) => {
+  const f = scene(t, 40);
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Mia", "give me the logs you fetched", give(10), DONE);
+  assertGiven(f, "fetched for her");
+  await ordered(f, "Mia", "give me one more", give(1), GIVE_UP);
+  assertRefused(f, "a give uses it up");
+});
+
+test("logs fetched for Mia are not free for Tom", async (t) => {
+  const f = scene(t, 0);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Tom", "give me those logs", give(10, "Tom"), GIVE_UP);
+  assertRefused(f);
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "give me my logs", give(10), DONE);
+  assertGiven(f, "Mia's are still hers");
+});
+
+test("half of what was fetched for Mia handed over: the other half stays hers", async (t) => {
+  const f = scene(t, 0);
+  handsOver(f.runtime, 5);
+  handsOver(f.runtime, 5);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Mia", "give me 5", give(5), DONE);
+  assertGiven(f);
+  await ordered(f, "Mia", "give me 6", give(6), give(5), DONE);
+  assert.match(gives(f).at(-2)?.detail ?? "", /at most 5 more oak_log/u);
+  assertGiven(f);
+});
+
+/** How what was fetched for Mia can leave the bag before she asks for it. */
+const GONE = [
+  { how: "dropped on a trusted order", why: "what the bot no longer holds is not remembered", leaves: async (f: Fixture) => {
+    handsOver(f.runtime, 10);
+    await ordered(f, "Server", "give me the logs", give(10, "Server"), DONE);
+  } },
+  { how: "lost in a death", why: "lost and not recovered", leaves: async (f: Fixture) => {
+    // Mia's collect was the first one; Tom's dies with the bag.
+    f.runtime.succeedEffects.collect_block = dies(f, (name) => name === "crafting_table");
+    await ordered(f, "Tom", "collect a log", collect(1), DONE);
+  } },
+];
+for (const { how, why, leaves } of GONE) {
+  test(`fetched for Mia, ${how}, then 10 logs from a chest: they are stock, not hers`, async (t) => {
+    const f = scene(t, 0);
+    chestOf(f.runtime, 10);
+    await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+    await leaves(f);
+    await ordered(f, "Mia", "give me 10 logs", get(10), give(10), GIVE_UP);
+    assertRefused(f, why);
+  });
+}
+
+test("fetched for Mia, lost in a death and recovered by a later order: still hers", async (t) => {
+  const f = scene(t, 0);
+  onCollect(f, () => undefined, dies(f, (name) => name === "crafting_table"));
+  f.runtime.succeedNext.pick_up_items = { result: pickupOf("oak_log", 10), effect: () => f.runtime.addItem("oak_log", 10) };
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Tom", "collect a log and bring your things back", collect(1), RECOVER, DONE);
+  await ordered(f, "Mia", "give me my logs", give(10), DONE);
+  assertGiven(f, "recovered");
+});
+
+test("a trusted order that gives Mia what was fetched for her uses it up", async (t) => {
+  const f = scene(t, 30);
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Server", "give Mia her logs", give(10, "Mia"), DONE);
+  await ordered(f, "Mia", "give me 10 logs", give(10), GIVE_UP);
+  assertRefused(f, "she has them");
+});
+
+test("two fetches for Mia keep no more than the bot still holds", async (t) => {
+  const f = scene(t, 0);
+  chestOf(f.runtime, 10);
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Mia", "fetch me 10 more", collect(10), DONE);
+  await ordered(f, "Server", "give me 10", give(10, "Server"), DONE);
+  // The second get_items sent again takes 10 more from the chest.
+  await ordered(f, "Mia", "give me 20 logs", get(10), get(10), give(20), GIVE_UP);
+  assertRefused(f, "10 of the 20 came from a chest");
+  assert.match(lastGive(f)?.detail ?? "", /at most 10 more oak_log for now/u, "she has 10 free of the 20 carried");
+});
+
+/** Mia's 10 fetched logs, given in her next order by a give the bot dies in; Tom's order then brings the pile back. */
+async function diesGivingThenRecovers(f: Fixture, keeps: (name: string) => boolean, pile: number): Promise<void> {
+  handsOver(f.runtime, 10, 10, dies(f, keeps));
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Mia", "give me my logs", give(10), DONE);
+  f.runtime.succeedNext.pick_up_items = { result: pickupOf("oak_log", pile), effect: () => f.runtime.addItem("oak_log", pile) };
+  await ordered(f, "Tom", "bring your things back", RECOVER, DONE);
+}
+
+test("a death during the give of fetched logs: once the pile is back, they are not Mia's a second time", async (t) => {
+  const f = scene(t, 40);
+  await diesGivingThenRecovers(f, (name) => name === "crafting_table", 40);
+  handsOver(f.runtime, 10);
+  await ordered(f, "Mia", "give me 10 logs again", give(10), GIVE_UP);
+  assertRefused(f, "she was given her 10");
+});
+
+test("a death during the give of fetched logs costs a friend no stock", async (t) => {
+  const f = scene(t, 40, strangerRated(100));
+  await diesGivingThenRecovers(f, () => false, 40);
+  assert.deepEqual(stockRows(f.events), []);
+});
+
+test("logs fetched for Mia and crafted in her next order are still hers as planks", async (t) => {
+  const f = scene(t, 0);
+  plankHandsOver(f.runtime, 12);
+  await ordered(f, "Mia", "fetch me 3 logs", collect(3), DONE);
+  await ordered(f, "Mia", "make them into planks and give me them", craftPlanks(12), planksGive(12), DONE);
+  assertGiven(f, "planks of her logs");
+});
+
+test("handing over what was kept leaves what the same order then fetches free", async (t) => {
+  const f = scene(t, 0);
+  handsOver(f.runtime, 10);
+  handsOver(f.runtime, 5);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Mia", "give me them and fetch 5 more", give(10), collect(5), give(5), DONE);
+  assertGiven(f, "the 5 fetched after the handover");
+});
+
+// A friend's give of what was fetched for them costs no stock_given and does not count against their share.
+test("a friend's give of logs fetched in their earlier order costs no stock and leaves their share whole", async (t) => {
+  const f = scene(t, 40, strangerRated(100));
+  handsOver(f.runtime, 10);
+  handsOver(f.runtime, 19);
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), DONE);
+  await ordered(f, "Mia", "give me my logs", give(10), DONE);
+  assertGiven(f);
+  assert.deepEqual(stockRows(f.events), [], "fetched goods are no stock gift");
+  // 19: her share of the 40 own logs at 97 (her 100 less the asking cost); had the 10 counted against it, 14.
+  await ordered(f, "Mia", "give me some of yours", give(19), DONE);
+  assertGiven(f, "the whole share of the 40 own logs");
+});
+
+// S6: the hint of a full bag names a drop only for what the guard would let go.
+test("a full bag of stock on a stranger's order: the failure names storing, not a drop the guard refuses", async (t) => {
+  const f = scene(t, 0);
+  f.runtime.snapshot = { ...f.runtime.snapshot, inventory: Array.from({ length: 36 }, () => ({ name: "granite", count: 64 })) };
+  f.runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  await ordered(f, "Mia", "fetch me 10 logs", collect(10), GIVE_UP);
+  const detail = stepEvents(f.events)[0]?.detail ?? "";
+  assert.match(detail, /you may not drop all your granite on this order/u);
+  assert.match(detail, /store_items/u);
+  assert.doesNotMatch(detail, /"skill":"drop_item"/u);
+  await ordered(f, "Mia", "give me your granite", { step: { skill: "give_item", player: "Mia", item: "granite", count: 1 } }, GIVE_UP);
+  assertRefused(f, "what may be dropped or given does not change");
+});
+
+// S5 beside the share: nothing owed, nothing more.
+test("a friend's give above the share with nothing owed is refused", async (t) => {
+  const f = scene(t, 40, strangerRated(60));
+  await ordered(f, "Mia", "give me 11 logs", give(11), GIVE_UP);
+  assertRefused(f);
+});

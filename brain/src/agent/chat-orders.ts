@@ -107,15 +107,15 @@ export async function handleLine(host: HandleHost, message: PlayerMessage, heard
 }
 
 /**
- * The end of another bot's order, told to its asker (spec 2026-12-23-relation-score-range section 9): "done" when it ended
- * done, whatever was refused on the way; else "refused" when the consent check refused a give and nothing reached the
- * asker; else "dropped".
+ * The end of another bot's order, told to its asker (spec 2026-12-23-relation-score-range section 9): "refused" when the
+ * consent check refused a give to the asker and nothing reached them, whatever the outcome; else "done" when it ended
+ * done; else "dropped".
  */
 export function answerOrderEnd(relations: AgentRelations | null, work: Work, outcome: "done" | "failed"): void {
   const { requester, askedLine } = work.objective;
   if (requester === null || askedLine === undefined) return;
-  const answer = outcome === "done" ? "done" : work.stockRefused && !work.handed ? "refused" : null;
-  relations?.askAnswered(requester, askedLine, answer ?? "dropped");
+  const answer = work.stockRefused && !work.handed ? "refused" : outcome === "done" ? "done" : "dropped";
+  relations?.askAnswered(requester, askedLine, answer);
 }
 
 /** Another bot's order stopped before its end: its asker is told "dropped", so its open ask closes with no score. */

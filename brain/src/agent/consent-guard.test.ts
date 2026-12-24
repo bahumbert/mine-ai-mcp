@@ -2,73 +2,15 @@
 // order may not make the character release an area, give up its house, or give or drop more than a share of an item.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pickUpItemsResultSchema } from "#src/actions/pick-up-items/contract.js";
-import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote } from "../memory.ts";
 import { OtherAgents } from "../other-agents.ts";
 import type { Persona } from "../persona.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { newRelation } from "../relations/record.ts";
-import { snapshotWith } from "../prompt-fixtures.ts";
-import type { StockEvent } from "../stock-log.ts";
 import { FakeRuntime, testPersona, untrustingPersona, until } from "../testing.ts";
-import type { AgentOptions } from "../agent.ts";
 import { answersTo, clockUntil, journaledAgent, onClock, others, restingAgent, say, talkOptions } from "./agent-fixtures.test.ts";
+import { ayla, carrying, chestOf, DROP_ALL, finished, type Fixture, GET20, give, handsOver, NOT_TRUSTED, ordered, pickupOf, PLAYERS, plankHandsOver, plankRecipe, planksGive, setLogs, stepEvents, stockRows, strangerRated, TABLE, tosses, UNTRUSTING } from "./consent-fixtures.test.ts";
 import { PREFS, THEO_OFFER } from "./trade-fixtures.test.ts";
-import { newWork, noteStepEnd } from "./work.ts";
-
-/** Server is trusted; Mia, Tom and Kev are not (no trusted list: only the names of the authority are trusted). */
-const UNTRUSTING: Persona = untrustingPersona({ authority: ["Server"] });
-/** The same untrusting persona, with the default opinion of a stranger (the rating before any record) set to `defaultOpinion`. */
-function strangerRated(defaultOpinion: number, relations = true): Persona {
-  const base = testPersona({ authority: ["Server"] });
-  return untrustingPersona({ authority: ["Server"], settings: { ...base.settings, relations: { ...base.settings.relations, enabled: relations, temperament: { ...base.settings.relations.temperament, defaultOpinion } } } });
-}
-const NOT_TRUSTED = /^\[NOT_TRUSTED\] /u;
-const DROP_ALL = { step: { skill: "drop_item", items: [{ item: "oak_log" }] } };
-const give = (count: number, player = "Mia") => ({ step: { skill: "give_item", player, item: "oak_log", count } });
-const PLAYERS = [["Mia", 2, 0], ["Tom", -2, 0], ["Kev", 0, 2], ["Server", 0, -2]].map(([username, x, z]) => ({ username: String(username), position: { x: Number(x), y: 64, z: Number(z) } }));
-
-const stepEvents = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "step" ? [event] : []));
-const finished = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "objective" && event.event === "finished" ? [event] : []));
-/** The tosses at `player` (a give's `drop_item`), or the plain drops when no player is named. */
-const tosses = (runtime: FakeRuntime, player?: string) => runtime.submitted.filter((call) => call.tool === "drop_item" && call.input.to_player === player);
-
-function carrying(count: number, extra: FakeRuntime["snapshot"]["inventory"] = []): FakeRuntime {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: [...(count > 0 ? [{ name: "oak_log", count }] : []), ...extra], players: PLAYERS };
-  return runtime;
-}
-
-function setLogs(runtime: FakeRuntime, count: number): void {
-  runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory.filter((stack) => stack.name !== "oak_log"), ...(count > 0 ? [{ name: "oak_log", count }] : [])] };
-}
-
-const logsHeld = (runtime: FakeRuntime): number => runtime.snapshot.inventory.filter((stack) => stack.name === "oak_log").reduce((sum, stack) => sum + stack.count, 0);
-
-/** The next give's toss: `count` oak_log leave the bag, `taken` of them picked up; `then` runs after (a death). */
-function handsOver(runtime: FakeRuntime, count: number, taken = count, then: () => void = () => undefined): void {
-  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "oak_log", dropped: count }], recipient: { collected: taken > 0, collectedCount: taken }, effect: () => {
-    setLogs(runtime, logsHeld(runtime) - count);
-    then();
-  } });
-}
-
-type Fixture = ReturnType<typeof journaledAgent> & { readonly runtime: FakeRuntime };
-
-function ayla(t: Parameters<typeof journaledAgent>[0], runtime: FakeRuntime, persona: Partial<Persona> = UNTRUSTING, options: Partial<AgentOptions> = {}): Fixture {
-  return { runtime, ...journaledAgent(t, runtime, persona, options) };
-}
-
-/** `requester` orders `request`, the model answers `steps`; resolves once the order ended and its end was narrated. */
-async function ordered(f: Fixture, requester: string, request: string, ...steps: object[]): Promise<void> {
-  const ended = finished(f.events).length;
-  const asked = f.chat.requests.length;
-  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request }, { say: "There." });
-  f.action.reply(...steps);
-  await f.agent.handle(say(requester, `Ayla, ${request}`));
-  await until(() => finished(f.events).length > ended && f.chat.requests.length >= asked + 2);
-}
 
 test("an untrusted order to drop everything fails [NOT_TRUSTED] without using the body; the next step runs", async (t) => {
   // Rated 60 (a friend): a quarter of the 40 logs is 10, so dropping all of them is refused and the 10 runs.
@@ -379,24 +321,6 @@ test("a stranger's order to fetch 10 logs hands over all 10, none of the 5 of he
 });
 
 // Stock from chests and old piles (plan 2026-12-23-relation-score-range-a2 Task 4): what a get_items or a recover_items brings is stock; what is fetched is not.
-const GET20 = { step: { skill: "get_items", items: [{ item: "oak_log", count: 20 }] } };
-/** A chest of `count` oak_log in reach: the any-chest read answers one row, and a withdraw puts what it asks in the bag (as get-items-chests.test.ts). */
-function chestOf(runtime: FakeRuntime, count: number): void {
-  runtime.queryBotData = async (sql) => {
-    runtime.queries.push(sql);
-    return sql.includes("observed_container_items") ? [[10, 64, 0, "chest", "oak_log", count]] : [];
-  };
-  runtime.succeedEffects.use_container = (input) => {
-    if (input.operation !== "withdraw") return;
-    for (const { item_name: item, count: asked } of input.items as { item_name: string; count: number }[]) runtime.addItem(item, asked);
-  };
-}
-/** A pickup receipt of `count` of one item (contract.ts; the fields recover_items reads). */
-/** `observedAt` is the death id of the pile the receipt visited (FakeRuntime's `death-N`). */
-const pickupOf = (item: string, count: number, observedAt = "death-1") => pickUpItemsResultSchema.parse({ status: "succeeded", pickup: { item: null, center: { x: 10, y: 64, z: 20 }, radius: 16, observed: 1, collected: 1, gainedByItem: { [item]: count }, emptySlots: 34,
-  sightings: [{ id: 1, item, observedCount: count, position: { x: 10, y: 64, z: 20 }, outcome: "collected", takenBy: null }],
-  recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt, cause: null, wallAgeMs: 1_000 } } });
-
 test("stranger, chest 20: get_items 20 is stock, so give 20 fails no more oak_log and says it came out of the chests", async (t) => {
   const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
   f.runtime.simulateInventory = true;
@@ -513,13 +437,18 @@ test("stranger, chest 74: get_items 20, give 20 fails, collect_block 20, give 20
 test("40 oak_log held at the order's start, a death that loses them, 10 collected after it: give 10 runs", async (t) => {
   const f = ayla(t, carrying(40), UNTRUSTING, { obeyRandom: () => 0 });
   f.runtime.simulateInventory = true;
+  // A death cancels the running action: what is collected after it is a later step's work.
+  let collects = 0;
   f.runtime.succeedEffects.collect_block = () => {
+    collects += 1;
+    if (collects > 1) return;
     f.runtime.die("zombie", { cancelRunning: false });
-    f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }] };
+    f.runtime.snapshot = { ...f.runtime.snapshot, inventory: [] };
   };
   handsOver(f.runtime, 10);
-  await ordered(f, "Mia", "collect 10 logs and give them to me", { step: { skill: "collect_block", block: "oak_log", count: 10 } }, give(10), { done: "given" });
-  assert.equal(stepEvents(f.events)[1]?.outcome, "done", stepEvents(f.events)[1]?.detail);
+  const collect = (count: number) => ({ step: { skill: "collect_block", block: "oak_log", count } });
+  await ordered(f, "Mia", "collect 10 logs and give them to me", collect(1), collect(10), give(10), { done: "given" });
+  assert.equal(stepEvents(f.events)[2]?.outcome, "done", stepEvents(f.events)[2]?.detail);
 });
 
 test("a stranger's collect is set aside while another order takes 5 from a chest; when the first order resumes its give of 5 fails no more oak_log, named as from the chest", async (t) => {
@@ -623,16 +552,6 @@ test("10 logs held by a stranger, her order set aside, another order's step dies
   assert.deepEqual(tosses(f.runtime), []);
 });
 
-test("a death during a step drops what arrived before it: the step's own bag after it is her gain, not arrived", () => {
-  const work = newWork({ text: "collect 5 logs", requester: "Mia", purpose: null });
-  work.seen = { totals: new Map([["oak_log", 0]]), mark: 0 };
-  work.arrived.set("oak_log", 5);
-  const stock: StockEvent[] = [{ kind: "died", deathAt: undefined }];
-  noteStepEnd(work, "collected 5 oak_log", snapshotWith([{ name: "oak_log", count: 5 }]), stock);
-  assert.equal(work.arrived.get("oak_log") ?? 0, 0);
-  assert.equal(work.seen?.mark, 1);
-});
-
 test("a stranger's collect set aside part way keeps what it brought: after it resumes her give of 3 runs", async (t) => {
   const f = ayla(t, carrying(0), UNTRUSTING, { obeyRandom: () => 0 });
   f.runtime.simulateInventory = true;
@@ -654,20 +573,10 @@ test("a stranger's collect set aside part way keeps what it brought: after it re
 
 // What an order crafts from stock is stock (plan 2026-12-23-relation-score-range-a3 Task 6): planks made from the bot's own logs
 // are stock to a stranger; planks made from logs the order fetched are the order's own work and go at the share.
-const TABLE = [{ name: "crafting_table", count: 1 }];
 const CRAFT12 = { step: { skill: "craft_item", item: "oak_planks", count: 12 } };
 const GET3 = { step: { skill: "get_items", items: [{ item: "oak_log", count: 3 }] } };
 const GET12_PLANKS = { step: { skill: "get_items", items: [{ item: "oak_planks", count: 12 }] } };
 const COLLECT3 = { step: { skill: "collect_block", block: "oak_log", count: 3 } };
-const planksGive = (count: number, player = "Mia") => ({ step: { skill: "give_item", player, item: "oak_planks", count } });
-/** Planks take one log for four: 12 planks need 3 logs. */
-function plankRecipe(runtime: FakeRuntime): void {
-  runtime.recipes = { oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] } };
-}
-/** The next give of planks: `count` leave the bag, all of them picked up (the planks' twin of `handsOver`). */
-function plankHandsOver(runtime: FakeRuntime, count: number): void {
-  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "oak_planks", dropped: count }], recipient: { collected: true, collectedCount: count }, effect: () => runtime.addItem("oak_planks", -count) });
-}
 
 test("stranger, 3 own logs: 12 planks crafted from them are stock, so give 12 fails no more oak_planks and says they were made from your own oak_log", async (t) => {
   const f = ayla(t, carrying(3, TABLE), UNTRUSTING, { obeyRandom: () => 0 });
@@ -770,7 +679,6 @@ test("a carried table the craft sets down, fetched logs, then a chest crafted: t
 
 // Stock that leaves costs the requester (spec 2026-12-23-relation-score-range section 9, plan a3 Task 14): a friend's give or
 // drop of stock is journaled once as a stock_given of its partner.
-const stockRows = (events: BrainEvent[]) => events.flatMap((event) => (event.kind === "relation" && event.scoreKind === "stock_given" ? [event] : []));
 
 test("a friend's two gives in one order both run and journal one stock_given row, for the first give", async (t) => {
   // The first give of 2 of 20 is charged (a share of 0.1: -1); the order's second give runs (judged at 57, a share of 3 of 18 is 0.17)
@@ -841,10 +749,13 @@ const ANSWERS_TO_A_BOT: readonly AnswerCase[] = [
   { name: "a give refused by the share, then a give within it, ends done: done", steps: [give(20, "Theo"), give(10, "Theo"), { done: "given" }], tosses: [[10, 10]], answers: ["agreed", "done"] },
   { name: "a refused drop_item in an order that ends done: done", steps: [DROP_ALL, { done: "nothing to drop after all" }], answers: ["agreed", "done"] },
   { name: "three gives refused by the share, then give_up: refused once", steps: [give(20, "Theo"), give(20, "Theo"), give(20, "Theo"), GIVE_UP], answers: ["agreed", "refused"] },
-  { name: "a refused drop_item, then give_up: refused", steps: [DROP_ALL, GIVE_UP], answers: ["agreed", "refused"] },
+  { name: "a refused drop_item, then give_up: dropped (junk that may not be dropped is no refusal of the order)", steps: [DROP_ALL, GIVE_UP], answers: ["agreed", "dropped"] },
+  { name: "a give refused by the share, then done with nothing given: refused", steps: [give(20, "Theo"), { done: "nothing given" }], answers: ["agreed", "refused"] },
+  { name: "a give to a third player refused, then give_up: dropped", steps: [give(20, "Mia"), GIVE_UP], answers: ["agreed", "dropped"] },
   { name: "a refused give, then a toss nobody picks up, then give_up: refused", steps: [give(20, "Theo"), give(10, "Theo"), GIVE_UP], tosses: [[10, 0]], answers: ["agreed", "refused"] },
   { name: "a refused give, then a give a third player takes, then give_up: refused", steps: [give(20, "Theo"), give(10, "Mia"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed", "refused"] },
   { name: "a refused give, then a give the asker takes, then give_up: dropped", steps: [give(20, "Theo"), give(10, "Theo"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed", "dropped"] },
+  { name: "a refused give, then a give the asker takes (the step names it in another case), then give_up: dropped", steps: [give(20, "theo"), give(10, "theo"), GIVE_UP], tosses: [[10, 10]], answers: ["agreed", "dropped"] },
   { name: "give_up with no stock refusal: dropped", steps: [GIVE_UP], answers: ["agreed", "dropped"] },
   { name: "a refused release_area is no stock refusal: dropped", rated: 0, steps: [{ step: { skill: "release_area", area: 4 } }, GIVE_UP], logged: /\[NOT_TRUSTED\] .*release area #4/u, answers: ["agreed", "dropped"] },
   { name: "taken during a trade: agreed", offer: true, lines: [[BUILD_WITH_WORK]], logged: /^taken during trade Theo-Ayla-1/u, answers: ["agreed"] },

@@ -1,7 +1,7 @@
 // The bot's stock: what it took from its chests and its old death piles, and what a death set aside (plan 2026-12-23-relation-score-range-a2 Task 4).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arrivalsSince, fromChestsSince, madeBy, madeFromStock, shortfallLevels, stockLevels, type StockEvent } from "./stock-log.ts";
+import { arrivalsSince, eventsOfOrder, fromChestsSince, madeBy, madeFromStock, stockLevels, type StockEvent } from "./stock-log.ts";
 
 /** The levels a start and a list of events make, as a plain object for assert.deepEqual. */
 const levels = (start: Record<string, number>, since: readonly StockEvent[]): Record<string, number> =>
@@ -69,18 +69,45 @@ test("what arrives between two reads is the rise of the bag, above 0 only", () =
   assert.deepEqual(Object.fromEntries(arrivalsSince(seen, new Map([["oak_log", 4]]), [])), {}, "a fall gives nothing");
 });
 
+test("a death sets aside only what the bag lost: each level becomes the smaller of it and what the bag holds after the respawn", () => {
+  const died: StockEvent = { kind: "died", deathAt: "death-1", held: new Map([["dirt", 5], ["stone", 9]]) };
+  assert.deepEqual(levels({ dirt: 20, stone: 3 }, [died]), { dirt: 5, stone: 3 });
+  assert.deepEqual(levels({ dirt: 20 }, [died, { kind: "recovered", item: "dirt", count: 30, deathAt: "death-1" }]), { dirt: 20 }, "the pile gives back the 15 it held as stock, no more");
+});
+
+test("what arrived for an order is stock: a death sets it aside and its pile gives it back", () => {
+  const arrived: StockEvent = { kind: "arrived", item: "oak_log", count: 5, order: {} };
+  assert.deepEqual(levels({}, [arrived]), { oak_log: 5 });
+  assert.equal(levels({}, [arrived, { kind: "died", deathAt: "death-1" }]).oak_log ?? 0, 0);
+  assert.deepEqual(levels({}, [arrived, { kind: "died", deathAt: "death-1" }, { kind: "recovered", item: "oak_log", count: 5, deathAt: "death-1" }]), { oak_log: 5 });
+});
+
+test("an order's events are the shared ones and its own arrivals, not another order's", () => {
+  const mine = {};
+  const events: readonly StockEvent[] = [{ kind: "taken", item: "dirt", count: 1 }, { kind: "arrived", item: "dirt", count: 2, order: mine }, { kind: "arrived", item: "dirt", count: 4, order: {} }];
+  assert.deepEqual(eventsOfOrder(events, mine), events.slice(0, 2));
+});
+
+test("arrivals around a death: before it only what the bag kept, after it only what came on top of the respawned bag", () => {
+  const seen = new Map([["oak_log", 10]]);
+  const lost: StockEvent = { kind: "died", deathAt: "death-1", held: new Map() };
+  assert.deepEqual(Object.fromEntries(arrivalsSince(seen, new Map([["oak_log", 5]]), [lost])), { oak_log: 5 });
+  const kept: StockEvent = { kind: "died", deathAt: "death-1", held: new Map([["oak_log", 13]]) };
+  assert.deepEqual(Object.fromEntries(arrivalsSince(seen, new Map([["oak_log", 15]]), [kept])), { oak_log: 5 }, "3 before the death in the kept bag, 2 after it");
+  assert.deepEqual(Object.fromEntries(arrivalsSince(seen, new Map([["oak_log", 15]]), [{ kind: "taken", item: "oak_log", count: 3 }, kept])), { oak_log: 2 }, "a take before the death is no arrival in a kept bag");
+});
+
 // What a craft makes from the bot's own materials is stock (plan 2026-12-23-relation-score-range-a3 Task 6).
 const logs = (count: number) => (count > 0 ? [{ name: "oak_log", count }] : []);
 const planks = (count: number) => (count > 0 ? [{ name: "oak_planks", count }] : []);
 const sticks = (count: number) => (count > 0 ? [{ name: "stick", count }] : []);
-/** The level of a kind as the start and the takes give it. */
-const levelOf = (levelsMap: ReadonlyMap<string, number>) => (kind: string) => levelsMap.get(kind) ?? 0;
 /** The count of a kind in a bag given as a plain object. */
 const bagOf = (bag: Record<string, number>) => (kind: string) => bag[kind] ?? 0;
 
 const LOG = new Set(["oak_log"]);
 const PLANKS = new Set(["oak_planks"]);
-const LOG_LEVEL = levelOf(new Map([["oak_log", 3]]));
+/** The levels at the order's start: 3 own logs. */
+const LOG_LEVEL = new Map([["oak_log", 3]]);
 
 test("3 own logs crafted to 12 planks: one made event of 12 with its log use; stock while the logs are below their level, not once they are back", () => {
   const made = madeBy(logs(3), planks(12), LOG);
@@ -122,15 +149,13 @@ test("fetched planks used first: 16 planks held, 8 used into sticks, the 12 own 
 test("everything is own stock: 4 planks and 1 log, the log made into 4 planks, all 8 planks made into 16 sticks: the 16 sticks are stock", () => {
   const start = new Map([["oak_planks", 4], ["oak_log", 1]]);
   const events = [...madeBy([...planks(4), ...logs(1)], planks(8), LOG), ...madeBy(planks(8), sticks(16), PLANKS)];
-  const level = levelOf(shortfallLevels(start, events));
-  assert.deepEqual(madeFromStock("stick", events, level, bagOf({ stick: 16 })), { count: 16, of: ["oak_planks"] });
+  assert.deepEqual(madeFromStock("stick", events, start, bagOf({ stick: 16 })), { count: 16, of: ["oak_planks"] });
 });
 
 test("start 4 planks and 1 log, the log made into 4 planks, 4 planks fetched (12 held), 8 used into 16 sticks: 8 sticks are fetched and 8 are stock", () => {
   const start = new Map([["oak_planks", 4], ["oak_log", 1]]);
   const events = [...madeBy([...planks(4), ...logs(1)], planks(8), LOG), ...madeBy(planks(12), [...planks(4), ...sticks(16)], PLANKS)];
-  const level = levelOf(shortfallLevels(start, events));
-  assert.deepEqual(madeFromStock("stick", events, level, bagOf({ oak_planks: 4, stick: 16 })), { count: 8, of: ["oak_planks"] });
+  assert.deepEqual(madeFromStock("stick", events, start, bagOf({ oak_planks: 4, stick: 16 })), { count: 8, of: ["oak_planks"] });
 });
 
 test("own logs crafted, the planks stored and the death's pile recovered: the made planks are stock again", () => {
@@ -139,14 +164,27 @@ test("own logs crafted, the planks stored and the death's pile recovered: the ma
     { kind: "died", deathAt: "death-1" },
     { kind: "recovered", item: "oak_planks", count: 12, deathAt: "death-1" },
   ];
-  const level = levelOf(shortfallLevels(new Map([["oak_log", 3]]), events));
-  assert.deepEqual(madeFromStock("oak_planks", events, level, bagOf({ oak_log: 0, oak_planks: 12 })), { count: 12, of: ["oak_log"] });
+  assert.deepEqual(madeFromStock("oak_planks", events, LOG_LEVEL, bagOf({ oak_log: 0, oak_planks: 12 })), { count: 12, of: ["oak_log"] });
+});
+
+test("made stock a death leaves in the bag stays stock (keepInventory)", () => {
+  const events: readonly StockEvent[] = [...madeBy(logs(3), planks(12), LOG), { kind: "died", deathAt: "death-1", held: new Map([["oak_planks", 12]]) }];
+  assert.deepEqual(madeFromStock("oak_planks", events, LOG_LEVEL, bagOf({ oak_log: 0, oak_planks: 12 })), { count: 12, of: ["oak_log"] });
+});
+
+test("each life has its own shortfall: after a death that lost 40 logs, planks made from logs fetched since are not stock", () => {
+  const events: readonly StockEvent[] = [{ kind: "died", deathAt: "death-1", held: new Map() }, ...madeBy(logs(3), planks(12), LOG)];
+  assert.deepEqual(madeFromStock("oak_planks", events, new Map([["oak_log", 40]]), bagOf({ oak_log: 0, oak_planks: 12 })), { count: 0, of: [] });
+});
+
+test("own logs crafted before a death stay what they were made from, and a take after it lends its own shortfall", () => {
+  const events: readonly StockEvent[] = [...madeBy(logs(3), planks(12), LOG), { kind: "died", deathAt: "death-1", held: new Map([["oak_planks", 12]]) }, { kind: "taken", item: "oak_log", count: 5 }, ...madeBy([...logs(5), ...planks(12)], planks(32), LOG)];
+  assert.deepEqual(madeFromStock("oak_planks", events, LOG_LEVEL, bagOf({ oak_log: 0, oak_planks: 32 })), { count: 32, of: ["oak_log"] });
 });
 
 test("logs taken from a chest and crafted are stock: the level holds the take", () => {
   const since: readonly StockEvent[] = [{ kind: "taken", item: "oak_log", count: 3 }, ...madeBy(logs(3), planks(12), LOG)];
-  const level = levelOf(stockLevels(new Map(), since));
-  assert.deepEqual(madeFromStock("oak_planks", since, level, bagOf({ oak_log: 0, oak_planks: 12 })), { count: 12, of: ["oak_log"] });
+  assert.deepEqual(madeFromStock("oak_planks", since, new Map(), bagOf({ oak_log: 0, oak_planks: 12 })), { count: 12, of: ["oak_log"] });
 });
 
 test("a before and after with no rise make no made event", () => {

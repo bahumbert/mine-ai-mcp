@@ -227,24 +227,6 @@ test("recover_items aborted after its pickup answered is done, wears nothing, an
 });
 
 // Stock reports (plan 2026-12-23-relation-score-range-a2 Task 4): what a pile brings back is told once, with the death it came from.
-test("recover_items that brings 4 back reports them with the death's observedAt", async () => {
-  const runtime = new FakeRuntime();
-  runtime.die("zombie");
-  const piles: { deathAt: unknown; taken: { item: string; count: number }[] }[] = [];
-  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false), effect: () => { runtime.addItem("dirt", 4); runtime.addItem("iron_ingot", 2); } };
-  await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { recoveredPile: (taken, deathAt) => piles.push({ deathAt, taken: [...taken] }) }));
-  assert.deepEqual(piles, [{ deathAt: "death-1", taken: [{ item: "dirt", count: 4 }, { item: "iron_ingot", count: 2 }] }]);
-});
-
-test("recover_items that brings nothing reports nothing", async () => {
-  const runtime = new FakeRuntime();
-  runtime.die("zombie");
-  const piles: unknown[] = [];
-  runtime.succeedNext.pick_up_items = { result: pickupReceipt(false) };
-  await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { recoveredPile: () => piles.push(true) }));
-  assert.deepEqual(piles, []);
-});
-
 test("recover_items that brings 4 back reports them once with the pile's death, and a receipt that brings nothing reports nothing", async () => {
   const runtime = new FakeRuntime();
   runtime.die("zombie");

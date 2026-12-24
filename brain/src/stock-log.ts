@@ -1,6 +1,7 @@
-// The bot's stock: what it took from its chests and its old death piles, and what a death set aside (plan 2026-12-23-relation-score-range-a2 Task 4).
+// The bot's stock: what it took from its chests and its old death piles, what arrived from others and what a death set aside (plan 2026-12-23-relation-score-range-a2 Task 4).
 // Stock is what the bot holds that another player may trade for. What it fetches in the world is not stock; what it takes
-// from a chest or gets back from its own death pile is. One log per bot: a step of a situation counts against the order beneath.
+// from a chest, gets back from its own death pile or gets from elsewhere between an order's steps is. One log per bot: a
+// step of a situation counts against the order beneath.
 import type { Stacks } from "./gathering/stacks.ts";
 import { carried } from "./gathering/stacks.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
@@ -18,52 +19,68 @@ export interface CraftUse {
 export type StockEvent =
   | { readonly kind: "taken"; readonly item: string; readonly count: number }
   | { readonly kind: "recovered"; readonly item: string; readonly count: number; readonly deathAt: DeathAt }
-  | { readonly kind: "died"; readonly deathAt: DeathAt }
+  /** A death, read after the respawn: `held` is what the bag still holds then (absent: nothing); the rest of each level is set aside. */
+  | { readonly kind: "died"; readonly deathAt: DeathAt; readonly held?: ReadonlyMap<string, number> }
   /** What a craft made of `item`: `count` of it, and the recipe materials it took (`uses`, `madeBy`); it changes no level. */
-  | { readonly kind: "made"; readonly item: string; readonly count: number; readonly uses: readonly CraftUse[] };
+  | { readonly kind: "made"; readonly item: string; readonly count: number; readonly uses: readonly CraftUse[] }
+  /** What came into the bag between two steps of the order `order` (`arrivalsSince`): stock for that order only. */
+  | { readonly kind: "arrived"; readonly item: string; readonly count: number; readonly order: object }
+  /** What of the bag was fetched for the requester of `order` by an earlier read or order: not stock for that order (`OrderStock`). */
+  | { readonly kind: "claimed"; readonly item: string; readonly count: number; readonly order: object };
+
+/** The events `order` counts: the shared ones, and its own. */
+export function eventsOfOrder(events: readonly StockEvent[], order: object): StockEvent[] {
+  return events.filter((event) => !("order" in event) || event.order === order);
+}
 
 /**
- * The stock of each item after `since`, from `start` (the levels at the order's start), folded in order: a take adds; a death
- * sets every level aside and starts from none; a pile of that same death gives back each item's set-aside level once (what
- * the pile held as stock is stock again, the rest of it is not); a pile of any other death adds its count.
+ * The stock of each item after `since` (one order's events), from `start` (the levels at its start), folded in order: a take
+ * or an arrival adds; what was fetched for the requester (`claimed`) comes off; a death sets aside what the bag lost of each
+ * level; a pile of that same death gives back each item's set-aside level once (what the pile held as stock is stock again,
+ * the rest of it is not); a pile of any other death adds its count.
  */
 export function stockLevels(start: ReadonlyMap<string, number>, since: readonly StockEvent[]): ReadonlyMap<string, number> {
   return foldLevels(start, since).levels;
 }
 
-/**
- * The stock levels the order's materials count against (`madeFromStock`): the stock levels plus what a death set aside and no
- * pile of it gave back yet. Those are out of the bag, and a craft that stands in for them counts as the order's own.
- */
-export function shortfallLevels(start: ReadonlyMap<string, number>, since: readonly StockEvent[]): ReadonlyMap<string, number> {
-  const { levels, setAside } = foldLevels(start, since);
-  const owed = new Map(levels);
-  for (const pile of setAside.values()) for (const [item, count] of pile) owed.set(item, (owed.get(item) ?? 0) + count);
-  return owed;
+/** What one death set aside of the stock: all of it (`lost`), and what no pile of it gave back yet (`left`). */
+interface SetAside {
+  readonly lost: ReadonlyMap<string, number>;
+  readonly left: Map<string, number>;
 }
 
-/** The fold of `stockLevels`: the levels, and each death's set-aside levels with what its piles have not given back. */
-function foldLevels(start: ReadonlyMap<string, number>, since: readonly StockEvent[]): { readonly levels: Map<string, number>; readonly setAside: Map<DeathAt, Map<string, number>> } {
+/** The fold of `stockLevels`: the levels, and what each death set aside, in the order of the deaths. */
+function foldLevels(start: ReadonlyMap<string, number>, since: readonly StockEvent[]): { readonly levels: Map<string, number>; readonly deaths: ReadonlyMap<DeathAt, SetAside> } {
   const levels = new Map(start);
-  const setAside = new Map<DeathAt, Map<string, number>>();
+  const deaths = new Map<DeathAt, SetAside>();
+  const add = (item: string, count: number) => levels.set(item, (levels.get(item) ?? 0) + count);
   for (const event of since) {
-    if (event.kind === "taken") {
-      levels.set(event.item, (levels.get(event.item) ?? 0) + event.count);
+    if (event.kind === "taken" || event.kind === "arrived") {
+      add(event.item, event.count);
+    } else if (event.kind === "claimed") {
+      add(event.item, -Math.min(event.count, levels.get(event.item) ?? 0));
     } else if (event.kind === "died") {
-      setAside.set(event.deathAt, new Map(levels));
-      levels.clear();
+      deaths.set(event.deathAt, setAsideLost(levels, event.held));
     } else if (event.kind === "recovered") {
-      const held = setAside.get(event.deathAt);
-      if (held === undefined) {
-        levels.set(event.item, (levels.get(event.item) ?? 0) + event.count);
-        continue;
-      }
-      const back = Math.min(event.count, held.get(event.item) ?? 0);
-      held.set(event.item, (held.get(event.item) ?? 0) - back);
-      levels.set(event.item, (levels.get(event.item) ?? 0) + back);
+      const left = deaths.get(event.deathAt)?.left;
+      const back = left === undefined ? event.count : Math.min(event.count, left.get(event.item) ?? 0);
+      left?.set(event.item, (left.get(event.item) ?? 0) - back);
+      add(event.item, back);
     }
   }
-  return { levels, setAside };
+  return { levels, deaths };
+}
+
+/** Lowers each level to what the bag still holds, and returns what that sets aside. */
+function setAsideLost(levels: Map<string, number>, held: ReadonlyMap<string, number> | undefined): SetAside {
+  const lost = new Map<string, number>();
+  for (const [item, level] of levels) {
+    const kept = Math.min(level, held?.get(item) ?? 0);
+    lost.set(item, level - kept);
+    if (kept > 0) levels.set(item, kept);
+    else levels.delete(item);
+  }
+  return { lost, left: new Map(lost) };
 }
 
 /**
@@ -81,17 +98,32 @@ export function fromChestsSince(since: readonly StockEvent[], item: string): num
 }
 
 /**
- * What arrived in the bag of each item between a read (`seen`) and now, outside the stock log's events since that read: the
- * rise of the count less the takes and piles already logged in `since` (they are stock, counted already); above 0 only.
- * Named apart from `arrivals` (two whole bags, the single action's gain).
+ * What arrived in the bag of each item between a read (`seen`) and now, outside the takes and piles logged in `since` (they
+ * are stock, counted already): the rises of the count, above 0 only. A death in between splits the measure: up to it the
+ * rise is into what the bag kept (`held`), after it the rise is on top of that. Crafts are not taken off here: the caller
+ * takes off what its own stock made (`madeFromStock`). Named apart from `arrivals` (two whole bags, one action's gain).
  */
 export function arrivalsSince(seen: ReadonlyMap<string, number>, now: ReadonlyMap<string, number>, since: readonly StockEvent[]): ReadonlyMap<string, number> {
   const arrived = new Map<string, number>();
-  for (const [item, count] of now) {
-    const logged = since.reduce((sum, event) => (event.kind !== "died" && event.item === item ? sum + event.count : sum), 0);
-    const rise = count - (seen.get(item) ?? 0) - logged;
-    if (rise > 0) arrived.set(item, rise);
+  const logged = new Map<string, number>();
+  let base = seen;
+  const rise = (to: ReadonlyMap<string, number>) => {
+    for (const [item, count] of to) {
+      const more = count - (base.get(item) ?? 0) - (logged.get(item) ?? 0);
+      if (more > 0) arrived.set(item, (arrived.get(item) ?? 0) + more);
+    }
+  };
+  for (const event of since) {
+    if (event.kind === "died") {
+      const held = event.held ?? new Map<string, number>();
+      rise(held);
+      base = held;
+      logged.clear();
+    } else if (event.kind === "taken" || event.kind === "recovered") {
+      logged.set(event.item, (logged.get(event.item) ?? 0) + event.count);
+    }
   }
+  rise(now);
   return arrived;
 }
 
@@ -118,26 +150,37 @@ export function madeBy(before: Stacks, after: Stacks, consumed: ReadonlySet<stri
 type MadeStock = Map<string, { count: number; of: Set<string> }>;
 
 /**
- * The made stock after `events`, read against the bag now (`now`) and the levels (`level`: the start and the takes). A
- * material the bag is short of (its level above what it holds) lends that shortfall once, in order, to the crafts that
- * took it: a craft's made count is own stock by the share of its uses that the shortfall covered. A material already made
- * from the bot's own stock is used after the fetched units when a later craft takes it, so what was fetched is used first
- * and is not stock; a death sets the made units aside with the rest of the stock, and a pile of that death gives them back.
+ * The made stock after `events`, read against the levels (`start` folded with them) and the bag now (`now`). A material the
+ * bag is short of (its level above what it holds) lends that shortfall once, in order, to the crafts that took it: a
+ * craft's made count is own stock by the share of its uses that the shortfall covered. Each life has its own shortfall:
+ * what a death set aside lends to the crafts before it only, and what arrives after a craft lends it nothing. A material
+ * already made from the bot's own stock is used after the fetched units when a later craft takes it, so what was fetched
+ * is used first and is not stock; a death sets aside the made units the bag lost, and a pile of that death gives them back.
  */
-function madeStockAfter(events: readonly StockEvent[], level: (kind: string) => number, now: (kind: string) => number): MadeStock {
+function madeStockAfter(events: readonly StockEvent[], start: ReadonlyMap<string, number>, now: (kind: string) => number): MadeStock {
+  const { levels, deaths } = foldLevels(start, events);
+  const ahead = [...deaths.values()];
   const bag: MadeStock = new Map();
-  const shortage = new Map<string, number>();
+  const lent = new Map<string, number>();
   const piles = new Map<DeathAt, MadeStock>();
-  const shortOf = (kind: string) => shortage.get(kind) ?? Math.max(0, level(kind) - now(kind));
+  // What arrives later than the event being replayed.
+  const later = new Map<string, number>();
+  const arrives = (item: string, count: number) => later.set(item, (later.get(item) ?? 0) + count);
+  for (const event of events) if (event.kind === "arrived") arrives(event.item, event.count);
+  const level = (kind: string) => Math.max(0, ahead.reduce((sum, death) => sum + (death.left.get(kind) ?? 0), levels.get(kind) ?? 0) - (later.get(kind) ?? 0));
+  const shortOf = (kind: string) => Math.max(0, level(kind) - now(kind) - (lent.get(kind) ?? 0));
   for (const event of events) {
     if (event.kind === "died") {
-      piles.set(event.deathAt, copyOf(bag));
-      bag.clear();
+      // What was lent out of what this death set aside is spent with it.
+      for (const [kind, count] of ahead.shift()?.lost ?? []) lent.set(kind, Math.max(0, (lent.get(kind) ?? 0) - count));
+      piles.set(event.deathAt, setAsideMade(bag, event.held));
     } else if (event.kind === "recovered") {
       const pile = piles.get(event.deathAt);
       if (pile !== undefined) giveBack(bag, pile, event);
     } else if (event.kind === "made") {
-      applyMade(bag, shortage, event, level, shortOf);
+      applyMade(bag, lent, event, level, shortOf);
+    } else if (event.kind === "arrived") {
+      arrives(event.item, -event.count);
     }
   }
   return bag;
@@ -146,8 +189,13 @@ function madeStockAfter(events: readonly StockEvent[], level: (kind: string) => 
 type MadeEvent = Extract<StockEvent, { kind: "made" }>;
 type RecoveredEvent = Extract<StockEvent, { kind: "recovered" }>;
 
-function copyOf(bag: MadeStock): MadeStock {
-  return new Map([...bag].map(([item, made]) => [item, { count: made.count, of: new Set(made.of) }]));
+/** Lowers the made units of each item to what the bag still holds, and returns what that sets aside. */
+function setAsideMade(bag: MadeStock, held: ReadonlyMap<string, number> | undefined): MadeStock {
+  return new Map([...bag].map(([item, made]) => {
+    const lost = made.count - Math.min(made.count, held?.get(item) ?? 0);
+    made.count -= lost;
+    return [item, { count: lost, of: new Set(made.of) }];
+  }));
 }
 
 function addMade(bag: MadeStock, item: string, count: number, of: Iterable<string>): void {
@@ -169,25 +217,25 @@ function giveBack(bag: MadeStock, pile: MadeStock, event: RecoveredEvent): void 
  * used first and are not stock; the bag's own made units of it go next; the rest draws once on the material's shortfall.
  * Returns the count the stock covered.
  */
-function coverUse(bag: MadeStock, shortage: Map<string, number>, use: MadeEvent["uses"][number], level: (kind: string) => number, shortOf: (kind: string) => number): number {
+function coverUse(bag: MadeStock, lent: Map<string, number>, use: MadeEvent["uses"][number], level: (kind: string) => number, shortOf: (kind: string) => number): number {
   const own = bag.get(use.item);
   const fetched = Math.max(0, use.held - (own?.count ?? 0) - level(use.item));
   const rest = Math.max(0, use.used - fetched);
   const ownTaken = Math.min(own?.count ?? 0, rest);
   if (own !== undefined) own.count -= ownTaken;
   const draw = Math.min(rest - ownTaken, shortOf(use.item));
-  shortage.set(use.item, shortOf(use.item) - draw);
+  lent.set(use.item, (lent.get(use.item) ?? 0) + draw);
   return ownTaken + draw;
 }
 
 /** A craft's made items: the share of its uses the stock covered is own stock. */
-function applyMade(bag: MadeStock, shortage: Map<string, number>, event: MadeEvent, level: (kind: string) => number, shortOf: (kind: string) => number): void {
+function applyMade(bag: MadeStock, lent: Map<string, number>, event: MadeEvent, level: (kind: string) => number, shortOf: (kind: string) => number): void {
   let covered = 0;
   let total = 0;
   const of = new Set<string>();
   for (const use of event.uses) {
     total += use.used;
-    const taken = coverUse(bag, shortage, use, level, shortOf);
+    const taken = coverUse(bag, lent, use, level, shortOf);
     covered += taken;
     if (taken > 0) of.add(use.item);
   }
@@ -197,10 +245,10 @@ function applyMade(bag: MadeStock, shortage: Map<string, number>, event: MadeEve
 
 /**
  * What the bag made of `item` out of its own stock: its own made units still held (at most what the bag holds of it now),
- * and `of` the materials they came from, each once (`madeStockAfter`).
+ * and `of` the materials they came from, each once (`madeStockAfter`). `events`: one order's, from `start` (its levels then).
  */
-export function madeFromStock(item: string, events: readonly StockEvent[], level: (kind: string) => number, now: (kind: string) => number): { readonly count: number; readonly of: readonly string[] } {
-  const made = madeStockAfter(events, level, now).get(item);
+export function madeFromStock(item: string, events: readonly StockEvent[], start: ReadonlyMap<string, number>, now: (kind: string) => number): { readonly count: number; readonly of: readonly string[] } {
+  const made = madeStockAfter(events, start, now).get(item);
   if (made === undefined) return { count: 0, of: [] };
   const count = Math.min(made.count, now(item));
   return count > 0 ? { count, of: [...made.of] } : { count: 0, of: [] };

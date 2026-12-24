@@ -2,6 +2,7 @@
 // 2026-11-18-destructive-order-checks A, 2026-11-29-destructive-orders-rest A).
 import { dropEntries, type Step } from "./actions.ts";
 import { STRUCTURE_WORDS, type StructureId } from "./building/structures.ts";
+import { same } from "./conversation/state.ts";
 import { carried, type Stacks } from "./gathering/stacks.ts";
 import type { Objective } from "./mind.ts";
 import { UNTRUSTED_WINDOW_MAX_MINUTES, type Persona } from "./persona.ts";
@@ -74,8 +75,10 @@ export interface ConsentInput {
   readonly step: Step;
   /** What it carries before the step. */
   readonly inventory: Stacks;
-  /** How many of an item this objective's own work added (what it carries above the objective's start). */
+  /** How many of an item go free of the share: what this order's work fetched, and what the requester's earlier orders fetched and left them (`OrderStock`). */
   readonly gained: (item: string) => number;
+  /** How many of an item an agreed trade or a held payment owes the requester (`TradeController.owedTo`): a give of them may take that beside the share; undefined: none. */
+  readonly owed?: (item: string) => number;
   /** How many of an item in its stock came out of its chests or an old death pile (stock-log.ts); undefined: none known. */
   readonly fromChests?: (item: string) => number;
   /** How many of an item the bag made from its own stock, and the stock kinds the made ones came from (`madeFromStock`, stock-log.ts); undefined: none known. */
@@ -178,10 +181,13 @@ function askedToLetGo(step: Step, inventory: Stacks): ReadonlyMap<string, number
 
 /**
  * The refusal of a give or drop asking more of some kind than `allowedToLetGo`, naming what is still allowed of each, and
- * what is carried when the ask is above it: then a trusted word would not help, so no name to ask is given for it.
+ * what is carried when the ask is above it: then a trusted word would not help, so no name to ask is given for it. A give
+ * to the requester may also take what a trade owes them.
  */
 function shareRefusal(input: ConsentInput, requester: string, trusted: readonly string[], asked: ReadonlyMap<string, number>): string | null {
-  const over = [...asked].map(([item, count]) => ({ item, count, held: carried(input.inventory, item), allowed: allowedToLetGo(input, requester, item) }))
+  const { step } = input;
+  const owed = (item: string) => (step.skill === "give_item" && same(step.player, requester) ? input.owed?.(item) ?? 0 : 0);
+  const over = [...asked].map(([item, count]) => ({ item, count, held: carried(input.inventory, item), allowed: allowedToLetGo(input, requester, item) + owed(item) }))
     .filter((kind) => kind.count > kind.allowed);
   if (over.length === 0) return null;
   const limits = over.map((kind) => {
