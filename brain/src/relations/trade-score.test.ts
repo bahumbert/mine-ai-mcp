@@ -3,7 +3,7 @@ import test from "node:test";
 import { testScoring } from "../testing.ts";
 import { newRelation, withTrade } from "./record.ts";
 import { RelationBook } from "./book.ts";
-import { scoreEndedTrade, tradeEndScore, uncountedGift, withTradeEnd } from "./trade-score.ts";
+import { scoreEndedTrade, tradeEndScore, uncountedGift, withTradeEnd, type OutclassedKind } from "./trade-score.ts";
 import { agreeTrade, creditTrade, failTrade, markGave, settleTrade } from "./trade.ts";
 import type { ItemCount, Trade, TradeSettings } from "./types.ts";
 
@@ -96,23 +96,36 @@ test("one empty bucket does not count (it stacks to 16); a water bucket and a be
   assert.equal(uncountedGift(giftOf([{ item: "white_bed", count: 1 }]), [], none), null);
 });
 
+// The status's kinds: `asGood` counts the pieces as good as the kind, the gift's own included (`null`: an older runtime gave names only).
+const kindOf = (item: string, betterHeld: boolean, asGood: number | null): OutclassedKind => ({ item, betterHeld, asGood });
+
 test("a weapon counts unless a better one of its family is held; a held one outclassed says no use", () => {
   const sword = giftOf([{ item: "wooden_sword", count: 1 }]);
   assert.equal(uncountedGift(sword, [], none), null);
-  assert.equal(uncountedGift(sword, ["wooden_sword"], none), "not scored: no use for one more wooden_sword");
+  assert.equal(uncountedGift(sword, [kindOf("wooden_sword", true, 1)], none), "not scored: no use for one more wooden_sword");
+  assert.equal(uncountedGift(sword, [kindOf("wooden_sword", false, null)], none), "not scored: no use for one more wooden_sword", "an older runtime's name alone refuses, as before");
+});
+
+// Plan 2026-12-23-relation-score-range-a6 Task 25 (review slice3 S2): the three swords of a gift count when the bot held none before it.
+test("a gift of swords counts while fewer than two as good are held before it: 3 to none, 2 to one; 1 more to two does not", () => {
+  const swords = (count: number) => giftOf([{ item: "iron_sword", count }]);
+  const held = (asGood: number) => [kindOf("iron_sword", false, asGood)];
+  assert.equal(uncountedGift(swords(3), held(3), none), null, "3 swords to none: 3 as good now, 0 before");
+  assert.equal(uncountedGift(swords(2), held(3), none), null, "2 to one: 3 now, 1 before");
+  assert.equal(uncountedGift(swords(1), held(3), none), "not scored: no use for one more iron_sword", "1 to two: 3 now, 2 before");
 });
 
 test("a gift counts when one of its kinds does; the kinds that do not count are all named", () => {
   assert.equal(uncountedGift(giftOf([{ item: "dirt", count: 3 }, { item: "white_bed", count: 1 }]), [], none), null);
   assert.equal(
-    uncountedGift(giftOf([{ item: "dirt", count: 3 }, { item: "wooden_sword", count: 1 }]), ["wooden_sword"], none),
+    uncountedGift(giftOf([{ item: "dirt", count: 3 }, { item: "wooden_sword", count: 1 }]), [kindOf("wooden_sword", true, 1)], none),
     "not scored: 3 dirt is not a full stack of 64, no use for one more wooden_sword",
   );
 });
 
 test("a paid trade is not a gift: it scores trade_done whatever the outclassed list says", () => {
   const paid = creditTrade(markGave(deal(), t0), iron, t0 + MIN).trade;
-  assert.equal(uncountedGift(paid, ["iron_ingot"], none), null);
+  assert.equal(uncountedGift(paid, [kindOf("iron_ingot", true, 1)], none), null);
 });
 
 test("an uncounted gift is stored as received and scores nothing", () => {

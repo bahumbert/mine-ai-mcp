@@ -23,6 +23,7 @@ import { heldWindow } from "./record.ts";
 import { recordTrade, settleOpenTrades } from "./trade-writes.ts";
 import { AGREED_STATES, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, heldPayment, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
 import { type Clocks, type GiveProgress, type ItemCount, MINUTE_MS, type Trade, type TradeState } from "./types.ts";
+import type { OutclassedKind } from "./trade-score.ts";
 import { awaitsTheirSide, collectViewOf, creditHostOf, leftToGive, owedBy, payBackLeftMs, type TradeEventName } from "./views.ts";
 
 export type { TradeControllerDeps } from "./controller-deps.ts";
@@ -30,6 +31,12 @@ export type { TradeControllerDeps } from "./controller-deps.ts";
 type EventName = TradeEventName;
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** The gear kinds the status lists with their detail; a runtime that gives names only leaves `asGood` null (the name alone refuses, as before). */
+function outclassedKinds(snapshot: BotSnapshot): readonly OutclassedKind[] {
+  if (snapshot.gearOutclassedHeld !== undefined) return snapshot.gearOutclassedHeld;
+  return (snapshot.gearOutclassed ?? []).map((item) => ({ item, betterHeld: false, asGood: null }));
+}
 
 export class TradeController implements BoardPeer {
   private previous: Seen | null = null;
@@ -142,7 +149,7 @@ export class TradeController implements BoardPeer {
       const at = this.clocks();
       const now = at.wallNow;
       // The inventory the next tick's gains are counted from, when no tick has been watching.
-      this.previous ??= { inventory: snapshot.inventory, partners: new Map(snapshot.players.map((p) => [p.username, p.position])), outclassed: snapshot.gearOutclassed ?? [] };
+      this.previous ??= { inventory: snapshot.inventory, partners: new Map(snapshot.players.map((p) => [p.username, p.position])), outclassed: outclassedKinds(snapshot) };
       const mine = this.openWith(speaker);
       const local = this.deps.board?.isLocal(speaker) === true;
       const theirOffer = this.offerFromPartner(speaker);
@@ -319,7 +326,7 @@ export class TradeController implements BoardPeer {
       const at = this.clocks();
       const previous = this.previous;
       this.partners = new Map(snapshot.players.map((p) => [p.username, p.position]));
-      this.previous = { inventory: snapshot.inventory, partners: this.partners, outclassed: snapshot.gearOutclassed ?? [] };
+      this.previous = { inventory: snapshot.inventory, partners: this.partners, outclassed: outclassedKinds(snapshot) };
       this.position = snapshot.position;
       this.ledgers.noteTick(snapshot, this.deps.settings.handoffDistance, at.now);
       await startDeferred(this.host, previous, snapshot, at);

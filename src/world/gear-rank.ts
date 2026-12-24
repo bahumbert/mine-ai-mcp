@@ -76,19 +76,32 @@ function beatsIn(index: FamilyIndex, data: GearData, family: ItemFamily, a: Item
   return index.compareRank({ name: a.name }, { name: b.name }, family) < 0;
 }
 
-/** The names of the carried or worn pieces the bot has no use for one more of: a better piece of the same class is held,
- *  or two other pieces of its class are as good. Each name once, sorted. `pieces` holds each window slot once. */
-export function outclassedGear(index: FamilyIndex, data: GearData, pieces: readonly Item[]): string[] {
-  const names = new Set<string>();
+/** One carried or worn kind the bot has no use for one more of: whether a better piece of its class is held, and how many
+ *  pieces of the class are as good as it, itself counted. */
+export interface OutclassedHeld {
+  readonly item: string;
+  readonly betterHeld: boolean;
+  readonly asGood: number;
+}
+
+/** The kinds of the carried or worn pieces the bot has no use for one more of: a better piece of the same class is held,
+ *  or two other pieces of its class are as good (three with itself). Each name once, sorted by name. `pieces` holds each window slot once. */
+export function outclassedHeld(index: FamilyIndex, data: GearData, pieces: readonly Item[]): OutclassedHeld[] {
+  const kinds = new Map<string, OutclassedHeld>();
   for (const piece of pieces) {
     const family = judgedFamily(index, piece);
-    if (family === null) continue;
+    if (family === null || kinds.has(piece.name)) continue;
     const peers = pieces.filter((other) => other !== piece && judgedFamily(index, other) === family);
     const betterHeld = peers.some((other) => beatsIn(index, data, family, other, piece));
-    const asGood = peers.filter((other) => !beatsIn(index, data, family, other, piece) && !beatsIn(index, data, family, piece, other)).length;
-    if (betterHeld || asGood >= 2) names.add(piece.name);
+    const asGood = peers.filter((other) => !beatsIn(index, data, family, other, piece) && !beatsIn(index, data, family, piece, other)).length + 1;
+    if (betterHeld || asGood >= 3) kinds.set(piece.name, { item: piece.name, betterHeld, asGood });
   }
-  return [...names].sort();
+  return [...kinds.values()].sort((a, b) => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0));
+}
+
+/** The names of the kinds `outclassedHeld` lists: the carried or worn pieces the bot has no use for one more of. */
+export function outclassedGear(index: FamilyIndex, data: GearData, pieces: readonly Item[]): string[] {
+  return outclassedHeld(index, data, pieces).map((kind) => kind.item);
 }
 
 /** An armour slot takes a piece only when it protects: measured armor or toughness above 0, or unmeasured (kept). Other slots always pass. */

@@ -127,7 +127,7 @@ export interface Relation {
   readonly requests: readonly OpenRequest[];
   /** Wall clock ms of their last hit on me; null before any. */
   readonly lastHurt: number | null;
-  /** The score points their hits took from them that are not settled yet. */
+  /** The score points their hits and kills took from them that are not settled yet. */
   readonly grudge: number;
   /** Wall clock ms of their latest hits, oldest first, pruned to the count window when written. */
   readonly hitTimes: readonly number[];
@@ -195,8 +195,8 @@ export interface RelationEvent {
   readonly delta: number;
   readonly score: number;
   readonly why: string;
-  /** For a hit: how many of theirs lie inside the count window. */
+  /** For a hit or a kill: how many of theirs lie inside the count window. */
   readonly hits?: number;
-  /** For a hit: the unsettled points after it. */
+  /** For a hit, a kill or a settled grudge: the unsettled points after it. */
   readonly grudge?: number;
 }

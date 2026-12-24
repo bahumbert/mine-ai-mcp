@@ -270,7 +270,9 @@ export class AgentRelations {
   hurt(h: HurtBy): Promise<void> {
     if (!isHit(h)) return Promise.resolve();
     const now = this.now();
-    return this.scoreFight(h.attacker, `the hit by ${h.attacker}`, (r) => withHit(r, h, now, this.book.scoring), (next, delta) => hitRow(next, h, delta));
+    // The claim before my latest one (kept by struckFirst): a hit that came before that claim may still answer it.
+    const earlier = this.struckBefore.get(h.attacker.toLowerCase()) ?? null;
+    return this.scoreFight(h.attacker, `the hit by ${h.attacker}`, (r) => withHit(r, h, now, this.book.scoring, earlier), (next, delta) => hitRow(next, h, delta));
   }
 
   /**
@@ -354,7 +356,8 @@ export class AgentRelations {
     if (!this.struckBefore.has(key)) return;
     await this.book.update(partner, (r) => {
       const before = this.struckBefore.get(key) ?? null;
-      return r.struckAt === before || (r.struckAt !== null && r.struckAt > endedAt) ? r : { ...r, struckAt: before };
+      // A null claim here was cleared by their hit (score.ts withHit): a cleared claim is never brought back.
+      return r.struckAt === before || r.struckAt === null || r.struckAt > endedAt ? r : { ...r, struckAt: before };
     }).catch((error: unknown) => this.deps.log(`could not take back my strike on ${partner}: ${String(error)}`));
   }
 

@@ -4,7 +4,7 @@ import type { Item } from "prismarine-item";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
 import { createFakeBot, itemOf } from "../test-support/fake-bot/index.js";
 import { itemAttack } from "./combat-data.js";
-import { bestGear, compareGear, type GearData, gearDataFor, meleeCooldownTicks, outclassedGear } from "./gear-rank.js";
+import { bestGear, compareGear, type GearData, gearDataFor, meleeCooldownTicks, outclassedGear, outclassedHeld } from "./gear-rank.js";
 import { familyIndexOf } from "./item-families.js";
 
 const VERSION = "1.21.4";
@@ -225,6 +225,17 @@ test("outclassed: a wooden sword is outclassed by a carried iron one; two iron s
   assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_sword"), stack(bot, "wooden_sword")]), ["wooden_sword"]);
   assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_sword"), stack(bot, "iron_sword")]), []);
   assert.deepEqual(outclassedGear(index, data, [stack(bot, "iron_sword"), stack(bot, "iron_sword"), stack(bot, "iron_sword")]), ["iron_sword"]);
+});
+
+// Plan 2026-12-23-relation-score-range-a6 Task 25 (review slice3 S2): what is held of each outclassed name, the piece itself counted.
+test("outclassed detail: each name says whether a better piece is held and how many pieces are as good as it, itself counted", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot } = createFakeBot({ clock });
+  const index = familyIndexOf(bot);
+  const data = gearDataFor(VERSION);
+  assert.deepEqual(outclassedHeld(index, data, [stack(bot, "iron_sword"), stack(bot, "iron_sword"), stack(bot, "iron_sword")]), [{ item: "iron_sword", betterHeld: false, asGood: 3 }]);
+  assert.deepEqual(outclassedHeld(index, data, [stack(bot, "iron_sword"), stack(bot, "wooden_sword")]), [{ item: "wooden_sword", betterHeld: true, asGood: 1 }]);
 });
 
 test("outclassed: armour is judged by its stats; a worn iron chestplate outclasses a carried leather one, not the reverse", () => {

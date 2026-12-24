@@ -1048,6 +1048,28 @@ mockedTest("a later fight that missed does not take back the strike of one that 
   assert.equal(await costOfTheirHit(c), 7);
 });
 
+// Plan 2026-12-23-relation-score-range-a6 Task 25 (review slice1 S1): a claim their hit cleared is not brought back by a missed strike.
+mockedTest("a strike their hit cleared stays cleared when the fight that claimed it misses", async (timers) => {
+  const c = relationsWithClock(timers);
+  await c.relations.struckFirst("Theo");
+  await c.relations.hurt(hit("Theo", 7, c.time.at - 1_000));
+  assert.equal(c.relations.book.get("Theo")?.struckAt, null, "their hit came first, inside the window, and there is no earlier claim: my claim is cleared");
+  await c.relations.strikeMissed("Theo");
+  assert.equal(c.relations.book.get("Theo")?.struckAt, null, "the missed strike does not bring the cleared claim back");
+  assert.equal(await costOfTheirHit(c), 14, "a later hit of theirs is not halved: the restored claim would halve it to 7");
+});
+
+mockedTest("their hit that answers my first claim keeps that claim when a second one came after it", async (timers) => {
+  const c = relationsWithClock(timers);
+  await c.relations.struckFirst("Theo");
+  const first = c.time.at;
+  c.time.at += 4 * MIN;
+  await c.relations.struckFirst("Theo");
+  await c.relations.hurt(hit("Theo", 7, c.time.at - 1_000));
+  assert.equal(c.relations.book.get("Theo")?.struckAt, first, "their hit is inside 5 min of my first strike: that claim stands");
+  assert.equal(await costOfTheirHit(c), 7, "a later hit of theirs is halved, as my first strike answers it");
+});
+
 mockedTest("a missed strike with none claimed writes nothing", async (timers) => {
   const { relations } = relationsWithClock(timers);
   await relations.strikeMissed("Theo");

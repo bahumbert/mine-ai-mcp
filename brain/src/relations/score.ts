@@ -144,6 +144,20 @@ function answersMyStrike(r: Relation, at: number, s: Scoring): boolean {
   return r.struckAt !== null && at >= r.struckAt && at - r.struckAt <= s.score.hit.firstStrikeMinutes * MINUTE_MS;
 }
 
+/** Whether their hit came before my claimed strike, inside the first-strike window: their hit struck first, so my claim goes. */
+function hitStruckFirst(r: Relation, at: number, s: Scoring): boolean {
+  return r.struckAt !== null && at < r.struckAt && r.struckAt - at <= s.score.hit.firstStrikeMinutes * MINUTE_MS;
+}
+
+/**
+ * My claim once their hit lands: their hit that came before my claimed strike clears it, unless the claim before that one
+ * (`earlier`, my strike from the same fight's earlier claim) answers their hit, then that claim stands.
+ */
+function claimAfterHit(r: Relation, at: number, earlier: number | null, s: Scoring): number | null {
+  if (!hitStruckFirst(r, at, s)) return r.struckAt;
+  return earlier !== null && answersMyStrike({ ...r, struckAt: earlier }, at, s) ? earlier : null;
+}
+
 /** `points` as this character feels them: times sensitivity, less when they answer my own strike, divided by trustfulness (a loss). */
 function fightCost(r: Relation, points: number, at: number, s: Scoring): number {
   const share = answersMyStrike(r, at, s) ? s.score.hit.startedShare : 1;
@@ -178,12 +192,13 @@ export function hitCount(r: Relation, now: number, s: Scoring): number {
 }
 
 /** A hit from this partner: it costs by the health it took, and its time is kept (a hit that took none still counts). */
-export function withHit(r: Relation, hit: HurtBy, now: number, s: Scoring): { relation: Relation; delta: number } {
+export function withHit(r: Relation, hit: HurtBy, now: number, s: Scoring, earlier: number | null = null): { relation: Relation; delta: number } {
   if (!isHit(hit)) return { relation: r, delta: 0 };
-  const { relation, delta } = withLoss(r, fightCost(r, s.score.hit.pointsPerHealth * (hit.lost ?? 0), hit.at, s), now, s);
+  const struckAt = claimAfterHit(r, hit.at, earlier, s);
+  const { relation, delta } = withLoss(r, fightCost({ ...r, struckAt }, s.score.hit.pointsPerHealth * (hit.lost ?? 0), hit.at, s), now, s);
   const ledger = withHitLine(relation.ledger, { kind: "hurt", delta, why: hitWhy(hit), at: hit.at }, s);
   const hitTimes = [...hitTimesWithin(r, hit.at, s), hit.at].slice(-s.score.hit.countKept);
-  return { relation: { ...relation, ledger, hitTimes, lastHurt: hit.at }, delta };
+  return { relation: { ...relation, ledger, hitTimes, lastHurt: hit.at, struckAt }, delta };
 }
 
 /** Who killed me at `deathAt`: the partner whose last hit is the latest within `killerSeconds` before it, else nobody (never read from the death message). */

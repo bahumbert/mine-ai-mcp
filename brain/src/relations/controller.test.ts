@@ -2302,16 +2302,17 @@ test("B6: a gift of two items, one taken, then not taken twice, ends cancelled w
 });
 
 // Plan 2026-12-23-relation-score-range-a3 Task 11: a gift from Theo taken over ticks scores only when a kind of it counts (spec section 8).
-const arrived = (inventory: BotSnapshot["inventory"], outclassed?: string[]): BotSnapshot => ({ ...snapshot({ inventory }), ...(outclassed === undefined ? {} : { gearOutclassed: outclassed }) });
+type HeldDetail = { item: string; betterHeld: boolean; asGood: number };
+const arrived = (inventory: BotSnapshot["inventory"], outclassed?: string[], held?: HeldDetail[]): BotSnapshot => ({ ...snapshot({ inventory }), ...(outclassed === undefined ? {} : { gearOutclassed: outclassed }), ...(held === undefined ? {} : { gearOutclassedHeld: held }) });
 const doneNote = (h: Harness): string | undefined => h.events.find((e): e is TradeEvent => e.kind === "trade" && e.event === "done")?.note;
 const scoreKinds = (h: Harness): unknown[] => scoredRows(h).map((e) => (e.kind === "relation" && e.event === "scored" ? e.scoreKind : null));
 // Theo speaks to me near me when he offers it, so what he gives beyond the terms is kept for this gift (the earlier ledger needs a recent word).
-async function giftTaken(h: Harness, get: ItemCount[], inventory: BotSnapshot["inventory"], outclassed?: string[]): Promise<void> {
+async function giftTaken(h: Harness, get: ItemCount[], inventory: BotSnapshot["inventory"], outclassed?: string[], held?: HeldDetail[], before: BotSnapshot["inventory"] = []): Promise<void> {
   h.c.heardLine("Theo", h.state.now + h.state.wallOffset, 1);
-  await h.c.onDecision(decision({ action: "accept", give: [], get, first: "them" }), "Theo", arrived([]), { heardAt: h.state.now });
-  await h.c.tick(arrived([]), new Set(), signal);
+  await h.c.onDecision(decision({ action: "accept", give: [], get, first: "them" }), "Theo", arrived(before), { heardAt: h.state.now });
+  await h.c.tick(arrived(before), new Set(), signal);
   h.state.now += 1_000;
-  await h.c.tick(arrived(inventory, outclassed), new Set(), signal);
+  await h.c.tick(arrived(inventory, outclassed, held), new Set(), signal);
 }
 
 test("10 bread taken in ticks ends done, scores nothing, and the done row says why", async () => {
@@ -2364,6 +2365,23 @@ test("a wooden_sword gift whose arriving snapshot lists it in gearOutclassed doe
   const useful = harness();
   await giftTaken(useful, sword, [{ name: "wooden_sword", count: 1 }], []);
   assert.deepEqual(scoreKinds(useful), ["gift_received"]);
+});
+
+// Plan 2026-12-23-relation-score-range-a6 Task 25 step 2: the status gives, per listed kind, whether a better piece is held and how many as good (itself counted).
+test("swords with no better one held: 3 given to a bot with none count; 1 more to a bot holding two as good does not", async () => {
+  const none = harness();
+  await giftTaken(none, [{ item: "iron_sword", count: 3 }], [{ name: "iron_sword", count: 3 }], ["iron_sword"], [{ item: "iron_sword", betterHeld: false, asGood: 3 }]);
+  assert.deepEqual(scoreKinds(none), ["gift_received"], "3 as good held, 3 received: 0 left, the gift counts");
+  const two = harness();
+  await giftTaken(two, [{ item: "iron_sword", count: 1 }], [{ name: "iron_sword", count: 3 }], ["iron_sword"], [{ item: "iron_sword", betterHeld: false, asGood: 3 }], [{ name: "iron_sword", count: 2 }]);
+  assert.deepEqual(scoredRows(two), [], "2 held before, 1 received, 3 as good now: 2 left, so no use for one more");
+  assert.match(doneNote(two) ?? "", /no use for one more iron_sword/u);
+});
+
+test("swords: the surplus a giver handed over counts too, so 3 swords given for 1 owed to a bot with none count", async () => {
+  const surplus = harness();
+  await giftTaken(surplus, [{ item: "iron_sword", count: 1 }], [{ name: "iron_sword", count: 3 }], ["iron_sword"], [{ item: "iron_sword", betterHeld: false, asGood: 3 }]);
+  assert.deepEqual(scoreKinds(surplus), ["gift_received"], "3 handed over, 3 as good now: 0 left, the gift counts");
 });
 
 test("owedTo counts what an agreed trade with something back still lacks: a gift, a proposal and a trade already given count none", async () => {

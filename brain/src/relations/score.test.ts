@@ -439,6 +439,32 @@ test("a hit inside the struck-first window halves, then divides", () => {
   assert.deepEqual([hitDelta(2), hitDelta(0.5)], [-3, -10]);
 });
 
+// Plan 2026-12-23-relation-score-range-a6 Task 25 (review slice1 S1): their hit that came before my strike, inside the window, struck first.
+test("a hit of theirs before my strike, inside the window, is their first strike: my claim goes", () => {
+  const s = scoringOf();
+  const claimed = withStrike(at(0), t0 + 400, s);
+  const first = withHit(claimed, blow(7, t0), t0 + 500, s);
+  assert.deepEqual([first.delta, first.relation.struckAt], [-14, null]);
+  assert.equal(withHit(first.relation, blow(7, t0 + 1_000), t0 + 1_500, s).delta, -14, "a later hit of theirs is not halved");
+});
+
+test("their hit clears my claim only from 5 min before it: exactly 5 min does, 5 min and 1 ms does not", () => {
+  const s = scoringOf();
+  const claimed = { ...at(0), struckAt: t0 + 10 * MIN };
+  const claimAfter = (hitAt: number) => withHit(claimed, blow(1, hitAt), t0 + 10 * MIN, s).relation.struckAt;
+  assert.deepEqual([claimAfter(t0 + 5 * MIN), claimAfter(t0 + 5 * MIN - 1)], [null, t0 + 10 * MIN]);
+  assert.equal(claimAfter(t0 + 10 * MIN), t0 + 10 * MIN, "their hit at the time of my strike answers it: the claim stays");
+});
+
+test("their hit before my newest claim keeps the claim before it when that one answers the hit", () => {
+  const s = scoringOf();
+  const newest = { ...at(0), struckAt: t0 + 4 * MIN };
+  const answered = withHit(newest, blow(7, t0 + 4 * MIN - 1_000), t0 + 4 * MIN + 500, s, t0);
+  assert.deepEqual([answered.delta, answered.relation.struckAt], [-7, t0], "the first claim answers their hit: half of 14");
+  const older = withHit(newest, blow(7, t0 + 4 * MIN - 1_000), t0 + 4 * MIN + 500, s, t0 - 2 * MIN);
+  assert.deepEqual([older.delta, older.relation.struckAt], [-14, null], "a claim 6 min before their hit is outside the window: it answers nothing, my claim goes");
+});
+
 test("trust with sensitivity 2: a gift 48, a broken promise -20, a hit -10", () => {
   const s = scoringOf({ sensitivity: 2, trustfulness: 2 });
   assert.equal(withScoreEvent(at(0), { kind: "gift_received", why: "x" }, t0, s).score, 48);

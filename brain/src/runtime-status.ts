@@ -27,6 +27,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly gearBetter?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly sourceSlot: number | null }[];
   /** Carried or worn gear the bot has no use for one more of (a better piece of its family is held, or two as good); unset from an older runtime. */
   readonly gearOutclassed?: readonly string[];
+  /** The same kinds as `gearOutclassed`, each with whether a better piece is held and how many pieces are as good (itself counted); unset from an older runtime. */
+  readonly gearOutclassedHeld?: readonly { readonly item: string; readonly betterHeld: boolean; readonly asGood: number }[];
   readonly gearCraftable?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean }[];
   readonly light?: { readonly sky: number | null; readonly block: number | null; readonly openSkyAbove: number | null };
   readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number; readonly rangedItems?: { readonly bow: string | null; readonly arrow: string | null } };

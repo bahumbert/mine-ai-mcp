@@ -981,10 +981,16 @@ function statusClient(situation: Record<string, unknown>, survivalPolicy?: Recor
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
 }
 
-test("status carries gearOutclassed names, and an older runtime leaves it unset", async () => {
+// Plan 2026-12-23-relation-score-range-a6 Task 25 step 2: the names and the detail go end to end; an older runtime leaves the detail unset.
+test("status carries gearOutclassed names and gearOutclassedHeld detail, and an older runtime leaves them unset", async () => {
   const gearOutclassed = ["wooden_sword"];
-  assert.deepEqual((await runtimeOver(statusClient({ gearOutclassed })).status()).gearOutclassed, gearOutclassed);
-  assert.equal("gearOutclassed" in await runtimeOver(statusClient({})).status(), false);
+  const gearOutclassedHeld = [{ item: "wooden_sword", betterHeld: true, asGood: 1 }];
+  const now = await runtimeOver(statusClient({ gearOutclassed, gearOutclassedHeld })).status();
+  assert.deepEqual([now.gearOutclassed, now.gearOutclassedHeld], [gearOutclassed, gearOutclassedHeld]);
+  const older = await runtimeOver(statusClient({ gearOutclassed })).status();
+  assert.equal("gearOutclassedHeld" in older, false);
+  const oldest = await runtimeOver(statusClient({})).status();
+  assert.deepEqual(["gearOutclassed" in oldest, "gearOutclassedHeld" in oldest], [false, false]);
 });
 
 test("status keeps cooksInto and rawFood, and an older runtime leaves both unset", async () => {

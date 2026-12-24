@@ -228,7 +228,7 @@ the server told none). `armourWorn` is the four slots (`head`, `torso`, `legs`, 
 slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `gearBetter` lists
 the slots (`hand`, `off-hand`, `head`, `torso`, `legs`, `feet`) whose carried gear ranks above what the slot holds
 now, each with its `item` and `sourceSlot` (the window slot it sits in); `[]` when the bot wears and holds its best.
-`gearOutclassed` names the carried or worn tools, weapons and armour the bot has no use for one more of: a better piece of the same family is held, or two as good are. Wear is not read.
+`gearOutclassed` names the carried or worn tools, weapons and armour the bot has no use for one more of: a better piece of the same family is held, or two as good are. Wear is not read. `gearOutclassedHeld` gives the same kinds, each with `betterHeld` (a better piece is held) and `asGood` (the pieces of its family as good as it, itself counted).
 `gearCraftable` lists the best improvement per slot craftable from carried items, with `table` true when a crafting
 table is needed and none is carried. Slots are planned independently and may require the same ingredients. `toolUpgrade` adds `ready` (the next tier can be crafted now), `table` (a crafting table is needed and none is carried) and `missing` (the item and count the plan still lacks; `[]` when ready).
 `light` is the
