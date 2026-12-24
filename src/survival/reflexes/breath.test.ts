@@ -1,31 +1,13 @@
-import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Vec3 } from "vec3";
 import { installNativeDigClock, longestBreakDurationMs } from "../../navigation/index.js";
 import type { ActionRunnerOptions } from "../../session/action-runner.js";
 import { type FakeClock, type FakeWorld, createFakeClock, itemOf } from "../../test-support/fake-bot/index.js";
-import { type WaterFixtureOptions, waterFixture } from "../../test-support/water.js";
+import { AIR_TICKS_PER_POINT, setAir, setAirTicks, type WaterFixtureOptions, waterFixture } from "../../test-support/water.js";
 import { LETHAL_REFLEX_RETRY_TICKS, type SurvivalTransition } from "../control/contract.js";
 import { watchAirHistory } from "../../world/air-supply.js";
 import { attachBreathReflex } from "./breath.js";
-
-/** One bubble of the air bar is this many ticks on the server's meter. */
-const AIR_TICKS_PER_POINT = 15;
-
-/**
- * The server's air meter: the player's `air_supply` metadata, at the index of the version's entity metadata. Written
- * raw: the bot stands in no real water here, so the fake's own air (`harness.breath.setAirSupply`) would be refilled
- * at once and the client would hear it.
- */
-function setAirTicks(bot: Bot, ticks: number): void {
-  const index = bot.registry.entitiesByName.player?.metadataKeys?.indexOf("air_supply") ?? -1;
-  if (index < 0) throw new Error("no air_supply metadata for a player");
-  Reflect.set(bot.entity.metadata, index, ticks);
-}
-
-/** The air bar at `points` of 20. */
-const setAir = (bot: Bot, points: number) => setAirTicks(bot, points * AIR_TICKS_PER_POINT);
 
 /** A bot at (0, 64, 0) in the shared fake with a reflex driver, its clock and the controls it set in order. */
 function diver(t: TestContext, runnerOptions: ActionRunnerOptions = {}, clock: FakeClock = createFakeClock({ mode: "manual" }), server?: WaterFixtureOptions["server"]) {
@@ -199,6 +181,8 @@ function sealedPocket(fixture: ReturnType<typeof diver>, inWater: boolean, digga
   entity.isInWater = inWater;
   entity.position.set(0.5, 64, 0.5);
   fill(harness.world, diggable ? "netherrack" : "bedrock", new Vec3(-2, 62, -2), new Vec3(3, 75, 3));
+  // A swimmer's own two cells hold water: a block in the eye cell would be a buried head (`breath-unbury.test.ts`), not a roof.
+  if (inWater) fill(harness.world, "water", new Vec3(0, 64, 0), new Vec3(0, 65, 0));
   // The pocket's water cells are not built, so the server's air is held at 8 bubbles (as a bot under water that lost them) until the roof is through.
   harness.breath.hold(8 * AIR_TICKS_PER_POINT);
   bot.on("diggingCompleted", () => {
@@ -214,8 +198,11 @@ function sealedPocket(fixture: ReturnType<typeof diver>, inWater: boolean, digga
 test("a swimmer sealed under a roof digs it with the best tool it carries", async (t) => {
   const fixture = diver(t);
   const { digs } = sealedPocket(fixture, true);
+  const claims: string[] = [];
+  fixture.reflex.onTransition((event) => { if (event.kind === "claim") claims.push((event.evidence as { response: string }).response); });
   const control = attachBreathReflex(fixture.bot, fixture.reflex);
-  await fixture.clock.advance(2_000);
+  for (let elapsed = 0; digs.length === 0 && elapsed < 30_000; elapsed += 250) await fixture.clock.advance(250);
+  assert.deepEqual(claims, ["surface"]);
   assert.deepEqual(digs, ["roof"]);
   assert.equal(fixture.bot.heldItem?.name, "stone_pickaxe");
   await control[Symbol.asyncDispose]();
@@ -265,6 +252,9 @@ for (const ticksPerSecond of [20, 10]) {
 test("a dry bot under the same roof is left alone by the breath reflex", async (t) => {
   const fixture = diver(t);
   const { digs } = sealedPocket(fixture, false);
+  // The head is in the air: the roof stands above the eye cell (the eyes at 65.62 are in cell 65). A head inside the roof
+  // is a suffocation the unbury response digs (`breath-unbury.test.ts`), so this body is not that case.
+  fill(fixture.harness.world, "air", new Vec3(0, 64, 0), new Vec3(0, 65, 0));
   const control = attachBreathReflex(fixture.bot, fixture.reflex);
   await fixture.clock.advance(300);
   assert.deepEqual(digs, []);
