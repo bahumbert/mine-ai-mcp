@@ -9,6 +9,8 @@ import type { RosterSpec } from "./roster.ts";
 
 /** A slot wait longer than this starts the add anyway (one log line). */
 export const SLOT_WAIT_MS = 30_000;
+/** How long the end of the input waits for the bots to stop: above the roster's 8 s remove bound and the runtime's close after it. */
+export const STOP_BOUND_MS = 10_000;
 
 /** What serveRoster needs of the roster: BrainRoster satisfies it; a test passes a stub. */
 export interface RosterPort<P> {
@@ -89,13 +91,26 @@ class RosterServer<P> {
     else this.removeBot(command.id, command.seq);
   }
 
-  /** The end of the input: the adds still waiting are cancelled, the bots are told to stop, and every id the roster may hold is removed (a prepared bot that never started holds its runtime until then). */
+  /** The end of the input: the adds still waiting are cancelled, the bots are told to stop and removed, for at most STOP_BOUND_MS in all. */
   async finish(): Promise<void> {
     for (const job of this.pending) job.cancel.abort(new Error("the input ended"));
     this.options.stop();
+    const bound = new AbortController();
+    try {
+      const late = await Promise.race([
+        this.removeAll().then(() => false),
+        this.sleep(STOP_BOUND_MS, bound.signal).then(() => true),
+      ]);
+      if (late) this.options.log(`the bots did not stop within ${STOP_BOUND_MS} ms: the brain ends anyway`);
+    } finally {
+      bound.abort();
+    }
+  }
+
+  /** Every id the roster may hold is removed (a prepared bot that never started holds its runtime until then), all at once: one bot's hung stop keeps no other waiting. */
+  private async removeAll(): Promise<void> {
     await this.queue;
-    await Promise.all(this.removals);
-    for (const id of this.entered) await this.options.roster.remove(id);
+    await Promise.all([...this.removals, ...[...this.entered].map((id) => this.options.roster.remove(id))]);
   }
 
   private answer(event: RosterEvent): void {

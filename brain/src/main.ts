@@ -198,8 +198,10 @@ async function serveStdinRoster(roster: BrainRoster, queue: ModelQueue, shutdown
     signal: inputDone.signal,
     log: (line) => console.log(`${new Date().toISOString()} [roster] ${line}`),
   });
-  await roster.done();
   queue.flush();
+  // The bots have stopped or their bound has passed. A hung connect or step still holds its socket or timer, which would
+  // keep this process alive with no one to talk to (the brain's log and queue files are written synchronously).
+  process.exit(0);
 }
 
 async function main(): Promise<void> {

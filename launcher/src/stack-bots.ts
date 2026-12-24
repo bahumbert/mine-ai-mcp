@@ -4,7 +4,8 @@ import { appEntry } from "./paths.ts";
 import { findPersona, listPersonas, type PersonaEntry } from "./personas.ts";
 import { isPersonaId, settingsPath } from "./settings.ts";
 import { addToBrain, dropFromBrain, removeFromBrain, stopIdleBrainOrSay, stoppedWhileStarting } from "./stack-brain.ts";
-import { isStopRequested, logFile, waitUntilReady, writeOtherAgents, type BotStatus, type RunningBot, type StackState } from "./stack-state.ts";
+import type { ChildExit } from "./processes.ts";
+import { describeExit, isStopRequested, logFile, waitUntilReady, writeOtherAgents, type BotStatus, type RunningBot, type StackState } from "./stack-state.ts";
 
 const HEALTH_REQUEST_TIMEOUT_MS = 2_000;
 const BOT_STOP_TIMEOUT_MS = 10_000;
@@ -72,15 +73,11 @@ async function hostIsHealthy(state: StackState, port: number): Promise<boolean> 
   }
 }
 
-function describeExit(exit: { code: number | null; error?: string }): string {
-  return exit.error ?? `code ${exit.code}`;
-}
-
 /**
  * Tells the player when the host of a running bot ends by itself; its own stop is not reported. The bot is ended, its
  * `remove` is written without waiting, and an idle brain stops (a failed stop is said on its own line).
  */
-function reportEndOf(state: StackState, bot: RunningBot, exited: Promise<{ code: number | null; error?: string }>): void {
+function reportEndOf(state: StackState, bot: RunningBot, exited: Promise<ChildExit>): void {
   void exited.then((exit) => {
     if (bot.status !== "running") return;
     setStatus(state, bot, "ended");

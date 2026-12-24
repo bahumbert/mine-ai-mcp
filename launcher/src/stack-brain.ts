@@ -2,8 +2,8 @@
 // out by a line on its stdin, and answers each command by a line on its stdout (`brain/src/roster-protocol.ts`).
 import { parseRosterEvent, rosterCommandLine, type RosterCommand, type RosterEvent } from "../../brain/src/roster-protocol.ts";
 import { appEntry } from "./paths.ts";
-import { isStopRequested, logFile, otherAgentsFile, waitUntilReady, writeOtherAgents, type RunningBot, type StackState } from "./stack-state.ts";
-import type { Child } from "./processes.ts";
+import { describeExit, isStopRequested, logFile, otherAgentsFile, waitUntilReady, writeOtherAgents, type RunningBot, type StackState } from "./stack-state.ts";
+import type { Child, ChildExit } from "./processes.ts";
 
 /** How long a `remove` may wait for its answer before the launcher goes on (the bot is forgotten either way). */
 const BRAIN_REMOVE_TIMEOUT_MS = 10_000;
@@ -65,13 +65,74 @@ function startBrain(state: StackState): BrainProcess {
   });
   const brain: BrainProcess = { child, held, seqs, answers };
   state.brain = brain;
-  void child.exited.then(() => {
-    // An exit nobody asked for: the brain is forgotten and counted for the restart limit; a stop cleared `state.brain` before.
+  void child.exited.then((exit) => {
+    // An exit nobody asked for: the brain is forgotten, then restarted with its running bots. A stop cleared `state.brain` before.
     if (state.brain !== brain) return;
     state.brain = null;
-    state.brainExits.push(state.deps.now());
+    brainCrashed(state, exit);
   });
   return brain;
+}
+
+/** The line the players read when the launcher starts the brain again. */
+const restartLine = (exit: ChildExit): string =>
+  `The brain ended (${describeExit(exit)}); starting it again. The bots pause thinking for a few seconds; what they were asked to do is forgotten.`;
+
+/** A restart that threw leaves nothing queued to give its bots a brain: the error, then each bot without one and what to type. */
+function sayRestartFailed(state: StackState, error: unknown): void {
+  state.deps.say(`The brain did not start again (${(error as Error).message}). See ${brainLog(state)}.`);
+  for (const bot of state.bots.values()) {
+    if (bot.status !== "running" || state.brain?.held.has(bot.id)) continue;
+    state.deps.say(`${bot.username} is not playing. Start it again with: mine-ai bot stop ${bot.id}, then mine-ai bot start ${bot.id}`);
+  }
+}
+
+/**
+ * Counts a brain's unrequested end and, when a bot is running, starts it again with them (queued behind the starts and stops
+ * already waiting). The ends within `restartWindowMs` count toward `restartMax`: past it, each running bot ends with its line.
+ * An end at exactly `restartWindowMs` after an earlier one no longer counts.
+ */
+function brainCrashed(state: StackState, exit: ChildExit): void {
+  const running = [...state.bots.values()].filter((bot) => bot.status === "running");
+  if (running.length === 0 || isStopRequested(state)) return;
+  // Only an end that restarts the brain (or would have) counts: an end with no bot to play is not one of the ends the limit bounds.
+  const at = state.deps.now();
+  const { restartMax, restartWindowMs } = state.manifest.brain;
+  state.brainExits = [...state.brainExits.filter((time) => at - time < restartWindowMs), at];
+  if (state.brainExits.length > restartMax) {
+    const minutes = restartWindowMs / 60_000;
+    for (const bot of running) {
+      bot.status = "ended";
+      state.deps.say(
+        `The brain ended more than ${restartMax} times in ${minutes} min; ${bot.username} is no longer playing. See ${brainLog(state)}. Start it again with: mine-ai bot start ${bot.id}`,
+      );
+    }
+    writeOtherAgents(state);
+    return;
+  }
+  state.deps.say(restartLine(exit));
+  const restart = (): Promise<void> => restartBrain(state);
+  state.botQueue = state.botQueue.then(restart).catch((error: unknown) => sayRestartFailed(state, error));
+}
+
+/**
+ * Takes each running bot the brain does not hold into a new brain, one add after the other. A bot whose add fails ends with
+ * the add's line, unless it was stopped meanwhile. The loop ends at once when the brain it added to has ended, or a stop came.
+ */
+async function restartBrain(state: StackState): Promise<void> {
+  for (const bot of [...state.bots.values()]) {
+    if (isStopRequested(state)) return;
+    if (bot.status !== "running" || state.brain?.held.has(bot.id)) continue;
+    const failure = await addToBrain(state, bot);
+    if (failure === null) continue;
+    if (state.brain === null || isStopRequested(state)) return;
+    if (bot.status !== "running") continue;
+    bot.status = "ended";
+    writeOtherAgents(state);
+    state.deps.say(`${failure} ${bot.username} is no longer playing; start it again with: mine-ai bot start ${bot.id}`);
+    // A brain with no bot left stops, as after any other end of a bot (the fact: the brain stops when no bot is left).
+    await stopIdleBrainOrSay(state);
+  }
 }
 
 /**

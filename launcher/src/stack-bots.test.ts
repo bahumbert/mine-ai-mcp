@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { RosterEvent } from "../../brain/src/roster-protocol.ts";
 import { settingsPath } from "./settings.ts";
-import { json, stackFixture, startedFixture, type StackFixture } from "./stack-test-support.ts";
+import { hostHealth, json, stackFixture, startedFixture, type StackFixture } from "./stack-test-support.ts";
 import { describeStack, startBot, startStack, stopBot, type StackState } from "./stack.ts";
 
 for (const [label, settingsFileExists, expected] of [
@@ -384,6 +384,25 @@ test("a host that ends by itself: its remove is written, the bot is ended and th
   // The start first stops the ended bot: its remove is seq 3, then its add is seq 4.
   assert.deepEqual(fixture.children.brainCommands().at(-1), { cmd: "add", seq: 4, id: "ayla", persona: join(fixture.root, "personas", "ayla.json"), url: "http://127.0.0.1:25575/mcp" });
   assert.equal(fixture.children.spawns.filter((call) => call.name === "brain").length, 1, "the same brain takes it in again");
+});
+
+test("a host that a signal killed is named by the signal, not by an empty exit code", async () => {
+  const fixture = stackFixture((settings) => ({ ...settings, bots: ["ayla"] }));
+  hostHealth(fixture, 25_575);
+  const spawn = fixture.children.spawn.bind(fixture.children);
+  let kill!: () => void;
+  fixture.children.spawn = (name, cmd, args, options) => {
+    const child = spawn(name, cmd, args, options);
+    if (name !== "host-ayla") return child;
+    return { ...child, exited: new Promise((resolve) => (kill = () => resolve({ code: null, signal: "SIGKILL" }))) };
+  };
+  await startStack(fixture.settings, fixture.manifest, fixture.children, fixture.root, fixture.deps);
+  kill();
+  await new Promise<void>((resolve) => void setImmediate(resolve));
+  assert.equal(
+    fixture.said.find((line) => line.startsWith("The host of Ayla ended")),
+    `The host of Ayla ended (signal SIGKILL); Ayla is no longer playing. See ${join(fixture.root, "logs", "host-ayla.log")}. Start it again with: mine-ai bot start ayla`,
+  );
 });
 
 test("the other-agents file holds the bots of the stack before each add reaches the brain", async () => {

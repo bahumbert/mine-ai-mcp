@@ -11,7 +11,7 @@ import type { BrainProcess } from "./stack-brain.ts";
 import type { Manifest } from "./manifest.ts";
 import { freePort } from "./ports.ts";
 import { listProcesses, type ProcessLister } from "./process-list.ts";
-import { killProcess, type Child, type Children, type KillPid } from "./processes.ts";
+import { killProcess, type Child, type ChildExit, type Children, type KillPid } from "./processes.ts";
 import { settingsFileExists, settingsPath, type Settings } from "./settings.ts";
 
 /** The part of `Children` the stack uses; tests supply a scripted one. */
@@ -121,6 +121,9 @@ export interface StackState {
 }
 
 export const logFile = (state: StackState, name: string): string => join(state.root, "logs", `${name}.log`);
+
+/** How a child ended, for a player's line: the spawn's error for one that never started (it has no code and no signal), else its signal or code. */
+export const describeExit = (exit: ChildExit): string => exit.error ?? (exit.signal !== null ? `signal ${exit.signal}` : `code ${exit.code}`);
 
 export function isStopRequested(state: StackState): boolean {
   return state.phase === "stopping" || state.phase === "stopped";

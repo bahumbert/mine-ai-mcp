@@ -2,6 +2,8 @@
 // on a fake clock against a stub roster; the process test runs the real brain once and waits for its event line.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { clockUntil, onClock, type Scope } from "./agent/agent-fixtures.test.ts";
@@ -95,6 +97,7 @@ function rig(clock: FakeClock, scope: Scope, gapMs = 0) {
   const logs: string[] = [];
   const shutdown = new AbortController();
   let stops = 0;
+  const sleeps: { readonly ms: number; readonly at: number }[] = [];
   const served = serveRoster({
     roster,
     input,
@@ -105,7 +108,10 @@ function rig(clock: FakeClock, scope: Scope, gapMs = 0) {
     signal: shutdown.signal,
     log: (line) => { logs.push(line); },
     now: () => clock.now(),
-    sleep: (ms, signal) => clock.sleep(ms, signal),
+    sleep: (ms, signal) => {
+      sleeps.push({ ms, at: clock.now() });
+      return clock.sleep(ms, signal);
+    },
   });
   scope.after(async () => {
     shutdown.abort();
@@ -116,6 +122,8 @@ function rig(clock: FakeClock, scope: Scope, gapMs = 0) {
     slot,
     served,
     logs,
+    /** Every wait the server started, with the clock's reading at its start. */
+    sleeps,
     stops: () => stops,
     events: (): RosterEvent[] => out.map((line) => parseRosterEvent(line)).filter((event): event is RosterEvent => event !== null),
     send: (line: string) => { input.write(`${line}\n`); },
@@ -284,8 +292,32 @@ test("end of input cancels an add still waiting for a slot, and resolves without
   assert.equal(clock.pendingTimers(), 0, "nothing is left on the clock");
 }));
 
-/** A child brain with --roster-stdin and one add of a missing persona queued: `failed` resolves at its add-failed line, `exit` at its exit. */
-function spawnBrain() {
+test("end of input does not wait more than 10000 ms for bots whose stop hangs: every remove is asked, one line says so, and it resolves", onClock(async (clock, scope) => {
+  const r = rig(clock, scope);
+  r.slot.open();
+  r.add(1, "ayla");
+  r.add(2, "brea");
+  await clockUntil(clock, () => r.events().length === 2);
+  // Ayla's remove command and Brea's remove at the end of the input both hang: neither is ever released.
+  r.roster.holdRemove("ayla");
+  r.roster.holdRemove("brea");
+  r.remove(3, "ayla");
+  await clockUntil(clock, () => r.roster.calls.includes("remove ayla"));
+  let resolved = false;
+  void r.served.then(() => { resolved = true; });
+  r.end();
+  await clockUntil(clock, () => r.roster.calls.includes("remove brea"));
+  const boundFrom = r.sleeps.findLast((sleep) => sleep.ms === 10_000)!.at;
+  await clock.advance(boundFrom + 9_999 - clock.now());
+  assert.equal(resolved, false, "the bots get the whole bound to stop");
+  await clock.advance(1);
+  await clock.settle(r.served, 1);
+  assert.deepEqual(r.logs, ["the bots did not stop within 10000 ms: the brain ends anyway"]);
+  assert.equal(clock.pendingTimers(), 0, "nothing is left on the clock");
+}));
+
+/** A child brain with --roster-stdin and one add queued (a missing persona file unless given): `failed` resolves at its add-failed line, `exit` at its exit. */
+function spawnBrain(add: { readonly persona: string; readonly url: string } = { persona: "missing.json", url: "http://127.0.0.1:1/mcp" }) {
   const brain = spawn(process.execPath, ["brain/src/main.ts", "--roster-stdin", "--model-slots", "3"], {
     env: { ...process.env, MINE_AI_LLM_BASE_URL: "http://127.0.0.1:1/v1", MINE_AI_LLM_MODEL: "dummy" },
     stdio: ["pipe", "pipe", "pipe"],
@@ -301,9 +333,43 @@ function spawnBrain() {
   const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
     brain.once("exit", (code, signal) => resolve({ code, signal }));
   });
-  brain.stdin.write(`${rosterCommandLine({ cmd: "add", seq: 1, id: "ayla", persona: "missing.json", url: "http://127.0.0.1:1/mcp" })}\n`);
+  brain.stdin.write(`${rosterCommandLine({ cmd: "add", seq: 1, id: "ayla", ...add })}\n`);
   return { brain, failed, exit, stdout: () => stdout };
 }
+
+// limit: 1.0 s measured alone (1 run); the 15 s bound and the 60 s timeout are wide
+test("--roster-stdin: closing stdin while a bot's host never answers its connect ends the brain with 0", { timeout: 60_000 }, async () => {
+  const BOUND_MS = 15_000;
+  let sawMcpRequest: () => void = () => {};
+  const mcpRequest = new Promise<void>((resolve) => { sawMcpRequest = () => resolve(); });
+  // The stub answers /health and never answers /mcp: the add's connect hangs and holds its socket after the add is cancelled.
+  const stub = createServer((request, response) => {
+    if (request.url === "/health") return void response.end("{}");
+    sawMcpRequest();
+  });
+  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+  const { port } = stub.address() as AddressInfo;
+  // The tracked packaged character: personas/ is private and absent from a public checkout.
+  const child = spawnBrain({ persona: "packaging/personas/ayla.json", url: `http://127.0.0.1:${port}/mcp` });
+  try {
+    // The request can no longer come once the brain has exited or refused the add: each is a failure here, not a hang.
+    await Promise.race([
+      mcpRequest,
+      child.exit.then(() => { throw new Error(`the brain exited before its bot connected; stdout was: ${child.stdout()}`); }),
+      child.failed.then(() => { throw new Error(`the add failed before its bot connected; stdout was: ${child.stdout()}`); }),
+    ]);
+    child.brain.stdin.end();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stillRunning = new Promise<"still running">((resolve) => { timer = setTimeout(() => resolve("still running"), BOUND_MS); });
+    const outcome = await Promise.race([child.exit, stillRunning]);
+    clearTimeout(timer);
+    assert.deepEqual(outcome, { code: 0, signal: null }, `the brain ends when its input closes; stdout was: ${child.stdout()}`);
+  } finally {
+    child.brain.kill("SIGKILL");
+    stub.closeAllConnections();
+    stub.close();
+  }
+});
 
 // limit: 1.0 s measured alone (3 runs: 1.8 s cold, 1.0 s, 0.9 s); the 60 s is a hang detector for the child brain's start, one refused add and its exit
 test("--roster-stdin: an add of a missing persona file writes add-failed, and closing stdin ends the brain with 0", { timeout: 60_000 }, async () => {
