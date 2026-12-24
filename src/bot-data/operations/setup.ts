@@ -60,6 +60,12 @@ export interface RemoveSeenResult {
   readonly regions: SqlBotDataRow[];
 }
 
+export interface SetSeenVillageResult {
+  /** False when the row is not stored, is no longer seen, or is another bot's (nothing is written then). */
+  readonly changed: boolean;
+  readonly regions: SqlBotDataRow[];
+}
+
 /** Every stored region, in id order. */
 export const listRegionsOp = defineBotDataOperation<void, SqlBotDataRow[]>(
   "list-regions",
@@ -115,10 +121,25 @@ export const unprotectRegionOp = defineBotDataOperation<{ readonly regionId: num
 export const removeSeenOp = defineBotDataOperation<{ readonly regionId: number; readonly botId: string | null }, RemoveSeenResult>(
   "remove-seen",
   (database, { regionId, botId }) => {
-    const row = rows(database, "SELECT seen, created_by_bot_id FROM protected_regions WHERE region_id = ?", [regionId])[0];
-    const removed = row !== undefined && Number(row.seen) === 1 && !isPeerRow(row, botId);
+    const removed = isOwnSeenRow(database, regionId, botId);
     if (removed) removeRegionRow(database, regionId);
     return { removed, regions: regionRows(database) };
+  },
+);
+
+/**
+ * Sets or clears the village flag of one seen row (the zone pass's village plot or box), only while it is still seen and
+ * it is not another bot's; a told row keeps its flag. The new list is read in the same operation.
+ */
+export const setSeenVillageOp = defineBotDataOperation<
+  { readonly regionId: number; readonly village: boolean; readonly botId: string | null },
+  SetSeenVillageResult
+>(
+  "set-seen-village",
+  (database, { regionId, village, botId }) => {
+    const changed = isOwnSeenRow(database, regionId, botId);
+    if (changed) database.prepare("UPDATE protected_regions SET village = ? WHERE region_id = ?").run(village ? 1 : 0, regionId);
+    return { changed, regions: regionRows(database) };
   },
 );
 
@@ -138,6 +159,12 @@ export const listReleasedOp = defineBotDataOperation<void, ReleasedSeen[]>(
 /** A row another bot created, as the store's `peer` rule reads it: only when this store has a bot id. */
 function isPeerRow(row: SqlBotDataRow, botId: string | null): boolean {
   return botId !== null && String(row.created_by_bot_id) !== botId;
+}
+
+/** Whether a row is stored, still seen and not another bot's: the only rows the zone pass may change (`removeSeenOp`, `setSeenVillageOp`). */
+function isOwnSeenRow(database: DatabaseSync, regionId: number, botId: string | null): boolean {
+  const row = rows(database, "SELECT seen, created_by_bot_id FROM protected_regions WHERE region_id = ?", [regionId])[0];
+  return row !== undefined && Number(row.seen) === 1 && !isPeerRow(row, botId);
 }
 
 /** Deletes one row; when its land's first plot goes, the land's other rows take the smallest remaining plot as their first. */

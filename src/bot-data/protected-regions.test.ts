@@ -427,6 +427,35 @@ test("unprotect of a seen plain box with no door removes it and records no relea
   assert.deepEqual(await store.released(), []);
 });
 
+test("setSeenVillage flags a seen row as a village row and clears the flag again; the flag survives a reload", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const store = await ProtectedRegionStore.open(data, "Ayla");
+  await store.protectPlot({ ...homePlot, owner: "Tom", seen: true });
+  assert.equal(await store.setSeenVillage(1, true), true);
+  assert.deepEqual(store.list().map((region) => [region.village, region.seen]), [[true, true]]);
+  await store.reload();
+  assert.deepEqual(store.list().map((region) => [region.village, region.seen]), [[true, true]], "after a reload too");
+  assert.equal(await store.setSeenVillage(1, false), true);
+  assert.equal(store.list()[0]?.village, undefined, "no village key once cleared");
+  assert.equal(store.list()[0]?.seen, true);
+});
+
+test("setSeenVillage on a row that is not seen, or another bot's, or unknown, writes nothing", async (t) => {
+  const storage = persistentBotData(t);
+  const aylaData = storage.open("shared-world");
+  const ayla = await ProtectedRegionStore.open(aylaData, "Ayla");
+  await ayla.protectPlot({ ...homePlot, village: true });
+  assert.equal(await ayla.setSeenVillage(1, false), false, "a told row is not changed");
+  assert.equal(ayla.list()[0]?.village, true, "the told row keeps its flag");
+  assert.equal(await ayla.setSeenVillage(99, true), false, "an unknown id");
+  const tom = await ProtectedRegionStore.open(storage.open("shared-world"), "Tom");
+  await tom.protect({ ...farBox(1), owner: "Tom", createdBy: "Tom", seen: false, village: false });
+  markSeen(aylaData, 2);
+  assert.equal(await ayla.setSeenVillage(2, true), false, "a row another bot stored is not flagged here");
+  const reopened = await ProtectedRegionStore.open(storage.open("shared-world"), "Tom");
+  assert.equal(reopened.list().find((region) => region.regionId === 2)?.village, undefined, "Tom's row is unchanged");
+});
+
 /** A seen plain box of Ayla's (`house`), stored by another bot (Tom's zone pass), with its door on its centre block. */
 const seenBoxWithDoor: RegionRequest = { ...house, owner: "Ayla", createdBy: "Tom", seen: true, door: { x: 0, y: 64, z: 0 } };
 

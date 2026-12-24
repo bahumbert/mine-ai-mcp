@@ -379,7 +379,7 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'memories', 'y', 'Bot feet position Y when the memory was saved.'),
   ('main', 'memories', 'z', 'Bot feet position Z when the memory was saved.'),
   ('main', 'memories', 'world_age_ticks', 'Latest server-reported world age in game ticks; null before the first time update. Not personal playtime.'),
-  ('main', 'protected_regions', NULL, 'Boxes of blocks this bot never digs or scaffolds in (its builds, areas it was asked to respect); written by protect_region, removed by unprotect_region.'),
+  ('main', 'protected_regions', NULL, 'Boxes of blocks this bot never digs or scaffolds in (its builds, areas it was asked to respect); written by protect_region (a told or asked one replaces the seen rows of this bot that it overlaps) and by the zone watch (rows flagged seen); removed by unprotect_region, and by the zone watch while a row is still seen.'),
   ('main', 'protected_regions', 'region_id', 'Unique region identifier, the id unprotect_region takes.'),
   ('main', 'protected_regions', 'dimension', 'Dimension the box lies in.'),
   ('main', 'protected_regions', 'min_x', 'Smallest block X inside the box (inclusive).'),

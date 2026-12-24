@@ -4,7 +4,7 @@ import type { PlotKind } from "../world/plots.js";
 import type { BotDataOperation } from "./bot-data-operations.js";
 import { BotDataWorkerLost } from "./bot-data-worker-lost.js";
 import { dataVersionOp } from "./operations/places.js";
-import { listRegionsOp, listReleasedOp, protectPlotOp, protectRegionOp, removeSeenOp, unprotectRegionOp } from "./operations/setup.js";
+import { listRegionsOp, listReleasedOp, protectPlotOp, protectRegionOp, removeSeenOp, setSeenVillageOp, unprotectRegionOp } from "./operations/setup.js";
 import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 
 /** A region is one build, not a claim on the map (territories are Phase 5). */
@@ -219,6 +219,18 @@ export class ProtectedRegionStore {
     const { removed, regions } = await this.#write(removeSeenOp, { regionId, botId: this.#botId });
     this.#regions = this.#parse(regions);
     return removed;
+  }
+
+  /**
+   * Sets (`true`) or clears the village flag of one row the zone pass saw, while it is still seen (`setSeenVillageOp`);
+   * true when it was changed. A row another bot stored is never changed here, as in `removeSeen`.
+   */
+  async setSeenVillage(regionId: number, village: boolean): Promise<boolean> {
+    const held = this.#regions.find((stored) => stored.regionId === regionId);
+    if (held?.peer) return false;
+    const { changed, regions } = await this.#write(setSeenVillageOp, { regionId, village, botId: this.#botId });
+    this.#regions = this.#parse(regions);
+    return changed;
   }
 
   /** The plots and plain boxes the zone pass released (`released_seen`): the pass does not store them again. */

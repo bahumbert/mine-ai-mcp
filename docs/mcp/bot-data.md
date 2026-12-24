@@ -192,7 +192,7 @@ exposes these tables and views:
 | `world.frontier_chunk_biomes` | Table | In the world file: sampled biome frequencies for each chunk column.            |
 | `observed_containers`      | Table | Stores the last observed complete slot layout for opened containers.              |
 | `placed_containers`        | Table | Lists the containers this bot placed itself (the only ones its chest deposit uses). |
-| `protected_regions`        | Table | Boxes this bot never digs or scaffolds in (ADR-012), from `protect_region`.       |
+| `protected_regions`        | Table | Boxes this bot never digs or scaffolds in (ADR-012), from `protect_region` and the zone watch. |
 | `memories`                 | Table | Typed memories an agent saved (kind, subject, version, JSON data, a sentence), from `memory_save`. |
 | `observed_container_slots` | View  | Flattens container contents into individual slot rows with item names and counts. |
 | `observed_container_items` | View  | Aggregates item totals across container locations.                                |
