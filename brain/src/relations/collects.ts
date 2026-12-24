@@ -39,10 +39,14 @@ const lyingOf = (dropped: Dropped, item: string, within = Infinity): number =>
 
 const receivedOf = (trade: Trade): number => trade.received.reduce((sum, r) => sum + r.count, 0);
 
-/** A status that listed every dropped item, kept for a gift said before it is agreed. Monotonic `at`. */
+/** The items the open gifts among `trades` still await. */
+const awaitedItems = (trades: readonly Trade[]): ReadonlySet<string> =>
+  new Set(trades.filter((t) => isOpen(t) && t.give.length === 0).flatMap(owedItems).map((o) => o.item));
+
+/** A status that listed every dropped item, kept for a gift tossed before it is agreed. Monotonic `at`. */
 interface Kept { readonly at: number; readonly dropped: Dropped; readonly inventory: BotSnapshot["inventory"] }
 
-/** A line waits this long for the chat tier at most before its gift's baseline is the oldest list kept. */
+/** How long a list is kept: what appeared within this time before a gift is agreed, and her bag did not lose, is the gift. */
 const KEPT_MS = 60_000;
 /** A read every 500 ms fills `KEPT_MS`; other reads come between. */
 const KEPT_LISTS = 128;
@@ -50,9 +54,14 @@ const KEPT_LISTS = 128;
 /** An older runtime lists no dropped item, and a full list may lack some. */
 const complete = (dropped: BotSnapshot["droppedItems"]): dropped is Dropped => dropped !== undefined && dropped.length < DROPPED_ITEM_LIMIT;
 
-/** Of the hers that lie, after her bag changed by `gained` and the loaded total went from `was.total` to `total`: what stays hers, and what of hers came back. */
+/**
+ * Of the hers that lie, after her bag changed by `gained` and the loaded total went from `was.total` to `total`: what
+ * stays hers, and what of hers came back. A rise is her drop only when the bag lost as much: a larger one is a toss, and
+ * what left the bag beside it was placed or stored.
+ */
 function herShare(was: { readonly total: number; readonly own: number }, total: number, gained: number): { own: number; back: number } {
-  const hers = was.own + Math.min(Math.max(0, -gained), Math.max(0, total - was.total));
+  const rise = total - was.total;
+  const hers = was.own + (rise > 0 && rise <= -gained ? rise : 0);
   const back = Math.max(0, Math.min(gained - Math.max(0, was.total - hers), was.total - total, hers));
   return { own: Math.min(hers - back, total), back };
 }
@@ -68,8 +77,8 @@ function hersAfter(reads: readonly Kept[], item: string): { total: number; own: 
 
 /**
  * The goods of the gifts still to come that lie around her, as the status counts them. Hers, and no gift: what lay loaded
- * when the gift was said, and what appeared as her bag lost it (a drop of hers). Counts only: one stack is not told
- * from another. Memory only.
+ * in the oldest list kept when the gift was agreed (`KEPT_MS` before at most), and what appeared as her bag lost it (a
+ * drop of hers). Counts only: one stack is not told from another. Memory only.
  */
 export class GroundGoods {
   private readonly lying = new Map<string, Lying>();
@@ -85,17 +94,16 @@ export class GroundGoods {
   }
 
   /**
-   * A gift of these is agreed: what lay already when it was said (`saidAt`) is not the gift's. That is read from the
-   * newest list kept from before then, else from the oldest kept, else from `dropped`, the status as the line was read.
+   * A gift of these is agreed: what of them is hers is read over the lists kept, else from `dropped`, the status as the
+   * line was read. An item another gift still awaits (`awaited`) keeps what is noted of it; any other starts anew, as
+   * what was noted for an ended gift is stale.
    */
-  lay(items: readonly ItemCount[], dropped: BotSnapshot["droppedItems"], saidAt?: number): void {
-    const before = saidAt === undefined ? -1 : this.kept.findLastIndex((read) => read.at < saidAt);
-    const since = saidAt === undefined ? [] : this.kept.slice(Math.max(0, before));
+  lay(items: readonly ItemCount[], dropped: BotSnapshot["droppedItems"], awaited: ReadonlySet<string> = new Set()): void {
     for (const { item } of items) {
-      if (this.lying.has(item)) continue;
-      const now = since.at(-1)?.dropped ?? dropped ?? [];
+      if (awaited.has(item) && this.lying.has(item)) continue;
+      const now = this.kept.at(-1)?.dropped ?? dropped ?? [];
       const near = lyingOf(now, item, COLLECT_RADIUS);
-      const hers = since.length === 0 ? { total: lyingOf(now, item), own: lyingOf(now, item) } : hersAfter(since, item);
+      const hers = this.kept.length === 0 ? { total: lyingOf(now, item), own: lyingOf(now, item) } : hersAfter(this.kept, item);
       this.lying.set(item, { near, before: near, ...hers });
     }
   }
@@ -222,6 +230,11 @@ export class CollectFallback {
     this.gifts.set(tradeId, { at: now, wait: GIFT_LOOK_AGAIN_MS, until, tried: 0, had: 0 });
   }
 
+  /** `gift`, one of `trades`, is agreed: what of its goods lies as hers is noted for `ground`. */
+  lay(gift: Trade, trades: readonly Trade[], dropped: BotSnapshot["droppedItems"]): void {
+    this.ground.lay(gift.get, dropped, awaitedItems(trades.filter((t) => t.id !== gift.id)));
+  }
+
   /** A collect runs. */
   receiving(tradeId: string): void { this.taking.set(tradeId, Infinity); }
 
@@ -236,8 +249,7 @@ export class CollectFallback {
 
   /** A tick's ground and bag, gain or none: her own goods picked up again are no part of a gift, and are answered. */
   seeGround(trades: readonly Trade[], previous: BotSnapshot["inventory"], snapshot: BotSnapshot): ItemCount[] {
-    const gifts = trades.filter((t) => isOpen(t) && t.give.length === 0);
-    const again = this.ground.see(new Set(gifts.flatMap(owedItems).map((o) => o.item)), snapshot.droppedItems, previous, snapshot.inventory);
+    const again = this.ground.see(awaitedItems(trades), snapshot.droppedItems, previous, snapshot.inventory);
     this.arrivals.explain(again);
     return again;
   }
@@ -283,29 +295,31 @@ export class CollectFallback {
   /**
    * Picks up what the partner may have dropped, with them near: once when they spoke after agreeing and nothing came in
    * 5 s; a gift when its goods lie near. A trade I give nothing in waits while my own step is out to get an item of it
-   * (`ownStepYields`): a collect of it then, queued behind that step, would pass my own gain for theirs. On a runtime
-   * that lists no dropped items only a gift's first turn cuts a running step (`ownWork`): the later ones wait for it.
+   * (`ownStepYields`): a collect of it then, queued behind that step, would pass my own gain for theirs. While a step of
+   * mine runs (`ownWork`), only a gift's first collect comes at once: goods that keep appearing would cut it at each sight.
+   * Later ones wait for their turn, and on a runtime that lists no dropped items for the step to end.
    */
   start(view: CollectView, now: number, take: (h: Handoff) => void, ownStepYields: ReadonlySet<string> = new Set(), ownWork = false): void {
     for (const id of this.due(view, now)) {
       const trade = view.find(id);
       if (trade === undefined) continue;
       if (trade.give.length === 0 && owedItems(trade).some((owed) => ownStepYields.has(owed.item))) continue;
-      const laterTurn = (this.gifts.get(id)?.wait ?? 0) > GIFT_LOOK_AGAIN_MS && !this.watched(id, now);
-      if (laterTurn && ownWork && !this.ground.listed) continue;
+      const look = this.gifts.get(id);
+      const laterCollect = look !== undefined && look.wait > GIFT_LOOK_AGAIN_MS && !this.watched(id, now);
+      if (laterCollect && ownWork && (!this.ground.listed || now < look.at)) continue;
       if (this.watches.delete(id) && !this.gifts.has(id)) this.collected.add(id);
-      this.lookAgain(trade, now);
+      this.lookAgain(trade, now, ownWork);
       view.pending.set(id, "collect");
       take({ kind: "collect", tradeId: id, items: owedItems(trade) });
     }
   }
 
-  /** A collect of a gift starts now: the next one waits longer, from the start again when something came since the last. */
-  private lookAgain(trade: Trade, now: number): void {
+  /** A collect of a gift starts now: the next one waits longer, from the start again when something came since the last while no step of mine runs. */
+  private lookAgain(trade: Trade, now: number, ownWork: boolean): void {
     const look = this.gifts.get(trade.id);
     if (look === undefined) return;
     const had = receivedOf(trade);
-    const wait = had > look.had ? GIFT_LOOK_AGAIN_MS : look.wait;
+    const wait = had > look.had && !ownWork ? GIFT_LOOK_AGAIN_MS : look.wait;
     const at = now + wait > look.until ? Infinity : now + wait;
     this.gifts.set(trade.id, { at, wait: wait * 2, until: look.until, tried: this.lyingFor(trade), had });
   }
@@ -322,7 +336,7 @@ export class CollectFallback {
   /**
    * Whether a collect of the trade is due: a line's watch ran out, or a gift's turn came. A gift is collected only with
    * goods of it lying near (when the status lists them): at once when more lie there than the last collect found or
-   * something came since, else at its turn, and by no turn past its time.
+   * something came since (`start` holds that back while a step of mine runs), else at its turn, and by no turn past its time.
    */
   private ready(trade: Trade, now: number): boolean {
     const watched = this.watched(trade.id, now);

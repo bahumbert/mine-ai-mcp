@@ -28,7 +28,7 @@ export function others(...names: string[]): OtherAgents {
 
 /** A message the inbox handed out as one line, read now: for tests that call `agent.handle` directly. */
 export function heardOnce(message: Heard["message"]): Heard {
-  return { message, lines: 1, firstAt: monotonicNow(), readAt: monotonicNow(), seq: 0, dropped: 0, lastLine: message.message, heldMs: 0 };
+  return { message, lines: 1, readAt: monotonicNow(), seq: 0, dropped: 0, lastLine: message.message, heldMs: 0 };
 }
 
 /** Who each spoken line went to: a player's name for a whisper, undefined for public chat. */

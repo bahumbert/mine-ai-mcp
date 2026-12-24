@@ -322,6 +322,21 @@ test("the answer to a later ask goes to it, not to the request whose short line 
   assert.deepEqual(kinds(answerHeard(r, "Yes please", "done", t0 + 3_000, scoring)), ["request_refused", "request_helped"]);
 });
 
+test("an agreement goes to the equal line, not to a newer request whose short line the text holds", () => {
+  const long = "Theo, give me 5 bread";
+  const r = saying(saying(fresh(), "5 bread", long, t0, true), "bread", "bread", t0 + 1_000, true);
+  assert.deepEqual(open(answerHeard(r, long, "agreed", t0 + 2_000, scoring)), [["5 bread", true], ["bread", false]]);
+});
+
+// Review a7-last-three W1: code agreed to the burst before my own ask of the burst was noted, on the short line it holds.
+test("the end of an order closes the request code agreed to, not one with the equal line that it never agreed to", () => {
+  const burst = `Yes please. ${lineFor("bread")}`;
+  const marked = answerHeard(saying(fresh(), "bread", lineFor("bread"), t0, true), burst, "agreed", t0 + 1_000, scoring, HELP);
+  const late = saying(marked, "bread again", burst, t0 + 2_000, true);
+  assert.deepEqual(open(late), [["bread", true], ["bread again", false]]);
+  for (const end of ["done", "dropped"] as const) assert.deepEqual(open(answerHeard(late, burst, end, t0 + 3_000, scoring)), [["bread again", false]], end);
+});
+
 test("a request an agreement opened quotes the doer's words, scores once when done, and closes with no score when dropped", () => {
   assert.deepEqual(requestLines(agreedUnmarked(fresh()), "Theo", t0 + 2 * MIN), [`1. You asked Theo (${JSON.stringify(HELP)}) 1 min ago; they agreed.`]);
   const done = answerHeard(agreedUnmarked(fresh()), lineFor("bread"), "done", t0 + 2 * MIN, scoring);

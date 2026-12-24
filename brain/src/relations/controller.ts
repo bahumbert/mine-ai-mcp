@@ -192,10 +192,10 @@ export class TradeController implements BoardPeer {
         // Before the record: saving an agreed trade takes its id off the board.
         if (offer !== undefined) this.deps.board?.accept(offer.id, this.deps.self);
         await this.record(agreed, "agreed");
-        // A player's gift is one from now, before the next tick reads the bag; what lay there as the line was said is not it.
+        // A player's gift is one from now, before the next tick reads the bag; what lay there long before is not it.
         if (this.playersGift(agreed)) {
           this.expectGift(agreed);
-          this.ledgers.collects.ground.lay(agreed.get, snapshot.droppedItems, seen?.saidAt);
+          this.ledgers.collects.lay(agreed, this.deps.book.trades(), snapshot.droppedItems);
         }
         await startAgreed(this.host, agreed, speaker, at, this.carriedNow(snapshot));
         await this.capGifts(speaker, now);

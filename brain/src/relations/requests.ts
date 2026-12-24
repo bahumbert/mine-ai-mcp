@@ -100,16 +100,18 @@ export function answerRequest(r: Relation, n: number, answer: RequestAnswer, now
 
 /**
  * The 1-based number of the open request the heard text answers, 0 when none: only the one made in that very line. Those
- * whose line is `heard`, else those whose line lies in it (a burst joins lines), else those of whose line `heard` is one
- * of the two chat lines a long say is cut into. Of several, the newest still to be answered: for "agreed" one code has
- * not agreed to, for the end of an order one it has, so a line asked twice leaves no agreed request behind.
+ * whose line is `heard` (for the end of an order, only when code agreed to one of them), else those whose line lies in it
+ * (a burst joins lines), else those of whose line `heard` is one of the two chat lines a long say is cut into. Of
+ * several, the newest still to be answered: for "agreed" one code has not agreed to, for the end of an order one it has,
+ * so a line asked twice leaves no agreed request behind.
  */
 function requestSaidIn(r: Relation, heard: string, answer: RequestAnswer): number {
   const text = oneSpaced(heard);
   if (text === "") return 0;
   const asked = r.requests.flatMap((q, i) => (q.line === undefined ? [] : [{ n: i + 1, line: q.line, byCode: q.byCode === true }]));
   const equal = asked.filter((q) => q.line === text);
-  const within = equal.length > 0 ? equal : asked.filter((q) => text.includes(q.line));
+  // The end of an order goes first to what code agreed to: else that one stays "they agreed" for good.
+  const within = equal.some((q) => q.byCode || answer === "agreed" || answer === "refused") ? equal : asked.filter((q) => text.includes(q.line));
   const matched = within.length > 0 ? within : asked.filter((q) => cutChatLines(q.line).includes(text));
   const agreedByCode = answer !== "agreed";
   return (matched.findLast((q) => q.byCode === agreedByCode) ?? matched.at(-1))?.n ?? 0;

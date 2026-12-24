@@ -1,11 +1,10 @@
-// When a gift a player hands over interrupts her, and what may pay it (plan 2026-12-23-relation-score-range-a7 Task 35).
+// When a gift a player hands over interrupts her, and what may pay it (plan 2026-12-23-relation-score-range-a7 Tasks 35, 37).
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import type { ForegroundTool } from "../runtime-types.ts";
-import { testPersona } from "../testing.ts";
 import { answersTo, clockUntil, onClock, say, type Scope } from "./agent-fixtures.test.ts";
 import { ACCEPT, MIN, moodyAgent, PREFS, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
@@ -17,12 +16,11 @@ const gift = (item: string, count: number) => ({ ...ACCEPT, say: "Thanks.", rout
 const order = (request: string) => ({ say: "On it.", route: "act", request, work: "none" });
 
 /** Ayla with Theo two blocks away and nothing on the ground until `toss`: a pick-up then fails as the game answers. */
-function scene(t: Scope, o: { readonly goal?: string; readonly board?: TradeBoard; readonly burstMs?: number } = {}) {
+function scene(t: Scope, o: { readonly goal?: string; readonly board?: TradeBoard } = {}) {
   const runtime = tradingRuntime();
   runtime.simulateInventory = true;
   runtime.failures.pick_up_items = NOTHING_LIES;
-  const settings = o.burstMs === undefined ? {} : { settings: { ...testPersona().settings, chatBurstMs: o.burstMs } };
-  const built = moodyAgent(t, runtime, 0, 0, { preferences: PREFS, ...(o.goal !== undefined && { goal: o.goal }), ...settings }, { pollMs: POLL, ...(o.board !== undefined && { tradeBoard: o.board }) });
+  const built = moodyAgent(t, runtime, 0, 0, { preferences: PREFS, ...(o.goal !== undefined && { goal: o.goal }) }, { pollMs: POLL, ...(o.board !== undefined && { tradeBoard: o.board }) });
   const toss = (item: string, count: number, distance = 1) => { delete runtime.failures.pick_up_items; runtime.groundItems.push({ item, count, distance }); };
   const calls = (tool: ForegroundTool) => runtime.submitted.filter((call) => call.tool === tool).length;
   const relations = () => (built.agent as unknown as { relations: AgentRelations }).relations;
@@ -99,54 +97,131 @@ test("goods tossed while she is still answering the line are the gift", onClock(
   assert.deepEqual([s.scores(), s.calls("pick_up_items")], [[["gift_received", 12]], 1]);
 }));
 
-/** Theo's line reaches the inbox, where it waits 5 s; the model's answer is held until `release`. */
-function saidAndHeld(s: ReturnType<typeof scene>, item: string, count: number) {
+test("what she drops while she answers the line is not the gift", onClock(async (clock, t) => {
+  const s = scene(t);
+  s.runtime.snapshot = { ...s.runtime.snapshot, inventory: [{ name: "cobblestone", count: 10 }] };
+  await clock.advance(20_000);
   const release = s.chat.hold();
-  s.chat.reply(gift(item, count));
-  s.runtime.inbox.push(say("Theo", `Ayla, a gift for you: ${count} ${item}`));
-  return release;
-}
-
-test("goods tossed while the line still waits to be read are the gift", onClock(async (clock, t) => {
-  const s = scene(t, { burstMs: 5_000 });
-  await clock.advance(20_000);
-  const release = saidAndHeld(s, "cobblestone", 64);
-  await clock.advance(1_000);
-  s.toss("cobblestone", 64);
-  await clock.advance(10_000);
+  s.chat.reply(gift("cobblestone", 64));
+  const heard = s.agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
+  await clock.advance(2_000);
+  s.runtime.snapshot = { ...s.runtime.snapshot, inventory: [] };
+  s.toss("cobblestone", 10);
+  await clock.advance(2_000);
   release();
-  await clockUntil(clock, () => s.trades()[0]?.state === "done", 30_000);
-  assert.deepEqual([s.scores(), s.calls("pick_up_items")], [[["gift_received", 12]], 1]);
-}));
-
-test("her own stack lying before the line is not the gift", onClock(async (clock, t) => {
-  const s = scene(t, { burstMs: 5_000 });
-  s.toss("cobblestone", 64);
-  await clock.advance(20_000);
-  const release = saidAndHeld(s, "cobblestone", 64);
-  await clock.advance(10_000);
-  release();
+  await clock.settle(heard, 30_000);
   await clock.advance(MIN);
   assert.deepEqual([s.trades().length, s.calls("pick_up_items")], [1, 0]);
 }));
 
-for (const [when, after, answered] of [["while the line waits", 1_000, 10_000], ["just before the line is read", 4_800, 5_500], ["while she answers it", 8_000, 10_000]] as const) {
-  test(`what she drops ${when} is not the gift`, onClock(async (clock, t) => {
-    const s = scene(t, { burstMs: 5_000 });
-    s.runtime.snapshot = { ...s.runtime.snapshot, inventory: [{ name: "cobblestone", count: 10 }] };
+for (const [toss, another] of [[12_000, false], [2_000, true]] as const) {
+  test(`goods tossed ${toss / 1000} s before the line are the gift${another ? ", another gift open" : ""}`, onClock(async (clock, t) => {
+    const s = scene(t);
+    if (another) await agree(clock, s, "dirt", 64);
     await clock.advance(20_000);
-    const release = saidAndHeld(s, "cobblestone", 64);
-    await clock.advance(after);
-    s.runtime.snapshot = { ...s.runtime.snapshot, inventory: [] };
-    s.toss("cobblestone", 10);
-    await clock.advance(answered - after);
-    release();
+    s.toss("cobblestone", 64);
+    await clock.advance(toss);
+    await agree(clock, s, "cobblestone", 64);
     await clock.advance(MIN);
-    assert.deepEqual([s.trades().length, s.calls("pick_up_items")], [1, 0]);
+    assert.deepEqual([s.calls("pick_up_items"), s.scores()], [1, [["gift_received", 12]]]);
   }));
 }
 
-test("goods out of reach are tried a bounded number of times, and a further toss at once",onClock(async (clock, t) => {
+for (const own of [false, true]) {
+  test(`an earlier gift of the item leaves no baseline behind: ${own ? "her stack dropped since is not the next gift" : "the next gift is picked up although goods lay there then"}`, onClock(async (clock, t) => {
+    const s = scene(t);
+    if (!own) s.toss("cobblestone", 64);
+    await clock.advance(61_000);
+    await agree(clock, s, "cobblestone", 32);
+    await clock.advance(20 * MIN);
+    s.runtime.groundItems = [];
+    if (own) s.toss("cobblestone", 64); // dropped by her, with no gift open
+    await clock.advance(10 * MIN);
+    const release = s.chat.hold();
+    s.chat.reply(gift("cobblestone", 64));
+    const heard = s.agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
+    await clock.advance(2_000);
+    if (!own) s.toss("cobblestone", 64); // tossed while she answers: no tick has looked at the ground since the line
+    release();
+    await clock.settle(heard, 30_000);
+    await clock.advance(MIN);
+    assert.deepEqual([s.calls("pick_up_items"), s.scores()], own ? [0, []] : [1, [["gift_received", 12]]]);
+  }));
+}
+
+test("10 blocks she places in the reading of the toss are not taken off the gift", onClock(async (clock, t) => {
+  const s = scene(t);
+  s.runtime.snapshot = { ...s.runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  await agree(clock, s, "cobblestone", 64);
+  s.runtime.addItem("cobblestone", -10);
+  s.toss("cobblestone", 64);
+  await clock.advance(MIN);
+  assert.deepEqual([s.received(), s.scores()], [[{ item: "cobblestone", count: 64 }], [["gift_received", 12]]]);
+}));
+
+test("a block placed each second since before the line is not taken off the gift tossed after it", onClock(async (clock, t) => {
+  const s = scene(t);
+  s.runtime.snapshot = { ...s.runtime.snapshot, inventory: [{ name: "cobblestone", count: 64 }] };
+  const build = async (seconds: number) => { for (let i = 0; i < seconds; i += 1) { s.runtime.addItem("cobblestone", -1); await clock.advance(1_000); } };
+  await build(12);
+  const release = s.chat.hold();
+  s.chat.reply(gift("cobblestone", 64));
+  const heard = s.agent.handle(say("Theo", "Ayla, a gift for you: 64 cobblestone"));
+  await build(1);
+  s.toss("cobblestone", 64);
+  await build(5);
+  release();
+  await clock.settle(heard, 30_000);
+  await clock.advance(MIN);
+  assert.deepEqual(s.scores(), [["gift_received", 12]]);
+}));
+
+// One block she mined and left lying each 3 s.
+test("goods that keep appearing while she mines cut her step at the first and then only at each turn", onClock(async (clock, t) => {
+  const s = scene(t, { goal: "build yourself a base" });
+  await busyWith(clock, s, COLLECT_LOGS, "collect_block");
+  await agree(clock, s, "cobblestone", 64);
+  delete s.runtime.failures.pick_up_items;
+  for (let i = 0; i < 60; i += 1) {
+    // One heap, as if the game merges them (unverified): sixteen separate drops would fill the list.
+    s.runtime.groundItems = [{ item: "cobblestone", count: (s.runtime.groundItems[0]?.count ?? 0) + 1, distance: 1 }];
+    await clock.advance(3_000);
+  }
+  assert.equal(s.calls("pick_up_items"), 4, "at once, then 15, 30 and 60 s later, and none past startMinutes");
+}));
+
+for (const [by, speaker, reply] of [
+  ["a line of the giver's", "Theo", { say: "Yes.", route: "talk", request: "" }],
+  ["a stop ends her step", "Steve", { say: "Ok.", route: "stop", request: "" }],
+] as const) {
+  test(`goods held back while she mines are picked up before their turn after ${by}`, onClock(async (clock, t) => {
+    const s = scene(t, { goal: "build yourself a base" });
+    await busyWith(clock, s, COLLECT_LOGS, "collect_block");
+    await agree(clock, s, "cobblestone", 64);
+    s.toss("cobblestone", 1);
+    await clock.advance(3_000);
+    s.toss("cobblestone", 63);
+    await clock.advance(3_000);
+    assert.equal(s.calls("pick_up_items"), 1, "only the first came at once");
+    s.chat.reply(reply);
+    s.runtime.inbox.push(say(speaker, "Ayla, stop that")); // read by the poll, as in the game: a line of the giver's starts its watch
+    await clockUntil(clock, () => s.calls("pick_up_items") === 2, 8_000);
+    await clockUntil(clock, () => s.trades()[0]?.state === "done", 30_000);
+  }));
+}
+
+test("goods an open gift awaits stay the gift when a second gift of the item is agreed", onClock(async (clock, t) => {
+  const s = scene(t);
+  await agree(clock, s, "cobblestone", 32);
+  s.runtime.groundItems.push({ item: "cobblestone", count: 32, distance: 1 }); // the pick-up still fails
+  await clock.advance(61_000);
+  await agree(clock, s, "cobblestone", 64);
+  delete s.runtime.failures.pick_up_items;
+  await clock.advance(3 * MIN);
+  assert.equal(s.trades().flatMap((trade) => trade.received).reduce((sum, r) => sum + r.count, 0), 32);
+}));
+
+test("goods out of reach are tried a bounded number of times, and a further toss at once", onClock(async (clock, t) => {
   const s = scene(t);
   await agree(clock, s, "cobblestone", 64);
   s.runtime.groundItems.push({ item: "cobblestone", count: 32 }); // the pick-up still fails
@@ -213,18 +288,20 @@ test("goods she drops herself on an order do not pay a gift; what is tossed afte
   assert.deepEqual([s.received(), s.scores()], [[{ item: "cobblestone", count: 40 }], []]);
 }));
 
-test("goods that lay there before the line are not the gift", onClock(async (clock, t) => {
+test("goods that lay there for over a minute before the line are not the gift", onClock(async (clock, t) => {
   const s = scene(t);
   s.toss("cobblestone", 64);
+  await clock.advance(61_000);
   await agree(clock, s, "cobblestone", 64);
   await clock.advance(MIN);
   assert.deepEqual([s.calls("pick_up_items"), s.received()], [0, []]);
 }));
 
 for (const [when, lay, then] of [["near, walked away from and back to", 1, [9, 2]], ["beyond the radius, walked up to", 8, [3]]] as const) {
-  test(`goods that lay there before the line, ${when}, are still not the gift`, onClock(async (clock, t) => {
+  test(`goods that lay there for over a minute before the line, ${when}, are still not the gift`, onClock(async (clock, t) => {
     const s = scene(t);
     s.toss("cobblestone", 64, lay);
+    await clock.advance(61_000);
     await agree(clock, s, "cobblestone", 64);
     for (const distance of then) {
       s.runtime.groundItems = [{ item: "cobblestone", count: 64, distance }];

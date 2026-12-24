@@ -98,6 +98,14 @@ test("an awaited gift is collected at once, then 15, 30 and 60 s after the colle
   }
 });
 
+test("with no step of hers running, a gain starts the waits of an awaited gift over", () => {
+  const { owed, view, fallback, run } = giftLooks();
+  fallback.expect(owed.id, 0, 180_000);
+  assert.deepEqual(run(0, 0), [0]);
+  view.find = () => ({ ...owed, received: [{ item: "iron_ingot", count: 2 }] });
+  assert.deepEqual(run(1_000, 70_000), [15_000, 30_000, 60_000]);
+});
+
 test("a line of the giver's starts a pick-up of their gift each time, during its turns and after them", () => {
   const { owed, fallback, run } = giftLooks();
   fallback.expect(owed.id, 0, 180_000);
@@ -176,24 +184,24 @@ test("a stack of hers lying far off does not come off a gift picked up near", ()
 
 type Read = readonly [at: number, dropped: ReturnType<typeof lying>, carried?: number];
 
-/** Status reads, then a gift said at `saidAt` and agreed: how many of `then`, listed two ticks in a row, may be it. */
-function agreedAfter(reads: readonly Read[], saidAt: number, then = 7) {
+/** Status reads, then a gift agreed: how many of `then`, listed two ticks in a row, may be it. */
+function agreedAfter(reads: readonly Read[], then = 7) {
   const ground = new GroundGoods();
   for (const [at, dropped, carried = 0] of reads) ground.note({ droppedItems: dropped, inventory: bag(carried) }, at);
-  ground.lay([{ item: "iron_ingot", count: 20 }], lying(then), saidAt);
+  ground.lay([{ item: "iron_ingot", count: 20 }], lying(then));
   const carried = bag(reads.at(-1)?.[2] ?? 0);
   ground.see(ITEMS, lying(then), carried, carried);
   ground.see(ITEMS, lying(then), carried, carried);
   return ground.giftLying("iron_ingot");
 }
 
-test("a gift's baseline is the newest list kept from before its line, else the oldest kept, else what lies as it is read", () => {
+test("a gift's baseline is the oldest list kept, else what lies as it is read", () => {
   assert.deepEqual([
-    agreedAfter([[1_000, []], [3_000, lying(7)]], 2_000),
-    agreedAfter([[1_000, lying(7)], [3_000, lying(7)]], 2_000),
-    agreedAfter([[1_000, lying(3)], [1_500, []], [3_000, lying(7)]], 2_000),
-    agreedAfter([[3_000, lying(3)]], 2_000),
-    agreedAfter([], 2_000),
+    agreedAfter([[1_000, []], [3_000, lying(7)]]),
+    agreedAfter([[1_000, lying(7)], [3_000, lying(7)]]),
+    agreedAfter([[1_000, lying(3)], [1_500, []], [3_000, lying(7)]]),
+    agreedAfter([[3_000, lying(3)]]),
+    agreedAfter([]),
   ], [7, 0, 7, 4, 0]);
 });
 
@@ -201,16 +209,16 @@ test("the lists kept are bounded in time and count, and one that may lack some i
   const full = Array.from({ length: 16 }, () => ({ name: "dirt", count: 1, distance: 3 }));
   const many: Read[] = Array.from({ length: 200 }, (_, at) => [at, at === 0 ? lying(7) : []]);
   assert.deepEqual([
-    agreedAfter([[0, []], [70_000, lying(7)]], 1),
-    agreedAfter([[1_000, lying(7)], [2_000, full]], 3_000),
-    agreedAfter(many, 1),
+    agreedAfter([[0, []], [70_000, lying(7)]]),
+    agreedAfter([[1_000, lying(7)], [2_000, full]]),
+    agreedAfter(many),
   ], [0, 0, 7]);
 });
 
 test("her drop and her own pick-up between the baseline and the agreement stay hers", () => {
   assert.deepEqual([
-    agreedAfter([[1_000, [], 3], [3_000, lying(3), 0]], 2_000, 12),
-    agreedAfter([[1_000, lying(5), 0], [3_000, [], 5]], 2_000, 5),
+    agreedAfter([[1_000, [], 3], [3_000, lying(3), 0]], 12),
+    agreedAfter([[1_000, lying(5), 0], [3_000, [], 5]], 5),
   ], [9, 5]);
 });
 
