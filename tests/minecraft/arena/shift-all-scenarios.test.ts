@@ -44,6 +44,10 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   // Passenger-gated hurts use execute on; the lane grammar cannot translate entity relations.
   ["scenarios/boat/hostile-at-sea-seated.yaml", /execute on/u],
   ["scenarios/boat/hostile-near-shore-take-back.yaml", /execute on/u],
+  // The night is set server-wide (time midnight, a zombie that burns in daylight): a server of its own.
+  ["scenarios/navigation/wall-ring-zombie.yaml", /exclusive/u],
+  ["scenarios/navigation/wall-gate-zombie.yaml", /exclusive/u],
+  ["scenarios/navigation/wall-gate-open-zombie.yaml", /exclusive/u],
   // Natural terrain at a fixed place (seeded default world): lanes are flat.
   ["scenarios/collect/cast-obsidian.yaml", /world\.type/u],
   ["scenarios/pathfinder/obsidian-lava-approach.yaml", /world\.type/u],
