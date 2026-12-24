@@ -14,7 +14,7 @@ import { offersOf, RoomSurvey } from "./land/room-survey.ts";
 import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import type { ChatLine, Objective, ObjectiveEnd, WorkInput } from "./mind.ts";
-import { trustedNames } from "./order-consent.ts";
+import { trustedNames, withoutSayHint } from "./order-consent.ts";
 import { journalPreferences, personaSkills } from "./persona.ts";
 import { offersPen } from "./prompt-parts.ts";
 import { bodyAway } from "./runtime-errors.ts";
@@ -35,7 +35,7 @@ import { chatPenLine, takeMessage, type TalkState } from "./agent/chat-routing.t
 import { ConversationLook } from "./agent/conversation-look.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
-import { madeSoFar, madeText, observe } from "./agent/made-so-far.ts";
+import { endTexts, madeSoFar, observe } from "./agent/made-so-far.ts";
 import { AgentNarration } from "./agent/narration.ts";
 import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
@@ -493,9 +493,10 @@ export class Agent {
     // Set aside or stopped while it was thinking: it thinks again once the objective is back on top.
     if (decision === null || this.stack.at(-1) !== work) return;
     work.planned = null;
-    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model");
-    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model");
-    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap");
+    if (decision.say !== undefined && work.situation === null) void this.speak(decision.say, undefined, undefined, work.whisperTo);
+    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model", decision.say !== undefined);
+    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model", decision.say !== undefined);
+    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap", decision.say !== undefined);
     work.taken += 1;
     // The farms known when the step was chosen: a tend is judged from where it began, in the dimension it began in.
     const farmsBefore = [...this.memory.farms];
@@ -539,17 +540,15 @@ export class Agent {
     return stopped ?? (bodyAway(error) ? error : null);
   }
 
-  /** Ends an objective: an order is reported in character; its own objectives are remembered for the goal tier. */
-  private finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void {
+  /** Ends an objective: an order is reported in character, unless its answer's line (`told`) already told it; its own objectives are remembered for the goal tier. */
+  private finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd, told = false): void {
     // An objective no longer on the stack was stopped: a late result of its step or its model call says nothing (BRN-08).
     const index = this.stack.indexOf(work);
     if (index < 0) return;
     this.stack.splice(index, 1);
     const { objective } = work;
     const made = madeSoFar(work, monotonicNow());
-    const recorded = outcome === "failed" && work.doneSteps >= 1 ? "partly" : outcome;
-    const progress = madeText(made, work.doneSteps), reason = recorded === "partly" ? `${JSON.stringify(detail)}; ${progress}` : JSON.stringify(detail);
-    const label = recorded === "partly" ? "partly done" : recorded;
+    const { recorded, progress, reason, label } = endTexts(made, work.doneSteps, outcome, detail);
     this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${reason})`);
     this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome: recorded, ended, detail, made: made === null ? null : { gained: made.gained, used: made.used, doneSteps: made.doneSteps, stepsTaken: made.stepsTaken } });
     this.journalState(null);
@@ -563,7 +562,7 @@ export class Agent {
       this.memory.memorize({ kind: "own_objective", outcome: outcomeLine });
       return;
     }
-    void this.narration.narrate(objective.text, outcome, recorded === "partly" ? `${progress}; then: ${detail}` : detail, work.whisperTo);
+    if (!told) void this.narration.narrate(objective.text, outcome, withoutSayHint(recorded === "partly" ? `${progress}; then: ${detail}` : detail), work.whisperTo);
   }
   /** Sleeps until `ms` pass, something is taken on, or the agent stops. */
   private idle(ms: number): Promise<void> {

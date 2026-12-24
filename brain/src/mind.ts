@@ -18,6 +18,7 @@ import type { Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
 import type { ItemCount } from "./relations/types.ts";
 import type { BotSnapshot, PlayerMessage, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
+import { isStockRefusal } from "./order-consent.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 
@@ -336,8 +337,8 @@ export interface WorkInput {
 }
 
 /**
- * The work tier's answer: the next step, or the objective is over. `say` is one chat line, only on a hit situation's
- * answer (spec 2026-12-23-relation-score-range D5); absent otherwise.
+ * The work tier's answer: the next step, or the objective is over. `say` is one chat line, on a deciding hit situation's
+ * answer (spec 2026-12-23-relation-score-range D5) or on an order's answer after a stock refusal (`replySay`); absent otherwise.
  */
 export type WorkDecision =
   | { readonly kind: "step"; readonly step: Step; readonly thought: string; readonly say?: string }
@@ -350,11 +351,15 @@ export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-repl
 export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /**
- * A hit answer's chat line (spec 2026-12-23-relation-score-range D5): kept only on a deciding hit situation, trimmed, at
- * most 200 characters; undefined when it is not text or is blank.
+ * A work reply's chat line (spec 2026-12-23-relation-score-range D5, a2 Task 8): kept on a deciding hit situation's
+ * answer, or on an order's answer (no situation) when its last step was a stock refusal, so the requester hears why
+ * nothing was given. Trimmed, at most 200 characters; undefined when it is not text or is blank.
  */
-export function hitSay(say: unknown, input: WorkInput): string | undefined {
-  if (input.situation?.info.kind !== "hit" || !input.situation.deciding || typeof say !== "string") return undefined;
+export function replySay(say: unknown, input: WorkInput): string | undefined {
+  const hit = input.situation?.info.kind === "hit" && input.situation.deciding;
+  const last = input.steps.at(-1);
+  const refused = !input.situation && last?.outcome === "failed" && isStockRefusal(last.detail);
+  if (!(hit || refused) || typeof say !== "string") return undefined;
   const line = Array.from(say.trim()).slice(0, 200).join("");
   return line === "" ? undefined : line;
 }

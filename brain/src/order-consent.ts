@@ -10,6 +10,11 @@ import { isFriend, orderShare, takeShare } from "./relations/score.ts";
 
 /** The code a step's failure starts with when an untrusted speaker's order would have it let go of too much. */
 export const NOT_TRUSTED = "[NOT_TRUSTED]";
+/** The words of a give or drop refused for the stock: the requester may not take that much of it (both leads say them). */
+const STOCK_REFUSED = "may not take that much of your stock";
+/** The last sentence of a give or drop refusal: the requester does not hear it, so a "say" in the answer tells them (spec 2026-12-23-relation-score-range-a2 Task 8). */
+const SAY_HINT = (name: string): string => ` ${name} does not see this: a "say" in your next answer tells them`;
+const SAY_HINT_PATTERN = / \S+ does not see this: a "say" in your next answer tells them/u;
 
 /**
  * In the trusted list of a persona built in a test: everybody is trusted, no step is checked. No persona file can set it
@@ -112,8 +117,18 @@ const isStockStep = (step: Step): boolean => step.skill === "give_item" || step.
 /** The lead of a give or drop refused on an untrusted word: the requester may not take that much of the stock. */
 function stockLead(requester: string, rated: number, bot: boolean): string {
   return bot
-    ? `${requester} is another bot of this world and may not take that much of your stock (you rate it ${rated})`
-    : `${requester} may not take that much of your stock (you rate them ${rated})`;
+    ? `${requester} is another bot of this world and ${STOCK_REFUSED} (you rate it ${rated})`
+    : `${requester} ${STOCK_REFUSED} (you rate them ${rated})`;
+}
+
+/** Whether a step's failure detail is a give or drop refused for the stock (a release or house refusal is not). */
+export function isStockRefusal(detail: string): boolean {
+  return detail.startsWith(NOT_TRUSTED) && detail.includes(STOCK_REFUSED);
+}
+
+/** The detail without its "say" hint, for the narration: the hint speaks to the model, the requester hears the narration (our own words only). */
+export function withoutSayHint(detail: string): string {
+  return detail.replace(SAY_HINT_PATTERN, "");
 }
 
 /** What the step would do that an untrusted requester may not have it do, else null (a step that lets nothing go included). */
@@ -175,7 +190,7 @@ function shareRefusal(input: ConsentInput, requester: string, trusted: readonly 
     ...(over.some((kind) => kind.allowed > 0) ? [`${verb} fewer`] : []),
   ];
   const hintText = hints.length > 0 ? ` (${hints.join(", or ")})` : "";
-  return `on their word you may give or drop ${limits} for now${hintText}. What you fetch from the world for this order you may hand over; your stock they can trade for`;
+  return `on their word you may give or drop ${limits} for now${hintText}. What you fetch from the world for this order you may hand over; your stock they can trade for.${SAY_HINT(requester)}`;
 }
 
 /**

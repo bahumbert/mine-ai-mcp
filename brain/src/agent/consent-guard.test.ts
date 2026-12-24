@@ -150,6 +150,82 @@ test("fetch 20, give 20, then give 1 runs", async (t) => {
   assert.match(steps[3]?.detail ?? "", /^\[NOT_TRUSTED\] .*no more oak_log/u, "one went of the 5 of her own: no more");
 });
 
+// A stock refusal is the requester's only news of the order (spec 2026-12-23-relation-score-range-a2 Task 8): a work reply's
+// "say" is spoken once, and the order ends with no narration after it.
+const LINE = "Not for free. A trade?";
+
+test("a refused give ended by give_up with a say: the requester hears the line once, the chat model is asked once, the next work call holds the refusal", async (t) => {
+  const f = ayla(t, carrying(40), strangerRated(0), { obeyRandom: () => 0 });
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 10 logs" });
+  f.action.reply(give(10), { give_up: "no", say: LINE });
+  await f.agent.handle(say("Mia", "Ayla, give me 10 logs"));
+  await until(() => f.runtime.said.includes(LINE) && finished(f.events).length === 1);
+  assert.equal(f.runtime.said.filter((line) => line === LINE).length, 1, "said once");
+  assert.equal(f.chat.requests.length, 1, "the chat model is asked for the order's ack only: no narration");
+  assert.match(JSON.stringify(f.action.requests[1]), /Mia does not see this/u, "the second work request holds the whole refusal");
+});
+
+test("an order ended with no narration after a said line: the next order of the same requester runs", async (t) => {
+  const f = ayla(t, carrying(40), strangerRated(0), { obeyRandom: () => 0 });
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 10 logs" });
+  f.action.reply(give(10), { give_up: "no", say: LINE });
+  await f.agent.handle(say("Mia", "Ayla, give me 10 logs"));
+  await until(() => f.runtime.said.includes(LINE) && finished(f.events).length === 1);
+  await ordered(f, "Mia", "walk over here", { thought: "Walk over.", step: { skill: "go_to", x: 2, y: 64, z: 0 } }, { done: "walked over" });
+  assert.equal(finished(f.events)[1]?.outcome, "done", "the second order ends done");
+  assert.equal(stepEvents(f.events).at(-1)?.outcome, "done", stepEvents(f.events).at(-1)?.detail ?? "");
+  assert.equal(f.runtime.said.filter((line) => line === LINE).length, 1, "the first order's line is still said once");
+});
+
+test("a refused give ended by done with a say: said once, no narration", async (t) => {
+  const f = ayla(t, carrying(40), strangerRated(0), { obeyRandom: () => 0 });
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 10 logs" });
+  f.action.reply(give(10), { done: "no logs given", say: LINE });
+  await f.agent.handle(say("Mia", "Ayla, give me 10 logs"));
+  await until(() => f.runtime.said.includes(LINE) && finished(f.events).length === 1);
+  assert.equal(f.runtime.said.filter((line) => line === LINE).length, 1, "said once");
+  assert.equal(f.chat.requests.length, 1, "no narration of the done");
+  assert.equal(finished(f.events)[0]?.outcome, "done");
+});
+
+test("a say on a step after a refused give is said, and that step runs", async (t) => {
+  const f = ayla(t, carrying(40), strangerRated(0), { obeyRandom: () => 0 });
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 10 logs" }, { say: "There.", route: "talk" });
+  f.action.reply(give(10), { thought: "Walk off.", step: { skill: "go_to", x: 2, y: 64, z: 0 }, say: LINE }, { done: "walked" });
+  await f.agent.handle(say("Mia", "Ayla, give me 10 logs"));
+  await until(() => finished(f.events).length === 1);
+  assert.equal(f.runtime.said.filter((line) => line === LINE).length, 1, "said once");
+  assert.equal(stepEvents(f.events)[1]?.outcome, "done", stepEvents(f.events)[1]?.detail);
+});
+
+test("a say on the step that meets the step cap is said, and no narration follows", async (t) => {
+  const persona = strangerRated(0);
+  const f = ayla(t, carrying(40), { ...persona, settings: { ...persona.settings, maxStepsPerObjective: 1 } }, { obeyRandom: () => 0 });
+  f.chat.reply({ spoken_to: ["Ayla"], say: "On it.", route: "act", request: "give me 10 logs" });
+  f.action.reply(give(10), { thought: "Walk off.", step: { skill: "go_to", x: 2, y: 64, z: 0 }, say: LINE });
+  await f.agent.handle(say("Mia", "Ayla, give me 10 logs"));
+  await until(() => f.runtime.said.includes(LINE) && finished(f.events).length === 1);
+  assert.equal(finished(f.events)[0]?.outcome, "failed");
+  assert.match(finished(f.events)[0]?.detail ?? "", /still not done after 1 steps/u);
+  assert.equal(f.runtime.said.filter((line) => line === LINE).length, 1, "said once");
+  assert.equal(f.chat.requests.length, 1, "the step-cap end is not narrated again");
+});
+
+test("a say on a first answer is not said", async (t) => {
+  const f = ayla(t, carrying(40), strangerRated(0), { obeyRandom: () => 0 });
+  await ordered(f, "Mia", "give me 10 logs", { thought: "Too soon.", step: give(10).step, say: "Too early." }, { give_up: "no" });
+  assert.equal(f.runtime.said.includes("Too early."), false);
+  assert.equal(stepEvents(f.events)[0]?.outcome, "failed");
+});
+
+test("three refused gives with no say: the narration's request holds no 'does not see this'", async (t) => {
+  const f = ayla(t, carrying(40), strangerRated(0), { obeyRandom: () => 0 });
+  await ordered(f, "Mia", "give me 10 logs", give(10), give(10), give(10));
+  const narration = JSON.stringify(f.chat.requests[1]);
+  assert.match(narration, /failed the same way 3 times/u);
+  assert.doesNotMatch(narration, /does not see this/u, "the narration is the line the requester sees: no hint");
+});
+
 test("a drop to make room during a stranger's collect order runs for the gathered items", async (t) => {
   const f = ayla(t, carrying(0, [{ name: "dirt", count: 8 }]));
   f.runtime.simulateInventory = true;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema, type Step } from "./actions.ts";
 import type { Objective } from "./mind.ts";
-import { consentRefusal, describeTrust, isTrusted, LetGoTally, letGo, NOT_TRUSTED, trustedNames, type ConsentInput } from "./order-consent.ts";
+import { consentRefusal, describeTrust, isStockRefusal, isTrusted, LetGoTally, letGo, NOT_TRUSTED, trustedNames, withoutSayHint, type ConsentInput } from "./order-consent.ts";
 import { personaSchema, type Persona } from "./persona.ts";
 import type { ProtectedArea } from "./runtime-regions.ts";
 import { ENGINE_SETTINGS } from "./engine-settings.ts";
@@ -37,8 +37,21 @@ const area = (regionId: number, owner: string, label: string): ProtectedArea => 
 const untrusted = (name: string, score: number, rest: string): string => `${NOT_TRUSTED} you do not trust ${name} enough for that (you rate them ${score}): ${rest}`;
 /** The refusal's lead for a give or drop: the requester may not take that much of the stock. */
 const stockRefused = (name: string, score: number, rest: string): string => `${NOT_TRUSTED} ${name} may not take that much of your stock (you rate them ${score}): ${rest}`;
-/** The end of a give or drop refusal: what the character fetched may go, whatever the trust. */
-const FETCHED_END = " What you fetch from the world for this order you may hand over; your stock they can trade for";
+/** The end of a give or drop refusal (for Mia): what the character fetched may go, whatever the trust, and the hint that a "say" tells her. */
+const FETCHED_END = ' What you fetch from the world for this order you may hand over; your stock they can trade for. Mia does not see this: a "say" in your next answer tells them';
+/** The same sentence without its hint: what a narration of the refusal says. */
+const FETCHED_END_NO_HINT = " What you fetch from the world for this order you may hand over; your stock they can trade for.";
+
+test("a stock refusal is told as one, and withoutSayHint takes its 'say' hint off, alone or in a loop verdict", () => {
+  const refusal = consentRefusal(input({ score: 0, step: give(10) }));
+  assert.equal(refusal, stockRefused("Mia", 0, `on their word you may give or drop no more oak_log for now (ask Server).${FETCHED_END}`));
+  assert.equal(isStockRefusal(refusal ?? ""), true);
+  assert.equal(withoutSayHint(refusal ?? ""), stockRefused("Mia", 0, `on their word you may give or drop no more oak_log for now (ask Server).${FETCHED_END_NO_HINT}`));
+  assert.equal(withoutSayHint(`failed the same way 3 times: ${refusal}`), `failed the same way 3 times: ${withoutSayHint(refusal ?? "")}`);
+  const release = consentRefusal(input({ score: 0, step: { skill: "release_area", area: 4 }, areas: [area(4, "Kev", "the patch")] }));
+  assert.equal(isStockRefusal(release ?? ""), false, "a release refusal is no stock refusal");
+  assert.equal(withoutSayHint(release ?? ""), release, "a text with no hint is given back as it is");
+});
 
 test("orderShare: nothing below the friend band, a quarter at its start, half at 100", () => {
   const settings = { bands: { enemy: -60, dislike: -20, like: 20, friend: 60 }, take: { atFriend: 0.25, atTop: 0.5 } };

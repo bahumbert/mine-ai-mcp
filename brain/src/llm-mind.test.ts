@@ -237,6 +237,20 @@ test("a hit answer's say counts code points, a null say is no field, and a later
   assert.deepEqual(await mind.next(later, signal), { kind: "step", step: fight, thought: "Later." });
 });
 
+test("a work reply's say is kept on an order only after a stock refusal is the last step (spec 2026-12-23-relation-score-range-a2 Task 8)", async () => {
+  const { action, mind } = scriptedMind();
+  const stockRefusal = `[NOT_TRUSTED] Mia may not take that much of your stock (you rate them 0): on their word you may give or drop no more oak_log for now (ask Server). What you fetch from the world for this order you may hand over; your stock they can trade for. Mia does not see this: a "say" in your next answer tells them`;
+  const releaseRefusal = "[NOT_TRUSTED] you do not trust Mia enough for that (you rate them 0): only Kev or someone you trust may have you release area #4 'the patch'";
+  const refused = (detail: string) => ({ step: "give 10 oak_log", outcome: "failed" as const, detail });
+  const later = { step: "go to 2 64 0", outcome: "done" as const, detail: "at the spot" };
+  const giveUp = { give_up: "No.", say: "Not for free. A trade?" };
+  action.reply(giveUp, giveUp, giveUp, giveUp);
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused(stockRefusal)] }), signal), { kind: "give_up", reason: "No.", say: "Not for free. A trade?" }, "the last step is a stock refusal: kept");
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused("a fall")] }), signal), { kind: "give_up", reason: "No." }, "another failure: not kept");
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused(releaseRefusal)] }), signal), { kind: "give_up", reason: "No." }, "a release refusal: not kept");
+  assert.deepEqual(await mind.next(workInput("give Mia 10 oak_log", { steps: [refused(stockRefusal), later] }), signal), { kind: "give_up", reason: "No." }, "a later step follows the refusal: not kept");
+});
+
 test("a say is read for a hit only: on an ordinary objective the work reply's say is no field of the decision", async () => {
   const { action, mind } = scriptedMind();
   action.reply({ thought: "Logs first.", step: { skill: "collect_block", block: "oak_log", count: 5 }, say: "On it." });
