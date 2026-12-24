@@ -8,6 +8,7 @@ import {
   returnGrant,
   revokeGrants,
   setGrant,
+  spendGrant,
 } from "./operations/chest-grants.js";
 
 const START_MS = Date.UTC(2026, 11, 23, 12, 0, 0);
@@ -101,6 +102,32 @@ test("a grant of a persistent file is still there after the store is closed and 
     (await openGrants(second, "ayla", clock.now())).map((row) => [row.owner, row.itemName, row.remaining]),
     [["theo", "bread", 3]],
   );
+});
+
+test("a reserve answers what each row allowed before it, and a spend takes more off that row, never below zero", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const clock = clockAt();
+  const endsAt = clock.now() + MINUTE_MS;
+  await setGrant(data, "ayla", "theo", "take", [{ itemName: "bread", count: 10 }], endsAt);
+  const remaining = async () => (await openGrants(data, "ayla", clock.now())).map((row) => row.remaining);
+
+  const taken = await reserveGrant(data, "ayla", "theo", "take", [{ itemName: "bread", count: 3 }], clock.now());
+  if (!taken.ok) assert.fail("the reserve of 3 of 10 is refused");
+  assert.deepEqual(taken.allowed, [10]);
+
+  await spendGrant(data, taken.ids[0]!, 5);
+  assert.deepEqual(await remaining(), [2]);
+  await spendGrant(data, taken.ids[0]!, 5);
+  assert.deepEqual(await remaining(), []);
+
+  await setGrant(data, "ayla", "theo", "take", [{ itemName: "bread", count: 4 }], endsAt);
+  await spendGrant(data, taken.ids[0]!, 4);
+  assert.deepEqual(await remaining(), [4], "a replaced row's id changes nothing");
+  const [current] = await openGrants(data, "ayla", clock.now());
+  await revokeGrants(data, "ayla", "theo");
+  await spendGrant(data, current!.grantId, 1);
+  assert.deepEqual(await remaining(), []);
+  await assert.rejects(spendGrant(data, current!.grantId, -1), TypeError);
 });
 
 test("two bots on one file do not share their grants", async (t) => {

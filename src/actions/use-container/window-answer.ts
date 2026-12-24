@@ -1,6 +1,7 @@
-// What a click between two stacks of one item waits for: the server's answer to it, which is the world age moving on 40 ticks.
+// What a click between two stacks of one item waits for (the server's answer to it, the world age moving on 40 ticks), and the inventory resend after a close.
 import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
+import { sleepMs } from "../../utils/wall-timers.js";
 import { waitForServerAnswer } from "../../world/world-age.js";
 
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
@@ -44,6 +45,31 @@ export class ClickAnswerTimeout extends Error {
 export interface ClickWaitTiming {
   now(): number;
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
+}
+
+/** The patched Mineflayer's full window resend, outside its public types (`inventory.js` `syncWindow`). */
+type SyncingBot = Bot & { _syncWindow(window: Bot["inventory"], signal?: AbortSignal): Promise<void> };
+
+/**
+ * Ask the server for the whole player inventory after a container window closed (`bot._syncWindow`, a click with an
+ * impossible state id): false when the resend did not come within `CLICK_WALL_MS`. It takes no action signal: an aborted
+ * attempt still reads what it got.
+ */
+export async function resyncInventory(bot: Bot, timing?: ClickWaitTiming): Promise<boolean> {
+  const expired = new AbortController();
+  const answered = new AbortController();
+  const bound = timing ? timing.sleep(CLICK_WALL_MS, answered.signal) : sleepMs(CLICK_WALL_MS, answered.signal);
+  // The bound's own end by `answered` is not a failure.
+  bound.then(() => expired.abort(), () => {});
+  try {
+    await (bot as SyncingBot)._syncWindow(bot.inventory, expired.signal);
+    return true;
+  } catch (cause) {
+    if (!expired.signal.aborted) throw cause;
+    return false;
+  } finally {
+    answered.abort();
+  }
 }
 
 export interface ClickAnswerWatch {

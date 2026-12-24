@@ -21,9 +21,12 @@ export interface OpenChestGrant {
   readonly expiresAt: string;
 }
 
-/** Items reserved one row each, in the order asked; or the items short, with what each row still allows (0 when none is open). */
+/**
+ * Items reserved one row each, in the order asked, with what each row allowed before the take; or the items short, with
+ * what each row still allows (0 when none is open).
+ */
 export type ChestGrantReserve =
-  | { readonly ok: true; readonly ids: readonly number[] }
+  | { readonly ok: true; readonly ids: readonly number[]; readonly allowed: readonly number[] }
   | { readonly ok: false; readonly left: readonly { readonly itemName: string; readonly remaining: number }[] };
 
 interface SetGrantArgs {
@@ -76,18 +79,26 @@ const reserveGrantOp = defineBotDataOperation<ReserveArgs, ChestGrantReserve>("c
   const find = database.prepare(`SELECT grant_id, remaining FROM chest_grants
     WHERE bot_id = ? AND owner = ? AND operation = ? AND item_name = ? AND expires_at > ?`);
   const left: { itemName: string; remaining: number }[] = [];
-  const held: { id: number; count: number }[] = [];
+  const held: { id: number; count: number; allowed: number }[] = [];
   for (const item of args.items) {
     const row = find.get(args.botId, args.owner, args.operation, item.itemName, args.now) as GrantRow | undefined;
     const remaining = row ? Number(row.remaining) : 0;
     if (!row || remaining < item.count) left.push({ itemName: item.itemName, remaining });
-    else held.push({ id: Number(row.grant_id), count: item.count });
+    else held.push({ id: Number(row.grant_id), count: item.count, allowed: remaining });
   }
   if (left.length > 0) return { ok: false, left };
   const take = database.prepare("UPDATE chest_grants SET remaining = remaining - ? WHERE grant_id = ?");
   for (const { id, count } of held) take.run(count, id);
-  return { ok: true, ids: held.map((hold) => hold.id) };
+  return { ok: true, ids: held.map((hold) => hold.id), allowed: held.map((hold) => hold.allowed) };
 }, { kind: "write" });
+
+/** Take more from a row than its reserve held (the bot got more than it asked), never below zero; a row gone since has no ID left. */
+const spendGrantOp = defineBotDataOperation<{ readonly grantId: number; readonly count: number }, void>(
+  "chest-grant-spend",
+  (database, args) => {
+    database.prepare("UPDATE chest_grants SET remaining = MAX(0, remaining - ?) WHERE grant_id = ?").run(args.count, args.grantId);
+  },
+);
 
 /** Give items back to a row; a row replaced or revoked since has no ID left, so nothing changes. */
 const returnGrantOp = defineBotDataOperation<{ readonly grantId: number; readonly count: number }, void>(
@@ -171,6 +182,12 @@ export async function reserveGrant(
 export async function returnGrant(data: SqlBotData, grantId: number, count: number): Promise<void> {
   if (!Number.isInteger(count) || count < 0) throw new TypeError("a chest grant returns whole items, none negative");
   return data.run(returnGrantOp, { grantId, count });
+}
+
+/** Take `count` more items off the grant row `grantId` a reserve answered, down to zero at most. */
+export async function spendGrant(data: SqlBotData, grantId: number, count: number): Promise<void> {
+  if (!Number.isInteger(count) || count < 0) throw new TypeError("a chest grant spends whole items, none negative");
+  return data.run(spendGrantOp, { grantId, count });
 }
 
 /** The open grant rows of this bot at `now` (epoch ms). */

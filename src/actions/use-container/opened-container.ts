@@ -5,7 +5,7 @@ import { itemVariantKey, sameItemVariant } from "../../world/item-variant.js";
 import { openWindow } from "../open-window.js";
 import { useContainerOutcomes } from "./contract.js";
 import { transferByVariant } from "./variant-transfer.js";
-import { type ClickWaitTiming, watchClickAnswer } from "./window-answer.js";
+import { ClickAnswerTimeout, type ClickWaitTiming, resyncInventory, watchClickAnswer } from "./window-answer.js";
 
 type ContainerWindow = Awaited<ReturnType<Bot["openContainer"]>>;
 export type ContainerBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
@@ -40,8 +40,21 @@ interface OrganizationSettlement {
 
 export class UseContainerActionError extends Error {}
 
+/** How a window ended, read before anything counts the inventory (`syncAfterClose`). */
+export interface WindowClose {
+  /** The server closed it (the chest broken, a plugin): Mineflayer copies the window's slots to the inventory on its own close only. */
+  readonly closedByServer: boolean;
+  /** The item of the stack on the window's cursor then, which the server gives back to the inventory. */
+  readonly heldAtClose: string | null;
+  /** False when the server's answer is missing: the inventory may not show what the bot got. */
+  readonly synced: boolean;
+}
 
 export class OpenedContainer implements Disposable {
+  private closing: Promise<WindowClose> | null = null;
+  /** A click the server did not answer: nothing more is waited for while the window is open. */
+  private unanswered = false;
+
   /** Bounded by `WINDOW_OPEN_TICKS` server ticks; a cancel by `signal` rejects with the signal's reason, unwrapped. */
   static async open(bot: Bot, block: ContainerBlock, timing?: ClickWaitTiming, signal?: AbortSignal): Promise<OpenedContainer> {
     try {
@@ -67,7 +80,7 @@ export class OpenedContainer implements Disposable {
    * inventory`) with this window's slot numbers, moving her items while this window's stacks never change.
    */
   async clickStack(slot: number, signal?: AbortSignal): Promise<void> {
-    if (this.bot.currentWindow !== this.window) {
+    if (!this.isCurrent()) {
       throw new Error("The container window closed under it: reopen the container and read what it holds before moving more.");
     }
     const landsOnItsKind = this.window.selectedItem !== null && this.window.slots[slot]?.type === this.window.selectedItem.type;
@@ -75,9 +88,38 @@ export class OpenedContainer implements Disposable {
     try {
       await this.bot.clickWindow(slot, 0, 0);
       await answer?.settle(slot, signal);
+    } catch (cause) {
+      this.noteUnanswered(cause);
+      throw cause;
     } finally {
       answer?.stop();
     }
+  }
+
+  /** Whether the window is still the bot's open one; false once the server or the bot closed it. */
+  isCurrent(): boolean {
+    return this.bot.currentWindow === this.window;
+  }
+
+  /**
+   * Make the inventory readable after the window, before anything counts it: a window the server closed, or one with a
+   * stack left in hand (closed here), has its player slots resent by the server. An open window with an empty hand, or
+   * one whose click went unanswered, is left as it is, with no wait. One close is waited for once.
+   */
+  syncAfterClose(): Promise<WindowClose> {
+    if (this.closing !== null) return this.closing;
+    const closedByServer = !this.isCurrent();
+    const heldAtClose = this.window.selectedItem?.name ?? null;
+    if (!closedByServer && (this.unanswered || heldAtClose === null)) {
+      return Promise.resolve({ closedByServer, heldAtClose, synced: !this.unanswered });
+    }
+    if (!closedByServer) this.window.close();
+    this.closing = resyncInventory(this.bot, this.timing).then((synced) => ({ closedByServer, heldAtClose, synced }));
+    return this.closing;
+  }
+
+  private noteUnanswered(cause: unknown): void {
+    if (cause instanceof ClickAnswerTimeout) this.unanswered = true;
   }
 
   get slotCount(): number {
@@ -142,6 +184,7 @@ export class OpenedContainer implements Disposable {
       });
       return { kind: "completed" };
     } catch (cause) {
+      this.noteUnanswered(cause);
       return { kind: "failed", cause, clicked };
     }
   }
@@ -270,7 +313,8 @@ export class OpenedContainer implements Disposable {
   }
 
   [Symbol.dispose](): void {
-    this.window.close();
+    // A window the server closed is not closed again: Mineflayer would lay its stale slots over the inventory.
+    if (this.isCurrent()) this.window.close();
   }
 }
 

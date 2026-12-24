@@ -1,7 +1,7 @@
 // The take grant of one owner's chest for a withdraw: reserved before the clicks, settled after them (spec D3).
 import type { Bot } from "mineflayer";
 import type { ContainerContent, SqlBotData } from "../../bot-data/index.js";
-import { openGrants, reserveGrant, returnGrant } from "../../bot-data/index.js";
+import { openGrants, reserveGrant, returnGrant, spendGrant } from "../../bot-data/index.js";
 import { asVec3 } from "../../utils/index.js";
 import { useContainerOutcomes, type RequestedContainerItem } from "./contract.js";
 
@@ -12,11 +12,32 @@ export interface TakeGrant {
   readonly now: number;
 }
 
-/** What one attempt reserved from a take grant: one row per item, in the order reserved, and the inventory then. */
+/** What one attempt reserved from a take grant: one row per item, in the order reserved, and what each allowed before. */
 export interface TakeReservation {
   readonly items: readonly { readonly itemName: string; readonly count: number }[];
   readonly ids: readonly number[];
-  readonly carriedAtStart: readonly number[];
+  readonly allowed: readonly number[];
+}
+
+/** An item the bot got beyond what its grant let this attempt take; `allowed` 0 for one the grant does not name. */
+export interface OverGrant {
+  readonly itemName: string;
+  readonly taken: number;
+  readonly allowed: number;
+}
+
+/** What one attempt of a granted withdraw left, as `settleTake` reads it. */
+export interface TakeOutcome {
+  /** What the bot's inventory gained of each item, from the attempt's start to its end; empty when unknown. */
+  readonly gains: ReadonlyMap<string, number>;
+  /** Whether the window was closed when the gains were counted: then every gain came from the chest or its close. */
+  readonly afterClose: boolean;
+  /** Whether the server's answers are missing, so the gains may be wrong. */
+  readonly unconfirmed: boolean;
+  readonly before: readonly ContainerContent[];
+  readonly execution: SettledBatch | undefined;
+  readonly after: readonly ContainerContent[] | undefined;
+  readonly aborted: boolean;
 }
 
 /** An item's attempt as settleTake reads it: a failed one says whether it sent a click. */
@@ -106,37 +127,66 @@ export async function reserveTake(
   if (reserving.length === 0) return { reservation: null };
   const reserved = await reserveGrant(take.data, bot.username, take.owner, "take", reserving, take.now);
   if (!reserved.ok) return { refusal: takeRefusal(blockName, position, take.owner, reserved.left) };
-  return {
-    reservation: {
-      items: reserving,
-      ids: reserved.ids,
-      carriedAtStart: reserving.map(({ itemName }) => carriedOf(bot, itemName)),
-    },
-  };
+  return { reservation: { items: reserving, ids: reserved.ids, allowed: reserved.allowed } };
+}
+
+/** How much of `itemName` the chest holds less than at the attempt's opening. */
+function chestLost({ before, after }: TakeOutcome, itemName: string): number {
+  return Math.max(0, itemCount(before, itemName) - itemCount(after ?? before, itemName));
 }
 
 /**
- * Spec D3, settle: the reserved amount less what the chest lost or the inventory gained (the larger of the two) goes
- * back to the same row. Only when every click was answered, the cursor is empty and the attempt was not aborted; any
- * doubt keeps the reservation spent.
+ * How much of an item the attempt took from the owner's chest: all it gained once the window is closed; with the window
+ * open no more than the chest lost, since bread picked up from the floor is not the owner's.
  */
-export async function settleTake(
-  bot: Bot,
-  take: TakeGrant,
-  reservation: TakeReservation,
-  before: readonly ContainerContent[],
-  execution: SettledBatch | undefined,
-  after: readonly ContainerContent[] | undefined,
-  aborted: boolean,
-): Promise<void> {
-  if (execution === undefined || after === undefined || aborted) return;
-  // A failed attempt that sent no click moved nothing, so it gives its share back; one that sent a click keeps it spent.
-  if (execution.items.some(({ attempt }) => attempt.kind === "failed" && attempt.clicked)) return;
-  if (bot.currentWindow?.selectedItem !== null) return;
+function takenOf(outcome: TakeOutcome, itemName: string): number {
+  const gained = outcome.gains.get(itemName) ?? 0;
+  return outcome.afterClose ? gained : Math.min(gained, chestLost(outcome, itemName));
+}
+
+/** The items the attempt took beyond what each row allowed (nothing for an item with no row). */
+function overGrants(reservation: TakeReservation, outcome: TakeOutcome): OverGrant[] {
+  return [...outcome.gains.keys()].flatMap((itemName) => {
+    const row = reservation.items.findIndex((reserved) => reserved.itemName === itemName);
+    const allowed = reservation.allowed[row] ?? 0;
+    const taken = takenOf(outcome, itemName);
+    return taken > allowed ? [{ itemName, taken, allowed }] : [];
+  });
+}
+
+/**
+ * Spend what the bot got beyond the reserve: all of every reserved row when it got more than allowed or the count is
+ * unconfirmed, else each row's take over its reserve.
+ */
+async function spendBeyondReserve(take: TakeGrant, reservation: TakeReservation, outcome: TakeOutcome, usedUp: boolean): Promise<void> {
   for (const [index, { itemName, count }] of reservation.items.entries()) {
-    const chestLost = Math.max(0, itemCount(before, itemName) - itemCount(after, itemName));
-    const inventoryGained = Math.max(0, carriedOf(bot, itemName) - reservation.carriedAtStart[index]!);
-    const back = count - Math.max(chestLost, inventoryGained);
+    const extra = usedUp ? reservation.allowed[index]! : takenOf(outcome, itemName) - count;
+    if (extra > 0) await spendGrant(take.data, reservation.ids[index]!, extra);
+  }
+}
+
+/** Whether nothing casts doubt on the reserve: not aborted, the cursor empty, and no click sent by a failed attempt. */
+function mayReturn(bot: Bot, { execution, after, aborted }: TakeOutcome): boolean {
+  if (execution === undefined || after === undefined || aborted) return false;
+  // A failed attempt that sent no click moved nothing, so it gives its share back; one that sent a click keeps it spent.
+  if (execution.items.some(({ attempt }) => attempt.kind === "failed" && attempt.clicked)) return false;
+  return bot.currentWindow?.selectedItem === null;
+}
+
+/**
+ * Spec D3, settle: the grant first pays what the bot got beyond the reserve (`spendBeyondReserve`); then the reserved
+ * amount less what the chest lost or the inventory gained (the larger of the two) goes back to the same row, only when
+ * every click was answered, the cursor is empty and the attempt was not aborted; any doubt keeps the reservation spent.
+ * Answers the items got beyond their grant.
+ */
+export async function settleTake(bot: Bot, take: TakeGrant, reservation: TakeReservation, outcome: TakeOutcome): Promise<OverGrant[]> {
+  const over = overGrants(reservation, outcome);
+  const usedUp = over.length > 0 || outcome.unconfirmed;
+  await spendBeyondReserve(take, reservation, outcome, usedUp);
+  if (usedUp || !mayReturn(bot, outcome)) return over;
+  for (const [index, { itemName, count }] of reservation.items.entries()) {
+    const back = count - Math.max(chestLost(outcome, itemName), outcome.gains.get(itemName) ?? 0);
     if (back > 0) await returnGrant(take.data, reservation.ids[index]!, back);
   }
+  return over;
 }

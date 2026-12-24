@@ -46,6 +46,7 @@ import { boatFollowsVehicleMove } from "./checks/boat-follows-vehicle-move.ts";
 import { boatGetOffByShift } from "./checks/boat-get-off-by-shift.ts";
 import { bucketPourAndFill } from "./checks/bucket-pour-and-fill.ts";
 import { chestOpenTakeClose } from "./checks/chest-open-take-close.ts";
+import { windowOtherPlayer } from "./checks/window-other-player.ts";
 import { clickWindowHotbarSwap } from "./checks/click-window-hotbar-swap.ts";
 import { clickWindowShiftMove } from "./checks/click-window-shift-move.ts";
 import { furnaceOutputTake } from "./checks/furnace-output-take.ts";
@@ -251,6 +252,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   clickWindowVariantSplit,
   variantTransferClicks,
   chestOpenTakeClose,
+  windowOtherPlayer,
   windowOpenTicks20,
   windowOpenTicks10,
   itemVariantComponents,

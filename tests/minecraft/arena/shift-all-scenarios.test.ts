@@ -95,6 +95,7 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["contract/scenarios/world-age-at-slow-tick.yaml", /exclusive/u],
   // A contract check that joins a second player: the template's tick command puts every other player in spectator.
   ["contract/scenarios/far-player-position.yaml", /exclusive/u],
+  ["contract/scenarios/window-other-player.yaml", /exclusive/u],
   // A second player joins and the bot fights it: natural regeneration is off for the whole server (the check's fixture).
   ["contract/scenarios/player-hits-seen.yaml", /exclusive/u],
   // Its pvp-off sibling sets a server property (pvp), so it gets a server of its own (README "server: properties").

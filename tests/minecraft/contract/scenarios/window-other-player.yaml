@@ -1,0 +1,41 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-window-other-player
+tags:
+  - contract
+  - exclusive
+description: A second player takes from a chest the bot has open (set_slot, a new state id); a click with the old state id is
+  applied and answered by window_items; the chest removed with a stack in hand closes the window and gives the stack back; a
+  click with state id -1 brings the whole player window. Contract check tests/minecraft/contract/checks/window-other-player.ts,
+  also run on the fake bot (bot-contract.test.ts); setup from setupCommands(fixture) (setup-commands.test.ts).
+client:
+  command: bun
+  cwd: ../..
+  args:
+    - client-host.ts
+    - drivers/bot-contract.ts
+    - --without-runtime
+params:
+  check: window-other-player
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 0 -60 0 chest
+  - item replace block 0 -60 0 container.0 with bread 8
+  - item replace block 0 -60 0 container.1 with cobblestone 16
+  - item replace block 0 -60 0 container.2 with torch 3
+# The template's tick command puts every player but Actor in spectator, whose clicks do nothing: the second player acts.
+tick: []
+players:
+  - name: Actor
+    pos:
+      - -2.5
+      - -60
+      - 0.5
+    op: true
+goal:
+  kind: all
+  timeout: 90
+  goals:
+    - kind: completion
+      who: Actor

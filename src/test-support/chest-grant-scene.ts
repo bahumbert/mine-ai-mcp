@@ -7,6 +7,7 @@ import type { SignObservation } from "../bot-data/sign-observations.js";
 import { setSignClaimsProvider } from "../world/claim-provider.js";
 import type { SignClaim } from "../world/sign-claim.js";
 import type { ContainerStack } from "./fake-bot/index.js";
+import { roomClaim } from "./room-claim.js";
 import type { scene } from "./use-container-scene.js";
 
 type SceneData = ReturnType<typeof scene>["data"];
@@ -17,17 +18,12 @@ export const THEO_SIGN: SignObservation = {
 };
 export const SEEN = new Date("2026-12-23T10:00:00.000Z");
 
-/** A structure claim whose room holds CELL, with the given owner line. */
-export const roomOf = (owner: string): SignClaim => ({
-  owner, kind: "structure", pending: false, min: { x: 0, y: 63, z: 0 }, max: { x: 2, y: 66, z: 2 }, door: { x: 0, y: 64, z: -1 },
-});
-
 /** The text of a refusal of Theo's chest at CELL, the owner line `owner`. */
 export const notYours = (owner: string) => `the chest at 1 64 1 is ${JSON.stringify(owner)}'s, not yours: ask them (ask_chest) and wait for their yes`;
 export const errorOf = (result: { readonly status: string; readonly error?: string }) => result.error;
 
 /** The bot's sign memory holds `owner`'s room: the rows are read on the store, so the memory answers before the call. */
-export async function claimsHeldBy(data: SceneData, bot: Bot, owner: string, claim: SignClaim = roomOf(owner)): Promise<void> {
+export async function claimsHeldBy(data: SceneData, bot: Bot, owner: string, claim: SignClaim = roomClaim(owner)): Promise<void> {
   const memory = new SignMemory(data, bot.username);
   memory.record(THEO_SIGN, claim, SEEN);
   await memory.settled();

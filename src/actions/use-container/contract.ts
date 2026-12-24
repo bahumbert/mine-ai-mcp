@@ -2,6 +2,7 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ActionOutput } from "../action.js";
 import { BLOCK_USE_REACH } from "../block-in-sight.js";
+import { SIGN_LINE_MAX } from "../place-sign/contract.js";
 import { registryNameSchema } from "../registry-name.js";
 
 export const USE_CONTAINER = "use_container" as const;
@@ -267,6 +268,33 @@ export const useContainerOutcomes = {
     `[CONTAINER_TRANSFER_FAILED] Could not ${operation}: ${cause instanceof Error ? cause.message : String(cause)}`,
   transferIncomplete: (operation: "deposit" | "withdraw", transferred: number, requested: number) =>
     `[CONTAINER_TRANSFER_INCOMPLETE] Observed ${operation} transfer ${transferred}/${requested}.`,
+  /** `got` lists the items ("64 bread, 3 torch"), or "nothing"; `listsOpening`: the result's contents are those read before the close. */
+  windowClosed: (got: string, listsOpening: boolean) =>
+    `[CONTAINER_WINDOW_CLOSED] the server closed the chest window during the withdraw: you got ${got}. ${
+      listsOpening ? "The contents listed are from when it opened: look" : "Look"
+    } at the chest again before taking more.`,
+  /** `allowed` is what the grant let this attempt take of `item` (0: the grant does not name it). */
+  overGrant: (taken: number, item: string, allowed: number, owner: string, why: string) => {
+    const name = JSON.stringify(owner.slice(0, SIGN_LINE_MAX));
+    const beyond = allowed > 0 ? `more than the ${allowed} ${name} let you take` : `which ${name} did not let you take`;
+    return `[CONTAINER_OVER_GRANT] you got ${taken} ${item}, ${beyond}: ${why}. That grant is used up.`;
+  },
+  overGrantBecause: {
+    serverClosedWithStack: "the window closed while a stack was in your hand, and the server gave it to you",
+    noRoomToPutBack: "the chest had no room to take the rest back, so it went to your inventory when the window closed",
+    inventoryGain: "that is what your inventory gained during the withdraw",
+  },
+  /** No resend of the inventory after a close: the server's, or the bot's own with a stack in hand. */
+  countUnknown: (closedByServer: boolean) =>
+    `[CONTAINER_COUNT_UNCONFIRMED] ${
+      closedByServer
+        ? "the server closed the chest window during the withdraw and did not resend your inventory"
+        : "the chest window was closed with a stack in your hand and the server did not resend your inventory"
+    }: how much you got is unknown. Check what you carry before taking more.`,
+  unansweredClick:
+    "[CONTAINER_COUNT_UNCONFIRMED] the server did not answer the last click, so what you got may differ from these counts: check what you carry before taking more.",
+  /** Added to a later attempt's refusal: what the attempts before it got. */
+  alreadyGot: (got: string) => `Before this stop the withdraw had already got you ${got}.`,
   /** Each item's count; an item that did not move everything carries its own error in brackets. */
   batchIncomplete: (items: readonly ContainerTransferResult[]) =>
     `[CONTAINER_BATCH_INCOMPLETE] Observed item transfers: ${items.map(batchItemText).join(", ")}.`,
