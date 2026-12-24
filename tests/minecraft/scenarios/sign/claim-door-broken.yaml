@@ -33,7 +33,7 @@ params:
   steps:
     - { check: signLines, at: { x: 1, y: -60, z: -1 }, front: [Tom, keep out, "", ""] }
     - { call: navigate, input: { x: 3, y: -60, z: -3 } }
-    - { check: claim, sign: { x: 1, y: -60, z: -1 }, owner: Tom, kind: structure, min: { x: -2, y: -61, z: 0 }, max: { x: 2, y: -57, z: 4 } }
+    - { check: claim, sign: { x: 1, y: -60, z: -1 }, owner: Tom, kind: structure, min: { x: -4, y: -64, z: -4 }, max: { x: 4, y: -50, z: 4 } }
     - { call: collect_block, input: { block_name: oak_door, x: 0, y: -60, z: 0 } }
     # 9 blocks on from the first walk's end: past the watch's 4-block move even from the last scan's spot.
     - { call: navigate, input: { x: 3, y: -60, z: -12 } }

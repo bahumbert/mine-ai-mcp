@@ -17,7 +17,7 @@ export type PlaceSignOutcome = Omit<z.output<typeof placeSignSchema>, "error"> &
  */
 export interface SignClaimFact {
   readonly owner: string;
-  /** `structure`: the room behind the door; `area`: a box around the sign. */
+  /** `structure`: the room behind the door, united with the 9 x 9 home plot on the door; `area`: a box around the sign. */
   readonly kind: "structure" | "area";
   /** Part of the room was unloaded when seen: an area until a later sighting. */
   readonly pending: boolean;

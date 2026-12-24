@@ -33,7 +33,8 @@ function house(): Record<string, FakeCell> {
 }
 
 const SIGN = new Vec3(1, 1, -1);
-const HOUSE_BOX = { min: { x: -2, y: 0, z: 0 }, max: { x: 2, y: 4, z: 4 } };
+/** The house's box: its walls united with the 9 x 9 plot on its door (sign-claim.ts `claimOfSign`). */
+const HOUSE_BOX = { min: { x: -4, y: -3, z: -4 }, max: { x: 4, y: 11, z: 4 } };
 
 interface Watched {
   readonly harness: FakeHarness;

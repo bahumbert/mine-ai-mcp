@@ -1,6 +1,7 @@
 /**
  * The sign watch (spec 2026-11-25-sign-claims D4): a bot passing signs reads them without being asked, remembers each
- * with what it claims (the room behind the door beside it, else an area) and forgets the ones it sees gone. Passive:
+ * with what it claims (the room behind the door beside it with the home plot on that door, else an area) and forgets the
+ * ones it sees gone. Passive:
  * no action, no body; it runs on body ticks (a seated bot too), paced by world age so a slow server is read as often
  * per game time as a fast one, and only when the bot moved or a chunk came in.
  */

@@ -1,7 +1,7 @@
 /**
  * What a sign by a door claims (spec 2026-11-25-sign-claims D2, D3): line 1 names the owner, the door beside the sign
- * leads into the claimed room; a room the fill cannot close (an open window, no roof, too big) gives an area around the
- * sign instead. Position only: no player-name check, a forged name stays a claim.
+ * leads into a room, claimed with the 9 x 9 home plot on the door; a room the fill cannot close (an open window, no
+ * roof, too big) gives an area around the sign instead. Position only: no player-name check, a forged name stays a claim.
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -11,6 +11,7 @@ import { MAX_REGION_SIDE } from "../bot-data/protected-regions.js";
 import { floodRoom, type RoomFill } from "../navigation/index.js";
 import { facingVector, HORIZONTAL_FACINGS, type HorizontalFacing } from "./facing.js";
 import { blockFamilyStates } from "./item-families.js";
+import { plotBox } from "./plots.js";
 
 export interface ClaimSettings {
   /** Half side of the area claimed around a sign whose door leads into no closed room. */
@@ -117,8 +118,8 @@ const plain = (cell: Vec3Like): Vec3Like => ({ x: cell.x, y: cell.y, z: cell.z }
 
 /**
  * The claim of a sign: null unless its known line 1 names an owner and a door stands beside it. The room behind the
- * door, walls, floor and roof included, is a `structure`; else the cube of `radius` around the sign is an `area`,
- * `pending` when an unloaded cell kept the room fill from deciding.
+ * door, walls, floor and roof included, united with the 9 x 9 home plot on the door, is a `structure`; else the cube
+ * of `radius` around the sign is an `area`, `pending` when an unloaded cell kept the room fill from deciding.
  */
 export function claimOfSign(bot: Bot, reading: SignReading, settings: ClaimSettings): SignClaim | null {
   const owner = ownerOf(reading);
@@ -130,9 +131,12 @@ export function claimOfSign(bot: Bot, reading: SignReading, settings: ClaimSetti
   const sides = axis ? [door.plus(axis), door.minus(axis)].map((side) => fillSide(bot, side, door, settings)) : [];
   const room = claimedRoom(sides, sign);
   if (room) {
-    const min = room.min.offset(-1, -1, -1);
-    const max = room.max.offset(1, 1, 1);
-    const box = clampAroundDoor(new Vec3(Math.min(min.x, door.x), Math.min(min.y, door.y), Math.min(min.z, door.z)), new Vec3(Math.max(max.x, door.x), Math.max(max.y, door.y), Math.max(max.z, door.z)), door);
+    const wall = room.min.offset(-1, -1, -1);
+    const roof = room.max.offset(1, 1, 1);
+    const zone = plotBox("home", door, true);
+    const min = new Vec3(Math.min(wall.x, zone.min.x), Math.min(wall.y, zone.min.y), Math.min(wall.z, zone.min.z));
+    const max = new Vec3(Math.max(roof.x, zone.max.x), Math.max(roof.y, zone.max.y), Math.max(roof.z, zone.max.z));
+    const box = clampAroundDoor(min, max, door);
     return { owner, kind: "structure", pending: false, ...box, door: plain(door) };
   }
   const pending = sides.some((side) => side.fill.kind === "unloaded");

@@ -29,7 +29,8 @@ const house = (extra: Record<string, FakeCell> = {}, holes: readonly string[] = 
 const world = (cells: Record<string, FakeCell>) => createFakeBot({ position: new Vec3(10, 1, -10), groundY: 0, cells }).bot;
 const reading = (x: number, y: number, z: number, front: string[] = ["Tom", "keep out", "", ""], known = true): SignReading =>
   ({ position: { x, y, z }, block: "oak_sign", known, front, back: ["", "", "", ""] });
-const houseClaim = { owner: "Tom", kind: "structure", pending: false, min: { x: -2, y: 0, z: 0 }, max: { x: 2, y: 4, z: 4 }, door: { x: 0, y: 1, z: 0 } };
+/** The house's walls and roof, united with the 9 x 9 home plot on its door (x and z door -4..+4, rows door -4..+10). */
+const houseClaim = { owner: "Tom", kind: "structure", pending: false, min: { x: -4, y: -3, z: -4 }, max: { x: 4, y: 11, z: 4 }, door: { x: 0, y: 1, z: 0 } };
 
 test("a sign beside a door claims the room behind it", () => {
   assert.deepEqual(claimOfSign(world(house()), reading(1, 1, -1), settings), houseClaim);
@@ -96,11 +97,11 @@ test("an air window makes an area", () => {
 });
 
 test("a door between two rooms claims the room away from the sign", () => {
-  // A second, smaller room north of the house (x -1..1, y 1..3, z -3..-1 inside... walls x -2..2, z -4..0), the sign inside it.
-  const front = planksBox([-2, 1, -4], [2, 4, 0]);
+  // A second room north of the house (walls x -2..2, z -6..0, the house's north wall the front room's south wall), the sign inside it.
+  const front = planksBox([-2, 1, -6], [2, 4, 0]);
   const bot = world({ ...front, ...house() });
   assert.deepEqual(claimOfSign(bot, reading(1, 1, -1), settings), houseClaim, "the sign stands in the front room: the house behind the door is claimed");
-  assert.deepEqual(claimOfSign(bot, reading(1, 1, 1), settings), { ...houseClaim, min: { x: -2, y: 0, z: -4 }, max: { x: 2, y: 4, z: 0 } }, "the sign inside the house: the front room is claimed");
+  assert.deepEqual(claimOfSign(bot, reading(1, 1, 1), settings), { ...houseClaim, min: { x: -4, y: -3, z: -6 }, max: { x: 4, y: 11, z: 4 } }, "the sign inside the house: the front room is claimed");
 });
 
 test("a chest behind the door still claims the room", () => {
@@ -109,8 +110,8 @@ test("a chest behind the door still claims the room", () => {
 
 test("a room with a cellar is a structure", () => {
   const cellar: Record<string, FakeCell> = { "0,0,2": "air" };
-  for (let x = -1; x <= 1; x++) for (let y = -2; y <= -1; y++) for (let z = 1; z <= 3; z++) cellar[`${x},${y},${z}`] = "air";
-  assert.deepEqual(claimOfSign(world(house(cellar)), reading(1, 1, -1), settings), { ...houseClaim, min: { x: -2, y: -3, z: 0 } });
+  for (let x = -1; x <= 1; x++) for (let y = -5; y <= -1; y++) for (let z = 1; z <= 3; z++) cellar[`${x},${y},${z}`] = "air";
+  assert.deepEqual(claimOfSign(world(house(cellar)), reading(1, 1, -1), settings), { ...houseClaim, min: { x: -4, y: -6, z: -4 } }, "the cellar's floor, one under its lowest air, below the plot's -3");
 });
 
 test("an unloaded cell in the fill gives a pending area", () => {
@@ -128,19 +129,32 @@ test("a sign as far from both rooms claims the smaller one", () => {
   // Two one-block-wide rooms on either side of the door; the sign's cell is in the door's wall plane, open to the east only.
   const rooms = (southEnd: number, northEnd: number) => world({ ...planksBox([-1, 1, 0], [1, 4, southEnd]), ...planksBox([-1, 1, northEnd], [1, 4, 0]), ...door(0, 1, 0), "1,1,0": "air" });
   const claim = (bot: ReturnType<typeof world>) => claimOfSign(bot, reading(1, 1, 0), settings);
-  assert.deepEqual(claim(rooms(4, -3)), { ...houseClaim, min: { x: -1, y: 0, z: -3 }, max: { x: 1, y: 4, z: 0 } }, "the north room, 6 cells, is the smaller");
-  assert.deepEqual(claim(rooms(3, -4)), { ...houseClaim, min: { x: -1, y: 0, z: 0 }, max: { x: 1, y: 4, z: 3 } }, "the south room, 6 cells, is the smaller");
+  assert.deepEqual(claim(rooms(7, -6)), { ...houseClaim, min: { x: -4, y: -3, z: -6 }, max: { x: 4, y: 11, z: 4 } }, "the north room, 15 cells, is the smaller");
+  assert.deepEqual(claim(rooms(6, -7)), { ...houseClaim, min: { x: -4, y: -3, z: -4 }, max: { x: 4, y: 11, z: 6 } }, "the south room, 15 cells, is the smaller");
 });
 
 test("a claim box is cut to 64 blocks a side, the door kept inside", () => {
   // A hall behind the door running along x, the door at x 0; scanSide 64 lets the fill reach either end.
   const hall = (west: number, east: number) => world({ ...planksBox([west, 1, 0], [east, 4, 2]), ...door(0, 1, 0) });
   const wide = { ...settings, scanSide: 64 };
-  const box = (west: number, east: number) => ({ ...houseClaim, min: { x: west, y: 0, z: 0 }, max: { x: east, y: 4, z: 2 } });
+  const box = (west: number, east: number) => ({ ...houseClaim, min: { x: west, y: -3, z: -4 }, max: { x: east, y: 11, z: 4 } });
   assert.deepEqual(claimOfSign(hall(-32, 31), reading(1, 1, -1), wide), box(-32, 31), "64 wide: kept whole");
   assert.deepEqual(claimOfSign(hall(-32, 32), reading(1, 1, -1), wide), box(-31, 32), "65 wide: cut to 64 around the door");
-  assert.deepEqual(claimOfSign(hall(-62, 2), reading(1, 1, -1), wide), box(-61, 2), "the door near the east end: still 64 wide");
-  assert.deepEqual(claimOfSign(hall(-2, 62), reading(1, 1, -1), wide), box(-2, 61), "the door near the west end");
+  assert.deepEqual(claimOfSign(hall(-62, 2), reading(1, 1, -1), wide), box(-59, 4), "the door near the east end: still 64 wide");
+  assert.deepEqual(claimOfSign(hall(-2, 62), reading(1, 1, -1), wide), box(-4, 59), "the door near the west end");
+});
+
+test("a house larger than the plot claims its own box", () => {
+  // Walls x -6..6, z 0..10: the box is wider than the 9 x 9 plot on x and deeper on z.
+  const big = world({ ...planksBox([-6, 1, 0], [6, 4, 10]), ...door(0, 1, 0) });
+  assert.deepEqual(claimOfSign(big, reading(1, 1, -1), settings),
+    { ...houseClaim, min: { x: -6, y: -3, z: -4 }, max: { x: 6, y: 11, z: 10 } });
+});
+
+test("walls to y 13 claim up to y 13", () => {
+  const tall = world({ ...planksBox([-2, 1, 0], [2, 13, 4]), ...door(0, 1, 0) });
+  assert.deepEqual(claimOfSign(tall, reading(1, 1, -1), settings),
+    { ...houseClaim, min: { x: -4, y: -3, z: -4 }, max: { x: 4, y: 13, z: 4 } });
 });
 
 test("a trapdoor beside the sign is no door", () => {
