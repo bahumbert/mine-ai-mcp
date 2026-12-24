@@ -19,19 +19,22 @@ async function advanceUntil(clock: FakeClock, condition: () => boolean, maxMs = 
   }
 }
 
-function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"]) {
+/** `bots`: the names that are bots of this brain (the others are players); `talkRange` 32 is what a server with no chat distance has. */
+function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], { bots = [], talkRange = limits.talkRange, fake }: { readonly bots?: readonly string[]; readonly talkRange?: number; readonly fake?: FakeClock } = {}) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players };
   const { chat, mind } = scriptedMind();
   const spoken: { text: string; shout: boolean }[] = [];
   let now = 1_000_000;
+  /** The controller's time: the fake clock's when the test runs on one. */
+  const time = (): number => fake?.now() ?? now;
   // The wall time is `now + wall.offset`: a test steps the wall clock by moving the offset.
   const wall = { offset: 0 };
   // Free for the opening call; once a talk runs the queue is "full", so its end takes the topic as the gist.
   const budget = new ConversationBudget(2);
   const talks = new ConversationController({
-    self: "Ayla", persona: testPersona(), mind, budget, modelFree: () => talks.current === null, talkRange: 64, localized,
-    random: () => 0, now: () => now, wallNow: () => now + wall.offset, speak: async (text, _to, _whisperTo, shout) => { spoken.push({ text, shout }); }, journal: () => undefined,
+    self: "Ayla", persona: testPersona(), mind, budget, modelFree: () => talks.current === null, talkRange, localized, isAgent: (name) => bots.includes(name),
+    random: () => 0, now: time, wallNow: () => time() + wall.offset, speak: async (text, _to, _whisperTo, shout) => { spoken.push({ text, shout }); }, journal: () => undefined,
     memorize: () => undefined, log: () => undefined, history: () => [],
   });
   const clock: Clock = { now: () => now, sleep: async (ms) => { now += ms; } };
@@ -39,9 +42,9 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"]) 
   const run = (extra: { clock?: Clock; signal?: AbortSignal; openWaitMs?: number; since?: number } = {}) => socialise({
     runtime, signal: extra.signal ?? controller.signal, partner: "Theo", talks,
     context: { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, self: "Ayla" },
-    openFacts: { activity: "idle", lately: [], lastFailed: null }, limits, since: extra.since ?? 0, ...(extra.openWaitMs !== undefined && { openWaitMs: extra.openWaitMs }), ...(extra.clock !== undefined && { clock: extra.clock }),
+    openFacts: { activity: "idle", lately: [], lastFailed: null }, limits: { ...limits, talkRange }, since: extra.since ?? 0, ...(extra.openWaitMs !== undefined && { openWaitMs: extra.openWaitMs }), ...(extra.clock !== undefined && { clock: extra.clock }),
   });
-  return { runtime, chat, talks, spoken, clock, run, controller, budget, wall, now: () => now };
+  return { runtime, chat, talks, spoken, clock, run, controller, budget, wall, now: time };
 }
 
 const theoAt = (x: number) => [{ username: "Theo", position: { x, y: 64, z: 0 } }];
@@ -199,6 +202,134 @@ test("with openWaitMs a cap that stays full fails at the deadline with the reaso
   t.budget.tryTake();
   const result = await fake.settle(t.run({ openWaitMs: 60 }), 60);
   assert.deepEqual(result, { status: "failed", detail: "had nothing to say to Theo (conversation limit)", reason: "no_talk" });
+});
+
+// Wild trade (plan 2026-12-24-wild-trade, Task 3): words carry to a bot at any distance on a server with no chat distance.
+const OUR_BOT = { bots: ["Theo"], talkRange: 32 };
+
+/** `setup` on the shared fake clock, with the agent's own look at the conversation every second of it. */
+function looking(players: FakeRuntime["snapshot"]["players"], options: { readonly bots?: readonly string[]; readonly talkRange?: number } = OUR_BOT, localized = false) {
+  const fake = createFakeClock({ mode: "mocked" });
+  const timers = fake.install();
+  const t = setup(localized, players, { ...options, fake });
+  const stopLooks = fake.every(() => void t.talks.tick(t.runtime.snapshot, t.controller.signal), 1_000);
+  return { ...t, fake, [Symbol.dispose]: () => { stopLooks(); timers[Symbol.dispose](); } };
+}
+
+test("a bot partner at 33, at 90 or out of sight is spoken to from here: no walk, no call wait, no follow, until the talk is over", async () => {
+  for (const players of [theoAt(33), theoAt(90), [{ username: "Theo", position: null }]]) {
+    using t = looking(players);
+    t.chat.reply(OPEN, { gist: "Talked." });
+    const started = t.now();
+    const result = await t.fake.settle(t.run(), 70_000, 500);
+    assert.deepEqual(result, { status: "done", detail: "talked with Theo: Talked." }, JSON.stringify(players));
+    assert.deepEqual(t.spoken, [{ text: OPEN.say, shout: false }]);
+    assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk and no follow");
+    assert.equal(t.talks.current, null, "the talk ended by silence");
+    assert.equal(t.budget.active, 0, "its slot is free");
+    // The silence end is 60 s after the line; the agent's look (1 s) sees it, then the routine's own (1 s).
+    assert.ok(t.now() - started >= 60_000 && t.now() - started <= 63_000, `waited ${t.now() - started} ms`);
+  }
+});
+
+test("a bot partner at 32 is walked to as before", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(false, theoAt(32), OUR_BOT);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN);
+  const running = t.run();
+  await advanceUntil(fake, () => t.talks.current !== null);
+  assert.deepEqual(t.runtime.submitted.map((call) => call.tool).slice(0, 1), ["navigate"]);
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("a bot partner that gets beyond 32 blocks or out of sight mid-talk is not followed: it waits where it stands for the talk's end", async () => {
+  for (const gone of [theoAt(60), [{ username: "Theo", position: null }]]) {
+    const fake = createFakeClock({ mode: "mocked" });
+    using _timers = fake.install();
+    const t = setup(false, theoAt(3), OUR_BOT);
+    t.runtime.durations.navigate = 5;
+    t.chat.reply(OPEN);
+    let settled = false;
+    const running = t.run().finally(() => { settled = true; });
+    await advanceUntil(fake, () => t.talks.current !== null);
+    t.runtime.snapshot = { ...t.runtime.snapshot, players: gone };
+    await fake.advance(2_000, SLICE_MS); // past the routine's next look (1 s)
+    const walks = t.runtime.submitted.length;
+    await fake.advance(20_000, 500); // past the follow's own give-up on a partner it cannot see (8 looks of 750 ms)
+    assert.equal(t.runtime.submitted.length, walks, `no more walking after ${JSON.stringify(gone)}`);
+    assert.equal(settled, false, "the talk is still on, so the routine is too");
+    t.talks.said(true);
+    assert.equal((await fake.settle(running, 12_000, 500)).status, "done");
+  }
+});
+
+test("a player partner is followed wherever they go, as before", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(false, theoAt(3), { talkRange: 32 });
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN);
+  const running = t.run();
+  await advanceUntil(fake, () => t.talks.current !== null);
+  t.runtime.snapshot = { ...t.runtime.snapshot, players: theoAt(60) };
+  await fake.advance(3_000, SLICE_MS);
+  assert.ok(t.runtime.submitted.filter((call) => call.tool === "navigate").length >= 3, "it keeps walking after them");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 12_000, 500)).status, "done");
+});
+
+test("a player at 90, a bot the status no longer lists, or a bot with localized chat is still called and waited for", async () => {
+  for (const [players, options, localized] of [[theoAt(90), { talkRange: 32 }, false], [[], OUR_BOT, false], [theoAt(90), OUR_BOT, true]] as const) {
+    using t = looking(players, options, localized);
+    t.chat.reply(OPEN);
+    assert.deepEqual(await t.fake.settle(t.run(), 70_000, 500), { status: "failed", detail: "Theo did not come", reason: "did_not_come" }, JSON.stringify([players, localized]));
+    assert.equal(t.spoken[0]?.shout, localized);
+  }
+});
+
+test("a far talk that nothing ends is left after the talk's minutes cap, not waited for for ever", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  // No look ends it here: the talk stays on for as long as the routine waits.
+  const t = setup(false, theoAt(90), { ...OUR_BOT, fake });
+  t.chat.reply(OPEN);
+  const started = t.now();
+  assert.equal((await fake.settle(t.run(), 6 * 60_000 + 2_000, 1_000)).status, "done");
+  assert.ok(t.now() - started >= 6 * 60_000, `waited ${t.now() - started} ms`);
+});
+
+test("a far bot partner while in a talk with another: nothing is reported as talked", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(false, [...theoAt(90), { username: "Bruno", position: { x: 3, y: 64, z: 0 } }], { bots: ["Theo", "Bruno"], talkRange: 32 });
+  t.talks.heard("Bruno", "Ayla, hi", ["Ayla"], "chat");
+  assert.deepEqual(await fake.settle(t.run(), 10_000, 1_000), { status: "failed", detail: "had nothing to say to Theo (in a talk with Bruno)", reason: "no_talk" });
+  assert.equal(t.spoken.length, 0);
+});
+
+test("a follow step that throws leaves no watcher behind", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(false, theoAt(10), OUR_BOT);
+  t.chat.reply(OPEN);
+  t.runtime.submit = async () => { throw new Error("body down"); };
+  await assert.rejects(fake.settle(t.run(), 5_000), /body down/u);
+  assert.equal(fake.pendingGlobalTimers(), 0);
+});
+
+test("an order during a far talk stops the routine at once, with no timer left", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(false, theoAt(90), OUR_BOT);
+  t.chat.reply(OPEN);
+  const running = t.run();
+  await advanceUntil(fake, () => t.talks.current !== null);
+  t.controller.abort();
+  assert.deepEqual(await fake.settle(running, 2_000), { status: "stopped" });
+  assert.equal(fake.pendingGlobalTimers(), 0);
 });
 
 // The two clocks (monotonic-clock.ts header): the call's wait is a window (monotonic); `since` is compared with a talk's end (wall).

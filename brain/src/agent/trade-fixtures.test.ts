@@ -6,7 +6,7 @@ import type { Persona, Preferences } from "../persona.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { TradeBoard } from "../relations/board.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
-import { agentFor, others, say, talkOptions } from "./agent-fixtures.test.ts";
+import { agentFor, noChanceTalkSettings, others, say, talkOptions } from "./agent-fixtures.test.ts";
 
 export const MIN = 60_000;
 export const ACCEPT = { spoken_to: ["Ayla"], asks: "", language: "English", say: "Deal.", route: "talk", request: "", trade: { action: "accept", give: [{ item: "bread", count: 5 }], get: [{ item: "iron_ingot", count: 5 }], first: "me" } };
@@ -69,12 +69,12 @@ export async function withAgreedTrade(t: Parameters<typeof agentFor>[0]) {
 
 /** Ayla (bread, Theo 2 blocks away) whose own `get_items` for 3 iron_ingot ends failed: the goal tier is asked again with trading in reach. */
 export async function failedIronObjective(t: Parameters<typeof agentFor>[0], extra: Partial<AgentOptions> = {}, theoX = 30, nearby: FakeRuntime["snapshot"]["players"] = []) {
-  // Theo is out of the opening distance: no chance opening takes the talk before the routine does.
+  // No chance opening takes the talk before the routine does.
   const runtime = tradingRuntime();
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: theoX, y: 64, z: 0 } }, ...nearby] };
   runtime.durations.navigate = 5;
   const events: BrainEvent[] = [];
-  const built = agentFor(t, runtime, { goal: "Forge an iron kit." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Theo"), random: () => 0, ...extra }));
+  const built = agentFor(t, runtime, { goal: "Forge an iron kit.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Theo"), random: () => 0, ...extra }));
   built.planner.reply({ objective: "get 3 iron_ingot" });
   built.action.reply({ step: { skill: "get_items", items: [{ item: "iron_ingot", count: 3 }] } }, { give_up: "no iron anywhere near" });
   return { runtime, events, ...built };
@@ -86,7 +86,7 @@ export function chatFromFarAgent(t: Parameters<typeof agentFor>[0], vexX: number
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: vexX, y: 64, z: 0 } }, { username: "Theo", position: { x: 200, y: 64, z: 0 } }] };
   const events: BrainEvent[] = [];
   const logs: string[] = [];
-  return { runtime, events, logs, ...agentFor(t, runtime, { preferences: PREFS }, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line) })) };
+  return { runtime, events, logs, ...agentFor(t, runtime, { preferences: PREFS, settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), log: (line) => logs.push(line) })) };
 }
 export const ORDER = { spoken_to: ["Ayla"], asks: "", language: "English", say: "On my way.", route: "act", request: "bring 5 iron_ingot to Vex", work: "trading" };
 

@@ -6,7 +6,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { AgentRelations } from "../relations/agent-relations.ts";
 import { newRelation, withSaid } from "../relations/record.ts";
 import { FakeRuntime } from "../testing.ts";
-import { agentFor, clockUntil, heardOnce, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
+import { agentFor, clockUntil, heardOnce, noChanceTalkSettings, onClock, others, say, talkOptions, type Scope } from "./agent-fixtures.test.ts";
 import { chatFromFarAgent, MIN, ORDER, savedRelations, takenObjectives, tradingRuntime } from "./trade-fixtures.test.ts";
 
 test("a line that asks for something opens a request, and the answer to it scores", onClock(async (clock, t) => {
@@ -235,7 +235,7 @@ function heardBreadNeed(t: Scope, theoX: number, talkRange?: number) {
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Theo", position: { x: theoX, y: 64, z: 0 } }] };
   runtime.durations.navigate = 5;
   const events: BrainEvent[] = [];
-  const built = agentFor(t, runtime, { goal: "Forge an iron kit." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Theo"), random: () => 0, ...(talkRange !== undefined && { localizedChat: { range: talkRange } }) }));
+  const built = agentFor(t, runtime, { goal: "Forge an iron kit.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Theo"), random: () => 0, ...(talkRange !== undefined && { localizedChat: { range: talkRange } }) }));
   const relations = (built.agent as unknown as { relations: AgentRelations }).relations;
   relations.book.load([withSaid(newRelation("Theo", Date.now(), 0), [], [{ item: "bread", count: 3 }], Date.now() - MIN)]);
   return { runtime, events, relations, ...built };

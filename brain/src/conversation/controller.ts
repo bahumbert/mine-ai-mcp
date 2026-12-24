@@ -54,6 +54,8 @@ export class ConversationController {
   private startSeq = 0;
   /** Lower-case names whose line the current record kept (what {@link end} closes for them). */
   private spoke = new Set<string>();
+  /** Lower-case names her own opening of the current record spoke to. */
+  private openedTo = new Set<string>();
   /** Partners whose talk this controller ended as a closing one: their next line does not open a record until it was quiet for `silenceSeconds`, unless they noted an opening. */
   private readonly closed = new Map<string, { at: number; startSeq: number }>();
 
@@ -72,6 +74,14 @@ export class ConversationController {
 
   isMember(name: string): boolean {
     return this.record !== null && isMember(this.record, name);
+  }
+
+  /**
+   * Whether words reach `name` at any distance: one of our bots on a server with no chat distance (wild trade, plan
+   * 2026-12-24). A player, and every bot with Localized Chat, is heard within the talk range only.
+   */
+  wordsCarryTo(name: string): boolean {
+    return this.deps.localized !== true && this.deps.isAgent?.(name) === true;
   }
 
   /** The latest talk with `name` (gist, else topic), or null when there was none; `endedAt` is a wall time. */
@@ -133,7 +143,9 @@ export class ConversationController {
     const c = this.record;
     if (c === null) return;
     const now = this.deps.now();
-    for (const member of checkRange(c, this.deps.self, snapshot.position, snapshot.players, this.limits, now)) {
+    // A bot only named by someone's line is not in the talk yet: the range rule holds for it until it speaks.
+    const inTalk = (name: string): boolean => this.wordsCarryTo(name) && (this.spoke.has(name.toLowerCase()) || this.openedTo.has(name.toLowerCase()));
+    for (const member of checkRange(c, this.deps.self, snapshot.position, snapshot.players, this.limits, now, inTalk)) {
       this.deps.log(`conversation: ${member} left (out of range)`);
       this.journal("left", c, { member, why: "out of range" });
     }
@@ -145,11 +157,10 @@ export class ConversationController {
   async maybeOpen(o: OpenFacts & { readonly busy: boolean }, signal: AbortSignal): Promise<boolean> {
     if (this.record !== null || o.busy || !this.deps.modelFree()) return false;
     const now = this.deps.now();
-    const { checkEverySeconds, openingDistance, pairCooldownMinutes, sociability } = this.limits;
+    const { checkEverySeconds, sociability } = this.limits;
     if (this.lastCheckAt !== null && now - this.lastCheckAt < checkEverySeconds * 1_000) return false;
     this.lastCheckAt = now;
-    const near = playersNear(o.snapshot, this.deps.self, openingDistance)
-      .filter((player) => now - (this.cooldownFrom.get(player.username.toLowerCase()) ?? -Infinity) >= pairCooldownMinutes * 60_000);
+    const near = this.openingCandidates(o.snapshot, now);
     if (near.length === 0) return false;
     const draw = this.deps.random();
     this.deps.log(`conversation: chance ${sociability.toFixed(2)} drew ${draw < sociability ? "yes" : "no"}`);
@@ -157,6 +168,19 @@ export class ConversationController {
     if (!this.deps.budget.tryTake()) return false;
     const wallNow = this.deps.wallNow();
     return this.open("chance", near.map((player) => nearby(this.talks, player.username, player.distance, wallNow)), o, false, null, signal);
+  }
+
+  /**
+   * Who a chance opening may speak to, among the players in view whose pair is not resting: those within
+   * `openingDistance`, else the nearest one that words carry to.
+   */
+  private openingCandidates(snapshot: BotSnapshot, now: number): { readonly username: string; readonly distance: number }[] {
+    const { openingDistance, pairCooldownMinutes } = this.limits;
+    const rested = playersNear(snapshot, this.deps.self, Infinity)
+      .filter((player) => now - (this.cooldownFrom.get(player.username.toLowerCase()) ?? -Infinity) >= pairCooldownMinutes * 60_000);
+    const near = rested.filter((player) => player.distance <= openingDistance);
+    if (near.length > 0) return near;
+    return rested.filter((player) => this.wordsCarryTo(player.username)).sort((a, b) => a.distance - b.distance).slice(0, 1);
   }
 
   /** Why the last deliberate opening that returned false was blocked: `model busy`, `conversation limit` or `in a talk with <names>`; null when nothing blocked it. */
@@ -186,8 +210,10 @@ export class ConversationController {
       await this.pauseWithin(Math.min(left, this.deps.openPollMs ?? OPEN_POLL_MS), blocked === "model busy", signal);
     }
     const wallNow = this.deps.wallNow();
-    const calling = partnerPosition === null || manhattan(o.snapshot.position, partnerPosition) > this.limits.talkRange;
-    const near = [nearby(this.talks, partner, calling || partnerPosition === null ? null : manhattan(o.snapshot.position, partnerPosition), wallNow)];
+    const away = partnerPosition === null ? null : manhattan(o.snapshot.position, partnerPosition);
+    // A partner words carry to is spoken to from here, however far: there is nothing to call it over for.
+    const calling = !this.wordsCarryTo(partner) && (away === null || away > this.limits.talkRange);
+    const near = [nearby(this.talks, partner, calling ? null : away, wallNow)];
     return this.open("social", near, o, calling, partner, signal);
   }
 
@@ -221,6 +247,7 @@ export class ConversationController {
     }
     const now = this.deps.now();
     const wallNow = this.deps.wallNow();
+    if (kind === "chance" && !decision.open) this.restFarPairs(near, now);
     // Only the names the line holds hear it as spoken to them (a favour of ADR-017's name rule).
     const to = (partner !== null ? [partner] : addressed(decision.to, o.snapshot, this.deps.self, this.limits.talkRange)).filter((name) => namesWord(decision.say, name));
     this.deps.log(`conversation: opening answer open=${decision.open} to=${to.join(",")} length=${decision.length} say=${JSON.stringify(decision.say)}`);
@@ -236,6 +263,7 @@ export class ConversationController {
       ...(waitUntil !== undefined && { waitUntil }),
     });
     this.begin(c, true);
+    this.openedTo = new Set(to.map((name) => name.toLowerCase()));
     this.deps.budget.noteOpening(this.deps.self, to);
     this.keep(this.deps.self, decision.say, wallNow);
     lineSaid(c, now);
@@ -246,6 +274,16 @@ export class ConversationController {
     if (o.intent !== undefined && partner !== null) this.askedAt.set(partner.toLowerCase(), now);
     this.journal("opened", c, { conversationKind: kind, topic: c.topic, planned: c.planned });
     return true;
+  }
+
+  /**
+   * A "no" about a bot beyond `openingDistance` rests that pair as a talk would: such a bot stays in view for minutes,
+   * and would be asked about again at every check.
+   */
+  private restFarPairs(asked: readonly Nearby[], now: number): void {
+    for (const { username, distance } of asked) {
+      if (distance !== null && distance > this.limits.openingDistance) this.cooldownFrom.set(username.toLowerCase(), now);
+    }
   }
 
   /** A line another character or player said, with the names it holds as words; `near`: a player within talk range (their nameless line joins). */
@@ -386,6 +424,7 @@ export class ConversationController {
     this.touched = new Set(c.members);
     this.startSeq = this.deps.budget.position;
     this.spoke = new Set();
+    this.openedTo = new Set();
   }
 
   /**

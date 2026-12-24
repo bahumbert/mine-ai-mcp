@@ -33,7 +33,7 @@ class Bot {
   readonly judged: (readonly GistPartner[])[] = [];
   readonly controller: ConversationController;
 
-  constructor(readonly name: string, world: World, options: { readonly relations: boolean }) {
+  constructor(readonly name: string, world: World, options: WorldOptions) {
     const { mind: inner } = scriptedMind();
     const mind = Object.assign(Object.create(inner) as typeof inner, {
       openConversation: async (input: OpeningInput): Promise<OpeningDecision> => {
@@ -50,11 +50,17 @@ class Bot {
       now: () => world.clock.now, wallNow: () => world.clock.now,
       speak: async (text, to) => { world.outbox.push({ from: name, to, text }); },
       journal: (event) => this.journal.push(event), memorize: (memory) => this.memories.push(memory), log: (line) => this.logs.push(line),
-      history: () => [], isAgent: (other) => world.isAgent(other),
-      ...(options.relations && { relations: { blocksFor: () => [], openingLines: () => [], asked: () => {}, ended: (partners) => this.judged.push([...partners]) } }),
+      history: () => [], isAgent: (other) => world.isAgent(other), ...(options.localized !== undefined && { localized: options.localized }),
+      ...(options.relations === true && { relations: { blocksFor: () => [], openingLines: () => [], asked: () => {}, ended: (partners) => this.judged.push([...partners]) } }),
     };
     this.controller = new ConversationController(deps);
   }
+}
+
+/** `relations`: each bot judges its talks; `localized`: a server whose chat carries a limited distance (the Localized Chat mod), where a far partner is called. */
+interface WorldOptions {
+  readonly relations?: boolean;
+  readonly localized?: boolean;
 }
 
 /** Bots of one brain sharing one budget and one monotonic clock; `agents` are the names the others count as bots (the rest are players). */
@@ -64,8 +70,8 @@ class World {
   readonly outbox: Outgoing[] = [];
   readonly bots = new Map<string, Bot>();
 
-  constructor(names: readonly string[], private readonly agents: readonly string[] = names, relations = false) {
-    for (const name of names) this.bots.set(name, new Bot(name, this, { relations }));
+  constructor(names: readonly string[], private readonly agents: readonly string[] = names, options: WorldOptions = {}) {
+    for (const name of names) this.bots.set(name, new Bot(name, this, options));
   }
 
   isAgent(name: string): boolean {
@@ -168,8 +174,28 @@ test("a partner that never closes ends at the cap, once", async () => {
   assert.equal(w.openedRows("Theo"), 1);
 });
 
-test("out of range on global chat ends", async () => {
-  const w = new World(["Ayla", "Theo"]);
+test("a far talk between two bots ends by silence: both are free and the next opening goes through", async () => {
+  const w = new World(["Ayla", "Theo", "Cleo"]);
+  const ayla = w.bot("Ayla").controller;
+  const theo = w.bot("Theo").controller;
+  assert.equal(await ayla.maybeOpen(facts([["Theo", 90]]), signal), true, "a chance opening to a bot 90 blocks off");
+  w.deliver(w.outbox.shift()!);
+  w.clock.now += 59_999;
+  await w.tickAll(90);
+  assert.notEqual(ayla.current, null, "kept 90 blocks off past the 20 s range end");
+  assert.notEqual(theo.current, null);
+  w.clock.now += 1;
+  await w.tickAll(90);
+  await w.settle();
+  assert.equal(ayla.current, null);
+  assert.equal(theo.current, null);
+  assert.deepEqual(w.bot("Ayla").journal.map((row) => row.reason ?? row.event), ["opened", "silence"]);
+  assert.equal(w.budget.active, 0);
+  assert.equal(await ayla.openSocial("Cleo", at(10), facts([["Cleo", 10]]), signal), true, "the next opening");
+});
+
+test("out of range on a chat with a distance ends", async () => {
+  const w = new World(["Ayla", "Theo"], undefined, { localized: true });
   assert.equal(await w.bot("Ayla").controller.openSocial("Theo", at(200), facts([["Theo", 200]]), signal), true, "opened by call");
   const { lines } = await w.pump(false, 200);
   await w.settle();
@@ -220,7 +246,8 @@ const ENDS = [
 
 for (const row of ENDS) {
   test(`${row.name}: the partner's next line ${row.closes ? "is refused" : "opens a talk"}`, async () => {
-    const w = new World(["Ayla", "Theo"]);
+    // A call exists only where chat carries a limited distance: there a far partner is called over.
+    const w = new World(["Ayla", "Theo"], undefined, { localized: row.call });
     const ayla = w.bot("Ayla").controller;
     const theo = w.bot("Theo").controller;
     if (row.call) {
@@ -282,7 +309,7 @@ test("the carried ask is heard after the partner's goodbye", async () => {
 });
 
 test("a partner who comes after the call ran out is answered", async () => {
-  const w = new World(["Ayla", "Theo"]);
+  const w = new World(["Ayla", "Theo"], undefined, { localized: true });
   const ayla = w.bot("Ayla").controller;
   const theo = w.bot("Theo").controller;
   assert.equal(await ayla.openSocial("Theo", at(200), facts([["Theo", 200]]), signal), true, "a call");
@@ -336,7 +363,7 @@ test("two open at once, then goodbye: the pump empties with at most 2 opened row
 });
 
 test("one gist and one judgment a side: the goodbye ends each talk once", async () => {
-  const w = new World(["Ayla", "Theo"], undefined, true);
+  const w = new World(["Ayla", "Theo"], undefined, { relations: true });
   await goodbyeTalk(w);
   for (const name of ["Ayla", "Theo"]) {
     const bot = w.bot(name);
@@ -347,7 +374,7 @@ test("one gist and one judgment a side: the goodbye ends each talk once", async 
 });
 
 test("a deliberate call after a goodbye is answered at once", async () => {
-  const w = new World(["Ayla", "Theo"]);
+  const w = new World(["Ayla", "Theo"], undefined, { localized: true });
   const ayla = w.bot("Ayla").controller;
   const theo = w.bot("Theo").controller;
   await goodbyeTalk(w);

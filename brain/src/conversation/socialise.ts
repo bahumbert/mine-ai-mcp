@@ -74,8 +74,50 @@ export function positionOf(snapshot: BotSnapshot, partner: string): Position | n
 }
 
 /**
+ * Whether the partner is spoken to from where the bot stands: words carry to it and it is online, but farther than the
+ * talk range or out of sight.
+ */
+function spokenToFromAfar(talks: ConversationController, snapshot: BotSnapshot, partner: string, talkRange: number): boolean {
+  if (!talks.wordsCarryTo(partner) || !snapshot.players.some((player) => player.username.toLowerCase() === partner.toLowerCase())) return false;
+  const position = positionOf(snapshot, partner);
+  return position === null || manhattan(snapshot.position, position) > talkRange;
+}
+
+/** Resolves once no conversation is on, the signal aborts or the monotonic `deadline` passes. */
+async function untilTalkOver(talks: ConversationController, clock: Clock, signal: AbortSignal, deadline = Infinity): Promise<void> {
+  while (!signal.aborted && talks.current !== null && clock.now() < deadline) await clock.sleep(FOLLOW_POLL_MS, signal);
+}
+
+/** Resolves when following is to end: no conversation is on, the signal aborts, or a partner words carry to got too far to stand with. */
+async function untilFollowEnds({ runtime, talks, partner, limits }: SocialiseDeps, clock: Clock, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted && talks.current !== null) {
+    // A status that cannot be read ends nothing here: the follow step reports what is wrong with the body.
+    const snapshot = talks.wordsCarryTo(partner) ? await runtime.status().catch(() => null) : null;
+    if (snapshot !== null && spokenToFromAfar(talks, snapshot, partner, limits.talkRange)) return;
+    await clock.sleep(FOLLOW_POLL_MS, signal);
+  }
+}
+
+/** Follows the partner while {@link untilFollowEnds} has not, for at most `minutes`: the step is aborted when it has. */
+async function followWhileTalking(deps: SocialiseDeps, clock: Clock, minutes: number): Promise<SkillResult> {
+  const { partner, context, signal } = deps;
+  const follow = new AbortController();
+  const joined = AbortSignal.any([signal, follow.signal]);
+  const watching = untilFollowEnds(deps, clock, joined).then(() => follow.abort());
+  try {
+    return await runStep({ skill: "follow_player", player: partner, distance: FOLLOW_DISTANCE, minutes }, { ...context, signal: joined });
+  } finally {
+    // A step that throws (a body down) leaves no watcher behind either.
+    follow.abort();
+    await watching;
+  }
+}
+
+/**
  * The `socialising` routine (a code routine like the night shelter: its steps are fixed, a model call per step would
- * only cost latency): call or walk up to the partner, open the conversation, stay with them until it ends.
+ * only cost latency): call or walk up to the partner, open the conversation, stay with them until it ends. A partner
+ * words carry to and too far to stand with is spoken to from here: no walk, no call, no follow (nor once it gets that
+ * far during the talk).
  */
 export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   const { runtime, signal, partner, talks, context, openFacts, limits, since } = deps;
@@ -88,7 +130,10 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   }
   let snapshot = await runtime.status();
   let position = positionOf(snapshot, partner);
-  if (position === null || manhattan(snapshot.position, position) > limits.talkRange) {
+  const fromAfar = spokenToFromAfar(talks, snapshot, partner, limits.talkRange);
+  if (fromAfar) {
+    // Nothing to do first: the opening below reaches it from here.
+  } else if (position === null || manhattan(snapshot.position, position) > limits.talkRange) {
     // Out of earshot: the opening line calls them over, then they are waited for.
     if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) return signal.aborted ? stopped : noOpening(talks, partner);
     const deadline = clock.now() + CALL_WAIT_MS;
@@ -111,29 +156,24 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     snapshot = await runtime.status();
     position = positionOf(snapshot, partner);
   }
-  if (talks.current !== null || signal.aborted) {
+  // A far partner hears only what is said to it: a talk with others is waited out by the opening, never stood in for one.
+  const talkOn = talks.current !== null && (!fromAfar || talks.isMember(partner));
+  if (talkOn || signal.aborted) {
     // Opened while they came (or by their own line): nothing more to say first.
   } else if (!(await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs))) {
     return signal.aborted ? stopped : noOpening(talks, partner);
   }
   if (signal.aborted) return stopped;
-  // Stay with them until the conversation ends: the follow step is aborted as soon as the record is gone.
-  const follow = new AbortController();
-  const joined = AbortSignal.any([signal, follow.signal]);
-  const watching = (async () => {
-    while (!joined.aborted) {
-      if (talks.current === null) {
-        follow.abort();
-        return;
-      }
-      await clock.sleep(FOLLOW_POLL_MS, joined);
-    }
-  })();
-  const result = await runStep({ skill: "follow_player", player: partner, distance: FOLLOW_DISTANCE, minutes: Math.max(1, Math.ceil(limits.maxMinutes)) }, { ...context, signal: joined });
-  follow.abort();
-  await watching;
+  // Stay until the conversation ends, at most its minutes cap: beside the partner, then where it stands if the partner is far.
+  const minutes = Math.max(1, Math.ceil(limits.maxMinutes));
+  const deadline = clock.now() + minutes * 60_000;
+  if (!fromAfar) {
+    const result = await followWhileTalking(deps, clock, minutes);
+    if (signal.aborted) return stopped;
+    if (result.status === "failed" && talks.current !== null) return result;
+  }
+  await untilTalkOver(talks, clock, signal, deadline);
   if (signal.aborted) return stopped;
-  if (result.status === "failed" && talks.current !== null) return result;
   // The gist may wait for a model slot for minutes: the routine reports with the topic after a few seconds.
   const waiting = new AbortController();
   await Promise.race([talks.finished(), clock.sleep(GIST_REPORT_MS, AbortSignal.any([signal, waiting.signal]))]);

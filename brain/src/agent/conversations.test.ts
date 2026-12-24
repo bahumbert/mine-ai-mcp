@@ -5,7 +5,7 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import type { BrainEvent } from "../brain-log.ts";
 import { ConversationBudget, type ConversationController } from "../conversation/controller.ts";
 import { FakeRuntime, testPersona, until } from "../testing.ts";
-import { agentFor, clockedAgentFor, clockUntil, heardOnce, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
+import { agentFor, clockedAgentFor, clockUntil, heardOnce, noChanceTalkSettings, others, say, talkOptions, toAyla } from "./agent-fixtures.test.ts";
 
 test("another agent's line is still ignored outside a conversation, and always without conversations", async (t) => {
   const runtime = new FakeRuntime();
@@ -172,7 +172,7 @@ test("an order ends a social conversation: its follow step is aborted, the order
   runtime.durations.navigate = 5;
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 30, y: 64, z: 0 } }] };
   const events: BrainEvent[] = [];
-  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
+  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
   planner.reply({ objective: "go and chat with Vex", for: "socialising" });
   chat.reply({ open: true, to: ["Vex"], topic: "the village", length: "long", say: "Vex! Walk with me?" }, { spoken_to: ["Ayla"], say: "On it.", route: "act", request: "collect 5 dirt", starts_now: true }, { gist: "Walked a bit, then an order came." });
   action.reply({ done: "got the dirt" });
@@ -233,11 +233,13 @@ test("no chance opening while a socialising objective is on its way to its partn
   const settings = { ...testPersona().settings, conversation: { ...testPersona().settings.conversation, checkEverySeconds: 1 } };
   const { agent, chat, planner, stop } = clockedAgentFor(clock, runtime, { goal: "Be friendly.", settings }, talkOptions({ otherAgents: others("Vex"), random: () => 0 }));
   try {
+    // While it is still idle its first look may ask about Vex, a bot in view: it says no, which rests that pair.
+    chat.reply({ open: false });
     planner.reply({ objective: "go and chat with Vex", for: "socialising" });
     await clockUntil(clock, () => agent.activity.includes("go and chat with Vex"));
     runtime.snapshot = { ...runtime.snapshot, players: [...runtime.snapshot.players, { username: "Bruno", position: { x: 4, y: 64, z: 0 } }] };
     await clock.advance(1_300); // past the conversation check period (1 s): the look ran, and the walk (1.5 s) is still on its way
-    assert.equal(chat.requests.length, 0, "no opening call to Bruno on the way");
+    assert.doesNotMatch(JSON.stringify(chat.requests), /Bruno/u, "no opening call to Bruno on the way");
     assert.equal(agent.conversation, null);
   } finally {
     await stop();
@@ -366,7 +368,7 @@ test("a favour agreed with the partner of a social conversation keeps it; the ro
   runtime.durations.navigate = 5;
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Vex", position: { x: 30, y: 64, z: 0 } }] };
   const events: BrainEvent[] = [];
-  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly." }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
+  const { agent, chat, action, planner } = agentFor(t, runtime, { goal: "Live well and be friendly.", settings: noChanceTalkSettings() }, talkOptions({ journal: (event) => events.push(event), otherAgents: others("Vex") }));
   planner.reply({ objective: "go and chat with Vex", for: "socialising" });
   chat.reply(
     { open: true, to: ["Vex"], topic: "the village", length: "long", say: "Vex! Walk with me?" },

@@ -34,7 +34,7 @@ export interface ControllerDeps {
   readonly talkRange: number;
   /** Milliseconds between two looks of a waiting deliberate opening; default `OPEN_POLL_MS` of the controller (1 000). */
   readonly openPollMs?: number;
-  /** Whether the server limits how far talk carries (Localized Chat): only then is a call shouted. */
+  /** Whether the server limits how far talk carries (Localized Chat): only then is a call shouted, and does distance cut a talk with one of our bots. */
   readonly localized?: boolean;
   readonly random: () => number;
   /** Monotonic milliseconds (`monotonicNow`): every window of the controller (cooldown, minutes cap, checks, the ask stamps). Never compared with {@link ControllerDeps.wallNow}. */
@@ -47,7 +47,10 @@ export interface ControllerDeps {
   readonly memorize: (memory: ConversationMemory) => void;
   readonly log: (line: string) => void;
   readonly history: () => readonly ChatLine[];
-  /** Whether a name is another of our bots: a talk one of them closed is not opened again by its next line. Absent: nobody is refused. */
+  /**
+   * Whether a name is another of our bots: a talk one of them closed is not opened again by its next line, and with no
+   * Localized Chat distance neither ends a talk with it nor keeps a chance opening from it. Absent: nobody is one.
+   */
   readonly isAgent?: (name: string) => boolean;
   /** Absent: the feature is off, the gist and the opening are as before. */
   readonly relations?: ConversationRelations;

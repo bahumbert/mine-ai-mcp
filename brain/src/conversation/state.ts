@@ -136,15 +136,18 @@ export function heardFarAway(message: Pick<PlayerMessage, "username" | "distance
   return first !== undefined && now - first >= FAR_NO_POSITION_MS;
 }
 
-/** Notes who is out of range; members out for `outOfRangeSeconds` are dropped from the record and returned. */
-export function checkRange(c: Conversation, self: string, at: Position, players: BotSnapshot["players"], limits: Limits, now: number): string[] {
+/**
+ * Notes who is out of range; members out for `outOfRangeSeconds` are dropped from the record and returned. A member
+ * that words reach at any distance (`carriesTo`) is never out of range.
+ */
+export function checkRange(c: Conversation, self: string, at: Position, players: BotSnapshot["players"], limits: Limits, now: number, carriesTo: (member: string) => boolean = () => false): string[] {
   // A whisper carries any distance: only silence and the cap end a whispered talk.
   if (c.whisper || (c.waitUntil !== null && now < c.waitUntil)) return [];
   const dropped: string[] = [];
   for (const member of [...c.members]) {
     if (same(member, self)) continue;
     const position = players.find((p) => same(p.username, member))?.position ?? null;
-    if (position !== null && manhattan(at, position) <= limits.talkRange) {
+    if (carriesTo(member) || (position !== null && manhattan(at, position) <= limits.talkRange)) {
       delete c.outOfRangeSince[member];
       continue;
     }

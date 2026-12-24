@@ -9,7 +9,7 @@ import { ConversationBudget, ConversationController, maxConversations, type Cont
 const signal = new AbortController().signal;
 const OPEN = { open: true, to: ["Theo"], topic: "the mine", length: "short", say: "Theo! How's the mine?" };
 
-function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; waitForModel?: ControllerDeps["waitForModel"]; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void> } = {}) {
+function setup(options: { random?: number; budget?: ConversationBudget; modelFree?: () => boolean; localized?: boolean; history?: ChatLine[]; decision?: OpeningDecision; waitForModel?: ControllerDeps["waitForModel"]; relations?: ControllerDeps["relations"]; pollMs?: number; sent?: Promise<void>; /** The names that are bots of this brain; the others are players. */ bots?: readonly string[] } = {}) {
   const { chat, mind: scripted } = scriptedMind();
   const mind = options.decision === undefined ? scripted : Object.assign(Object.create(scripted) as typeof scripted, { openConversation: async () => options.decision as OpeningDecision });
   // `now` is the monotonic reading, the wall time is `now + wallOffset`: a test steps the wall clock by moving `wallOffset`.
@@ -25,7 +25,7 @@ function setup(options: { random?: number; budget?: ConversationBudget; modelFre
     ...(options.localized !== undefined && { localized: options.localized }), random: () => draw.value, now: () => clock.now, wallNow: () => clock.now + clock.wallOffset,
     speak: async (text, to, whisperTo, shout) => { spoken.push({ text, to, whisperTo, shout }); await options.sent; },
     journal: (event) => journal.push(event), memorize: (memory) => memories.push(memory), log: (line) => logs.push(line),
-    history: () => options.history ?? [],
+    history: () => options.history ?? [], isAgent: (name) => (options.bots ?? []).includes(name),
   });
   const snapshotWith = (players: BotSnapshot["players"]): BotSnapshot => ({ ...new FakeRuntime().snapshot, position: { x: 0, y: 64, z: 0 }, players });
   const theoAt = (blocks: number) => snapshotWith([{ username: "Theo", position: { x: blocks, y: 64, z: 0 } }]);
@@ -879,4 +879,127 @@ test("an own line from before the talk stays out of it: the history's wall time 
   const text = await gistedLines(t);
   assert.match(text, /after hello/u);
   assert.doesNotMatch(text, /before the talk/u);
+});
+
+// Wild trade (plan 2026-12-24-wild-trade, Task 3): on a server with no chat distance words carry to our bots.
+type Players = BotSnapshot["players"];
+const blocksOff = (username: string, blocks: number) => ({ username, position: { x: blocks, y: 64, z: 0 } });
+
+test("tick: a bot member at 100 or out of sight is kept; a player is dropped after 20 s, and so is a bot with localized chat", async () => {
+  const looks: readonly Players[] = [[blocksOff("Theo", 100)], [{ username: "Theo", position: null }], []];
+  for (const players of looks) {
+    for (const [options, kept] of [[{ bots: ["Theo"] }, true], [{}, false], [{ bots: ["Theo"], localized: true }, false]] as const) {
+      const t = setup({ modelFree: () => false, ...options });
+      t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
+      await t.controller.tick(t.snapshotWith(players), signal);
+      t.clock.now += 20_000;
+      await t.controller.tick(t.snapshotWith(players), signal);
+      assert.equal(t.controller.current !== null, kept, `${JSON.stringify(options)} ${JSON.stringify(players)}`);
+    }
+  }
+});
+
+test("tick: a bot only named in a talk, which never spoke, is dropped for distance as before; one her own opening spoke to is kept", async () => {
+  const away = [blocksOff("Tester", 100), blocksOff("Cleo", 200)];
+  const named = setup({ bots: ["Cleo"], modelFree: () => false });
+  named.controller.heard("Tester", "Ayla, where is Cleo?", ["Ayla", "Cleo"], "chat");
+  const addressed = setup({ bots: ["Cleo"] });
+  addressed.chat.reply({ ...OPEN, to: ["Cleo"], say: "Cleo! Over there?" });
+  assert.equal(await addressed.controller.openSocial("Cleo", { x: 200, y: 64, z: 0 }, addressed.facts(addressed.snapshotWith(away)), signal), true);
+  for (const t of [named, addressed]) {
+    await t.controller.tick(t.snapshotWith(away), signal);
+    t.clock.now += 20_000;
+    await t.controller.tick(t.snapshotWith(away), signal);
+  }
+  assert.equal(named.controller.current, null, "the player left, and Cleo was never in the talk");
+  assert.deepEqual(addressed.controller.current?.members, ["Ayla", "Cleo"]);
+});
+
+test("maybeOpen: with no one within 16 blocks, the nearest bot in view is the only candidate: never a player or an unseen bot", async () => {
+  const t = setup({ bots: ["Theo", "Cleo", "Vex"] });
+  t.chat.reply({ ...OPEN, to: ["Cleo"], say: "Cleo! Over there?" });
+  const players = [blocksOff("Bruno", 40), blocksOff("Theo", 90), blocksOff("Cleo", 60), { username: "Vex", position: null }];
+  assert.equal(await t.controller.maybeOpen(t.facts(t.snapshotWith(players)), signal), true);
+  const asked = t.chat.requests[0]?.[1]?.content ?? "";
+  assert.match(asked, /Near you:\n- Cleo, 60 blocks away; never talked\n/u);
+  assert.doesNotMatch(asked, /Bruno|Theo|Vex|calling/u);
+  assert.deepEqual(t.spoken, [{ text: "Cleo! Over there?", to: ["Cleo"], whisperTo: null, shout: false }]);
+  assert.deepEqual(t.controller.current?.members, ["Ayla", "Cleo"]);
+  assert.equal(t.controller.current?.waitUntil, null, "no call: nothing to wait for");
+});
+
+test("maybeOpen: someone within 16 blocks comes before any bot farther off", async () => {
+  const t = setup({ bots: ["Theo"] });
+  t.chat.reply({ ...OPEN, to: ["Bruno"], say: "Bruno, hello!" });
+  assert.equal(await t.controller.maybeOpen(t.facts(t.snapshotWith([blocksOff("Theo", 90), blocksOff("Bruno", 16)])), signal), true);
+  assert.doesNotMatch(t.chat.requests[0]?.[1]?.content ?? "", /Theo/u);
+});
+
+test("maybeOpen: with localized chat a bot beyond 16 is no candidate", async () => {
+  const t = setup({ bots: ["Theo"], localized: true });
+  t.chat.reply(OPEN);
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(17)), signal), false);
+  assert.equal(t.chat.requests.length, 0);
+});
+
+test("maybeOpen: a resting pair is passed over for the next nearest bot in view, near or far", async () => {
+  for (const restingAt of [10, 60]) {
+    const t = setup({ bots: ["Theo", "Cleo"] });
+    t.chat.reply(OPEN, { gist: "Chatted." }, { ...OPEN, to: ["Cleo"], say: "Cleo! Over there?" });
+    await t.controller.maybeOpen(t.facts(t.theoAt(restingAt)), signal);
+    t.controller.end("goodbye");
+    await t.controller.finished();
+    t.clock.now += 30_000;
+    assert.equal(await t.controller.maybeOpen(t.facts(t.snapshotWith([blocksOff("Theo", restingAt), blocksOff("Cleo", 90)])), signal), true, `Theo at ${restingAt}`);
+    assert.deepEqual(t.controller.current?.members, ["Ayla", "Cleo"]);
+  }
+});
+
+test("open: false about a bot beyond 16 blocks rests the pair 10 minutes, though no talk happened", async () => {
+  const t = setup({ bots: ["Theo"] });
+  t.chat.reply({ open: false }, OPEN);
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(17)), signal), false);
+  t.clock.now += 10 * 60_000 - 1;
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(17)), signal), false);
+  assert.equal(t.chat.requests.length, 1, "no second call while it rests");
+  t.clock.now += 30_000;
+  assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(17)), signal), true);
+});
+
+test("no rest after open: false about a bot within 16, a failed call or an empty line", async () => {
+  const cases = [
+    ["open: false at 16", 16, [{ open: false }]],
+    ["a failed call at 90", 90, ["not json", "still not", "nor this"]],
+    ["an empty line at 90", 90, [{ ...OPEN, say: "" }]],
+  ] as const;
+  for (const [name, blocks, replies] of cases) {
+    const t = setup({ bots: ["Theo"] });
+    t.chat.reply(...replies, OPEN);
+    assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(blocks)), signal), false, name);
+    t.clock.now += 30_000;
+    assert.equal(await t.controller.maybeOpen(t.facts(t.theoAt(blocks)), signal), true, name);
+  }
+});
+
+test("openSocial to a bot beyond talk range, seen or not: opened from here, no call and no wait", async () => {
+  for (const [position, where] of [[{ x: 90, y: 64, z: 0 }, "90 blocks away"], [null, "out of sight"]] as const) {
+    const t = setup({ bots: ["Theo"] });
+    t.chat.reply(OPEN);
+    assert.equal(await t.controller.openSocial("Theo", position, t.facts(t.snapshotWith([{ username: "Theo", position }])), signal), true);
+    const asked = t.chat.requests[0]?.[1]?.content ?? "";
+    assert.match(asked, new RegExp(`Near you:\n- Theo, ${where};`, "u"));
+    assert.doesNotMatch(asked, /call over|out of earshot/u);
+    assert.equal(t.controller.current?.waitUntil, null);
+  }
+});
+
+test("openSocial beyond talk range stays a call to a player, and to a bot with localized chat", async () => {
+  for (const options of [{}, { bots: ["Theo"], localized: true }]) {
+    const t = setup(options);
+    t.chat.reply(OPEN);
+    assert.equal(await t.controller.openSocial("Theo", { x: 90, y: 64, z: 0 }, t.facts(t.theoAt(90)), signal), true);
+    assert.match(t.chat.requests[0]?.[1]?.content ?? "", /You want to call over:/u);
+    assert.equal(t.controller.current?.waitUntil, t.clock.now + 60_000);
+    assert.equal(t.spoken[0]?.shout, options.localized === true);
+  }
 });
