@@ -6,8 +6,10 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import { TillFacts } from "../farming/site.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SignReading } from "../runtime-client.ts";
+import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
+import { visitHouses } from "./claim-visit.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
@@ -17,6 +19,13 @@ const DOOR = { x: 0, y: 64, z: 0 };
 const CLAIM = { position: { x: 1, y: 64, z: -1 }, facing: "north", attach: "ground", placed: true } as const;
 const HOME: KnownPlace = { name: "home", detail: "my house", own: true, house: { size: "small", style: "medieval", door: DOOR, facing: "north", materials: {}, owner: "Ayla", dimension: "overworld", claim: CLAIM } };
 const WALK = { kind: "step", thought: "", step: { skill: "go_to", ...DOOR } } as const;
+const FAR_DOOR = { x: 40, y: 64, z: 0 };
+const TWIN_NAME = "the small medieval house you built";
+
+/** An own place holding a house note at `door`; a house named alike is a second house, not the same one. */
+function ownPlace(name: string, door: typeof DOOR, dimension = "overworld", claim?: typeof CLAIM): KnownPlace {
+  return { name, detail: "my house", own: true, house: { size: "small", style: "medieval", door, facing: "north", materials: {}, owner: "Ayla", dimension, ...(claim === undefined ? {} : { claim }) } };
+}
 
 /** Script the read separately: FakeRuntime's place_sign success does not supply a server text observation. */
 function sign(front: SignReading["front"] = ["Ayla", "Welcome", "", ""], known = true): SignReading {
@@ -266,4 +275,13 @@ test("a visit that places the carried sign: the step's after inventory no longer
   const run = await f.run();
   assert.equal(f.runtime.submitted.filter(({ tool }) => tool === "place_sign").length, 1, "the visit placed the sign");
   assert.equal(run.after?.inventory.some(({ name }) => name === "oak_sign"), false, "after is read after the visit's placement");
+});
+
+for (const row of [
+  { name: "two houses of one template and name, beside a place with no house", places: [{ name: "the field", detail: "wheat", own: true }, ownPlace(TWIN_NAME, DOOR), ownPlace(TWIN_NAME, FAR_DOOR)], visits: [[DOOR, null], [FAR_DOOR, null]] },
+  { name: "the same door in another dimension", places: [ownPlace(TWIN_NAME, DOOR), ownPlace(TWIN_NAME, DOOR, "the_nether")], visits: [[DOOR, null], [DOOR, null]] },
+  { name: "two notes of one door, the newer claim", places: [ownPlace("first note", DOOR), ownPlace("second note", DOOR, "overworld", CLAIM)], visits: [[DOOR, CLAIM]] },
+]) test(`visitHouses: ${row.name}`, () => {
+  const context = contextFor(new FakeRuntime(), { self: "Ayla" });
+  assert.deepEqual(visitHouses(context, row.places).map(({ door, claim }) => [door, claim]), row.visits);
 });

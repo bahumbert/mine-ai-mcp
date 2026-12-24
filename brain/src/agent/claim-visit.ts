@@ -28,12 +28,26 @@ function planOfHouse(house: { readonly template?: string; readonly kind?: string
   return template === undefined ? null : planTemplate(template, site, materials ?? {}, shapes ?? {});
 }
 
-/** Keep only the newest house notes; legacy ownership is safe only for an explicitly own house. */
+/** The owner a house note names, or self for a legacy note of an own place; undefined when neither is known. */
+function ownerOfNote(context: SkillContext, place: KnownPlace): string | undefined {
+  return place.house?.owner ?? (place.own === true ? context.self : undefined);
+}
+
+/**
+ * One visit per house: the newest note of each dimension and door, as `ownHousesOf` keys them (two houses of one
+ * template share a name). Legacy ownership is safe only for an explicitly own house.
+ */
 export function visitHouses(context: SkillContext, places: readonly KnownPlace[]): VisitHouse[] {
-  const houses: VisitHouse[] = [];
-  for (const place of new Map(places.map((place) => [place.name, place])).values()) {
+  const newest = new Map<string, KnownPlace>();
+  for (const place of places) {
     const house = place.house;
-    const owner = house?.owner ?? (place.own === true ? context.self : undefined);
+    if (house?.dimension === undefined || ownerOfNote(context, place) === undefined) continue;
+    newest.set(`${house.dimension.replace(/^minecraft:/u, "")} ${house.door.x} ${house.door.y} ${house.door.z}`, place);
+  }
+  const houses: VisitHouse[] = [];
+  for (const place of newest.values()) {
+    const house = place.house;
+    const owner = ownerOfNote(context, place);
     if (house === undefined || owner === undefined || house.dimension === undefined) continue;
     houses.push({
       door: house.door, dimension: house.dimension, owner, what: place.name, claim: house.claim ?? null,
