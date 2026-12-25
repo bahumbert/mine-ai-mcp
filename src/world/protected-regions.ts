@@ -297,16 +297,25 @@ export function quotedSignText(text: string): string {
   return JSON.stringify(Array.from(text).slice(0, SIGN_LINE_MAX).join(""));
 }
 
+/** The owner of a row as a text quotes it: a sign's text (a `seen` or a village row) is `quotedSignText`, else as stored. */
+export function ownerWords(row: Pick<ProtectedRegion, "owner" | "seen" | "village">): string {
+  return row.seen === true || row.village === true ? quotedSignText(row.owner) : row.owner;
+}
+
 /**
- * A row's label and owner as a text quotes them (collaboration S1c). A `seen` row's owner is a sign's text, so it is
- * `quotedSignText`; the label always comes back in single quotes, `'<label>'`, as the descriptions quote it.
+ * A row's label and owner as a text quotes them (collaboration S1c). A `seen` or a village row's owner is a sign's
+ * text, so it is `quotedSignText`. A village row's label is too; any other label comes back in single quotes,
+ * `'<label>'`, as the descriptions quote it.
  */
-export function areaWords(region: Pick<ProtectedRegion, "label" | "owner" | "seen">): { label: string; owner: string } {
-  return { label: `'${region.label}'`, owner: region.seen === true ? quotedSignText(region.owner) : region.owner };
+export function areaWords(region: Pick<ProtectedRegion, "label" | "owner" | "seen" | "village">): { label: string; owner: string } {
+  return {
+    label: region.village === true ? quotedSignText(region.label) : `'${region.label}'`,
+    owner: ownerWords(region),
+  };
 }
 
 /** What a description needs; a tool result's region carries no `peer` or `heldBy` and is always this bot's own. */
-export type DescribedRegion = Pick<ProtectedRegion, "regionId" | "label" | "owner"> & Partial<Pick<ProtectedRegion, "peer" | "heldBy" | "seen">>;
+export type DescribedRegion = Pick<ProtectedRegion, "regionId" | "label" | "owner"> & Partial<Pick<ProtectedRegion, "peer" | "heldBy" | "seen" | "village">>;
 
 /** An own region keeps its id (the model may release it); a peer's is named by its holder, never by an id of another file. */
 export function describeProtectedRegion(region: DescribedRegion): string {

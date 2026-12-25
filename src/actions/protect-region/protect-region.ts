@@ -2,7 +2,7 @@ import type { Bot } from "mineflayer";
 import type { PlotOutcome, ProtectOutcome, ProtectedRegionStore } from "../../bot-data/protected-regions.js";
 import { StoreWriteCut, waitForStore } from "../../bot-data/store-wait.js";
 import { sameOwner } from "../../world/plots.js";
-import { describeProtectedRegion } from "../../world/protected-regions.js";
+import { describeProtectedRegion, ownerWords } from "../../world/protected-regions.js";
 import { defineAction } from "../action.js";
 import {
   parseProtectRegionRequest,
@@ -57,7 +57,7 @@ function plotResult(outcome: PlotOutcome, plotKind: "home" | "farm" | "pen"): Pr
         plotKind,
         describeProtectedRegion(outcome.region),
         outcome.region.plot !== undefined,
-        outcome.region.owner,
+        ownerWords(outcome.region),
       ));
     case "not_touching":
       return refused(protectRegionOutcomes.plotNotTouching(outcome.plotKind));

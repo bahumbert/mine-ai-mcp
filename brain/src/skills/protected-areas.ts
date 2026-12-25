@@ -21,9 +21,7 @@ export function isLevelingMargin(area: { readonly label: string }): boolean {
  */
 export function areaNamed(area: ProtectedArea, self: string | undefined): string {
   const words = areaWords(area);
-  const label = area.village === true ? JSON.stringify(area.label) : words.label;
-  const owner = area.village === true ? JSON.stringify(area.owner) : words.owner;
-  return `#${area.regionId} ${label} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${owner}`})`;
+  return `#${area.regionId} ${words.label} (${self !== undefined && sameOwner(area.owner, self) ? "yours" : `owned by ${words.owner}`})`;
 }
 
 /** {@link describeAreas}, with the bot's own rows told as yours whatever the case of the owner's name. */

@@ -44,7 +44,7 @@ function besideTheosPlot(region: ProtectedRegion = theosHome) {
 
 /** What a refused start check says of `cells` cells in `region`. */
 const refusal = (cells: number) =>
-  new RegExp(`^\\[BUILD_PROTECTED_REGION\\] ${cells} cells? .*protected region #4 'Theo's home'`, "u");
+  new RegExp(`^\\[BUILD_PROTECTED_REGION\\] ${cells} cells? .*protected region #4 "Theo's home"`, "u");
 
 test("wall cells on a member's home or farm edge are built with village_wall, refused without it or with a cell inward", async () => {
   for (const kind of ["home", "farm"] as const) {

@@ -166,7 +166,7 @@ function nearestAreasFirst(from: BotSnapshot["position"], areas: readonly Protec
 function describeAreaForModel(area: ProtectedArea): string {
   const box = `${area.min.x} ${area.min.y} ${area.min.z} to ${area.max.x} ${area.max.y} ${area.max.z}`;
   if (area.holder !== undefined) return `${JSON.stringify(area.label)} of another bot (held by ${JSON.stringify(area.holder)}, owner ${JSON.stringify(area.owner)}, ${box})`;
-  return area.village === true ? `#${area.regionId} ${JSON.stringify(area.label)} (owner ${JSON.stringify(area.owner)}, ${box})` : `#${area.regionId} ${area.label} (owner ${areaWords(area).owner}, ${box})`;
+  return area.village === true ? `#${area.regionId} ${JSON.stringify(area.label)} (owner ${areaWords(area).owner}, ${box})` :`#${area.regionId} ${area.label} (owner ${areaWords(area).owner}, ${box})`;
 }
 
 /**

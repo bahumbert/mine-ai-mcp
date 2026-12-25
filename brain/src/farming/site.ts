@@ -1,4 +1,5 @@
 import { soilRowOf, type SoilRowBlock } from "../../../src/world/farm-soil-row.ts";
+import { areaWords } from "../../../src/world/protected-regions.ts";
 import { isGroundCoverTags } from "../../../src/world/ground-cover.ts";
 import { EMPTY, LIQUIDS, lowerColumns } from "../building/terrain.ts";
 import { claimsOver, describeClaimBlocker, peerAreaWords } from "../protected-areas.ts";
@@ -268,7 +269,7 @@ export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: Ti
 /** No plot near is clear of the areas and others' claims the asked plot overlaps: named, and handed back for the farm skill. */
 function keptOffRefusal(plot: FarmPlot, overlaps: readonly ProtectedArea[], claimed: readonly SignClaimFact[]): SiteChoice {
   const named = [
-    ...(overlaps.length === 0 ? [] : [`protected area${overlaps.length === 1 ? "" : "s"} ${overlaps.map((overlapping) => peerAreaWords(overlapping) ?? `#${overlapping.regionId} '${overlapping.label}'`).join(", ")}`]),
+    ...(overlaps.length === 0 ? [] : [`protected area${overlaps.length === 1 ? "" : "s"} ${overlaps.map((overlapping) => peerAreaWords(overlapping) ?? `#${overlapping.regionId} ${areaWords(overlapping).label}`).join(", ")}`]),
     ...claimed.map(describeClaimBlocker),
   ].join(" and ");
   return {

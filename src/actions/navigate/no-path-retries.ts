@@ -91,7 +91,9 @@ async function leaveForeignRegions(
   const { bot, request } = leg;
   const out = outsideRegionsGoal(foreign, bot.game.dimension);
   // A region with no `heldBy` or `peer` is one this bot stored (`ProtectedRegion`).
-  const opened = foreign.map(({ heldBy = bot.username, regionId, owner, peer = false }) => ({ heldBy, regionId: peer ? null : regionId, owner, peer }));
+  const opened = foreign.map(({ heldBy = bot.username, regionId, owner, peer = false, village, seen }) => ({
+    heldBy, regionId: peer ? null : regionId, owner, peer, ...(village === true && { village: true as const }), ...(seen === true && { seen: true as const }),
+  }));
   let spentMs = asked.route.elapsedMs;
   let legOut = await attempt(out, { scaffoldFallback: false });
   spentMs += legOut.elapsedMs;

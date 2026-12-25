@@ -75,6 +75,11 @@ test("a village row's owner and label are quoted, so words a member wrote cannot
   ].join("\n"));
 });
 
+test("a village row's owner is cut to a sign line's 45 characters in the areas part, as in the other texts a model reads", () => {
+  const farm = { ...area(4, 40), owner: "o".repeat(50), label: "farm", village: true, plot: { kind: "farm" as const, centre: { x: 44, y: 64, z: 4 } } };
+  assert.match(areasOf(workParts({ ...workP50(), areas: [farm] })).render(0), new RegExp(`\\(owner "${"o".repeat(45)}", 40 60 0 `, "u"));
+});
+
 test("own plots and boxes share one count of 10 nearest first, the rest counted as more", () => {
   const input = workP50();
   // 12 own plots at x 5, 15 ... and 12 boxes of others at x 6, 16 ...: the nearest 10 of the 24 are shown, five of each.

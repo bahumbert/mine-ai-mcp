@@ -3,7 +3,7 @@
 // own (`src/world/plots.ts`, `decidePlot`).
 import { protectRegionOutcomes } from "../../src/actions/protect-region/contract.ts";
 import { decidePlot, plotBox, plotGap, type PlotKind } from "../../src/world/plots.ts";
-import { describeProtectedRegion } from "../../src/world/protected-regions.ts";
+import { describeProtectedRegion, ownerWords } from "../../src/world/protected-regions.ts";
 import { insideColumns, sameOwner } from "../../src/world/plots.ts";
 import { bareDimension, ruleRow, sameCentre, type Plot } from "./land/plots.ts";
 import type { AreaOutcome, AreaRequest, PlotRequest, Position, ProtectedArea } from "./runtime-client.ts";
@@ -19,7 +19,7 @@ export function refusalText(code: PlotRefusal | "PLOT_OVERLAP", kind: PlotKind, 
   switch (code) {
     case "PLOT_OVERLAP":
       if (blocking === undefined) throw new Error("a plot overlap names the row that blocks it");
-      return protectRegionOutcomes.plotOverlap(kind, describeProtectedRegion({ regionId: blocking.regionId, label: blocking.label, owner: blocking.owner, ...(blocking.seen === true && { seen: true as const }) }), blocking.plot !== undefined, blocking.owner);
+      return protectRegionOutcomes.plotOverlap(kind, describeProtectedRegion({ regionId: blocking.regionId, label: blocking.label, owner: blocking.owner, ...(blocking.seen === true && { seen: true as const }), ...(blocking.village === true && { village: true }) }), blocking.plot !== undefined, ownerWords(blocking));
     case "PLOT_NOT_TOUCHING":
       return protectRegionOutcomes.plotNotTouching(kind);
     case "LAND_LIMIT_REACHED":
