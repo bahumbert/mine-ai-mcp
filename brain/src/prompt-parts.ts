@@ -451,12 +451,12 @@ export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): b
 export interface OfferedLines {
   readonly useOn?: boolean;
   readonly pen?: boolean;
-  readonly breed?: boolean; readonly askChest?: boolean; // ask_chest: offered once its chat tier answers (plan 2026-12-23-collab-s2a-chests Task 12)
+  readonly breed?: boolean; readonly askChest?: boolean; readonly wall?: boolean; // wall: a member with a stretch to build (Task 16); ask_chest: offered once its chat tier answers (plan 2026-12-23-collab-s2a-chests Task 12)
 }
 
 /** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed">): OfferedLines {
-  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input) };
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed" | "wall">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input), wall: input.wall !== undefined };
 }
 
 /**
@@ -551,7 +551,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     ...roomPart(input.room),
     ...situation.slice(afterPlaces),
     animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
-    penPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []),
+    penPart(input), ...(input.sharedWarehouse?.fact ? [fixedPart("warehouse", input.sharedWarehouse.fact)] : []), fixedPart("wall", input.wall === undefined ? "" : `- Wall: ${input.wall}.`),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(shownOrder(objective, input.built))}`, "\n\n"),

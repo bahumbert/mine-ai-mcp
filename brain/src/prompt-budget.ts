@@ -63,7 +63,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The join of pvp-relations (branch claude/join-pvp): the two fight usage lines (fight_player, call_off_fight) in every work prompt: the death-trip facts line is red at 10069 and 10263, green at 10264 (estimate 10264, a bisection down to step 1); raise 10069 -> 10264 (owner 2026-12-20: raise as measured). The worst hit's floor is 9450.
   // The merge of main (10264) into level 6 (9378 = 9216 + 162 of level-6 text): both sides' work texts are in one prompt: the death-trip facts line is red at every budget from 9000 to 10410 and green from 10411 (estimate 10411) to 11000 (a scan in steps of 1, 2026-12-23); 10411 is the smallest budget that keeps it whole (the sum of the two sides' raises, 10264 + 162 = 10426, was 15 over).
   // A pending village move's end of the `build` line (plan 2026-12-23-collab-s1-move-in Task 6; never shed, its room line is shed first): at its worst (16-character partner) the death-trip facts line is shed below 10438 (estimate +32 over 10406; a scan in steps of 1 from 9000 to 11500, 2026-12-24); raise 10411 -> 10438, the smallest budget that keeps it whole.
-  work: 10438,
+  // The work prompt's wall line (plan 2026-12-23-collab-s5-walls Task 16: a member's stretch list, four stretches of 16-character holders in the work worst case): the death-trip facts line's edge moves from 10438 to 10589 (a scan in steps of 1 from 10400 to 10700, 2026-12-25); the budget rises 10438 -> 10589.
+  // The wall list's true worst (four gates at five-digit coordinates and a fifth run, four 16-character holders who dislike building): the edge moves to 10604 (a scan in steps of 1 from 10400 to 10900, 2026-12-25); raise 10589 -> 10604.
+  work: 10604,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

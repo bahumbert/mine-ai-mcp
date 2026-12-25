@@ -280,12 +280,11 @@ test("wall takes a stretch with a block or a gate, or take_down alone, never bot
   ]) assert.equal(accepts(bad), false, JSON.stringify(bad));
 });
 
-test("wall is described by its stretch and material, has no usage line, and another stretch is another step", () => {
+test("wall is described by its stretch and material, and another stretch is another step", () => {
   const build = (stretch: string) => stepSchema.parse({ skill: "wall", stretch, block: "cobblestone" });
   assert.equal(describeStep(build("north 40,12")), "build the wall stretch north 40,12 with cobblestone");
   assert.equal(describeStep(stepSchema.parse({ skill: "wall", stretch: "gate north 44,12", gate: "oak_fence_gate" })), "put oak_fence_gate in gate north 44,12");
   assert.equal(describeStep(stepSchema.parse({ skill: "wall", stretch: "old 40,12", take_down: true })), "take down the old wall old 40,12");
-  assert.equal(skillUsage("wall", "europe"), "");
   assert.notEqual(stepKey(build("north 40,12")), stepKey(build("south 40,12")));
 });
 
@@ -703,4 +702,8 @@ test("a build \"as\" warehouse or free takes beside and side, and no own, for or
   // Its own words: the failed-step memory keys on them, so a failed build as the warehouse is not a failed home.
   assert.equal(describeStep(stepSchema.parse({ skill: "build", as: "warehouse" })), "build a small house as the village warehouse");
   assert.equal(describeStep(stepSchema.parse({ skill: "build", as: "free" })), "build a small house as a free house");
+});
+
+test("the wall usage line names the stretch with its block and says what a gate takes (plan 2026-12-23-collab-s5-walls Task 16)", () => {
+  assert.equal(skillUsage("wall", "europe"), 'Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".');
 });

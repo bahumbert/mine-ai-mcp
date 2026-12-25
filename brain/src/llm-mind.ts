@@ -493,7 +493,7 @@ export function signLinesSystemPrompt(persona: Persona): string {
 
 /** The skills the work prompt offers: the one filter behind its skill lines and behind the refusals that name a skill (plan 2026-12-19-animal-farm-pen-a4 f3). */
 function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): SkillName[] {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && skill !== "wall");
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && (lines.wall === true || skill !== "wall"));
 }
 
 /**

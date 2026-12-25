@@ -1,6 +1,5 @@
 // The `wall` step (collaboration S5, spec D6): a member builds one stretch of its village's wall or puts one gate in. The step
 // is checked and its columns claimed here; wall-build.ts builds it.
-import { sameOwner } from "../../../src/world/plots.ts";
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carried } from "../gathering/stacks.ts";
@@ -11,6 +10,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { VillageBoard } from "../village/board.ts";
 import type { BuiltCell } from "../village/notes.ts";
+import { otherHolder } from "../village/wall-facts.ts";
 import { columnKey, stretches } from "../village/wall-line.ts";
 import { rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallSite, wallSite } from "../village/wall-read.ts";
 import { buildPart, type Part, type PartJob } from "./wall-build.ts";
@@ -104,8 +104,7 @@ function materialRefusal(step: WallStep, part: Part, kind: BlockKind | undefined
 
 /** Who else holds a column of the part now; undefined when none does (the bot's own hold is none). */
 function holderOf(board: VillageBoard, { dimension, self }: WallContext, part: Part): string | undefined {
-  const held = board.heldColumns(dimension).filter((claim) => !sameOwner(claim.by, self));
-  return held.find((claim) => part.columns.some((column) => columnKey(column) === columnKey(claim)))?.by;
+  return otherHolder(board.heldColumns(dimension), self, (claim) => part.columns.some((column) => columnKey(column) === columnKey(claim)));
 }
 
 /** Whether the line stays open by a part: a stretch that takes blocks, was read, and no other bot holds. */

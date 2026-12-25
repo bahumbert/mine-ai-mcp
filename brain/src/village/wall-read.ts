@@ -61,7 +61,14 @@ export type WallRun = {
   readonly to: { readonly x: number; readonly z: number };
   readonly state: "standing" | "to_build" | "gap" | "unread" | "old";
   readonly why?: GapWhy;
+  /** The blocks the run needs: the cells to place (a gate: its one block). Zero unless `to_build`. */
+  readonly fill: number;
+  /** A `to_build` run some of whose columns stand (a mend, or a natural barrier on the line): spec D10's "partly standing". */
+  readonly partlyStanding: boolean;
 };
+
+/** A run as the `village_wall` note saves it: what only the fresh read says (the blocks needed, partly standing) is left out. */
+export type WallNoteRun = Omit<WallRun, "fill" | "partlyStanding">;
 
 export type WallFacts = {
   readonly gates: readonly WallGate[];
@@ -357,13 +364,13 @@ function factsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][]): Wal
   const gates = gatesFacts(site, memo, complete);
   // The line is cut at every listed gate (`cutColumns`' columns), so the new gates are computed once here.
   const stretchRuns = stretches(site.land, site.line, gates).map((stretch) => runOfStretch(stretch, memo));
-  const gateRuns = gates.map((gate): WallRun => ({ id: gate.id, from: { x: gate.x, z: gate.z }, to: { x: gate.x, z: gate.z }, state: gate.standing ? "standing" : "to_build" }));
+  const gateRuns = gates.map((gate): WallRun => ({ id: gate.id, from: { x: gate.x, z: gate.z }, to: { x: gate.x, z: gate.z }, state: gate.standing ? "standing" : "to_build", fill: gate.standing ? 0 : 1, partlyStanding: false }));
   const oldRuns = runs.flatMap((run): WallRun[] => {
     const kept = memo.runs.get(runIdOf(run));
     if (kept === undefined || kept.barriers.length === 0) return [];
     const first = kept.barriers[0]!;
     const last = kept.barriers[kept.barriers.length - 1]!;
-    return [{ id: runIdOf(run), from: first, to: last, state: "old" }];
+    return [{ id: runIdOf(run), from: first, to: last, state: "old", fill: 0, partlyStanding: false }];
   });
   const allRuns = [...stretchRuns, ...gateRuns, ...oldRuns];
   return { gates, standing: standingCells(site, memo, gates), runs: allRuns, complete, closed: closedOf(complete, allRuns) };
@@ -380,21 +387,24 @@ function runOfStretch(stretch: Stretch, memo: WallMemo): WallRun {
   const from = stretch.columns[0]!;
   const to = stretch.columns[stretch.columns.length - 1]!;
   const kept = stretch.columns.map((column) => memo.columns.get(columnKey(column)));
-  if (kept.some((k) => k === undefined)) return { id: stretch.id, from, to, state: "unread" };
+  if (kept.some((k) => k === undefined)) return { id: stretch.id, from, to, state: "unread", fill: 0, partlyStanding: false };
   const gaps = kept.flatMap((k) => k!.state.gaps);
-  if (gaps.length > 0) return { id: stretch.id, from, to, state: "gap", why: gaps[0]!.why };
+  if (gaps.length > 0) return { id: stretch.id, from, to, state: "gap", why: gaps[0]!.why, fill: 0, partlyStanding: false };
   const fills = kept.some((k) => k!.state.fill.length > 0 || k!.state.clear.length > 0);
-  return { id: stretch.id, from, to, state: fills ? "to_build" : "standing" };
+  const fill = kept.reduce((sum, k) => sum + k!.state.fill.length, 0);
+  const standing = kept.some((k) => k!.state.standing.length > 0);
+  return { id: stretch.id, from, to, state: fills ? "to_build" : "standing", fill: fills ? fill : 0, partlyStanding: fills && standing };
 }
 
 /**
  * The note's runs: the runs when they changed since the last note, else undefined (no write for an unchanged wall). Nothing
  * is written while no column or run has been kept: a pass whose reads all failed says nothing (spec D5).
  */
-export function wallNoteRuns(memo: WallMemo, facts: WallFacts): WallRun[] | undefined {
+export function wallNoteRuns(memo: WallMemo, facts: WallFacts): WallNoteRun[] | undefined {
   if (memo.columns.size === 0 && memo.runs.size === 0) return undefined;
-  const json = JSON.stringify(facts.runs);
+  const runs = facts.runs.map(({ fill: _fill, partlyStanding: _partlyStanding, ...run }): WallNoteRun => run);
+  const json = JSON.stringify(runs);
   if (json === memo.noted) return undefined;
   memo.noted = json;
-  return facts.runs.slice(0, WALL_NOTE_MAX_RUNS);
+  return runs.slice(0, WALL_NOTE_MAX_RUNS);
 }

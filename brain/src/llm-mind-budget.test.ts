@@ -13,6 +13,8 @@ import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50,
 import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
 import { withVillageRooms } from "./village/move.ts";
+import { wallStretchList } from "./village/wall-facts.ts";
+import type { WallRun } from "./village/wall-read.ts";
 import { acceptHint, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { offerText, openNeedText } from "./village/help-notice.ts";
@@ -232,6 +234,35 @@ test("the ordinary work worst with the longer pen line (bring and cull), the use
   assert.ok(fitted.text.includes("- Pen:") && fitted.text.includes("- Breeding:"), "the fitted ordinary worst keeps the pen bill and a breed line (plan 2026-12-20-ranching-sooner Task 4)");
   assert.ok(!system(respawn).includes(PEN_LINE) && !system(respawn).includes('"skill":"breed"'), "the respawn worst has neither the pen line nor the breed line");
   console.log(`work worst with the one-form-per-do pen line and the breed line: ${fitted.estimated}/${room("work")}`);
+});
+
+/**
+ * The longest wall list: four missing gates (and a stretch past the four listed) at five-digit coordinates, each held by another
+ * 16-character member who dislikes building (plan 2026-12-23-collab-s5-walls Task 16). More members who love or dislike
+ * building would each add their own words: the list bounds its entries, not the village.
+ */
+function longestWallList(): string {
+  const members = ["A", "B", "C", "D"].map((first) => `${first}bcdefghijklmnop`);
+  const gates = [1, 2, 3, 4].map((i) => ({ id: `gate north -3000${i},-30000`, side: "north" as const, x: -30000 - i, z: -30000, standing: false, y: 64, leadsOut: true }));
+  const gateRuns = gates.map(({ id, x, z }): WallRun => ({ id, from: { x, z }, to: { x, z }, state: "to_build", fill: 1, partlyStanding: false }));
+  const fifth: WallRun = { id: "north -30000,-29999", from: { x: -30000, z: -29999 }, to: { x: -30000, z: -29993 }, state: "to_build", fill: 21, partlyStanding: false };
+  const holders = new Map(gates.map((gate, index) => [gate.id, members[index]!]));
+  const list = wallStretchList({ member: true, wall: { gates, standing: [], runs: [...gateRuns, fifth], complete: true, closed: false } }, { at: { x: 0, z: 0 }, holderOf: (run) => holders.get(run.id), feelingOf: () => "dislikes", members });
+  assert.ok(list !== undefined, "the longest list is listed");
+  for (const name of members) assert.ok(list.includes(`${name} is building it`), `${name}'s entry, the name whole`);
+  assert.equal(list.split(" dislikes building").length - 1, 4, "each member's taste once");
+  assert.ok(list.includes("; ..; "), "the fifth run is '; ..'");
+  return list;
+}
+
+test("the work worst with a member's longest wall list fits the work room, the list whole, ordinary and respawn (plan 2026-12-23-collab-s5-walls Task 16)", () => {
+  for (const base of [{ ...workWorst(), situation: undefined }, workWorst()]) {
+    const input = { ...base, wall: longestWallList() };
+    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+    assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+    assert.ok(fitted.text.includes(`- Wall: ${input.wall}.`), "the longest list is whole in the fitted prompt");
+    console.log(`work worst${base.situation === undefined ? " (ordinary)" : " (respawn)"} with the longest wall list: ${fitted.estimated}/${room("work")}`);
+  }
 });
 
 /** 200 houses, each door 21 blocks from the next: one land of 200 owners, so every claim names two and counts the rest. */
@@ -699,14 +730,20 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // A pending village move at its longest (plan 2026-12-23-collab-s1-move-in Task 6: a 16-character partner, ROOM_PLACES places)
 // adds the end of the `build` line, which is never shed: the edge moved up 32 tokens, from 10406 to 10438 (a scan in steps of
 // 1 from 9000 to 11500, 2026-12-24); the budget rose 10411 -> 10438. Its room line is shed before the facts line.
-const DEATH_TRIP_FACTS_EDGE = 10438;
+// The longest wall list of a member (plan 2026-12-23-collab-s5-walls Task 16: four stretches, each held by a 16-character
+// name that loves building, in the work input) adds 151 tokens to the edge, from 10438 to 10589 (a scan in steps of 1 from
+// 10400 to 10700, 2026-12-25: every budget from 10589 keeps the facts line); the budget rose 10438 -> 10589.
+// Its true worst (four gates at five-digit coordinates and a fifth run, each holder another 16-character member who dislikes
+// building) moves the edge to 10604 (a scan in steps of 1 from 10400 to 10900, 2026-12-25: every budget from 10604 keeps
+// the facts line); the budget rose 10589 -> 10604.
+const DEATH_TRIP_FACTS_EDGE = 10604;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10438);
+  assert.equal(PROMPT_BUDGET.work, 10604);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const partner = "Abcdefghijklmnop";
   const room = `room for your house: ${Array.from({ length: ROOM_PLACES }, () => `north of ${partner}'s farm 10`).join(", ")}`;
-  const input = { ...worst, persona, situation: situationWorst(), villageMove: { partner, room } };
+  const input = { ...worst, persona, situation: situationWorst(), villageMove: { partner, room }, wall: longestWallList() };
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageMove: input.villageMove });
   const fitAt = (tokens: number): string => fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, tokens, 3.4).text;
   assert.match(fitAt(PROMPT_BUDGET.work), /- Facts: /u);
@@ -760,4 +797,17 @@ test("the worst respawn event keeps the fight reflex option at both shrink level
   for (let level = 0; level <= event.maxLevel; level++) {
     assert.match(event.render(level), /change how your fight reflex acts \(now /u, `level ${level}`);
   }
+});
+
+const WALL_USAGE = 'Wall: {"skill":"wall","stretch":"<id>","block":"<block id>"} builds or mends one stretch; a gate takes "gate".';
+
+test("a member with stretches to build is offered wall: its usage in the skills and its stretch list (the caller's text) in the work facts; with none the prompts are today's (plan 2026-12-23-collab-s5-walls Task 16)", async () => {
+  const base = { ...workP50(), room: undefined };
+  const list = "gate west 5 long needs 1; north 18 long needs 18, Ayla is building it, Ayla loves building";
+  const [plain, offered] = await workTexts({ ...base, wall: undefined }, { ...base, wall: list });
+  assert.ok(!plain?.system.includes("Wall: "), "no wall: no usage line");
+  assert.doesNotMatch(plain?.user ?? "", /- Wall: /u);
+  assert.ok(offered?.system.includes(`- ${WALL_USAGE}\n`), "a member with stretches: the usage line is offered");
+  assert.equal(offered?.system.replace(`- ${WALL_USAGE}\n`, ""), plain?.system, "the usage line is the only change in the system prompt");
+  assert.ok(offered?.user.includes(`- Wall: ${list}.`), offered?.user);
 });

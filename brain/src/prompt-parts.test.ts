@@ -211,14 +211,16 @@ test("the goal worst case with a village offer to a 16-character partner fits th
   assert.ok(fitted.text.includes(hint), "the pressing offer hint is kept");
 });
 
-/** The goal worst case with the village wall's hint at its longest: two gates and two stretches to build, five-digit coordinates (plan 2026-12-23-collab-s5-walls Task 15 step 2). */
+/** The goal worst case with the village wall's hint at its longest: two gates, two stretches to build and two partly standing, five-digit coordinates (plan 2026-12-23-collab-s5-walls Task 15 step 2 and Task 16). */
 function goalWorstWall(): GoalInput {
   const base = goalWorst();
   const gate = (id: string): WallGate => ({ id, side: "north", x: -30000, z: -30000, standing: false, y: 64, leadsOut: true });
-  const run = (id: string): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -29990 }, state: "to_build" });
+  // A gate's run is one block; a stretch to build needs its blocks (the facts of a read list the gates' runs too).
+  const gateRun = (id: string): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -30000 }, state: "to_build", fill: 1, partlyStanding: false });
+  const stretch = (id: string, partlyStanding = false): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -29994 }, state: "to_build", fill: 21, partlyStanding });
   const facts: WallFacts = {
     gates: [gate("gate north -30000,-30000"), gate("gate north -30000,-29999")], standing: [], complete: true, closed: false,
-    runs: [run("north -30000,-29998"), run("north -30000,-29997")],
+    runs: [gateRun("gate north -30000,-30000"), gateRun("gate north -30000,-29999"), stretch("north -30000,-29998"), stretch("north -30000,-29997"), stretch("north -30000,-29996", true), stretch("north -30000,-29995", true)],
   };
   return { ...base, opportunities: [...wallHint({ member: true, wall: facts }), ...base.opportunities] };
 }
@@ -226,7 +228,7 @@ function goalWorstWall(): GoalInput {
 test("the goal worst case with the wall's hint, beside a bed, a chest and a light, fits the goal budget (plan 2026-12-23-collab-s5-walls Task 15 step 2)", () => {
   const goal = goalWorstWall();
   const hint = goal.opportunities.find((opportunity) => opportunity.activities.includes("building"))?.text;
-  assert.ok(hint?.startsWith("your village's wall is open: 2 stretches to build, 2 gates to build (gate north -30000,-30000, gate north -30000,-29999; ..)"), `the worst hint: ${hint}`);
+  assert.equal(hint, "your village's wall is open: 2 gates to build (gate north -30000,-30000, needs 1; ..), 2 stretches to build (north -30000,-29998, needs 21; ..), 2 partly standing (north -30000,-29996, needs 21; ..)");
   const fitted = fitPrompt(goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, PROMPT_BUDGET.goal - reservedTokens("goal"), 3.4);
   console.log(`goal with wall hint: ${fitted.estimated}/${PROMPT_BUDGET.goal - reservedTokens("goal")}, shrunk ${fitted.shrunk.join(" | ")}`);
   assert.equal(fitted.overBudget, false, `goal: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);

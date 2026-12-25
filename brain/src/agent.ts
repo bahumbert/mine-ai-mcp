@@ -46,6 +46,7 @@ import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { createRelations, createTalks, type TalkSetupHost } from "./agent/talk-setup.ts";
 import { createHelpHost, errandClose, errandInput, errandOver } from "./village/errand.ts";
+import { wallExtra } from "./village/wall-facts.ts";
 import { drawGoal, handoffStep, partners, socialiseStep, tickRelations, tradeStep, type TradeWorkHost } from "./agent/trade-work.ts";
 import { decideStep, type DecideStepHost } from "./agent/decide-step.ts";
 import { WorkCalls } from "./agent/work-call.ts";
@@ -517,8 +518,7 @@ export class Agent {
   private async workExtras(work: Work, snapshot: BotSnapshot): Promise<Partial<WorkInput>> {
     const { persona, runtime } = this.options;
     // A situation work turns the pen line off (offersPen), as the prompt's own rule does; its question (laterInput) is built last, after this call's reads.
-    const farmOffered = this.memory.farmOffered();
-    const skills = personaSkills(persona, farmOffered);
+    const farmOffered = this.memory.farmOffered(); const skills = personaSkills(persona, farmOffered);
     // The judges start without a wait; the room text reads what the survey knows now (a judge under way adds later).
     // No farm place once as many farms are kept as can be; a failed read offers it, as the farm step refuses it anyway.
     const farmsKept = skills.includes("farm") ? await keptFarmsText({ runtime, soil: this.soil, self: persona.username, farms: this.memory.farms, home: () => this.memory.home }, this.memory.areas, snapshot).catch(() => null) : null;
@@ -528,7 +528,7 @@ export class Agent {
     });
     this.rooms.startJudges(offers, snapshot.dimension, snapshot.position);
     const room = this.rooms.room(offers, this.memory.areas, snapshot.dimension, snapshot.position);
-    return {
+    return { ...wallExtra({ memory: { member: this.memory.wall.member, wall: this.memory.wall.facts }, board: this.options.villageBoard, self: persona.username, areas: this.memory.areas, at: snapshot.position, dimension: snapshot.dimension }),
       animalUses: await this.facts.animalUses(work, snapshot, persona.foodReserve), animalLearned: this.memory.animalLearned(),
       animalPen: await this.facts.penUses(work, snapshot), penBill: await this.facts.penBillFor(snapshot), breedFood: await this.facts.breedFood(snapshot),
       farms: this.memory.farms, pens: this.memory.pens, home: this.memory.home, ...(room === undefined ? {} : { room }),

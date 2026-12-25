@@ -998,6 +998,22 @@ test("a member's open village wall reaches the goal hints once the home's refres
   assert.equal((await wallLines()).length, 1, "the open wall's line");
 });
 
+test("a member's work call names the wall stretches it can build, whatever its own taste for building (walls Task 16)", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.areas = memberRows();
+  runtime.notes = [memoryNote({ kind: "home", home: homeA })];
+  const dislikes = { loves: [], likes: [], dislikes: ["building" as const], hates: [] };
+  const { agent, planner, action } = journaledAgent(t, runtime, { goal: "live well", preferences: dislikes });
+  // The goal call is held until the home's refresh has read the wall, so the work call comes after it.
+  const release = planner.hold();
+  planner.reply({ objective: "close the gap in the village wall", for: "building" }, { objective: "rest", for: "none" });
+  action.reply({ done: "nothing to do" });
+  await until(() => agent["memory"].wall.facts !== undefined);
+  release();
+  await until(() => action.requests.length > 0);
+  assert.match(action.requests[0]?.[1]?.content ?? "", /^- Wall: .* long needs \d+/mu);
+});
+
 test("wall cells a step could not see are read on the home's refresh and saved as the bot's own", async () => {
   const runtime = new FakeRuntime();
   runtime.areas = memberRows();

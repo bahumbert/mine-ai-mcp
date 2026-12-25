@@ -5,11 +5,11 @@ import { villageRowsSeenBy } from "../testing-land.ts";
 import { areaKey, type Position } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
-import type { FakeRuntime } from "../testing.ts";
+import { FakeRuntime } from "../testing.ts";
 import { claimOf, DIM, HOME, HOME_ROW, HOST, HOUSE, plotRow, SELF, VILLAGE, world } from "./wall-fixtures.test.ts";
 import { columnKey, innerRuns, stretches } from "./wall-line.ts";
 import { wallNoteSchema } from "./notes.ts";
-import { lightForms, markWallStale, newWallMemo, readWall, type WallFacts, wallDue, wallNoteRuns, wallSite, WALL_READS_PER_PASS, type WallContext, type WallMemo, type WallRun, type WallSource } from "./wall-read.ts";
+import { lightForms, markWallStale, newWallMemo, readWall, type WallFacts, wallDue, wallNoteRuns, wallSite, WALL_READS_PER_PASS, type WallContext, type WallMemo, type WallNoteRun, type WallRun, type WallSource } from "./wall-read.ts";
 import { newWallReader, readVillageWall, standingCellsOf, type VillageWallInput } from "./wall-watch.ts";
 
 /** A north line column of the home at HOST (its box runs z -10..10; the line is the box's edge ring). */
@@ -72,6 +72,22 @@ test("a broken stretch reads to build: the run holding its low column is to_buil
   runtime.world.set(areaKey(AT.x, 63, AT.z), "air");
   const facts = await readWall(contextOf(counting(runtime).source, VILLAGE), newWallMemo(), 0);
   assert.ok(facts?.runs.some((run) => run.state === "to_build" && run.from.z === AT.z && run.from.x <= AT.x && run.to.x >= AT.x));
+});
+
+test("a stretch to build counts the blocks it needs (fill) and is partly standing only when some of it stands (plan 2026-12-23-collab-s5-walls Task 16)", async () => {
+  const runtime = world();
+  await buildWall(runtime, contextOf(counting(runtime).source, VILLAGE), newWallMemo());
+  // AT is the gate column after a build: the missing block sits in the stretch beside it (not a gate), the top of the wall.
+  const low = { x: AT.x + 3, z: AT.z };
+  runtime.world.set(areaKey(low.x, 65, low.z), "air");
+  const facts = await readWall(contextOf(counting(runtime).source, VILLAGE), newWallMemo(), 0);
+  const mend = facts?.runs.find((run) => run.state === "to_build" && run.from.z === low.z && run.from.x <= low.x && run.to.x >= low.x);
+  assert.equal(mend?.fill, 1, "one cell is missing: one block needed");
+  assert.equal(mend?.partlyStanding, true, "its other cells stand");
+  const empty = await readWall(contextOf(counting(new FakeRuntime()).source, VILLAGE), newWallMemo(), 0);
+  const fresh = empty?.runs.filter((run) => run.state === "to_build") ?? [];
+  assert.ok(fresh.length > 0, "an empty wall has stretches to build");
+  assert.ok(fresh.every((run) => run.fill > 0 && !run.partlyStanding), "every blank stretch needs blocks and none of it stands");
 });
 
 test("over a line column: a stranger's claim and a member's row with no village flag are a gap taken, the bot's own plain row is no gap", async () => {
@@ -327,7 +343,7 @@ test("a wall whose reads all fail writes no note and is logged once until a good
   let failing = true;
   const source: WallSource = { blocksIn: async (min, max) => { if (failing) throw new Error("view_blocks failed"); return runtime.blocksIn(min, max); } };
   const lines: string[] = [];
-  const notes: { runs: WallRun[]; at: string }[] = [];
+  const notes: { runs: WallNoteRun[]; at: string }[] = [];
   const reader = newWallReader();
   const input = villageInput(source, { log: (line) => lines.push(line) });
   const readAt = (now: number) => readVillageWall(reader, input, now, (note) => notes.push(note));
@@ -347,7 +363,7 @@ test("a bot with a home and no other member's row is no member: no site, no read
   const { source, reads } = counting(world());
   assert.equal(wallSite(contextOf(source, [HOME_ROW])), undefined);
   const reader = newWallReader();
-  const notes: { runs: WallRun[]; at: string }[] = [];
+  const notes: { runs: WallNoteRun[]; at: string }[] = [];
   await readVillageWall(reader, villageInput(source, { areas: [HOME_ROW] }), 0, (note) => notes.push(note));
   assert.deepEqual([reads, notes, standingCellsOf(reader)], [[], [], []]);
 });
@@ -365,8 +381,8 @@ test("the note is written at the first read, not again within the period or whil
   runtime.world.set(areaKey(AT.x, 64, AT.z), "unloaded");
   const { source, reads } = counting(runtime);
   const reader = newWallReader();
-  const notes: { runs: WallRun[]; at: string }[] = [];
-  const write = (note: { runs: WallRun[]; at: string }) => notes.push(note);
+  const notes: { runs: WallNoteRun[]; at: string }[] = [];
+  const write = (note: { runs: WallNoteRun[]; at: string }) => notes.push(note);
   await readVillageWall(reader, villageInput(source), 0, write);
   assert.equal(notes.length, 1);
   const readsAfterFirst = reads.length;
@@ -449,13 +465,21 @@ async function keptMemo(): Promise<WallMemo> {
 test("the note keeps at most 128 runs: 128 pass whole, 129 are cut to 128, and the note's schema takes 128 and no more", async () => {
   const runsOf = (count: number): WallFacts => ({
     gates: [], standing: [], complete: false, closed: false,
-    runs: Array.from({ length: count }, (_, i): WallRun => ({ id: `run ${i}`, from: { x: i, z: 0 }, to: { x: i, z: 0 }, state: "unread" })),
+    runs: Array.from({ length: count }, (_, i): WallRun => ({ id: `run ${i}`, from: { x: i, z: 0 }, to: { x: i, z: 0 }, state: "unread", fill: 0, partlyStanding: false })),
   });
   assert.equal(wallNoteRuns(await keptMemo(), runsOf(128))?.length, 128);
   assert.equal(wallNoteRuns(await keptMemo(), runsOf(129))?.length, 128);
   const schemaTakes = (runs: readonly WallRun[]) => wallNoteSchema.safeParse({ kind: "village_wall", runs, at: "now" }).success;
   assert.equal(schemaTakes(runsOf(128).runs), true);
   assert.equal(schemaTakes(runsOf(129).runs), false);
+});
+
+test("the note saves neither a run's needed blocks nor 'partly standing', and a change in them alone writes nothing (plan 2026-12-23-collab-s5-walls Task 16)", async () => {
+  const memo = await keptMemo();
+  const run = { id: "north 0,0", from: { x: 0, z: 0 }, to: { x: 6, z: 0 }, state: "to_build" as const };
+  const facts = (fill: number, partlyStanding: boolean): WallFacts => ({ gates: [], standing: [], complete: false, closed: false, runs: [{ ...run, fill, partlyStanding }] });
+  assert.deepEqual(wallNoteRuns(memo, facts(7, false)), [run]);
+  assert.equal(wallNoteRuns(memo, facts(3, true)), undefined, "only the read's own counts moved");
 });
 
 /**

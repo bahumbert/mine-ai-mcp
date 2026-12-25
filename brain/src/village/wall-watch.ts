@@ -9,7 +9,7 @@ import type { Position, ProtectedArea } from "../runtime-types.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
 import { onVillageLand, villageLand } from "./land.ts";
 import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "./notes.ts";
-import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, wallNoteRuns, type WallRun, type WallSource } from "./wall-read.ts";
+import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, type WallNoteRun, wallNoteRuns, type WallSource } from "./wall-read.ts";
 
 /**
  * The wall's memo, the home record it was read for, the last read's facts (its standing cells, for T24), whether the last
@@ -108,7 +108,7 @@ function loggedSource(reader: WallReader, { source, log }: VillageWallInput): Wa
  * The village wall on its own timer (Task 10, spec D7): a member only, within reach of the land, in the home's dimension,
  * whatever the room's light. `write` gets the `village_wall` note's runs and wall time only when the runs changed.
  */
-export async function readVillageWall(reader: WallReader, input: VillageWallInput, now: number, write: (note: { runs: WallRun[]; at: string }) => void): Promise<void> {
+export async function readVillageWall(reader: WallReader, input: VillageWallInput, now: number, write: (note: { runs: WallNoteRun[]; at: string }) => void): Promise<void> {
   const { home, snapshot } = input;
   reader.member = home !== null && sameDimension(snapshot.dimension, home.dimension) && onVillageLand(input.areas, input.self, home.dimension, home.door);
   if (home === null || !reader.member) return;
