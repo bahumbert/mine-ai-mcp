@@ -31,11 +31,14 @@ const HOME = homeOf();
 const torches = (count: number): CarriedStack[] => [{ name: "torch", count }];
 const isRoomBox = (min: Position, max: Position) => keyOf(min) === keyOf(roomBox(HOME).min) && keyOf(max) === keyOf(roomBox(HOME).max);
 
+/** A unit of the village wall a member reads beside the light: a strip 3 columns wide (its columns and one on each side). */
+const isWallStrip = (min: Position, max: Position) => Math.min(max.x - min.x, max.z - min.z) === 2;
+
 interface Rig {
   readonly runtime: FakeRuntime;
   readonly memory: AgentMemory;
   readonly logs: string[];
-  /** The box reads so far: of the room, and of anything else (the area). */
+  /** The light's box reads so far: of the room, and of anything else (the area). */
   reads(): { interior: number; area: number };
   /** One goal call's home refresh at `now` (the monotonic clock), the bot as `bot` says. */
   refresh(bot?: Partial<BotSnapshot>): Promise<void>;
@@ -57,7 +60,7 @@ function rig(inventory: CarriedStack[] = torches(12), options: { home?: HomeReco
   if (options.home !== null) memory.setHome(options.home ?? HOME);
   return {
     runtime, memory, logs,
-    reads: () => ({ interior: boxes.filter(({ min, max }) => isRoomBox(min, max)).length, area: boxes.filter(({ min, max }) => !isRoomBox(min, max)).length }),
+    reads: () => ({ interior: boxes.filter(({ min, max }) => isRoomBox(min, max)).length, area: boxes.filter(({ min, max }) => !isRoomBox(min, max) && !isWallStrip(min, max)).length }),
     refresh: (bot = {}) => memory.refreshHome(runtime, { ...runtime.snapshot, ...bot }, monotonicNow()),
     lightRoom: () => { for (const cell of roomCells(HOME)) runtime.world.set(keyOf(cell), "torch"); },
   };

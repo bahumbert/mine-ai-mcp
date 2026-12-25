@@ -8,8 +8,9 @@ import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type
 import { plotBox } from "../../../src/world/plots.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
-import type { BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { areaKey, type BotSnapshot, type KnownContainer, type Position, type ProtectedArea, type SignClaimFact } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
+import { villageRowsSeenBy } from "../testing-land.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
@@ -935,10 +936,16 @@ test("the home's chests are read at most once per 30 s, the first read at once",
   assert.equal(runtime.containerQueries.length, 3, "a new home read at once, not after the old home's 30 s");
 });
 
+/** A member's land: the bot's own home plot on DOOR_A, and Dirk's farm against its south side (a village row, as its store holds another's). */
+function memberRows(): ProtectedArea[] {
+  const row = (regionId: number, kind: "home" | "farm", owner: string, centre: Position): ProtectedArea => ({ regionId, label: `${owner} ${kind}`, owner, ...plotBox(kind, centre), plot: { kind, centre }, landId: 1, dimension: "overworld" });
+  const self = testPersona().username;
+  return villageRowsSeenBy(self, [row(1, "home", self, DOOR_A), row(2, "farm", "Dirk", { ...DOOR_A, z: DOOR_A.z + 17 })]);
+}
+
 test("a member's village wall is read on the home's refresh: a failed read goes to the memory's log, a good one saves a village_wall note", async () => {
   const runtime = new FakeRuntime();
-  const owner = testPersona().username;
-  runtime.areas = [{ regionId: 1, label: `${owner} home`, owner, ...plotBox("home", DOOR_A), plot: { kind: "home", centre: DOOR_A }, landId: 1, dimension: "overworld", village: true }];
+  runtime.areas = memberRows();
   const read = runtime.blocksIn.bind(runtime);
   runtime.blocksIn = async () => { throw new Error("view_blocks failed"); };
   const lines: string[] = [];
@@ -953,6 +960,30 @@ test("a member's village wall is read on the home's refresh: a failed read goes 
   // The wall's next pass is due 300 s later (HOME_AREA_READ_MS).
   await memory.refreshHome(runtime, { ...runtime.snapshot }, now + 300_000);
   assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: village_wall ")), "the wall's note is saved");
+});
+
+test("from the rows the store gives two members to a build's keep: the bot's own home, the member's house written from its claim, the wall read (Task 24)", async () => {
+  const runtime = new FakeRuntime();
+  // The fake's own name is "self": it refuses a village row of it as the store does, so the bot is called so too.
+  const persona = testPersona({ username: "self" });
+  const snapshot = await runtime.status();
+  await runtime.protectPlot({ kind: "home", centre: DOOR_A, label: "home", reason: "test" });
+  // Dirk's house 21 blocks east of the bot's door: its home plot touches the bot's.
+  const door = { ...DOOR_A, x: DOOR_A.x + 21 };
+  runtime.claims = [{ owner: "Dirk", kind: "structure", pending: false, dimension: snapshot.dimension, min: { ...door, x: door.x - 1 }, max: { x: door.x + 1, y: door.y + 3, z: door.z + 1 }, sign: { ...door, x: door.x - 2 }, lines: ["Dirk", "keep out"], door }];
+  runtime.world.set(areaKey(0, 64, -8), "cobblestone");
+  runtime.world.set(areaKey(0, 65, -8), "cobblestone");
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona }, body);
+  await memory.recallAreas();
+  memory.setHome({ ...homeA, house: { ...homeA.house, claim: PLACED_CLAIM } });
+  assert.deepEqual(body.wallCells?.(), [], "no wall read yet: no cells");
+  await memory.refreshClaims(snapshot);
+  assert.deepEqual(runtime.areas.map((area) => [area.owner, area.village ?? false]), [["self", false], ["Dirk", true]], "the rows as the store holds them");
+  await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  await body.act("build_structure", { blocks: [{ x: 5, y: 64, z: 5, block_name: "stone" }] }, "test");
+  const keep = runtime.submitted.find((call) => call.tool === "build_structure")?.input.keep as Position[] | undefined;
+  for (const y of [64, 65]) assert.ok(keep?.some((cell) => cell.x === 0 && cell.y === y && cell.z === -8), `the standing cell at y ${y} is kept`);
 });
 
 test("the home's entry names its bed and chests once read, keeps the last read when a read fails, and logs one line per failure streak", async () => {

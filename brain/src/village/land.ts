@@ -157,9 +157,13 @@ export function litPlots(areas: readonly ProtectedArea[], self: string, dimensio
   return mine.some((plot) => plot.kind === "home" && insideColumns({ min: door, max: door }, plot)) ? mine : [];
 }
 
-/** Whether a village row is on the land of `door` (the plots `villageLand` joins to the home on it). */
+/**
+ * Whether a village row is on the land of `door`: a plot `villageLand` joins to the home on it, or a member's house kept as
+ * its claim box (no plot) beside that land (`landBoxes`). A village row is always another member's, so this is whether the
+ * bot is a member there.
+ */
 export function onVillageLand(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): boolean {
-  return villageLand(areas, self, dimension, door).some((plot) => isVillagePlot(areas, plot));
+  return villageLand(areas, self, dimension, door).some((plot) => isVillagePlot(areas, plot)) || landBoxes(areas, self, dimension, door).some((box) => box.house);
 }
 
 /** Whether a plot is a village row (its stored row carries the village flag). */

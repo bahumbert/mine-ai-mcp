@@ -6,19 +6,19 @@ import type { HomeRecord } from "../mind.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { Position, ProtectedArea } from "../runtime-types.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
-import { villageLand } from "./land.ts";
+import { onVillageLand, villageLand } from "./land.ts";
 import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, wallNoteRuns, type WallRun, type WallSource } from "./wall-read.ts";
 
-/** The wall's memo, the home record it was read for, the last read's facts (its standing cells, for T24), and whether the last read failed. */
-export type WallReader = { memo: WallMemo; home: HomeRecord | null; facts?: WallFacts; failing: boolean };
+/** The wall's memo, the home record it was read for, the last read's facts (its standing cells, for T24), whether the last read failed, and whether the bot is a member here now (a member of the home's village in the home's dimension). */
+export type WallReader = { memo: WallMemo; home: HomeRecord | null; facts?: WallFacts; failing: boolean; member: boolean };
 
 export function newWallReader(): WallReader {
-  return { memo: newWallMemo(), home: null, failing: false };
+  return { memo: newWallMemo(), home: null, failing: false, member: false };
 }
 
-/** The cells that stand at the wall's last read; none before a read. */
+/** The cells that stand at the wall's last read, while the bot is a member in the home's dimension; none otherwise or before a read. */
 export function standingCellsOf(reader: WallReader): readonly Position[] {
-  return reader.facts?.standing ?? [];
+  return reader.member ? reader.facts?.standing ?? [] : [];
 }
 
 /** What the bot gives {@link readVillageWall}: its runtime, its name, its home, where it stands and what it knows. */
@@ -55,7 +55,8 @@ function loggedSource(reader: WallReader, { source, log }: VillageWallInput): Wa
  */
 export async function readVillageWall(reader: WallReader, input: VillageWallInput, now: number, write: (note: { runs: WallRun[]; at: string }) => void): Promise<void> {
   const { home, snapshot } = input;
-  if (home === null || !sameDimension(snapshot.dimension, home.dimension)) return;
+  reader.member = home !== null && sameDimension(snapshot.dimension, home.dimension) && onVillageLand(input.areas, input.self, home.dimension, home.door);
+  if (home === null || !reader.member) return;
   // A new record of the same house (improve_house, set_home again) keeps its read; another door is another home.
   if (!isHomeHouse(reader.home, home.door, home.dimension)) {
     reader.memo = newWallMemo();
@@ -63,7 +64,7 @@ export async function readVillageWall(reader: WallReader, input: VillageWallInpu
   }
   reader.home = home;
   const plots = villageLand(input.areas, input.self, home.dimension, home.door);
-  if (plots.length === 0 || landOutOfReach(plots, snapshot, "") !== null || !wallDue(reader.memo, now, input.periodMs)) return;
+  if (landOutOfReach(plots, snapshot, "") !== null || !wallDue(reader.memo, now, input.periodMs)) return;
   const facts = await readWall({ source: loggedSource(reader, input), self: input.self, dimension: home.dimension, at: snapshot.position, home, areas: input.areas, claims: input.claims, lightBlock: input.lightBlock }, reader.memo, now);
   if (facts === undefined) return;
   reader.facts = facts;

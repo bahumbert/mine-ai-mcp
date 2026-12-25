@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Body, INSTANT_TYPING, REFLEX_WAIT_MS, toChatLines, type ActOutcome } from "./body.ts";
+import { MAX_KEEP_CELLS } from "../../src/actions/build-structure/contract.ts";
 import { FakeRuntime, steppedClocks, until } from "./testing.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
@@ -247,4 +248,52 @@ test("the time an action ran, told to onAction, is monotonic: a wall clock step 
   await acting;
   assert.equal(told.length, 1);
   assert.ok(told[0]! >= 0 && told[0]! < 10_000, `ms ${told[0]}`);
+});
+
+// Plan 2026-12-23-collab-s5-walls Task 24: a build keeps the standing cells of the village wall, so its routes never dig them.
+test("a build_structure keeps the standing wall cells: its input gets them as keep", async () => {
+  const runtime = new FakeRuntime();
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  body.wallCells = () => [{ x: 1, y: 64, z: 1 }];
+  await body.act("build_structure", { blocks: [{ x: 5, y: 64, z: 5, block_name: "stone" }] }, "test");
+  assert.deepEqual(runtime.submitted[0]!.input.keep, [{ x: 1, y: 64, z: 1 }]);
+});
+
+test("a cell the build names is not kept, and a cell already in keep is listed once", async () => {
+  const runtime = new FakeRuntime();
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  body.wallCells = () => [{ x: 1, y: 64, z: 1 }, { x: 2, y: 64, z: 2 }, { x: 3, y: 64, z: 3 }];
+  const input = {
+    blocks: [{ x: 1, y: 64, z: 1, block_name: "air" }],
+    keep: [{ x: 3, y: 64, z: 3 }],
+  };
+  await body.act("build_structure", input, "test");
+  assert.deepEqual(runtime.submitted[0]!.input.keep, [{ x: 3, y: 64, z: 3 }, { x: 2, y: 64, z: 2 }]);
+  assert.deepEqual(input.keep, [{ x: 3, y: 64, z: 3 }]);
+});
+
+test("the keep of a build is capped at MAX_KEEP_CELLS: the call's own keep first, then the wall", async () => {
+  const runtime = new FakeRuntime();
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const wall = Array.from({ length: 2100 }, (_, index) => ({ x: index, y: 64, z: 0 }));
+  body.wallCells = () => wall;
+  await body.act("build_structure", { blocks: [], keep: [{ x: -1, y: 64, z: 0 }] }, "test");
+  const keep = runtime.submitted[0]!.input.keep as { x: number }[];
+  assert.equal(keep.length, MAX_KEEP_CELLS);
+  assert.deepEqual(keep[0], { x: -1, y: 64, z: 0 });
+  assert.deepEqual(keep[keep.length - 1], { x: MAX_KEEP_CELLS - 2, y: 64, z: 0 });
+});
+
+test("a build with no wall cells, and any other tool, gets its input as it is", async () => {
+  const runtime = new FakeRuntime();
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const input = { blocks: [{ x: 5, y: 64, z: 5, block_name: "stone" }] };
+  await body.act("build_structure", input, "test");
+  body.wallCells = () => [];
+  await body.act("build_structure", input, "test");
+  body.wallCells = () => [{ x: 1, y: 64, z: 1 }];
+  await body.act("navigate", { x: 1, z: 1 }, "test");
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [input, input, { x: 1, z: 1 }]);
+  assert.equal("keep" in runtime.submitted[0]!.input, false);
+  assert.equal("keep" in runtime.submitted[2]!.input, false);
 });

@@ -1,6 +1,7 @@
 import { sleepMs } from "./wall-timers.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
-import { errorCode, type ActionStatus, type BotRuntime, type ForegroundState, type ForegroundTool } from "./runtime-client.ts";
+import { MAX_KEEP_CELLS } from "../../src/actions/build-structure/contract.ts";
+import { errorCode, type ActionStatus, type BotRuntime, type ForegroundState, type ForegroundTool, type Position } from "./runtime-client.ts";
 
 /** How long one MCP wait may block; also the reaction time to stop, speech, and re-plan checks. */
 export const WAIT_SLICE_MS = 1_000;
@@ -84,6 +85,11 @@ export class Body {
   onAction: ((tool: ForegroundTool, input: Readonly<Record<string, unknown>>, ms: number, outcome: ActOutcome | null) => void) | null = null;
   /** Asked before each submit of an action, a resubmit included; true: the action is not sent. */
   beforeSubmit: ((tool: ForegroundTool) => Promise<boolean>) | null = null;
+  /**
+   * The standing cells of the village wall at its last read (plan 2026-12-23-collab-s5-walls Task 24). A `build_structure`
+   * keeps them, so its routes never dig the wall; null or none: the input goes unchanged.
+   */
+  wallCells: (() => readonly Position[]) | null = null;
 
   constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly typing: TypingPace = HUMAN_TYPING, private readonly pace: StopPace = { recancelMs: RECANCEL_MS, giveUpMs: STOP_GIVE_UP_MS }) {}
 
@@ -92,12 +98,19 @@ export class Body {
       const started = monotonicNow();
       let outcome: ActOutcome | null = null;
       try {
-        outcome = await this.run(tool, input, rationale, options);
+        outcome = await this.run(tool, this.withWallKeep(tool, input), rationale, options);
         return outcome;
       } finally {
         this.onAction?.(tool, input, elapsedSince(started), outcome);
       }
     });
+  }
+
+  /** A build's input with the standing wall cells in its keep; any other tool, or no wall, gets its input back as it is. */
+  private withWallKeep(tool: ForegroundTool, input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+    if (tool !== "build_structure" || this.wallCells === null) return input;
+    const wall = this.wallCells();
+    return wall.length === 0 ? input : { ...input, keep: keepCells(input, wall) };
   }
 
   /**
@@ -265,4 +278,20 @@ function cutAtWord(text: string, limit: number): string {
   const cut = text.slice(0, limit - 3);
   const space = cut.lastIndexOf(" ");
   return `${space > limit / 2 ? cut.slice(0, space) : cut}...`;
+}
+
+/**
+ * The cells a build keeps: its own `keep` first, then the wall's cells, less the cells its `blocks` name and each cell
+ * once, at most `MAX_KEEP_CELLS` (the build's contract).
+ */
+function keepCells(input: Readonly<Record<string, unknown>>, wall: readonly Position[]): Position[] {
+  const cellsOf = (value: unknown): Position[] => (Array.isArray(value) ? value : []);
+  const keyOf = (cell: Position): string => `${cell.x},${cell.y},${cell.z}`;
+  const named = new Set(cellsOf(input.blocks).map(keyOf));
+  const kept = new Map<string, Position>();
+  for (const cell of [...cellsOf(input.keep), ...wall]) {
+    const key = keyOf(cell);
+    if (!named.has(key) && !kept.has(key) && kept.size < MAX_KEEP_CELLS) kept.set(key, { x: cell.x, y: cell.y, z: cell.z });
+  }
+  return [...kept.values()];
 }

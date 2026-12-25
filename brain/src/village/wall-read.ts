@@ -9,7 +9,7 @@ import type { HomeRecord } from "../mind.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { BlockArea, Position, ProtectedArea } from "../runtime-types.ts";
 import { type PlotBox, sameOwner } from "../../../src/world/plots.ts";
-import { landBoxes, type LandBox, villageLand } from "./land.ts";
+import { landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
 import { WALL_NOTE_MAX_RUNS } from "./notes.ts";
 import { gateColumns, type Gate, isExit } from "./wall-gates.ts";
 import { columnKey, type Column, type EdgeSide, innerRuns, plotEdges, range, shapeOf, sideOfLine, type Stretch, stretches, wallLine } from "./wall-line.ts";
@@ -121,15 +121,14 @@ const boxOf = (area: { readonly min: Position; readonly max: Position }): PlotBo
 const columnOf = (p: Position): Column => ({ x: p.x, z: p.z });
 
 /**
- * The land of the wall, or undefined when this bot does not read a wall: no home, another dimension, or no village row of
- * its own (a member's walls only).
+ * The land of the wall, or undefined when this bot does not read a wall: no home, another dimension, or no member of a
+ * village on its home's land (`onVillageLand`: a member's walls only).
  */
 export function wallSite(context: WallContext): WallSite | undefined {
   const { home, areas, self, dimension, claims } = context;
   if (home === null || home.dimension !== dimension) return undefined;
-  if (!areas.some((area) => area.village === true && sameOwner(area.owner, self))) return undefined;
+  if (!onVillageLand(areas, self, dimension, home.door)) return undefined;
   const land = landBoxes(areas, self, dimension, home.door);
-  if (land.length === 0) return undefined;
   const plots = villageLand(areas, self, dimension, home.door);
   const ownsLand = (owner: string) => areas.some((area) => land.some((box) => sameBox(box, area)) && sameOwner(area.owner, owner));
   const isLand = (area: { readonly min: Position; readonly max: Position }) => land.some((box) => sameBox(box, area));

@@ -11,6 +11,14 @@ import type { AreaOutcome, AreaRequest, PlotRequest, Position, ProtectedArea } f
 /** A plot row `seedLand` stored: the land module's own `Plot` (the land is the home's id, or its own id for the home). */
 export type SeededPlot = Plot;
 
+/**
+ * A village's rows as the store of the bot `self` holds them: another owner's row is a village row, its own never is (the
+ * store refuses one, VILLAGE_OWN_NAME), so a test built on these cannot hold that impossible row.
+ */
+export function villageRowsSeenBy(self: string, rows: readonly ProtectedArea[]): ProtectedArea[] {
+  return rows.map(({ village: _, ...row }) => (sameOwner(row.owner, self) ? row : { ...row, village: true as const }));
+}
+
 /** The refusals `refuseNextPlot` forces, with the store's texts (`protectRegionOutcomes`, land-3's contract). An overlap is never forced: its text names the row that blocks, so it comes from a real row. */
 export type PlotRefusal = "PLOT_NOT_TOUCHING" | "LAND_LIMIT_REACHED";
 

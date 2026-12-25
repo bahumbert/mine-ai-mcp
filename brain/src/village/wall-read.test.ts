@@ -4,8 +4,10 @@ import test from "node:test";
 import { kindOf } from "../../../src/actions/view-blocks/view-blocks.js";
 import { createFakeBot } from "../../../src/test-support/fake-bot/index.js";
 import { tagsOf } from "../../../src/world/block-tags.js";
-import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { plotBox, type PlotKind, sameOwner } from "../../../src/world/plots.ts";
+import { protectRegionOutcomes } from "../../../src/actions/protect-region/contract.ts";
 import type { HomeRecord } from "../mind.ts";
+import { villageRowsSeenBy } from "../testing-land.ts";
 import { blockKindSchema } from "../runtime-blocks.ts";
 import { areaKey, type Position } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
@@ -45,14 +47,22 @@ function counting(runtime: FakeRuntime): { source: WallSource; reads: { min: Pos
   return { reads, source: { blocksIn: (min, max) => { reads.push({ min, max }); return runtime.blocksIn(min, max); } } };
 }
 
-/** A village row of `owner`: a plot of `kind` centred at `centre`, with its village flag unless `village` is false. */
-function plotRow(owner: string, kind: PlotKind, centre: Position, regionId: number, landId: number, village = true): ProtectedArea {
+/**
+ * A plot row of `owner` as the bot's store holds it: a plot of `kind` centred at `centre`. Another member's is a village row; the
+ * bot's own never is (the store refuses one, VILLAGE_OWN_NAME), and asking for one throws.
+ */
+function plotRow(owner: string, kind: PlotKind, centre: Position, regionId: number, landId: number, village = !sameOwner(owner, SELF)): ProtectedArea {
+  if (village && sameOwner(owner, SELF)) throw new Error(protectRegionOutcomes.villageOwnName(SELF));
   const box = plotBox(kind, centre);
   return { regionId, label: `${owner} ${kind}`, owner, min: box.min, max: box.max, plot: { kind, centre }, landId, dimension: DIM, ...(village && { village: true }) };
 }
 
-/** The bot's home at {@link HOST}, with the village row a member has. */
+/** The bot's home at {@link HOST}: its own plot row. */
 const HOME_ROW = plotRow(SELF, "home", HOST, 1, 1);
+/** Another member's home against the home's east side: what makes the bot a member, leaving the column {@link AT} as it is. */
+const MEMBER_HOME = plotRow("ana", "home", { x: 21, y: 64, z: 0 }, 90, 2);
+/** The smallest village: the bot's home and a member's. */
+const VILLAGE = [HOME_ROW, MEMBER_HOME];
 
 /** The house as built, inside its plot (a home record holds the house's box, not the plot's). */
 const HOUSE = { min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 } };
@@ -81,15 +91,15 @@ async function readWhole(context: WallContext, memo: WallMemo = newWallMemo()): 
 test("a home in another dimension reads no wall: no call", async () => {
   const runtime = world();
   const { source, reads } = counting(runtime);
-  assert.equal(wallSite(contextOf(source, [HOME_ROW], { dimension: "the_nether" })), undefined);
-  assert.equal(await readWall(contextOf(source, [HOME_ROW], { dimension: "the_nether" }), newWallMemo(), 0), undefined);
+  assert.equal(wallSite(contextOf(source, VILLAGE, { dimension: "the_nether" })), undefined);
+  assert.equal(await readWall(contextOf(source, VILLAGE, { dimension: "the_nether" }), newWallMemo(), 0), undefined);
   assert.equal(reads.length, 0);
 });
 
 test("out of reach: no unit within reach of the bot is read, and every run stays unread", async () => {
   const runtime = world();
   const { source, reads } = counting(runtime);
-  const facts = await readWall(contextOf(source, [HOME_ROW], { at: { x: 1000, y: 64, z: 0 } }), newWallMemo(), 0);
+  const facts = await readWall(contextOf(source, VILLAGE, { at: { x: 1000, y: 64, z: 0 } }), newWallMemo(), 0);
   assert.equal(reads.length, 0);
   assert.ok(facts !== undefined && facts.runs.length > 0 && facts.runs.every((run) => run.state === "unread"));
 });
@@ -102,7 +112,7 @@ test("standing cells in the facts: both cells of a player-built column, and the 
   for (const { name, blocks, standing } of cases) {
     const runtime = world();
     for (const [y, block] of blocks) runtime.world.set(areaKey(AT.x, y, AT.z), block);
-    const facts = await readWall(contextOf(counting(runtime).source, [HOME_ROW]), newWallMemo(), 0);
+    const facts = await readWall(contextOf(counting(runtime).source, VILLAGE), newWallMemo(), 0);
     for (const row of standing) assert.ok(facts?.standing.some((cell) => cell.x === AT.x && cell.y === row && cell.z === AT.z), `${name}: ${row} stands`);
   }
 });
@@ -110,7 +120,7 @@ test("standing cells in the facts: both cells of a player-built column, and the 
 test("a broken stretch reads to build: the run holding its low column is to_build", async () => {
   const runtime = world();
   runtime.world.set(areaKey(AT.x, 63, AT.z), "air");
-  const facts = await readWall(contextOf(counting(runtime).source, [HOME_ROW]), newWallMemo(), 0);
+  const facts = await readWall(contextOf(counting(runtime).source, VILLAGE), newWallMemo(), 0);
   assert.ok(facts?.runs.some((run) => run.state === "to_build" && run.from.z === AT.z && run.from.x <= AT.x && run.to.x >= AT.x));
 });
 
@@ -118,9 +128,9 @@ test("over a line column: a stranger's claim and a member's row with no village 
   const over = { min: { x: AT.x, y: 63, z: AT.z }, max: { x: AT.x, y: 66, z: AT.z } };
   const row = (owner: string): ProtectedArea => ({ regionId: 9, label: `${owner} plain`, owner, ...over, dimension: DIM });
   const cases = [
-    { name: "a stranger's claim", areas: [HOME_ROW], claims: [claimOf("eve", over.min, over.max)], whys: ["taken"] },
-    { name: "a member's row with no village flag", areas: [HOME_ROW, row("ana")], claims: [], whys: ["taken"] },
-    { name: "the bot's own plain row", areas: [HOME_ROW, row(SELF)], claims: [], whys: [] },
+    { name: "a stranger's claim", areas: VILLAGE, claims: [claimOf("eve", over.min, over.max)], whys: ["taken"] },
+    { name: "a member's row with no village flag", areas: [...VILLAGE, row("ana")], claims: [], whys: ["taken"] },
+    { name: "the bot's own plain row", areas: [...VILLAGE, row(SELF)], claims: [], whys: [] },
   ];
   for (const { name, areas, claims, whys } of cases) {
     const facts = await readWall(contextOf(counting(world()).source, areas, { claims }), newWallMemo(), 0);
@@ -133,7 +143,7 @@ test("a wall torch on a line column is cleared before a fill, not a gap", async 
   const runtime = world();
   runtime.world.set(areaKey(AT.x, 64, AT.z), "wall_torch");
   const memo = newWallMemo();
-  await readWall(contextOf(counting(runtime).source, [HOME_ROW]), memo, 0);
+  await readWall(contextOf(counting(runtime).source, VILLAGE), memo, 0);
   assert.ok(memo.columns.get(KEY)?.state.clear.some((cell) => cell.x === AT.x && cell.y === 64 && cell.z === AT.z));
 });
 
@@ -142,12 +152,12 @@ test("a failed read changes nothing and throws nothing: no column kept, the runs
   let failing = true;
   const source: WallSource = { blocksIn: async (min, max) => { if (failing) throw new Error("view_blocks failed"); return runtime.blocksIn(min, max); } };
   const memo = newWallMemo();
-  const first = await readWall(contextOf(source, [HOME_ROW]), memo, 0);
+  const first = await readWall(contextOf(source, VILLAGE), memo, 0);
   assert.equal(memo.columns.size, 0);
   assert.equal(first?.complete, false);
   assert.ok(first?.runs.every((run) => run.state === "unread"));
   failing = false;
-  const second = await readWall(contextOf(source, [HOME_ROW]), memo, 1);
+  const second = await readWall(contextOf(source, VILLAGE), memo, 1);
   assert.equal(second?.complete, true);
 });
 
@@ -155,16 +165,16 @@ test("an unloaded cell leaves its column unread; the next pass that reads it kee
   const runtime = world();
   runtime.world.set(areaKey(AT.x, 64, AT.z), "unloaded");
   const memo = newWallMemo();
-  const first = await readWall(contextOf(counting(runtime).source, [HOME_ROW]), memo, 0);
+  const first = await readWall(contextOf(counting(runtime).source, VILLAGE), memo, 0);
   assert.equal(memo.columns.has(KEY), false);
   assert.ok(first?.runs.some((run) => run.state === "unread" && run.from.x <= AT.x && run.to.x >= AT.x));
   runtime.world.delete(areaKey(AT.x, 64, AT.z));
-  await readWall(contextOf(counting(runtime).source, [HOME_ROW]), memo, 1);
+  await readWall(contextOf(counting(runtime).source, VILLAGE), memo, 1);
   assert.equal(memo.columns.has(KEY), true);
 });
 
 test("no gate is made while a line column is unread: the facts' gates stay the standing ones", async () => {
-  const farm = plotRow(SELF, "farm", { x: 17, y: 64, z: 0 }, 10, 1);
+  const farm = plotRow("ana", "farm", { x: 17, y: 64, z: 0 }, 10, 1);
   const complete = await readWall(contextOf(counting(world()).source, [HOME_ROW, farm]), newWallMemo(), 0);
   assert.ok((complete?.gates.filter((g) => !g.standing).length ?? 0) > 0, "a complete village gets a new gate");
   const runtime = world();
@@ -175,7 +185,7 @@ test("no gate is made while a line column is unread: the facts' gates stay the s
 });
 
 test("two reading orders give the same gates", async () => {
-  const farms = [17, 30].map((x) => plotRow(SELF, "farm", { x, y: 64, z: 0 }, 10 + x, 1));
+  const farms = [17, 30].map((x) => plotRow("ana", "farm", { x, y: 64, z: 0 }, 10 + x, 1));
   const areas = [HOME_ROW, ...farms];
   const gatesFrom = async (at: Position) => (await readWhole(contextOf(counting(world()).source, areas, { at }))).gates.map((g) => g.id);
   // Both bot places are within reach (HOME_LIGHT_RANGE) of every unit, so each order reads the whole wall.
@@ -185,7 +195,7 @@ test("two reading orders give the same gates", async () => {
 test("the timer: a pass is due with none before it, not within the period after one, and due again once the period ran out", async () => {
   const memo = newWallMemo();
   assert.equal(wallDue(memo, 0, 300_000), true);
-  await readWall(contextOf(counting(world()).source, [HOME_ROW]), memo, 0);
+  await readWall(contextOf(counting(world()).source, VILLAGE), memo, 0);
   assert.equal(wallDue(memo, 1_000, 300_000), false);
   assert.equal(wallDue(memo, 300_000, 300_000), true);
 });
@@ -197,7 +207,7 @@ const HOME: HomeRecord = {
 };
 
 function villageInput(source: WallSource, over: Partial<VillageWallInput> = {}): VillageWallInput {
-  return { source, self: SELF, home: HOME, snapshot: { position: HOST, dimension: DIM }, areas: [HOME_ROW], claims: [], lightBlock: "torch", periodMs: 300_000, log: () => undefined, ...over };
+  return { source, self: SELF, home: HOME, snapshot: { position: HOST, dimension: DIM }, areas: VILLAGE, claims: [], lightBlock: "torch", periodMs: 300_000, log: () => undefined, ...over };
 }
 
 /** Cobblestone 2 high on the column `x`, rows z from `-half` to `half`. */
@@ -208,7 +218,7 @@ function oldWall(runtime: FakeRuntime, x: number, half: number): void {
 const newGatesOf = (facts: WallFacts) => facts.gates.filter((gate) => !gate.standing);
 
 test("no new gate while an inner run is unread, though every line column is read", async () => {
-  const areas = [HOME_ROW, plotRow(SELF, "home", { x: 21, y: 64, z: 0 }, 2, 1)];
+  const areas = [HOME_ROW, plotRow("ana", "home", { x: 21, y: 64, z: 0 }, 2, 1)];
   const runtime = world();
   // A cell on the shared edge, beside no line column.
   runtime.world.set(areaKey(10, 64, 0), "unloaded");
@@ -221,7 +231,7 @@ test("no new gate while an inner run is unread, though every line column is read
 });
 
 test("a new gate's column is in no stretch run", async () => {
-  const facts = await readWhole(contextOf(counting(world()).source, [HOME_ROW]));
+  const facts = await readWhole(contextOf(counting(world()).source, VILLAGE));
   const [gate] = newGatesOf(facts);
   const over = facts.runs.filter((run) => run.from.x <= gate!.x && gate!.x <= run.to.x && run.from.z <= gate!.z && gate!.z <= run.to.z);
   assert.deepEqual(over.map((run) => run.id), [gate!.id]);
@@ -229,8 +239,8 @@ test("a new gate's column is in no stretch run", async () => {
 
 test("40 line stretches and 35 inner runs: every stretch is read by pass 2, every run by pass 4, and the next pass re-reads the oldest", async () => {
   // Four homes in a square and two farms on each side of it: 44 stretches and 40 inner runs, all in reach of the middle.
-  const homes = [[21, 0], [0, 21], [21, 21]].map(([x, z], i) => plotRow(SELF, "home", { x: x!, y: 64, z: z! }, 20 + i, 1));
-  const farms = [[-17, 0], [38, 0], [-17, 21], [38, 21]].map(([x, z], i) => plotRow(SELF, "farm", { x: x!, y: 64, z: z! }, 30 + i, 1));
+  const homes = [[21, 0], [0, 21], [21, 21]].map(([x, z], i) => plotRow("ana", "home", { x: x!, y: 64, z: z! }, 20 + i, 1));
+  const farms = [[-17, 0], [38, 0], [-17, 21], [38, 21]].map(([x, z], i) => plotRow("ana", "farm", { x: x!, y: 64, z: z! }, 30 + i, 1));
   const at = { x: 10, y: 64, z: 10 };
   const { source, reads } = counting(world());
   const context = contextOf(source, [HOME_ROW, ...homes, ...farms], { at });
@@ -267,7 +277,7 @@ test("two members with the same rows read the same gates, each with its own home
   const botClaim: SignClaimFact = { ...claimOf(SELF, HOUSE.min, HOUSE.max, "structure"), door: HOST };
   const anaClaim: SignClaimFact = { ...claimOf("ana", house.min, house.max, "structure"), door: centre };
   const bot = await readWhole(contextOf(counting(world()).source, areas, { claims: [anaClaim] }));
-  const ana = await readWhole(contextOf(counting(world()).source, areas, { self: "ana", at: centre, home: { door: centre, dimension: DIM, ...house }, claims: [botClaim] }));
+  const ana = await readWhole(contextOf(counting(world()).source, villageRowsSeenBy("ana", areas), { self: "ana", at: centre, home: { door: centre, dimension: DIM, ...house }, claims: [botClaim] }));
   assert.deepEqual(newGatesOf(bot).map((gate) => gate.side).sort(), ["north", "south"]);
   assert.deepEqual(ana.gates, bot.gates);
 });
@@ -283,6 +293,7 @@ test("a member's house roof beside the line, read from both members' stores, giv
     for (let x = house.min.x; x <= house.max.x; x += 1) for (let z = house.min.z; z <= house.max.z; z += 1) runtime.world.set(areaKey(x, house.max.y, z), "cobblestone");
     return counting(runtime).source;
   };
+  const anaAreas = villageRowsSeenBy("ana", areas);
   const read = async (context: WallContext) => {
     const memo = newWallMemo();
     const facts = await readWhole(context, memo);
@@ -291,13 +302,13 @@ test("a member's house roof beside the line, read from both members' stores, giv
   const anaClaim: SignClaimFact = { ...claimOf("ana", house.min, house.max, "structure"), door };
   const botClaim: SignClaimFact = { ...claimOf(SELF, HOUSE.min, HOUSE.max, "structure"), door: HOST };
   const bot = await read(contextOf(roofed(), areas, { claims: [anaClaim] }));
-  const ana = await read(contextOf(roofed(), areas, { self: "ana", home: { door, dimension: DIM, ...house }, claims: [botClaim] }));
+  const ana = await read(contextOf(roofed(), anaAreas, { self: "ana", home: { door, dimension: DIM, ...house }, claims: [botClaim] }));
   assert.deepEqual(ana.verdicts, bot.verdicts);
   assert.deepEqual(ana.gates, bot.gates);
 });
 
 test("a standing inner run with no gate behind it gives one more gate, on the part it shuts off", async () => {
-  const areas = [HOME_ROW, plotRow(SELF, "home", { x: 21, y: 64, z: 0 }, 2, 1)];
+  const areas = [HOME_ROW, plotRow("ana", "home", { x: 21, y: 64, z: 0 }, 2, 1)];
   const clean = await readWhole(contextOf(counting(world()).source, areas));
   const runtime = world();
   oldWall(runtime, 10, 9);
@@ -309,17 +320,17 @@ test("a standing inner run with no gate behind it gives one more gate, on the pa
 });
 
 test("a torch on the column a gate would take moves the gate", async () => {
-  const [before] = newGatesOf(await readWhole(contextOf(counting(world()).source, [HOME_ROW])));
+  const [before] = newGatesOf(await readWhole(contextOf(counting(world()).source, VILLAGE)));
   const runtime = world();
   runtime.world.set(areaKey(before!.x, 64, before!.z), "torch");
-  const after = newGatesOf(await readWhole(contextOf(counting(runtime).source, [HOME_ROW])));
+  const after = newGatesOf(await readWhole(contextOf(counting(runtime).source, VILLAGE)));
   assert.equal(after.length, 1);
   assert.equal(after[0]!.side, before!.side);
   assert.notDeepEqual([after[0]!.x, after[0]!.z], [before!.x, before!.z]);
 });
 
 test("two plots whose centre rows differ by 2 are read in separate units, leaving no column unread", async () => {
-  const areas = [HOME_ROW, plotRow(SELF, "farm", { x: 17, y: 66, z: 0 }, 10, 1)];
+  const areas = [HOME_ROW, plotRow("ana", "farm", { x: 17, y: 66, z: 0 }, 10, 1)];
   const { source, reads } = counting(world());
   const memo = newWallMemo();
   const context = contextOf(source, areas);
@@ -335,8 +346,8 @@ test("the barriers of an inner run that no longer exists count for nothing", asy
   const walled = world();
   oldWall(walled, 10, 9);
   const memo = newWallMemo();
-  await readWhole(contextOf(counting(walled).source, [HOME_ROW, plotRow(SELF, "home", { x: 21, y: 64, z: 0 }, 2, 1)]), memo);
-  const context = contextOf(counting(world()).source, [HOME_ROW, plotRow(SELF, "home", { x: 21, y: 64, z: 8 }, 3, 1)]);
+  await readWhole(contextOf(counting(walled).source, [HOME_ROW, plotRow("ana", "home", { x: 21, y: 64, z: 0 }, 2, 1)]), memo);
+  const context = contextOf(counting(world()).source, [HOME_ROW, plotRow("ana", "home", { x: 21, y: 64, z: 8 }, 3, 1)]);
   const site = wallSite(context)!;
   const current = new Set(innerRuns(site.land, site.line).map((run) => `inner ${columnKey(run[0]!)}`));
   assert.ok([...memo.runs].some(([id, run]) => !current.has(id) && run.barriers.length > 0), "a walled run of the old layout is gone");
@@ -388,12 +399,13 @@ test("a wall whose reads all fail writes no note and is logged once until a good
   assert.equal(lines.length, 2);
 });
 
-test("a non-member's wall is never read and writes no note", async () => {
+test("a bot with a home and no other member's row is no member: no site, no read, no note, no cells", async () => {
   const { source, reads } = counting(world());
+  assert.equal(wallSite(contextOf(source, [HOME_ROW])), undefined);
+  const reader = newWallReader();
   const notes: { runs: WallRun[]; at: string }[] = [];
-  await readVillageWall(newWallReader(), villageInput(source, { areas: [plotRow(SELF, "home", HOST, 1, 1, false)] }), 0, (note) => notes.push(note));
-  assert.deepEqual(reads, []);
-  assert.deepEqual(notes, []);
+  await readVillageWall(reader, villageInput(source, { areas: [HOME_ROW] }), 0, (note) => notes.push(note));
+  assert.deepEqual([reads, notes, standingCellsOf(reader)], [[], [], []]);
 });
 
 test("a wall of another dimension or out of reach is never read", async () => {
@@ -448,6 +460,23 @@ test("the reader keeps the last read's standing cells, and a new reader has none
   assert.deepEqual(standingCellsOf(newWallReader()), []);
 });
 
+test("the standing cells go with the membership: no longer a member, or in another dimension, gives none; a member again gets them back (Task 24)", async () => {
+  const runtime = world();
+  runtime.world.set(areaKey(AT.x, 64, AT.z), "cobblestone");
+  runtime.world.set(areaKey(AT.x, 65, AT.z), "cobblestone");
+  const { source } = counting(runtime);
+  const reader = newWallReader();
+  await readVillageWall(reader, villageInput(source), 0, () => undefined);
+  assert.ok(standingCellsOf(reader).length > 0, "a member reads the cells");
+  await readVillageWall(reader, villageInput(source, { areas: [HOME_ROW] }), 1_000_000, () => undefined);
+  assert.deepEqual(standingCellsOf(reader), [], "no village row: no cells");
+  await readVillageWall(reader, villageInput(source, { snapshot: { position: HOST, dimension: "the_nether" } }), 1_000_000, () => undefined);
+  assert.deepEqual(standingCellsOf(reader), [], "in another dimension: no cells");
+  // Back as a member inside the period: the last read is still kept, and its cells come back at once.
+  await readVillageWall(reader, villageInput(source), 1_000_100, () => undefined);
+  assert.ok(standingCellsOf(reader).length > 0, "a member again: its cells return");
+});
+
 test("a member's claim whose box is no house of the village adds no door: a far farm-only member's claim gives the same gates", async () => {
   const farm = plotRow("ana", "farm", { x: 17, y: 64, z: 0 }, 10, 2);
   const far: SignClaimFact = { ...claimOf("ana", { x: -2, y: 64, z: 198 }, { x: 2, y: 70, z: 202 }, "structure"), door: { x: 0, y: 64, z: 200 } };
@@ -469,7 +498,7 @@ test("an unloaded cell elsewhere does not uncut a standing gate: no non-standing
 /** A memo after one pass that read the small village, so a note may be written from it. */
 async function keptMemo(): Promise<WallMemo> {
   const memo = newWallMemo();
-  await readWall(contextOf(counting(world()).source, [HOME_ROW]), memo, 0);
+  await readWall(contextOf(counting(world()).source, VILLAGE), memo, 0);
   return memo;
 }
 

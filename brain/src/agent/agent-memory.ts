@@ -15,7 +15,7 @@ import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
 import type { WarehouseNote } from "../village/places-note.ts";
-import { newWallReader, readVillageWall } from "../village/wall-watch.ts";
+import { newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
 import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
@@ -109,7 +109,8 @@ export class AgentMemory {
   private readonly farmNearTime = new Map<KnownFarm, FarmNearTime>();
   private lastPosition: FarmReading | null = null; private readonly areaRefresh: AreaRefresh;
 
-  constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body, onAreasChanged: () => void = () => undefined) { this.areaRefresh = new AreaRefresh(options.log, onAreasChanged); }
+  // The body is given the standing wall: a build of this bot keeps it, so its routes never dig it (plan 2026-12-23-collab-s5-walls Task 24).
+  constructor(private readonly options: Pick<AgentOptions, "runtime" | "log" | "persona">, private readonly body: Body, onAreasChanged: () => void = () => undefined) { this.areaRefresh = new AreaRefresh(options.log, onAreasChanged); body.wallCells = () => this.wallStandingCells(); }
 
   /** The persona's Minecraft username: the name its own builds are told by (an unfinished house for another player names him). */
   get username(): string {
@@ -173,6 +174,11 @@ export class AgentMemory {
     await this.readHomeChests(runtime, read, snapshot, now);
     await this.readHomeLight(runtime, read, snapshot, now);
     await readVillageWall(this.wall, { source: runtime, self: this.options.persona.username, home: this.home, snapshot, areas: this.areas, claims: this.claims, lightBlock: this.options.persona.settings.light.block, periodMs: HOME_AREA_READ_MS, log: this.options.log }, now, (note) => this.memorize({ kind: "village_wall", ...note }));
+  }
+
+  /** The cells standing on the village wall at its last read (none before one): a build keeps them (plan 2026-12-23-collab-s5-walls Task 24). */
+  wallStandingCells(): readonly Position[] {
+    return this.home === null ? [] : standingCellsOf(this.wall);
   }
 
   private async readHomeChests(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {
