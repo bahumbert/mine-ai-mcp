@@ -4,7 +4,7 @@ import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type 
 import { othersNamed } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
 import { chestReplyFields, relationReplyFields } from "./relations/prompts.ts";
-import { helpReplyFields, villageReplyFields } from "./village/prompts.ts";
+import { helpReplyFields, villageReplyFields, voteReplyFields } from "./village/prompts.ts";
 
 export const chatReplySchema = z.object({
   // Asked first in every reply; one without it is read as saying nothing about who (the check below then passes).
@@ -35,6 +35,8 @@ export const chatReplySchema = z.object({
   lend: z.unknown().optional(),
   // Only offered when a member's need is shown (spec 2026-12-23-collab-s2b-needs D5): read by `helpReplyFields`, a malformed one is dropped.
   help: z.unknown().optional(),
+  // Only offered when a village vote of the speaker is shown (spec 2026-12-23-collab-s4-votes D3): read by `voteReplyFields`, a malformed one is dropped.
+  vote: z.unknown().optional(),
   // Only offered when relations are on: read by `relationReplyFields` (`parseAsks` / `parseMyRequest`), a malformed one is dropped.
   asks_of: z.unknown().optional(),
   asks_what: z.unknown().optional(),
@@ -73,9 +75,9 @@ export function carriesTrade(input: ChatInput, reply: ChatReply): boolean {
   return relationReplyFields(input, reply).trade !== undefined;
 }
 
-/** The village, chest and need answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
-export function answerFields(input: ChatInput, reply: ChatReply): ReturnType<typeof villageReplyFields> & ReturnType<typeof chestReplyFields> & ReturnType<typeof helpReplyFields> {
-  return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply) };
+/** The village, chest, need and vote answers a reply carries, on every decision path (one helper, so no return path leaves one out). */
+export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecision, "village" | "lend" | "help" | "vote"> {
+  return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
 }
 
 /** The decision of a reply that passed every check; `type` is the one held for the line, else the reply's; `mayShout`: a server that limits talk, outside a conversation. */

@@ -8,26 +8,28 @@ import type { ChatModel } from "./chat-model.ts";
 import { placedRequest } from "./chat-place.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { tierCall, type LineFacts } from "./model-lanes.ts";
-import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
+import { describeGist, describeOpening,gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
-import { askFieldsInstructions, chestLines, parseAsks, parseGistPartners, requestsBlock, tradeInstructions } from "./relations/prompts.ts";
-import { needLine, villageFactsLine, villageInstructions, villageOfferBlock } from "./village/prompts.ts";
+import { askFieldsInstructions, parseAsks, parseGistPartners, tradeInstructions } from "./relations/prompts.ts";
+import { villageInstructions } from "./village/prompts.ts";
+import { chatParts } from "./chat-parts.ts";
+export { chatParts } from "./chat-parts.ts";
 import { moveUsage, withMoveRoom } from "./village/move.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
-import { orderCapSendBack, speakerOrdersNote, unreadLinesNote } from "./chat-limit-notes.ts";
+import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold } from "./chat-reply-checks.ts";
 import { addressees, answerFields, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
-import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, describeConversation, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
+import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 export { describePreferences } from "./persona-feelings.ts";
 import { describeTrust } from "./order-consent.ts";
 import { chatSafetyRequestClause, chatSafetyRule, CONSOLE_NAME, personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
-import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
+import { ANIMAL_RULE, goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, workParts } from "./prompt-parts.ts";
 import { signFlipped } from "./model-reply-checks.ts";
 import { OWN_LAND_REFUSAL } from "./skills/protect-area.ts";
 import { MINECRAFT_FACTS } from "./minecraft-facts.ts";
@@ -384,16 +386,6 @@ export const OBJECTIVE_FACT = "An objective says what you want to achieve and wh
 export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed" && skill !== "ask_chest").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /**
- * How far a heard line came from, when the server said so; past the talk range it says so too (owner 2026-10-18:
- * a fact, so she can weigh that a plain answer will not reach the speaker; live, she rarely shouted without it).
- */
-function heardFrom(distance: number | undefined, farAway: boolean, localizedChat: LocalizedChat | undefined): string {
-  if (distance === undefined) return farAway ? ` from far away${localizedChat === undefined ? "" : " (beyond your talk range)"}` : "";
-  const beyond = localizedChat !== undefined && distance > localizedChat.range ? " (beyond your talk range)" : "";
-  return ` from ${Math.round(distance)} blocks away${beyond}`;
-}
-
-/**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
  * 2026-10-01); offered while she was on her own goal, qwen3 kept routing plain orders "later" and replying "just a sec to finish this one first" (live 2026-10-02), even with a prompt rule against it.
  */
@@ -555,44 +547,4 @@ ${capabilities(persona, farmOffered)}${OBJECTIVE_FACT}\n${MINECRAFT_FACTS}
 - Tools and weapons come in tiers: wooden (planks), stone (cobblestone), iron (iron_ingot), diamond. Players usually get a weapon, a pickaxe, an axe and some food before going far from where they start: far from them a night or a fight kills.
 Reply with only a JSON object: {"objective": "<one sentence>", "for": "<kind of work>"}. "for" is what the objective
 serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house beyond your first one is building; food, a weapon, tools, armour, a bed or your first house is caring; seeds or a bucket for a farm is farming; wood for other tools is crafting: ${kinds}, or "none".${available.includes("trading") ? "\nFor trading, \"for\" is just trading items with someone: say in the objective what you need and who has it (\"Ask <who> to trade me <count> <item> for some of my <item>\", or, when someone said they need something you carry, \"Offer <who> my <item>\"): trading is going to someone and swapping things you carry for something you need." : ""}`;
-}
-
-/**
- * The chat tier's user message as parts: the situation, what she is doing, the chat so far, what the history shows about
- * the message, the conversation, relations and request blocks, the notes on the speaker, and the message itself (never
- * shrunk).
- */
-export function chatParts(input: ChatInput, canWait: boolean, localizedChat?: LocalizedChat): PromptPart[] {
-  const { message } = input;
-  const channel = message.channel === "whisper" ? "whispers to you" : message.addressed ? "says in chat, naming you" : "says in chat";
-  const fixed = (key: string, text: string): PromptPart => ({ key, maxLevel: 0, render: () => text });
-  return [
-    ...situationParts(input.snapshot, input.activity, input.places, { areas: input.areas, self: input.persona.username, claims: input.claims ?? [] }, namesToKeep(input), input.combatStance),
-    // Her pen's census, so a question about her animals is answered from it (plan 2026-12-20-ranching-r1-fixes R6).
-    { key: "pen", maxLevel: 0, render: () => input.pen === undefined ? "" : `Your pen: ${input.pen}` },
-    // Live 2026-10-03, farming on her own goal: "I'll build it right after this harvest!" while taking the order on at
-    // once. The reply is written from what she knows: that it stops now.
-    { key: "taking-on", maxLevel: 0, render: () => canWait || input.activity === "idle" ? "" : "What you are doing now is your own: taking a request on (act) stops it at once: you start right away, gladly or not, and never finish it first." },
-    historyPart(input.history),
-    // What the history shows about this message, as facts the model weighs when it reads who the line is for (spec
-    // 2026-10-09-chat-handling, B): they were corrections sent back after the reply.
-    { key: "conversation", maxLevel: 0, render: () => describeConversation(input) },
-    fixed("this-conversation", input.conversation === undefined ? "" : conversationBlock(input.conversation)),
-    fixed("relations", input.relations === undefined ? "" : input.relations.block),
-    fixed("requests", input.relations?.requests === undefined ? "" : requestsBlock(message.username, input.relations.requests)),
-    // The speaker's chest ask and open grant (spec 2026-12-23-collab-s2a-chests D4): the lines that name the "lend" answer.
-    fixed("lending", chestLines(message.username, input.chest)),
-    // Living together (spec D5): the agreement's facts, then the open offer with its feeling line right under it, by the message.
-    fixed("village-facts", villageFactsLine(input.village)),
-    // The feelings sit with the line too: in the system prompt alone they were lost under a long situation (ticket 10).
-    fixed("feelings", input.persona.preferences === undefined ? "" : `How you feel about work: ${feelings(input.persona)}. Your line may show it about the work asked, even when you take it on.`),
-    fixed("unread-lines", input.unreadLines === undefined || input.unreadLines <= 0 ? "" : unreadLinesNote(input.unreadLines, message.username)),
-    fixed("speaker-orders", input.speakerOrders === undefined ? "" : speakerOrdersNote(input.speakerOrders, message.username)),
-    fixed("village-offer", villageOfferBlock(input.village)),
-    // A member's need, by the message as the open offer is (spec 2026-12-23-collab-s2b-needs D5).
-    fixed("need", needLine(input.need)),
-    // The language rule sits with the line too: in the system prompt alone, French lines got English answers (live
-    // 2026-10-07).
-    { key: "message", maxLevel: 0, render: () => `New message: ${message.username} ${channel}${heardFrom(message.distance, input.heardFarAway === true, localizedChat)}: ${JSON.stringify(message.message)}\n("say" is written in this message's language, the one you name in "language".)` },
-  ];
 }

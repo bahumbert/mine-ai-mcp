@@ -14,6 +14,7 @@ import type { PenBill } from "./building/pen-parts.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
+import type { VoteKind } from "./village/vote.ts";
 import type { Feeling, Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
 import type { ItemCount } from "./relations/types.ts";
@@ -161,6 +162,12 @@ export interface ChatInput {
   readonly chest?: { readonly asked?: { readonly list: readonly ItemCount[]; readonly held: readonly ItemCount[] }; readonly lentOpen?: { readonly list: readonly ItemCount[] } };
   /** A need the speaker asks of this character and nobody has taken (spec 2026-12-23-collab-s2b-needs D5): who asks, the items, their activity, how the asker (`theirs`) and this character (`mine`) feel about it, and the needs it already holds. Present only then: its line asks for "help". */
   readonly need?: { readonly from: string; readonly list: readonly ItemCount[]; readonly work: Activity; readonly theirs: Feeling | "neutral"; readonly mine: Feeling | "neutral"; readonly held: number };
+  /**
+   * A village vote the speaker asks this character and it has not answered (spec 2026-12-23-collab-s4-votes D3): its line
+   * asks for "vote". `feeling` is its "<band> (<score>)" for a candidate that is not the speaker; `hint` is the feeling line
+   * under the vote line (`acceptHint`), absent when neutral.
+   */
+  readonly vote?: { readonly id: string; readonly kind: VoteKind; readonly asker: string; readonly candidate: string; readonly size: number; readonly door?: Position; readonly feeling?: string; readonly hint?: string };
 }
 
 /** The chat tier's village decision on a line: propose a move beside the other, accept or refuse an open offer, or cancel one; `mover` names who moves. */
@@ -212,6 +219,8 @@ export interface ChatDecision {
   readonly lend?: "yes" | "no" | "stop";
   /** The answer to the speaker's need; only read when `ChatInput.need` shows it. */
   readonly help?: "yes" | "no";
+  /** The answer to the speaker's village vote; only read when `ChatInput.vote` shows it. */
+  readonly vote?: "yes" | "no";
   /** The line carried a trade that the checks refused twice and dropped: it is no longer in `trade`, but the line is not a plain order. */
   readonly tradeDropped?: true;
   /** The names my own line asks for items or help (not a question) and what I ask; only read when `ChatInput.relations.tradeOn`. */

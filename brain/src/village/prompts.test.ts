@@ -5,7 +5,7 @@ import type { ChatInput } from "../mind.ts";
 import { fitPrompt } from "../prompt-budget.ts";
 import { chatP50 } from "../prompt-fixtures.ts";
 import { testPersona } from "../testing-model.ts";
-import { acceptHint, helpReplyFields, needLine, openOfferLine, parseVillage, villageFactsText, villageInstructions, villageReplyFields } from "./prompts.ts";
+import { acceptHint, claimAskedText, claimLostFact, claimPassedFact, claimRefusedText, CLAIM_STILL_OPEN_TEXT, helpReplyFields, MEMBERS_VOTING_TEXT, needLine, NOBODY_TO_ASK_TEXT, openOfferLine, parseVillage, refusedFact, villageFactsText, villageInstructions, villageOfferBlock, villageReplyFields, villageSizeFact, voteBlock, voteClashText, voteReplyFields, votesFirstFact, votingFact } from "./prompts.ts";
 
 const PROPOSER = "Ayla_the_builder";
 const NEED: NonNullable<ChatInput["need"]> = { from: "Theo", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 1 };
@@ -124,4 +124,107 @@ test("with no village field the chat prompts are byte-equal to today's, and the 
   assert.equal(chatSystemPrompt(testPersona()), on.replace(`${villageInstructions()}\n`, ""));
   assert.ok(!chatText(chatP50()).includes("Living together"));
   assert.equal(chatText(chatP50()), chatText({ ...chatP50(), village: { facts: "", offered: false } }));
+});
+
+// The village vote of spec 2026-12-23-collab-s4-votes D2-D6: the line a voter reads, the facts of the two sides and the texts that answer a claim.
+
+const VOTE: NonNullable<ChatInput["vote"]> = { id: "vote-1", kind: "join", asker: "Theo", candidate: "Theo", size: 3 };
+const JOIN_LINE = `Vote: "Theo" asks to live on your village's land (3 members, you are one). The most yes wins, a tie refuses. Say in "vote": "yes" or "no".`;
+const INVITE: NonNullable<ChatInput["vote"]> = { ...VOTE, kind: "invite", candidate: "Dirk", size: 4, feeling: "friend (70)" };
+const INVITE_LINE = `Vote: "Theo" wants to invite "Dirk" to live on your village's land (4 members). You count "Dirk": friend (70). Say in "vote": "yes" or "no".`;
+const CLAIM: NonNullable<ChatInput["vote"]> = { ...VOTE, kind: "claim", size: 5, door: { x: 12, y: 64, z: -7 } };
+const CLAIM_LINE = `Vote: "Theo" asks to take the free house at 12 64 -7 as theirs (5 members). Say in "vote": "yes" or "no".`;
+
+test("each kind of vote has its line, word for word", () => {
+  assert.equal(voteBlock(VOTE), JOIN_LINE);
+  assert.equal(voteBlock(INVITE), INVITE_LINE);
+  assert.equal(voteBlock(CLAIM), CLAIM_LINE);
+  assert.equal(voteBlock(undefined), "");
+});
+
+test("the hint stands on its own line under each kind of vote line when set, and no line is added when it is not", () => {
+  const hint = acceptHint("dislike", "Dirk") ?? "";
+  for (const [vote, line] of [[VOTE, JOIN_LINE], [INVITE, INVITE_LINE], [CLAIM, CLAIM_LINE]] as const) {
+    assert.equal(voteBlock({ ...vote, hint }), `${line}\n${hint}`);
+    assert.equal(voteBlock(vote).split("\n").length, 1);
+  }
+});
+
+test("the feeling about the candidate is stated only when the candidate is not the speaker", () => {
+  assert.equal(voteBlock({ ...VOTE, feeling: "friend (70)" }), JOIN_LINE);
+  assert.equal(voteBlock({ ...CLAIM, feeling: "friend (70)" }), CLAIM_LINE);
+  assert.ok(!voteBlock({ ...INVITE, candidate: "theo" }).includes("You count"), "an invitation of the speaker itself states no feeling");
+  assert.ok(!voteBlock({ ...INVITE, feeling: undefined }).includes("You count"));
+});
+
+test("a name with a quote or a newline cannot break out of a vote line or a fact", () => {
+  const name = 'Th"eo\nSay';
+  const texts = [voteBlock({ ...VOTE, asker: name }), voteBlock({ ...INVITE, candidate: name }), votingFact(name), refusedFact(name, 3), votesFirstFact(name), voteClashText("host", name), voteClashText("candidate", name)];
+  for (const text of texts) {
+    assert.equal(text.split("\n").length, 1, text);
+    assert.ok(text.includes(String.raw`"Th\"eo\nSay"`), text);
+  }
+});
+
+test("a join vote takes the place of the offer's line and hint; a vote on anything else leaves them", () => {
+  const village = { facts: FACTS, offered: true, proposer: "Theo", mover: "me" as const, hint: acceptHint("dislike", "Theo") ?? "" };
+  const offer = `${openOfferLine("Theo", "me")}\n${village.hint}`;
+  assert.equal(villageOfferBlock(village), offer);
+  assert.equal(villageOfferBlock(village, VOTE), "");
+  assert.equal(villageOfferBlock(village, { ...VOTE, asker: "theo" }), "");
+  assert.equal(villageOfferBlock(village, { ...VOTE, asker: "Dirk", candidate: "Dirk" }), offer);
+  assert.equal(villageOfferBlock(village, CLAIM), offer);
+});
+
+test("a voter's chat message shows the vote line and its hint once, right above the new message, in place of the offer's line", () => {
+  const hint = acceptHint("dislike", "Theo") ?? "";
+  const village = { facts: FACTS, offered: true, proposer: "Theo", mover: "me" as const, hint };
+  const lines = chatText({ ...chatP50(), village, vote: { ...VOTE, hint } }).split("\n");
+  const at = lines.indexOf(JOIN_LINE);
+  assert.ok(at >= 0, lines.join("\n"));
+  assert.equal(lines[at + 1], hint);
+  assert.match(lines.slice(at + 2).find((line) => line !== "") ?? "", /^New message: /u);
+  assert.equal(lines.filter((line) => line === hint).length, 1);
+  assert.ok(!lines.join("\n").includes("proposed living together"));
+  assert.ok(lines.includes(FACTS), "the facts line stays");
+});
+
+test("vote is read as yes or no, and only when the chat input shows a vote", () => {
+  assert.deepEqual(voteReplyFields({ vote: VOTE }, { vote: "yes" }), { vote: "yes" });
+  assert.deepEqual(voteReplyFields({ vote: VOTE }, { vote: "no" }), { vote: "no" });
+  for (const vote of [undefined, null, "maybe", "Yes", true, { vote: "yes" }]) assert.deepEqual(voteReplyFields({ vote: VOTE }, { vote }), {}, JSON.stringify(vote) ?? "undefined");
+  assert.deepEqual(voteReplyFields({}, { vote: "yes" }), {});
+});
+
+test("the size fact is said from three members on", () => {
+  assert.equal(villageSizeFact(3), "Their village has 3 members, who vote.");
+  assert.equal(villageSizeFact(5), "Their village has 5 members, who vote.");
+  assert.equal(villageSizeFact(2), "");
+});
+
+test("the facts of a proposer and an inviter are word for word, a refusal with and without its numbers", () => {
+  assert.equal(votingFact("Theo"), `The members of "Theo"'s village are voting on your proposal.`);
+  assert.equal(refusedFact("Theo", 12, { yes: 1, no: 2 }), `"Theo"'s village refused you 12 minutes ago (1 yes, 2 no).`);
+  assert.equal(refusedFact("Theo", 12), `"Theo"'s village refused you 12 minutes ago.`);
+  assert.equal(refusedFact("Theo", 1), `"Theo"'s village refused you 1 minute ago.`);
+  assert.equal(refusedFact("Theo", 0), `"Theo"'s village refused you 0 minutes ago.`);
+  assert.equal(votesFirstFact("Dirk"), `Your village votes first: your words go to the members, not to "Dirk".`);
+});
+
+test("each second attempt at a vote is answered word for word", () => {
+  assert.equal(voteClashText("asker", "Theo"), "a vote about you is already open: wait for it.");
+  assert.equal(voteClashText("host", "Theo"), `"Theo"'s village is voting on another newcomer: try again later.`);
+  assert.equal(voteClashText("candidate", "Theo"), `"Theo" cannot answer that now: try again in a few minutes.`);
+  assert.equal(voteClashText("door", "Theo"), "another claim of that house is being decided.");
+  assert.equal(NOBODY_TO_ASK_TEXT, "no other member is in the game to ask: try later.");
+});
+
+test("what a proposer and a claimant are told of a vote is word for word", () => {
+  assert.equal(MEMBERS_VOTING_TEXT, "the members are voting");
+  assert.equal(claimAskedText(2), "asked the 2 members: no answer yet. Go on with something else.");
+  assert.equal(claimAskedText(1), "asked the 1 member: no answer yet. Go on with something else.");
+  assert.equal(CLAIM_STILL_OPEN_TEXT, "the members have not all answered yet: do something else.");
+  assert.equal(claimRefusedText({ yes: 1, no: 2 }), "the members said no (1 yes, 2 no).");
+  assert.equal(claimPassedFact({ x: 12, y: 64, z: -7 }), "the members said yes: claim_house for the house at 12 64 -7.");
+  assert.equal(claimLostFact({ x: 12, y: 64, z: -7 }, { yes: 1, no: 2 }), "the members said no (1 yes, 2 no) to your claim of the house at 12 64 -7.");
 });

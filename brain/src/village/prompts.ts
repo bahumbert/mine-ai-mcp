@@ -1,12 +1,16 @@
 // The village lines of the chat tier (collaboration S1, spec D4-D5): the open offer and the feeling about it, the facts
-// line, the reply field `village` and its instructions; and a member's need (collaboration S2b, spec D5) with the reply
-// field `help`. The code states facts and reads the fields; the model answers.
+// line, the reply field `village` and its instructions; a member's need (collaboration S2b, spec D5) with the reply field
+// `help`; and a village vote (collaboration S4, spec D2-D6): its line, the reply field `vote`, and the facts and answers
+// the two sides are given. The code states facts and reads the fields; the model answers.
 import { z } from "zod";
+import { sameOwner } from "../../../src/world/plots.ts";
 import type { ChatDecision, ChatInput, VillageDecision } from "../mind.ts";
 import { quotedSignText } from "../claim-text.ts";
 import { sideText } from "../relations/items.ts";
 import { bandWords } from "../relations/record.ts";
 import type { Band } from "../relations/types.ts";
+import type { Position } from "../runtime-client.ts";
+import { needsVote, type countAnswers, type VoteClash } from "./vote.ts";
 
 /** The feeling line under the open offer: whether the one asked feels like accepting its proposer, in its record's words (spec D4 "Feeling"); none when neutral. */
 export function acceptHint(b: Band, partner: string): string | null {
@@ -94,9 +98,115 @@ export function villageFactsLine(village: ChatInput["village"]): string {
   return village === undefined ? "" : village.facts;
 }
 
-/** The open-offer line, with its feeling line right under it when there is one; none unless an offer to this one is open. */
-export function villageOfferBlock(village: ChatInput["village"]): string {
+/**
+ * The open-offer line, with its feeling line right under it when there is one; none unless an offer to this one is open,
+ * and none under a join vote on its proposer: the host answers the vote line in its place (spec S4 D3).
+ */
+export function villageOfferBlock(village: ChatInput["village"], vote?: ChatInput["vote"]): string {
   if (village === undefined || !village.offered || village.proposer === undefined || village.mover === undefined) return "";
+  if (vote?.kind === "join" && sameOwner(vote.asker, village.proposer)) return "";
   const offer = openOfferLine(village.proposer, village.mover);
   return village.hint === undefined ? offer : `${offer}\n${village.hint}`;
+}
+
+/** A house by its door, as the vote texts name it. */
+function doorWords(door: Position): string {
+  return `${door.x} ${door.y} ${door.z}`;
+}
+
+/** The question of one kind of vote (spec S4 D3); the feeling about the candidate is stated only when it is not the speaker. */
+function voteLine(vote: NonNullable<ChatInput["vote"]>): string {
+  const asker = quotedSignText(vote.asker);
+  const answer = `Say in "vote": "yes" or "no".`;
+  switch (vote.kind) {
+    case "join":
+      return `Vote: ${asker} asks to live on your village's land (${vote.size} members, you are one). The most yes wins, a tie refuses. ${answer}`;
+    case "invite": {
+      const candidate = quotedSignText(vote.candidate);
+      const feeling = vote.feeling === undefined || sameOwner(vote.candidate, vote.asker) ? "" : ` You count ${candidate}: ${vote.feeling}.`;
+      return `Vote: ${asker} wants to invite ${candidate} to live on your village's land (${vote.size} members).${feeling} ${answer}`;
+    }
+    case "claim": {
+      const house = vote.door === undefined ? "the free house" : `the free house at ${doorWords(vote.door)}`;
+      return `Vote: ${asker} asks to take ${house} as theirs (${vote.size} members). ${answer}`;
+    }
+  }
+}
+
+/** The line of the speaker's vote that asks this bot, with its feeling line right under it when there is one; "" when none is shown. */
+export function voteBlock(vote: ChatInput["vote"]): string {
+  if (vote === undefined) return "";
+  const line = voteLine(vote);
+  return vote.hint === undefined ? line : `${line}\n${vote.hint}`;
+}
+
+/** The answer to a vote, "yes" or "no", read only when the chat input shows one (as `helpReplyFields`); anything else is no answer. */
+export function voteReplyFields(input: Pick<ChatInput, "vote">, reply: { readonly vote?: unknown }): Pick<ChatDecision, "vote"> {
+  if (input.vote === undefined) return {};
+  return reply.vote === "yes" || reply.vote === "no" ? { vote: reply.vote } : {};
+}
+
+// The chat facts of a village vote (spec S4 D3, D5, D6): the controller adds them to its facts line.
+
+/** What a proposer is told of a village that votes (three members on); "" for a smaller one. */
+export function villageSizeFact(size: number): string {
+  return needsVote(size) ? `Their village has ${size} members, who vote.` : "";
+}
+
+/** What a proposer is told while the vote on its proposal to `host` is open. */
+export function votingFact(host: string): string {
+  return `The members of ${quotedSignText(host)}'s village are voting on your proposal.`;
+}
+
+/** How the voters said, as two numbers: the candidate is never told who said what. */
+type VoteCounts = ReturnType<typeof countAnswers>;
+
+/** What a refused proposer is told: how long ago, and the two numbers when its note kept them. */
+export function refusedFact(host: string, minutes: number, counts?: VoteCounts): string {
+  const numbers = counts === undefined ? "" : ` (${counts.yes} yes, ${counts.no} no)`;
+  return `${quotedSignText(host)}'s village refused you ${minutes} minute${minutes === 1 ? "" : "s"} ago${numbers}.`;
+}
+
+/** What an inviter is told while its village votes on `candidate`: its line has not reached them. */
+export function votesFirstFact(candidate: string): string {
+  return `Your village votes first: your words go to the members, not to ${quotedSignText(candidate)}.`;
+}
+
+// The answers to a proposal or a claim under a vote (spec S4 D4, D5).
+
+/** A proposal that opened a vote. */
+export const MEMBERS_VOTING_TEXT = "the members are voting";
+/** A claim with no member in the game to ask: no vote opens. */
+export const NOBODY_TO_ASK_TEXT = "no other member is in the game to ask: try later.";
+/** A claim sent again while its vote is open. */
+export const CLAIM_STILL_OPEN_TEXT = "the members have not all answered yet: do something else.";
+
+/** A second attempt that clashes with an open vote; `host` is the one whose village it was asked of. */
+export function voteClashText(why: VoteClash, host: string): string {
+  switch (why) {
+    case "asker": return "a vote about you is already open: wait for it.";
+    case "host": return `${quotedSignText(host)}'s village is voting on another newcomer: try again later.`;
+    case "candidate": return `${quotedSignText(host)} cannot answer that now: try again in a few minutes.`;
+    case "door": return "another claim of that house is being decided.";
+  }
+}
+
+/** The claim step's answer once it has asked `asked` members. */
+export function claimAskedText(asked: number): string {
+  return `asked the ${asked} member${asked === 1 ? "" : "s"}: no answer yet. Go on with something else.`;
+}
+
+/** The claim step's answer after a refusal. */
+export function claimRefusedText(counts: VoteCounts): string {
+  return `the members said no (${counts.yes} yes, ${counts.no} no).`;
+}
+
+/** The work fact of a passed claim, told once. */
+export function claimPassedFact(door: Position): string {
+  return `the members said yes: claim_house for the house at ${doorWords(door)}.`;
+}
+
+/** The work fact of a refused claim, told once. */
+export function claimLostFact(door: Position, counts: VoteCounts): string {
+  return `the members said no (${counts.yes} yes, ${counts.no} no) to your claim of the house at ${doorWords(door)}.`;
 }

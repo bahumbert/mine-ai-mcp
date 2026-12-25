@@ -947,7 +947,7 @@ test("a reply that speaks to her when the line answers someone else who just spo
 });
 
 test("no function of the chat tier reads what a player wrote beyond whether it names someone (ADR-017)", () => {
-  const source = [new URL("./llm-mind.ts", import.meta.url), new URL("./chat-addressing.ts", import.meta.url)]
+  const source = [new URL("./llm-mind.ts", import.meta.url), new URL("./chat-parts.ts", import.meta.url), new URL("./chat-addressing.ts", import.meta.url)]
     .map((file) => readFileSync(file, "utf8"))
     .join("\n");
   for (const gone of ["openingName", "OPENING_WORDS", "WHERE_YOU_ARE", "finishSentBack", "requestSentBack"]) assert.ok(!source.includes(gone), gone);
@@ -2322,4 +2322,36 @@ test("a help answer on a reply held as for someone else comes back on the held r
   const input = needWhisper();
   const decision = await mind.chat({ ...input, message: { ...input.message, message: "Ayla, can you fetch me some wood?", addressed: true } }, signal);
   assert.deepEqual([decision.route, decision.to, decision.help], ["ignore", ["Player3"], "no"]);
+});
+
+const askedVote: ChatInput["vote"] = { id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 };
+/** A vote's whisper naming nobody, as the chat tier reads it when the vote is shown. */
+const voteWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "may I live by your village?", addressed: false }, vote: askedVote });
+
+test("a chat with a vote shows its line in the user message only and the reply's vote comes back on the decision; with no vote shown both prompts are as before and the vote is dropped, as is one neither yes nor no", async () => {
+  const { chat, mind } = scriptedMind();
+  const reply = { spoken_to: "Ayla", route: "talk", say: "", vote: "yes" };
+  chat.reply(reply, reply);
+  const { vote: _vote, ...bare } = voteWhisper();
+  const asked = await mind.chat(voteWhisper(), signal);
+  const unasked = await mind.chat(bare, signal);
+  const line = `Vote: "Steve" asks to live on your village's land (3 members, you are one). The most yes wins, a tie refuses. Say in "vote": "yes" or "no".`;
+  const shown = chat.requests[0]?.[1]?.content ?? "";
+  const plain = chat.requests[1]?.[1]?.content ?? "";
+  assert.ok(shown.split("\n").includes(line), shown);
+  assert.equal(chat.requests[0]?.[0]?.content, chat.requests[1]?.[0]?.content, "the vote leaves the system prompt as it was");
+  assert.equal(plain, shown.replace(`${line}\n\n`, ""), "the user message gains the line and its separator, nothing else");
+  assert.equal(asked.vote, "yes");
+  assert.equal(unasked.vote, undefined, "vote is dropped with no vote shown");
+  chat.reply({ ...reply, vote: "maybe" });
+  assert.equal((await mind.chat(voteWhisper(), signal)).vote, undefined, "a vote that is neither yes nor no is no answer");
+});
+
+test("a vote answer on a reply held as for someone else comes back on the held reading", async () => {
+  const { chat, mind } = scriptedMind();
+  const held = { spoken_to: ["Player3"], say: "On it.", route: "act", request: "fetch wood", starts_now: true, vote: "no" };
+  chat.reply(held, held);
+  const input = voteWhisper();
+  const decision = await mind.chat({ ...input, message: { ...input.message, message: "Ayla, can I live by your village?", addressed: true } }, signal);
+  assert.deepEqual([decision.route, decision.to, decision.vote], ["ignore", ["Player3"], "no"]);
 });
