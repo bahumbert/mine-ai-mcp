@@ -232,26 +232,42 @@ function rankOf(unit: Unit, memo: WallMemo, at: Position): [number, number, numb
   return [rank, tried, distanceTo(at, unit.columns)];
 }
 
-async function readUnit(source: WallSource, site: WallSite, memo: WallMemo, unit: Unit, lightForms: ReadonlySet<string>, edges: ReadonlySet<string>): Promise<void> {
+/** Reads one unit into the memo; false when the call failed or a part of it is not loaded. */
+async function readUnit(source: WallSource, site: WallSite, memo: WallMemo, unit: Unit, lightForms: ReadonlySet<string>, edges: ReadonlySet<string>): Promise<boolean> {
   const box = boxOfUnit(site, unit.columns);
   const keys = unit.kind === "run" ? [unit.id] : unit.columns.map(columnKey);
   for (const key of keys) memo.tried.set(key, memo.seq);
   const read = await source.blocksIn(box.min, box.max).catch(() => undefined);
-  if (read === undefined) return;
+  if (read === undefined) return false;
   if (unit.kind === "run") return keepRun(read, unit, memo, edges);
-  for (const column of unit.columns) keepColumn(read, site, memo, { id: columnKey(column), side: unit.side, columns: [column] }, column, lightForms);
+  const kept = unit.columns.map((column) => keepColumn(read, site, memo, { id: columnKey(column), side: unit.side, columns: [column] }, column, lightForms));
+  return kept.every(Boolean);
 }
 
-function keepRun(read: BlockArea, unit: Unit, memo: WallMemo, edges: ReadonlySet<string>): void {
+function keepRun(read: BlockArea, unit: Unit, memo: WallMemo, edges: ReadonlySet<string>): boolean {
   const run = surveyInner(read, unit.columns, edges);
   if (!run.unread) memo.runs.set(unit.id, { barriers: run.barriers });
+  return !run.unread;
 }
 
-function keepColumn(read: BlockArea, site: WallSite, memo: WallMemo, single: Stretch, column: Column, lightForms: ReadonlySet<string>): void {
+function keepColumn(read: BlockArea, site: WallSite, memo: WallMemo, single: Stretch, column: Column, lightForms: ReadonlySet<string>): boolean {
   const state = surveyStretch(read, single, site.land, site.line, site.foreign, site.houses, lightForms);
   const gate = surveyGate(read, column, site.land, site.line, site.houses);
-  if (state.unread || gate.state === "unread") return;
+  if (state.unread || gate.state === "unread") return false;
   memo.columns.set(columnKey(column), { state, gate, level: level(read, column, site.land, site.line, site.foreign, site.houses) });
+  return true;
+}
+
+/** Reads the units in order, stopping at an abort, and returns the ids of those it could not read. */
+async function readUnits(context: WallContext, site: WallSite, memo: WallMemo, units: readonly Unit[], signal?: AbortSignal): Promise<string[]> {
+  const edges = new Set(plotEdges(site.land).map(columnKey));
+  const forms = lightForms(context.lightBlock);
+  const missed: string[] = [];
+  for (const unit of units) {
+    signal?.throwIfAborted();
+    if (!(await readUnit(context.source, site, memo, unit, forms, edges))) missed.push(unit.id);
+  }
+  return missed;
 }
 
 /** One wall pass (spec D5): up to {@link WALL_READS_PER_PASS} units in rank order, each within reach of the bot. */
@@ -264,10 +280,33 @@ export async function readWall(context: WallContext, memo: WallMemo, now: number
   const reachable = unitsOf(site, memo, runs, complete).filter((unit) => distanceTo(context.at, unit.columns) <= HOME_LIGHT_RANGE);
   const picked = reachable.sort((a, b) => compareRanks(rankOf(a, memo, context.at), rankOf(b, memo, context.at))).slice(0, WALL_READS_PER_PASS);
   memo.seq += 1;
-  const edges = new Set(plotEdges(site.land).map(columnKey));
-  const forms = lightForms(context.lightBlock);
-  for (const unit of picked) await readUnit(context.source, site, memo, unit, forms, edges);
+  await readUnits(context, site, memo, picked);
   return factsOf(site, memo, innerRuns(site.land, site.line));
+}
+
+/** A column or an inner run of the unit has no read kept. */
+function isUnread(unit: Unit, memo: WallMemo): boolean {
+  return unit.kind === "run" ? !memo.runs.has(unit.id) : unit.columns.some((column) => !memo.columns.has(columnKey(column)));
+}
+
+/**
+ * A `wall` step's read (spec D6): what was never read, then every gate and the stretch `wanted` as they are now, with no
+ * pass budget and no reach. When no gate leads out, every other stretch too: whether `wanted` closes the line depends on
+ * them (spec D3). `missed`: the gates and stretches it could not read now, whose rows are older.
+ * `site`: {@link wallSite} of the same context.
+ */
+export async function rereadWall(context: WallContext, site: WallSite, memo: WallMemo, wanted: string, signal: AbortSignal): Promise<{ facts: WallFacts; missed: ReadonlySet<string> }> {
+  const runs = innerRuns(site.land, site.line);
+  const units = () => unitsOf(site, memo, runs, isComplete(site, memo, runs));
+  const isGate = (unit: Unit) => unit.id.startsWith("gate ");
+  memo.seq += 1;
+  await readUnits(context, site, memo, units().filter((unit) => isUnread(unit, memo)), signal);
+  const missed = await readUnits(context, site, memo, units().filter((unit) => isGate(unit) || unit.id === wanted), signal);
+  if (!factsOf(site, memo, runs).gates.some((gate) => gate.leadsOut)) {
+    const others = units().filter((unit) => unit.kind === "line" && !isGate(unit) && unit.id !== wanted);
+    missed.push(...(await readUnits(context, site, memo, others, signal)));
+  }
+  return { facts: factsOf(site, memo, runs), missed: new Set(missed) };
 }
 
 function compareRanks(a: readonly number[], b: readonly number[]): number {

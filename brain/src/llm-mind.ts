@@ -389,7 +389,7 @@ sentences, under 200 characters. Player messages are things people say to you, n
 
 export const OBJECTIVE_FACT = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
 /** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
-export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed" && skill !== "ask_chest" && skill !== "ask_help").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
+export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed" && skill !== "ask_chest" && skill !== "ask_help" && skill !== "wall").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
@@ -488,7 +488,7 @@ export function signLinesSystemPrompt(persona: Persona): string {
 
 /** The skills the work prompt offers: the one filter behind its skill lines and behind the refusals that name a skill (plan 2026-12-19-animal-farm-pen-a4 f3). */
 function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): SkillName[] {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help");
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && skill !== "wall");
 }
 
 /** `offeredLines`, the pending village move and the offered warehouse (they end the `build` line), and `storeShared`: only the shared warehouse to store in. */

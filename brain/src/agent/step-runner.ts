@@ -35,6 +35,7 @@ import { penForStep } from "../skills/pen-choice.ts";
 import { helpNotice, isOwnGoal } from "../village/help-notice.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
+import { wallMemoFor } from "../village/wall-watch.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
@@ -110,6 +111,12 @@ function chestContext(host: StepRunnerHost): Pick<SkillContext, "chestBoard" | "
 /** What `ask_help` needs: the village to ask, and whether the goal is the bot's own. Left out with no village. */
 function helpContext(host: StepRunnerHost, work: Work): Pick<SkillContext, "help" | "ownObjective"> {
   return host.help === undefined ? {} : { help: host.help, ownObjective: isOwnGoal(work) };
+}
+
+/** What a `wall` step needs: the board its claim goes on and the memo the wall watch reads into. Left out with no village board. */
+function wallContext(host: StepRunnerHost): Pick<SkillContext, "wall"> {
+  const board = host.options.villageBoard;
+  return board === undefined ? {} : { wall: { board, memo: (home) => wallMemoFor(host.memory.wall, home) } };
 }
 
 /**
@@ -364,7 +371,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
+      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       homeLightStale: () => memory.markHomeLightStale(),

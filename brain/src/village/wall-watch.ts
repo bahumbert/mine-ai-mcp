@@ -16,6 +16,17 @@ export function newWallReader(): WallReader {
   return { memo: newWallMemo(), home: null, failing: false, member: false };
 }
 
+/** The memo this home's wall is read into, by the watch and by a `wall` step: another home starts over. */
+export function wallMemoFor(reader: WallReader, home: HomeRecord): WallMemo {
+  // A new record of the same house (improve_house, set_home again) keeps its read; another door is another home.
+  if (!isHomeHouse(reader.home, home.door, home.dimension)) {
+    reader.memo = newWallMemo();
+    reader.facts = undefined;
+  }
+  reader.home = home;
+  return reader.memo;
+}
+
 /** The cells that stand at the wall's last read, while the bot is a member in the home's dimension; none otherwise or before a read. */
 export function standingCellsOf(reader: WallReader): readonly Position[] {
   return reader.member ? reader.facts?.standing ?? [] : [];
@@ -57,14 +68,9 @@ export async function readVillageWall(reader: WallReader, input: VillageWallInpu
   const { home, snapshot } = input;
   reader.member = home !== null && sameDimension(snapshot.dimension, home.dimension) && onVillageLand(input.areas, input.self, home.dimension, home.door);
   if (home === null || !reader.member) return;
-  // A new record of the same house (improve_house, set_home again) keeps its read; another door is another home.
-  if (!isHomeHouse(reader.home, home.door, home.dimension)) {
-    reader.memo = newWallMemo();
-    reader.facts = undefined;
-  }
-  reader.home = home;
+  const memo = wallMemoFor(reader, home);
   const plots = villageLand(input.areas, input.self, home.dimension, home.door);
-  if (landOutOfReach(plots, snapshot, "") !== null || !wallDue(reader.memo, now, input.periodMs)) return;
+  if (landOutOfReach(plots, snapshot, "") !== null || !wallDue(memo, now, input.periodMs)) return;
   const facts = await readWall({ source: loggedSource(reader, input), self: input.self, dimension: home.dimension, at: snapshot.position, home, areas: input.areas, claims: input.claims, lightBlock: input.lightBlock }, reader.memo, now);
   if (facts === undefined) return;
   reader.facts = facts;

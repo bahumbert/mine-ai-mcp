@@ -2139,6 +2139,37 @@ test("the work reply takes an ask_help step though no line offers it, and a refu
   assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", /ask_help is a skill that is not offered now/u);
 });
 
+test("with no village no system or user prompt names wall, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s5-walls Task 13)", async () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("wall"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "wall") };
+  const sent = async (who: typeof persona): Promise<string> => {
+    const models = scriptedMind();
+    models.chat.reply({ say: "Sure!", route: "talk", request: "" });
+    models.planner.reply({ objective: "gather wood", for: "none" });
+    models.action.reply({ done: "rested" });
+    await models.mind.chat({ ...chatInput("Ayla, hello"), persona: who }, signal);
+    await models.mind.chooseObjective(goalInput({ persona: who }), signal);
+    await models.mind.next({ ...workInput("build a house"), persona: who }, signal);
+    return JSON.stringify([models.chat.requests, models.planner.requests, models.action.requests]);
+  };
+  const prompts = await sent(persona);
+  assert.equal(prompts, await sent(without));
+  // Appended last to the skill names, so a listed wall would end the list; "wall" alone is also a building role's name.
+  assert.doesNotMatch(capabilities(persona), /call off fight, wall\b/u);
+  assert.doesNotMatch(workSystemPrompt(persona, true, true), /"skill":"wall"|^- $/mu);
+});
+
+test("the work reply takes a wall step though no line offers it, and a character without the skill cannot", async () => {
+  const { action, mind } = scriptedMind();
+  const step = { skill: "wall", stretch: "north 40,12", block: "cobblestone" };
+  action.reply({ step });
+  assert.deepEqual(await mind.next(workInput("build a wall"), signal), { kind: "step", step, thought: "" });
+  action.reply({ step }, { step: { skill: "sleep" } });
+  await mind.next({ ...workInput("build a wall"), persona: testPersona({ skills: ["sleep"] }) }, signal);
+  assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", /you cannot use wall/u);
+});
+
 /** A model that answers its replies in order, each with the wait the model queue would have reported for it. */
 function timedModel(name: string, replies: { readonly text: string; readonly waitMs?: number }[]): ChatModel {
   const pending = [...replies];

@@ -1,45 +1,20 @@
 // The village wall read from the world (Task 10): what each pass reads, the gates it gives, and when it reads nothing.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { kindOf } from "../../../src/actions/view-blocks/view-blocks.js";
-import { createFakeBot } from "../../../src/test-support/fake-bot/index.js";
-import { tagsOf } from "../../../src/world/block-tags.js";
-import { plotBox, type PlotKind, sameOwner } from "../../../src/world/plots.ts";
-import { protectRegionOutcomes } from "../../../src/actions/protect-region/contract.ts";
-import type { HomeRecord } from "../mind.ts";
 import { villageRowsSeenBy } from "../testing-land.ts";
-import { blockKindSchema } from "../runtime-blocks.ts";
 import { areaKey, type Position } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
-import { FakeRuntime } from "../testing.ts";
+import type { FakeRuntime } from "../testing.ts";
+import { claimOf, DIM, HOME, HOME_ROW, HOST, HOUSE, plotRow, SELF, VILLAGE, world } from "./wall-fixtures.test.ts";
 import { columnKey, innerRuns, stretches } from "./wall-line.ts";
 import { wallNoteSchema } from "./notes.ts";
 import { lightForms, markWallStale, newWallMemo, readWall, type WallFacts, wallDue, wallNoteRuns, wallSite, WALL_READS_PER_PASS, type WallContext, type WallMemo, type WallRun, type WallSource } from "./wall-read.ts";
 import { newWallReader, readVillageWall, standingCellsOf, type VillageWallInput } from "./wall-watch.ts";
 
-const SELF = "bot";
-const DIM = "overworld";
-const HOST: Position = { x: 0, y: 64, z: 0 };
 /** A north line column of the home at HOST (its box runs z -10..10; the line is the box's edge ring). */
 const AT = { x: 0, z: -10 };
 const KEY = columnKey(AT);
-
-const GAME = createFakeBot({ version: "1.21.4" }).bot;
-
-/** Every block name the tests place, with the runtime's game data for 1.21.4. */
-const NAMES = [
-  "air", "dirt", "cobblestone", "oak_planks", "oak_log", "oak_leaves", "farmland", "wheat", "oak_fence", "oak_fence_gate",
-  "chest", "torch", "wall_torch", "poppy", "short_grass", "lantern", "oak_sign", "water", "lava",
-];
-
-/** A flat world: dirt up to the fake's ground (63), air above; each named block answers its game kind and tags. */
-function world(): FakeRuntime {
-  const runtime = new FakeRuntime();
-  runtime.blockKindOverrides = Object.fromEntries(NAMES.map((name) => [name, blockKindSchema.parse({ ...kindOf(GAME, name), tags: [] })]));
-  runtime.blockTags = Object.fromEntries(NAMES.map((name) => [name, tagsOf(name, "1.21.4")]));
-  return runtime;
-}
 
 /** A source that counts its reads, each the box it was asked for. */
 function counting(runtime: FakeRuntime): { source: WallSource; reads: { min: Position; max: Position }[] } {
@@ -47,33 +22,8 @@ function counting(runtime: FakeRuntime): { source: WallSource; reads: { min: Pos
   return { reads, source: { blocksIn: (min, max) => { reads.push({ min, max }); return runtime.blocksIn(min, max); } } };
 }
 
-/**
- * A plot row of `owner` as the bot's store holds it: a plot of `kind` centred at `centre`. Another member's is a village row; the
- * bot's own never is (the store refuses one, VILLAGE_OWN_NAME), and asking for one throws.
- */
-function plotRow(owner: string, kind: PlotKind, centre: Position, regionId: number, landId: number, village = !sameOwner(owner, SELF)): ProtectedArea {
-  if (village && sameOwner(owner, SELF)) throw new Error(protectRegionOutcomes.villageOwnName(SELF));
-  const box = plotBox(kind, centre);
-  return { regionId, label: `${owner} ${kind}`, owner, min: box.min, max: box.max, plot: { kind, centre }, landId, dimension: DIM, ...(village && { village: true }) };
-}
-
-/** The bot's home at {@link HOST}: its own plot row. */
-const HOME_ROW = plotRow(SELF, "home", HOST, 1, 1);
-/** Another member's home against the home's east side: what makes the bot a member, leaving the column {@link AT} as it is. */
-const MEMBER_HOME = plotRow("ana", "home", { x: 21, y: 64, z: 0 }, 90, 2);
-/** The smallest village: the bot's home and a member's. */
-const VILLAGE = [HOME_ROW, MEMBER_HOME];
-
-/** The house as built, inside its plot (a home record holds the house's box, not the plot's). */
-const HOUSE = { min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 } };
-
 function contextOf(source: WallSource, areas: readonly ProtectedArea[], over: Partial<WallContext> = {}): WallContext {
   return { source, self: SELF, dimension: DIM, at: HOST, home: { door: HOST, dimension: DIM, min: HOUSE.min, max: HOUSE.max }, areas, claims: [], lightBlock: "torch", ...over };
-}
-
-/** A structure or area claim by `owner` over the box from `min` to `max`, its sign at `min`. */
-function claimOf(owner: string, min: Position, max: Position, kind: SignClaimFact["kind"] = "area"): SignClaimFact {
-  return { owner, kind, pending: false, dimension: DIM, min, max, sign: min, lines: [] };
 }
 
 test("lightForms: a torch's forms are the floor torch and the wall torch, from game data", () => {
@@ -199,12 +149,6 @@ test("the timer: a pass is due with none before it, not within the period after 
   assert.equal(wallDue(memo, 1_000, 300_000), false);
   assert.equal(wallDue(memo, 300_000, 300_000), true);
 });
-
-/** The bot's home record: the house it calls home, at {@link HOST}, with its box as built. */
-const HOME: HomeRecord = {
-  name: "ana", door: HOST, facing: "north", dimension: DIM, min: HOUSE.min, max: HOUSE.max,
-  house: { size: "small", style: "medieval", door: HOST, facing: "north", materials: {}, dimension: DIM },
-};
 
 function villageInput(source: WallSource, over: Partial<VillageWallInput> = {}): VillageWallInput {
   return { source, self: SELF, home: HOME, snapshot: { position: HOST, dimension: DIM }, areas: VILLAGE, claims: [], lightBlock: "torch", periodMs: 300_000, log: () => undefined, ...over };

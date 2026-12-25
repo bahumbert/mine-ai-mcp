@@ -176,6 +176,26 @@ test("a skill's context carries claims", async () => {
   assert.deepEqual(context.claims, runtime.claims);
 });
 
+test("a skill's context gives the wall step the board and the watch's own memo; with no village board it gives neither", async () => {
+  const runtime = new FakeRuntime();
+  const gain = { stop: () => {}, stalled: () => null, heading: () => {}, alive: () => {} };
+  const contextOf = (villageBoard: VillageBoard | undefined) => {
+    const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, ...(villageBoard !== undefined && { villageBoard }) };
+    const body = new Body(runtime, () => {}, INSTANT_TYPING);
+    const memory = new AgentMemory(options, body);
+    const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work, ...TRADE_STEP_HOOKS });
+    return { memory, context: runner["stepContext"](newWork({ text: "build a wall", requester: null, purpose: "building" }), new AbortController(), gain, 0, [], { caves: undefined, pick: { key: null } }, () => undefined) };
+  };
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+  const { memory, context } = contextOf(board);
+  assert.equal(context.wall?.board, board);
+  const home = { door: { x: 0, y: 64, z: 0 }, dimension: "overworld" } as HomeRecord;
+  const memo = context.wall!.memo(home);
+  assert.equal(memo, memory.wall.memo, "the step reads on what the watch reads");
+  assert.equal(context.wall!.memo(home), memo, "and keeps it for the same home");
+  assert.equal(contextOf(undefined).context.wall, undefined);
+});
+
 test("a failed step is recorded in the bed window it failed in", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

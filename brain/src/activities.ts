@@ -129,7 +129,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "build":
     case "improve_house":
     case "abandon_house":
-    case "list_houses": return "building";
+    case "list_houses":
+    case "wall": return "building";
     case "level_area": return "terraforming";
     case "farm": return "farming";
     case "use_on":
@@ -182,6 +183,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   improve_house: ["building"],
   abandon_house: ["building"],
   list_houses: ["building"],
+  wall: ["building"],
   level_area: ["terraforming"],
   farm: ["farming"],
   use_on: ["ranching"],

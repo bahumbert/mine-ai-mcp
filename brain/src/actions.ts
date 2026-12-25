@@ -237,6 +237,9 @@ export const stepSchema = z.discriminatedUnion("skill", [
     }),
   z.strictObject({ skill: z.literal("fight_player"), player: playerName, stop_when: stopWhen.optional() }),
   z.strictObject({ skill: z.literal("call_off_fight"), player: playerName }),
+  // One stretch or gate of the village wall, or an old stretch taken down (spec 2026-12-23-collab-s5-walls D6, D9).
+  z.strictObject({ skill: z.literal("wall"), stretch: z.string().trim().min(1).max(40), block: minecraftId.optional(), gate: minecraftId.optional(), take_down: z.literal(true).optional() })
+    .refine((step) => (step.take_down === true ? step.block === undefined && step.gate === undefined : (step.block === undefined) !== (step.gate === undefined)), { message: `wall takes "stretch" with "block" (a stretch) or "gate" (a gate), or with "take_down": true alone` }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
@@ -313,7 +316,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "ask_chest", "ask_help", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "ask_chest", "ask_help", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight", "wall",
 ] as const satisfies readonly SkillName[];
 
 /** The two fight skills of the default menu, named apart for the pvp-choices bench's arms. */
@@ -325,7 +328,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {}, wait: {},
-  fight_player: {}, call_off_fight: {},
+  fight_player: {}, call_off_fight: {}, wall: { finishesInPlace: true },
 };
 
 /** The gates a new pen takes: the plan's own count (plan 2026-12-19-l6-review-b-fixes Task 13), never typed here. */
@@ -399,6 +402,8 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and ${NEW_PEN_GATES} gates you carry ("animal":"<id>": the pen for that kind only); {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
     case "fight_player": return`{"skill":"fight_player","player":"<name>","stop_when":{"target_farther_than":<${FIGHT_FARTHER_MIN}-${FIGHT_FARTHER_MAX}>,"my_health_at_most":<0-20>,"target_health_at_most":<0-20>,"hits_landed":<n>,"game_seconds":<1-${FIGHT_SECONDS_MAX}>}}  fight that player or bot (it walks up first if they are within ${FIGHT_FARTHER_MAX} blocks) until the first stop you set holds, or one of you dies, runs out of reach or you call it off; every stop is optional; your health floor (set_survival_policy engage_min_health) comes first; they stay marked afterwards (if they hit you, you hit back) until call_off_fight`;
     case "call_off_fight": return `{"skill":"call_off_fight","player":"<name>"}  stop fighting that player and drop the mark: a later hit from them only tells you`;
+    // No usage line yet: no prompt offers wall before its work prompt lines (plan 2026-12-23-collab-s5-walls Task 16).
+    case "wall": return "";
   }
 }
 
@@ -496,6 +501,7 @@ export function describeStep(step: Step): string {
     case "pen": return step.do === "release" ? `release your ${step.animal === undefined ? "" : `${step.animal} `}pen` : step.do === "bring" ? `pen bring ${step.animal}` : step.do === "cull" ? `pen cull ${step.animal}${step.keep === undefined ? "" : ` keep ${step.keep}`}` : `pen build size ${step.size}${step.animal === undefined ? "" : ` animal ${step.animal}`}${describePlace(step)}`;
     case "fight_player": return `fight ${step.player} until ${describeStops(step.stop_when)}`;
     case "call_off_fight": return `call off the fight with ${step.player}`;
+    case "wall": return step.take_down === true ? `take down the old wall ${step.stretch}` : step.gate === undefined ? `build the wall stretch ${step.stretch} with ${step.block}` : `put ${step.gate} in ${step.stretch}`;
   }
 }
 

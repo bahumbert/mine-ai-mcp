@@ -266,6 +266,29 @@ test("ask_help is described by what it asks or stops, has no usage line, and a r
   assert.notEqual(stepKey(ask("hi", 64)), stepKey(cancel));
 });
 
+test("wall takes a stretch with a block or a gate, or take_down alone, never both or neither (plan 2026-12-23-collab-s5-walls Task 13)", () => {
+  const accepts = (step: Record<string, unknown>): boolean => stepSchema.safeParse({ skill: "wall", ...step }).success;
+  const stretch = "north 40,12";
+  assert.equal(accepts({ stretch, block: "cobblestone" }), true);
+  assert.equal(accepts({ stretch: "gate north 44,12", gate: "oak_fence_gate" }), true);
+  assert.equal(accepts({ stretch: "old 40,12", take_down: true }), true);
+  assert.equal(accepts({ stretch: "x".repeat(40), block: "cobblestone" }), true);
+  assert.equal(accepts({ stretch: "x".repeat(41), block: "cobblestone" }), false);
+  for (const bad of [
+    { stretch }, { block: "cobblestone" }, { stretch: " ", block: "cobblestone" }, { stretch, block: "cobblestone", gate: "oak_fence_gate" },
+    { stretch, block: "cobblestone", take_down: true }, { stretch, gate: "oak_fence_gate", take_down: true }, { stretch, take_down: false }, { stretch, block: "cobblestone", count: 3 },
+  ]) assert.equal(accepts(bad), false, JSON.stringify(bad));
+});
+
+test("wall is described by its stretch and material, has no usage line, and another stretch is another step", () => {
+  const build = (stretch: string) => stepSchema.parse({ skill: "wall", stretch, block: "cobblestone" });
+  assert.equal(describeStep(build("north 40,12")), "build the wall stretch north 40,12 with cobblestone");
+  assert.equal(describeStep(stepSchema.parse({ skill: "wall", stretch: "gate north 44,12", gate: "oak_fence_gate" })), "put oak_fence_gate in gate north 44,12");
+  assert.equal(describeStep(stepSchema.parse({ skill: "wall", stretch: "old 40,12", take_down: true })), "take down the old wall old 40,12");
+  assert.equal(skillUsage("wall", "europe"), "");
+  assert.notEqual(stepKey(build("north 40,12")), stepKey(build("south 40,12")));
+});
+
 // Cave choices on model-selected block fetching steps, with the other step arguments kept strict.
 test("recover_items accepts no arguments beyond the skill", () => {
   assert.deepEqual(stepSchema.parse({ skill: "recover_items" }), { skill: "recover_items" });

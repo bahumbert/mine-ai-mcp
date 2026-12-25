@@ -14,6 +14,7 @@ import type { ChestBoard } from "./relations/chest-board.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import { askChest } from "./skills/ask-chest.ts";
 import { askHelp, type HelpHost } from "./village/help.ts";
+import { wall, type WallStepHost } from "./skills/wall.ts";
 import type { AnimalUse, KnownFarm, KnownHerd, KnownPen } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
@@ -121,6 +122,8 @@ export interface SkillContext {
   readonly tellCard?: (to: string) => void;
   /** The village members and board `ask_help` asks through (`village/help.ts`); absent: nobody is asked. */
   readonly help?: HelpHost;
+  /** The village board and the wall watch's memo a `wall` step works with (`skills/wall.ts`); absent: no village wall. */
+  readonly wall?: WallStepHost;
   /** True when the step runs for the bot's own goal, not an order, errand, hand-off or situation; `ask_help` runs only then. */
   readonly ownObjective?: boolean;
   /**
@@ -355,6 +358,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "wait": return await waitFor(context, step);
       case "fight_player": return await fightPlayer(context, step, why);
       case "call_off_fight": return await callOffFight(context, step);
+      case "wall": return await wall(context, step);
     }
   } catch (error) {
     if (context.signal.aborted) return { status: "stopped" };
