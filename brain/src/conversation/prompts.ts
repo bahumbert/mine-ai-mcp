@@ -49,8 +49,9 @@ export function describeOpening(input: OpeningInput, localizedChat?: LocalizedCh
     ...(input.relations === undefined || input.relations.length === 0 ? [] : [`What you know of them:\n${input.relations.map((line) => `- ${line}`).join("\n")}`]),
     ...(input.lastFailed === null ? [] : [`Your last objective "${input.lastFailed.objective}" failed: ${input.lastFailed.reason}.`]),
     ...(input.calling ? [localizedChat === undefined ? "calling: they are out of earshot, your line is plain talk and may not reach them." : "calling: they are out of earshot, your line is shouted to call them over."] : []),
+    ...(input.said === undefined || input.said.length === 0 ? [] : [`Said so far:\n${input.said.map((line) => `- ${line.speaker}: ${JSON.stringify(line.text)}`).join("\n")}`]),
     ...(input.village === undefined ? [] : [input.village.facts]),
-    input.kind === "social" ? "You chose to go and talk with them." : "You meet them while you work.",
+    input.called === true ? "You called them over and they have come." : input.kind === "social" ? "You chose to go and talk with them." : "You meet them while you work.",
     ...(input.intent === undefined ? [] : [input.intent.want.length === 0 ? offerText("them", input.intent.offer) : `You came to trade: ask for ${input.intent.want.join(", ")}, offer some of ${input.intent.offer.map((o) => `${o.count} ${o.item}`).join(", ")}; say what you would give.`]),
   ];
   return parts.join("\n\n");

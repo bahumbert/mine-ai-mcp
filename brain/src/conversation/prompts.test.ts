@@ -132,3 +132,25 @@ test("an offer intent reads 'offer Lena your bread', no empty ask", () => {
   assert.match(opening, /offer them your bread: they said they need it/u);
   assert.doesNotMatch(opening, /ask for\s*,/u);
 });
+
+// Collaboration move-in, Task 9e: a bot's own turn after a call says so and gives the lines said so far.
+test("an own turn after a call says the call came, with the lines said so far before the village facts", () => {
+  const input: OpeningInput = {
+    persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 3, lastTalk: null }], activity: "idle", lately: [], lastFailed: null, calling: false,
+    called: true, said: [{ speaker: "Ayla", text: "Theo! Got a minute?" }, { speaker: "Theo", text: "I'm here!" }], village: { facts: "Theo's facts." },
+  };
+  const text = describeOpening(input);
+  assert.match(text, /Said so far:\n- Ayla: "Theo! Got a minute\?"\n- Theo: "I'm here!"/u);
+  assert.match(text, /You called them over and they have come\./u);
+  assert.doesNotMatch(text, /You chose to go|You meet them while you work/u, "the call's line replaces the kind line");
+  assert.ok(text.indexOf("Said so far:") < text.indexOf("Theo's facts."), "the lines come before the village facts");
+});
+
+test("an opening with neither a call nor said lines reads as before: no said part, the kind line by kind", () => {
+  const base: OpeningInput = { persona: testPersona(), kind: "social", near: [{ username: "Theo", distance: 3, lastTalk: null }], activity: "idle", lately: [], lastFailed: null, calling: false };
+  assert.doesNotMatch(describeOpening(base), /Said so far|called them over/u);
+  assert.match(describeOpening(base), /You chose to go and talk with them\./u);
+  assert.match(describeOpening({ ...base, kind: "chance" }), /You meet them while you work\./u);
+  assert.doesNotMatch(describeOpening({ ...base, said: [] }), /Said so far/u, "an empty said list adds no part");
+  assert.match(describeOpening({ ...base, said: [] }), /You chose to go/u);
+});

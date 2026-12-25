@@ -521,6 +521,10 @@ export interface OpeningInput {
   readonly intent?: { readonly kind: "trade"; readonly want: readonly string[]; readonly offer: readonly ItemCount[] };
   /** Living together with the one near (the village field of the opening call); its facts line is shown, and only then is a proposal read. */
   readonly village?: { readonly facts: string };
+  /** The bot's own turn in a talk it came to: the partner was called over and has come (plan 2026-12-23-collab-s1-move-in Task 9e). */
+  readonly called?: true;
+  /** The bot's own turn: the lines said so far in the talk, its own and its partners', oldest first. */
+  readonly said?: readonly { readonly speaker: string; readonly text: string }[];
 }
 
 export interface OpeningDecision {

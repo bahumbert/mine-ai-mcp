@@ -102,6 +102,7 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   // said close by (plan 2026-12-23-collab-s1-move-in Task 9c).
   const proposable = talks.mayPropose(partner, { ...openFacts, snapshot });
   let calls = position === null || (beyondTalk(snapshot, position, limits.talkRange) && !proposable);
+  let talkBefore = talks.current !== null;
   if (!calls && position !== null && manhattan(snapshot.position, position) > limits.openingDistance) {
     if (beyondTalk(snapshot, position, limits.talkRange)) log(`socialise: walking to ${partner}, ${manhattan(snapshot.position, position)} blocks, not calling: a move can be proposed`);
     const walked = await runStep({ skill: "go_to_player", player: partner }, context);
@@ -115,8 +116,11 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
     } else if (walked.status !== "done") {
       return walked;
     }
+    if (!calls && !talkBefore && (await ownTurnNear(deps, snapshot, false)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
   }
   if (calls) {
+    // A talk opened while they walked: no call was made, so no turn says one was.
+    talkBefore ||= talks.current !== null;
     // Out of earshot: the opening line calls them over, then they are waited for.
     if (!(await opened())) return signal.aborted ? stopped : noOpening(talks, partner);
     // A proposal whispered to them carries any distance: they are not waited for at their position (plan 2026-12-23-collab-s1-move-in Task 5g).
@@ -135,12 +139,10 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
         return { status: "failed", detail: `${partner} did not come`, reason: "did_not_come" };
       }
     }
+    if (!talkBefore && (await ownTurnNear(deps, snapshot, true)) && talks.current === null) return reportedTalk(talks, partner, clock, signal);
   }
-  if (talks.current !== null || signal.aborted) {
-    // Opened while they came (or by their own line): nothing more to say first.
-  } else if (!(await opened())) {
-    return signal.aborted ? stopped : noOpening(talks, partner);
-  }
+  // Opened while they came (or by their own line): nothing more to say first.
+  if (talks.current === null && !signal.aborted && !(await opened())) return signal.aborted ? stopped : noOpening(talks, partner);
   if (signal.aborted) return stopped;
   // Stay with them until the conversation ends: the follow step is aborted as soon as the record is gone.
   const follow = new AbortController();
@@ -160,6 +162,19 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   if (signal.aborted) return stopped;
   if (result.status === "failed" && talks.current !== null) return result;
   return reportedTalk(talks, partner, clock, signal);
+}
+
+/**
+ * The bot's own turn beside the partner once they are near (plan 2026-12-23-collab-s1-move-in Task 9e): after a call has
+ * come to them (`called`), or after a walk that ends beside them in a talk the walk opened. The controller says nothing
+ * when no move can be proposed to them, or the answer does not name them. Returns true when the turn ran in a talk with
+ * the partner and was not aborted: the caller reads the talk's end then, and opens nothing more if it ended.
+ */
+async function ownTurnNear(deps: SocialiseDeps, snapshot: BotSnapshot, called: boolean): Promise<boolean> {
+  const position = positionOf(snapshot, deps.partner);
+  if (position === null || manhattan(snapshot.position, position) > deps.limits.openingDistance || !deps.talks.isMember(deps.partner)) return false;
+  await deps.talks.ownTurn(deps.partner, position, { ...deps.openFacts, snapshot }, called, deps.signal);
+  return !deps.signal.aborted;
 }
 
 /**

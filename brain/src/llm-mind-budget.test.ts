@@ -602,6 +602,24 @@ test("the worst opening with village facts, two relation lines and 16-character 
   console.log(`opening worst with village facts and two relation lines: calling false/true ${estimates.join("/")} of ${PROMPT_BUDGET.conversation}, worst ${Math.max(...estimates)}`);
 });
 
+test("the worst own turn after a call, with the most lines a gist reads (gistLines) said so far at 200 characters each, fits the conversation budget with nothing shed (plan 2026-12-23-collab-s1-move-in Task 9e)", () => {
+  const partner = "Theo_the_builder";
+  // The controller keeps the talk's last `gistLines` lines (the most a gist reads, up to 200), so that many said lines is the most an own turn is given.
+  const gistLines = testPersona().settings.conversation.gistLines;
+  const said = Array.from({ length: gistLines }, (_, index) => ({ speaker: index % 2 === 0 ? "Ayla_the_builder" : partner, text: filler(200, `${index}`) }));
+  const facts = villageFactsText(partner, { home: "real", farms: 9, pens: 9 }, { home: "real", farms: 9, pens: 9 }, 99_999, "them");
+  const input: OpeningInput = {
+    persona: chatWorst().persona, kind: "social", calling: false, called: true, activity: "trading", lastFailed: null,
+    near: [{ username: partner, distance: 3, lastTalk: null }], lately: [], said, village: { facts },
+  };
+  const system = openingSystemPrompt(input.persona, { range: 64 }, true, true);
+  const fitted = fitPrompt(system, [{ key: "request", maxLevel: 0, render: () => describeOpening(input, { range: 64 }) }], SHRINK_ORDER.conversation, PROMPT_BUDGET.conversation, 3.4);
+  assert.ok(fitted.estimated <= PROMPT_BUDGET.conversation, `${fitted.estimated} tokens against ${PROMPT_BUDGET.conversation}`);
+  assert.deepEqual(fitted.shrunk, [], "nothing is shed");
+  assert.ok(fitted.text.includes("Said so far:"), "the lines said so far are whole in the request");
+  console.log(`own turn worst, ${said.length} said lines at 200 characters after a call: ${fitted.estimated}/${PROMPT_BUDGET.conversation}`);
+});
+
 test("the worst answer of a fetch that is not run, the ask_help offer and the open need, reaches the next work prompt whole (16-character names, 21-character items)", () => {
   const names = ["Ayla_the_builder", "Theo_the_builder"];
   const wanted = [{ item: "stripped_dark_oak_log", count: 1_024 }, { item: "stripped_pale_oak_log", count: 1_024 }];

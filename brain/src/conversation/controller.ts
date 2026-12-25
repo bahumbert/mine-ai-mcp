@@ -25,6 +25,8 @@ const CALL_WAIT_MS = 60_000;
 const GIST_WAIT_MS = 120_000;
 /** How often a deliberate opening looks again at what blocks it (real time). */
 const OPEN_POLL_MS = 1_000;
+/** How long a bot's own turn waits (real time) for a free model before it is skipped (plan 2026-12-23-collab-s1-move-in Task 9e). */
+const OWN_TURN_WAIT_MS = 45_000;
 
 /**
  * One character's conversation (spec 2026-10-18-conversations-design): the gates for opening one, its record, and how
@@ -52,6 +54,8 @@ export class ConversationController {
   private readonly askedAt = new Map<string, number>();
   /** Why the last {@link openSocial} that returned false was blocked (null: it was not). */
   private refusal: string | null = null;
+  /** How many of her lines the talk has had said to it (by {@link said}): a turn that finds a new one during its call says nothing. */
+  private saidCount = 0;
   /** Whether the last {@link openSocial} put an invitation to the village's vote instead of saying it. */
   private putToVote = false;
 
@@ -219,18 +223,87 @@ export class ConversationController {
     await sleepMs(Math.max(0, ms - (performance.now() - started)), signal).catch(() => undefined);
   }
 
-  private async open(kind: ConversationKind, near: readonly Nearby[], o: OpenFacts, calling: boolean, partner: string | null, signal: AbortSignal): Promise<boolean> {
-    let decision: OpeningDecision;
-    // A move can be proposed to one of the near, unless the opening trades: its facts are the call's, and the partner it names is the one the board answers.
+  /**
+   * The opening call's input for `near`, which `open` and the bot's own turn both ask with (one builder, no second copy).
+   * A move can be proposed to one of the near, unless the opening trades: its facts are the call's, and the partner it names is the one the board answers.
+   */
+  private openingInput(kind: ConversationKind, near: readonly Nearby[], o: OpenFacts, calling: boolean): { readonly input: OpeningInput; readonly shown: ReturnType<typeof openingFacts> } {
     const village = this.deps.village;
     const shown = village !== undefined && o.intent === undefined ? openingFacts(near.map((n) => n.username), o.snapshot, village) : undefined;
+    const input: OpeningInput = {
+      persona: this.deps.persona, kind, near, activity: o.activity, lately: o.lately, lastFailed: o.lastFailed, calling,
+      ...(o.intent !== undefined && { intent: o.intent }),
+      ...(shown !== undefined && { village: { facts: shown.facts } }),
+      ...(this.deps.relations !== undefined && { relations: this.deps.relations.openingLines(near.map((n) => n.username)) }),
+    };
+    return { input, shown };
+  }
+
+  /**
+   * The bot's own turn in a talk with `partner`, once they are near and a move can be proposed to them (plan
+   * 2026-12-23-collab-s1-move-in Task 9e): one opening call beside them, with the lines said so far. `called`: this run
+   * called them over. Said only when the answer names them and nothing else was said in the talk meanwhile; nothing is
+   * said otherwise, and the reason is logged. No record, journal entry or budget slot is made.
+   */
+  async ownTurn(partner: string, position: Position, o: OpenFacts, called: boolean, signal: AbortSignal): Promise<void> {
+    const c = this.record;
+    if (c === null || !isMember(c, partner) || !this.mayPropose(partner, o)) return;
+    const { deps } = this;
+    const silent = (reason: string): void => deps.log(`conversation: own turn: nothing said (${reason})`);
+    // A turn is not a silence: the talk's clock restarts now, and again before the call, so a slow model or wait does not end it.
+    c.lastLineAt = deps.now();
+    const deadline = performance.now() + OWN_TURN_WAIT_MS;
+    while (!deps.modelFree()) {
+      if (signal.aborted) return silent("aborted");
+      if (this.record !== c) return silent("the talk ended");
+      const left = deadline - performance.now();
+      if (left <= 0) return silent("model busy");
+      await this.pauseWithin(Math.min(left, deps.openPollMs ?? OPEN_POLL_MS), true, signal);
+    }
+    if (signal.aborted) return silent("aborted");
+    if (this.record !== c) return silent("the talk ended");
+    c.lastLineAt = deps.now();
+    const wallNow = deps.wallNow();
+    const near = [nearby(this.talks, partner, manhattan(o.snapshot.position, position), wallNow)];
+    const { input, shown } = this.openingInput("social", near, o, false);
+    const spokenBefore = this.saidCount;
+    let decision: OpeningDecision;
     try {
-      decision = await this.deps.mind.openConversation({
-        persona: this.deps.persona, kind, near, activity: o.activity, lately: o.lately, lastFailed: o.lastFailed, calling,
-        ...(o.intent !== undefined && { intent: o.intent }),
-        ...(shown !== undefined && { village: { facts: shown.facts } }),
-        ...(this.deps.relations !== undefined && { relations: this.deps.relations.openingLines(near.map((n) => n.username)) }),
-      }, signal);
+      decision = await deps.mind.openConversation({ ...input, ...(called && { called: true as const }), said: this.lines.map(({ speaker, text }) => ({ speaker, text })) }, signal);
+    } catch {
+      return silent("the call failed");
+    }
+    const now = deps.now();
+    deps.log(`conversation: own turn answer open=${decision.open} village=${decision.village?.action ?? "null"} say=${JSON.stringify(decision.say)}`);
+    if (signal.aborted) return silent("aborted");
+    if (this.record !== c) return silent("the talk ended");
+    if (this.saidCount !== spokenBefore) return silent("the talk was said in during the call");
+    if (!this.mayPropose(partner, o)) return silent("no move can be proposed");
+    if (!decision.open) return silent("open is false");
+    if (decision.say === "" || !namesWord(decision.say, partner)) return silent("the line does not name them");
+    const village = deps.village;
+    if (shown !== undefined && village !== undefined && decision.village !== undefined) {
+      const line = village.speaking({ say: decision.say, route: "talk", request: "", village: decision.village }, partner, undefined, o.snapshot);
+      // Voters asked instead: the friend hears nothing beside it, and the talk goes on (collaboration S4).
+      if (!line.whisper) return silent(line.asking !== undefined ? "the proposal went to the vote" : "the proposal was not whispered");
+      this.keep(this.deps.self, line.say, wallNow);
+      lineSaid(c, now);
+      deps.speak(line.say, [partner], partner, false).catch(() => undefined);
+      return;
+    }
+    this.keep(this.deps.self, decision.say, wallNow);
+    lineSaid(c, now);
+    const said = deps.speak(decision.say, [partner], c.whisper ? partner : null, false);
+    const asked = (decision.asksOf ?? []).filter((name) => same(name, partner));
+    if (asked.length > 0) void said.then(() => deps.relations?.asked(asked, decision.asksWhat ?? "something", o.snapshot), () => undefined);
+  }
+
+  private async open(kind: ConversationKind, near: readonly Nearby[], o: OpenFacts, calling: boolean, partner: string | null, signal: AbortSignal): Promise<boolean> {
+    let decision: OpeningDecision;
+    const village = this.deps.village;
+    const { input, shown } = this.openingInput(kind, near, o, calling);
+    try {
+      decision = await this.deps.mind.openConversation(input, signal);
     } catch (error) {
       this.deps.budget.give();
       this.deps.log(`conversation: opening call failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -341,6 +414,7 @@ export class ConversationController {
 
   /** Her own line in the conversation: a goodbye ends it, and so does a line after the cap told her to say goodbye. */
   said(close: boolean, answering?: string | null, signal?: AbortSignal): void {
+    this.saidCount += 1;
     const c = this.record;
     if (c === null) return;
     const now = this.deps.now();

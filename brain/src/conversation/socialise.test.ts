@@ -22,11 +22,14 @@ async function advanceUntil(clock: FakeClock, condition: () => boolean, maxMs = 
   }
 }
 
-function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], village?: ControllerDeps["village"]) {
+/** `free` is the model slot's state (a test that needs a turn with the talk open says the slot is free); the default is the talk's own. */
+function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], village?: ControllerDeps["village"], free?: () => boolean) {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, players };
   const { chat, mind } = scriptedMind();
   const spoken: { text: string; shout: boolean }[] = [];
+  // The controller's log lines (an own turn says why it said nothing).
+  const logs: string[] = [];
   let now = 1_000_000;
   // The wall time is `now + wall.offset`: a test steps the wall clock by moving the offset.
   const wall = { offset: 0 };
@@ -35,20 +38,21 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], 
   // Each talk's end: its reason and its line count, as journaled.
   const ended: { reason: string; lines: number }[] = [];
   const talks = new ConversationController({
-    self: "Ayla", persona: testPersona(), mind, budget, modelFree: () => talks.current === null, talkRange: 64, localized,
+    self: "Ayla", persona: testPersona(), mind, budget, modelFree: free ?? (() => talks.current === null), talkRange: 64, localized,
     random: () => 0, now: () => now, wallNow: () => now + wall.offset, speak: async (text, _to, _whisperTo, shout) => { spoken.push({ text, shout }); },
     journal: (e) => { if (e.event === "ended") ended.push({ reason: String(e.reason), lines: e.lines ?? -1 }); },
-    memorize: () => undefined, log: () => undefined, history: () => [],
+    memorize: () => undefined, log: (line) => logs.push(line), history: () => [],
     ...(village !== undefined && { village }),
   });
   const clock: Clock = { now: () => now, sleep: async (ms) => { now += ms; } };
   const controller = new AbortController();
-  const run = (extra: { clock?: Clock; signal?: AbortSignal; openWaitMs?: number; since?: number; intent?: { kind: "trade"; want: string[]; offer: [] } } = {}) => socialise({
+  const run = (extra: { clock?: Clock; signal?: AbortSignal; openWaitMs?: number; since?: number; intent?: { kind: "trade"; want: string[]; offer: [] }; log?: (line: string) => void } = {}) => socialise({
     runtime, signal: extra.signal ?? controller.signal, partner: "Theo", talks,
     context: { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, self: "Ayla" },
     openFacts: { activity: "idle", lately: [], lastFailed: null, ...(extra.intent !== undefined && { intent: extra.intent }) }, limits, since: extra.since ?? 0, ...(extra.openWaitMs !== undefined && { openWaitMs: extra.openWaitMs }), ...(extra.clock !== undefined && { clock: extra.clock }),
+    ...(extra.log !== undefined && { log: extra.log }),
   });
-  return { runtime, chat, talks, spoken, ended, clock, run, controller, budget, wall, now: () => now };
+  return { runtime, chat, talks, spoken, ended, logs, clock, run, controller, budget, wall, now: () => now };
 }
 
 const theoAt = (x: number) => [{ username: "Theo", position: { x, y: 64, z: 0 } }];
@@ -409,17 +413,20 @@ test("a walk to a proposable partner that a reflex cancels: one shouted call, th
   assert.deepEqual(t.runtime.submitted.map((call) => call.tool), ["navigate"], "no follow_player");
 });
 
-test("an abort during the walk to a proposable partner stops the routine: no line", async () => {
+test("an abort during the walk to a proposable partner stops the routine: no line, and no call decided after it", async () => {
   const fake = createFakeClock({ mode: "mocked" });
   using _timers = fake.install();
   const t = setup(true, theoAt(100), villageOffering(true));
   t.runtime.durations.navigate = 1_000_000;
   t.chat.reply(OPEN);
-  const running = t.run();
+  const logged: string[] = [];
+  const running = t.run({ log: (line) => logged.push(line) });
   await advanceUntil(fake, () => t.runtime.submitted.length > 0);
   t.controller.abort();
   assert.deepEqual(await fake.settle(running, 5_000), { status: "stopped" });
   assert.deepEqual(t.spoken, []);
+  // The walk ended by the abort: the routine does not read the move again and decide to call (a line read after the abort).
+  assert.deepEqual(logged.filter((line) => line.includes("not reached")), [], "no 'not reached: calling' decision after the abort");
 });
 
 test("a move no longer proposable once the walk ends is not called for", async () => {
@@ -472,6 +479,42 @@ for (const [why, village, intent] of beyondCases) {
   });
 }
 
+// The talk range edge (64 blocks, Manhattan): at 64 the partner is still in talk range, so no call; at 65 a call goes out
+// unless a move can be proposed to them, then they are walked to first.
+// `arrive` is where the walk leaves Theo: still at the edge (64, read again after the walk and not called), or up close (3).
+const edgeCases: [string, number, boolean, "walk" | "call", number][] = [
+  ["at talk range (64), a move can be proposed", 64, true, "walk", 64],
+  ["at talk range (64), no move can be proposed", 64, false, "walk", 64],
+  ["one past talk range (65), a move can be proposed", 65, true, "walk", 3],
+  ["one past talk range (65), no move can be proposed", 65, false, "call", 65],
+];
+for (const [why, x, proposable, how, arrive] of edgeCases) {
+  test(`${why}: ${how === "walk" ? "walked to first, no shout, opened close by" : "one shout, did not come, no navigate"}`, async () => {
+    const fake = createFakeClock({ mode: "mocked" });
+    using _timers = fake.install();
+    const t = setup(true, theoAt(x), villageOffering(true, proposable));
+    t.chat.reply(OPEN);
+    if (how === "call") {
+      const result = await fake.settle(t.run(), 70_000);
+      assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
+      assert.equal(t.spoken.length, 1, "one line");
+      assert.equal(t.spoken[0]?.shout, true, "the call is shouted");
+      assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk");
+      return;
+    }
+    t.runtime.durations.navigate = 5;
+    playersOnceWalking(t, theoAt(arrive));
+    const running = t.run();
+    await advanceUntil(fake, () => t.runtime.submitted.some((call) => call.tool === "navigate"));
+    assert.equal(t.spoken.length, 0, "no line is spoken before the walk");
+    await advanceUntil(fake, () => t.talks.current !== null);
+    assert.equal(t.spoken[0]?.shout, false, "the opening is said close by, not shouted");
+    t.talks.said(true);
+    const result = await fake.settle(running, 5_000);
+    assert.equal(result.status, "done");
+  });
+}
+
 test("a walk without a proposable move that ends out of talk range opens as today: one line, then follow", async () => {
   const fake = createFakeClock({ mode: "mocked" });
   using _timers = fake.install();
@@ -492,4 +535,243 @@ test("a walk without a proposable move that ends out of talk range opens as toda
   assert.equal(t.spoken.length, 1, "one opening line");
   t.talks.end("out_of_range");
   assert.equal((await fake.settle(running, 20_000)).status, "done");
+});
+
+/**
+ * A partner called over, out of sight at the call and in view from the clock's second look on, after `beforeArrive` ran
+ * once (what they say as they come, say, or the model slot going busy).
+ */
+function callClock(t: ReturnType<typeof setup>, fake: FakeClock, beforeArrive: () => void = () => undefined): Clock & { readonly looks: () => number } {
+  let looks = 0;
+  return {
+    now: t.clock.now,
+    looks: () => looks,
+    sleep: async (ms, signal) => {
+      looks += 1;
+      if (looks === 2) { beforeArrive(); t.runtime.snapshot = { ...t.runtime.snapshot, players: theoAt(6) }; }
+      await fake.sleep(ms, signal);
+    },
+  };
+}
+
+// Collaboration move-in, Task 9e: once together, the bot has its own turn to ask.
+test("a called partner who has come gets the bot's own turn: one more opening beside them, with the line said so far, whispered when a move is proposed", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, THEO_FAR, villageOffering(true), () => true);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN, PROPOSE);
+  const running = t.run({ clock: callClock(t, fake) });
+  await advanceUntil(fake, () => t.spoken.length === 2, 10_000);
+  const turn = JSON.stringify(t.chat.requests[1]);
+  assert.doesNotMatch(turn, /You want to call over/u, "the turn is beside them, not a call");
+  assert.match(turn, /You called them over and they have come\./u);
+  assert.match(turn, /Said so far/u);
+  assert.match(turn, /Theo! Got a minute\?/u, "the call's line is said so far");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+  assert.deepEqual(t.spoken.map((line) => [line.text, line.shout]), [["Theo! Got a minute?", true], ["Theo, shall we live together?", false]]);
+});
+
+test("a line the partner says as they come is among the said lines of the turn", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, THEO_FAR, villageOffering(true), () => true);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN, PROPOSE);
+  const running = t.run({ clock: callClock(t, fake, () => t.talks.heard("Theo", "I'm here!", ["Ayla"], "chat")) });
+  await advanceUntil(fake, () => t.spoken.length === 2, 10_000);
+  assert.match(JSON.stringify(t.chat.requests[1]), /I'm here!/u);
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("a turn that finds the model busy on arrival is said once the slot frees within 45 s", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  let free = true;
+  const t = setup(true, THEO_FAR, villageOffering(true), () => free);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN, PROPOSE);
+  const running = t.run({ clock: callClock(t, fake, () => { free = false; fake.after(5_000, () => { free = true; }); }) });
+  await advanceUntil(fake, () => t.spoken.length === 2, 10_000);
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+  assert.equal(t.spoken.length, 2, "the turn was said after the wait");
+});
+
+test("a turn whose model stays busy for 45 s says nothing, logs why, and the talk goes on", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  let free = true;
+  const t = setup(true, THEO_FAR, villageOffering(true), () => free);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN, PROPOSE);
+  const running = t.run({ clock: callClock(t, fake, () => { free = false; }) });
+  await advanceUntil(fake, () => t.logs.some((line) => line.includes("own turn: nothing said (model busy)")), 60_000);
+  assert.equal(t.chat.requests.length, 1, "no turn was asked");
+  assert.equal(t.spoken.length, 1, "only the call");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("a partner walked up to in no talk gets the bot's own turn, with the line they said during the walk", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true), () => true);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(PROPOSE);
+  // Walked up close: within the opening distance, where the own turn is asked (a walk that ends further off is not a turn).
+  playersOnceWalking(t, theoAt(3));
+  const running = t.run();
+  await advanceUntil(fake, () => t.runtime.submitted.some((call) => call.tool === "navigate"));
+  t.talks.heard("Theo", "Ayla, look at this!", ["Ayla"], "chat");
+  await advanceUntil(fake, () => t.spoken.length === 1, 10_000);
+  assert.equal(t.chat.requests.length, 1, "one opening, the turn: no call and no second opening");
+  assert.match(JSON.stringify(t.chat.requests[0]), /Ayla, look at this!/u);
+  assert.doesNotMatch(JSON.stringify(t.chat.requests[0]), /You want to call over|You called them over/u);
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("a walked-up friend's own turn that goes to the village's vote says nothing to them, and the step is no failure", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const village: ControllerDeps["village"] = { ...villageOffering(true)!, speaking: () => ({ say: "", whisper: false, asking: Promise.resolve() }) };
+  const t = setup(true, theoAt(100), village, () => true);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(PROPOSE);
+  playersOnceWalking(t, theoAt(3));
+  const running = t.run();
+  await advanceUntil(fake, () => t.runtime.submitted.some((call) => call.tool === "navigate"));
+  t.talks.heard("Theo", "Ayla, look at this!", ["Ayla"], "chat");
+  await advanceUntil(fake, () => t.logs.some((line) => line.startsWith("conversation: own turn answer")), 10_000);
+  assert.deepEqual(t.spoken, [], "nothing said beside the vote");
+  assert.ok(t.logs.some((line) => line.includes("own turn: nothing said (the proposal went to the vote)")), t.logs.join("\n"));
+  assert.equal(t.chat.requests.length, 1, "one opening asked, not a second one after the vote");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("no turn when no move can be proposed to a called partner who has come", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, THEO_FAR, villageOffering(true, false));
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN);
+  const clock = callClock(t, fake);
+  const running = t.run({ clock });
+  // Past the arrival: the routine has read them at their position and gone on to follow.
+  await advanceUntil(fake, () => clock.looks() >= 3, 10_000);
+  assert.equal(t.spoken.length, 1, "only the call");
+  assert.equal(t.chat.requests.length, 1, "no second opening");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("no turn when the talk with the partner was already open before the call", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, THEO_FAR, villageOffering(true), () => true);
+  t.runtime.durations.navigate = 5;
+  t.talks.heard("Theo", "Hi Ayla!", ["Ayla"], "chat");
+  t.chat.reply(PROPOSE);
+  const clock = callClock(t, fake);
+  const running = t.run({ clock });
+  await advanceUntil(fake, () => clock.looks() >= 3, 10_000);
+  assert.equal(t.chat.requests.length, 0, "the talk was theirs: no call, no turn");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("a talk that ends while the own turn waits is not opened again: the step reads as talked", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  let free = true;
+  const t = setup(true, THEO_FAR, villageOffering(true), () => free);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN, PROPOSE);
+  // The model is busy as the partner comes, and the talk ends a second into the turn's wait (the turn starts 2 s after the call's look).
+  const running = t.run({ clock: callClock(t, fake, () => { free = false; fake.after(3_000, () => { t.talks.said(true); free = true; }); }) });
+  const outcome: { status?: string } = {};
+  void running.then((r) => { outcome.status = r.status; });
+  await fake.advance(20_000, SLICE_MS);
+  assert.equal(t.spoken.length, 1, "only the call: no second opening after the talk ended");
+  assert.equal(t.chat.requests.length, 1, "the turn was never asked: the talk ended while it waited");
+  assert.equal(outcome.status, "done");
+});
+
+test("a walk-up talk that ends while the own turn waits is not opened again: the step reads as talked", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  let free = true;
+  const t = setup(true, theoAt(100), villageOffering(true), () => free);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(PROPOSE);
+  playersOnceWalking(t, theoAt(3));
+  const running = t.run();
+  await advanceUntil(fake, () => t.runtime.submitted.some((call) => call.tool === "navigate"));
+  t.talks.heard("Theo", "Ayla, look at this!", ["Ayla"], "chat");
+  free = false;
+  fake.after(2_000, () => { t.talks.said(true); free = true; });
+  const outcome: { status?: string } = {};
+  void running.then((r) => { outcome.status = r.status; });
+  await fake.advance(20_000, SLICE_MS);
+  assert.equal(t.spoken.length, 0, "nothing said: the talk ended while the turn waited");
+  assert.equal(t.chat.requests.length, 0, "no opening after the talk ended");
+  assert.equal(outcome.status, "done");
+});
+
+test("a talk opened during the walk, then the partner out of range: no call was made, so no turn says one was", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true), () => true);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(PROPOSE);
+  // Theo stays out of talk range through the walk (proposable, so it is not called), then comes within the opening distance.
+  let at = 100;
+  const status = t.runtime.status.bind(t.runtime);
+  t.runtime.status = async () => {
+    const snapshot = await status();
+    return t.runtime.submitted.some((call) => call.tool === "navigate") ? { ...snapshot, players: theoAt(at) } : snapshot;
+  };
+  const clock: Clock = { now: t.clock.now, sleep: async (ms, signal) => { at = 6; await fake.sleep(ms, signal); } };
+  const running = t.run({ clock });
+  await advanceUntil(fake, () => t.runtime.submitted.some((call) => call.tool === "navigate"));
+  t.talks.heard("Theo", "Ayla, look at this!", ["Ayla"], "chat");
+  await fake.advance(10_000, SLICE_MS);
+  const asked = t.chat.requests.map((request) => JSON.stringify(request));
+  assert.equal(asked.filter((text) => /You called them over/u.test(text)).length, 0, "no call was made, so no turn says one was");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("no turn when the talk with the partner was already open before the walk", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true), () => true);
+  t.runtime.durations.navigate = 5;
+  t.talks.heard("Theo", "Hi Ayla!", ["Ayla"], "chat");
+  t.chat.reply(PROPOSE);
+  playersOnceWalking(t, theoAt(3));
+  const running = t.run();
+  await advanceUntil(fake, () => t.runtime.submitted.some((call) => call.tool === "navigate"));
+  await fake.advance(10_000, SLICE_MS);
+  assert.equal(t.chat.requests.length, 0, "the talk was theirs before the walk: no turn");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
+});
+
+test("a turn whose answer does not open is logged and nothing is said", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, THEO_FAR, villageOffering(true), () => true);
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN, { ...PROPOSE, open: false });
+  const running = t.run({ clock: callClock(t, fake) });
+  await advanceUntil(fake, () => t.logs.some((line) => line.startsWith("conversation: own turn: nothing said")), 10_000);
+  assert.ok(t.logs.includes("conversation: own turn: nothing said (open is false)"), `logged: ${t.logs.join(" | ")}`);
+  assert.equal(t.spoken.length, 1, "only the call was said");
+  t.talks.said(true);
+  assert.equal((await fake.settle(running, 5_000)).status, "done");
 });
