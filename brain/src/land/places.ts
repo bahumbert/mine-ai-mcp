@@ -156,7 +156,6 @@ export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: reado
   const boxes: PlotBox[] = [];
   const bases = knownBases(areas, self);
   const landBoxes = land.map((other) => plotBox(other.kind, other.centre));
-  const byRegion = (left: ProtectedArea, right: ProtectedArea): number => left.regionId - right.regionId;
   if (anchor === undefined) return { areas: [], boxes, zones: [] };
   for (const plot of land.filter((other) => !isMemberHome(other))) {
     for (const { x, z } of faceCentres(plot, plotHalf(kind))) {
@@ -170,9 +169,9 @@ export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: reado
     }
   }
   return {
-    areas: [...found.values()].sort(byRegion),
+    areas: [...found.values()].sort(byRegionId),
     boxes,
-    zones: [...zoned.values()].sort(byRegion),
+    zones: [...zoned.values()].sort(byRegionId),
   };
 }
 
@@ -189,7 +188,7 @@ export function noRoomWhy(self: string | undefined, inTheWay: RoomBlockers, clai
     parts.push(`in the way beside your land: ${named.join(" and ")}`);
   }
   if (inTheWay.zones.length > 0) {
-    const owners = [...new Set(inTheWay.zones.map((base) => base.owner))].map((owner) => `${JSON.stringify(owner)}'s land`);
+    const owners = inTheWay.zones.filter((base, index) => inTheWay.zones.findIndex((other) => sameOwner(other.owner, base.owner)) === index).map((base) => `${JSON.stringify(base.owner)}'s land`);
     parts.push(`too close to ${owners.join(" and ")} (a new farm or pen keeps ${ZONE_KEEP_DISTANCE} free blocks from it)`);
   }
   return parts.length === 0 ? "" : `; ${parts.join("; ")}`;

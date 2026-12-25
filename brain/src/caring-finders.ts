@@ -68,6 +68,8 @@ export interface CaringFacts {
   readonly bed?: BedSources | null;
   /** The best known house sites, best first (the survey; absent or empty: the home hint names none). */
   readonly homeSites?: readonly HomeSite[];
+  /** Why no ready `build` step is offered where the bot stands, near another's land (absent or empty: it is); only with no known site. */
+  readonly noHouseHere?: string;
   /** The room the bot's own chunk gives to grow on (absent or null: the home hint names no here). */
   readonly homeHere?: Surroundings | null;
   /** The chest need's fact (null or absent: no need). */
@@ -205,13 +207,14 @@ const home: CaringFinder = (facts) => {
   const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
   const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
   const sites = facts.homeSites ?? [];
-  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0])}${sitesClause(sites, facts.snapshot.position)}${hereClause(facts.homeHere ?? null)}` }];
+  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0], facts.noHouseHere)}${sitesClause(sites, facts.snapshot.position)}${hereClause(facts.homeHere ?? null)}` }];
 };
 
-/** The home hint's offer of a house from carried blocks: the ready step when they cover it, else the part they cannot. */
-function cheapHouseClause(cheap: OpportunityFacts["cheapHouse"], site: HomeSite | undefined): string {
+/** The home hint's offer of a house from carried blocks: the ready step when they cover it (or why it is not offered here), else the part they cannot. */
+function cheapHouseClause(cheap: OpportunityFacts["cheapHouse"], site: HomeSite | undefined, noHouseHere: string | undefined): string {
   if (cheap === undefined) return "";
   if ("blocks" in cheap) {
+    if (site === undefined && noHouseHere) return noHouseHere;
     // The step builds at the first known site's door when there is one (the survey), else where the bot stands.
     const at = site === undefined ? {} : { x: site.door.x, y: site.door.y, z: site.door.z };
     const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: cheap.blocks, ...at });

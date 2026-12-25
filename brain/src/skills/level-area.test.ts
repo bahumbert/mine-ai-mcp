@@ -114,7 +114,7 @@ test("level_area refuses a zone over a member's community farm plot: it is not t
   runtime.areas = [{ regionId: 9, label: "Theo's farm", owner: "Theo", min: { x: 12, y: 59, z: 12 }, max: { x: 24, y: 73, z: 24 }, plot: { kind: "farm", centre: { x: 18, y: 63, z: 18 } }, landId: 9, dimension: "overworld", village: true }];
   const result = await runStep(AROUND_TOM, contextFor(runtime, { areas: [], self: "Ayla" }));
   assert.equal(result.status, "failed", detailOf(result) ?? "no detail");
-  assert.match(detailOf(result) ?? "", /overlaps protected area #9 'Theo's farm' \(owned by Theo\)/u);
+  assert.match(detailOf(result) ?? "", /overlaps protected area #9 "Theo's farm" \(owned by "Theo"\)/u);
   assert.deepEqual(builds(runtime), []);
 });
 

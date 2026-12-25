@@ -5,9 +5,9 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { billOfMaterials, STRUCTURAL_ROLES, type MaterialCount } from "../building/blueprint.ts";
 import { unfinishedHousePlan } from "../building/house-facts.ts";
-import { groundedDoor, houseBox, nearestClearSite, siteBox, SITE_SEARCH } from "../building/house-site.ts";
+import { houseBox, siteBox } from "../building/house-site.ts";
 import { carriedDoor, checkMaterials, roleCells,rolesFromBlocks, shapesForMaterials, temporaryRoles } from "../building/materials.ts";
-import { replacedHouseNote, siteRefusal } from "../building/new-site.ts";
+import { homePlotRefusal, ownSiteRule, replacedHouseNote, siteRefusal } from "../building/new-site.ts";
 import { STRUCTURE_WORDS } from "../building/structures.ts";
 import { builderStand, chooseSite, planTemplate, siteAt, wallRun, type HousePlan, type Site } from "../building/plan.ts";
 import { billFrom, buildAgain, callWorks, missingForStage, scaffoldNeed, scaffoldReserve, stageAt, stageCellsNow, stagesBuilt } from "../building/stage-progress.ts";
@@ -19,7 +19,7 @@ import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
-import { areaBoxes, claimsOver, claimsToKeepOff, earlierProtections, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
+import { claimsOver, claimsToKeepOff, earlierProtections, everyArea, newSiteNote, overlapsBox, overlapsOf, type Box } from "../protected-areas.ts";
 import { billShortfall } from "../relations/items.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
@@ -31,7 +31,6 @@ import { buildParts, spareCells } from "./house-parts.ts";
 import { distanceBetween, findPlayer } from "./positions.ts";
 import { houseInPlot, releaseArea } from "./protect-area.ts";
 import { levelZone } from "./level-zone.ts";
-import { areaNamed } from "./protected-areas.ts";
 import { sameCell, type Cell } from "./structure-audit.ts";
 import { droppedByReplacing, noteAfterFinish, previousOfReplaced, resumedClause, type PreviousNote } from "./unfinished-note.ts";
 
@@ -111,27 +110,17 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     // above the plot's keeps the house clear of those).
     const stored = areas.filter((area) => area.holder === undefined);
     const homeClash = (door: Position): ProtectedArea | undefined => !homed(own, template) || context.self === undefined ? undefined : homePlotClash(stored, context.self, snapshot.dimension, door);
-    const fits = (door: Position) => homeClash(door) === undefined;
+    const rule = homed(own, template) && context.self !== undefined ? ownSiteRule(stored, context.self, snapshot.dimension) : null;
     // A site over a finished house of her own is told as that house, with the swap of its temporary parts (no claim in the way: it would name them).
     // Among the rows of her own store only: an area another bot holds is never hers, whoever it was made for.
     const blocked = overlapsOf(stored, siteBox(plan));
     const yours = own && blocked.length > 0 && claimsOver(claims, siteBox(plan)).length === 0 ? overHousesOfHers(context, blocked, snapshot.dimension, siteBox(plan)) : null;
     if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}) ${yours}` };
-    const refused = await siteRefusal(context, { template, plan, what, areas, claims, unfinished, untracked, toward, facing: step.facing, fits });
+    const newSite = { template, plan, what, areas, claims, toward, facing: step.facing, rule };
+    const refused = await siteRefusal(context, { ...newSite, unfinished, untracked });
     if (refused !== null) return refused;
     const clashing = homeClash(plan.site.door);
-    if (clashing !== undefined) {
-      const near = nearestClearSite([...areaBoxes(areas), ...claims], template, plan.site, toward, step.facing, fits);
-      const clear = near === null ? null : await groundedDoor(context.runtime, near);
-      const where = clear === null
-        ? `no site clear of home plots within ${SITE_SEARCH} blocks: ask whoever asked you, or build somewhere else`
-        : `the nearest site clear of them has its door ${describeWay(snapshot.position, clear)}, at ${placeText(clear)}: build there with those coordinates, or ask whoever asked you`;
-      // Only over the bot's own home is there a house to build away from or improve (plan 2026-12-22-level6-d-fixes-brain B5b, S5).
-      const overlapping = clashing.plot?.kind === "home" && context.self !== undefined && sameOwner(clashing.owner, context.self)
-        ? `your home #${clashing.regionId}: build at least 21 blocks from that door, or improve that house`
-        : areaNamed(clashing, context.self);
-      return { status: "failed", detail: `the site of ${what} (door at ${placeText(plan.site.door)}): its home plot would overlap ${overlapping}; ${where}` };
-    }
+    if (clashing !== undefined) return homePlotRefusal(context, { ...newSite, clashing, from: snapshot.position });
     const short = await firstStageRefusal({ context, step, plan, what, snapshot, own, at, untracked, again, site });
     if (short !== null) return short;
     // The note that leaves the record for this house: only that one is said to be no longer tracked (the one this house

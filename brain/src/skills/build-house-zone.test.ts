@@ -1,0 +1,157 @@
+// A new house of the bot's own keeps its distance from another's land: the nearest site a refusal names, its height, and the
+// words when there is none (plan 2026-12-23-collab-s1c-zone-known Task 4b-2, spec D8 "Home sites").
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Position, ProtectedArea } from "../runtime-client.ts";
+import { runStep, type SkillContext } from "../skills.ts";
+import { FakeRuntime, SMALL_MEDIEVAL_HOUSE } from "../testing.ts";
+import { contextFor } from "./skill-fixtures.test.ts";
+
+const HOUSE = { skill: "build", structure: "house", size: "small" } as const;
+const ASKED = { ...HOUSE, x: 0, y: 64, z: 0 } as const;
+const AYLA_DOOR: Position = { x: 0, y: 64, z: 0 };
+const KEPT = "the nearest site clear of them and 60 free blocks from another's land has its door";
+
+/** A bot at 0.5 64 0.5; with nothing carried, a build past the site check stops at its first stage's shortfall. */
+function botAtOrigin(inventory: FakeRuntime["snapshot"]["inventory"] = []): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory };
+  return runtime;
+}
+
+const tom = (runtime: FakeRuntime, extra: Partial<SkillContext> = {}) => contextFor(runtime, { style: "medieval", self: "Tom", ...extra });
+
+async function detailOf(step: Parameters<typeof runStep>[0], context: SkillContext): Promise<string> {
+  const result = await runStep(step, context);
+  return result.status === "stopped" ? "stopped" : result.detail ?? "";
+}
+
+/** The build passes the site check: nothing carried, so it stops at the first stage's shortfall before any write. */
+async function assertStarts(step: Parameters<typeof runStep>[0], context: SkillContext): Promise<void> {
+  const detail = await detailOf(step, context);
+  assert.doesNotMatch(detail, /^the site of/u, detail);
+  assert.match(detail, /get_items/u, detail);
+}
+
+/** A box of another's that is no plot row: a base only when `seen`. */
+function box(owner: string, min: Position, max: Position, extra: Partial<ProtectedArea> = {}): ProtectedArea {
+  return { regionId: 99, label: "box", owner, min, max, dimension: "overworld", ...extra };
+}
+
+/** Ayla's home rows on `doors`, each a land of its own. */
+function aylaHomes(runtime: FakeRuntime, doors: readonly (readonly [number, number])[]): void {
+  for (const [x, z] of doors) runtime.seedLand({ home: { x, y: 64, z }, owner: "Ayla" });
+}
+
+/** A door every 80 blocks around the asked one: every home plot within 126 blocks lies too close to one. */
+const AYLA_ALL_AROUND = [[75, 0], [-80, 0], [0, 80], [0, -80], [80, 80], [80, -80], [-80, 80], [-80, -80]] as const;
+
+test("a given site 5 free blocks from a seen land, or sharing a side with it, is built: the distance binds only the search", async () => {
+  for (const centre of [26, 21]) {
+    const runtime = botAtOrigin();
+    runtime.seedLand({ home: { x: centre, y: 64, z: 0 }, owner: "Ayla", seen: true });
+    await assertStarts(ASKED, tom(runtime));
+  }
+});
+
+test("a site asked on Ayla's door names the nearest door 60 free blocks from that land, and a build there is finished", async () => {
+  const runtime = botAtOrigin(SMALL_MEDIEVAL_HOUSE);
+  runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+  const detail = await detailOf(ASKED, tom(runtime));
+  assert.ok(detail.endsWith(`; ${KEPT} 81 blocks west of this one's door, at x=-81 y=64 z=0: build there with those coordinates`), detail);
+  const built = await runStep({ ...ASKED, x: -81 }, tom(runtime));
+  assert.equal(built.status, "done", JSON.stringify(built));
+});
+
+test("Ayla's farms push the named door past the land they make: 17 east, west, north and south, then the four corners too", async () => {
+  const sides = [{ x: 17, y: 64, z: 0 }, { x: -17, y: 64, z: 0 }, { x: 0, y: 64, z: -17 }, { x: 0, y: 64, z: 17 }];
+  const corners = [{ x: 17, y: 64, z: 17 }, { x: -17, y: 64, z: 17 }, { x: 17, y: 64, z: -17 }, { x: -17, y: 64, z: -17 }];
+  for (const [farms, at] of [[sides, "x=-81 y=64 z=-77"], [[...sides, ...corners], "x=-94 y=64 z=0"]] as const) {
+    const runtime = botAtOrigin();
+    runtime.seedLand({ home: AYLA_DOOR, farms, owner: "Ayla" });
+    const detail = await detailOf(ASKED, tom(runtime));
+    assert.ok(detail.includes(`${KEPT} `) && detail.includes(`at ${at}: build there`), detail);
+  }
+});
+
+/** The named door's column (-81, 0), as the fake's box read answers it, with cells `from`..`to` set to `name`. */
+function column(runtime: FakeRuntime, from: number, to: number, name: string): void {
+  for (let y = from; y <= to; y += 1) runtime.world.set(`-81,${y},0`, name);
+}
+
+for (const [ground, set] of [
+  ["26 higher", (runtime: FakeRuntime) => column(runtime, 64, 89, "dirt")],
+  ["26 lower", (runtime: FakeRuntime) => column(runtime, 38, 63, "air")],
+  ["not read", (runtime: FakeRuntime) => column(runtime, 48, 80, "unloaded")],
+] as const) {
+  test(`a named door whose ground is ${ground} is told by x and z only, and go_to there then build starts`, async () => {
+    const runtime = botAtOrigin();
+    runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+    set(runtime);
+    const detail = await detailOf(ASKED, tom(runtime));
+    assert.ok(detail.endsWith(`; ${KEPT} 81 blocks west of this one's door, at x=-81 z=0 (height not read): walk there with go_to -81 0, then send build without coordinates`), detail);
+    const walked = await runStep({ skill: "go_to", x: -81, z: 0 }, tom(runtime));
+    assert.equal(walked.status, "done", JSON.stringify(walked));
+    await assertStarts(HOUSE, tom(runtime));
+  });
+}
+
+test("ground one row under the top of the range searched is told with its height, ground at the top row is not", async () => {
+  for (const [top, at] of [[79, "at x=-81 y=80 z=0: build there"], [80, "at x=-81 z=0 (height not read)"]] as const) {
+    const runtime = botAtOrigin();
+    runtime.seedLand({ home: AYLA_DOOR, owner: "Ayla" });
+    column(runtime, 64, top, "dirt");
+    const detail = await detailOf(ASKED, tom(runtime));
+    assert.ok(detail.includes(at), detail);
+  }
+});
+
+test("with no site within 126 blocks, the refusal names the land nearest the asked plot: how far and which way, or that the site is on it", async () => {
+  const none = "no site within 126 blocks is both clear and 60 free blocks from another's land: ";
+  const around = botAtOrigin();
+  aylaHomes(around, AYLA_ALL_AROUND);
+  around.areas.push(box("Ayla", { x: -10, y: 60, z: -10 }, { x: 10, y: 70, z: 10 }));
+  const far = await detailOf(ASKED, tom(around));
+  assert.ok(far.endsWith(`; ${none}"Ayla"'s lies 75 blocks east; walk away from it and build there`), far);
+  const asked = await detailOf({ ...ASKED, own: true }, tom(around, { requester: "Bob" }));
+  assert.ok(asked.endsWith(`; ${none}"Ayla"'s lies 75 blocks east; give the order up saying why: Bob hears your reason, or walk away from it and build there`), asked);
+
+  const on = botAtOrigin();
+  on.areas.push(box("Ayla", { x: -150, y: 40, z: -150 }, { x: 150, y: 90, z: 150 }, { seen: true }));
+  const detail = await detailOf(ASKED, tom(on));
+  assert.ok(detail.endsWith(`; ${none}this site is on "Ayla"'s land; walk off it and look again`), detail);
+});
+
+test("a home plot that would overlap another's seen land names the nearest door 60 free blocks away, and that build starts", async () => {
+  const runtime = botAtOrigin();
+  runtime.seedLand({ home: { x: 19, y: 64, z: 0 }, owner: "Ayla", seen: true });
+  const detail = await detailOf(ASKED, tom(runtime));
+  assert.match(detail, /its home plot would overlap #1 'home' \(owned by "Ayla"\)/u);
+  assert.ok(detail.endsWith(`; ${KEPT} 63 blocks west, at x=-62 y=64 z=0: build there with those coordinates, or ask whoever asked you`), detail);
+  await assertStarts({ ...ASKED, x: -62 }, tom(runtime));
+});
+
+test("a home plot over the bot's own home with no site clear of another's lands says which land and the way off", async () => {
+  const runtime = botAtOrigin();
+  runtime.seedLand({ home: { x: 19, y: 64, z: 0 }, owner: "Tom" });
+  aylaHomes(runtime, AYLA_ALL_AROUND);
+  const detail = await detailOf(ASKED, tom(runtime));
+  assert.ok(detail.endsWith(`; no site within 126 blocks is both clear and 60 free blocks from another's land: "Ayla"'s lies 75 blocks east; ask whoever asked you, or walk away from it and build there`), detail);
+});
+
+test("a house for another player beside that player's land is told today's site: the distance is for the bot's own house", async () => {
+  const runtime = botAtOrigin();
+  runtime.seedLand({ home: AYLA_DOOR, owner: "Tom" });
+  const detail = await detailOf({ ...ASKED, for: "Tom" }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
+  assert.ok(detail.endsWith("; the nearest site clear of them has its door 13 blocks south of this one's door, at x=0 y=64 z=13: build there with those coordinates"), detail);
+});
+
+test("with no base of others (a village row, another dimension's seen row, a plain box) the words stay today's, within 32", async () => {
+  const runtime = botAtOrigin();
+  runtime.areas.push(box("Ayla", { x: -150, y: 40, z: -150 }, { x: 150, y: 90, z: 150 }));
+  runtime.areas.push(box("Ayla", { x: -10, y: 60, z: -10 }, { x: 10, y: 70, z: 10 }, { regionId: 2, seen: true, dimension: "the_nether" }));
+  runtime.areas.push(box("Ayla", { x: -10, y: 60, z: -10 }, { x: 10, y: 70, z: 10 }, { regionId: 3, seen: true, village: true }));
+  const detail = await detailOf(ASKED, tom(runtime));
+  assert.ok(detail.endsWith("; no site clear of protected areas within 32 blocks: build somewhere else"), detail);
+});

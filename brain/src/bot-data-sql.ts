@@ -1,4 +1,6 @@
 // SQL the brain asks of the bot's own data: the dimension condition, its own containers, and the explored-chunk map by dimension.
+import { plotHalf } from "../../src/world/plots.ts";
+import { ZONE_KEEP_DISTANCE } from "./engine-settings.ts";
 import type { Position } from "./runtime-client.ts";
 
 /** Above this surface water share a chunk is mostly water; below it, mostly land. */
@@ -156,13 +158,38 @@ const roomAroundSql = () => {
   return { room, known };
 };
 
+/** The cell of an explored chunk the door of its home site is at, on the chunk's own x and z. */
+export const CHUNK_DOOR = { x: 8, z: 5 } as const;
+
+/** The most boxes of others' lands one site read leaves doors out of: more would pass the query's length bound. */
+const CLOSED_BOXES = 100;
+
+/** The columns of a box of another's land. */
+type LandColumns = { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } };
+
+/**
+ * One condition per box of `closed`: no chunk whose door's home plot would have fewer than ZONE_KEEP_DISTANCE free blocks
+ * to that box (spec collab-s1c D8). Left out by the statement itself, so its row limit counts doors still open. The
+ * {@link CLOSED_BOXES} nearest `from` among those that reach the square of `radius` around it.
+ */
+function closedDoorsSql(closed: readonly LandColumns[], from: Position, radius: number): string {
+  const near = plotHalf("home") + ZONE_KEEP_DISTANCE;
+  const reaches = ({ min, max }: LandColumns) => min.x - near <= from.x + radius && max.x + near >= from.x - radius && min.z - near <= from.z + radius && max.z + near >= from.z - radius;
+  const away = ({ min, max }: LandColumns) => Math.hypot(Math.max(min.x - from.x, from.x - max.x, 0), Math.max(min.z - from.z, from.z - max.z, 0));
+  const chunks = (min: number, max: number, door: number) => `${Math.ceil((min - near - door) / 16)} AND ${Math.floor((max + near - door) / 16)}`;
+  return closed.filter(reaches).sort((left, right) => away(left) - away(right)).slice(0, CLOSED_BOXES)
+    .map(({ min, max }) => ` AND NOT (c.chunk_x BETWEEN ${chunks(min.x, max.x, CHUNK_DOOR.x)} AND c.chunk_z BETWEEN ${chunks(min.z, max.z, CHUNK_DOOR.z)})`)
+    .join("");
+}
+
 /**
  * The explored chunks of `dimension` within `radius` blocks of `from` whose ground rows (`frontier_chunk_ground`) have no
  * lava, best first: dry before wet, then the fewest known bad neighbours (`known - room`; an unexplored neighbour is not
- * bad), the flattest ground, the fewest trees, the nearest. Rows: `chunk_x, chunk_z, ground_y, ground_spread, wet_columns,
- * tree_columns, room, known`. Null for a dimension that could break the literal.
+ * bad), the flattest ground, the fewest trees, the nearest. A chunk whose door lies too close to a box of `closed` is left
+ * out. Rows: `chunk_x, chunk_z, ground_y, ground_spread, wet_columns, tree_columns, room, known`. Null for a dimension
+ * that could break the literal.
  */
-export function homeSitesSql(from: Position, radius: number, dimension: string, limit: number): string | null {
+export function homeSitesSql(from: Position, radius: number, dimension: string, limit: number, closed: readonly LandColumns[] = []): string | null {
   const here = sameDimensionSql("c.dimension", dimension);
   if (here === null) return null;
   const squared = chunkDistanceSql("c.", from.x, from.z);
@@ -174,7 +201,7 @@ export function homeSitesSql(from: Position, radius: number, dimension: string, 
   return "SELECT chunk_x, chunk_z, ground_y, ground_spread, wet_columns, tree_columns, room, known FROM (" +
     `SELECT c.chunk_x, c.chunk_z, g.ground_y, g.ground_spread, g.wet_columns, g.tree_columns, ${room} AS room, ${known} AS known, ${squared} AS dist ` +
     "FROM frontier_chunks c CROSS JOIN frontier_chunk_ground g ON g.chunk_key = c.chunk_key " +
-    `WHERE ${here} AND c.chunk_x BETWEEN ${box(from.x)} AND c.chunk_z BETWEEN ${box(from.z)} AND g.lava_columns = 0 AND ${squared} <= ${reach * reach}) ` +
+    `WHERE ${here} AND c.chunk_x BETWEEN ${box(from.x)} AND c.chunk_z BETWEEN ${box(from.z)} AND g.lava_columns = 0 AND ${squared} <= ${reach * reach}${closedDoorsSql(closed, from, reach)}) ` +
     `ORDER BY (wet_columns > 0), (known - room), ground_spread, tree_columns, dist LIMIT ${Math.max(1, Math.floor(limit))}`;
 }
 

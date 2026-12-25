@@ -985,6 +985,9 @@ test("home places are not bound by the zone: the same home places with and witho
 test("a zone's refusal quotes the owner's name the way the farm's sign does: a quote in the name is escaped", () => {
   const inTheWay = { areas: [], boxes: [], zones: [seenBox(41, 'T"om')] };
   assert.equal(noRoomWhy("Ayla", inTheWay, []), `; too close to "T\\"om"'s land (a new farm or pen keeps 60 free blocks from it)`);
+  // One owner once, however a row spells the name's letters.
+  const twice = { ...inTheWay, zones: [seenBox(41, "Tom"), { ...seenBox(41, "tom"), regionId: 3 }] };
+  assert.equal(noRoomWhy("Ayla", twice, []), `; too close to "Tom"'s land (a new farm or pen keeps 60 free blocks from it)`);
 });
 
 test("a seen row from x 41 on, 30 free blocks east of the home: the west side and a north spot at x 4 are listed; east and north x 5 are not", () => {

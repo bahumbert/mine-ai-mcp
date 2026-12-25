@@ -73,6 +73,18 @@ test("homeSitesSql: room and known per site, dry before room before flatness; th
   assert.equal(homeSitesSql({ x: 0, y: 64, z: 0 }, 256, "over'world", 64), null);
 });
 
+test("homeSitesSql takes at most the 100 boxes nearest the bot among those that reach the survey, within the query's bound", () => {
+  const from = { x: -29_000_000, y: 64, z: -29_000_000 };
+  const boxAt = (dx: number, dz: number) => ({ min: { x: from.x + dx, y: 60, z: from.z + dz }, max: { x: from.x + dx + 1, y: 70, z: from.z + dz + 1 } });
+  const near = Array.from({ length: 100 }, (_, index) => boxAt(index % 10, Math.floor(index / 10)));
+  const farther = Array.from({ length: 50 }, (_, index) => boxAt(index, 200));
+  const sql = homeSitesSql(from, 256, "overworld", 64, [...farther, ...near])!;
+  assert.equal(sql.match(/NOT \(c\.chunk_x BETWEEN/gu)?.length, 100);
+  assert.equal(sql, homeSitesSql(from, 256, "overworld", 64, near), "the 100 nearest are the ones taken");
+  assert.ok(Buffer.byteLength(sql) < 16_384, `${Buffer.byteLength(sql)} bytes`);
+  assert.equal(homeSitesSql(from, 256, "overworld", 64, [boxAt(1000, 0)]), homeSitesSql(from, 256, "overworld", 64), "a box that does not reach the survey is no condition");
+});
+
 test("homeHereSql: the room of the chunk holding the position, no statement for a bad dimension", () => {
   const sql = homeHereSql({ x: -1, y: 64, z: 17 }, "overworld");
   assert.ok(sql !== null);

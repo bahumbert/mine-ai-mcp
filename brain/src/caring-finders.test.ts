@@ -7,7 +7,7 @@ import { snapshotWith } from "./prompt-fixtures.ts";
 import { vanillaItemFamilies } from "./testing.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
-import type { BotSnapshot } from "./runtime-client.ts";
+import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { caringFor } from "./agent/house-opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { GameFacts } from "./agent/game-facts.ts";
@@ -519,5 +519,52 @@ test("the area line on a village's land names the bot's part of the village's gr
 test("the home light need comes last in the finders' order, after the chest", () => {
   const both = { ...homed(), homeLight: lightFacts({ interiorUncovered: 1 }) };
   assert.deepEqual(findCaringNeeds(both).map((entry) => entry.kind).filter((kind) => kind === "chest" || kind === "home_light"), ["chest", "home_light"]);
+});
+
+/** The home hint of a bot at 0.5 64 0.5 carrying a cheap house's blocks and a door, the survey naming `sites`, `areas` known. */
+async function hintNear(areas: readonly ProtectedArea[], sites: readonly (readonly number[])[] = []): Promise<string> {
+  const runtime = new FakeRuntime();
+  runtime.queryBotData = async (sql) => (sql.includes("ORDER BY") ? sites : []);
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.areas.push(...areas);
+  const snapshot = { ...snapshotWith([{ name: "cobblestone", count: 140 }, { name: "oak_door", count: 1 }]), position: { x: 0.5, y: 64, z: 0.5 } };
+  const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined, self: "self" }, snapshot, 1);
+  return needs.find((entry) => entry.kind === "home")?.text ?? "";
+}
+
+/** Ayla's seen land, its east edge at x `maxX`: the home plot of a house built at the hint's spot (door 0 64 2) has its west side at x -10. */
+const seenTo = (maxX: number, extra: Partial<ProtectedArea> = {}): ProtectedArea =>
+  ({ regionId: 1, label: "home", owner: "Ayla", seen: true, min: { x: maxX - 12, y: 60, z: -4 }, max: { x: maxX, y: 70, z: 8 }, ...extra });
+
+test("with no known site, the home hint offers no ready step within 60 free blocks of another's land, and says where that land is", async () => {
+  const plain = await hintNear([]);
+  assert.ok(plain.endsWith(`a temporary house from what you carry: ${LIST_STEP(["cobblestone"])} (improve_house swaps in your style's blocks later)`), plain);
+  const near = await hintNear([seenTo(-70)]);
+  assert.ok(!near.includes(`"skill":"build"`), near);
+  assert.ok(near.endsWith(`; no temporary house from what you carry where you stand: "Ayla"'s land lies 77 blocks west, and a house of yours keeps 60 free blocks from it; walk away from it to build`), near);
+  assert.equal(await hintNear([seenTo(-71)]), plain, "60 free blocks away: the step as before");
+  const on = await hintNear([seenTo(-10)]);
+  assert.ok(on.endsWith(`; no temporary house from what you carry where you stand: its home plot would overlap "Ayla"'s land; walk away from it to build`), "one column of the plot: " + on);
+  const touching = await hintNear([seenTo(-11)]);
+  assert.ok(touching.includes(`"Ayla"'s land lies 18 blocks west`), "side by side: " + touching);
+  assert.equal(await hintNear([seenTo(-70, { dimension: "the_nether" })]), plain, "another dimension's land");
+  assert.equal(await hintNear([seenTo(-70, { owner: "self" })]), plain, "her own land");
+});
+
+test("the land named is the one of least free blocks to the home plot, then the nearest by its middle", async () => {
+  const land = (owner: string, minX: number, maxX: number, regionId: number): ProtectedArea =>
+    ({ regionId, label: "home", owner, seen: true, min: { x: minX, y: 60, z: -4 }, max: { x: maxX, y: 70, z: 8 } });
+  // 40 free blocks east with its middle far; 55 free blocks west with its middle near.
+  const gap = await hintNear([land("Small", -78, -66, 1), land("Wide", 51, 451, 2)]);
+  assert.ok(gap.includes(`"Wide"'s land lies 251 blocks east`), gap);
+  // Both 40 free blocks away: the nearer middle, whatever the row order.
+  const tie = await hintNear([land("Far", -91, -51, 1), land("Near", 51, 71, 2)]);
+  assert.ok(tie.includes(`"Near"'s land lies 61 blocks east`), tie);
+});
+
+test("a known site keeps the ready step at its door even where the bot stands beside another's land", async () => {
+  const text = await hintNear([seenTo(-70)], [[20, 0, 64, 0, 0, 0, 0, 0]]);
+  assert.match(text, /a temporary house from what you carry: \{[^}]*"x":328,"y":64,"z":5\}/u);
+  assert.doesNotMatch(text, /where you stand/u);
 });
 

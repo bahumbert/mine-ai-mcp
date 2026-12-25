@@ -1,11 +1,12 @@
 // The home hint's site survey: the best house sites among the chunks a bot has seen, read from its own bot data, no walk.
 import { placeText } from "#src/world/place-text.js";
-import { homeHereSql, homeSitesSql } from "../bot-data-sql.ts";
+import { plotBox } from "../../../src/world/plots.ts";
+import { CHUNK_DOOR, homeHereSql, homeSitesSql } from "../bot-data-sql.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
-import { homePlotClash } from "../land/plots.ts";
+import { homePlotClash, knownBases, nearOthersZone, sameDimension } from "../land/plots.ts";
 import { siteBox } from "./house-site.ts";
 import { planTemplate, siteAt } from "./plan.ts";
 import type { Style } from "./styles.ts";
@@ -49,10 +50,12 @@ export interface HomeSurveyRead {
 /**
  * The best sites within {@link SURVEY_RADIUS} blocks, best first, at most `limit`: a site whose house box (the one `build`
  * plans for a door facing north) overlaps a protected area, or whose home plot (21 x 21 around the door, for `self`) would
- * overlap a plot, is dropped. Reads the bot data only, no block and no walk.
+ * overlap a plot, or come too close to another's land, is dropped. Reads the bot data only, no block and no walk.
  */
 export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, areas: readonly ProtectedArea[], style: Style, self: string, limit = 3): Promise<HomeSite[]> {
-  const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS);
+  const bases = knownBases(areas.filter((area) => sameDimension(area, snapshot.dimension)), self);
+  // The statement leaves those doors out, so its row limit counts doors still open; each row is checked again below.
+  const sql = homeSitesSql(snapshot.position, SURVEY_RADIUS, snapshot.dimension, SITE_ROWS, bases);
   if (sql === null) return [];
   const sites: HomeSite[] = [];
   // The style's small house; a style that ships none has no box to test, so no site is dropped for a claim.
@@ -62,6 +65,7 @@ export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, area
     if (site === null) continue;
     if (template !== undefined && overlapsOf(areas, siteBox(planTemplate(template, siteAt(site.door, null)))).length > 0) continue;
     if (homePlotClash(areas, self, snapshot.dimension, site.door) !== undefined) continue;
+    if (nearOthersZone(bases, plotBox("home", site.door)).length > 0) continue;
     sites.push(site);
     if (sites.length === limit) break;
   }
@@ -72,7 +76,7 @@ export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, area
 function siteFromRow(row: readonly (string | number | null)[]): HomeSite | null {
   if (row.length !== 8 || !row.every((cell) => typeof cell === "number" && Number.isFinite(cell))) return null;
   const [chunkX, chunkZ, groundY, spread, wet, trees, room, known] = row as number[];
-  const door = { x: chunkX! * 16 + 8, y: groundY!, z: chunkZ! * 16 + 5 };
+  const door = { x: chunkX! * 16 + CHUNK_DOOR.x, y: groundY!, z: chunkZ! * 16 + CHUNK_DOOR.z };
   return { door, spread: spread!, wet: wet!, trees: trees!, room: room!, known: known! };
 }
 

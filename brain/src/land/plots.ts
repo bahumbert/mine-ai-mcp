@@ -1,7 +1,7 @@
 // The brain's land (ADR-035): the plots a bot keeps and the rows they are kept in: which are its own, which lie near it, and
 // which stored row a home plot's door clashes with. The plot rule itself is the store's (`src/world/plots.ts`); this file only
 // asks it. Where a plot may go is `places.ts`, its reservation `reserve.ts`, its levelling `build-level.ts`.
-import { decidePlot, insideColumns, PLOT_CONTACT, plotGap, sameOwner, sharedSide, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
+import { decidePlot, insideColumns, PLOT_CONTACT, plotBox, plotGap, sameOwner, sharedSide, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { HOME_LIGHT_RANGE } from "./light-range.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -52,7 +52,7 @@ export function horizontal(left: Position, right: Position): number {
   return Math.hypot(left.x - right.x, left.z - right.z);
 }
 
-export const byRegionId = (left: Plot, right: Plot) => left.regionId - right.regionId;
+export const byRegionId = (left: Pick<Plot, "regionId">, right: Pick<Plot, "regionId">) => left.regionId - right.regionId;
 
 export function spotKey(spot: Position): string {
   return `${spot.x},${spot.z}`;
@@ -94,6 +94,9 @@ export function ownPlots(areas: readonly ProtectedArea[], self: string, dimensio
  * home plot is 21 x 21 around the door, and any plot, or another owner's box, in its way refuses it.
  */
 export function homePlotClash(areas: readonly ProtectedArea[], owner: string, dimension: string, door: Position): ProtectedArea | undefined {
+  // The rule answers an overlap only where a row's columns meet the plot, and it maps every row: a site search asks of tens of thousands of doors.
+  const plot = plotBox("home", door);
+  if (!areas.some((area) => plotGap(area, plot) === -1)) return undefined;
   const decision = homeDecision(areas, owner, dimension, door);
   if (decision.kind !== "plot_overlap") return undefined;
   return areas.find((area) => area.regionId === decision.row.regionId);

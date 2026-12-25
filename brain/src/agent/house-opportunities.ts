@@ -5,6 +5,7 @@ import { animalMobs } from "../animals-nearby.ts";
 import { shortfall } from "../building/blueprint.ts";
 import { ownSmallHouse, rolesOf, temporaryHouseLack } from "../building/house-facts.ts";
 import { cheapHouseBlocks } from "../building/materials.ts";
+import { noHouseHereWords } from "../building/new-site.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { HomeSurvey, type HomeSurveyRead } from "../building/site-survey.ts";
 import { classicTemplate } from "../building/templates.ts";
@@ -82,7 +83,9 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
   const bed = await bedFor(source, snapshot);
   const chest = await chestFor(source, snapshot);
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, homeHere: homeRead.here, chest, homeLight: memory.homeLight() }, weight), houseFacts };
+  // With no known site the hint's step builds where the bot stands, which may be too close to another's land.
+  const noHouseHere = homeRead.sites.length === 0 ? noHouseHereWords(memory.areas, source.self, snapshot.dimension, snapshot.position) : "";
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, noHouseHere, homeHere: homeRead.here, chest, homeLight: memory.homeLight() }, weight), houseFacts };
 }
 
 /** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no storage container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */
