@@ -2218,7 +2218,7 @@ test("with no claim offered no prompt names claim_house, and each is byte-equal 
 
 test("an offered claim adds one claim_house line with the door to the work prompt only, and none while a situation event decides", async () => {
   const offered = await workSystemSent({ claimHouse: [FREE_DOOR] });
-  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home';
+  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home: it walks there itself';
   assert.equal(offered.split("\n").filter((each) => each.includes("claim_house")).join(), line);
   assert.equal(offered.replace(`${line}\n`, ""), await workSystemSent({}), "nothing else changes");
   const persona = testPersona();
@@ -2232,7 +2232,7 @@ test("an offered claim adds one claim_house line with the door to the work promp
 test("a claim its village votes on adds the say to the claim_house line, only then, and nothing else (plan 2026-12-23-collab-s4-votes Task 6)", async () => {
   const plain = await workSystemSent({ claimHouse: [FREE_DOOR] });
   const voted = await workSystemSent({ claimHouse: [FREE_DOOR], claimVote: true });
-  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"}  make the house with that door your home; the members vote first';
+  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"}  make the house with that door your home; the members vote first; it walks there itself';
   assert.equal(voted.split("\n").filter((each) => each.includes("claim_house")).join(), line);
   assert.equal(voted, plain.replace(/^- \{"skill":"claim_house".*$/mu, line));
   assert.equal(await workSystemSent({ claimVote: true }), await workSystemSent({}), "no offered door, no line");

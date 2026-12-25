@@ -21,7 +21,7 @@ import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
 import type { WallRun } from "./village/wall-read.ts";
 import { acceptHint, answerInstructions, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
-import { findOpportunities, villageMoveHint } from "./opportunities.ts";
+import { findOpportunities } from "./opportunities.ts";
 import { offerText, openNeedText } from "./village/help-notice.ts";
 import type { Need } from "./village/need.ts";
 import { testPersona } from "./testing-model.ts";
@@ -455,18 +455,6 @@ test("the worst goal prompt with the old house's need and the worst ordinary wor
   assert.ok(system(ordinary).includes(MOVE_THINGS_LINE));
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
   console.log(`work worst (ordinary) with the move_things line: ${fitted.estimated}/${room("work")}`);
-});
-
-test("the worst goal prompt with a pending mover's longest move line, two signs of three full lines, fits and keeps it whole (plan 2026-12-23-collab-s3-warehouse Task 15a)", () => {
-  const goal = goalWorst();
-  const signs = Array.from({ length: 2 }, () => ({ door: OLD_DOOR, words: Array.from({ length: 3 }, () => "W".repeat(45)) }));
-  const move = { activities: ["building" as const], text: villageMoveHint("Abcdefghijklmnop", signs), pressing: true };
-  const input = { ...goal, opportunities: [move, ...goal.opportunities.slice(0, 5)] };
-  const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
-  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
-  assert.equal(move.text.split("W".repeat(45)).length - 1, 6, "both signs' three lines are in the worst line");
-  assert.ok(fitted.text.includes(move.text), "the pressing move line is kept whole");
-  console.log(`goal worst with a mover's two signs: ${fitted.estimated}/${room("goal")}, ${move.text.length} characters of move line`);
 });
 
 test("the worst ordinary work call with the free house's lines, the move_things line, the whole wall list, a pending move and the warehouse (offered, or known with its fact) fits the work budget (plans 2026-12-23-collab-s3-warehouse Task 14, collab-s2b-needs Task 16)", async () => {

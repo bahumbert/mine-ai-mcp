@@ -6,7 +6,6 @@ import type { Memory } from "../memory.ts";
 import type { ChatDecision, HomeRecord, KnownPlace } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
-import type { UnfinishedHouse } from "../skills.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
@@ -88,7 +87,6 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     villageWarehouseEnded: null as EndedWarehouse | null,
     villageFree: { houses: [], ended: [] } as FreeHouses,
     villageClaim: null as FreeHouseNote | null,
-    building: { unfinished: null as UnfinishedHouse | null },
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };

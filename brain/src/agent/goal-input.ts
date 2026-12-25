@@ -22,6 +22,5 @@ export async function prepareGoalInput(source: OpportunitySource, snapshot: BotS
   const farmOffered = source.memory.farmOffered();
   const chances = own?.chances ?? activityChances(availableActivities(personaSkills(persona, farmOffered), snapshot, [], caring.needs.length), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
   const drawn = own?.drawn ?? drawTwo(chances, random, source.village?.coveredWork(snapshot));
-  await source.village?.readMoveSigns?.(snapshot);
   return { opportunities: opportunitiesFor(source, snapshot, drawn, caring, own?.trading, personaSkills(persona, farmOffered).includes("wall")), time, drawn, chances, basics: basicsMissing(caring.needs), caring: caring.needs, farmOffered };
 }

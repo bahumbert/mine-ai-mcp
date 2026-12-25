@@ -21,7 +21,6 @@ import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "
 import { BuilderFreeHouses, BuilderWarehouse, type VillageFreeHouses, type VillageWarehouse } from "./build-as.ts";
 import { ClaimVoting } from "./claim-vote.ts";
 import { NeedPart } from "./errand.ts";
-import type { FreeSign } from "./free-signs.ts";
 import { InviteVotes } from "./invite-vote.ts";
 import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
@@ -43,7 +42,7 @@ export interface VillageDeps {
   readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
-  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "building" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome">;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "villageFree" | "villageClaim" | "memorize" | "rememberOwnOutcome">;
   /** How this bot rates another now (its own relation record, drifted). */
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];
@@ -91,8 +90,6 @@ export class VillageController implements VillagePeer {
   private toldPlots = "";
   /** The caring needs the card carries (L3); empty until the first goal pick of the run. */
   private toldCaring: readonly NeedTold[] = [];
-  /** The free signs read for the next goal facts of a pending mover (`readMoveSigns`). */
-  private moveSigns: readonly FreeSign[] = [];
   /** Members already known on the land: those of the run's first status (told by the start) and those told since. */
   private knownMembers: Set<string> | null = null;
   /** The start told the bots of the board this bot's card: from then on it greets a newcomer with it. */
@@ -162,20 +159,10 @@ export class VillageController implements VillagePeer {
     return { ...move, ...(warehouse && { warehouse: true }), ...(standing !== null && { buildFree: { standing } }), ...(claim !== undefined && { claim }) };
   }
 
-  /**
-   * Reads the free signs a pending mover's move hint quotes (S3 D5), before the goal facts are asked: only while it has a
-   * house to build, its partner is online and no claim is offered. Never rejects.
-   */
-  async readMoveSigns(snapshot: BotSnapshot): Promise<void> {
-    this.saw(snapshot);
-    const move = this.moveFacts(snapshot)?.pending;
-    this.moveSigns = move?.role === "mover" && move.built !== true && this.knows.claimDoor() === undefined ? await this.knows.offeredSigns() : [];
-  }
-
   /** The agreed move (hidden while the partner is offline), else the best friend to talk to, or for a member to invite. */
   private moveFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
     const pending = this.state.pending;
-    if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role, ...(this.builtForMove(snapshot.dimension) && { built: true }), ...(pending.role === "mover" && this.moveSigns.length > 0 && { signs: this.moveSigns }) } } : undefined;
+    if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role, ...(this.builtForMove(snapshot.dimension) && { built: true }) } } : undefined;
     const partner = this.knows.offerPartner();
     // An offer already made, or an invitation under vote (one at a time), leaves nothing to hint.
     if (partner === null || this.invites.openOn() !== undefined || this.deps.board.offerBetween(this.deps.self, partner) !== null) return undefined;

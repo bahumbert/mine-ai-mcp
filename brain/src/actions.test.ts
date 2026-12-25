@@ -48,7 +48,7 @@ test("claim_house takes the door's x, y and z, a say to the members, and nothing
   const extra = { ...step, words: "may I?" };
   assert.match(describeStepError(extra, stepSchema.safeParse(extra).error!), /claim_house takes only: "x", "y", "z", "say"/u);
   assert.equal(describeStep(stepSchema.parse(step)), "claim the free house at 40 64 -9");
-  assert.equal(skillUsage("claim_house", "europe", fixture), '{"skill":"claim_house","x":<x>,"y":<y>,"z":<z>}  make the house with that door your home');
+  assert.equal(skillUsage("claim_house", "europe", fixture), '{"skill":"claim_house","x":<x>,"y":<y>,"z":<z>}  make the house with that door your home: it walks there itself');
 });
 
 test("farm takes a place and no coordinates (plan 2026-12-21-land-plots-w2 Task 7)", () => {

@@ -108,22 +108,9 @@ async function doorBy(world: FreeSignSources["world"], sign: Position): Promise<
   return feet.sort((a, b) => across(a) - across(b) || a.y - b.y)[0] ?? null;
 }
 
-/** A sign's words as a prompt quotes them: they are a player's, each line cut to its length and JSON-quoted. */
-const quotedWords = (words: FreeSign["words"]): string => words.map(quotedSignText).join(" ");
-
 /** The work line of each free house a sign offers, its words quoted; undefined with none. */
 export function freeSignLine(signs: readonly FreeSign[]): string | undefined {
   if (signs.length === 0) return undefined;
   return signs.map(({ door, words }) =>
-    `- A sign on your village land names no owner, at the door ${placeText(door)}: ${quotedWords(words)}. claim_house takes that house: only if these words offer it.`).join("\n");
-}
-
-/**
- * What a pending mover's move goal says of the signs, beside building: each sign's door and words, and what `claim_house`
- * takes; undefined with none. Whether the words offer the house is the model's to judge.
- */
-export function freeSignFact(signs: readonly FreeSign[]): string | undefined {
-  if (signs.length === 0) return undefined;
-  const said = signs.map(({ door, words }) => `a sign at the door ${placeText(door)} says ${quotedWords(words)}`);
-  return `${said.join("; ")}; claim_house takes a house whose sign offers it`;
+    `- A sign on your village land names no owner, at the door ${placeText(door)}: ${words.map(quotedSignText).join(" ")}. claim_house takes that house: only if these words offer it.`).join("\n");
 }

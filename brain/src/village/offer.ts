@@ -248,14 +248,16 @@ export function claimNeedsVote(facts: ClaimFacts, doors: readonly Position[]): b
 
 /**
  * The `claim_house` usage line: the first of the doors offered to send, the others beside it; with none, the form.
- * `vote`: the members decide first, and the step carries the words that ask them.
+ * `vote`: the members decide first, and the step carries the words that ask them. The step walks to the door itself
+ * (`claim-house.ts`), in the words `build` uses for it.
  */
 export function claimUsage(doors: readonly Position[], vote = false): string {
   const [first, ...others] = doors;
   const step = first === undefined ? `"x":<x>,"y":<y>,"z":<z>` : `"x":${first.x},"y":${first.y},"z":${first.z}`;
   const say = vote ? `,"say":"<ask the members>"` : "";
   const more = others.length === 0 ? "" : ` (other such doors: ${others.map(placeText).join("; ")})`;
-  return `{"skill":"claim_house",${step}${say}}  make the house with that door your home${vote ? "; the members vote first" : ""}${more}`;
+  const how = vote ? "; the members vote first; it walks there itself" : ": it walks there itself";
+  return `{"skill":"claim_house",${step}${say}}  make the house with that door your home${how}${more}`;
 }
 
 /** A side of a move as `defaultMover` reads it; `member`: it is a member of a village. */

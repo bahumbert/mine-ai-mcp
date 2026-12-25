@@ -236,7 +236,7 @@ test("an invitation is refused for the inviter's own pending move and unsigned h
   assert.equal(invitationRefusal(invitation(), facts({ partnerIsBest: false })), "it does not count you as its closest friend");
 });
 
-test("the claim_house line names the first door to send, and the other doors beside it", () => {
-  assert.equal(claimUsage([FREE, NAMED]), '{"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home (other such doors: x=-12 y=70 z=5)');
-  assert.equal(claimUsage([FREE], true), '{"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"}  make the house with that door your home; the members vote first');
+test("the claim_house line names the first door to send and the other doors beside it, asks for the say when the members vote first, and says that the step walks there itself", () => {
+  assert.equal(claimUsage([FREE, NAMED]), '{"skill":"claim_house","x":40,"y":64,"z":9}  make the house with that door your home: it walks there itself (other such doors: x=-12 y=70 z=5)');
+  assert.equal(claimUsage([FREE], true), '{"skill":"claim_house","x":40,"y":64,"z":9,"say":"<ask the members>"}  make the house with that door your home; the members vote first; it walks there itself');
 });
