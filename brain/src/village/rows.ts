@@ -14,7 +14,8 @@ export class VillageRows {
   private readonly written = new Map<string, string>();
   private applying: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "log">) {}
+  /** `changed`: the warehouse note changed, so the members are told again (they pass it on). */
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "runtime" | "memory" | "log">, private readonly changed: () => void = () => {}) {}
 
   /** Forgets what was written, so the next cards are applied again (a dropped move changes what a card gives). */
   forget(): void {
@@ -65,7 +66,7 @@ export class VillageRows {
   /** Clears a warehouse of the note that the bot did not build. */
   private forgetVillageWarehouse(): void {
     const { villagePlaces } = this.deps.memory;
-    if (villagePlaces !== null && villagePlaces.source !== "built") this.setVillagePlaces(null);
+    if (villagePlaces !== null && villagePlaces.source !== "built") this.keep(null, null);
   }
 
   private async writeCardOf(owner: string, mover: boolean, dimension: string): Promise<void> {
@@ -73,7 +74,7 @@ export class VillageRows {
     const card = board.cardOf(self, owner);
     if (card === null) return;
     // Only the mover takes homes from a card (they are not yet on the land to see); everyone else learns a home from its sign.
-    const used: LandCard = mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] };
+    const used: LandCard = withoutEndedWarehouse(mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] }, owner, memory.villageWarehouseEnded);
     // Whether its warehouse is held back is part of it: that one is written once the older has ended. No other row is, so a
     // card still telling an ended warehouse is not applied again.
     const held = card.warehouse !== undefined && isSecondWarehouse({ areas: memory.areas, dimension }, owner, card.warehouse);
@@ -82,38 +83,46 @@ export class VillageRows {
     const writer: LandWriter = { runtime, areas: memory.areas, self, dimension, log, claims: memory.claims };
     const result = await writeCard(writer, used);
     if (result === "kept") return;
-    this.keepWarehouse(card, owner);
+    this.keepWarehouse(used, owner);
     await this.releaseUntold(card, dimension);
     // An unfinished card (its warehouse not yet written) is tried again at the next status, not taken as done.
     if (result === "written") this.written.set(owner.toLowerCase(), signature);
   }
 
-  /** Keeps the warehouse a card tells in the note: the builder's own word as told, a relayed one as relayed; its end clears it. */
+  /**
+   * Keeps the warehouse a card tells in the note: the builder's own word as told, a relayed one as relayed. Its end clears
+   * the one noted at that door and is kept to be passed on; only the builder ends its own.
+   */
   private keepWarehouse(card: LandCard, owner: string): void {
     const { warehouse } = card;
     const { areas, villagePlaces } = this.deps.memory;
     if (warehouse === undefined || isSecondWarehouse({ areas, dimension: card.dimension }, owner, warehouse)) return;
-    const next = "ended" in warehouse
-      ? endWarehouse(villagePlaces, warehouse.ended)
-      : mergeWarehouse(villagePlaces, warehouseNoteOf(warehouse, sameOwner(warehouse.builder, owner) ? "told" : "relayed"));
-    this.setVillagePlaces(next);
+    if (!("ended" in warehouse)) {
+      this.keep(mergeWarehouse(villagePlaces, warehouseNoteOf(warehouse, sameOwner(warehouse.builder, owner) ? "told" : "relayed")), null);
+    } else if (villagePlaces?.source !== "built" && endWarehouse(villagePlaces, warehouse.ended) !== villagePlaces) {
+      this.keep(null, warehouse.ended);
+    }
   }
 
   /** A village warehouse row of `dimension` that no card wrote (the note is empty) gives the note its door from the row's centre. */
   private noteWarehouseRow(dimension: string): void {
-    if (this.deps.memory.villagePlaces !== null) return;
+    const { villagePlaces, villageWarehouseEnded: ended } = this.deps.memory;
+    if (villagePlaces !== null) return;
     for (const row of this.deps.memory.areas) {
       const note = sameDimension(row, dimension) ? warehouseNoteOfRow(row) : null;
-      if (note !== null) return this.setVillagePlaces(note);
+      // A row whose release was refused is not noted again once its end was told.
+      if (note !== null && (ended === null || !sameCentre(note.door, ended))) return this.keep(note, null);
     }
   }
 
-  /** Keeps the note as `next` and saves it, when it changed. */
-  private setVillagePlaces(next: WarehouseNote | null): void {
+  /** Keeps the note (the warehouse known, or the door of one that ended) and saves it; the members are told when it changed. */
+  keep(next: WarehouseNote | null, ended: Position | null): void {
     const { memory } = this.deps;
-    if (JSON.stringify(next) === JSON.stringify(memory.villagePlaces)) return;
+    if (JSON.stringify([next, ended]) === JSON.stringify([memory.villagePlaces, memory.villageWarehouseEnded])) return;
     memory.villagePlaces = next;
-    void memory.memorize({ kind: "village_places", warehouse: next });
+    memory.villageWarehouseEnded = ended;
+    void memory.memorize({ kind: "village_places", warehouse: next, ...(ended !== null && { ended }) });
+    this.changed();
   }
 
   /** Releases the village farms and pens of a card's owner, in its dimension, that the card no longer lists. */
@@ -134,6 +143,13 @@ export class VillageRows {
   private queue(step: () => Promise<void>): void {
     this.applying = this.applying.then(step).catch((error: unknown) => this.deps.log(`village: ${error instanceof Error ? error.message : String(error)}`));
   }
+}
+
+/** A card without the relayed word of a warehouse known to have ended; the builder's own word is kept (it built there again). */
+function withoutEndedWarehouse(card: LandCard, teller: string, ended: Position | null): LandCard {
+  const { warehouse, ...rest } = card;
+  if (ended === null || warehouse === undefined || "ended" in warehouse || sameOwner(teller, warehouse.builder) || !sameCentre(warehouse.door, ended)) return card;
+  return rest;
 }
 
 /** Whether a row is the house of `door`: a home plot centred on it, or a box holding it. */

@@ -1,7 +1,7 @@
 // The village places note (collaboration S3, spec D2; kind `village_places`): the warehouse this bot built, was told, or was
 // passed on by a member. The newest note is the state (recall keeps the last). The builder's own word wins over a relayed
-// one at the same door; a warehouse that ends clears the note. Only the warehouse is kept here (the free houses and the scored
-// ones come with L2 and L3).
+// one at the same door; a warehouse that ends clears the note, which keeps its door to pass the end on. Only the warehouse
+// is kept here (the free houses and the scored ones come with L2 and L3).
 import { z } from "zod";
 import type { Facing } from "../building/blueprint.ts";
 import { isVillageWarehouse } from "../../../src/world/protected-regions.ts";
@@ -25,9 +25,10 @@ export interface WarehouseNote {
   readonly source: WarehouseSource;
 }
 
-/** The places note: the warehouse the bot knows, or none. */
+/** The places note: the warehouse the bot knows, or none; with none, the door of one that ended, to be passed on. */
 export interface PlacesNote {
   readonly warehouse: WarehouseNote | null;
+  readonly ended?: Position;
 }
 
 const warehouseSchema = z.object({
@@ -42,7 +43,7 @@ const warehouseSchema = z.object({
   source: z.enum(["built", "told", "relayed"]),
 });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable() });
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: position.optional() });
 
 /** The note of a warehouse as its card tells it, from `source`. */
 export function warehouseNoteOf(told: WarehouseTold, source: WarehouseSource): WarehouseNote {
@@ -81,7 +82,7 @@ export function endWarehouse(current: WarehouseNote | null, door: Position): War
 /** The note in words for the model: whose warehouse it is, where its door is, and how the bot came to know it. */
 export function describePlacesNote(note: PlacesNote): string {
   const warehouse = note.warehouse;
-  if (warehouse === null) return "I know of no village warehouse.";
+  if (warehouse === null) return note.ended === undefined ? "I know of no village warehouse." : `The village warehouse at ${note.ended.x} ${note.ended.y} ${note.ended.z} is gone.`;
   // A note read from a row alone (no card told it, so no facing) says only what the land shows.
   const how = warehouse.source === "built" ? "I built it" : warehouse.source === "told" ? "its builder told me" : warehouse.facing === undefined ? "the village land shows it" : "a member told me";
   return `The village warehouse of ${warehouse.builder} has its door at ${warehouse.door.x} ${warehouse.door.y} ${warehouse.door.z}; ${how}.`;

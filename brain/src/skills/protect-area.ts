@@ -61,8 +61,9 @@ export function houseInPlot(context: SkillContext, plot: { readonly min: Positio
 }
 
 /**
- * `release_area` on a home plot of the bot's own: given back with its boxes when it holds no house. The door of a known or
- * unfinished house keeps it, and so does a door block at its middle (a house no note names), read from where the bot is.
+ * `release_area` on a home or warehouse plot of the bot's own: given back with its boxes when it holds no house. The door of
+ * a known or unfinished house keeps it, and so does a door block at its middle (a house no note names), read from where the
+ * bot is. A warehouse given back is told ended.
  */
 async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centre: Position): Promise<SkillResult> {
   const kept = (why: string): SkillResult => ({ status: "failed", detail: `area #${area.regionId} ${why}` });
@@ -70,7 +71,7 @@ async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centr
   const house = houseInPlot(context, area, area.dimension ?? status.dimension);
   if (house !== null) {
     return kept(house.unfinished === undefined
-      ? `holds your house (door at ${placeText(house.door)}): its home plot stays with it; a farm or a pen goes beside it`
+      ? `holds your house (door at ${placeText(house.door)}): its ${area.plot?.kind} plot stays with it; a farm or a pen goes beside it`
       : `holds your unfinished ${house.unfinished.kind} (door at ${placeText(house.door)}): build it there with those coordinates${asClause(house.unfinished.as)} to finish it`);
   }
   const unchecked = (why: string) => kept(`cannot be checked from here: its middle (${placeText(centre)}) is ${why}; go there first, then release it`);
@@ -79,19 +80,21 @@ async function releaseHomePlot(context: SkillContext, area: ProtectedArea, centr
   const [cell] = await context.runtime.cellsAt([centre]);
   if (cell?.loaded !== true) return unchecked("not loaded");
   const kind = (await context.runtime.blockKinds([cell.name]))[cell.name];
-  if (kind?.tags?.includes(DOORS_TAG) === true) return kept(`has a door at its middle (${placeText(centre)}): a house stands there, and its home plot stays with it; a farm or a pen goes beside it`);
-  return await releasePlot(context, plot);
+  if (kind?.tags?.includes(DOORS_TAG) === true) return kept(`has a door at its middle (${placeText(centre)}): a house stands there, and its ${plot.kind} plot stays with it; a farm or a pen goes beside it`);
+  const released = await releasePlot(context, plot);
+  if (plot.kind === "warehouse" && released.status === "done") context.villageMove?.warehouse?.released(centre);
+  return released;
 }
 
 /**
- * The own home plot of the land that holds a built box (no plot of its own) in its columns, when that plot holds no house:
- * the box is given back with its plot (`releaseHomePlot`), so the answer names it. A box of a farm or a pen, or of a house
- * that stands, names no home plot.
+ * The own home or warehouse plot of the land that holds a built box (no plot of its own) in its columns, when that plot
+ * holds no house: the box is given back with its plot (`releaseHomePlot`), so the answer names it. A box of a farm or a
+ * pen, or of a house that stands, names no such plot.
  */
-async function homePlotHoldingBox(context: SkillContext, regions: readonly ProtectedArea[], area: ProtectedArea): Promise<ProtectedArea | undefined> {
+async function housePlotHoldingBox(context: SkillContext, regions: readonly ProtectedArea[], area: ProtectedArea): Promise<ProtectedArea | undefined> {
   if (area.plot !== undefined) return undefined;
   const dimension = (await context.runtime.status()).dimension;
-  return regions.find((known) => known.plot?.kind === "home" && sameOwner(known.owner, context.self ?? "") && (known.landId ?? known.regionId) === area.landId
+  return regions.find((known) => (known.plot?.kind === "home" || known.plot?.kind === "warehouse") && sameOwner(known.owner, context.self ?? "") && (known.landId ?? known.regionId) === area.landId
     && sameDimension(known, dimension) && insideColumns(area, known) && houseInPlot(context, known, known.dimension ?? dimension) === null);
 }
 
@@ -104,9 +107,10 @@ export async function releaseAreaStep(context: SkillContext, regionId: number): 
   const area = regions.find((known) => known.regionId === regionId);
   const ownLand = area !== undefined && sameOwner(area.owner, context.self ?? "") && (area.plot !== undefined || (area.landId ?? null) !== null);
   if (ownLand) {
-    if (area.plot?.kind === "home") return await releaseHomePlot(context, area, area.plot.centre);
-    const home = await homePlotHoldingBox(context, regions, area);
-    if (home !== undefined) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its home plot: release_area #${home.regionId}` };
+    // The warehouse's plot, like a home's, is given back once no house stands on it.
+    if (area.plot?.kind === "home" || area.plot?.kind === "warehouse") return await releaseHomePlot(context, area, area.plot.centre);
+    const home = await housePlotHoldingBox(context, regions, area);
+    if (home !== undefined) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its ${home.plot?.kind} plot: release_area #${home.regionId}` };
     return { status: "failed", detail: await releaseRefusal(context, regions, regionId, area) };
   }
   // A seen row (a sign's land, not told to the store) is given back only to its owner, a village row included.

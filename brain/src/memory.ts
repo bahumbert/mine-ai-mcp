@@ -199,6 +199,8 @@ export interface Recalled {
   /** The latest village note's move state, or null when none was ever noted (see memory-note.ts). */
   readonly village: VillageNote | null;
   readonly villagePlaces: WarehouseNote | null;
+  /** The door of a warehouse that ended, kept to be passed on; null when none did (the same note). */
+  readonly villageWarehouseEnded: Position | null;
   /** Oldest first. */
   readonly lately: readonly string[];
   readonly unfinished: UnfinishedHouse | null;
@@ -455,7 +457,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
   const relations = new Map<string, Relation>();
   let skipped = 0;
   let combatStance: string | undefined;
-  let home: HomeRecord | undefined, village: VillageNote | undefined, placesWarehouse: WarehouseNote | null | undefined;
+  let home: HomeRecord | undefined, village: VillageNote | undefined, placesNote: PlacesNote | undefined;
   const animalUses = new Map<string, AnimalUse>();
   const herds: KnownHerd[] = [];
   let pens: readonly KnownPen[] | undefined;
@@ -471,7 +473,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "home" && home === undefined) home = memory.home;
     if (memory.kind === "village" && village === undefined) village = { pending: memory.pending, refusedBy: memory.refusedBy };
-    if (memory.kind === "village_places" && placesWarehouse === undefined) placesWarehouse = memory.warehouse;
+    if (memory.kind === "village_places") placesNote ??= memory;
     if (memory.kind === "place" && !places.has(placeKey(memory.place)) && places.size < limits.places) places.set(placeKey(memory.place), memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
@@ -500,7 +502,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesWarehouse ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 function parse(context: string): Memory | null {

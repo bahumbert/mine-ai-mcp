@@ -84,6 +84,14 @@ test("while the move's house stands the mover's hint says to sign it, not to bui
   }]);
 });
 
+test("an offered warehouse is a building hint that states what can be done, not a pressing one", () => {
+  assert.deepEqual(findOpportunities({ ...settled(), village: { warehouse: true } }), [{
+    activities: ["building"],
+    text: "your village has no shared warehouse yet: you could build one, its chests open to every member",
+  }]);
+  assert.deepEqual(findOpportunities({ ...settled(), village: { offered: { partner: "Ayla" }, warehouse: true } }).map((found) => [found.activities[0], found.pressing]), [["socialising", true], ["building", undefined]]);
+});
+
 test("a move agreed as the mover is the village hint, ahead of an open offer", () => {
   const both = { ...settled(), village: { offered: { partner: "Theo" }, pending: { partner: "Ayla", role: "mover" as const } } };
   assert.deepEqual(findOpportunities(both).map((found) => found.text), [villageMoveHint("Ayla")]);

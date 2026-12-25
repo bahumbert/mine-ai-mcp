@@ -78,8 +78,11 @@ export interface OpportunityFacts {
   readonly heardNeeds?: readonly { readonly partner: string; readonly item: string; readonly carried: number; readonly saidAt: number }[];
   /** Items an own objective could not get, the partners to ask (online) and what she can offer, biggest stack first. */
   readonly tradeNeeds?: { readonly items: readonly string[]; readonly partners: readonly string[]; readonly offer: readonly { readonly item: string; readonly count: number }[] };
-  /** The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). */
-  readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true } };
+  /**
+   * The village move she is in (spec D5): offered to her best friend, or agreed as the mover (the host builds nothing). And
+   * whether building the village warehouse is offered to her (collaboration S3).
+   */
+  readonly village?: { readonly offered?: { readonly partner: string }; readonly pending?: { readonly partner: string; readonly role: "mover" | "host"; /** The mover's house stands, still unsigned. */ readonly built?: true }; readonly warehouse?: true };
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -114,6 +117,12 @@ function villageHints(facts: OpportunityFacts): Opportunity[] {
   }
   if (village?.offered !== undefined) return [{ activities: ["socialising"], text: villageOfferHint(village.offered.partner) }];
   return [];
+}
+
+/** A village that knows no warehouse: a member that likes building may build one (S3 D1). */
+function warehouseHint(facts: OpportunityFacts): Opportunity[] {
+  if (facts.village?.warehouse !== true) return [];
+  return [{ activities: ["building"], text: "your village has no shared warehouse yet: you could build one, its chests open to every member" }];
 }
 
 /** Items she could not get by her own work and who might have them: the partners nearest first (those out of sight last). */
@@ -285,7 +294,7 @@ function gear(facts: OpportunityFacts): Opportunity[] {
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
   // What a trade or a village move could do for her is as pressing as a shown caring need (never dropped when the hint list shrinks).
   const pressing = [tradeNeeds, offersAsked, villageHints].flatMap((finder) => finder(facts)).map((found) => ({ ...found, pressing: true }));
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus, warehouseHint].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...pressing, ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }

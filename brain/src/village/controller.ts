@@ -17,6 +17,7 @@ import { band } from "../relations/score.ts";
 import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { MemberPosition, VillageBoard, VillageOutcome, VillagePeer } from "./board.ts";
+import { BuilderWarehouse, type VillageWarehouse } from "./build-as.ts";
 import type { HelpHost } from "./help.ts";
 import { JoinVotes } from "./join-vote.ts";
 import { VillageKnowledge } from "./knowledge.ts";
@@ -36,7 +37,7 @@ export interface VillageDeps {
   readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
-  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "memorize" | "rememberOwnOutcome">;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "memorize" | "rememberOwnOutcome">;
   /** How this bot rates another now (its own relation record, drifted). */
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];
@@ -131,14 +132,17 @@ export class VillageController implements VillagePeer {
   private readonly knows: VillageKnowledge;
   private readonly rows: VillageRows;
   private readonly joins: JoinVotes;
+  /** Its part in the village's warehouse (S3): the job, the note and what the members are told of it. */
+  readonly warehouse: VillageWarehouse;
 
   constructor(private readonly deps: VillageDeps) {
     this.knows = new VillageKnowledge(deps, () => ({ online: this.online, dimension: this.dimension, note: this.state }));
-    this.rows = new VillageRows(deps);
+    this.rows = new VillageRows(deps, () => this.tellMembers());
     this.joins = new JoinVotes({
       deps, knows: this.knows, online: () => this.online, note: () => this.state,
       agree: (offer) => this.agree(offer), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
+    this.warehouse = new BuilderWarehouse(deps, this.rows);
     deps.board.join(deps.self, this);
   }
 
@@ -225,9 +229,14 @@ export class VillageController implements VillagePeer {
     return offer !== null && sameOwner(offer.partner, this.deps.self);
   }
 
-  /** The village facts of the goal tier: the agreed move (hidden while the partner is offline), else the best friend to talk to. */
+  /** The village facts of the goal tier: the move's ({@link moveFacts}) and whether a warehouse is offered. */
   opportunityFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
     this.saw(snapshot);
+    return this.warehouse.offered() ? { ...this.moveFacts(snapshot), warehouse: true } : this.moveFacts(snapshot);
+  }
+
+  /** The agreed move (hidden while the partner is offline), else the best friend to talk to. */
+  private moveFacts(snapshot: BotSnapshot): OpportunityFacts["village"] {
     const pending = this.state.pending;
     if (pending !== null) return this.online.has(pending.partner.toLowerCase()) ? { pending: { partner: pending.partner, role: pending.role, ...(this.builtForMove(snapshot.dimension) && { built: true }) } } : undefined;
     const partner = this.knows.offerPartner();

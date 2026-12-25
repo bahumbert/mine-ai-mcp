@@ -14,7 +14,8 @@ import { askFieldsInstructions, parseAsks, parseGistPartners, tradeInstructions 
 import { villageInstructions } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
-import { moveUsage, withMoveRoom } from "./village/move.ts";
+import { warehouseUsage } from "./village/build-as.ts";
+import { moveUsage, withVillageRooms } from "./village/move.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
@@ -212,8 +213,9 @@ export class LlmMind implements Mind {
     const skills = personaSkills(input.persona);
     let signChecked = false;
     const refused = input.refused ?? new Map<string, number>();
-    const offeredUsage = offeredSkillLines(input);
-    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), usageLines(input)), workParts(withMoveRoom(input)), signal, (json) => {
+    const shown = workInput(input);
+    const offeredUsage = offeredSkillLines(shown);
+    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), usageLines(shown)), workParts(shown), signal, (json) => {
       const reply = workReplySchema.parse(json);
       const ended = endOfWorkReply(reply.step, reply.thought);
       if (ended !== null) return ended.kind === "done" ? this.finishDone(input, ended.summary) : ended;
@@ -487,15 +489,20 @@ function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, f
   return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help");
 }
 
-/** `offeredLines`, and the pending village move: it ends the `build` line. */
-type UsageLines = OfferedLines & Pick<WorkInput, "villageMove">;
+/** `offeredLines`, and the pending village move and the offered warehouse: they end the `build` line. */
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse">;
 
 function usageLines(input: WorkInput): UsageLines {
-  return { ...offeredLines(input), villageMove: input.villageMove };
+  return { ...offeredLines(input), villageMove: input.villageMove, villageWarehouse: input.villageWarehouse };
+}
+
+/** The work input the work call reads: the village's places are in its room line, and a situation event leaves the warehouse out (S3 D11). */
+function workInput(input: WorkInput): WorkInput {
+  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined });
 }
 
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
-  return `${skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, BUILT_IN_STANCES)}${skill === "build" ? moveUsage(lines.villageMove) : ""}`;
+  return `${skillUsage(skill, styleOrDefault(persona.style).family, TEMPLATES, BUILT_IN_STANCES)}${skill === "build" ? `${moveUsage(lines.villageMove)}${warehouseUsage(lines.villageWarehouse)}` : ""}`;
 }
 
 /** The usage line of each skill the work prompt offers, by skill name: a refused field that names one of them is told its line (`describeStepError`). */

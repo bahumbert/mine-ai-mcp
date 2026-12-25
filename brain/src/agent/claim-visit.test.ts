@@ -152,7 +152,7 @@ test("the unfinished house is claimed at a visit and keeps the observed claim", 
 });
 
 test("the sign of an unfinished house built \"as\" is not told of a pending move beside it; a home's is", async () => {
-  for (const [as, what] of [[undefined, "small medieval house, living with Bruno"], ["warehouse", "small medieval house"]] as const) {
+  for (const [as, what] of [[undefined, "small medieval house, living with Bruno"], ["warehouse", "the shared warehouse of Ayla"]] as const) {
     const f = fixture();
     f.runtime.signs = [sign(["", "", "", ""])];
     const told: unknown[] = [];

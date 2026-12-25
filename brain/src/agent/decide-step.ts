@@ -4,6 +4,7 @@ import type { ObjectiveEnd, WorkDecision, WorkInput } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
+import { warehouseRoom } from "../village/build-as.ts";
 import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -41,14 +42,20 @@ export interface DecideStepHost {
   finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void;
 }
 
-/** The work input's village move: the places for the house while a move is to be made; no field with none to show. */
-function moveInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove"> {
+/**
+ * The work input's village: the places for the house while a move is to be made, and for the warehouse while building it
+ * is offered; no field with nothing to show.
+ */
+function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse"> {
   const { memory, options } = host;
+  const self = options.persona.username;
   const villageMove = villageMoveLines(host.villageMove ?? undefined, {
-    areas: memory.areas, claims, self: options.persona.username, dimension: snapshot.dimension,
+    areas: memory.areas, claims, self, dimension: snapshot.dimension,
     position: snapshot.position, houses: ownHousesOf(memory.places, memory.home), unfinished: memory.building.unfinished,
   });
-  return villageMove === undefined ? {} : { villageMove };
+  const offered = host.villageMove?.warehouse?.offered() === true;
+  const villageWarehouse = offered ? { room: warehouseRoom({ areas: memory.areas, self, dimension: snapshot.dimension, position: snapshot.position, home: memory.home }) } : undefined;
+  return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }) };
 }
 
 /**
@@ -73,7 +80,7 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
-    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...moveInput(host, snapshot, claims), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
+    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();

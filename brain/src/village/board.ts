@@ -1,7 +1,8 @@
 // The village board (collaboration S1 and S2b, spec D4): the open moves between bots of this process, the land cards each
 // bot told the others, the needs posted for items of an activity, and the lapse of a move or a need nobody answers. One
 // board per brain process, beside the trade board; a restart loses its open moves, its needs and its cards (the village
-// rows and notes stay, spec D4 "restart"). The wall columns a bot claims (`claimColumns`) are in memory too: a restart frees them.
+// rows and notes stay, spec D4 "restart"). The wall columns a bot claims (`claimColumns`) and the warehouse job are in
+// memory too: a restart frees them.
 // The village's votes are its `votes` member (`vote-board.ts`): this board gives them its bots' peers and lapses them.
 import type { Activity } from "../activities.ts";
 import { sameDimension } from "../bot-data-sql.ts";
@@ -86,6 +87,8 @@ export class VillageBoard {
   private readonly claims = new Map<string, { readonly dimension: string; readonly column: Column; readonly by: string }>();
   /** The latest end of each poster's need per activity: when, and whether it counts as lately ended (`endedLately`). */
   private readonly ends = new Map<string, { at: number; lately: boolean }>();
+  /** The bot that builds the village warehouse now (collaboration S3 D1: one a village), null with none. */
+  private warehouseBuilder: string | null = null;
   /** The village's votes (`vote-board.ts`): open them, answer them, and read what a closed one keeps. */
   readonly votes: VoteBook;
   private readonly startMs: number;
@@ -222,6 +225,7 @@ export class VillageBoard {
       if (same(need.poster, name) || (need.taker !== null && same(need.taker, name))) this.endNeed(need.id, "lapsed", this.now(), name);
     }
     this.releaseColumns(name);
+    this.endWarehouseJob(name);
     this.peers.delete(key(name));
     this.lapse();
   }
@@ -246,6 +250,23 @@ export class VillageBoard {
     for (const [mapKey, claim] of this.claims) {
       if (same(claim.by, by)) this.claims.delete(mapKey);
     }
+  }
+
+  /** Takes the warehouse job for `by`, at once (no await between the look and the take). False while another holds it. */
+  takeWarehouseJob(by: string): boolean {
+    if (this.warehouseBuilder !== null && !same(this.warehouseBuilder, by)) return false;
+    this.warehouseBuilder ??= by;
+    return true;
+  }
+
+  /** Ends the warehouse job `by` holds; another holder keeps its own. */
+  endWarehouseJob(by: string): void {
+    if (this.warehouseBuilder !== null && same(this.warehouseBuilder, by)) this.warehouseBuilder = null;
+  }
+
+  /** The bot that holds the warehouse job, or null. */
+  warehouseJobOf(): string | null {
+    return this.warehouseBuilder;
   }
 
   /** The columns held in `dimension`, each with its holder. */

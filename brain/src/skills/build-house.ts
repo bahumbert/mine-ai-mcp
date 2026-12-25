@@ -21,6 +21,7 @@ import { billShortfall } from "../relations/items.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { scaffoldReserveBetween, walkKeeping } from "../walks.ts";
+import { announceWarehouse, settleWarehouse, startWarehouse, warehouseLeft, warehouseSite, warehouseWords, withWarehouseJob } from "../village/build-as.ts";
 import { moveBuildSite, moveHouseLeft, moveOfHouse } from "../village/move.ts";
 import { claimClause, claimHouse, claimWaitsForSupport, claimWritten, type ClaimResult } from "./claim-sign.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
@@ -44,6 +45,11 @@ export const BUILD_COMPLETE = "; the build is complete: nothing of it is left to
  * refused, the step set aside) is finished at the same site by the next build of the same kind.
  */
 export async function build(context: SkillContext, step: Extract<Step, { skill: "build" }>): Promise<SkillResult> {
+  return step.as === "warehouse" ? withWarehouseJob(context, () => buildFromStep(context, step)) : buildFromStep(context, step);
+}
+
+/** {@link build} of the house the step names. */
+async function buildFromStep(context: SkillContext, step: Extract<Step, { skill: "build" }>): Promise<SkillResult> {
   const snapshot = await context.runtime.status();
   const templates = context.templates ?? TEMPLATES;
   // No template and no size: the persona's small house of its own style.
@@ -56,10 +62,12 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   // she walked to a crafting table for the materials and built where the table was).
   let at: Position | null = step.x !== undefined && step.y !== undefined && step.z !== undefined ? { x: step.x, y: step.y, z: step.z } : null;
   const unfinished = context.building?.unfinished;
-  // The house of a pending village move left unfinished is gone back to and finished, wherever she stands.
-  const back = at === null ? await moveHouseLeft(context, step, unfinished, snapshot.dimension) : null;
+  // The house of a pending village move, or the warehouse, left unfinished is gone back to and finished, wherever she stands.
+  const back = at === null ? warehouseLeft(step, unfinished, snapshot.dimension) ?? await moveHouseLeft(context, step, unfinished, snapshot.dimension) : null;
   const resumed = resumable(unfinished, { template, as: step.as }, templates, back ?? at ?? snapshot.position);
   if (back !== null && resumed !== null) at = back;
+  const unstarted = step.as === "warehouse" ? startWarehouse(context, template, { unfinished, resumed }) : null;
+  if (unstarted !== null) return unstarted;
   // The player the house is for: the step's `for` (the model named them, over a running order), else whoever asked.
   const asker = step.for ?? context.requester;
   // Her own house has no asker to face or to name (an ordered house is the asker's unless the step says `own`; a `for`
@@ -77,9 +85,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const again: FirstStepChoices = { ...(resumed === null && { own, materials, ...(!own && asker !== undefined && { for: asker }), ...(step.facing !== undefined && { facing: step.facing }) }), ...(step.as !== undefined && { as: step.as }) };
   const planAt = (spot: Site) => planTemplate(template, spot, chosen.materials, chosen.shapes, chosen.plainRoles);
   let plan = planAt(resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward, step.facing) : siteAt(at, toward, step.facing)));
-  // A pending village move places a new house of her own beside her partner's land (spec D6). A house built "as" is
-  // never the move's: the move neither places it nor refuses its `beside` and `side`.
-  const beside = resumed === null && step.as === undefined ? await moveBuildSite(context, step, { plan, homed: homed(own, template), at }) : null;
+  const beside = resumed === null ? await villageSite(context, step, { planAt, plan, own, at }) : null;
   if (beside !== null) {
     if ("status" in beside) return beside;
     at = beside.door;
@@ -91,7 +97,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     if (resumed === null || result.status === "stopped" || result.detail === undefined) return result;
     return { ...result, detail: `${result.detail}${resumedClause(resumed, template.kind, step)}` };
   };
-  const notes = resumed !== null ? { replaced: "", replacedWhenBuilt: "" } : await checkNewHouseSite({ context, step, plan, what, snapshot, own, homed: homed(own, template), at, toward, unfinished, again, site });
+  const notes = resumed !== null ? { replaced: "", replacedWhenBuilt: "" } : await checkNewHouseSite({ context, step, plan, what, snapshot, own, homed: homed(own, template, step.as), at, toward, unfinished, again, site });
   if ("status" in notes) return notes;
   // The bill is not scaffolding while the house is built: the walks of the site's leveling used the very blocks it needs
   // (live 2026-10-04: 16 of 36 cobblestone); nor is the scaffold its cells out of reach need, on the walk to the site (live 2026-11-11).
@@ -107,7 +113,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   // The note this house keeps of the one it replaces (one level).
   const previous = resumed === null ? previousOfReplaced(context, plan, identity.dimension, unfinished) : resumed.previous ?? null;
   // Whether this is the house of the pending move: it is then marked, and its claim ends the move.
-  const moving = step.as === undefined && homed(own, template) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
+  const moving = step.as === undefined && homed(own, template, step.as) && (await moveOfHouse(context, { ...identity, door: plan.site.door })) !== null;
   const result = await withMaterialsKept(context.runtime, remaining.map((entry) => entry.item), (release) => buildOnSite(context, { own, moving, resumed, plan, remaining, ...notes, identity, again, previous, release })).then(said);
   return result.status === "stopped" ? result : { ...result, site };
 }
@@ -123,9 +129,20 @@ async function walkToSite(context: SkillContext, site: { plan: HousePlan; what: 
   return there.status === "succeeded" ? null : { status: "failed", detail: `could not reach the site of ${what} at ${placeText(at)}: ${there.error ?? there.status}; ${buildAgain(plan, again)} tries again` };
 }
 
-/** Whether a build makes land: only a house of the bot's own reserves a home plot (a house for another player and a wall reserve none). */
-function homed(own: boolean, template: Template): boolean {
-  return own && template.structure === "house";
+/** Whether a build makes a home plot: only a house of the bot's own, the warehouse not (a house for another player and a wall reserve none). */
+function homed(own: boolean, template: Template, as: BuildAs | undefined): boolean {
+  return own && as !== "warehouse" && template.structure === "house";
+}
+
+/**
+ * The site the village gives a new house: the warehouse's beside the village land, else the pending move's beside the
+ * partner's; null to build where the step or the bot says. A house built "as" is never the move's: the move neither places
+ * it nor refuses its `beside` and `side`.
+ */
+async function villageSite(context: SkillContext, step: Extract<Step, { skill: "build" }>, house: { readonly planAt: (site: Site) => HousePlan; readonly plan: HousePlan; readonly own: boolean; readonly at: Position | null }): Promise<{ readonly door: Position } | SkillResult | null> {
+  const { planAt, plan, own, at } = house;
+  if (step.as === "warehouse") return warehouseSite(context, step, planAt, at);
+  return step.as === undefined ? moveBuildSite(context, step, { plan, homed: homed(own, plan.template, step.as), at }) : null;
 }
 
 /** The unfinished house a `build` goes on with: its own template and `as`, with the bot (or the step's place) near its door or inside its house box. */
@@ -225,12 +242,13 @@ interface Held {
  * Gives back what a build holds when no part of the house stands: its house box by its own id first (releasePlot finds
  * boxes by the owner's name, which a context without a name does not match), then the plot this build made. A house given
  * up gives back its plot whoever made it, unless the door of a known or of another unfinished house lies in it. A stop or
- * a failure after a part stands keeps both, and so does a resume with a part standing.
+ * a failure after a part stands keeps both, and so does a resume with a part standing. A warehouse plot goes with the
+ * warehouse's note only (`settleWarehouse`).
  */
 async function giveBack(context: SkillContext, held: Held): Promise<void> {
   if (held.standing !== 0) return;
   if (held.box !== undefined) await releaseArea(context, held.box);
-  if (held.plot === undefined) return;
+  if (held.plot === undefined || held.plot.plot.kind === "warehouse") return;
   const goes = held.givenUp ? houseInPlot(context, held.plot.plot, held.dimension) === null : held.plot.created;
   if (goes) await releasePlot(context, held.plot.plot);
 }
@@ -280,30 +298,39 @@ function unfinishedNote({ plan, identity, previous, again: { as } }: Pick<SitePl
 
 /**
  * {@link build} from the protection of the site to the end. The home plot (21 x 21 around the door, ADR-035) is the bot's
- * own house's only: a house built for another player and a wall reserve none, and their box is protected alone. A home
- * plot another home of hers overlaps is refused for a new house (before gathering); an unfinished house that is resumed is
- * still finished, with its box alone and the answer saying it has no plot (live 2026-12-21).
+ * own house's only, and the warehouse plot the warehouse's: a house built for another player and a wall reserve none, and
+ * their box is protected alone. A plot another home of hers overlaps is refused for a new house (before gathering); an
+ * unfinished house that is resumed is still finished, with its box alone and the answer saying it has no plot (live
+ * 2026-12-21). The warehouse needs its plot, resumed or not: its sign would make it a member's house without one.
  */
 async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<SkillResult> {
-  const { resumed, plan, own } = sitePlan;
+  const { resumed, plan, own, again: { as } } = sitePlan;
   const { kind } = plan.template;
   const what = `a ${kind}`;
-  const reserved = homed(own, plan.template) ? await protectPlot(context, "home", plan.site.door, kind, `Keep my home plot of the ${kind} I am building.`, context.self) : undefined;
-  if (reserved !== undefined && "refused" in reserved && resumed === null) return { status: "failed", detail: `could not reserve the home plot of ${what}: ${reserved.refused}` };
+  const plotKind = as === "warehouse" ? "warehouse" : homed(own, plan.template, as) ? "home" : null;
+  const reserved = plotKind === null ? undefined : await protectPlot(context, plotKind, plan.site.door, kind, `Keep my ${plotKind} plot of the ${kind} I am building.`, context.self);
+  if (reserved !== undefined && "refused" in reserved && (resumed === null || plotKind === "warehouse")) return { status: "failed", detail: `could not reserve the ${plotKind} plot of ${what}: ${reserved.refused}` };
   const before = resumed === null ? context.building?.unfinished ?? null : null;
   const held: Held = { plot: reserved !== undefined && !("refused" in reserved) ? reserved : undefined, standing: resumed?.part ?? 0, before, previous: sitePlan.previous, dimension: sitePlan.identity.dimension, givenUp: false };
   // Noted and saved before the site is touched: a brain killed from here on leaves a house the next build finishes.
   if (resumed === null) noteUnfinished(context, unfinishedNote(sitePlan, { part: 0, prepared: false }));
+  // The members learn the warehouse before its sign: they keep its plot as a warehouse, never a house.
+  const warehousePlot = held.plot?.plot.kind === "warehouse" ? held.plot.plot : null;
+  if (warehousePlot !== null) announceWarehouse(context, plan, warehousePlot);
+  let result: SkillResult;
   try {
-    return await buildInHome(context, sitePlan, reserved, held);
+    result = await buildInHome(context, sitePlan, reserved, held);
   } catch (error) {
     // A throw after the reservation gives back what nothing stands on, as a failed or stopped build does, then goes on.
     // A give-back that throws too leaves the note as it is (naming what is still held, unless the house was already
     // given up), and the first error goes on.
     const givenBack = await giveBack(context, held).then(() => true, () => false);
     if (givenBack && resumed === null && held.standing === 0) noteUnfinished(context, before);
+    if (warehousePlot !== null) await settleWarehouse(context, warehousePlot, held.standing === plan.batches.length).catch(() => undefined);
     throw error;
   }
+  if (warehousePlot !== null) await settleWarehouse(context, warehousePlot, held.standing === plan.batches.length);
+  return result;
 }
 
 /** {@link buildOnSite} from the house box to the end, with what it holds in `held`: the template's stages run inside the home's plot and box. */
@@ -382,8 +409,8 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
       return { status: "stopped" };
     }
   }
-  const name = `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`;
-  const clauses = `${claimClause(claim, identity.owner)}${replacedWhenBuilt}${remadeClause(remadeNotes)}`;
+  const name = again.as === "warehouse" ? warehouseWords(context.areas ?? [], context.self ?? "") : `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`;
+  const clauses = `${claimClause(claim, identity.owner, again.as)}${replacedWhenBuilt}${remadeClause(remadeNotes)}`;
   // The claim sign is no part of the bill: with it still to write, the build is not over, so the words wait for it.
   const complete = claim === null || claimWritten(claim) ? BUILD_COMPLETE : "";
   // The slot changes only once the build is remembered: a brain killed in between still has its note. It then holds the
@@ -404,8 +431,10 @@ async function buildInHome(context: SkillContext, sitePlan: SitePlan, reserved: 
  * Remembers a finished house as a place; the first own house it knows (no home record, no own house learned before:
  * an older memory's nearest own house is already its home) is also its home, the choice of `set_home` coming later. The
  * house of a village move is the home whatever stood, marked `moved` and `forMove`, and its written claim ends the move.
+ * A house built "as" (the warehouse, a free house) is no home and no own house: the place only keeps its claim.
  */
-async function rememberHouse(context: SkillContext, { own, moving, plan, identity }: Pick<SitePlan, "own" | "moving" | "plan" | "identity">, name: string, { record: claim, written }: { readonly record: NonNullable<ClaimResult["claim"]> | undefined; readonly written: boolean }): Promise<void> {
+async function rememberHouse(context: SkillContext, { own: built, moving, plan, identity, again }: Pick<SitePlan, "own" | "moving" | "plan" | "identity" | "again">, name: string, { record: claim, written }: { readonly record: NonNullable<ClaimResult["claim"]> | undefined; readonly written: boolean }): Promise<void> {
+  const own = built && again.as === undefined;
   const { template } = plan;
   const { door, facing } = plan.site;
   const roof = plan.roofTop;

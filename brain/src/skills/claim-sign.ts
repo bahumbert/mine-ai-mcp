@@ -7,6 +7,7 @@ import type { BuildAs } from "../building/templates.ts";
 import type { SignLinesInput } from "../mind.ts";
 import { parsePlaceSign, type BotRuntime, type BotSnapshot, type Position, type SignReading } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
+import { warehouseWords } from "../village/build-as.ts";
 import { moveOfHouse } from "../village/move.ts";
 import { RESUME_RANGE } from "./build-house.ts";
 import { distanceBetween } from "./positions.ts";
@@ -95,10 +96,11 @@ export async function signToFetch(runtime: BotRuntime): Promise<string | null> {
   }
 }
 
-/** Sign trouble describes the claim, without changing a successfully built house's result. */
-export function claimClause(claim: ClaimResult | null, owner: string | undefined): string {
+/** Sign trouble describes the claim, without changing a successfully built house's result. A warehouse's chests wait for its sign. */
+export function claimClause(claim: ClaimResult | null, owner: string | undefined, as?: BuildAs): string {
   if (claim === null) return "";
-  return claimWritten(claim) ? `; claim sign placed: ${owner}; ${claim.detail}` : `; no claim sign yet: ${claim.status}; ${claim.detail}`;
+  if (claimWritten(claim)) return `; claim sign placed: ${owner}; ${claim.detail}`;
+  return `; no claim sign yet: ${claim.status}; ${claim.detail}${as === "warehouse" ? " The warehouse is built but its chests are not protected until the sign is written." : ""}`;
 }
 
 /** Preserve an observed sign even when its text has not yet been confirmed. */
@@ -270,9 +272,9 @@ export async function ensureClaimSign(context: ClaimContext, house: HouseClaim, 
   try {
     if (context.signal.aborted) return { status: "stopped", detail: "Claim stopped before the read.", claim: null };
     const baseline = options.at ?? await context.runtime.status();
-    // A house beside the partner of a pending village move: its sign is told whom the bot lives with.
+    // A house beside the partner of a pending village move: its sign is told whom the bot lives with; a warehouse's, who shares it.
     const move = house.as === undefined ? await moveOfHouse(context, house) : null;
-    const claimed = move === null ? house : { ...house, what: `${house.what}, living with ${move.partner}` };
+    const claimed = house.as === "warehouse" ? { ...house, what: warehouseWords(context.areas ?? [], house.owner) } : move === null ? house : { ...house, what: `${house.what}, living with ${move.partner}` };
     run = { context, house: claimed, baseline, record: options.knownClaim?.placed && sameCell(options.knownClaim.position, house.spot.position) ? options.knownClaim : null };
     if (!canAct(run, baseline)) return result(run, "stopped", "Claim stopped; return to this house in its dimension before trying again.");
     const outcome = await claimFromReading(run, options);

@@ -180,6 +180,8 @@ export type BrainEvent =
   | RelationEvent
   /** A step of a village move (collaboration S1): offered, answered, ended or done, with the other bot. */
   | { readonly kind: "village"; readonly event: "proposed" | "accepted" | "refused" | "cancelled" | "lapsed" | "moved"; readonly partner: string; readonly detail?: string }
+  /** The warehouse this bot built (collaboration S3), with its door. */
+  | { readonly kind: "village"; readonly event: "warehouse_built"; readonly detail: string }
   /** A vote on a newcomer, written by the bot that asks it (collaboration S4): opened, each answer, closed. */
   | VoteJournalEvent
   /** A need's line (collaboration S2b): posted, taken, declined or over, with the poster and the need's id. */

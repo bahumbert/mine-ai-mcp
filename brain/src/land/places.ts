@@ -65,9 +65,9 @@ export function plotsNamed(land: readonly LandPlot[], beside: string): readonly 
   return own.length > 0 ? own : named;
 }
 
-/** Another member's home plot: its house is theirs, and no new plot of the bot's is placed by it. */
-function isMemberHome(plot: LandPlot): boolean {
-  return plot.kind === "home" && plot.member !== undefined;
+/** Another member's home plot: its house is theirs, and no new farm or pen of the bot's is placed by it; the village warehouse may be. */
+function isMemberHome(plot: LandPlot, placed: PlotKind): boolean {
+  return placed !== "warehouse" && plot.kind === "home" && plot.member !== undefined;
 }
 
 function nearestFirst(list: readonly Position[], standing: Position): Position[] {
@@ -122,7 +122,7 @@ export function plotPlaces(kind: PlotKind, land: readonly LandPlot[], areas: rea
   const bases = knownBases(areas, self);
   const landBoxes = land.map((other) => plotBox(other.kind, other.centre));
   const places: PlotPlace[] = [];
-  for (const plot of land.filter((other) => !isMemberHome(other)).sort(byRegionId)) {
+  for (const plot of land.filter((other) => !isMemberHome(other, kind)).sort(byRegionId)) {
     const groups = new Map<PlotSide, Position[]>();
     for (const { x, z } of faceCentres(plot, half)) {
       const centre: Position = { x, y: anchor.centre.y, z };
@@ -157,7 +157,7 @@ export function roomBlockers(kind: PlotKind, land: readonly Plot[], areas: reado
   const bases = knownBases(areas, self);
   const landBoxes = land.map((other) => plotBox(other.kind, other.centre));
   if (anchor === undefined) return { areas: [], boxes, zones: [] };
-  for (const plot of land.filter((other) => !isMemberHome(other))) {
+  for (const plot of land.filter((other) => !isMemberHome(other, kind))) {
     for (const { x, z } of faceCentres(plot, plotHalf(kind))) {
       const box = plotBox(kind, { x, y: anchor.centre.y, z });
       if (sharedSide(box, plot) < PLOT_CONTACT) continue;
@@ -253,13 +253,13 @@ type Unwished = { readonly unknownName: string } | { readonly memberHome: string
  * The places a wish names: both parts, that place; `side` alone, that side of each plot (the land's first plot first); `beside` alone, any side of that
  * plot; none, every place. A bare kind with several plots of it ("pen") means any of them.
  */
-function wishedPlaces(places: readonly PlotPlace[], land: readonly LandPlot[], wish: PlotWish): readonly PlotPlace[] | Unwished {
+function wishedPlaces(kind: PlotKind, places: readonly PlotPlace[], land: readonly LandPlot[], wish: PlotWish): readonly PlotPlace[] | Unwished {
   let wanted = places;
   const beside = wish.beside;
   if (beside !== undefined) {
     const plots = plotsNamed(land, beside);
     if (plots.length === 0) return { unknownName: beside };
-    if (plots.every(isMemberHome)) return { memberHome: plotName(plots[0]!, land) };
+    if (plots.every((plot) => isMemberHome(plot, kind))) return { memberHome: plotName(plots[0]!, land) };
     wanted = wanted.filter((place) => plots.some((plot) => plot.regionId === place.beside.regionId));
   }
   return wish.side === undefined ? wanted : wanted.filter((place) => place.side === wish.side);
@@ -300,7 +300,7 @@ function spotsOf(
   work: readonly PlaceWork[],
   short: boolean,
 ): { readonly spots: readonly Position[] } | { readonly refused: string } {
-  const wanted = wishedPlaces(places, land, wish);
+  const wanted = wishedPlaces(kind, places, land, wish);
   const withLine = (head: string) => ({ refused: withRoomLine(head, kind, land, work) });
   if ("unknownName" in wanted) {
     return withLine(`you have no "${wanted.unknownName}" on this land, only ${[...land].sort(byRegionId).map((plot) => plotName(plot, land)).join(", ")}`);

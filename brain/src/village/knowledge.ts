@@ -118,8 +118,9 @@ export class VillageKnowledge {
     });
     const dimension = home?.dimension ?? this.view().dimension;
     const tastes = this.deps.tastes;
-    // The warehouse this bot built or was told of goes on in its card (a note with no facing tells none).
-    const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : null;
+    // The warehouse this bot built or was told of goes on in its card (a note with no facing tells none), else one's end.
+    const ended = memory.villageWarehouseEnded;
+    const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : ended ? { ended } : null;
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],

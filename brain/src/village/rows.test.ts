@@ -10,11 +10,11 @@ import type { WarehouseNote } from "./places-note.ts";
 import { cardOf, DIM, plotRow } from "./village-fixtures.test.ts";
 import { VillageRows } from "./rows.ts";
 
-type RowsMemory = Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "memorize" | "rememberOwnOutcome">;
+type RowsMemory = Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "villageWarehouseEnded" | "memorize" | "rememberOwnOutcome">;
 
 // The memory the rows read is its land rows, claims and places note; the stores the rows do not read are stubs.
 function memoryOver(areas: ProtectedArea[], villagePlaces: WarehouseNote | null = null): RowsMemory {
-  return { areas, claims: [], home: null, places: [], villagePlaces, memorize: async () => true, rememberOwnOutcome: () => undefined };
+  return { areas, claims: [], home: null, places: [], villagePlaces, villageWarehouseEnded: null, memorize: async () => true, rememberOwnOutcome: () => undefined };
 }
 
 function rowsOver(areas: ProtectedArea[], runtime: FakeRuntime, board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined }), memory = memoryOver(areas)): VillageRows {

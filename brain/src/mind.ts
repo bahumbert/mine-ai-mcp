@@ -327,6 +327,8 @@ export interface WorkInput {
   readonly room?: string;
   /** A village move it has to make (spec 2026-12-23-collab-s1-move-in D5); absent: none, and the prompt is as without villages. */
   readonly villageMove?: import("./village/move.ts").MoveLines;
+  /** Building the village warehouse is offered (collaboration S3 D1): the places for it, named in the prompt. */
+  readonly villageWarehouse?: import("./village/build-as.ts").WarehouseLines;
   /** Places others claim with a sign, nearest first (spec 2026-11-25-sign-claims D7); absent: none known. */
   readonly claims?: readonly SignClaimFact[];
   /** Steps taken for this objective, oldest first (the last few). */

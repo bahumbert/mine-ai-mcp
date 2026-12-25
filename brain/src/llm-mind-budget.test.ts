@@ -12,7 +12,7 @@ import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRI
 import { askedAgainWorst, chatP50, chatWorst, filler, fullRelationLine, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workHitWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { relationsBlock } from "./relations/prompts.ts";
 import { ROOM_PLACES } from "./land/places.ts";
-import { withMoveRoom } from "./village/move.ts";
+import { withVillageRooms } from "./village/move.ts";
 import { acceptHint, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { offerText, openNeedText } from "./village/help-notice.ts";
@@ -79,7 +79,37 @@ test("the build line and the room line name a pending move, and neither does wit
   assert.doesNotMatch(noPlace?.user ?? "", /- Room: /u);
 });
 
-const USE_ON_LINE = '{"skill":"use_on","animal":"<id>","item":"<id>"}';
+const WAREHOUSE_CLAUSE = ` "as":"warehouse" builds your village's shared warehouse, its chests open to every member.`;
+const WAREHOUSE_PLACE_CLAUSE = ' Place it with "beside" and "side" from the room for a warehouse, no x y z.';
+
+test("the build line and the room line name the warehouse while it is offered, never with a situation event (plan 2026-12-23-collab-s3-warehouse Task 5)", async () => {
+  const base = { ...workP50(), room: undefined };
+  const villageWarehouse = { room: "room for a warehouse: south of your home" };
+  const move = { partner: "Ayla", room: "room for your house: south of Ayla's home" };
+  const event = { ...base, situation: situationWorst() };
+  const [plain, offered, moving, noPlace, decided, deciding] = await workTexts(base, { ...base, villageWarehouse },
+    { ...base, villageMove: move, villageWarehouse }, { ...base, villageWarehouse: { room: null } }, event, { ...event, villageWarehouse });
+  const buildLine = /^(- \{"skill":"build".*)$/mu;
+  assert.ok(!plain?.system.includes('"as":"warehouse"'), "not offered: no as usage");
+  assert.equal(offered?.system, plain?.system.replace(buildLine, (line) => `${line}${WAREHOUSE_CLAUSE}${WAREHOUSE_PLACE_CLAUSE}`), "the usage ends the build line, nothing else changes");
+  assert.ok(offered?.user.includes("- Room: room for a warehouse: south of your home."), offered?.user);
+  assert.equal(moving?.system, plain?.system.replace(buildLine, (line) => `${line}${MOVE_CLAUSE}${WAREHOUSE_CLAUSE}${WAREHOUSE_PLACE_CLAUSE}`));
+  assert.ok(moving?.user.includes("- Room: room for your house: south of Ayla's home; room for a warehouse: south of your home."), moving?.user);
+  assert.equal(noPlace?.system, plain?.system.replace(buildLine, (line) => `${line}${WAREHOUSE_CLAUSE}`), "with no room line, no clause that points at it");
+  assert.doesNotMatch(noPlace?.user ?? "", /- Room: /u);
+  assert.deepEqual(deciding, decided, "a situation event decides: both lines are left out");
+});
+
+test("the worst work call with no event fits with the warehouse's usage and its room line at its longest (plan 2026-12-23-collab-s3-warehouse Task 5)", () => {
+  const places = Array.from({ length: ROOM_PLACES }, () => `north of "Abcdefghijklmnop"'s farm 10`).join(", ");
+  const input = { ...workWorst(), situation: undefined, villageWarehouse: { room: `room for a warehouse: ${places}` } };
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageWarehouse: input.villageWarehouse });
+  const fitted = fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(system.includes('"as":"warehouse"'));
+  assert.equal(fitted.overBudget, false, `${fitted.estimated} tokens against ${room("work")}`);
+});
+
+const USE_ON_LINE ='{"skill":"use_on","animal":"<id>","item":"<id>"}';
 
 /** The system and user text of each work call of `inputs`, in order. */
 async function workTexts(...inputs: ReturnType<typeof workP50>[]): Promise<{ system: string; user: string }[]> {
@@ -649,7 +679,7 @@ test("the death-trip facts line is whole from its edge at the work budget and sh
   const room = `room for your house: ${Array.from({ length: ROOM_PLACES }, () => `north of ${partner}'s farm 10`).join(", ")}`;
   const input = { ...worst, persona, situation: situationWorst(), villageMove: { partner, room } };
   const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), { ...offeredLines(input), villageMove: input.villageMove });
-  const fitAt = (tokens: number): string => fitPrompt(system, workParts(withMoveRoom(input)), SHRINK_ORDER.work, tokens, 3.4).text;
+  const fitAt = (tokens: number): string => fitPrompt(system, workParts(withVillageRooms(input)), SHRINK_ORDER.work, tokens, 3.4).text;
   assert.match(fitAt(PROMPT_BUDGET.work), /- Facts: /u);
   assert.match(fitAt(PROMPT_BUDGET.work), /14 deaths on the way in 20 game min/u);
   assert.match(fitAt(DEATH_TRIP_FACTS_EDGE), /- Facts: /u);

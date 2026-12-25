@@ -15,6 +15,7 @@ import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
 import { walkKeeping } from "../walks.ts";
+import type { VillageWarehouse, WarehouseLines } from "./build-as.ts";
 import { isWarehouseDoor, villageLand, warehousePlots } from "./land.ts";
 
 /** The move this bot agreed to make and has not ended. `door`: the partner's home door when known from the agreement. */
@@ -33,6 +34,8 @@ export interface VillageMoveState {
   pendingMove(): PendingVillageMove | null;
   /** The claim of the house built for the move, on `door`, is written: the pending move ends. */
   moveDone(door: Position): void;
+  /** Its part in the village's warehouse; absent in a village with none to build (S3, `build-as.ts`). */
+  readonly warehouse?: VillageWarehouse;
 }
 
 /** What the partner's land is read from. */
@@ -137,7 +140,7 @@ function siteAtDoor(plan: HousePlan, door: Position): Box {
 }
 
 /** `box` at every height: what stands in its columns whatever the ground turns out to be. */
-function columnsOf({ min, max }: Box): Box {
+export function columnsOf({ min, max }: Box): Box {
   return { min: { ...min, y: Number.MIN_SAFE_INTEGER }, max: { ...max, y: Number.MAX_SAFE_INTEGER } };
 }
 
@@ -148,7 +151,7 @@ function spotsNearestFirst(places: readonly PlotPlace[], standing: Position): Po
 }
 
 /** The first of the spots whose column is loaded, read in calls `view_blocks` takes. */
-async function firstLoaded(context: SkillContext, spots: readonly Position[]): Promise<Position | undefined> {
+export async function firstLoaded(context: SkillContext, spots: readonly Position[]): Promise<Position | undefined> {
   for (let from = 0; from < spots.length && !context.signal.aborted; from += MAX_CELLS) {
     const chunk = spots.slice(from, from + MAX_CELLS);
     const cells = await context.runtime.cellsAt(chunk);
@@ -333,10 +336,11 @@ export function moveUsage(move: MoveLines | undefined): string {
   return move === undefined || move.room === null ? "" : ` To move beside ${move.partner} give "beside" (a plot of their land) and "side" from the room line, no x y z.`;
 }
 
-/** The work input with the move's places after the room line it has (D5); unchanged with none to name. */
-export function withMoveRoom<T extends { readonly room?: string; readonly villageMove?: MoveLines }>(input: T): T {
-  const room = input.villageMove?.room;
-  return room === undefined || room === null ? input : { ...input, room: input.room === undefined ? room : `${input.room}; ${room}` };
+/** The work input with the move's places (D5) and the warehouse's (S3) after the room line it has; unchanged with none to name. */
+export function withVillageRooms<T extends { readonly room?: string; readonly villageMove?: MoveLines; readonly villageWarehouse?: WarehouseLines }>(input: T): T {
+  const rooms = [input.room, input.villageMove?.room, input.villageWarehouse?.room].filter((room) => typeof room === "string");
+  const room = rooms.join("; ");
+  return room === (input.room ?? "") ? input : { ...input, room };
 }
 
 /**

@@ -83,6 +83,10 @@ test("village_places: the warehouse note comes back as data with its template an
   assert.equal(recall([cleared, context], LIMITS).villagePlaces, null, "the newest row read, a null one, clears the warehouse");
   assert.deepEqual(recall([context, cleared], LIMITS).villagePlaces, WAREHOUSE, "the first row read is the latest");
   assert.equal(recall([], LIMITS).villagePlaces, null);
+  const door = { x: 21, y: 64, z: 0 };
+  const ended = memoryNote({ kind: "village_places", warehouse: null, ended: door }).context;
+  assert.deepEqual(recall([ended, context], LIMITS).villageWarehouseEnded, door, "the door of one that ended is still passed on after a restart");
+  assert.equal(recall([context, ended], LIMITS).villageWarehouseEnded, null, "a newer warehouse ends the telling");
 });
 
 test("village_places: through recallQuery the newest note is read, a told warehouse over an older cleared one", (t) => {
