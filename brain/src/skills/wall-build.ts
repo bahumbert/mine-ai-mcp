@@ -1,5 +1,6 @@
 // Building one claimed gate or stretch of the village wall (collaboration S5, Task 14, spec D6): walk to it, read it
-// fresh, dig what stands in its cells, place the blocks, read it again, and say what stands and what was placed.
+// fresh, dig what stands in its cells, place the blocks, read it again, and say what stands and what was placed. A cut gate
+// and a take-down of an old stretch (spec D9) dig the bot's own noted cells the same way.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { BUILD_REACH } from "../../../src/navigation/index.ts";
 import type { ActOutcome } from "../body.ts";
@@ -7,7 +8,7 @@ import { areaKey, type BlockArea, type BotSnapshot, errorCode, type ForegroundTo
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { type Column, columnKey, type EdgeSide, shapeOf, step } from "../village/wall-line.ts";
-import { boxOfUnit, lightForms, rereadColumn, rereadUnits, type WallContext, type WallFacts, type WallMemo, type WallSite } from "../village/wall-read.ts";
+import { boxOfUnit, lightForms, rereadColumns, rereadUnits, type WallContext, type WallFacts, type WallMemo, type WallSite } from "../village/wall-read.ts";
 import { type GapWhy, level, surveyGate, surveyStretch } from "../village/wall-survey.ts";
 import { walkKeepInput } from "../walk-keep.ts";
 import { sendPart } from "./house-parts.ts";
@@ -23,6 +24,8 @@ export interface Part {
   readonly needs: number;
   /** A cut gate (spec D9): the noted cells of the old wall it digs, the fence gate goes in the lowest of them. */
   readonly cut?: readonly BuiltCell[];
+  /** An old stretch to take down (spec D9): its noted cells, dug and not replaced. */
+  readonly takeDown?: readonly BuiltCell[];
 }
 
 /** One claimed part and what building it takes. */
@@ -270,31 +273,35 @@ function cutRefusal(id: string, read: BlockArea | undefined, cells: readonly Bui
   return undefined;
 }
 
-/** What one cut sends: the noted cells it digs, the gate it puts in, and the gate again once its build was sent. */
+/** What one cut sends: the noted cells it digs, and the gate it put in once its build was sent. */
 interface Cut {
   holding: readonly BuiltCell[];
-  readonly gate: BuiltCell;
   sentGate?: BuiltCell;
   readonly said: BuildSaid;
 }
 
-/** Digs the noted cells still holding their blocks, picks up what fell, then puts the gate at its cell. */
-async function digAndGate(job: PartJob, cut: Cut): Promise<boolean> {
-  const { context, part, material } = job;
+/** Digs the noted cells still holding their blocks and picks up what fell; true when the step ends here. */
+async function digNoted(job: PartJob, cut: Cut, reserve: readonly ItemCount[]): Promise<boolean> {
+  const { context, part } = job;
   const digs = cut.holding.map((cell) => ({ x: cell.x, y: cell.y, z: cell.z, block_name: DIG_CLEAR_BLOCK }));
-  const stopped = (await build(context, { blocks: digs, remove_wrong_blocks: true }, [{ item: material, count: 1 }], `Dig the old wall cells of ${part.id}.`, cut.said))
+  return (await build(context, { blocks: digs, remove_wrong_blocks: true }, reserve, `Dig the old wall cells of ${part.id}.`, cut.said))
     || (await send(context, "pick_up_items", {}, `Pick up what stood in ${part.id}.`));
-  if (stopped) return true;
+}
+
+/** Digs the noted cells, then puts the gate at its cell; true when the step ends here. */
+async function digAndGate(job: PartJob, cut: Cut, gate: Position): Promise<boolean> {
+  const { context, part, material } = job;
+  if (await digNoted(job, cut, [{ item: material, count: 1 }])) return true;
   // A dig refused for good leaves the cells standing: the gate would be refused the same way.
   if (cut.said.repeats) return false;
-  cut.sentGate = cut.gate;
-  const { x, y, z } = cut.gate;
+  const { x, y, z } = gate;
+  cut.sentGate = { x, y, z, block: material };
   return build(context, { blocks: [{ x, y, z, block_name: material, facing: part.side }], remove_wrong_blocks: false }, [], `Put a gate through the old wall at ${part.id}.`, cut.said);
 }
 
 /**
  * On every way out of a cut: one more read. The cells read dug leave the note, a gate the cut sent and that stands joins it,
- * the cells it cannot see are kept to be read later, and a dug column's wall units are read again. Returns that read.
+ * the cells it cannot see are kept to be read later, and the dug columns' wall units are read again. Returns that read.
  */
 async function settleCut(job: PartJob, { holding, sentGate }: Cut, box: { min: Position; max: Position }): Promise<BlockArea | undefined> {
   const after = await job.read.source.blocksIn(box.min, box.max).catch(() => undefined);
@@ -306,8 +313,48 @@ async function settleCut(job: PartJob, { holding, sentGate }: Cut, box: { min: P
   if (gone.length > 0) job.forget(gone);
   if (sentGate !== undefined && seen(sentGate) === sentGate.block) job.note([sentGate]);
   if (waiting.length > 0) job.unseen(waiting);
-  if (holding.length > 0) await rereadColumn(job.read, { ...job.site, built: job.built() }, job.memo, job.part.columns[0]!);
+  if (holding.length > 0) await rereadColumns(job.read, { ...job.site, built: job.built() }, job.memo, holding);
   return after;
+}
+
+/** A cut's way out: why nothing was dug (`refusal`), a stop, and the read of its cells afterwards. */
+interface CutDone {
+  readonly refusal?: string;
+  readonly stopped: boolean;
+  readonly after?: BlockArea;
+}
+
+/**
+ * Walks to the part, reads its noted cells and runs `dig` on those still holding their block, unless `refuse` says why not;
+ * {@link settleCut} runs on every way out.
+ */
+async function cutNoted(
+  job: PartJob,
+  cells: readonly BuiltCell[],
+  cut: Cut,
+  refuse: (read: BlockArea | undefined, holding: readonly BuiltCell[]) => string | undefined,
+  dig: () => Promise<boolean>,
+): Promise<CutDone> {
+  const box = boxOfUnit(job.site, job.part.columns);
+  let refusal: string | undefined;
+  let stopped = false;
+  let after: BlockArea | undefined;
+  try {
+    stopped = await walkToPart(job);
+    job.context.signal.throwIfAborted();
+    if (!stopped) {
+      const read = await job.read.source.blocksIn(box.min, box.max).catch(() => undefined);
+      const holding = cells.filter((cell) => read?.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block);
+      refusal = refuse(read, holding);
+      if (refusal === undefined) {
+        cut.holding = holding;
+        stopped = await dig();
+      }
+    }
+  } finally {
+    after = await settleCut(job, cut, box);
+  }
+  return { ...(refusal !== undefined && { refusal }), stopped, ...(after !== undefined && { after }) };
 }
 
 /** Why the gate is not in, and what to do next: the same call again only while the gate is still listed and may be taken. */
@@ -326,27 +373,9 @@ async function buildCut(job: PartJob, cells: readonly BuiltCell[]): Promise<Skil
   const { part, material } = job;
   const column = part.columns[0]!;
   const gateCell: Position = { x: column.x, y: Math.min(...cells.map((cell) => cell.y)), z: column.z };
-  const box = boxOfUnit(job.site, part.columns);
   const said: BuildSaid = { reasons: [], repeats: false };
-  const cut: Cut = { holding: [], gate: { ...gateCell, block: material }, said };
-  let refusal: string | undefined;
-  let stopped = false;
-  let after: BlockArea | undefined;
-  try {
-    stopped = await walkToPart(job);
-    job.context.signal.throwIfAborted();
-    if (!stopped) {
-      const read = await job.read.source.blocksIn(box.min, box.max).catch(() => undefined);
-      const holding = cells.filter((cell) => read?.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block);
-      refusal = cutRefusal(part.id, read, cells, holding, gateCell.y);
-      if (refusal === undefined) {
-        cut.holding = holding;
-        stopped = await digAndGate(job, cut);
-      }
-    }
-  } finally {
-    after = await settleCut(job, cut, box);
-  }
+  const cut: Cut = { holding: [], said };
+  const { refusal, stopped, after } = await cutNoted(job, cells, cut, (read, holding) => cutRefusal(part.id, read, cells, holding, gateCell.y), () => digAndGate(job, cut, gateCell));
   if (refusal !== undefined) return failed(refusal);
   if (stopped) return { status: "stopped" };
   if (!sawAll(after, [gateCell])) return failed(couldNotRead(part.id));
@@ -356,8 +385,42 @@ async function buildCut(job: PartJob, cells: readonly BuiltCell[]): Promise<Skil
   return cutFailed(job, said);
 }
 
-/** Builds the claimed part from where it stands now; a part with nothing to place is answered as it reads. */
+/** How many old stretches are still to take down, as read now; "" when none. */
+async function oldLeft({ read, site, memo, built, context }: PartJob): Promise<string> {
+  const { facts } = await rereadUnits(read, { ...site, built: built() }, memo, () => false, context.signal);
+  const left = facts.old.length;
+  return left === 0 ? "" : `; ${left} old ${left === 1 ? "stretch" : "stretches"} left to take down`;
+}
+
+/** What the take-down answers from the read after it: done when no dug cell stands, else how many do and what next. */
+async function takeDownAnswer(job: PartJob, { holding, said }: Cut, after: BlockArea | undefined): Promise<SkillResult> {
+  const { part } = job;
+  if (!sawAll(after, holding)) return failed(couldNotRead(part.id));
+  const standing = holding.filter((cell) => after.blocks.get(areaKey(cell.x, cell.y, cell.z)) === cell.block).length;
+  if (standing === 0) return { status: "done", detail: `took down the old wall ${part.id}: ${holding.length} blocks dug${await oldLeft(job)}` };
+  const why = said.reasons.length > 0 ? ` (${said.reasons.join(", ")})` : "";
+  return failed(`could not take down all of ${part.id}: ${standing} of ${holding.length} blocks still stand${why}; ${said.repeats ? PICK_ANOTHER : "send wall again to go on"}`);
+}
+
+/**
+ * An old stretch (spec D9): walks to it, digs its noted cells that still hold their block, gates included, and picks up what
+ * stood there. {@link settleCut} runs on every way out.
+ */
+async function takeDown(job: PartJob, cells: readonly BuiltCell[]): Promise<SkillResult> {
+  const { part } = job;
+  const cut: Cut = { holding: [], said: { reasons: [], repeats: false } };
+  const refuse = (read: BlockArea | undefined, holding: readonly BuiltCell[]) => {
+    if (!sawAll(read, cells)) return couldNotRead(part.id);
+    return holding.length === 0 ? `there is no old wall stretch "${part.id}" now: ${PICK_ANOTHER}` : undefined;
+  };
+  const { refusal, stopped, after } = await cutNoted(job, cells, cut, refuse, () => digNoted(job, cut, []));
+  if (refusal !== undefined) return failed(refusal);
+  return stopped ? { status: "stopped" } : takeDownAnswer(job, cut, after);
+}
+
+/** Builds the claimed part from where it stands now, or takes it down; a part with nothing to place is answered as it reads. */
 export async function buildPart(job: PartJob): Promise<SkillResult> {
+  if (job.part.takeDown !== undefined) return takeDown(job, job.part.takeDown);
   if (job.part.cut !== undefined) return buildCut(job, job.part.cut);
   if (await walkToPart(job)) return { status: "stopped" };
   job.context.signal.throwIfAborted();

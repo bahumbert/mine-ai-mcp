@@ -20,7 +20,7 @@ const gate = (id: string, standing: boolean): WallGate => ({ id, side: "north", 
 const gateRun = (id: string, x: number, z: number): WallRun => run(id, "to_build", { from: { x, z }, to: { x, z } });
 
 /** A wall read with the given gates and runs; complete, and open unless `closed` says otherwise. */
-const wall = (over: Partial<WallFacts> = {}): WallFacts => ({ gates: [], standing: [], runs: [], complete: true, closed: false, ...over });
+const wall = (over: Partial<WallFacts> = {}): WallFacts => ({ gates: [], standing: [], runs: [], complete: true, closed: false, old: [], takeDownDue: false, ...over });
 
 const open: WallHintFacts = { member: true, skill: true, wall: wall({ runs: [run("north 40,12", "to_build"), run("north 42,12", "standing")] }) };
 
@@ -145,7 +145,49 @@ test("the claim lookup: a claim on either end of a stretch holds it, one just pa
   }
 });
 
-const memberRow = (id: number, x: number, owner: string) => plotRow(owner, "home", { x, y: 64, z: 0 }, id, 1, owner !== "Me");
+/** An old stretch of `length` columns along the z axis from its start. */
+const old = (id: string, start: { x: number; z: number }, length: number): WallFacts["old"][number] => ({
+  id,
+  columns: Array.from({ length }, (_, i) => ({ x: start.x, z: start.z + i })),
+  cells: [],
+});
+
+const oldWall = wall({ closed: true, takeDownDue: true, runs: [run("north 40,12", "standing")], old: [old("old 10,-9", { x: 10, z: -9 }, 7), old("old 10,-2", { x: 10, z: -2 }, 5)] });
+
+test("a closed wall with old stretches the take-down is due for: the hint counts them and names the first; before it is due, none is said", () => {
+  assert.deepEqual(text({ member: true, skill: true, wall: oldWall }), ["your village's wall: 2 old stretches to take down (old 10,-9; ..)"]);
+  assert.deepEqual(text({ member: true, skill: true, wall: wall({ takeDownDue: true, closed: true, old: [old("old 10,-9", { x: 10, z: -9 }, 1)] }) }), ["your village's wall: 1 old stretch to take down (old 10,-9)"]);
+  assert.deepEqual(wallHint({ member: true, skill: true, wall: { ...oldWall, takeDownDue: false } }), []);
+  assert.deepEqual(wallHint({ member: true, skill: true, wall: { ...oldWall, old: [] } }), []);
+});
+
+test("a gap keeps the wall open and old stretches still due: the hint says old stretches, not 'open'", () => {
+  const facts: WallHintFacts = { member: true, skill: true, wall: wall({ takeDownDue: true, runs: [run("north 40,12", "gap")], old: [old("old 10,-9", { x: 10, z: -9 }, 7)] }) };
+  assert.deepEqual(text(facts), ["your village's wall: 1 old stretch to take down (old 10,-9)"]);
+});
+
+test("a cut gate off the line with old stretches due: both in the one hint and list", () => {
+  const facts: WallHintFacts = { member: true, skill: true, wall: wall({ takeDownDue: true, gates: [gate("gate east 10,0", false)], runs: [gateRun("gate east 10,0", 10, 0)], old: [old("old 10,-9", { x: 10, z: -9 }, 7)] }) };
+  assert.deepEqual(text(facts), ["your village's wall is open: 1 gate to build (gate east 10,0, needs 1), 1 old stretch to take down (old 10,-9)"]);
+  assert.equal(wallStretchList(facts, host()), 'gate east 10,0 1 long needs 1; 1 old stretch to take down with "take_down":true: old 10,-9 7 long');
+});
+
+test("the work list names the old stretches to take down with their length and holder, tastes after; before they are due, no list", () => {
+  const facts: WallHintFacts = { member: true, skill: true, wall: oldWall };
+  // The holder through the board lookup: Tom's claim on the last column of the nearer stretch.
+  const { holderOf } = claimedHost([{ x: 10, z: 2, by: "Tom" }]);
+  assert.equal(wallStretchList(facts, host({ members: ["Ayla"], feelingOf: () => "loves", holderOf })),
+    '2 old stretches to take down with "take_down":true: old 10,-2 5 long, Tom is on it; old 10,-9 7 long; Ayla loves building', "the nearest end first");
+  assert.equal(wallStretchList({ ...facts, wall: { ...oldWall, takeDownDue: false } }, host()), undefined);
+});
+
+test("at most four of the old stretches are listed, a fifth is '; ..'", () => {
+  const olds = [1, 2, 3, 4, 5].map((i) => old(`old ${i * 10},0`, { x: i * 10, z: 0 }, 2));
+  const list = wallStretchList({ member: true, skill: true, wall: wall({ takeDownDue: true, closed: true, old: olds }) }, host());
+  assert.equal(list, '5 old stretches to take down with "take_down":true: old 10,0 2 long; old 20,0 2 long; old 30,0 2 long; old 40,0 2 long; ..');
+});
+
+const memberRow = (id: number, x: number, owner: string) =>plotRow(owner, "home", { x, y: 64, z: 0 }, id, 1, owner !== "Me");
 
 function card(owner: string, feeling: "loves" | "dislikes"): LandCard {
   const tastes = preferencesSchema.parse({ loves: [], likes: [], dislikes: [], hates: [], [feeling]: ["building"] });

@@ -219,7 +219,7 @@ function goalWorstWall(): GoalInput {
   const gateRun = (id: string): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -30000 }, state: "to_build", fill: 1, partlyStanding: false });
   const stretch = (id: string, partlyStanding = false): WallRun => ({ id, from: { x: -30000, z: -30000 }, to: { x: -30000, z: -29994 }, state: "to_build", fill: 21, partlyStanding });
   const facts: WallFacts = {
-    gates: [gate("gate north -30000,-30000"), gate("gate north -30000,-29999")], standing: [], complete: true, closed: false,
+    gates: [gate("gate north -30000,-30000"), gate("gate north -30000,-29999")], standing: [], complete: true, closed: false, old: [], takeDownDue: false,
     runs: [gateRun("gate north -30000,-30000"), gateRun("gate north -30000,-29999"), stretch("north -30000,-29998"), stretch("north -30000,-29997"), stretch("north -30000,-29996", true), stretch("north -30000,-29995", true)],
   };
   return { ...base, opportunities: [...wallHint({ member: true, skill: true, wall: facts }), ...base.opportunities] };

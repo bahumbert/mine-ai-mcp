@@ -11,6 +11,7 @@ import type { BlockArea, Position, ProtectedArea } from "../runtime-types.ts";
 import { type PlotBox, sameOwner } from "../../../src/world/plots.ts";
 import { landBoxes, type LandBox, onVillageLand, villageLand } from "./land.ts";
 import { WALL_NOTE_MAX_RUNS } from "./notes.ts";
+import { keepNotedCells, lineBuildable, newOldKept, type OldKept, type OldStretch, oldStretches } from "./wall-old.ts";
 import { gateColumns, type Gate, type GateInput, isExit, sealedParts } from "./wall-gates.ts";
 import { columnKey, type Column, type EdgeSide, innerRuns, plotEdges, range, shapeOf, sideOfLine, type Stretch, stretches, wallLine } from "./wall-line.ts";
 import { type GapWhy, type GateState, holds, level, opensThrough, surveyGate, surveyInner, surveyStretch, type StretchState } from "./wall-survey.ts";
@@ -71,9 +72,9 @@ export type WallRun = {
   readonly state: "standing" | "to_build" | "gap" | "unread" | "old";
   /** `sealed`: a part of the land that no gate reaches and that the bot's old wall seals (complete walls only, spec D9). */
   readonly why?: GapWhy | "sealed";
-  /** The blocks the run needs: the cells to place (a gate: its one block). Zero unless `to_build`. */
+  /** The blocks the run needs: the cells to place (a gate: its one block). Zero unless `to_build`, or a `gap` run with columns still to fill. */
   readonly fill: number;
-  /** A `to_build` run some of whose columns stand (a mend, or a natural barrier on the line): spec D10's "partly standing". */
+  /** A run with blocks to place some of whose columns stand (a mend, or a natural barrier on the line): spec D10's "partly standing". */
   readonly partlyStanding: boolean;
 };
 
@@ -89,6 +90,10 @@ export type WallFacts = {
   readonly complete: boolean;
   /** Closed (spec D5): complete, and every stretch and gate run stands with no gap. Nothing else in the bots relies on it. */
   readonly closed: boolean;
+  /** The bot's own cells now on an inner edge (spec D9), whether or not they may be taken down yet. */
+  readonly old: readonly OldStretch[];
+  /** The take-down is due (spec D9): complete, with nothing of the line left to build (a gap is nothing to build). */
+  readonly takeDownDue: boolean;
 };
 
 /** What one line column holds from its last full read (a read with no unloaded cell). */
@@ -106,6 +111,8 @@ export type WallMemo = {
   readonly columns: Map<string, ColumnKept>;
   readonly runs: Map<string, { readonly barriers: Column[] }>;
   readonly opens: Map<string, OpenRecord>;
+  /** The noted cells of the inner columns (spec D9). */
+  readonly old: OldKept;
   /** The pass number of the last attempt at each column or run id (0 or absent: never tried). */
   readonly tried: Map<string, number>;
   seq: number;
@@ -131,7 +138,7 @@ export function lightForms(lightBlock: string): ReadonlySet<string> {
 }
 
 export function newWallMemo(): WallMemo {
-  return { columns: new Map(), runs: new Map(), opens: new Map(), tried: new Map(), seq: 0 };
+  return { columns: new Map(), runs: new Map(), opens: new Map(), old: newOldKept(), tried: new Map(), seq: 0 };
 }
 
 /** The next pass is due: no pass yet, or the period ran out, or {@link markWallStale} was called. */
@@ -315,7 +322,10 @@ function keepRun(read: BlockArea, site: WallSite, unit: Unit, memo: WallMemo, ed
   const run = surveyInner(read, unit.columns, edges);
   if (!run.unread) {
     memo.runs.set(unit.id, { barriers: run.barriers });
-    for (const column of unit.columns) recordOpens(read, site, memo, column);
+    for (const column of unit.columns) {
+      recordOpens(read, site, memo, column);
+      keepNotedCells(read, memo.old, column, cellsAt(site, column));
+    }
   }
   return !run.unread;
 }
@@ -399,17 +409,30 @@ export async function rereadUnits(context: WallContext, site: WallSite, memo: Wa
 }
 
 /**
- * Reads again, as they are now, the units that hold one column (its gate, or its inner run). A step that dug the column does
+ * Reads again, as they are now, the units that hold one of the columns (its gate, or its inner run). A step that dug them does
  * it on every way out, so no abort stops it: the next call judges the wall by what stands, not by the wall that was dug.
  */
-export async function rereadColumn(context: WallContext, site: WallSite, memo: WallMemo, column: Column): Promise<void> {
+export async function rereadColumns(context: WallContext, site: WallSite, memo: WallMemo, dug: readonly Column[]): Promise<void> {
   const runs = innerRuns(site.land, site.line);
-  const holdsIt = (columns: readonly Column[]) => columns.some((c) => c.x === column.x && c.z === column.z);
-  // What was kept of it is from before the dig: until a read works, it counts as never read.
-  memo.columns.delete(columnKey(column));
-  for (const run of runs.filter(holdsIt)) memo.runs.delete(runIdOf(run));
+  const dugKeys = new Set(dug.map(columnKey));
+  const holdsOne = (columns: readonly Column[]) => columns.some((c) => dugKeys.has(columnKey(c)));
+  // What was kept of them is from before the dig: until a read works, they count as never read.
+  for (const key of dugKeys) memo.columns.delete(key);
+  for (const run of runs.filter(holdsOne)) memo.runs.delete(runIdOf(run));
   memo.seq += 1;
-  await readUnits(context, site, memo, unitsOf(site, memo, runs, isComplete(site, memo, runs)).filter((unit) => holdsIt(unit.columns)));
+  await readUnits(context, site, memo, unitsOf(site, memo, runs, isComplete(site, memo, runs)).filter((unit) => holdsOne(unit.columns)));
+}
+
+/**
+ * A take-down step's read (spec D9): what a `wall` step reads ({@link rereadWall}), then every line stretch and gate and
+ * each inner run holding a noted column, so the new line is judged as it is now: built or broken since the watch read it.
+ */
+export async function rereadForTakeDown(context: WallContext, site: WallSite, memo: WallMemo, signal: AbortSignal): Promise<{ facts: WallFacts; missed: ReadonlySet<string> }> {
+  const first = await rereadWall(context, site, memo, "", signal);
+  const noted = new Set(site.built.map(columnKey));
+  const notedRuns = new Set(innerRuns(site.land, site.line).filter((run) => run.some((column) => noted.has(columnKey(column)))).map(runIdOf));
+  const again = await rereadUnits(context, site, memo, (id, inner) => !inner || notedRuns.has(id), signal);
+  return { facts: again.facts, missed: new Set([...first.missed, ...again.missed]) };
 }
 
 function compareRanks(a: readonly number[], b: readonly number[]): number {
@@ -474,7 +497,8 @@ function factsOf(site: WallSite, memo: WallMemo, runs: readonly Column[][]): Wal
   });
   const sealedRuns = complete ? sealedRunsOf(site, memo, gates) : [];
   const allRuns = [...stretchRuns, ...gateRuns, ...oldRuns, ...sealedRuns];
-  return { gates, standing: standingCells(site, memo, gates), runs: allRuns, complete, closed: closedOf(complete, allRuns) };
+  const takeDownDue = complete && !lineBuildable(site.line, (column) => memo.columns.get(columnKey(column))?.state, gates);
+  return { gates, standing: standingCells(site, memo, gates), runs: allRuns, complete, closed: closedOf(complete, allRuns), old: oldStretches(site, memo.old, runs), takeDownDue };
 }
 
 /** Closed (spec D5): the wall is complete and every stretch, gate and sealed run (not an old one) stands; a wall with none is not closed. */
@@ -490,11 +514,13 @@ function runOfStretch(stretch: Stretch, memo: WallMemo): WallRun {
   const kept = stretch.columns.map((column) => memo.columns.get(columnKey(column)));
   if (kept.some((k) => k === undefined)) return { id: stretch.id, from, to, state: "unread", fill: 0, partlyStanding: false };
   const gaps = kept.flatMap((k) => k!.state.gaps);
-  if (gaps.length > 0) return { id: stretch.id, from, to, state: "gap", why: gaps[0]!.why, fill: 0, partlyStanding: false };
+  // A gap run keeps what its other columns take: the step builds them, so it is work like any stretch to build.
   const fills = kept.some((k) => k!.state.fill.length > 0 || k!.state.clear.length > 0);
   const fill = kept.reduce((sum, k) => sum + k!.state.fill.length, 0);
   const standing = kept.some((k) => k!.state.standing.length > 0);
-  return { id: stretch.id, from, to, state: fills ? "to_build" : "standing", fill: fills ? fill : 0, partlyStanding: fills && standing };
+  const work = { fill: fills ? fill : 0, partlyStanding: fills && standing };
+  if (gaps.length > 0) return { id: stretch.id, from, to, state: "gap", why: gaps[0]!.why, ...work };
+  return { id: stretch.id, from, to, state: fills ? "to_build" : "standing", ...work };
 }
 
 /**

@@ -248,7 +248,7 @@ function longestWallList(): string {
   const gateRuns = gates.map(({ id, x, z }): WallRun => ({ id, from: { x, z }, to: { x, z }, state: "to_build", fill: 1, partlyStanding: false }));
   const fifth: WallRun = { id: "north -30000,-29999", from: { x: -30000, z: -29999 }, to: { x: -30000, z: -29993 }, state: "to_build", fill: 21, partlyStanding: false };
   const holders = new Map(gates.map((gate, index) => [gate.id, members[index]!]));
-  const list = wallStretchList({ member: true, skill: true, wall: { gates, standing: [], runs: [...gateRuns, fifth], complete: true, closed: false } }, { at: { x: 0, z: 0 }, holderOf: (run) => holders.get(run.id), feelingOf: () => "dislikes", members });
+  const list = wallStretchList({ member: true, skill: true, wall: { gates, standing: [], runs: [...gateRuns, fifth], complete: true, closed: false, old: [], takeDownDue: false } },{ at: { x: 0, z: 0 }, holderOf: (run) => holders.get(run.id), feelingOf: () => "dislikes", members });
   assert.ok(list !== undefined, "the longest list is listed");
   for (const name of members) assert.ok(list.includes(`${name} is building it`), `${name}'s entry, the name whole`);
   assert.equal(list.split(" dislikes building").length - 1, 4, "each member's taste once");

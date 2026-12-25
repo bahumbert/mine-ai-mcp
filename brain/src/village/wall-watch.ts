@@ -9,6 +9,7 @@ import type { Position, ProtectedArea } from "../runtime-types.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
 import { onVillageLand, villageLand } from "./land.ts";
 import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "./notes.ts";
+import { takeGoneCells } from "./wall-old.ts";
 import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, type WallNoteRun, wallNoteRuns, type WallSource } from "./wall-read.ts";
 
 /**
@@ -68,6 +69,14 @@ async function settleUnseen(reader: WallReader, source: WallSource, keep: (cells
   const gone = reader.built.filter((cell) => looked.has(areaKey(cell.x, cell.y, cell.z)) && seen(cell) !== cell.block);
   forgetBuiltCells(reader, gone);
   if (placed.length > 0 || gone.length > 0) keep(addBuiltCells(reader, placed));
+}
+
+/** Drops from the note the cells the read saw as another block on an inner edge: they are no longer the bot's own (spec D9). */
+function dropGoneCells(reader: WallReader, keep: (cells: readonly BuiltCell[]) => void): void {
+  const gone = takeGoneCells(reader.memo.old, reader.built);
+  if (gone.length === 0) return;
+  forgetBuiltCells(reader, gone);
+  keep(reader.built);
 }
 
 /** The memo this home's wall is read into, by the watch and by a `wall` step: another home starts over. */
@@ -132,6 +141,7 @@ export async function readVillageWall(reader: WallReader, input: VillageWallInpu
   const facts = await readWall({ source: loggedSource(reader, input), self: input.self, dimension: home.dimension, at: snapshot.position, home, areas: input.areas, claims: input.claims, lightBlock: input.lightBlock, built: reader.built }, reader.memo, now);
   if (facts === undefined) return;
   reader.facts = facts;
+  dropGoneCells(reader, input.keepBuilt);
   const runs = wallNoteRuns(reader.memo, facts);
   if (runs !== undefined) write({ runs, at: new Date().toISOString() });
 }

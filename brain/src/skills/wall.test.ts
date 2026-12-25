@@ -5,15 +5,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema, type Step } from "../actions.ts";
 import { areaKey } from "../runtime-client.ts";
-import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
-import type { FakeRuntime } from "../testing.ts";
-import { VillageBoard } from "../village/board.ts";
+import { runStep, type SkillContext } from "../skills.ts";
 import { type BuiltCell, WALL_BUILT_MAX_CELLS } from "../village/notes.ts";
-import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, type WallReader } from "../village/wall-watch.ts";
-import { cellsIn, DIM, EAST_WALL, HOME, HOME_ROW, SELF, VILLAGE, wallUp, world } from "../village/wall-fixtures.test.ts";
+import { addBuiltCells, newWallReader, readVillageWall } from "../village/wall-watch.ts";
+import { cellsIn, DIM, EAST_WALL, HOME, HOME_ROW, SELF, VILLAGE, wallUp } from "../village/wall-fixtures.test.ts";
 import { columnKey, type Column, stretches } from "../village/wall-line.ts";
-import { markWallStale, newWallMemo, readWall, wallSite, type WallContext, type WallMemo } from "../village/wall-read.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { wallSite } from "../village/wall-read.ts";
+import { at, buildCalls, carry, done, next, notedAt, refused, run, set, stopDuring, STOPS, village, type World, wallStep, watched, watchPass } from "./wall-step-fixtures.test.ts";
 
 /** The village of {@link VILLAGE}: the line runs x -10..31, z -10..10; on flat ground its one new gate is at 0,-10. */
 const GATE = "gate north 0,-10";
@@ -21,84 +19,10 @@ const STRETCH = "north -10,-10";
 /** The columns of {@link STRETCH}. */
 const STRETCH_X = [-10, -9, -8, -7, -6, -5, -4];
 
-interface World {
-  readonly runtime: FakeRuntime;
-  readonly board: VillageBoard;
-  readonly memo: WallMemo;
-  readonly context: SkillContext;
-  /** The cells the step noted as its own, one list per write. */
-  readonly noted: BuiltCell[][];
-  /** The cells the step placed blocks in but could not see afterwards, one list per time. */
-  readonly unseen: BuiltCell[][];
-  /** How often the step marked the wall stale. */
-  readonly stales: () => number;
-  /** The bot's wall reader as agent-memory holds it: the note's cells (a new list on every change) and the cells not yet seen. */
-  readonly reader: WallReader;
-  /** The cells the bot has noted as its own now. */
-  readonly built: readonly BuiltCell[];
-}
-
-function village(extra: Partial<SkillContext> = {}, runtime = world()): World {
-  runtime.placesBuiltBlocks();
-  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
-  const memo = newWallMemo();
-  const noted: BuiltCell[][] = [];
-  const unseen: BuiltCell[][] = [];
-  let stales = 0;
-  // The host as the step runner wires it, on the real reader.
-  const reader = newWallReader();
-  reader.memo = memo;
-  reader.home = HOME;
-  const host = {
-    board, memo: () => memo, stale: () => { stales += 1; markWallStale(memo); },
-    built: () => reader.built,
-    noteBuilt: (cells: readonly BuiltCell[]) => { noted.push([...cells]); addBuiltCells(reader, cells); },
-    forget: (cells: readonly BuiltCell[]) => { forgetBuiltCells(reader, cells); },
-    unseen: (cells: readonly BuiltCell[]) => { unseen.push([...cells]); reader.unsettled = [...reader.unsettled, ...cells]; },
-  };
-  const context = contextFor(runtime, { self: SELF, home: () => HOME, areas: [...VILLAGE], claims: [], lightBlock: "torch", wall: host, ...extra });
-  return { runtime, board, memo, context, noted, unseen, stales: () => stales, reader, get built() { return reader.built; } };
-}
-
-function carry(runtime: FakeRuntime, ...inventory: { name: string; count: number }[]): void {
-  runtime.snapshot = { ...runtime.snapshot, inventory };
-}
-
-function set(runtime: FakeRuntime, column: Column, y: number, block: string): void {
-  runtime.world.set(areaKey(column.x, y, column.z), block);
-}
-
-const at = (runtime: FakeRuntime, x: number, y: number, z: number): string | undefined => runtime.world.get(areaKey(x, y, z));
-
-/** The watch's read of the whole wall into the memo, as agent-memory's timer does it. */
-async function watched(w: World): Promise<void> {
-  const context: WallContext = { source: w.runtime, self: SELF, dimension: DIM, at: HOME.door, home: HOME, areas: VILLAGE, claims: [], lightBlock: "torch", built: w.built };
-  for (let pass = 0; pass < 12; pass += 1) if ((await readWall(context, w.memo, pass))?.complete === true) return;
-  assert.fail("the wall is not complete after 12 passes");
-}
-
-const wallStep = (fields: Record<string, unknown>): Step => stepSchema.parse({ skill: "wall", ...fields });
 const build = (stretch: string, block = "cobblestone"): Step => wallStep({ stretch, block });
 const putGate = (stretch: string, gate = "oak_fence_gate"): Step => wallStep({ stretch, gate });
-const run = (w: World, step: Step): Promise<SkillResult> => runStep(step, w.context);
 
-type BuildCall = { blocks: { x: number; y: number; z: number; block_name: string; facing?: string }[]; remove_wrong_blocks: boolean; village_wall?: boolean };
-
-/** The `build_structure` calls sent, each of them a wall call. */
-function buildCalls(runtime: FakeRuntime): BuildCall[] {
-  const calls = runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as BuildCall);
-  for (const call of calls) assert.equal(call.village_wall, true, "every build of the step is a village wall's");
-  return calls;
-}
-
-const sentTo = (runtime: FakeRuntime, x: number, z: number) => buildCalls(runtime).flatMap((call) => call.blocks).filter((block) => block.x === x && block.z === z);
-
-/** Runs the step and returns the detail of its failure. */
-async function refused(w: World, step: Step): Promise<string> {
-  const result = await run(w, step);
-  assert.equal(result.status, "failed");
-  return result.status === "failed" ? result.detail : "";
-}
+const sentTo = (runtime: World["runtime"], x: number, z: number) => buildCalls(runtime).flatMap((call) => call.blocks).filter((block) => block.x === x && block.z === z);
 
 /** The step passed every check: it went on to send its blocks. */
 async function passes(w: World, step: Step): Promise<void> {
@@ -106,8 +30,6 @@ async function passes(w: World, step: Step): Promise<void> {
   await run(w, step);
   assert.ok(buildCalls(w.runtime).length > before, "the step built");
 }
-
-const done = (detail: string): SkillResult => ({ status: "done", detail });
 
 test("not a member of a village, no home, another dimension or no village at hand: refused, and nothing is read", async () => {
   const lone = village({ areas: [HOME_ROW] });
@@ -421,13 +343,6 @@ test("a stop during the read ends the step stopped, with no further read and no 
   assert.deepEqual(w.board.heldColumns(DIM), []);
 });
 
-test("take_down is not built yet: nothing is read or claimed", async () => {
-  const w = village();
-  assert.match(await refused(w, wallStep({ stretch: "old -10,-10", take_down: true })), /^not built yet: taking down an old wall/u);
-  assert.equal(w.runtime.viewReads.box, 0);
-  assert.deepEqual(w.board.heldColumns(DIM), []);
-});
-
 /** A village with its one gate standing by the door and 64 cobblestone carried. */
 function gated(extra: Partial<SkillContext> = {}): World {
   const w = village(extra);
@@ -537,7 +452,7 @@ test("a torch, a wall torch and a flower in the cells are dug first and picked u
 });
 
 /** The blocks each `build_structure` call keeps out of its routes' scaffold, in the order sent. */
-const reserves = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input.reserve_items);
+const reserves = (runtime: World["runtime"]) => runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input.reserve_items);
 
 test("the clear and fill calls keep the blocks the part still takes out of the scaffold, counted as read now", async () => {
   const w = gated();
@@ -824,40 +739,7 @@ function innerCutWall(w: World, open: readonly string[] = []): void {
   addBuiltCells(w.reader, cellsIn(EAST_WALL));
 }
 
-const carryGate = (runtime: FakeRuntime): void => carry(runtime, { name: "oak_fence_gate", count: 1 }, { name: "cobblestone", count: 64 });
-
-const notedAt = (w: World, { x, z }: Column): BuiltCell[] => w.built.filter((cell) => cell.x === x && cell.z === z);
-
-/** The next step, after one that was stopped: the same bot under a signal of its own. */
-const next = (w: World, step: Step): Promise<SkillResult> => runStep(step, { ...w.context, signal: new AbortController().signal });
-
-type Stop = "cancel" | "death";
-const STOPS: readonly Stop[] = ["cancel", "death"];
-
-/**
- * Stops the step while it runs `tool`: by the brain's cancel, or by a death, where the runtime cancels the running action.
- * `also`: what else happens at that moment.
- */
-function stopDuring(w: World, tool: "build_structure" | "pick_up_items", how: Stop, abort: AbortController, also: () => void = () => undefined): void {
-  w.runtime.durations[tool] = 1;
-  const wait = w.runtime.wait.bind(w.runtime);
-  let stopped = false;
-  w.runtime.wait = (actionId) => {
-    if (!stopped) {
-      stopped = true;
-      also();
-      if (how === "cancel") abort.abort();
-      else w.runtime.die("zombie");
-    }
-    return wait(actionId);
-  };
-}
-
-/** The watch's timer pass through the bot's reader, as agent-memory runs it: cells not yet seen are settled first. */
-async function watchPass(w: World): Promise<void> {
-  const input = { source: w.runtime, self: SELF, home: HOME, snapshot: { position: HOME.door, dimension: DIM }, areas: VILLAGE, claims: [], lightBlock: "torch", periodMs: 0, log: () => undefined, keepBuilt: (cells: readonly BuiltCell[]) => { addBuiltCells(w.reader, cells); } };
-  await readVillageWall(w.reader, input, 0, () => undefined);
-}
+const carryGate = (runtime: World["runtime"]): void => carry(runtime, { name: "oak_fence_gate", count: 1 }, { name: "cobblestone", count: 64 });
 
 test("a cut gate in the bot's own wall is claimed and built like any gate: its noted cells dug, the gate placed and noted, the dug cells forgotten", async () => {
   const w = village();

@@ -1,5 +1,5 @@
-// The `wall` step (collaboration S5, spec D6): a member builds one stretch of its village's wall or puts one gate in. The step
-// is checked and its columns claimed here; wall-build.ts builds it.
+// The `wall` step (collaboration S5, spec D6 and D9): a member builds one stretch of its village's wall, puts one gate in or
+// takes one of its own old stretches down. The step is checked and its columns claimed here; wall-build.ts does it.
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carried } from "../gathering/stacks.ts";
@@ -12,7 +12,8 @@ import type { VillageBoard } from "../village/board.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { otherHolder } from "../village/wall-facts.ts";
 import { columnKey, stretches } from "../village/wall-line.ts";
-import { rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallSite, wallSite } from "../village/wall-read.ts";
+import { takeGoneCells } from "../village/wall-old.ts";
+import { rereadForTakeDown, rereadUnits, rereadWall, type WallContext, type WallFacts, type WallMemo, type WallSite, wallSite } from "../village/wall-read.ts";
 import { buildPart, type Part, type PartJob } from "./wall-build.ts";
 
 /** What a `wall` step needs of the brain: the board its claim goes on, the wall watch's memo and the bot's own wall cells. */
@@ -47,12 +48,14 @@ const SHOWN_IDS = 8;
 const WALL_WORKS = "the wall is built on your village's land";
 const NOT_MEMBER = "you have no village wall here: only a member of a village builds its wall, in the world of its home; do something else";
 const UNREAD = "could not read all of your village's wall: go closer to it, then send wall again";
-const NOT_BUILT = "not built yet: taking down an old wall is not possible yet; do something else";
 
 const failed = (detail: string): SkillResult => ({ status: "failed", detail });
 
+/** A member's wall as a step takes it: what it is read with, the land, the home and the step's host. */
+type Member = { readonly read: WallContext; readonly site: WallSite; readonly home: HomeRecord; readonly host: WallStepHost };
+
 /** What the wall is read with for this bot; undefined when it builds none (no home, another world, not a member). */
-function memberRead(context: SkillContext, status: BotSnapshot): { read: WallContext; site: WallSite; home: HomeRecord; host: WallStepHost } | undefined {
+function memberRead(context: SkillContext, status: BotSnapshot): Member | undefined {
   const { wall: host, self } = context;
   const home = context.home?.() ?? null;
   if (host === undefined || self === undefined || home === null || !sameDimension(status.dimension, home.dimension)) return undefined;
@@ -149,12 +152,48 @@ async function buildClaimed(host: WallStepHost, job: Omit<PartJob, "closingRefus
   }
 }
 
+/** What the build of a claimed part takes, its note writes going to the host. */
+function jobOf(context: SkillContext, { read, site, host }: Member, memo: WallMemo, part: Part, material: string): Omit<PartJob, "closingRefusal"> {
+  return { context, read, site, memo, part, material, note: (cells) => host.noteBuilt(cells), unseen: (cells) => host.unseen(cells), forget: (cells) => host.forget(cells), built: () => host.built() };
+}
+
+/** Why the old stretch named may not be taken down now, null when it may: there is none, the id is unknown, or the new line is not built. */
+function oldRefusal(id: string, facts: WallFacts, parts: readonly Part[], at: BotSnapshot["position"]): string | null {
+  if (facts.old.length === 0) return `there is no old wall to take down; ${openList(parts, at)}`;
+  if (!facts.old.some((stretch) => stretch.id === id)) {
+    const left = facts.old.length - SHOWN_IDS;
+    return `there is no old wall stretch "${id}"; old: ${facts.old.slice(0, SHOWN_IDS).map((stretch) => stretch.id).join(", ")}${left > 0 ? ` and ${left} more` : ""}`;
+  }
+  return facts.takeDownDue ? null : `old stretches are taken down once the new wall is built; ${openList(parts, at)}`;
+}
+
+/** A take-down (spec D9): the noted cells of one old stretch, read fresh, checked, claimed and dug. */
+async function takeDownOld(context: SkillContext, id: string, member: Member, status: BotSnapshot): Promise<SkillResult> {
+  const { read, site, home, host } = member;
+  const memo = host.memo(home);
+  const { facts, missed } = await rereadForTakeDown(read, site, memo, context.signal);
+  const gone = takeGoneCells(memo.old, host.built());
+  if (gone.length > 0) host.forget(gone);
+  context.signal.throwIfAborted();
+  const tooFar = landOutOfReach(site.plots, status, WALL_WORKS);
+  if (!facts.complete || [...missed].some((unit) => unit.startsWith("gate ") || unit.startsWith("inner "))) return failed(tooFar ?? UNREAD);
+  const refusal = oldRefusal(id, facts, partsOf(site, facts, memo), status.position);
+  if (refusal !== null) return failed(refusal);
+  const { columns, cells } = facts.old.find((stretch) => stretch.id === id)!;
+  // An old stretch faces no side: it lies inside the land.
+  const part: Part = { id, gate: false, side: "north", columns, needs: 0, takeDown: cells };
+  const holder = holderOf(host.board, read, part);
+  if (holder !== undefined) return failed(`"${holder}" is working on it: pick another stretch, or do something else`);
+  if (tooFar !== null) return failed(tooFar);
+  return buildClaimed(host, jobOf(context, member, memo, part, ""));
+}
+
 /** The named part checked in the plan's order, then claimed; every read happens before the first check. */
 export async function wall(context: SkillContext, step: WallStep): Promise<SkillResult> {
   const status = await context.runtime.status();
   const member = memberRead(context, status);
   if (member === undefined) return failed(NOT_MEMBER);
-  if (step.take_down === true) return failed(NOT_BUILT);
+  if (step.take_down === true) return takeDownOld(context, step.stretch, member, status);
   const { read, site, home, host } = member;
   const memo = host.memo(home);
   const material = step.gate ?? step.block!;
@@ -166,11 +205,12 @@ export async function wall(context: SkillContext, step: WallStep): Promise<Skill
   if (!facts.complete || stale) return failed(tooFar ?? UNREAD);
   const parts = partsOf(site, facts, memo);
   const part = parts.find((candidate) => candidate.id === step.stretch);
+  if (part === undefined && facts.old.some((stretch) => stretch.id === step.stretch)) return failed(`"${step.stretch}" is an old stretch: send it with "take_down": true alone`);
   if (part === undefined) return failed(`there is no wall stretch or gate "${step.stretch}"; ${openList(parts, status.position)}`);
   const holder = holderOf(host.board, read, part);
   if (holder !== undefined) return failed(`"${holder}" is building it: pick another stretch or gate, or do something else`);
   const staysOpen = keepsOpen(host.board, read, missed);
   const refusal = (part.gate ? null : trapRefusal({ facts, parts, part, staysOpen })) ?? materialRefusal(step, part, kinds[material], status.inventory) ?? tooFar;
   if (refusal !== null) return failed(refusal);
-  return buildClaimed(host, { context, read, site, memo, part, material, note: (cells) => host.noteBuilt(cells), unseen: (cells) => host.unseen(cells), forget: (cells) => host.forget(cells), built: () => host.built() });
+  return buildClaimed(host, jobOf(context, member, memo, part, material));
 }

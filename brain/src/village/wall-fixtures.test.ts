@@ -1,4 +1,5 @@
-// The shapes and the worlds the village wall tests are built from: wall-line, wall-gates, wall-read and skills/wall tests.
+// The shapes and the worlds the village wall tests are built from: wall-line, wall-gates, wall-read, wall-old and skills/wall tests.
+import assert from "node:assert/strict";
 import { kindOf } from "../../../src/actions/view-blocks/view-blocks.js";
 import { protectRegionOutcomes } from "../../../src/actions/protect-region/contract.ts";
 import { createFakeBot } from "../../../src/test-support/fake-bot/index.js";
@@ -12,6 +13,7 @@ import type { ProtectedArea } from "../runtime-types.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { BuiltCell } from "./notes.ts";
 import { type Column, range } from "./wall-line.ts";
+import { newWallMemo, readWall, type WallContext, type WallFacts, type WallMemo } from "./wall-read.ts";
 
 export const HOST: { x: number; y: number; z: number } = { x: 0, y: 64, z: 0 };
 export const SELF = "bot";
@@ -84,6 +86,14 @@ export function wallUp(runtime: FakeRuntime, columns: readonly Column[]): void {
 
 /** The `village_built` cells of columns {@link wallUp} walled: what the bot placed itself. */
 export const cellsIn = (columns: readonly Column[]): BuiltCell[] => columns.flatMap((column) => [64, 65].map((y) => ({ x: column.x, y, z: column.z, block: "cobblestone" })));
+
+/** Passes until the wall is complete (at most 12); the pass number stands for the clock. */
+export async function readWhole(context: WallContext, memo: WallMemo = newWallMemo()): Promise<WallFacts> {
+  let facts: WallFacts | undefined;
+  for (let pass = 0; !facts?.complete && pass < 12; pass += 1) facts = await readWall(context, memo, pass);
+  assert.ok(facts?.complete, "the wall is complete within 12 passes");
+  return facts;
+}
 
 /** A structure or area claim by `owner` over the box from `min` to `max`, its sign at `min`. */
 export function claimOf(owner: string, min: Position, max: Position, kind: SignClaimFact["kind"] = "area"): SignClaimFact {

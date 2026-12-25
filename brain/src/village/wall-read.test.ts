@@ -6,7 +6,7 @@ import { areaKey, type Position } from "../runtime-client.ts";
 import type { SignClaimFact } from "../runtime-signs.ts";
 import type { ProtectedArea } from "../runtime-types.ts";
 import { FakeRuntime } from "../testing.ts";
-import { cellsIn, claimOf, DIM, EAST_WALL, HOME, HOME_ROW, HOST, HOUSE, MEMBER_HOME, plotRow, SELF, VILLAGE, wallUp, world } from "./wall-fixtures.test.ts";
+import { cellsIn, claimOf, DIM, EAST_WALL, HOME, HOME_ROW, HOST, HOUSE, MEMBER_HOME, plotRow, readWhole, SELF, VILLAGE, wallUp, world } from "./wall-fixtures.test.ts";
 import { type Column, columnKey, innerRuns, stretches } from "./wall-line.ts";
 import { wallNoteSchema } from "./notes.ts";
 import { lightForms, markWallStale, newWallMemo, readWall, type WallFacts, wallDue, wallNoteRuns, wallSite, WALL_READS_PER_PASS, type WallContext, type WallMemo, type WallNoteRun, type WallRun, type WallSource } from "./wall-read.ts";
@@ -29,14 +29,6 @@ function contextOf(source: WallSource, areas: readonly ProtectedArea[], over: Pa
 test("lightForms: a torch's forms are the floor torch and the wall torch, from game data", () => {
   assert.deepEqual([...lightForms("torch")].sort(), ["torch", "wall_torch"]);
 });
-
-/** Passes until the wall is complete (at most 12); the pass number stands for the clock. */
-async function readWhole(context: WallContext, memo: WallMemo = newWallMemo()): Promise<WallFacts> {
-  let facts: WallFacts | undefined;
-  for (let pass = 0; !facts?.complete && pass < 12; pass += 1) facts = await readWall(context, memo, pass);
-  assert.ok(facts?.complete, "the wall is complete within 12 passes");
-  return facts;
-}
 
 test("a home in another dimension reads no wall: no call", async () => {
   const runtime = world();
@@ -464,7 +456,7 @@ async function keptMemo(): Promise<WallMemo> {
 
 test("the note keeps at most 128 runs: 128 pass whole, 129 are cut to 128, and the note's schema takes 128 and no more", async () => {
   const runsOf = (count: number): WallFacts => ({
-    gates: [], standing: [], complete: false, closed: false,
+    gates: [], standing: [], complete: false, closed: false, old: [], takeDownDue: false,
     runs: Array.from({ length: count }, (_, i): WallRun => ({ id: `run ${i}`, from: { x: i, z: 0 }, to: { x: i, z: 0 }, state: "unread", fill: 0, partlyStanding: false })),
   });
   assert.equal(wallNoteRuns(await keptMemo(), runsOf(128))?.length, 128);
@@ -477,7 +469,7 @@ test("the note keeps at most 128 runs: 128 pass whole, 129 are cut to 128, and t
 test("the note saves neither a run's needed blocks nor 'partly standing', and a change in them alone writes nothing (plan 2026-12-23-collab-s5-walls Task 16)", async () => {
   const memo = await keptMemo();
   const run = { id: "north 0,0", from: { x: 0, z: 0 }, to: { x: 6, z: 0 }, state: "to_build" as const };
-  const facts = (fill: number, partlyStanding: boolean): WallFacts => ({ gates: [], standing: [], complete: false, closed: false, runs: [{ ...run, fill, partlyStanding }] });
+  const facts = (fill: number, partlyStanding: boolean): WallFacts => ({ gates: [], standing: [], complete: false, closed: false, old: [], takeDownDue: false, runs: [{ ...run, fill, partlyStanding }] });
   assert.deepEqual(wallNoteRuns(memo, facts(7, false)), [run]);
   assert.equal(wallNoteRuns(memo, facts(3, true)), undefined, "only the read's own counts moved");
 });
