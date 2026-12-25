@@ -557,8 +557,8 @@ test("the village text adds at most 210 tokens to the longest chat prompt, with 
 
 test("a village answer on a reply held as for someone else comes back on the held reading (the notHers return)", async () => {
   const { chat, mind } = mindOver();
-  // The first reply names Player3 and the line calls Ayla by name: sent back; the second names Player3 again, held as for them.
-  chat.reply({ spoken_to: ["Player3"], say: "On it.", route: "act", request: "help with the fence", starts_now: true, village: { action: "accept" } });
+  // The first reply names Player3 and the line calls Ayla by name: sent back (it answers no shown offer); the second names Player3 again, held as for them.
+  chat.reply({ spoken_to: ["Player3"], say: "On it.", route: "act", request: "help with the fence", starts_now: true });
   chat.reply({ spoken_to: ["Player3"], say: "On it.", route: "act", request: "help with the fence", starts_now: true, village: { action: "accept" } });
   const decision = await mind.chat({ ...chatP50(), village: VILLAGE_OFFER }, signal);
   assert.deepEqual([decision.route, decision.to, decision.village], ["ignore", ["Player3"], { action: "accept" }]);
