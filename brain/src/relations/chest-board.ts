@@ -1,6 +1,7 @@
 // The chest board: the asks one bot of this brain makes to another for items out of its chest, the answer the owner
 // gives in time, and the loan a yes opens (spec 2026-12-23-collab-s2a-chests D4). In memory only: a restart empties it.
 // An ask is its own record, not a trade: it is kept apart from the trade board.
+import type { ContainerContent } from "#src/bot-data/container-observations.js";
 import type { ItemCount } from "./types.ts";
 import type { Position } from "../runtime-client.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -38,17 +39,27 @@ export interface ChestLoan {
   readonly lentAt: number;
   /** The owner said stop: the asker revokes its grant, then ends the loan. */
   stopped: boolean;
+  /** What the asker's takes gave of it, per item. */
+  readonly taken: Map<string, number>;
+}
+
+/** What `loan` has not given yet: the asked counts less what its takes gave; an item all taken is left out. */
+export function leftToTake({ ask, taken }: ChestLoan): readonly ItemCount[] {
+  return ask.items.map(({ item, count }) => ({ item, count: count - (taken.get(item) ?? 0) })).filter(({ count }) => count > 0);
 }
 
 /** What the asker reads of its ask: still waiting, lent, refused, no answer in time, or its owner left before answering. */
 export type ChestAskState = "waiting" | "no answer" | "lent" | "refused" | "left";
 
-/** A chest the owner's sign shows, as one bot of this brain saw it: who saw it, where, and when. */
+/** A chest as the bot that took from it saw it, for its owner's record: who saw it, where, what it held and when (ISO wall time). */
 export interface ChestReport {
   readonly by: string;
   readonly dimension: string;
   readonly position: Position;
-  readonly observedAt: number;
+  readonly blockName: string;
+  readonly slotCount: number;
+  readonly contents: readonly ContainerContent[];
+  readonly observedAt: string;
 }
 
 const MINUTE_MS = 60_000;
@@ -57,11 +68,20 @@ const key = (owner: string, asker: string): string => `${owner.toLowerCase()}\u0
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+/** What `from` holds under `name`, which no longer holds it. */
+function drain<T>(from: Map<string, T[]>, name: string): readonly T[] {
+  const held = from.get(name) ?? [];
+  from.delete(name);
+  return held;
+}
+
 export class ChestBoard {
   private readonly names = new Set<string>();
   private readonly asks = new Map<string, ChestAsk>();
   private readonly loans = new Map<string, ChestLoan>();
   private readonly reports = new Map<string, ChestReport[]>();
+  /** Per asker: the asks whose loan has given something and whose owner the asker has not scored yet. */
+  private readonly helped = new Map<string, ChestAsk[]>();
 
   constructor(private readonly settings: { readonly requestAnswerMinutes: number }) {}
 
@@ -77,10 +97,13 @@ export class ChestBoard {
 
   /**
    * A character of this brain leaves the game: no bot can ask it, the asks it made and the loans it got are dropped, and
-   * each ask it could still answer is marked for its asker. A yes it already gave runs on.
+   * each ask it could still answer is marked for its asker. A yes it already gave runs on. The reports kept for it and
+   * the help it has not scored go with it.
    */
   leave(name: string, now = monotonicNow()): void {
     this.names.delete(name.toLowerCase());
+    this.reports.delete(name.toLowerCase());
+    this.helped.delete(name.toLowerCase());
     for (const [at, ask] of this.asks) {
       if (same(ask.asker, name)) this.asks.delete(at);
       else if (same(ask.owner, name) && ask.answer === null && !this.expired(ask, now)) ask.ownerLeft = true;
@@ -132,7 +155,7 @@ export class ChestBoard {
       return false;
     }
     ask.answer = answer;
-    if (answer.lend === "yes") this.loans.set(key(owner, asker), { ask, lentAt: now, stopped: false });
+    if (answer.lend === "yes") this.loans.set(key(owner, asker), { ask, lentAt: now, stopped: false, taken: new Map() });
     return true;
   }
 
@@ -172,6 +195,23 @@ export class ChestBoard {
     if (this.asks.get(at) === loan.ask) this.asks.delete(at);
   }
 
+  /**
+   * A take of `loan` gave `gave`: counted on the loan, one stopped, ended or replaced meanwhile too. The loan's first gain
+   * queues it for its asker to score the help.
+   */
+  took(loan: ChestLoan, gave: readonly ItemCount[]): void {
+    const first = loan.taken.size === 0;
+    for (const { item, count } of gave) if (count > 0) loan.taken.set(item, (loan.taken.get(item) ?? 0) + count);
+    if (!first || loan.taken.size === 0) return;
+    const asker = loan.ask.asker.toLowerCase();
+    this.helped.set(asker, [...(this.helped.get(asker) ?? []), loan.ask]);
+  }
+
+  /** The asks of `asker` whose loan first gave something since the last call; each is handed once. */
+  takeHelped(asker: string): readonly ChestAsk[] {
+    return drain(this.helped, asker.toLowerCase());
+  }
+
   /** Keeps a sighting of a chest of `owner`, oldest first. */
   report(owner: string, report: ChestReport): void {
     const kept = this.reports.get(owner.toLowerCase()) ?? [];
@@ -179,9 +219,9 @@ export class ChestBoard {
     this.reports.set(owner.toLowerCase(), kept);
   }
 
-  /** The sightings kept for `owner`, oldest first. */
-  reportsOf(owner: string): readonly ChestReport[] {
-    return this.reports.get(owner.toLowerCase()) ?? [];
+  /** The sightings kept for `owner`, oldest first; each is handed once. */
+  takeReports(owner: string): readonly ChestReport[] {
+    return drain(this.reports, owner.toLowerCase());
   }
 
   /** Whether the ask's yes lends nothing any more: its loan was taken back, or ended. */

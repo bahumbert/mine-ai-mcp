@@ -5,10 +5,10 @@ import { recordContainerObservation } from "../../../src/bot-data/container-obse
 import type { SqlBotData } from "../../../src/bot-data/sql-bot-data.js";
 import { temporaryBotData } from "../../../src/test-support/bot-data.js";
 import { claimOn, runtimeOver } from "../chest-claims-testing.ts";
-import { chestStockSql } from "../bot-data-sql.ts";
+import { chestStockSql, seenChest, seenChestSql } from "../bot-data-sql.ts";
 import { FakeRuntime } from "../testing.ts";
-import { chestNote, chestsHolding, grantKey, grantsLeft, planChestStops, type HeldStock } from "./chest-stock.ts";
-import { CHEST_FETCH_RANGE, MAX_CHEST_STOPS } from "./limits.ts";
+import { chestNote, chestsHolding, fartherChests, grantKey, grantsLeft, nextChestStop, type HeldStock } from "./chest-stock.ts";
+import { CHEST_FETCH_RANGE } from "./limits.ts";
 
 const NEAR = { x: 0, y: 64, z: 0 };
 
@@ -21,67 +21,66 @@ test("the chest range is the owner's 1024 blocks", () => {
   assert.equal(CHEST_FETCH_RANGE, 1024);
 });
 
-test("planChestStops: a chest exactly 1024 blocks away is a stop, one at 1025 is only noted", () => {
+test("nextChestStop: a chest exactly 1024 blocks away is a stop, one at 1025 is only noted", () => {
   const needs = [{ item: "cobblestone", count: 20 }];
-  const at = planChestStops(needs, [held(1024, "cobblestone", 74, 1024)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.deepEqual(at.stops, [{ x: 1024, y: 64, z: 0, blockName: "chest", takes: [{ item: "cobblestone", count: 20 }] }]);
-  assert.deepEqual(at.farther, []);
-  const beyond = planChestStops(needs, [held(1025, "cobblestone", 74, 1025)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.deepEqual(beyond.stops, []);
-  assert.deepEqual(beyond.farther, [held(1025, "cobblestone", 74, 1025)]);
+  const at = [held(1024, "cobblestone", 74, 1024)];
+  assert.deepEqual(nextChestStop(needs, at, CHEST_FETCH_RANGE), { x: 1024, y: 64, z: 0, blockName: "chest", takes: [{ item: "cobblestone", count: 20 }] });
+  assert.deepEqual(fartherChests(needs, at, CHEST_FETCH_RANGE), []);
+  const beyond = [held(1025, "cobblestone", 74, 1025)];
+  assert.equal(nextChestStop(needs, beyond, CHEST_FETCH_RANGE), undefined);
+  assert.deepEqual(fartherChests(needs, beyond, CHEST_FETCH_RANGE), [held(1025, "cobblestone", 74, 1025)]);
 });
 
-test("planChestStops: nearest first, each takes only what is still needed, the nearest chest beyond the range is the note", () => {
-  const stock = [held(30, "cobblestone", 60, 30), held(500, "cobblestone", 50, 500), held(1500, "cobblestone", 40, 1500)];
-  const short = planChestStops([{ item: "cobblestone", count: 150 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.deepEqual(short.stops.map((stop) => [stop.x, stop.takes]), [[30, [{ item: "cobblestone", count: 60 }]], [500, [{ item: "cobblestone", count: 50 }]]]);
-  assert.deepEqual(short.farther, [held(1500, "cobblestone", 40, 1500)]);
-  const enough = planChestStops([{ item: "cobblestone", count: 100 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.deepEqual(enough.stops.map((stop) => [stop.x, stop.takes]), [[30, [{ item: "cobblestone", count: 60 }]], [500, [{ item: "cobblestone", count: 40 }]]]);
-  assert.deepEqual(enough.farther, [], "every need met by the chests in range: no note");
+test("nextChestStop: nearest first, taking only what is still needed; the nearest chest beyond the range is the note", () => {
+  const near = held(30, "cobblestone", 60, 30);
+  const middle = held(500, "cobblestone", 50, 500);
+  const stock = [held(1500, "cobblestone", 40, 1500), middle, near];
+  const stopFor = (count: number, rows: readonly HeldStock[]) => {
+    const stop = nextChestStop([{ item: "cobblestone", count }], rows, CHEST_FETCH_RANGE);
+    return stop === undefined ? undefined : [stop.x, stop.takes];
+  };
+  assert.deepEqual(stopFor(150, stock), [30, [{ item: "cobblestone", count: 60 }]]);
+  assert.deepEqual(stopFor(90, stock.filter((row) => row !== near)), [500, [{ item: "cobblestone", count: 50 }]]);
+  assert.deepEqual(fartherChests([{ item: "cobblestone", count: 40 }], stock, CHEST_FETCH_RANGE), [held(1500, "cobblestone", 40, 1500)]);
+  assert.deepEqual(stopFor(40, stock.filter((row) => row !== near)), [500, [{ item: "cobblestone", count: 40 }]]);
+  assert.equal(stopFor(0, stock), undefined);
+  assert.deepEqual(fartherChests([{ item: "cobblestone", count: 0 }], stock, CHEST_FETCH_RANGE), [], "every need met by the chests in range: no note");
 });
 
-test("planChestStops: a chest that holds two needed items is one stop taking both; an item nobody holds is no stop", () => {
+test("nextChestStop: a chest that holds two needed items is one stop taking both; an item nobody holds is no stop", () => {
   const stock = [held(10, "cobblestone", 8, 10), held(10, "oak_log", 3, 10), held(20, "oak_log", 9, 20)];
-  const plan = planChestStops([{ item: "cobblestone", count: 5 }, { item: "oak_log", count: 10 }, { item: "sand", count: 4 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.deepEqual(plan.stops.map((stop) => [stop.x, stop.takes]), [
-    [10, [{ item: "cobblestone", count: 5 }, { item: "oak_log", count: 3 }]],
-    [20, [{ item: "oak_log", count: 7 }]],
-  ]);
-  assert.deepEqual(plan.farther, []);
+  const needs = [{ item: "cobblestone", count: 5 }, { item: "oak_log", count: 10 }, { item: "sand", count: 4 }];
+  assert.deepEqual(nextChestStop(needs, stock, CHEST_FETCH_RANGE)?.takes, [{ item: "cobblestone", count: 5 }, { item: "oak_log", count: 3 }]);
+  const rest = nextChestStop([{ item: "oak_log", count: 7 }, { item: "sand", count: 4 }], stock.filter((row) => row.x !== 10), CHEST_FETCH_RANGE);
+  assert.deepEqual([rest?.x, rest?.takes], [20, [{ item: "oak_log", count: 7 }]]);
+  assert.equal(nextChestStop([{ item: "sand", count: 4 }], stock, CHEST_FETCH_RANGE), undefined);
+  assert.deepEqual(fartherChests(needs, stock, CHEST_FETCH_RANGE), []);
 });
 
-test("planChestStops: no more than MAX_CHEST_STOPS stops; chests in range left unvisited are no note", () => {
-  const stock = Array.from({ length: 7 }, (_, index) => held(10 * (index + 1), "cobblestone", 1, 10 * (index + 1)));
-  const plan = planChestStops([{ item: "cobblestone", count: 7 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.equal(plan.stops.length, MAX_CHEST_STOPS);
-  assert.deepEqual(plan.farther, [], "the seventh chest is within the range: not a farther one");
-  const one = planChestStops([{ item: "cobblestone", count: 7 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS - 1);
-  assert.equal(one.stops.length, MAX_CHEST_STOPS - 1, "one below the limit: one stop fewer");
+test("nextChestStop: the same item asked twice is needed as the sum", () => {
+  const needs = [{ item: "cobblestone", count: 5 }, { item: "cobblestone", count: 7 }];
+  assert.deepEqual(nextChestStop(needs, [held(10, "cobblestone", 30, 10)], CHEST_FETCH_RANGE)?.takes, [{ item: "cobblestone", count: 12 }]);
 });
 
-test("planChestStops: the same item asked twice is needed as the sum", () => {
-  const plan = planChestStops([{ item: "cobblestone", count: 5 }, { item: "cobblestone", count: 7 }], [held(10, "cobblestone", 30, 10)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.deepEqual(plan.stops.map((stop) => stop.takes), [[{ item: "cobblestone", count: 12 }]]);
-});
-
-test("planChestStops: granted rows of one owner and item are capped together at the grant's remaining; a row of an owner with no grant is no stop", () => {
+test("nextChestStop: a granted row gives at most the grant's remaining; a row of an owner with no grant is no stop", () => {
   const stock = [
     { ...held(10, "bread", 5, 10), owner: "Ayla" },
     { ...held(20, "bread", 5, 20), owner: "Ayla" },
     { ...held(30, "bread", 9, 30), owner: "Ben" },
   ];
-  const plan = planChestStops([{ item: "bread", count: 8 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS, new Map([[grantKey("Ayla", "bread"), 3]]));
-  assert.deepEqual(plan.stops.map((stop) => [stop.x, stop.takes]), [[10, [{ item: "bread", count: 3 }]]]);
-  assert.deepEqual(plan.farther, []);
+  const first = nextChestStop([{ item: "bread", count: 8 }], stock, CHEST_FETCH_RANGE, new Map([[grantKey("Ayla", "bread"), 3]]));
+  assert.deepEqual([first?.x, first?.takes, first?.owner], [10, [{ item: "bread", count: 3 }], "Ayla"]);
+  // The grant is used up: neither Ayla's second chest nor Ben's, who granted nothing, is a stop.
+  assert.equal(nextChestStop([{ item: "bread", count: 5 }], stock.slice(1), CHEST_FETCH_RANGE), undefined);
+  assert.equal(nextChestStop([{ item: "bread", count: 5 }], stock.slice(2), CHEST_FETCH_RANGE, new Map([[grantKey("Ayla", "bread"), 3]])), undefined, "Ayla's grant lends nothing of Ben's");
+  assert.deepEqual(fartherChests([{ item: "bread", count: 5 }], stock, CHEST_FETCH_RANGE), []);
 });
 
-test("planChestStops: a lent chest beyond the range is noted only for what its grant still allows after the stops", () => {
-  const lent = (x: number, count: number, distance: number): HeldStock => ({ ...held(x, "bread", count, distance), owner: "Ayla" });
-  const used = planChestStops([{ item: "bread", count: 8 }], [lent(10, 9, 10), lent(1500, 9, 1500)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS, new Map([[grantKey("Ayla", "bread"), 3]]));
-  assert.deepEqual(used.farther, [], "the near chest takes the whole grant of 3: nothing is left to note");
-  const left = planChestStops([{ item: "bread", count: 8 }], [lent(10, 3, 10), lent(1500, 9, 1500)], CHEST_FETCH_RANGE, MAX_CHEST_STOPS, new Map([[grantKey("Ayla", "bread"), 5]]));
-  assert.deepEqual(left.farther.map((entry) => [entry.x, entry.count]), [[1500, 2]], "the grant of 5 less the 3 taken near: 2 left");
+test("fartherChests: a lent chest beyond the range is noted only for what its grant still allows", () => {
+  const far = [{ ...held(1500, "bread", 9, 1500), owner: "Ayla" }];
+  assert.deepEqual(fartherChests([{ item: "bread", count: 5 }], far, CHEST_FETCH_RANGE), [], "a grant used up near: nothing is left to note");
+  const left = fartherChests([{ item: "bread", count: 5 }], far, CHEST_FETCH_RANGE, new Map([[grantKey("Ayla", "bread"), 2]]));
+  assert.deepEqual(left.map((entry) => [entry.x, entry.count]), [[1500, 2]], "2 left of the grant");
 });
 
 test("grantsLeft: a grant counts while it has items left and has not ended; a read that fails has no key", async () => {
@@ -109,11 +108,11 @@ test("chestNote names the bot's own chests and a lent one apart: you have ..., t
   );
 });
 
-test("planChestStops: a farther chest is named per item, the nearest beyond the range", () => {
+test("fartherChests: a farther chest is named per item, the nearest beyond the range", () => {
   const stock = [held(2000, "cobblestone", 9, 2000), held(1500, "cobblestone", 200, 1500), held(3000, "oak_log", 5, 3000)];
-  const plan = planChestStops([{ item: "cobblestone", count: 20 }, { item: "oak_log", count: 2 }], stock, CHEST_FETCH_RANGE, MAX_CHEST_STOPS);
-  assert.deepEqual(plan.stops, []);
-  assert.deepEqual(plan.farther.map((entry) => [entry.item, entry.x, entry.count]), [["cobblestone", 1500, 200], ["oak_log", 3000, 5]]);
+  const needs = [{ item: "cobblestone", count: 20 }, { item: "oak_log", count: 2 }];
+  assert.equal(nextChestStop(needs, stock, CHEST_FETCH_RANGE), undefined);
+  assert.deepEqual(fartherChests(needs, stock, CHEST_FETCH_RANGE).map((entry) => [entry.item, entry.x, entry.count]), [["cobblestone", 1500, 200], ["oak_log", 3000, 5]]);
 });
 
 /** The bot's last look inside the chest at `x` of `dimension`, by `by`. */
@@ -149,6 +148,24 @@ test("chestStockSql on the real store: any chest in the dimension holding the it
   const limited = chestStockSql(["cobblestone"], NEAR, "overworld", 2, 0);
   assert.ok(limited !== null);
   assert.equal(data.read(limited).length, 2);
+});
+
+test("seenChestSql on the real store: what this bot last saw in the chest at that cell of that dimension, nothing of another bot's view or an unsafe name", async (t: TestContext) => {
+  const data = temporaryBotData({ botId: "Tester", closeAfter: t });
+  openChest(data, 10, [{ item: "bread", count: 71 }], "Tester", "minecraft:overworld");
+  openChest(data, 20, [{ item: "bread", count: 5 }], "Other");
+  const read = (x: number, bot = "Tester", dimension = "overworld") => {
+    const sql = seenChestSql(bot, { x, y: 64, z: 0 }, dimension);
+    assert.ok(sql !== null);
+    return data.read(sql).map((row) => seenChest(Object.values(row) as (string | number | null)[]));
+  };
+  assert.deepEqual(read(10), [{ dimension: "minecraft:overworld", blockName: "chest", slotCount: 27, contents: [{ slot: 0, item: "bread", count: 71 }], observedAt: "2026-12-12T00:00:00.000Z" }]);
+  assert.deepEqual(read(10, "Tester", "the_nether"), []);
+  assert.deepEqual(read(20), [], "Other saw that one, not Tester");
+  assert.deepEqual(read(30), []);
+  assert.equal(seenChestSql("Te'ster", NEAR, "overworld"), null);
+  assert.equal(seenChestSql("Tester", NEAR, "over'world"), null);
+  assert.equal(seenChest(["overworld", "chest", null, "[]", "2026-12-12T00:00:00.000Z"]), null, "a row that is no sighting");
 });
 
 test("chestsHolding reads the claims, then the stock, into stock rows with the horizontal distance from the start", async () => {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Position } from "../runtime-client.ts";
-import { ChestBoard } from "./chest-board.ts";
+import { ChestBoard, leftToTake } from "./chest-board.ts";
 
 const REQUEST_MINUTES = 2;
 const MINUTE_MS = 60_000;
@@ -108,14 +108,20 @@ test("asks of two askers to one owner are kept apart", () => {
   assert.equal(chestBoard.state("Ayla", "Finn", t0 + 1), "waiting");
 });
 
-test("a report is kept for its owner, oldest first, and no other owner sees it", () => {
+/** What Theo saw in the chest at `door`, at `observedAt`. */
+const seen = (observedAt: string) => ({
+  by: "Theo", dimension: "overworld", position: door, blockName: "chest", slotCount: 27, contents: [{ slot: 0, item: "bread", count: 2 }], observedAt,
+});
+
+test("a report is kept for its owner, oldest first, and no other owner sees it; the take empties it", () => {
   const chestBoard = board();
-  const first = { by: "Theo", dimension: "minecraft:overworld", position: door, observedAt: t0 };
-  const second = { ...first, observedAt: t0 + 5 };
+  const first = seen("2026-12-25T10:00:00.000Z");
+  const second = seen("2026-12-25T10:00:05.000Z");
   chestBoard.report("Ayla", first);
   chestBoard.report("Ayla", second);
-  assert.deepEqual(chestBoard.reportsOf("Ayla"), [first, second]);
-  assert.deepEqual(chestBoard.reportsOf("Finn"), []);
+  assert.deepEqual(chestBoard.takeReports("Finn"), []);
+  assert.deepEqual(chestBoard.takeReports("AYLA"), [first, second]);
+  assert.deepEqual(chestBoard.takeReports("Ayla"), [], "each is handed once");
 });
 
 const GRANT_MS = 10 * MINUTE_MS;
@@ -211,4 +217,52 @@ test("an asker who leaves the brain has its asks and loans dropped, the others' 
   assert.deepEqual(chestBoard.asksBy("Theo"), []);
   assert.deepEqual(chestBoard.loansTo("Theo"), []);
   assert.equal(chestBoard.state("Ayla", "Finn", t0 + 2), "waiting");
+});
+
+test("a loan counts what its takes gave: what is left goes down to nothing, and the loan's first gain is handed to its asker once", () => {
+  const chestBoard = lentBoard();
+  const loan = chestBoard.loansTo("Theo")[0]!;
+  assert.deepEqual(leftToTake(loan), bread);
+  chestBoard.took(loan, []);
+  chestBoard.took(loan, [{ item: "bread", count: 0 }]);
+  assert.deepEqual(chestBoard.takeHelped("Theo"), [], "a take that gave nothing helped with nothing");
+  chestBoard.took(loan, [{ item: "bread", count: 2 }]);
+  assert.deepEqual(leftToTake(loan), [{ item: "bread", count: 1 }]);
+  chestBoard.took(loan, [{ item: "bread", count: 1 }]);
+  assert.deepEqual(leftToTake(loan), []);
+  assert.deepEqual(chestBoard.takeHelped("Ayla"), [], "Ayla asked for nothing");
+  assert.deepEqual(chestBoard.takeHelped("THEO"), [loan.ask], "once over the two takes");
+  assert.deepEqual(chestBoard.takeHelped("Theo"), [], "each is handed once");
+  chestBoard.took(loan, [{ item: "bread", count: 1 }]);
+  assert.deepEqual(leftToTake(loan), [], "more than asked leaves nothing, never less than nothing");
+  assert.deepEqual(chestBoard.takeHelped("Theo"), []);
+});
+
+test("a take of a loan that was stopped, ended or replaced meanwhile still hands its asker the help, once each", () => {
+  const chestBoard = lentBoard();
+  const first = chestBoard.loansTo("Theo")[0]!;
+  chestBoard.stop("Ayla", "Theo");
+  chestBoard.took(first, [{ item: "bread", count: 1 }]);
+  chestBoard.endLoan(first);
+  askOf(chestBoard, "Ayla", "Theo", t0 + 5);
+  chestBoard.answer("Ayla", "Theo", { lend: "yes", places: [lentChest] }, t0 + 6);
+  const second = chestBoard.loansTo("Theo")[0]!;
+  assert.deepEqual(leftToTake(second), bread, "a new yes starts from the asked counts");
+  chestBoard.took(second, [{ item: "bread", count: 3 }]);
+  assert.deepEqual(chestBoard.takeHelped("Theo"), [first.ask, second.ask]);
+});
+
+test("a bot that leaves the brain takes the reports kept for it and the help queued for it with it", () => {
+  const owner = lentBoard();
+  owner.report("Ayla", seen("2026-12-25T10:00:00.000Z"));
+  owner.took(owner.loansTo("Theo")[0]!, [{ item: "bread", count: 1 }]);
+  owner.leave("Ayla");
+  assert.deepEqual(owner.takeReports("Ayla"), [], "the owner that left writes nothing");
+  assert.equal(owner.takeHelped("Theo").length, 1, "what it lent before leaving still counts");
+  const asker = lentBoard();
+  asker.report("Ayla", seen("2026-12-25T10:00:00.000Z"));
+  asker.took(asker.loansTo("Theo")[0]!, [{ item: "bread", count: 1 }]);
+  asker.leave("Theo");
+  assert.deepEqual(asker.takeHelped("Theo"), []);
+  assert.equal(asker.takeReports("Ayla").length, 1, "what the asker saw still reaches its owner");
 });

@@ -1091,3 +1091,49 @@ mockedTest("a look while a grant is still being written does not write it twice"
   await h.look();
   assert.equal(calls, 1);
 });
+
+// What a take does to the two bots (plan 2026-12-23-collab-s2a-chests Task 11b): the help is scored, a loan all taken ends.
+const HELPED = "request_helped Theo: lent you from their chest when you asked for 3 bread";
+const helped = (scores: readonly string[]) => scores.filter((line) => line.startsWith("request_helped"));
+
+mockedTest("the first take of a loan scores request_helped once over two takes, and a loan all taken ends at the next look with no revoke", async (timers) => {
+  const h = askerOf(timers, {}, "yes");
+  await h.look();
+  const loan = h.chestBoard.loansTo("Ayla")[0]!;
+  h.chestBoard.took(loan, [{ item: "bread", count: 2 }]);
+  await h.look();
+  assert.deepEqual(h.scored(), [HELPED]);
+  assert.equal(h.chestBoard.loansTo("Ayla").length, 1, "1 bread is left: the loan stays");
+  h.chestBoard.took(loan, [{ item: "bread", count: 1 }]);
+  await h.look();
+  await h.look();
+  assert.deepEqual(h.scored(), [HELPED]);
+  assert.deepEqual(h.chestBoard.loansTo("Ayla"), []);
+  assert.equal(h.chestBoard.ask("Theo", "Ayla"), undefined);
+  assert.deepEqual(h.runtime.chestAccesses, [GRANT], "the used-up grant rows are not revoked");
+});
+
+/** Each way a loan can be over before the asker's next look reads what was taken of it. */
+const OVER_BEFORE_THE_LOOK: readonly { readonly how: string; readonly end: (h: ReturnType<typeof askerOf>) => void }[] = [
+  { how: "expires", end: (h) => { h.time.at += 10 * MIN; } },
+  { how: "is stopped", end: (h) => { h.chestBoard.stop("Theo", "Ayla"); } },
+  {
+    how: "is replaced by a new yes",
+    end: (h) => {
+      h.chestBoard.post({ owner: "Theo", asker: "Ayla", items: THREE_BREAD, say: "Bread?", postedAt: h.time.at, dimension: "overworld" });
+      h.chestBoard.answer("Theo", "Ayla", { lend: "yes", places: [] }, h.time.at);
+    },
+  },
+];
+
+for (const { how, end } of OVER_BEFORE_THE_LOOK) {
+  mockedTest(`bread taken of a loan that ${how} before the next look is still scored request_helped, once`, async (timers) => {
+    const h = askerOf(timers, {}, "yes");
+    await h.look();
+    h.chestBoard.took(h.chestBoard.loansTo("Ayla")[0]!, [{ item: "bread", count: 2 }]);
+    end(h);
+    await h.look();
+    await h.look();
+    assert.deepEqual(helped(h.scored()), [HELPED]);
+  });
+}

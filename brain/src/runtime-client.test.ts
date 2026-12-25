@@ -274,6 +274,30 @@ test("chestAccess sends a grant or a revoke in the tool's own shape and reads it
   for (const { input } of [grant!, revoke!]) assert.doesNotThrow(() => parseChestAccessRequest(input), "the tool accepts what is sent");
 });
 
+test("chestAccess sends the owner's report of a chest in the tool's own shape, which the tool's parser accepts", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const client: ToolClient = {
+    callTool: async (input) => {
+      sent.push(input.arguments!);
+      return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded" } } } } };
+    }, close: async () => {},
+  };
+  const report = {
+    by: "Ayla", dimension: "overworld", position: { x: 10, y: 64, z: -3 }, blockName: "chest", slotCount: 27,
+    contents: [{ slot: 0, item: "bread", count: 71 }], observedAt: "2026-12-25T10:00:00.000Z",
+  };
+  assert.deepEqual(await runtimeOver(client).chestAccess({ operation: "report", ...report }), { status: "succeeded", error: null });
+  const { rationale: _rationale, response_format: _format, ...input } = sent[0]!;
+  assert.deepEqual(input, {
+    operation: "report", dimension: "overworld", x: 10, y: 64, z: -3, block_name: "chest", slot_count: 27,
+    contents: report.contents, by: "Ayla", observed_at: report.observedAt,
+  });
+  assert.deepEqual(parseChestAccessRequest(input), {
+    operation: "report", dimension: "overworld", x: 10, y: 64, z: -3, blockName: "chest", slotCount: 27,
+    contents: report.contents, by: "Ayla", observedAt: report.observedAt,
+  });
+});
+
 test("the brain's MCP client declares the chest-grants capability, so chest_access is served to it", async (t) => {
   const server = new Server({ name: "capability-server", version: "1" }, { capabilities: {} });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

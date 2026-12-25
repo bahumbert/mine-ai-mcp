@@ -1,4 +1,5 @@
 // SQL the brain asks of the bot's own data: the dimension condition, its own containers, and the explored-chunk map by dimension.
+import type { ContainerContent } from "../../src/bot-data/container-observations.ts";
 import { plotHalf } from "../../src/world/plots.ts";
 import { ZONE_KEEP_DISTANCE } from "./engine-settings.ts";
 import type { Position } from "./runtime-client.ts";
@@ -72,6 +73,25 @@ export function containerRow(row: readonly (string | number | null)[]): KnownCon
     totals.set(item, (totals.get(item) ?? 0) + count);
   }
   return { ...base, items: [...totals].map(([item, count]) => ({ item, count })) };
+}
+
+/**
+ * The statement reading what `botId` itself last saw in the chest at `at` of `dimension`, as one row `dimension, block
+ * name, slot count, contents JSON, time`; none when another bot saw it since or it was never opened. Null for a name or a
+ * dimension that could break the SQL literals.
+ */
+export function seenChestSql(botId: string, at: Position, dimension: string): string | null {
+  const here = sameDimensionSql("dimension", dimension);
+  if (!/^\w{1,16}$/u.test(botId) || here === null) return null;
+  return "SELECT dimension, block_name, slot_count, contents_json, observed_at FROM observed_containers " +
+    `WHERE ${here} AND block_x = ${Math.floor(at.x)} AND block_y = ${Math.floor(at.y)} AND block_z = ${Math.floor(at.z)} AND observed_by_bot_id = '${botId}'`;
+}
+
+/** One row of `seenChestSql`: the chest as it was seen; null for a row that is none. */
+export function seenChest(row: readonly (string | number | null)[]): { readonly dimension: string; readonly blockName: string; readonly slotCount: number; readonly contents: readonly ContainerContent[]; readonly observedAt: string } | null {
+  const [dimension, blockName, slotCount, contents, observedAt] = row;
+  if (typeof dimension !== "string" || typeof blockName !== "string" || typeof slotCount !== "number" || typeof contents !== "string" || typeof observedAt !== "string") return null;
+  return { dimension, blockName, slotCount, contents: JSON.parse(contents) as readonly ContainerContent[], observedAt };
 }
 
 /**

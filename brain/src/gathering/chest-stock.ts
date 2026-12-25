@@ -4,7 +4,7 @@ import { chestStockSql, grantRow, sameDimension, takeGrantSql } from "../bot-dat
 import { describeMaterials } from "../building/blueprint.ts";
 import { ownChests, plotBoxesIn, readChestFacts } from "../chest-facts.ts";
 import { placeText } from "#src/world/place-text.js";
-import type { ChestBoard, ChestPlace } from "../relations/chest-board.ts";
+import type { ChestBoard, ChestLoan, ChestPlace } from "../relations/chest-board.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { CHEST_STOCK_ROWS, MAX_CHEST_STOPS } from "./limits.ts";
@@ -26,9 +26,10 @@ export interface HeldStock {
  * The known chests of `dimension` holding any of `items` that are not another owner's (`readChestFacts`, spec D6), nearest first, one
  * entry per chest and item, at most {@link CHEST_STOCK_ROWS} usable ones: the stock is read in pages until that many, or the
  * end. `self` null: no owner is judged. A failed query, or an item or dimension that is no safe SQL literal, gives none:
- * fetching then gathers, as it did before chests were read.
+ * fetching then gathers, as it did before chests were read. `lentAt` are the chests loans lend ({@link chestKey}): when the
+ * claims cannot be read, those are not taken for this bot's own.
  */
-export async function chestsHolding(runtime: BotRuntime, self: string | null, items: readonly string[], near: Position, dimension: string): Promise<readonly HeldStock[]> {
+export async function chestsHolding(runtime: BotRuntime, self: string | null, items: readonly string[], near: Position, dimension: string, lentAt: ReadonlySet<string> = new Set()): Promise<readonly HeldStock[]> {
   if (chestStockSql(items, near, dimension, CHEST_STOCK_ROWS, 0) === null) return [];
   const query = (sql: string) => runtime.queryBotData(sql);
   const facts = self === null ? null : await readChestFacts(query, self, dimension);
@@ -38,7 +39,8 @@ export async function chestsHolding(runtime: BotRuntime, self: string | null, it
   for (let offset = 0; usable.length < CHEST_STOCK_ROWS; offset += CHEST_STOCK_ROWS) {
     const sql = chestStockSql(items, near, dimension, CHEST_STOCK_ROWS, offset);
     const rows: readonly (readonly (string | number | null)[])[] = sql === null ? [] : await query(sql).catch(() => []);
-    usable.push(...ownChests(rows.map((row) => stockRow(row, near)), facts, plots));
+    const mine = ownChests(rows.map((row) => stockRow(row, near)), facts, plots);
+    usable.push(...(facts === null ? mine.filter((row) => !lentAt.has(chestKey(row))) : mine));
     if (rows.length < CHEST_STOCK_ROWS) break;
   }
   return usable.slice(0, CHEST_STOCK_ROWS);
@@ -56,26 +58,33 @@ export const grantKey = (owner: string, item: string): string => `${owner.toLowe
 /** The key of the chest at a position: one chest is one stop, whatever it holds. */
 export const chestKey = (at: Position): string => `${at.x} ${at.y} ${at.z}`;
 
+/** The loans `self` can take from in `dimension` (not stopped), by their lender. */
+export function loansIn(board: ChestBoard, self: string, dimension: string): ReadonlyMap<string, ChestLoan> {
+  const open = board.loansTo(self).filter((loan) => !loan.stopped && sameDimension(loan.ask.dimension, dimension));
+  return new Map(open.map((loan) => [loan.ask.owner, loan]));
+}
+
+/** The chests the yes behind `loan` named. */
+const placesOf = (loan: ChestLoan): readonly ChestPlace[] => loan.ask.answer?.lend === "yes" ? loan.ask.answer.places : [];
+
+/** The keys ({@link chestKey}) of the chests `loans` lend. */
+export const lentChestKeys = (loans: ReadonlyMap<string, ChestLoan>): ReadonlySet<string> => new Set([...loans.values()].flatMap((loan) => placesOf(loan).map(chestKey)));
+
 /**
- * The chests the loans of `board` lend `self` (not stopped, of `dimension`) that hold any of `items`, as stock rows with their
- * lender as `owner`. A place's count of an item is capped at what the grant still allows (`grants`, read by {@link grantsLeft});
- * an item with no grant left is no row.
+ * The chests `loans` lend that hold any of `items`, as stock rows with their lender as `owner`. A place's count of an item is
+ * capped at what the grant still allows (`grants`, read by {@link grantsLeft}); an item with no grant left is no row.
  */
-export function lentStock(board: ChestBoard, self: string, items: readonly string[], near: Position, dimension: string, grants: ReadonlyMap<string, number>): HeldStock[] {
-  return board.loansTo(self).filter((loan) => !loan.stopped && sameDimension(loan.ask.dimension, dimension)).flatMap((loan) => {
-    const answer = loan.ask.answer;
-    const places: readonly ChestPlace[] = answer?.lend === "yes" ? answer.places : [];
-    return places.flatMap((place) => place.items.filter(({ item }) => items.includes(item)).flatMap(({ item, count }) => {
-      const kept = Math.min(count, grants.get(grantKey(loan.ask.owner, item)) ?? 0);
-      const distance = Math.hypot(place.x - near.x, place.z - near.z);
-      return kept > 0 ? [{ x: place.x, y: place.y, z: place.z, blockName: place.blockName, item, count: kept, distance, owner: loan.ask.owner }] : [];
-    }));
-  });
+export function lentStock(loans: ReadonlyMap<string, ChestLoan>, items: readonly string[], near: Position, grants: ReadonlyMap<string, number>): HeldStock[] {
+  return [...loans].flatMap(([owner, loan]) => placesOf(loan).flatMap((place) => place.items.filter(({ item }) => items.includes(item)).flatMap(({ item, count }) => {
+    const kept = Math.min(count, grants.get(grantKey(owner, item)) ?? 0);
+    const distance = Math.hypot(place.x - near.x, place.z - near.z);
+    return kept > 0 ? [{ x: place.x, y: place.y, z: place.z, blockName: place.blockName, item, count: kept, distance, owner }] : [];
+  })));
 }
 
 /**
- * What the grant rows of `self` still allow each owner's item, keyed by {@link grantKey}, for the owners asked. A row that ended or is
- * used up allows nothing; an owner whose read fails has no key, so its chests are no stop.
+ * What the grant rows of `self` still allow each owner's item (one row per item), keyed by {@link grantKey}, for the owners
+ * asked. A row that ended or is used up allows nothing; an owner whose read fails has no key, so its chests are no stop.
  */
 export async function grantsLeft(runtime: BotRuntime, self: string, owners: readonly string[], wallNow: () => number = Date.now): Promise<Map<string, number>> {
   const left = new Map<string, number>();
@@ -84,7 +93,7 @@ export async function grantsLeft(runtime: BotRuntime, self: string, owners: read
     const rows = sql === null ? [] : await runtime.queryBotData(sql).then((read) => read.map((row) => grantRow(row)), () => []);
     for (const row of rows) {
       if (row === null || row.remaining <= 0 || Date.parse(row.expiresAt) <= wallNow()) continue;
-      left.set(grantKey(owner, row.item), (left.get(grantKey(owner, row.item)) ?? 0) + row.remaining);
+      left.set(grantKey(owner, row.item), row.remaining);
     }
   }
   return left;
@@ -100,65 +109,68 @@ export interface ChestStop {
   readonly owner?: string;
 }
 
-export interface ChestPlan {
-  readonly stops: readonly ChestStop[];
-  /** For each item still short after the stops, the nearest chest beyond the range that holds it (what that chest held). */
-  readonly farther: readonly HeldStock[];
-}
-
-/** What a row may still give: the grant left for its lender's item when the chest is lent, any count for the bot's own chest. */
-const capOf = (row: HeldStock, grants: ReadonlyMap<string, number>): number => row.owner === undefined ? Infinity : (grants.get(grantKey(row.owner, row.item)) ?? 0);
-
-/**
- * Which chests to walk to for `needs`: those within `range` (horizontally), nearest first, each taking `min(still needed,
- * held)` of every item it holds that is still needed; at most `maxStops`, and none once every need is met. A lent chest's row
- * is taken only up to its grant (`grantsLeft`, the rows of one owner and item capped together); a row with no grant is no stop.
- * `farther` names, per item left short, the nearest chest past the range that its grant (what is left after the stops) still
- * allows, with the count that allows.
- */
-export function planChestStops(needs: readonly { readonly item: string; readonly count: number }[], stock: readonly HeldStock[], range: number, maxStops: number, allowed: ReadonlyMap<string, number> = new Map()): ChestPlan {
-  const left = new Map<string, number>();
-  for (const { item, count } of needs) if (count > 0) left.set(item, (left.get(item) ?? 0) + count);
-  const grants = new Map(allowed);
-  const chests = new Map<string, HeldStock[]>();
-  for (const row of [...stock].sort((a, b) => a.distance - b.distance).filter((entry) => entry.distance <= range)) {
-    const key = chestKey(row);
-    chests.set(key, [...(chests.get(key) ?? []), row]);
-  }
-  const stops: ChestStop[] = [];
-  for (const rows of chests.values()) {
-    if (stops.length >= maxStops || [...left.values()].every((count) => count <= 0)) break;
-    const takes: { item: string; count: number }[] = [];
-    for (const row of rows) {
-      const cap = capOf(row, grants);
-      const count = Math.min(left.get(row.item) ?? 0, row.count, cap);
-      if (count <= 0) continue;
-      takes.push({ item: row.item, count });
-      left.set(row.item, (left.get(row.item) ?? 0) - count);
-      if (row.owner !== undefined) grants.set(grantKey(row.owner, row.item), cap - count);
-    }
-    if (takes.length === 0) continue;
-    const [first] = rows;
-    stops.push({ x: first!.x, y: first!.y, z: first!.z, blockName: first!.blockName, takes, ...(first!.owner !== undefined && { owner: first!.owner }) });
-  }
-  const farther = [...left].filter(([, count]) => count > 0).flatMap(([item]) => {
-    const reachable = stock.filter((row) => row.item === item && row.distance > range).sort((a, b) => a.distance - b.distance).flatMap((row) => {
-      const count = Math.min(row.count, capOf(row, grants));
-      return count > 0 ? [{ ...row, count }] : [];
-    });
-    return reachable.slice(0, 1);
-  });
-  return { stops, farther };
-}
-
 /** One item a fetch still needs: `count` more of it. */
 interface Need {
   readonly item: string;
   readonly count: number;
 }
 
+/** What is still needed, per item (an item asked twice is one need of the sum), the met ones left out. */
+function neededOf(needs: readonly Need[]): Map<string, number> {
+  const left = new Map<string, number>();
+  for (const { item, count } of needs) if (count > 0) left.set(item, (left.get(item) ?? 0) + count);
+  return left;
+}
+
+/** What a row may still give: the grant left for its lender's item when the chest is lent, any count for the bot's own chest. */
+const capOf = (row: HeldStock, grants: ReadonlyMap<string, number>): number => row.owner === undefined ? Infinity : (grants.get(grantKey(row.owner, row.item)) ?? 0);
+
+/**
+ * The chest to walk to next for `needs`: the nearest within `range` (horizontally) with something to give, taking `min(still
+ * needed, held)` of every item it holds that is still needed. A lent chest's row is taken only up to its grant
+ * (`grantsLeft`, the grants as they are now); a row with no grant is no stop.
+ */
+export function nextChestStop(needs: readonly Need[], stock: readonly HeldStock[], range: number, grants: ReadonlyMap<string, number> = new Map()): ChestStop | undefined {
+  const left = neededOf(needs);
+  const chests = new Map<string, HeldStock[]>();
+  for (const row of [...stock].sort((a, b) => a.distance - b.distance).filter((entry) => entry.distance <= range)) {
+    const key = chestKey(row);
+    chests.set(key, [...(chests.get(key) ?? []), row]);
+  }
+  for (const rows of chests.values()) {
+    const takes = rows.flatMap((row) => {
+      const count = Math.min(left.get(row.item) ?? 0, row.count, capOf(row, grants));
+      return count > 0 ? [{ item: row.item, count }] : [];
+    });
+    const { x, y, z, blockName, owner } = rows[0]!;
+    if (takes.length > 0) return { x, y, z, blockName, takes, ...(owner !== undefined && { owner }) };
+  }
+  return undefined;
+}
+
+/**
+ * For each item still needed, the nearest chest past `range` that holds it and that its grant still allows, with the count
+ * that allows.
+ */
+export function fartherChests(needs: readonly Need[], stock: readonly HeldStock[], range: number, grants: ReadonlyMap<string, number> = new Map()): readonly HeldStock[] {
+  return [...neededOf(needs).keys()].flatMap((item) => {
+    const beyond = stock.filter((row) => row.item === item && row.distance > range).sort((a, b) => a.distance - b.distance).flatMap((row) => {
+      const count = Math.min(row.count, capOf(row, grants));
+      return count > 0 ? [{ ...row, count }] : [];
+    });
+    return beyond.slice(0, 1);
+  });
+}
+
 /** The next chest to walk to for what is still `short`, the chests already walked to (`visited`) left out; none when nothing is left to take. */
-export type NextStop = (short: readonly Need[], visited: ReadonlySet<string>) => Promise<readonly ChestStop[]>;
+export type NextStop = (short: readonly Need[], visited: ReadonlySet<string>) => Promise<ChestStop | undefined>;
+
+/** What one stop gave (what the inventory gained there) and the withdraw's error. */
+export interface StopTaking {
+  readonly stop: ChestStop;
+  readonly gave: readonly Need[];
+  readonly error: string | null;
+}
 
 /** What the stops gave: one `took ...` clause per chest that gave something, whether the step was stopped meanwhile, and how many stops were made. */
 export interface ChestTaking {
@@ -177,9 +189,10 @@ const KEPT_CODES = /\[CONTAINER_OVER_GRANT\]|\[CONTAINER_WINDOW_CLOSED\]/u;
  * too). The no-gain watch is told where the leg heads (a long walk gains no item). A refusal the runtime gave (another's chest, a
  * chest that holds none now) is said in its clause, so the detail shows it; a partial that moved items keeps its took clause and
  * names the runtime's error after it (the chest's own words, not a verdict on the stop). What a chest gave is read from the inventory
- * after against before, so a `partial` that moved items counts. An abort stops before the next stop.
+ * after against before, so a `partial` that moved items counts. Each stop made is handed to `took` as it ends, so what it gave
+ * is kept though a later stop throws. An abort stops before the next stop.
  */
-export async function takeFromChests(context: SkillContext, asked: readonly Need[], next: NextStop): Promise<ChestTaking> {
+export async function takeFromChests(context: SkillContext, asked: readonly Need[], next: NextStop, took: (taking: StopTaking) => Promise<void>): Promise<ChestTaking> {
   const clauses: string[] = [];
   const visited = new Set<string>();
   const gained = new Map<string, number>();
@@ -189,7 +202,7 @@ export async function takeFromChests(context: SkillContext, asked: readonly Need
   let made = 0;
   while (made < MAX_CHEST_STOPS) {
     const short = [...totals].map(([item, count]) => ({ item, count: count - (gained.get(item) ?? 0) })).filter(({ count }) => count > 0);
-    const [stop] = short.length === 0 ? [] : await next(short, visited);
+    const stop = short.length === 0 ? undefined : await next(short, visited);
     if (stop === undefined) break;
     visited.add(chestKey(stop));
     made += 1;
@@ -205,6 +218,7 @@ export async function takeFromChests(context: SkillContext, asked: readonly Need
     const after = (await context.runtime.status()).inventory;
     const gave = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
     for (const { item, count } of gave) gained.set(item, (gained.get(item) ?? 0) + count);
+    await took({ stop, gave, error: outcome.error });
     const lent = stop.owner === undefined ? "" : ` lent by "${stop.owner}"`;
     if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${placeText(stop)}${lent}`);
     const refused = outcome.error !== null && (outcome.status === "failed" || outcome.status === "refused" || (outcome.status === "partial" && KEPT_CODES.test(outcome.error)));

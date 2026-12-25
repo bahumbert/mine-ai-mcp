@@ -1,6 +1,7 @@
 // Getting items like a player (get_items): the known chests first, then the gathering engine, then the walk back to where it started.
 import { describeMaterials } from "../building/blueprint.ts";
-import { chestKey, chestNote, chestsHolding, grantsLeft, lentStock, planChestStops, takeFromChests, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
+import { chestKey, chestNote, chestsHolding, fartherChests, grantsLeft, lentChestKeys, lentStock, loansIn, nextChestStop, takeFromChests, type HeldStock, type NextStop } from "../gathering/chest-stock.ts";
+import { recordLentTake } from "../gathering/lent-takes.ts";
 import { gatherMaterials, units, withMaterialsKept } from "../gathering/gather-materials.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FOOD, foodSources, type FoodSource } from "../gathering/food-source.ts";
@@ -8,6 +9,7 @@ import { CHEST_FETCH_RANGE, FOOD_SOURCE_TRIES } from "../gathering/limits.ts";
 import { carried, type Stacks } from "../gathering/stacks.ts";
 import { isWetSite } from "../gathering/stations.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { ChestLoan } from "../relations/chest-board.ts";
 import type { BotSnapshot, ItemCount, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { mergedKeep, NO_KEEP, walkKeepInput, walkRelaxing, type WalkKeep } from "../walk-keep.ts";
@@ -62,34 +64,30 @@ export async function getItems(context: SkillContext, items: Asked, options: Get
 async function fetchItems(context: SkillContext, items: Asked, options: FetchOptions): Promise<SkillResult> {
   const before = await context.runtime.status();
   const self = context.self ?? null;
-  const own = options.fromChests === true ? await chestsHolding(context.runtime, self, items.map(({ item }) => item), before.position, before.dimension) : [];
-  const lent = options.fromChests === true && self !== null ? await lentChests(context, self, items, before) : [];
+  const names = items.map(({ item }) => item);
+  const board = context.chestBoard;
+  const loans = options.fromChests === true && self !== null && board !== undefined ? loansIn(board, self, before.dimension) : new Map<string, ChestLoan>();
+  const own = options.fromChests === true ? await chestsHolding(context.runtime, self, names, before.position, before.dimension, lentChestKeys(loans)) : [];
+  // The chests the loans lend, each count capped at what the grant rows still allow (spec D1, D6).
+  const lent = self === null || loans.size === 0 ? [] : lentStock(loans, names, before.position, await grantsLeft(context.runtime, self, [...loans.keys()]));
   const stock = [...own, ...lent.filter((row) => !own.some((mine) => chestKey(mine) === chestKey(row) && mine.item === row.item))];
   const lenders = [...new Set(lent.flatMap((row) => row.owner === undefined ? [] : [row.owner]))];
   // The grants read now: each stop and the note are planned from what the grant rows allow at that moment.
   const grantsNow = async (): Promise<Map<string, number>> => self === null || lenders.length === 0 ? new Map<string, number>() : grantsLeft(context.runtime, self, lenders);
   // One stop per call, planned from what is still short and the grants left now: a chest that gave less than its stock said leaves the rest to the next (takeFromChests asks again).
-  const nextStop: NextStop = async (short, visited) => planChestStops(short, stock.filter((row) => !visited.has(chestKey(row))), CHEST_FETCH_RANGE, 1, await grantsNow()).stops;
-  const chests: Chests = { stock, nextStop, grantsNow };
+  const nextStop: NextStop = async (short, visited) => nextChestStop(short, stock.filter((row) => !visited.has(chestKey(row))), CHEST_FETCH_RANGE, await grantsNow());
+  const chests: Chests = { stock, loans, nextStop, grantsNow };
   const fetch = () => fetchAndReturn(context, before, items, options, chests);
   // What the chests give is not scaffolding either, on the way there and back (the gather keeps its own items likewise).
-  return (await nextStop(items, new Set())).length === 0 ? fetch() : withMaterialsKept(context.runtime, items.map(({ item }) => item), fetch);
+  return (await nextStop(items, new Set())) === undefined ? fetch() : withMaterialsKept(context.runtime, names, fetch);
 }
 
-/** The chests a fetch may stop at: the stock read, the stop each step plans, and the grants read now (for the note of what is left). */
+/** The chests a fetch may stop at: the stock read, the loans behind its lent chests, the stop each step plans, and the grants read now (for the note of what is left). */
 interface Chests {
   readonly stock: readonly HeldStock[];
+  readonly loans: ReadonlyMap<string, ChestLoan>;
   readonly nextStop: NextStop;
   readonly grantsNow: () => Promise<Map<string, number>>;
-}
-
-/** The chests that loans lend `self` and that hold an item asked for, each count capped at what the grant rows still allow (spec D1, D6). */
-async function lentChests(context: SkillContext, self: string, items: Asked, before: BotSnapshot): Promise<readonly HeldStock[]> {
-  const board = context.chestBoard;
-  if (board === undefined) return [];
-  const owners = [...new Set(board.loansTo(self).filter((loan) => !loan.stopped).map((loan) => loan.ask.owner))];
-  const grants = owners.length === 0 ? new Map<string, number>() : await grantsLeft(context.runtime, self, owners);
-  return lentStock(board, self, items.map(({ item }) => item), before.position, before.dimension, grants);
 }
 
 async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items: Asked, options: FetchOptions, chests: Chests): Promise<SkillResult> {
@@ -98,7 +96,8 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const targets = items.map(({ item, count }) => ({ item, count: carried(inventory, item) + count }));
   // What it carried stays carried: crafting the new items must not quietly use up the others (the planks for the walls).
   const keep = [...new Set(inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(inventory, item) }));
-  const taking = await takeFromChests(context, items, chests.nextStop);
+  // What a stop took of a loan counts as it ends, and its lender hears of its chest: a stopped or thrown step too.
+  const taking = await takeFromChests(context, items, chests.nextStop, (stop) => recordLentTake(context, chests.loans, stop));
   if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);
   const note = chestNote(await chestsLeftBehind(context, chests, targets));
@@ -164,7 +163,7 @@ async function chestsLeftBehind(context: SkillContext, { stock, grantsNow }: Che
   if (stock.length === 0) return [];
   const { inventory } = await context.runtime.status();
   const short = targets.map(({ item, count }) => ({ item, count: count - carried(inventory, item) }));
-  return planChestStops(short, stock, CHEST_FETCH_RANGE, 0, await grantsNow()).farther;
+  return fartherChests(short, stock, CHEST_FETCH_RANGE, await grantsNow());
 }
 
 /**

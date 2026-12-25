@@ -1,14 +1,15 @@
-// The chest board's asks as one bot handles them (spec 2026-12-23-collab-s2a-chests D3-D5, D8): as owner, what its chat
-// call is told and the answer its reply gives; as asker, the grant, the revoke and the score an answer brings.
+// The chest board's asks as one bot handles them (spec 2026-12-23-collab-s2a-chests D3-D5, D7, D8): as owner, what its chat
+// call is told, the answer its reply gives and the reports of its chests it writes; as asker, the grant, the revoke and
+// the scores an answer and a take bring.
 import { grantRow, takeGrantSql } from "../bot-data-sql.ts";
 import type { ChatDecision, ChatInput } from "../mind.ts";
 import type { ChestAccess } from "../runtime-side-calls.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 import { bodyAway } from "../runtime-errors.ts";
-import type { ChestAsk, ChestBoard, ChestLoan, ChestPlace } from "./chest-board.ts";
+import { leftToTake, type ChestAsk, type ChestBoard, type ChestLoan, type ChestPlace, type ChestReport } from "./chest-board.ts";
 import type { ItemCount } from "./types.ts";
 
-/** A grant or a revoke the body cannot take is tried again this long after. */
+/** A grant, a revoke or a report the body cannot take is tried again this long after. */
 const RETRY_MS = 5_000;
 
 /**
@@ -31,7 +32,7 @@ export interface ChestAsksDeps {
   readonly wallNow?: () => number;
   readonly isOnline: (name: string) => boolean;
   /** Scores one event on this bot's record of `partner`. */
-  readonly score: (partner: string, kind: "request_refused" | "request_ignored", why: string) => Promise<void>;
+  readonly score: (partner: string, kind: "request_helped" | "request_refused" | "request_ignored", why: string) => Promise<void>;
   readonly log: (line: string) => void;
 }
 
@@ -48,6 +49,18 @@ interface CountedAsk {
 }
 
 const itemsText = (items: readonly ItemCount[]): string => items.map((entry) => `${entry.count} ${entry.item}`).join(" and ");
+
+/** What a loan writes: its grant or its revoke. */
+type LoanAccess = Exclude<ChestAccess, { readonly operation: "report" }>;
+
+/** A report not yet taken by the runtime, and when to try it again (0: not tried). */
+interface UnsentReport {
+  readonly report: ChestReport;
+  readonly retryAt: number;
+}
+
+/** One chest's key: a report of it seen later replaces an unsent one. */
+const reportKey = ({ dimension, position }: ChestReport): string => `${dimension} ${position.x} ${position.y} ${position.z}`;
 
 /**
  * A reply with `lend` is an answer about chests, not an order (spec D4): its trade and the request it would take as an
@@ -72,6 +85,8 @@ export class ChestAsks {
   private readonly shownPlaces = new WeakMap<ChestAsk, readonly ChestPlace[]>();
   private readonly written = new WeakSet<ChestLoan>();
   private readonly retryAt = new WeakMap<ChestLoan, number>();
+  /** As owner: the reports of my chests the runtime has neither taken nor refused, by chest. */
+  private readonly unsent = new Map<string, UnsentReport>();
 
   constructor(private readonly deps: ChestAsksDeps) {}
 
@@ -80,16 +95,17 @@ export class ChestAsks {
     return this.deps.board.pending(this.deps.self, speaker, this.deps.now()) !== undefined;
   }
 
-  /** As owner: the pending ask of `speaker` with what my chests hold of it, and the grant of mine that is open for them. */
+  /** As owner: the pending ask of `speaker` with what my chests hold of it, and what is left of the grant of mine that is open for them. */
   async shown(speaker: string, snapshot: BotSnapshot): Promise<ShownChest> {
     const { board, self, now, grantMinutes } = this.deps;
     const ask = board.pending(self, speaker, now());
     const loan = board.loan(self, speaker, now(), grantMinutes * 60_000);
     const read = ask === undefined ? undefined : await this.asked(ask, snapshot.position);
     if (ask !== undefined && read !== undefined) this.shownPlaces.set(ask, read.places);
-    if (read === undefined && loan === undefined) return {};
+    const lent = loan === undefined ? [] : leftToTake(loan);
+    if (read === undefined && lent.length === 0) return {};
     return {
-      facts: { ...(read !== undefined && { asked: read.asked }), ...(loan !== undefined && { lentOpen: { list: loan.ask.items } }) },
+      facts: { ...(read !== undefined && { asked: read.asked }), ...(lent.length > 0 && { lentOpen: { list: lent } }) },
       ...(read !== undefined && { ask }),
     };
   }
@@ -113,16 +129,49 @@ export class ChestAsks {
     log(`answered ${speaker}'s chest ask: ${lend}${none}`);
   }
 
-  /** As asker: scores a no or a silence once, and writes or revokes the grants of the owners' answers. One run at a time. */
+  /**
+   * As asker: scores a first take, a no or a silence once, and writes or revokes the grants of the owners' answers. As
+   * owner: writes the reports of its chests. One run at a time.
+   */
   async settle(): Promise<void> {
     if (this.settling) return;
     this.settling = true;
     try {
+      // Before any end check: a loan taken from and then over is still a help.
+      for (const ask of this.deps.board.takeHelped(this.deps.self)) await this.deps.score(ask.owner, "request_helped", `lent you from their chest when you asked for ${itemsText(ask.items)}`);
       for (const ask of this.deps.board.asksBy(this.deps.self)) await this.settleAsk(ask);
       for (const loan of this.deps.board.loansTo(this.deps.self)) await this.settleLoan(loan);
+      await this.sendReports();
     } finally {
       this.settling = false;
     }
+  }
+
+  /** As owner: the reports of my chests, each kept until the runtime has taken it or refused it (logged once, then dropped). */
+  private async sendReports(): Promise<void> {
+    const { board, self, now, runtime, log } = this.deps;
+    for (const report of board.takeReports(self)) this.keep(report);
+    for (const [chest, { report, retryAt }] of this.unsent) {
+      const at = now();
+      if (at < retryAt) continue;
+      const what = `${report.by}'s report of my chest at ${chest}`;
+      try {
+        const { status, error } = await runtime.chestAccess({ operation: "report", ...report });
+        if (status !== "succeeded") log(`${what} ${status}: ${error ?? "no reason given"}`);
+        this.unsent.delete(chest);
+      } catch (error) {
+        if (retryAt === 0) log(`could not note ${what}, will try again: ${String(error)}`);
+        this.unsent.set(chest, { report, retryAt: at + RETRY_MS });
+      }
+    }
+  }
+
+  /** Holds `report` until it is sent, unless one of its chest seen later is held: askers hand theirs over after their walk. */
+  private keep(report: ChestReport): void {
+    const chest = reportKey(report);
+    const held = this.unsent.get(chest);
+    if (held !== undefined && held.report.observedAt > report.observedAt) return;
+    this.unsent.set(chest, { report, retryAt: held?.retryAt ?? 0 });
   }
 
   /**
@@ -147,17 +196,17 @@ export class ChestAsks {
     return this.deps.score(ask.owner, "request_ignored", `did not answer when you asked for ${what} from their chest`);
   }
 
-  /** Writes the grant of an owner's yes, or revokes it after the owner's stop; an ended grant leaves the board. */
+  /** Writes the grant of an owner's yes, or revokes it after the owner's stop; a grant ended or all taken leaves the board. */
   private async settleLoan(loan: ChestLoan): Promise<void> {
     const { board, now, grantMinutes } = this.deps;
     const at = now();
     const left = loan.lentAt + grantMinutes * 60_000 - at;
-    if (left <= 0) return board.endLoan(loan);
+    if (left <= 0 || (!loan.stopped && leftToTake(loan).length === 0)) return board.endLoan(loan);
     if (!loan.stopped && this.written.has(loan)) return;
     if (at < (this.retryAt.get(loan) ?? 0)) return;
     const { owner, items } = loan.ask;
     // The grant ends with the loan, so one written late gets only what is left of it (whole minutes, as the tool takes).
-    const access: ChestAccess = loan.stopped ? { operation: "revoke", owner } : { operation: "grant", owner, items, minutes: Math.ceil(left / 60_000) };
+    const access: LoanAccess = loan.stopped ? { operation: "revoke", owner } : { operation: "grant", owner, items, minutes: Math.ceil(left / 60_000) };
     if (!(await this.send(access, loan, at))) return;
     if (access.operation === "revoke") return board.endLoan(loan);
     this.written.add(loan);
@@ -169,7 +218,7 @@ export class ChestAsks {
    * Sends one grant or revoke; false when the body could not take it, to be tried again (logged once a loan). A grant
    * whose earlier try threw may be written already, so its rows are read first. A refusal is logged and final.
    */
-  private async send(access: ChestAccess, loan: ChestLoan, at: number): Promise<boolean> {
+  private async send(access: LoanAccess, loan: ChestLoan, at: number): Promise<boolean> {
     try {
       if (access.operation === "grant" && this.retryAt.has(loan) && (await this.alreadyWritten(loan))) {
         this.deps.log(`the chest grant for ${access.owner} is already written: not sent again`);
