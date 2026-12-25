@@ -128,7 +128,10 @@ test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the
     { skill: "get_items", items: [{ item: "stick", count: 1 }] },
     { skill: "fight_player", player: "Tom" },
     { skill: "call_off_fight", player: "Tom" },
+    { skill: "ask_help", items: [{ item: "spruce_log", count: 64 }], say: "Logs?" },
   ];
+  // Asking is no work of its own: the fetch is the helper's, and the asker's time is not counted for any activity.
+  assert.deepEqual([SKILL_ACTIVITIES.ask_help, activityOf({ skill: "ask_help", cancel: true }, [], facts)], [[], null]);
   for (const step of steps) {
     const activity = activityOf(step, [], facts);
     assert.ok(activity === null || SKILL_ACTIVITIES[step.skill].includes(activity), `${step.skill} → ${activity}`);

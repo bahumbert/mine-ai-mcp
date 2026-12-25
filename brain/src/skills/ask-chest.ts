@@ -1,6 +1,7 @@
 // ask_chest: one bot of this brain asks another for items out of its chest. The asker posts the ask on the chest board,
 // whispers the owner and does not wait: the owner answers through its own chat, and the asker reads the answer later
 // (spec 2026-12-23-collab-s2a-chests D3-D6).
+import { describeItemList } from "../actions.ts";
 import { readChestFacts } from "../chest-facts.ts";
 import type { ItemCount } from "../relations/types.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -17,10 +18,8 @@ export interface AskChestStep {
 /** The most of one item a grant holds (the `chest_access` tool's own limit). */
 const MAX_ITEM_COUNT = 64;
 
-const itemsText = (items: readonly ItemCount[]): string => items.map((entry) => `${entry.count} ${entry.item}`).join(" and ");
-
-/** One row for each item asked for, a repeated item's counts added up to {@link MAX_ITEM_COUNT}: a grant names an item once. */
-function onceEach(items: readonly ItemCount[]): ItemCount[] {
+/** One row for each item asked for, a repeated item's counts added up to {@link MAX_ITEM_COUNT}: a grant, and a need (`village/help.ts`), name an item once. */
+export function onceEach(items: readonly ItemCount[]): ItemCount[] {
   const totals = new Map<string, number>();
   for (const { item, count } of items) totals.set(item, Math.min(MAX_ITEM_COUNT, (totals.get(item) ?? 0) + count));
   return [...totals].map(([item, count]) => ({ item, count }));
@@ -60,5 +59,5 @@ export async function askChest(context: SkillContext, step: AskChestStep): Promi
     if (!sent) takeBack();
   }
   context.recordOwnWhisper?.(step.say, owner);
-  return { status: "done", detail: `asked "${owner}" to take ${itemsText(items)}: no answer yet` };
+  return { status: "done", detail: `asked "${owner}" to take ${describeItemList(items)}: no answer yet` };
 }

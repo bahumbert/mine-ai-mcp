@@ -243,6 +243,29 @@ test("a build step's facing is a side of the compass: a valid one parses, anothe
   assert.equal(describeStepError(raw, parsed.error!), '✖ Invalid option: expected one of "north"|"south"|"east"|"west"\n  → at facing');
 });
 
+test("ask_help's schema takes 1 or 2 items of 1 to 64 and a whisper of 1 to 100 characters, or cancel alone", () => {
+  const accepts = (step: Record<string, unknown>): boolean => stepSchema.safeParse({ skill: "ask_help", ...step }).success;
+  const log = { item: "spruce_log", count: 64 };
+  assert.equal(accepts({ items: [log], say: "x" }), true);
+  assert.equal(accepts({ items: [log, { item: "oak_log", count: 1 }], say: "x".repeat(100) }), true);
+  assert.equal(accepts({ cancel: true }), true);
+  for (const bad of [
+    { items: [], say: "x" }, { items: [log, log, log], say: "x" }, { items: [{ ...log, count: 0 }], say: "x" }, { items: [{ ...log, count: 65 }], say: "x" },
+    { items: [log], say: "" }, { items: [log], say: "x".repeat(101) }, { items: [log] }, { say: "x" }, {}, { cancel: false },
+    { cancel: true, say: "x" }, { cancel: true, items: [log] }, { items: [log], say: "x", player: "Theo" },
+  ]) assert.equal(accepts(bad), false, JSON.stringify(bad));
+});
+
+test("ask_help is described by what it asks or stops, has no usage line, and a reworded or recounted ask is the same step", () => {
+  const ask = (say: string, count: number) => stepSchema.parse({ skill: "ask_help", items: [{ item: "spruce_log", count }, { item: "coal", count: 2 }], say });
+  const cancel = stepSchema.parse({ skill: "ask_help", cancel: true });
+  assert.equal(describeStep(ask("hi", 64)), "ask the village for 64 spruce_log and 2 coal");
+  assert.equal(describeStep(cancel), "stop asking the village for help");
+  assert.equal(skillUsage("ask_help", "europe"), "");
+  assert.equal(stepKey(ask("Could you?", 64)), stepKey(ask("Please?", 8)));
+  assert.notEqual(stepKey(ask("hi", 64)), stepKey(cancel));
+});
+
 // Cave choices on model-selected block fetching steps, with the other step arguments kept strict.
 test("recover_items accepts no arguments beyond the skill", () => {
   assert.deepEqual(stepSchema.parse({ skill: "recover_items" }), { skill: "recover_items" });

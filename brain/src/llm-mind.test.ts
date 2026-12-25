@@ -2119,6 +2119,26 @@ test("the chat and goal lists never name the pen skill: its line is the work tie
   assert.match(skillUsage("pen", styleOrDefault(persona.style).family), /^\{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"\}  build \(or mend and shut\) your pen touching your land/u);
 });
 
+test("no chat, goal or work system prompt names ask_help, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s2b-needs Task 4)", () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("ask_help"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "ask_help") };
+  for (const [name, prompt] of [["chat", (p: typeof persona) => chatSystemPrompt(p)], ["goal", (p: typeof persona) => goalSystemPrompt(p, [])], ["work", (p: typeof persona) => workSystemPrompt(p, true, true)]] as const) {
+    assert.doesNotMatch(prompt(persona), /ask_help|ask help/u, name);
+    assert.equal(prompt(persona), prompt(without), name);
+  }
+});
+
+test("the work reply takes an ask_help step though no line offers it, and a refused field naming it is told it is not offered", async () => {
+  const { action, mind } = scriptedMind();
+  const step = { skill: "ask_help", items: [{ item: "spruce_log", count: 64 }], say: "Could you fetch me logs?" };
+  action.reply({ step });
+  assert.deepEqual(await mind.next(workInput("build a house"), signal), { kind: "step", step, thought: "" });
+  action.reply({ step: { skill: "build", structure: "ask_help" } }, { step: { skill: "sleep" } });
+  await mind.next(workInput("build a house"), signal);
+  assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", /ask_help is a skill that is not offered now/u);
+});
+
 /** A model that answers its replies in order, each with the wait the model queue would have reported for it. */
 function timedModel(name: string, replies: { readonly text: string; readonly waitMs?: number }[]): ChatModel {
   const pending = [...replies];

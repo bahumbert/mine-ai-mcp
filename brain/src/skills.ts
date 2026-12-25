@@ -13,6 +13,7 @@ import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ChestBoard } from "./relations/chest-board.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import { askChest } from "./skills/ask-chest.ts";
+import { askHelp, type HelpHost } from "./village/help.ts";
 import type { AnimalUse, KnownFarm, KnownHerd, KnownPen } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
@@ -114,8 +115,12 @@ export interface SkillContext {
   readonly self?: string;
   /** The asks of the bots of this brain for items out of their chests (spec 2026-12-23-collab-s2a-chests D4); absent: no bot of the brain is asked. */
   readonly chestBoard?: ChestBoard;
-  /** A line a skill whispered itself (`ask_chest`, not through the agent's speech): it enters the chat history as its own, said to `to`. */
+  /** A line a skill whispered itself (`ask_chest`, `ask_help`, not through the agent's speech): it enters the chat history as its own, said to `to`. */
   readonly recordOwnWhisper?: (text: string, to: string) => void;
+  /** The village members and board `ask_help` asks through (`village/help.ts`); absent: nobody is asked. */
+  readonly help?: HelpHost;
+  /** True when the step runs for the bot's own goal, not an order, errand, hand-off or situation; `ask_help` runs only then. */
+  readonly ownObjective?: boolean;
   /**
    * Told what it starts doing now and why, at a skill's phase changes (see {@link GatherContext.progress}).
    * `true` (a body stopped a build) and `{ now: true }` (a fact that asks something of a player) are narrated at once
@@ -312,6 +317,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "collect_block": return await collectBlock(context, step, why);
       case "give_item": return await giveItem(context, step.player, step.item, step.count);
       case "ask_chest": return await askChest(context, step);
+      case "ask_help": return await askHelp(context, step);
       case "drop_item": return await dropItems(context, step, why);
       case "store_items": return await storeItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);

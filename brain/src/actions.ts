@@ -89,6 +89,11 @@ const PEN_FORMS: Record<"build" | "bring" | "cull" | "release", { required: read
 /** The build step's refusal when it gives both `own` and `for`: which half fits which order (live stage 1d: both retries kept the wrong one). */
 export const OWN_FOR_REFUSAL = `give "own":true when the house is yours (you were asked to build yourself one, or it is for your own goal), or "for":"<player>" when it is for a player who is not the one asking; never both`;
 
+/** The items a step asks another bot for: one or two kinds, each 1 to 64. */
+const askedItems = z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(64) })).min(1).max(2);
+/** The whisper that asks for them: the model's own words. */
+const askingWords = z.string().min(1).max(100);
+
 /**
  * The basic functions the models compose (ADR-008, ADR-011): one is chosen at a time, validated here and run in code
  * by `skills.ts`, so whatever anyone writes, the worst outcome is a sequence of these.
@@ -111,9 +116,12 @@ export const stepSchema = z.discriminatedUnion("skill", [
     skill: z.literal("ask_chest"),
     owner: playerName,
     op: z.literal("take"),
-    items: z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(64) })).min(1).max(2),
-    say: z.string().min(1).max(100),
+    items: askedItems,
+    say: askingWords,
   }),
+  // Asks the village members that like a work to fetch items of it, or stops asking (spec 2026-12-23-collab-s2b-needs D4): no usage line offers it.
+  z.strictObject({ skill: z.literal("ask_help"), items: askedItems.optional(), say: askingWords.optional(), cancel: z.literal(true).optional() })
+    .refine((step) => (step.cancel === undefined ? step.items !== undefined && step.say !== undefined : step.items === undefined && step.say === undefined), { message: `ask_help takes "items" and "say", or "cancel": true alone` }),
   // Several at once (live 2026-10-04: a full inventory took 20 steps of dropping one item each); one item still reads.
   z.strictObject({
     skill: z.literal("drop_item"),
@@ -298,7 +306,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "ask_chest", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "ask_chest", "ask_help", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "abandon_house", "list_houses", "set_home", "light_zone", "farm", "use_on", "pen", "breed", "wait", "fight_player", "call_off_fight",
 ] as const satisfies readonly SkillName[];
 
 /** The two fight skills of the default menu, named apart for the pvp-choices bench's arms. */
@@ -306,7 +314,7 @@ export const FIGHT_SKILL_NAMES = ["fight_player", "call_off_fight"] as const sat
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
 export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
-  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, ask_chest: { finishesInPlace: true }, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
+  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, ask_chest: { finishesInPlace: true }, ask_help: { finishesInPlace: true }, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, abandon_house: {}, list_houses: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {}, wait: {},
@@ -354,6 +362,8 @@ export function skillUsage(skill: SkillName, family: string, templates: Readonly
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
     case "ask_chest": return `{"skill":"ask_chest","owner":"<username>","op":"take","items":[{"item":"<item id>","count":<n>}],"say":"<whisper>"}  ask them for items from their chest`;
+    // No usage line: no prompt offers ask_help; the result that offers it gives its form (spec 2026-12-23-collab-s2b-needs D3).
+    case "ask_help": return "";
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry: into your own chest within ${CHEST_REACH} blocks when one has room and does not hold a full stack of that item yet, else buried in a small hole beside you (lost, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all ${INVENTORY_SLOTS} inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once`;
     case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home, or beside it on your plot`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory: at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it); intermediate items (planks, sticks) are crafted automatically; it never gathers the item's other materials`;
@@ -424,6 +434,11 @@ export function targetItems(step: Step): readonly { readonly item: string; reado
   }
 }
 
+/** The items one bot asks another for, as its steps and their results say them: `3 bread and 2 oak_log`. */
+export function describeItemList(items: readonly { readonly item: string; readonly count: number }[]): string {
+  return items.map(({ count, item }) => `${count} ${item}`).join(" and ");
+}
+
 /** One line for logs and prompts, e.g. `collect 5 oak_log`. */
 export function describeStep(step: Step): string {
   switch (step.skill) {
@@ -434,7 +449,8 @@ export function describeStep(step: Step): string {
     case "explore": return `explore ${step.chunks} chunks ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`;
     case "collect_block": return `collect ${step.count} ${step.block}`;
     case "give_item": return `give ${step.count} ${step.item} to ${step.player}`;
-    case "ask_chest": return `ask ${step.owner} for ${step.items.map((entry) => `${entry.count} ${entry.item}`).join(" and ")} out of their chest`;
+    case "ask_chest": return `ask ${step.owner} for ${describeItemList(step.items)} out of their chest`;
+    case "ask_help": return step.items === undefined ? "stop asking the village for help" : `ask the village for ${describeItemList(step.items)}`;
     case "drop_item": return `drop ${dropEntries(step).map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")}`;
     case "store_items": return `store ${step.items.map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")} at home`;
     case "craft_item": return `craft ${step.count} ${step.item}`;
