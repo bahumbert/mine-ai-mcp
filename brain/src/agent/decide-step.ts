@@ -47,7 +47,7 @@ export interface DecideStepHost {
  * The work input's village: the places for the house while a move is to be made, for the warehouse while building it is
  * offered, and the warehouse it may store in; no field with nothing to show.
  */
-function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "sharedWarehouse"> {
+export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims: readonly SignClaimFact[]): Pick<WorkInput, "villageMove" | "villageWarehouse" | "sharedWarehouse"> {
   const { memory, options } = host;
   const self = options.persona.username;
   const villageMove = villageMoveLines(host.villageMove ?? undefined, {

@@ -119,10 +119,13 @@ function villageHints(facts: OpportunityFacts): Opportunity[] {
   return [];
 }
 
+/** The goal hint of a village that knows no warehouse (also the objective of the warehouse bench). */
+export const WAREHOUSE_HINT = "your village has no shared warehouse yet: you could build one, its chests open to every member";
+
 /** A village that knows no warehouse: a member that likes building may build one (S3 D1). */
 function warehouseHint(facts: OpportunityFacts): Opportunity[] {
   if (facts.village?.warehouse !== true) return [];
-  return [{ activities: ["building"], text: "your village has no shared warehouse yet: you could build one, its chests open to every member" }];
+  return [{ activities: ["building"], text: WAREHOUSE_HINT }];
 }
 
 /** Items she could not get by her own work and who might have them: the partners nearest first (those out of sight last). */
