@@ -2,13 +2,15 @@
 // fresh, dig what stands in its cells, place the blocks, read it again, and say what stands and what was placed.
 import { DIG_CLEAR_BLOCK } from "#src/actions/build-structure/dig-clear.ts";
 import { BUILD_REACH } from "../../../src/navigation/index.ts";
-import { areaKey, type BlockArea, type BotSnapshot, errorCode, type ForegroundTool, type Position } from "../runtime-client.ts";
+import type { ActOutcome } from "../body.ts";
+import { areaKey, type BlockArea, type BotSnapshot, errorCode, type ForegroundTool, type ItemCount, type Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { type Column, columnKey, type EdgeSide, shapeOf, step } from "../village/wall-line.ts";
 import { boxOfUnit, lightForms, rereadUnits, type WallContext, type WallFacts, type WallMemo, type WallSite } from "../village/wall-read.ts";
 import { type GapWhy, level, surveyGate, surveyStretch } from "../village/wall-survey.ts";
 import { walkKeepInput } from "../walk-keep.ts";
+import { sendPart } from "./house-parts.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 import { leftReasons, onlyRefused } from "./structure-audit.ts";
 
@@ -105,15 +107,26 @@ async function surveyPart(job: PartJob): Promise<PartNow> {
   return { columns: job.part.columns.map(() => UNREAD_COLUMN), ...refusal };
 }
 
-/** Sends one action of the build; true when the step ends here: stopped, or the action cancelled under it (a death). */
-async function send(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, why: string, said?: BuildSaid): Promise<boolean> {
-  const outcome = await context.body.act(tool, input, why, { signal: context.signal });
-  if (said !== undefined && outcome.status !== "succeeded") {
+/** True when the step ends with this action: stopped, or the action cancelled under it (a death). */
+const ended = (context: SkillContext, outcome: ActOutcome): boolean => context.signal.aborted || outcome.status === "cancelled";
+
+/** Sends one action of the build; true when the step ends here. */
+async function send(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, why: string): Promise<boolean> {
+  return ended(context, await context.body.act(tool, input, why, { signal: context.signal }));
+}
+
+/**
+ * Sends one `build_structure` call of the wall, its routes spending none of the `reserve` the part still takes (see
+ * {@link sendPart}), and keeps what it left unbuilt in `said`; true when the step ends here.
+ */
+async function build(context: SkillContext, input: Record<string, unknown>, reserve: readonly ItemCount[], why: string, said: BuildSaid): Promise<boolean> {
+  const outcome = await sendPart(context, { ...input, village_wall: true }, reserve, why);
+  if (outcome.status !== "succeeded") {
     const left = leftReasons(outcome.result);
     said.reasons.push(...(left.length > 0 ? left : [outcome.error ?? `build_structure ${outcome.status}`]));
     said.repeats ||= onlyRefused(outcome.result) > 0 || errorCode(outcome.error ?? null) === "BUILD_PROTECTED_REGION";
   }
-  return context.signal.aborted || outcome.status === "cancelled";
+  return ended(context, outcome);
 }
 
 /** The column next to `middle` on the land and off the line, else `middle` itself. */
@@ -141,13 +154,14 @@ async function walkToPart(job: PartJob): Promise<boolean> {
 async function dig(job: PartJob, plan: PartNow, said: BuildSaid): Promise<boolean> {
   const { context, part, material } = job;
   const clear = plan.columns.flatMap((column) => column.clear).map((cell) => ({ ...cell, block_name: DIG_CLEAR_BLOCK }));
-  if (clear.length > 0) {
-    if (await send(context, "build_structure", { blocks: clear, remove_wrong_blocks: true, village_wall: true }, `Clear the wall cells of ${part.id}.`, said)) return true;
-    if (await send(context, "pick_up_items", {}, `Pick up what stood in ${part.id}.`)) return true;
-  }
   const facing = part.gate ? { facing: part.side } : {};
   const blocks = plan.columns.flatMap((column) => column.fill).map((cell) => ({ ...cell, block_name: material, ...facing }));
-  return send(context, "build_structure", { blocks, remove_wrong_blocks: false, village_wall: true }, `Build the village wall at ${part.id}.`, said);
+  const reserve = [{ item: material, count: blocks.length }];
+  if (clear.length > 0) {
+    if (await build(context, { blocks: clear, remove_wrong_blocks: true }, reserve, `Clear the wall cells of ${part.id}.`, said)) return true;
+    if (await send(context, "pick_up_items", {}, `Pick up what stood in ${part.id}.`)) return true;
+  }
+  return build(context, { blocks, remove_wrong_blocks: false }, reserve, `Build the village wall at ${part.id}.`, said);
 }
 
 /** Notes the cells that read the block now as the bot's own, and keeps those the read cannot see. */

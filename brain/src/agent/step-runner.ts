@@ -36,7 +36,7 @@ import { helpNotice, isOwnGoal } from "../village/help-notice.ts";
 import type { HelpHost } from "../village/help.ts";
 import type { VillageMoveState } from "../village/move.ts";
 import { markWallStale } from "../village/wall-read.ts";
-import { addBuiltCells, wallMemoFor } from "../village/wall-watch.ts";
+import { wallMemoFor } from "../village/wall-watch.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { PenGateWatch } from "./pen-gate-watch.ts";
@@ -126,7 +126,7 @@ function wallContext(host: StepRunnerHost): Pick<SkillContext, "wall"> {
     board,
     memo: (home) => wallMemoFor(memory.wall, home),
     stale: () => markWallStale(memory.wall.memo),
-    built: (cells) => { void memory.memorize({ kind: "village_built", cells: addBuiltCells(memory.wall, cells) }); },
+    built: (cells) => { memory.keepWallBuilt(cells); },
     unseen: (cells) => { memory.wall.unsettled = [...memory.wall.unsettled, ...cells]; },
   } };
 }

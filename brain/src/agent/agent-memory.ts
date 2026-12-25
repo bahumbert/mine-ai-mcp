@@ -15,14 +15,16 @@ import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
 import type { EndedWarehouse, WarehouseNote } from "../village/places-note.ts";
-import { newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
+import type { BuiltCell } from "../village/notes.ts";
+import { addBuiltCells, newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
 import { noteUnlit, unreadLight, type LightRead } from "./light-read.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { FAILED_STEP_MINUTES, placeKey, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
-import { apartNotesQuery, memoryNote, recall, recallQuery, recallShelter, recallWallBuilt, shelterNotesQuery, staleShelterNotes,type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
+import { recallApartNotes, saveShelterNote, saveWallBuiltNote, type NoteSaver } from "../apart-notes.ts";
+import { memoryNote, recall, recallQuery, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type Recalled, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { withPeerAreas } from "../protected-areas.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
@@ -174,7 +176,13 @@ export class AgentMemory {
     read.bot = { position: snapshot.position, dimension: snapshot.dimension };
     await this.readHomeChests(runtime, read, snapshot, now);
     await this.readHomeLight(runtime, read, snapshot, now);
-    await readVillageWall(this.wall, { source: runtime, self: this.options.persona.username, home: this.home, snapshot, areas: this.areas, claims: this.claims, lightBlock: this.options.persona.settings.light.block, periodMs: HOME_AREA_READ_MS, log: this.options.log, keepBuilt: (cells) => { void this.memorize({ kind: "village_built", cells }); } }, now, (note) => this.memorize({ kind: "village_wall", ...note }));
+    await readVillageWall(this.wall, { source: runtime, self: this.options.persona.username, home: this.home, snapshot, areas: this.areas, claims: this.claims, lightBlock: this.options.persona.settings.light.block, periodMs: HOME_AREA_READ_MS, log: this.options.log, keepBuilt: (cells) => { this.keepWallBuilt(cells); } }, now, (note) => this.memorize({ kind: "village_wall", ...note }));
+  }
+
+  /** Keeps wall cells it placed as its own and saves the whole list (see {@link saveWallBuiltNote}). */
+  keepWallBuilt(cells: readonly BuiltCell[]): void {
+    addBuiltCells(this.wall, cells);
+    void saveWallBuiltNote(this.noteSaver(), this.wall);
   }
 
   /** The cells standing on the village wall at its last read (none before one): a build keeps them (plan 2026-12-23-collab-s5-walls Task 24). */
@@ -466,18 +474,11 @@ export class AgentMemory {
   rememberShelter(hole: Omit<ShelterHole, "at">): void {
     this.shelter = { ...hole, at: new Date().toISOString() };
     this.options.log(`shelter: dug in at ${hole.x} ${hole.y} ${hole.z}, ${hole.depth} deep, ${hole.roofed ? "roofed" : "open"}`);
-    this.body.act("note_save", memoryNote({ kind: "shelter", hole: this.shelter }), "Remember this across restarts.")
-      .then((outcome) => outcome.status === "succeeded" ? this.forgetOlderShelters() : this.options.log(`could not save a memory (${outcome.status}): ${outcome.error ?? ""}`))
-      .catch((error: unknown) => this.options.log(`could not save a shelter memory: ${String(error)}`));
+    void saveShelterNote(this.noteSaver(), this.shelter);
   }
 
-  /** Deletes every shelter note but the newest; a failure leaves the old notes, the monitor shows the newest anyway. */
-  private async forgetOlderShelters(): Promise<void> {
-    const rows = await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username));
-    const stale = staleShelterNotes(rows);
-    if (stale.length === 0) return;
-    const outcome = await this.body.act("note_delete", { note_ids: stale }, "Forget the shelter hole I dug in before.");
-    if (outcome.status !== "succeeded") this.options.log(`could not forget old shelter notes (${outcome.status}): ${outcome.error ?? ""}`);
+  private noteSaver(): NoteSaver {
+    return { username: this.options.persona.username, runtime: this.options.runtime, body: this.body, log: this.options.log };
   }
 
   /**
@@ -538,8 +539,7 @@ export class AgentMemory {
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
       [this.villagePlaces, this.villageWarehouseEnded] = [recalled.villagePlaces, recalled.villageWarehouseEnded];
-      const apart = await this.options.runtime.queryBotData(apartNotesQuery(this.options.persona.username));
-      [this.shelter, this.wall.built] = [recallShelter(apart), recallWallBuilt(apart)];
+      this.shelter = await recallApartNotes(this.noteSaver(), this.wall);
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);
       this.lately.push(...recalled.gone); // what the model reads about its own past: a house it can no longer finish

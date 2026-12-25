@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { recallWallBuilt } from "../apart-notes.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type PenCensus } from "../memory.ts";
@@ -14,6 +15,7 @@ import { villageRowsSeenBy } from "../testing-land.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
+import { keepNoteIds } from "../test-support/fake-note-ids.ts";
 import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";
 import { censusNow } from "./pen-census.ts";
 import { opportunitiesFor } from "./house-opportunities.ts";
@@ -1303,4 +1305,98 @@ test("a pen is dropped by its key: the pen named is taken out, the other stays i
   assert.equal(await memory.dropPen(far), true, "a release drops the pen it names");
   assert.deepEqual(memory.pens, [building], "only the pen named is dropped, the other stays");
   assert.deepEqual(recall([runtime.notes.at(-1)?.context ?? ""], CENSUS_LIMITS).pens, [building], "and the note on disk holds it alone");
+});
+
+/** A wall cell of the bot's own, `dx` blocks east of its door. */
+const wallCell = (dx: number) => ({ x: DOOR_A.x + dx, y: DOOR_A.y, z: DOOR_A.z - 4, block: "cobblestone" });
+const builtNotes = (runtime: FakeRuntime) => runtime.notes.filter((note) => note.context.startsWith("brain memory: village_built "));
+const builtSaves = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "note_save" && String(call.input.context).startsWith("brain memory: village_built ")).length;
+/** The cells of the newest wall-cells note, west first. */
+const notedCells = (runtime: FakeRuntime) => [...recallWallBuilt([[1, builtNotes(runtime).at(-1)?.context ?? ""]])].sort((a, b) => a.x - b.x);
+
+/** A member's memory, started from `runtime`'s notes, whose home refresh saves each wall cell `place` puts in the world. */
+async function wallMember(runtime: FakeRuntime) {
+  runtime.areas = memberRows();
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  keepNoteIds(runtime);
+  await memory.recallMemory();
+  await memory.recallAreas();
+  memory.setHome(homeA);
+  const place = async (dx: number) => {
+    const cell = wallCell(dx);
+    runtime.world.set(areaKey(cell.x, cell.y, cell.z), cell.block);
+    memory.wall.unsettled = [cell];
+    await memory.refreshHome(runtime, { ...runtime.snapshot }, monotonicNow());
+  };
+  return { memory, lines, place };
+}
+
+/** Makes the next `times` queries whose SQL holds `part` fail; returns how to end the failures. */
+function failQueries(runtime: FakeRuntime, part: string, times: number): () => void {
+  const query = runtime.queryBotData.bind(runtime);
+  let left = times;
+  runtime.queryBotData = async (sql) => {
+    if (left > 0 && sql.includes(part)) {
+      left -= 1;
+      throw new Error("database is locked");
+    }
+    return query(sql);
+  };
+  return () => { left = 0; };
+}
+
+test("a start whose wall-cells read failed reads the note again before the next save, which holds old and new cells", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "village_built", cells: [wallCell(-2)] })];
+  // The one query of a start that names village_built is the read of the notes kept apart.
+  failQueries(runtime, "village_built", 1);
+  const { place } = await wallMember(runtime);
+  await place(0);
+  await until(() => builtSaves(runtime) === 1);
+  assert.deepEqual(notedCells(runtime), [wallCell(-2), wallCell(0)]);
+});
+
+test("while the wall-cells note cannot be read nothing is saved over it; the cells are kept and saved once it reads", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "village_built", cells: [wallCell(-2)] })];
+  const readAgain = failQueries(runtime, "", Number.POSITIVE_INFINITY);
+  const { lines, place } = await wallMember(runtime);
+  const unread = () => lines.filter((line) => line.startsWith("could not read the note of your wall cells")).length;
+  await place(0);
+  await until(() => unread() === 1 || builtSaves(runtime) > 0);
+  await place(1);
+  await until(() => unread() === 2 || builtSaves(runtime) > 1);
+  assert.equal(builtSaves(runtime), 0, "nothing is written over the unread list");
+  assert.deepEqual(notedCells(runtime), [wallCell(-2)]);
+  readAgain();
+  await place(2);
+  await until(() => builtSaves(runtime) === 1);
+  assert.deepEqual(notedCells(runtime), [wallCell(-2), wallCell(0), wallCell(1), wallCell(2)]);
+});
+
+test("three saves of the wall cells leave one note, holding them all", async () => {
+  const runtime = new FakeRuntime();
+  const { place } = await wallMember(runtime);
+  for (const dx of [0, 1, 2]) {
+    await place(dx);
+    await until(() => builtSaves(runtime) === dx + 1 && builtNotes(runtime).length === 1);
+  }
+  assert.deepEqual(notedCells(runtime), [wallCell(0), wallCell(1), wallCell(2)]);
+  assert.ok(runtime.notes.some((note) => note.context.startsWith("brain memory: home ")), "no other note is deleted");
+});
+
+test("a save of the wall cells that fails deletes no older note; the next save holds its cells and forgets the old ones", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "village_built", cells: [wallCell(-3)] }), memoryNote({ kind: "village_built", cells: [wallCell(-2)] })];
+  const { lines, place } = await wallMember(runtime);
+  await until(() => runtime.notes.some((note) => note.context.startsWith("brain memory: home ")));
+  runtime.failNext.note_save = { error: "disk full" };
+  await place(0);
+  await until(() => lines.includes("could not save a memory (failed): disk full"));
+  assert.equal(runtime.submitted.some((call) => call.tool === "note_delete"), false);
+  await place(1);
+  await until(() => builtNotes(runtime).length === 1);
+  assert.deepEqual(notedCells(runtime), [wallCell(-2), wallCell(0), wallCell(1)]);
 });

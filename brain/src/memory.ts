@@ -12,7 +12,7 @@ import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
 import { describePen, penSchema } from "./pen-memory.ts";
 import { facing, position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
-import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallBuiltSchema, wallNoteSchema, type BuiltCell, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
+import { describeVillageNote, haulNoteSchema, helpNoteSchema, storedWallBuilt, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallBuiltNote, type WallNote } from "./village/notes.ts";
 import { describePlacesNote, placesNoteSchema, type EndedWarehouse, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
@@ -244,7 +244,7 @@ export interface RecallLimits {
   readonly herds?: number;
 }
 
-const PREFIX = "brain memory";
+export const PREFIX = "brain memory";
 const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "village", "animal_use", "pen", "pens", "herd", "village_places"] as const; // not "shelter": the monitor reads those notes
 
 const materials = z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1));
@@ -464,7 +464,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
   const herds: KnownHerd[] = [];
   let pens: readonly KnownPen[] | undefined;
   for (const context of contexts) {
-    const memory = parse(context);
+    const memory = parseMemory(context);
     if (memory === null) {
       if (context.startsWith(`${PREFIX}: relation:`)) skipped += 1;
       continue;
@@ -507,7 +507,8 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
   return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesNote?.warehouse ?? null, villageWarehouseEnded: placesNote?.ended ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
-function parse(context: string): Memory | null {
+/** The memory a note's context carries; null when it is not one of the brain's or does not parse. */
+export function parseMemory(context: string): Memory | null {
   if (!context.startsWith(`${PREFIX}: `)) return null;
   const json = context.slice(context.indexOf("{"));
   try {
@@ -537,49 +538,6 @@ export function activityNotesQuery(username: string): string {
     `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
 }
 
-/** This bot's shelter notes, newest first, as `note_id` and `context` (for {@link staleShelterNotes}). */
-export function shelterNotesQuery(username: string): string {
-  const prefix = `${PREFIX}: shelter `;
-  return `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' ` +
-    `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
-}
-
-/** The newest shelter note, then the newest wall-cells note, which is long and would cut {@link recallQuery}'s answer short. */
-export function apartNotesQuery(username: string): string {
-  const prefix = `${PREFIX}: village_built `;
-  const built = `SELECT note_id, context FROM main.notes WHERE bot_id = '${username.replaceAll("'", "''")}' AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC`;
-  return `SELECT * FROM (${shelterNotesQuery(username)} LIMIT 1) UNION ALL SELECT * FROM (${built} LIMIT 1)`;
-}
-
-/** The wall cells of the newest `village_built` note among rows of `note_id` and `context`; none without a readable one. */
-export function recallWallBuilt(rows: readonly (readonly unknown[])[]): readonly BuiltCell[] {
-  const context = rows.map((row) => String(row[1] ?? "")).find((text) => text.startsWith(`${PREFIX}: village_built `));
-  if (context === undefined) return [];
-  try {
-    const parsed = wallBuiltSchema.safeParse(JSON.parse(context.slice(context.indexOf("{"))));
-    return parsed.success ? parsed.data.cells : [];
-  } catch {
-    return [];
-  }
-}
-
-/** The ids of every shelter note but the newest (one hole is kept per bot), from rows of `note_id` and `context`, newest first. */
-export function staleShelterNotes(rows: readonly (readonly unknown[])[]): number[] {
-  const ids: number[] = [];
-  for (const [id, context] of rows) {
-    if (parse(String(context ?? ""))?.kind === "shelter" && typeof id === "number") ids.push(id);
-  }
-  return ids.slice(1);
-}
-
-/** The hole of the newest shelter note, from rows of `note_id` and `context`, newest first: null when there is none or it does not parse. */
-export function recallShelter(rows: readonly (readonly unknown[])[]): ShelterHole | null {
-  const newest = rows[0];
-  if (newest === undefined) return null;
-  const memory = parse(String(newest[1] ?? ""));
-  return memory?.kind === "shelter" ? memory.hole : null;
-}
-
 /**
  * The ids of activity-time notes older than the last `minutes` of play (spec 2026-10-04-activity-time-travel-
  * terraforming: the hour rotates), from rows of `note_id` and `context`, newest first. The note that crosses the hour
@@ -589,7 +547,7 @@ export function staleActivityNotes(rows: readonly (readonly unknown[])[], minute
   const stale: number[] = [];
   let played = 0;
   for (const [id, context] of rows) {
-    const memory = parse(String(context ?? ""));
+    const memory = parseMemory(String(context ?? ""));
     if (memory?.kind !== "activity_time" || typeof id !== "number") continue;
     if (played >= minutes) stale.push(id);
     else played += memory.time.minutes;

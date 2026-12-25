@@ -59,10 +59,11 @@ interface PartsOptions {
 }
 
 /**
- * One part's `build_structure` call with `reserve` as `reserve_items` (the scaffold a later stage stands on). A call with a
- * reserve that ends for want of a route is sent once more without it: the stage goes on, and the next stage's check says what is short.
+ * One part's `build_structure` call with `reserve` as `reserve_items`: blocks its routes may not spend as scaffold (those a
+ * later stage stands on, those a wall part still takes). A call with a reserve that ends for want of a route is sent once
+ * more without it: the build goes on, and its next check says what is short. Shared by the house and the village wall.
  */
-async function sendPart(context: SkillContext, input: Record<string, unknown>, reserve: readonly ItemCount[], why: string): Promise<ActOutcome> {
+export async function sendPart(context: SkillContext, input: Record<string, unknown>, reserve: readonly ItemCount[], why: string): Promise<ActOutcome> {
   const act = (call: Record<string, unknown>) => context.body.act("build_structure", call, why, { signal: context.signal });
   if (reserve.length === 0) return act(input);
   const outcome = await act({ ...input, reserve_items: reserve });

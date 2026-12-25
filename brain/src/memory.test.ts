@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityNotesQuery, apartNotesQuery, memoryNote, recall, recallQuery, recallShelter, recallWallBuilt, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
+import { apartNotesQuery, recallShelter, recallWallBuilt, shelterNotesQuery, staleShelterNotes, staleWallBuiltNotes, wallBuiltNotesQuery } from "./apart-notes.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, sameHerdSpot, staleActivityNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
 import { QUERY_BOT_DATA_MAX_RESULT_BYTES } from "../../src/bot-data/query-result.ts";
 import { WALL_BUILT_MAX_CELLS } from "./village/notes.ts";
 import type { HomeRecord, KnownPlace } from "./mind.ts";
@@ -482,6 +483,33 @@ test("the most wall cells one note holds are read back beside the shelter from t
   assert.deepEqual(recallWallBuilt([]), []);
   assert.deepEqual(recallWallBuilt([[1, "brain memory: village_built {broken"]]), []);
   assert.doesNotMatch(recallQuery("Ayla", LIMITS), /village_built/u, "a long note never cuts the other memories short");
+});
+
+test("this bot's wall-cells notes are listed by id from the real store, however long, and all but the newest are found to forget", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const cells = Array.from({ length: WALL_BUILT_MAX_CELLS }, (_, i) => ({ x: -29_000_000 + i, y: -64, z: -29_000_000, block: "cobbled_deepslate" }));
+  const built = memoryNote({ kind: "village_built", cells }).context;
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES (?, 'memory', ?, '2026-12-25T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    insert.run("Ayla", built);
+    insert.run("Ayla", memoryNote({ kind: "combat_stance", name: "balanced" }).context);
+    insert.run("Theo", built);
+    insert.run("Ayla", built);
+    insert.run("Ayla", built);
+  });
+  const rows = data.transaction((database) => database.prepare(wallBuiltNotesQuery("Ayla")).all()).map((row) => Object.values(row) as (string | number)[]);
+  assert.deepEqual(rows.map((row) => row[0]), [5, 4, 1]);
+  // Every row is in the answer: the store's cap drops whole rows past it, and three of these notes are over it.
+  assert.ok(Buffer.byteLength(JSON.stringify(rows), "utf8") < 1024);
+  assert.deepEqual(staleWallBuiltNotes(rows), [4, 1]);
+});
+
+test("no or one wall-cells note leaves nothing to forget, and a row of another kind is never listed", () => {
+  const built = memoryNote({ kind: "village_built", cells: [{ x: 0, y: 64, z: 0, block: "cobblestone" }] }).context;
+  const other = memoryNote({ kind: "combat_stance", name: "balanced" }).context;
+  assert.deepEqual(staleWallBuiltNotes([]), []);
+  assert.deepEqual(staleWallBuiltNotes([[3, other], [2, built]]), []);
+  assert.deepEqual(staleWallBuiltNotes([[3, built], [2, other], [1, built]]), [1]);
 });
 
 test("a chosen combat stance is remembered as a sentence and as data the brain reads back", () => {

@@ -14,13 +14,22 @@ import { newWallMemo, readWall, wallDue, type WallFacts, type WallMemo, wallNote
 /**
  * The wall's memo, the home record it was read for, the last read's facts (its standing cells, for T24), whether the last
  * read failed, whether the bot is a member here now (a member of the home's village in the home's dimension), the wall
- * cells it placed itself (its newest `village_built` note), which stay with the world whatever home it keeps, and those a
- * step sent blocks to and could not see yet (kept in this process only).
+ * cells it placed itself (its newest `village_built` note), which stay with the world whatever home it keeps, whether that
+ * note was read (no save replaces it before), and the cells a step sent blocks to and could not see yet (kept in this
+ * process only).
  */
-export type WallReader = { memo: WallMemo; home: HomeRecord | null; facts?: WallFacts; failing: boolean; member: boolean; built: readonly BuiltCell[]; unsettled: readonly BuiltCell[] };
+export type WallReader = { memo: WallMemo; home: HomeRecord | null; facts?: WallFacts; failing: boolean; member: boolean; built: readonly BuiltCell[]; builtRead: boolean; unsettled: readonly BuiltCell[] };
 
 export function newWallReader(): WallReader {
-  return { memo: newWallMemo(), home: null, failing: false, member: false, built: [], unsettled: [] };
+  return { memo: newWallMemo(), home: null, failing: false, member: false, built: [], builtRead: false, unsettled: [] };
+}
+
+/** Puts the note's cells, just read, under those kept since the start, which count as newer: from now a save holds both. */
+export function restoreBuiltCells(reader: WallReader, noted: readonly BuiltCell[]): void {
+  const kept = reader.built;
+  reader.built = noted;
+  addBuiltCells(reader, kept);
+  reader.builtRead = true;
 }
 
 /** Adds the cells a step placed to those kept, a cell placed again counting as new; returns the whole list the note holds. */

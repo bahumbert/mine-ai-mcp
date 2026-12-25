@@ -462,7 +462,7 @@ test("a gate is put in at its cell, facing out, and noted", async () => {
   const w = village();
   carry(w.runtime, { name: "oak_fence_gate", count: 1 });
   assert.deepEqual(await run(w, putGate(GATE)), done("built the north wall, gate north 0,-10: 1 oak_fence_gate placed"));
-  assert.deepEqual(buildCalls(w.runtime), [{ blocks: [{ x: 0, y: 64, z: -10, block_name: "oak_fence_gate", facing: "north" }], remove_wrong_blocks: false, village_wall: true }]);
+  assert.deepEqual(buildCalls(w.runtime), [{ blocks: [{ x: 0, y: 64, z: -10, block_name: "oak_fence_gate", facing: "north" }], remove_wrong_blocks: false, village_wall: true, reserve_items: [{ item: "oak_fence_gate", count: 1 }] }]);
   assert.deepEqual(w.noted, [[{ x: 0, y: 64, z: -10, block: "oak_fence_gate" }]]);
 });
 
@@ -515,10 +515,36 @@ test("a torch, a wall torch and a flower in the cells are dug first and picked u
   assert.deepEqual(await run(w, build(STRETCH)), done("built the north wall, north -10,-10: 14 cobblestone placed"));
   assert.deepEqual(w.runtime.submitted.map((call) => call.tool), ["navigate", "build_structure", "pick_up_items", "build_structure"]);
   const [clear, fill] = buildCalls(w.runtime);
-  assert.deepEqual(clear, { blocks: [-9, -8, -7].map((x) => ({ x, y: 64, z: -10, block_name: "air" })), remove_wrong_blocks: true, village_wall: true });
+  assert.deepEqual(clear, { blocks: [-9, -8, -7].map((x) => ({ x, y: 64, z: -10, block_name: "air" })), remove_wrong_blocks: true, village_wall: true, reserve_items: [{ item: "cobblestone", count: 14 }] });
   assert.equal(fill!.remove_wrong_blocks, false);
   assert.equal(fill!.blocks.length, 14);
   for (const x of [-9, -8, -7]) assert.equal(at(w.runtime, x, 64, -10), "cobblestone");
+});
+
+/** The blocks each `build_structure` call keeps out of its routes' scaffold, in the order sent. */
+const reserves = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input.reserve_items);
+
+test("the clear and fill calls keep the blocks the part still takes out of the scaffold, counted as read now", async () => {
+  const w = gated();
+  for (const x of [-10, -9, -8]) for (const y of [64, 65]) set(w.runtime, { x, z: -10 }, y, "cobblestone");
+  set(w.runtime, { x: -6, z: -10 }, 64, "torch");
+  assert.equal((await run(w, build(STRETCH))).status, "done");
+  const still = [{ item: "cobblestone", count: 8 }];
+  assert.deepEqual(reserves(w.runtime), [still, still]);
+});
+
+test("a call that ends for want of a route with the blocks held back is sent once more without them", async () => {
+  const wantOfRoute = { error: "[BUILD_INCOMPLETE] cells still wrong", result: leftAudit([{ reason: "not_reached", count: 7 }]) };
+  const still = [{ item: "cobblestone", count: 14 }];
+  const fill = gated();
+  fill.runtime.failNext.build_structure = wantOfRoute;
+  assert.deepEqual(await run(fill, build(STRETCH)), done("built the north wall, north -10,-10: 14 cobblestone placed"));
+  assert.deepEqual(reserves(fill.runtime), [still, undefined]);
+  const clear = gated();
+  set(clear.runtime, { x: -9, z: -10 }, 64, "torch");
+  clear.runtime.failNext.build_structure = wantOfRoute;
+  assert.equal((await run(clear, build(STRETCH))).status, "done");
+  assert.deepEqual(reserves(clear.runtime), [still, undefined, still]);
 });
 
 test("a chest in a wall cell is in no clear call, is kept and named; the other columns are built", async () => {
