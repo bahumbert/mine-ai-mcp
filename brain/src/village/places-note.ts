@@ -38,12 +38,17 @@ export interface WarehouseNote {
 export interface EndedPlace {
   readonly ended: Position;
   readonly builder: string;
+  /** For a free house another claimed (S3 D6): who holds it now. */
+  readonly claimedBy?: string;
 }
 
 export type EndedWarehouse = EndedPlace;
 
-/** A free house the bot knows: as told, with the dimension it stands in. */
-export type FreeHouseNote = HouseTold & { readonly dimension?: string };
+/**
+ * A free house the bot knows: as told, with the dimension it stands in, and whether its builder's own card told it (a
+ * member's passed-on end then drops it no more).
+ */
+export type FreeHouseNote = HouseTold & { readonly dimension?: string; readonly toldByBuilder?: true };
 
 /** The free houses the bot knows, and those that ended, kept to be passed on. */
 export interface FreeHouses {
@@ -90,9 +95,12 @@ const freeHouseSchema = z.object({
   shapes: shapesSchema.optional(),
   plainRoles: plainRolesSchema.optional(),
   dimension: z.string().optional(),
+  toldByBuilder: z.literal(true).optional(),
 });
 
-export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedSchema).optional() });
+const endedFreeSchema = endedSchema.extend({ claimedBy: z.string().min(1).optional() });
+
+export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedFreeSchema).optional() });
 
 /**
  * The claim of a free house begun and not finished (S3 D6, kind `claim`): the house as it was told, null once finished. The
@@ -166,12 +174,18 @@ export function addFreeHouse(free: FreeHouses, house: FreeHouseNote): FreeHouses
   return { houses: [...houses, house], ended: free.ended.filter((ended) => !isEndedPlace(house, ended)) };
 }
 
-/** `free` without the house `ended` is of, its end kept to be passed on; the same object when it changes nothing. */
+/**
+ * `free` without the house `ended` is of, its end kept to be passed on (with who claimed it, once that is known); the same
+ * object when it changes nothing.
+ */
 export function endFreeHouse(free: FreeHouses, ended: EndedPlace): FreeHouses {
   const houses = free.houses.filter((house) => !isEndedPlace(house, ended));
-  const known = free.ended.some((kept) => sameCentre(kept.ended, ended.ended) && sameOwner(kept.builder, ended.builder));
-  if (known && houses.length === free.houses.length) return free;
-  return { houses, ended: known ? free.ended : [...free.ended, ended] };
+  const isSame = (kept: EndedPlace) => sameCentre(kept.ended, ended.ended) && sameOwner(kept.builder, ended.builder);
+  const known = free.ended.find(isSame);
+  const learned = known !== undefined && known.claimedBy === undefined && ended.claimedBy !== undefined;
+  if (known !== undefined && !learned && houses.length === free.houses.length) return free;
+  if (known === undefined) return { houses, ended: [...free.ended, ended] };
+  return { houses, ended: learned ? free.ended.map((kept) => (isSame(kept) ? ended : kept)) : free.ended };
 }
 
 /** What one member's card tells of free houses, and who reads it. */
@@ -195,7 +209,7 @@ export function mergeFree(current: FreeHouses, word: FreeWord): FreeHouses {
     const kept = free.houses.find((other) => sameCentre(other.door, house.door) && sameOwner(other.builder, house.builder));
     const isBuildersWord = sameOwner(word.teller, house.builder);
     if (!isBuildersWord && (kept !== undefined || free.ended.some((ended) => isEndedPlace(house, ended)))) continue;
-    const next: FreeHouseNote = { ...house, dimension: word.dimension };
+    const next: FreeHouseNote = { ...house, dimension: word.dimension, ...(isBuildersWord && { toldByBuilder: true as const }) };
     if (kept !== undefined && JSON.stringify(kept) === JSON.stringify(next)) continue;
     free = addFreeHouse(free, next);
   }
@@ -204,7 +218,7 @@ export function mergeFree(current: FreeHouses, word: FreeWord): FreeHouses {
 
 /** The free houses of `dimension` as a card tells them. */
 export function freeTold(free: FreeHouses, dimension: string): HouseTold[] {
-  return free.houses.filter((house) => house.dimension === undefined || sameDimension(house.dimension, dimension)).map(({ dimension: _, ...told }) => told);
+  return free.houses.filter((house) => house.dimension === undefined || sameDimension(house.dimension, dimension)).map(({ dimension: _, toldByBuilder: __, ...told }) => told);
 }
 
 /** The note in words for the model: whose warehouse it is, where its door is, how the bot came to know it, and the free houses. */

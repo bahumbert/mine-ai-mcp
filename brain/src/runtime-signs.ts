@@ -75,6 +75,17 @@ export function claimAtDoorQuery(self: string, dimension: string, door: Position
     `AND door_x = ${Math.floor(door.x)} AND door_y = ${Math.floor(door.y)} AND door_z = ${Math.floor(door.z)} ORDER BY sign_key LIMIT 1`;
 }
 
+/**
+ * The statement giving the claims others than `self` (any case) hold at `doors` in `dimension` (either spelling), whoever
+ * placed the sign: `signClaims` leaves out a sign `self` placed until its text is seen changed. Rows: owner, door x y z.
+ */
+export function claimsAtDoorsQuery(self: string, dimension: string, doors: readonly Position[]): string {
+  const atDoors = doors.map((door) => `(door_x = ${Math.floor(door.x)} AND door_y = ${Math.floor(door.y)} AND door_z = ${Math.floor(door.z)})`).join(" OR ");
+  return "SELECT owner, door_x, door_y, door_z FROM observed_claims " +
+    `WHERE replace(dimension, 'minecraft:', '') = replace(${sqlText(dimension)}, 'minecraft:', '') AND owner <> ${sqlText(self)} COLLATE NOCASE ` +
+    `AND (${atDoors}) ORDER BY sign_key LIMIT ${CLAIMS_READ}`;
+}
+
 /** One row of {@link signClaimsQuery} (the schema keeps `front_json` a valid JSON array); lines not four texts read as none. */
 export function signClaimOfRow(row: readonly (string | number | null)[]): SignClaimFact {
   const lines = signLinesSchema.safeParse(JSON.parse(String(row[13] ?? "[]")));

@@ -3,7 +3,7 @@ import test from "node:test";
 import { plotBox } from "../../../src/world/plots.ts";
 import type { Position } from "../runtime-client.ts";
 import type { HouseTold } from "./card.ts";
-import { endWarehouse, mergeFree, mergeWarehouse, warehouseNoteOf, warehouseNoteOfRow, warehouseTold, type FreeHouses, type WarehouseNote } from "./places-note.ts";
+import { endWarehouse, freeTold, mergeFree, mergeWarehouse, warehouseNoteOf,warehouseNoteOfRow, warehouseTold, type FreeHouses, type WarehouseNote } from "./places-note.ts";
 import { plotRow } from "./village-fixtures.test.ts";
 
 const DOOR: Position = { x: 21, y: 64, z: 0 };
@@ -78,5 +78,10 @@ test("free houses: an end drops that builder's house at that door only, is kept 
   assert.deepEqual(again.ended, []);
   const own: FreeHouses = { houses: [freeOf("Ayla")], ended: [] };
   assert.deepEqual(mergeFree(own, told("Bo", [], [{ ended: DOOR, builder: "Ayla" }])).houses, own.houses, "its own never ends on another's word");
+});
+
+test("free houses: a builder's word is passed on without the mark that the builder told it", () => {
+  const heard = mergeFree(NONE, told("Dirk", [freeOf("Dirk")]));
+  assert.deepEqual(freeTold(heard, "minecraft:overworld"), [freeOf("Dirk")]);
 });
 

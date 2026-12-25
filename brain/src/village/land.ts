@@ -278,6 +278,14 @@ export function isDoorRow(area: ProtectedArea, door: Position): boolean {
   return containsPoint(area, door);
 }
 
+/**
+ * Whether a village row at `door` in `dimension` is of another than `owner`: the house there is that other's now (S3 D6), so
+ * no word of `owner`'s house at that door is written over it.
+ */
+export function isHeldByAnother(areas: readonly ProtectedArea[], door: Position, owner: string, dimension: string): boolean {
+  return areas.some((area) => area.village === true && !sameOwner(area.owner, owner) && sameDimension(area, dimension) && isDoorRow(area, door));
+}
+
 /** Whether a row's box holds a point (the door), in all three axes. */
 function containsPoint(area: ProtectedArea, point: Position): boolean {
   return point.x >= area.min.x && point.x <= area.max.x && point.y >= area.min.y && point.y <= area.max.y && point.z >= area.min.z && point.z <= area.max.z;

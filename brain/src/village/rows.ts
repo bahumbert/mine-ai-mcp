@@ -5,10 +5,11 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { isSecondWarehouse, writeCard, type LandCard } from "./card.ts";
+import { isSecondWarehouse, writeCard, type CardHouse, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
-import { memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
-import { type EndedPlace, type EndedWarehouse, endWarehouse, type FreeHouses, isEndedPlace, mergeFree, mergeWarehouse, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow } from "./places-note.ts";
+import { handOverClaimed, renameClaimedPlaces, type DoorClaim } from "./handover.ts";
+import { isHeldByAnother, memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
+import { endFreeHouse, type EndedPlace, type EndedWarehouse, endWarehouse, type FreeHouseNote, type FreeHouses, isEndedPlace, mergeFree, mergeWarehouse, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow } from "./places-note.ts";
 
 export class VillageRows {
   /** What each card was last written from, all of it taken: such a card with an unchanged village writes nothing again. */
@@ -26,10 +27,18 @@ export class VillageRows {
     this.refusals.clear();
   }
 
-  /** Writes the cards told by `owners` in the dimension the bot stands in; `moveTo` is the host this bot moves to. */
-  writeCards(dimension: string, told: () => { readonly owners: readonly string[]; readonly moveTo: string | null }): Promise<void> {
+  /**
+   * Writes the cards told by `owners` in the dimension the bot stands in; `moveTo` is the host this bot moves to. A free
+   * house another claimed (`claimed` by the claimers' cards, or a sign claim) is handed over first, before a card that
+   * still ends or lists it is applied.
+   */
+  writeCards(dimension: string, told: () => { readonly owners: readonly string[]; readonly moveTo: string | null; readonly claimed?: readonly DoorClaim[] }): Promise<void> {
     this.queue(async () => {
-      const { owners, moveTo } = told();
+      const { owners, moveTo, claimed = [] } = told();
+      for (const end of await handOverClaimed(this.writer(dimension), this.deps.memory.villageFree.houses, claimed)) {
+        this.keepFree(endFreeHouse(this.deps.memory.villageFree, end));
+        if (sameOwner(end.builder, this.deps.self)) renameClaimedPlaces(this.deps.memory, end);
+      }
       for (const owner of owners) await this.writeCardOf(owner, moveTo !== null && sameOwner(moveTo, owner), dimension);
       this.noteWarehouseRow(dimension);
     });
@@ -75,12 +84,19 @@ export class VillageRows {
     if (own.length < villageFree.houses.length) this.keepFree({ ...villageFree, houses: own });
   }
 
+  private writer(dimension: string): LandWriter {
+    const { runtime, memory, self } = this.deps;
+    return { runtime, areas: memory.areas, self, dimension, log: (line) => this.logRefusal(line), claims: memory.claims };
+  }
+
   private async writeCardOf(owner: string, mover: boolean, dimension: string): Promise<void> {
-    const { board, memory, self, runtime } = this.deps;
+    const { board, memory, self } = this.deps;
     const card = board.cardOf(self, owner);
     if (card === null) return;
     // Only the mover takes homes from a card (they are not yet on the land to see); everyone else learns a home from its sign.
-    const used: LandCard = withoutHomeDoor(withoutEndedPlaces(mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] }, owner, memory.villageWarehouseEnded, memory.villageFree.ended), memory.home);
+    const taken = mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] };
+    const current = withoutEndedPlaces(withoutRelayedEnds(taken, owner, memory.villageFree.houses, memory.villagePlaces), owner, memory.villageWarehouseEnded, memory.villageFree.ended);
+    const used: LandCard = withoutTakenDoors(current, memory.home, memory.areas);
     // Whether its warehouse is held back is part of it: that one is written once the older has ended. No other row is, so a
     // card still telling an ended warehouse is not applied again.
     const held = card.warehouse !== undefined && isSecondWarehouse({ areas: memory.areas, dimension }, owner, card.warehouse);
@@ -88,8 +104,7 @@ export class VillageRows {
     if (this.written.get(owner.toLowerCase()) === signature) return;
     // Forgotten before the writes: one that stops halfway leaves no card taken as done, the earlier one included.
     this.written.delete(owner.toLowerCase());
-    const writer: LandWriter = { runtime, areas: memory.areas, self, dimension, log: (line) => this.logRefusal(line), claims: memory.claims };
-    const result = await writeCard(writer, used);
+    const result = await writeCard(this.writer(dimension), used);
     if (result === "kept") return;
     this.keepWarehouse(used, owner);
     this.keepFree(mergeFree(memory.villageFree, { teller: owner, self, dimension: used.dimension, houses: used.free ?? [], ended: used.freeEnded ?? [] }));
@@ -190,14 +205,27 @@ function withoutEndedPlaces(card: LandCard, teller: string, ended: EndedWarehous
 }
 
 /**
- * A card without another's house or free house at the door of this bot's own home: a builder's card told before this bot
- * claimed the house names it still, and would be written over it.
+ * A card without the relayed end of a free house or warehouse its builder told this bot: the builder may have built at
+ * that door again since, and only its own word ends what it told.
  */
-function withoutHomeDoor(card: LandCard, home: HomeRecord | null): LandCard {
-  if (home === null || !sameDimensionName(home.dimension, card.dimension)) return card;
-  const elsewhere = (place: { readonly door: Position }) => !sameCentre(place.door, home.door);
+function withoutRelayedEnds(card: LandCard, teller: string, free: readonly FreeHouseNote[], warehouse: WarehouseNote | null): LandCard {
+  const told = [...free.filter((house) => house.toldByBuilder === true), ...(warehouse?.source === "told" ? [warehouse] : [])];
+  const isTaken = (end: EndedPlace) => sameOwner(teller, end.builder) || !told.some((place) => isEndedPlace(place, end));
+  const { warehouse: tells, freeEnded, ...rest } = card;
+  const kept = tells !== undefined && "ended" in tells && !isTaken(tells) ? undefined : tells;
+  return { ...rest, ...(kept !== undefined && { warehouse: kept }), ...(freeEnded !== undefined && { freeEnded: freeEnded.filter(isTaken) }) };
+}
+
+/**
+ * A card without another's house or free house at the door of this bot's own home, or a free house at a door another's
+ * village row holds: a builder's card told before the house was claimed names it still, and would be written over it.
+ */
+function withoutTakenDoors(card: LandCard, home: HomeRecord | null, areas: readonly ProtectedArea[]): LandCard {
+  const atHome = (place: { readonly door: Position }) => home !== null && sameDimensionName(home.dimension, card.dimension) && sameCentre(place.door, home.door);
   const { houses, free, ...rest } = card;
-  return { ...rest, houses: houses.filter(elsewhere), ...(free !== undefined && { free: free.filter(elsewhere) }) };
+  const taken = (free ?? []).filter((house) => atHome(house) || isHeldByAnother(areas, house.door, house.builder, card.dimension));
+  const isFree = (house: CardHouse) => !atHome(house) && !taken.some((other) => sameCentre(other.door, house.door) && sameOwner(other.builder, house.owner));
+  return { ...rest, houses: houses.filter(isFree), ...(free !== undefined && { free: free.filter((house) => !taken.includes(house)) }) };
 }
 
 /** Whether a row is the house of `door`: a home plot centred on it, or a box holding it. */

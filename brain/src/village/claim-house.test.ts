@@ -199,12 +199,14 @@ test("a house lost or gone leaves a claim begun in another dimension noted", asy
 test("a house another has, found on the sign or at the write, ends the claim: it is no longer known free", async () => {
   const taken = [
     { arm: (s: ClaimScene) => { s.memory.villageClaim = freeHouse(); s.runtime.signs = [signAt(["Theo", "", "", ""])]; }, detail: `"Theo" has taken it: choose other work`, sent: [] },
-    { arm: (s: ClaimScene) => { s.runtime.failNext.place_sign = { error: placeSignOutcomes.claimTaken }; }, detail: "someone else has taken it: choose other work", sent: ["place_sign"] },
+    // The name lands on the sign while the bot chooses its words: the write is refused, and the sign says whose.
+    { arm: (s: ClaimScene) => { s.runtime.failNext.place_sign = { error: placeSignOutcomes.claimTaken }; }, detail: `"Theo" has taken it: choose other work`, sent: ["place_sign"], meanwhile: [signAt(["Theo", "", "", ""])] },
   ];
-  for (const { arm, detail, sent } of taken) {
+  for (const { arm, detail, sent, meanwhile } of taken) {
     const s = await scene();
     arm(s);
-    assert.deepEqual(await s.run(), { status: "failed", detail });
+    const words = async () => { s.runtime.signs = meanwhile ?? s.runtime.signs; return ["my house"]; };
+    assert.deepEqual(await s.run(FREE_DOOR, { signLines: words }), { status: "failed", detail });
     assert.deepEqual(changes(s), sent);
     assert.equal(s.memory.villageClaim, null);
     assert.deepEqual(s.memory.villageFree.houses, []);
@@ -243,6 +245,8 @@ test("a walk, a sign write or a release that fails says so: the step is to be se
     { arm: (s: ClaimScene) => { s.runtime.failNext.navigate = { error: "[NO_PATH] no way there" }; }, said: /could not reach the house at x=100 y=64 z=21: .*send claim_house again/su, noted: undefined, sent: [] },
     { arm: (s: ClaimScene) => { s.runtime.failNext.place_sign = { error: placeSignOutcomes.unconfirmed("oak_sign", "no answer"), status: "partial" }; }, said: /PLACE_SIGN_TEXT_UNCONFIRMED.*send claim_house again/su, noted: FREE_DOOR, sent: ["place_sign"] },
     { arm: (s: ClaimScene) => { s.runtime.unprotectRegion = async () => ({ status: "failed", error: "[REGION_NOT_OWNED] not yours" }); }, said: /REGION_NOT_OWNED.*send claim_house again/su, noted: FREE_DOOR, sent: ["place_sign"] },
+    // A click that never went out has the same code as a sign that opens no editor, and keeps the claim.
+    { arm: (s: ClaimScene) => { s.runtime.failNext.place_sign = { error: placeSignOutcomes.clickNotSent("socket closed") }; }, said: /click was not sent.*send claim_house again/su, noted: FREE_DOOR, sent: ["place_sign"] },
   ];
   for (const { arm, said, noted, sent } of failures) {
     const s = await scene();
@@ -364,6 +368,66 @@ test("with no room read, a player's house faces the side of the door its sign st
     const result = await s.run();
     assert.equal(result.status, "done", detailOf(result));
     assert.equal(assertHome(s).facing, face);
+  }
+});
+
+test("with no room read, a sign a block along the wall and a block out faces the house out through the wall the door stands in", async (t) => {
+  const cases = [["east", off(1, 1, 1), "z"], ["west", off(-1, 1, -1), "z"], ["south", off(1, 1, 1), "x"], ["north", off(-1, 1, -1), "x"]] as const;
+  for (const [face, sign, wall] of cases) {
+    const s = await playersHouse(t, "area", ROOM, sign);
+    for (const side of [-1, 1]) {
+      const { x, y, z } = wall === "z" ? off(0, 0, side) : off(side, 0, 0);
+      s.runtime.world.set(`${x},${y},${z}`, "stone");
+    }
+    const result = await s.run();
+    assert.equal(result.status, "done", detailOf(result));
+    assert.equal(assertHome(s).facing, face);
+  }
+});
+
+test("a claim stopped while the wall beside the door is read stops with nothing noted or written", async (t) => {
+  const s = await playersHouse(t, "area", ROOM, off(1, 1, 1));
+  const stop = new AbortController();
+  const read = s.runtime.blocksIn.bind(s.runtime);
+  s.runtime.blocksIn = async (min, max) => { stop.abort(); return read(min, max); };
+  assert.deepEqual(await s.run(FREE_DOOR, { signal: stop.signal }), { status: "stopped" });
+  assert.equal(s.runtime.viewReads.box, 1, "the scene: the stop came from the wall read");
+  assert.equal(s.memory.villageClaim, null);
+  assert.deepEqual(changes(s), []);
+});
+
+test("a sign the server opens no editor for ends the claim with its reason, and the other free doors are offered again", async () => {
+  const s = await scene();
+  s.memory.villageFree = { houses: [freeHouse(), freeHouse({ door: SECOND_DOOR })], ended: [] };
+  s.runtime.failNext.place_sign = { error: placeSignOutcomes.noEditor };
+  const result = await s.run();
+  assert.equal(result.status, "failed");
+  assert.match(detailOf(result), /your name cannot be written on the sign.*choose other work.*PLACE_SIGN_NO_EDITOR/su);
+  assert.equal(s.memory.villageClaim, null);
+  assert.deepEqual(await s.offered(), [FREE_DOOR, SECOND_DOOR]);
+});
+
+test("a free house with no sign yet says its builder has not written it, not that there is nothing to claim", async () => {
+  const s = await scene();
+  s.runtime.signs = [];
+  assert.equal(detailOf(await s.run()), "Dirk has not written the sign of the house at x=100 y=64 z=21 yet: send claim_house there later, or choose other work");
+  assert.equal(s.memory.villageClaim, null);
+  assert.equal(s.memory.villageFree.houses.length, 1);
+});
+
+test("a sign changed or gone while the name was written is read again, and the house stays known free", async () => {
+  const cases = [
+    { signs: [signAt(["", "other words", "", ""])], said: /the sign changed while your name was written: send claim_house again/u, noted: FREE_DOOR },
+    { signs: [], said: /no sign stands at the door/u, noted: null },
+  ];
+  for (const { signs, said, noted } of cases) {
+    const s = await scene();
+    s.runtime.failNext.place_sign = { error: placeSignOutcomes.taken("oak_sign") };
+    const result = await s.run(FREE_DOOR, { signLines: async () => { s.runtime.signs = signs; return ["my house"]; } });
+    assert.equal(result.status, "failed");
+    assert.match(detailOf(result), said);
+    assert.equal(s.memory.villageFree.houses.length, 1);
+    assert.deepEqual(s.memory.villageClaim?.door ?? null, noted);
   }
 });
 

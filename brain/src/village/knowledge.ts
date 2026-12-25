@@ -7,6 +7,7 @@ import { band } from "../relations/score.ts";
 import type { Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
+import type { DoorClaim } from "./handover.ts";
 import { homeSigned, isWarehouseDoor, villageMembers, warehousePlots, workedPlots } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
 import type { NeedTold } from "./needs-told.ts";
@@ -38,6 +39,14 @@ export class VillageKnowledge {
 
   isBot(name: string): boolean {
     return !sameOwner(name, this.deps.self) && this.deps.board.isLocal(name);
+  }
+
+  /** The houses other bots' cards say they claimed (S3 D6): a claimer need not be a member of this bot's land yet. */
+  claimsTold(): DoorClaim[] {
+    return this.deps.otherAgents().flatMap((name) => {
+      const card = this.deps.board.cardOf(this.deps.self, name);
+      return card?.claimed === undefined ? [] : [{ door: card.claimed.door, claimer: card.owner, dimension: card.dimension }];
+    });
   }
 
   /** The members of the land and the pending partner: whose cards are written, and who is told. */

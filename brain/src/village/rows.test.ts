@@ -164,3 +164,47 @@ test("a village warehouse of Ayla stays when a card that lists no plot is told: 
   await rows.writeCards(DIM, () => ({ owners: ["Ayla"], moveTo: null }));
   assert.deepEqual(areas.map((area) => area.regionId), [1], "the warehouse (1) is not a farm or pen the card left out, so it stays");
 });
+
+/** A free house of `builder` at `door`, as a card tells it. */
+function freeOf(builder: string, door: { x: number; y: number; z: number }) {
+  return { builder, door, facing: "south" as const, ...plotBox("home", door), materials: {} };
+}
+
+test("a relayed end does not drop a free house its builder told, and ends one only a member told", async () => {
+  const runtime = new FakeRuntime();
+  const rebuilt = { x: 20, y: 64, z: 0 };
+  const passedOn = { x: 41, y: 64, z: 0 };
+  const areas = [plotRow(101, "home", rebuilt, "Tom", { village: true }), plotRow(102, "home", passedOn, "Tom", { village: true })];
+  runtime.areas.push(...areas);
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+  const memory = memoryOver(areas);
+  const rows = rowsOver(areas, runtime, board, memory);
+  board.tell("Tom", "Dirk", cardOf("Tom", { free: [freeOf("Tom", rebuilt)] }));
+  board.tell("Bo", "Dirk", cardOf("Bo", { free: [freeOf("Tom", passedOn)] }));
+  await rows.writeCards(DIM, () => ({ owners: ["Tom", "Bo"], moveTo: null }));
+  assert.equal(memory.villageFree.houses.length, 2, "the scene: one told by its builder, one passed on");
+  // Bo passes on the ends of the houses that stood at those doors before.
+  board.tell("Bo", "Dirk", cardOf("Bo", { freeEnded: [{ ended: rebuilt, builder: "Tom" }, { ended: passedOn, builder: "Tom" }] }));
+  await rows.writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null }));
+  assert.deepEqual(memory.villageFree.houses.map((house) => house.door), [rebuilt]);
+  assert.deepEqual(areas.map((area) => area.regionId), [101], "the rebuilt house keeps its row");
+  // The builder's own end still ends it.
+  board.tell("Tom", "Dirk", cardOf("Tom", { freeEnded: [{ ended: rebuilt, builder: "Tom" }] }));
+  await rows.writeCards(DIM, () => ({ owners: ["Tom"], moveTo: null }));
+  assert.deepEqual(memory.villageFree.houses, []);
+  assert.deepEqual(areas, []);
+});
+
+test("a relayed end does not release a warehouse its builder told", async () => {
+  const runtime = new FakeRuntime();
+  const door = { x: 20, y: 64, z: 0 };
+  const areas = [plotRow(101, "warehouse", door, "Tom", { village: true })];
+  runtime.areas.push(...areas);
+  const board = new VillageBoard({ startMinutes: 3, offersForgetMinutes: 60, log: () => undefined });
+  const memory = memoryOver(areas, { ...toldOf("Tom", door), source: "told" });
+  board.tell("Bo", "Dirk", cardOf("Bo", { warehouse: { ended: door, builder: "Tom" } }));
+  await rowsOver(areas, runtime, board, memory).writeCards(DIM, () => ({ owners: ["Bo"], moveTo: null }));
+  assert.deepEqual(areas.map((area) => area.regionId), [101]);
+  assert.deepEqual(memory.villagePlaces?.door, door);
+  assert.equal(memory.villageWarehouseEnded, null);
+});

@@ -318,7 +318,7 @@ export class VillageController implements VillagePeer {
       this.deps.board.endMove(this.deps.self, pending.partner);
     }
     const written = this.rows.writeCards(snapshot.dimension, () => ({
-      owners: this.knows.friendsOfTheLand(), moveTo: this.state.pending?.role === "mover" ? this.state.pending.partner : null,
+      owners: this.knows.friendsOfTheLand(), moveTo: this.state.pending?.role === "mover" ? this.state.pending.partner : null, claimed: this.knows.claimsTold(),
     }));
     // A member whose house is first written on the land is told this card once; the first status only sets the baseline.
     const members = villageMembers(this.deps.memory.areas, this.deps.self);

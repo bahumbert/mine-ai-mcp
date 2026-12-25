@@ -1,5 +1,6 @@
 // The claim_house step (collaboration S3 D6): the free house behind a door becomes the bot's home. The run can be cut
 // anywhere: the claim note keeps what it began, and the same step finishes it.
+import { placeSignOutcomes } from "../../../src/actions/place-sign/contract.ts";
 import { signOwner, signStandsBeside } from "../../../src/world/sign-claim.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { placeText } from "../../../src/world/place-text.ts";
@@ -10,7 +11,7 @@ import { templateOfHouse } from "../building/templates.ts";
 import { sameCentre } from "../land/plots.ts";
 import { protectHouseBox, protectPlot } from "../land/reserve.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
-import { parsePlaceSign, type Position, type SignReading } from "../runtime-client.ts";
+import { areaKey, parsePlaceSign, type Position, type SignReading } from "../runtime-client.ts";
 import { claimAtDoorQuery } from "../runtime-signs.ts";
 import { observedAttachment } from "../skills/claim-sign.ts";
 import { isHomeHouse, rememberFormerHome } from "../skills/set-home.ts";
@@ -94,7 +95,8 @@ async function atDoor(claim: Claim): Promise<SkillResult> {
   const found = await signAtDoor(claim);
   if (context.signal.aborted) return STOPPED;
   if (typeof found === "string") return failed(found);
-  const house = houseToClaim(claim, found.sign);
+  const house = await houseToClaim(claim, found.sign);
+  if (context.signal.aborted) return STOPPED;
   await keepClaim(claim.keep, house);
   if (context.signal.aborted) return STOPPED;
   const attach = await observedAttachment(context.runtime, found.sign) ?? "ground";
@@ -122,7 +124,11 @@ async function signAtDoor(claim: Claim): Promise<DoorSign | string> {
   const written = (sign: SignReading) => sign.front.some((line) => line !== "");
   const free = known.find(written) ?? known[0];
   if (free !== undefined) return { sign: free, mine: false };
+  // A free house it was told of and has not begun to claim: its builder's sign is still to come.
+  const begun = claim.keep.memory.villageClaim;
+  const unsigned = begun !== null && sameCentre(begun.door, door) ? undefined : knownHouse(claim);
   await endClaim(claim);
+  if (unsigned !== undefined) return `${unsigned.builder} has not written the sign of the house at ${placeText(door)} yet: send claim_house there later, or choose other work`;
   return `no sign stands at the door at ${placeText(door)}: there is nothing to claim there; choose other work`;
 }
 
@@ -148,9 +154,9 @@ function knownHouse({ keep, self, door, dimension }: Claim): FreeHouseNote | und
 }
 
 /** The house the claim note keeps: as known; a player's, of which nothing was told, has no template and its door alone. */
-function houseToClaim(claim: Claim, sign: SignReading): FreeHouseNote {
-  const { self, door, dimension } = claim;
-  return knownHouse(claim) ?? { builder: self, door, facing: sideOfDoor(door, sign.position), min: door, max: door, materials: {}, dimension };
+async function houseToClaim(claim: Claim, sign: SignReading): Promise<FreeHouseNote> {
+  const { context, self, door, dimension } = claim;
+  return knownHouse(claim) ?? { builder: self, door, facing: await sideOfDoor(context.runtime, door, sign.position), min: door, max: door, materials: {}, dimension };
 }
 
 /** Notes the claim begun, or with null that there is none, for this brain and the next. */
@@ -170,12 +176,22 @@ async function writeName(claim: Claim, house: FreeHouseNote, sign: SignReading, 
   const words = await context.signLines?.({ occasion: "claim", owner: self, what }, context.signal).catch(() => []) ?? [];
   const outcome = await context.body.act("place_sign", { ...sign.position, facing: house.facing, attach, lines: [self, ...words].slice(0, 4), claim_free: true }, "Write my name on the free house's sign.", { signal: context.signal });
   if (context.signal.aborted || outcome.status === "cancelled") return STOPPED;
-  if (outcome.code === "PLACE_SIGN_CELL_TAKEN") {
-    await endTaken(claim);
-    return failed("someone else has taken it: choose other work");
+  if (outcome.code === "PLACE_SIGN_CELL_TAKEN") return refusedCell(claim);
+  // No editor: a waxed sign opens none, so the claim ends and no other free door waits on it. A click that never went
+  // out has the same code and keeps the claim.
+  if (outcome.error === placeSignOutcomes.noEditor) {
+    await endClaim(claim);
+    return failed(`your name cannot be written on the sign of the house at ${placeText(claim.door)}, choose other work or another house: ${outcome.error}`);
   }
   const confirmed = outcome.result !== undefined && parsePlaceSign(outcome.result).sign?.confirmed === true;
   return outcome.status === "succeeded" && confirmed ? null : failed(`your name is not confirmed on the sign: ${outcome.error ?? "no answer"}; send claim_house again`);
+}
+
+/** The cell refused the write: another's name, or a sign changed or gone while it was written. The signs say which. */
+async function refusedCell(claim: Claim): Promise<SkillResult> {
+  const found = await signAtDoor(claim);
+  if (claim.context.signal.aborted) return STOPPED;
+  return failed(typeof found === "string" ? found : "the sign changed while your name was written: send claim_house again");
 }
 
 /**
@@ -261,8 +277,17 @@ function faceOfRoom(door: Position, { min, max }: Room): Facing | null {
   return door.x === min.x ? "west" : null;
 }
 
-/** The side of the door its sign stands on: a sign hangs outside, so the house faces that way. */
-function sideOfDoor(door: Position, sign: Position): Facing {
-  if (sign.z !== door.z) return sign.z > door.z ? "south" : "north";
+/**
+ * The side of the door its sign stands on: a sign hangs outside, so the house faces that way. A sign a block to a side
+ * and a block ahead names two sides: the wall the door stands in, solid on both sides of it, tells which.
+ */
+async function sideOfDoor(runtime: SkillContext["runtime"], door: Position, sign: Position): Promise<Facing> {
+  const diagonal = sign.x !== door.x && sign.z !== door.z;
+  if (sign.z !== door.z && !(diagonal && await wallRunsAlongZ(runtime, door))) return sign.z > door.z ? "south" : "north";
   return sign.x >= door.x ? "east" : "west";
+}
+
+async function wallRunsAlongZ(runtime: SkillContext["runtime"], { x, y, z }: Position): Promise<boolean> {
+  const { blocks, kinds } = await runtime.blocksIn({ x, y, z: z - 1 }, { x, y, z: z + 1 });
+  return [z - 1, z + 1].every((side) => kinds[blocks.get(areaKey(x, y, side)) ?? ""]?.solid === true);
 }
