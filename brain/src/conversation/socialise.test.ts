@@ -43,10 +43,10 @@ function setup(localized: boolean, players: FakeRuntime["snapshot"]["players"], 
   });
   const clock: Clock = { now: () => now, sleep: async (ms) => { now += ms; } };
   const controller = new AbortController();
-  const run = (extra: { clock?: Clock; signal?: AbortSignal; openWaitMs?: number; since?: number } = {}) => socialise({
+  const run = (extra: { clock?: Clock; signal?: AbortSignal; openWaitMs?: number; since?: number; intent?: { kind: "trade"; want: string[]; offer: [] } } = {}) => socialise({
     runtime, signal: extra.signal ?? controller.signal, partner: "Theo", talks,
     context: { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, self: "Ayla" },
-    openFacts: { activity: "idle", lately: [], lastFailed: null }, limits, since: extra.since ?? 0, ...(extra.openWaitMs !== undefined && { openWaitMs: extra.openWaitMs }), ...(extra.clock !== undefined && { clock: extra.clock }),
+    openFacts: { activity: "idle", lately: [], lastFailed: null, ...(extra.intent !== undefined && { intent: extra.intent }) }, limits, since: extra.since ?? 0, ...(extra.openWaitMs !== undefined && { openWaitMs: extra.openWaitMs }), ...(extra.clock !== undefined && { clock: extra.clock }),
   });
   return { runtime, chat, talks, spoken, ended, clock, run, controller, budget, wall, now: () => now };
 }
@@ -249,9 +249,9 @@ test("a talk that ended since the objective started is the one it came for: the 
 // Collaboration move-in, Task 5g: a proposal is whispered, and a whisper carries any distance. So a whispered talk with a
 // partner out of earshot is not waited for at their position: the talk runs until its silence or its cap ends it.
 /** A village that offers Theo a move: its line is posted by whisper, or said aloud when `whisper` is false. */
-function villageOffering(whisper: boolean): ControllerDeps["village"] {
+function villageOffering(whisper: boolean, proposable = true): ControllerDeps["village"] {
   return {
-    chatInput: () => ({ facts: "Theo's facts.", offered: false, proposable: true }),
+    chatInput: () => ({ facts: "Theo's facts.", offered: false, proposable }),
     speaking: (decision) => ({ say: decision.say, whisper }),
   };
 }
@@ -340,4 +340,145 @@ test("a shouted call, with a village that could propose but no proposal in the o
   assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
   assert.equal(t.spoken[0]?.shout, true, "the call is shouted");
   assert.equal(t.talks.current, null, "the record ended out_of_range");
+});
+
+/**
+ * The status reads of the routine see `players` once a navigate is submitted: the partner has come up with the walk
+ * (or gone out of sight during it). The runtime fake answers the walk itself.
+ */
+function playersOnceWalking(t: ReturnType<typeof setup>, players: FakeRuntime["snapshot"]["players"]): void {
+  const status = t.runtime.status.bind(t.runtime);
+  t.runtime.status = async () => {
+    const snapshot = await status();
+    return t.runtime.submitted.some((call) => call.tool === "navigate") ? { ...snapshot, players } : snapshot;
+  };
+}
+
+// Collaboration move-in, Task 9c: a partner beyond talk range that a move can be proposed to is walked to, not called.
+test("a partner beyond talk range that a move can be proposed to is walked to before the opening: no shout", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true));
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN);
+  playersOnceWalking(t, theoAt(3));
+  const running = t.run();
+  await advanceUntil(fake, () => t.runtime.submitted.some((call) => call.tool === "navigate"));
+  assert.equal(t.spoken.length, 0, "no line is spoken before the walk");
+  await advanceUntil(fake, () => t.talks.current !== null);
+  assert.equal(t.spoken[0]?.shout, false, "the opening is said close by, not shouted");
+  t.talks.said(true);
+  const result = await fake.settle(running, 5_000);
+  assert.equal(result.status, "done");
+  assert.match(result.status === "done" ? result.detail : "", /^talked with Theo/u);
+});
+
+test("a walk to a proposable partner that is refused: one shouted call, then did not come", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true));
+  t.runtime.refuseNext = { state: "refused", code: "RUNTIME_UNAVAILABLE", error: "The bot connection has ended.", activeActionId: null, unretrievedActionId: null };
+  t.chat.reply(OPEN);
+  const result = await fake.settle(t.run(), 70_000);
+  assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
+  assert.equal(t.spoken.length, 1, "one shouted line");
+  assert.equal(t.spoken[0]?.shout, true);
+  assert.equal(t.runtime.refuseNext, null, "the walk was asked and refused");
+});
+
+test("a walk to a proposable partner that a reflex cancels: one shouted call, then did not come, no follow", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true));
+  t.runtime.failNext.navigate = { error: "the body was taken", status: "cancelled" };
+  t.chat.reply(OPEN);
+  const result = await fake.settle(t.run(), 70_000);
+  assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
+  assert.equal(t.spoken.length, 1);
+  assert.equal(t.spoken[0]?.shout, true);
+  assert.deepEqual(t.runtime.submitted.map((call) => call.tool), ["navigate"], "no follow_player");
+});
+
+test("an abort during the walk to a proposable partner stops the routine: no line", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true));
+  t.runtime.durations.navigate = 1_000_000;
+  t.chat.reply(OPEN);
+  const running = t.run();
+  await advanceUntil(fake, () => t.runtime.submitted.length > 0);
+  t.controller.abort();
+  assert.deepEqual(await fake.settle(running, 5_000), { status: "stopped" });
+  assert.deepEqual(t.spoken, []);
+});
+
+test("a move no longer proposable once the walk ends is not called for", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  let walked = (): boolean => false;
+  const t = setup(true, theoAt(100), {
+    chatInput: () => ({ facts: "Theo's facts.", offered: false, proposable: !walked() }),
+    speaking: (decision) => ({ say: decision.say, whisper: true }),
+  });
+  walked = () => t.runtime.submitted.some((call) => call.tool === "navigate");
+  t.runtime.failNext.navigate = { error: "no path" };
+  t.chat.reply(OPEN);
+  const result = await fake.settle(t.run(), 70_000);
+  assert.equal(t.spoken.length, 0, "no call");
+  assert.equal(result.status, "failed");
+});
+
+test("a partner who goes out of sight while the walk runs is called and waited for, with no follow", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(100), villageOffering(true));
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN);
+  playersOnceWalking(t, THEO_FAR);
+  const result = await fake.settle(t.run(), 70_000);
+  assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
+  assert.equal(t.spoken.length, 1);
+  assert.equal(t.spoken[0]?.shout, true, "the call is shouted");
+  assert.deepEqual(t.runtime.submitted.map((call) => call.tool), ["navigate"], "no follow_player");
+});
+
+// Beyond talk range and not walked to: a trade opening, or no move that can be proposed.
+const beyondCases: [string, ControllerDeps["village"], { kind: "trade"; want: string[]; offer: [] } | undefined][] = [
+  ["a trade opening", villageOffering(true), { kind: "trade", want: ["dirt"], offer: [] }],
+  ["no move that can be proposed", villageOffering(true, false), undefined],
+];
+for (const [why, village, intent] of beyondCases) {
+  test(`${why} beyond talk range is called, not walked to: one shout, did not come, no navigate`, async () => {
+    const fake = createFakeClock({ mode: "mocked" });
+    using _timers = fake.install();
+    const t = setup(true, theoAt(100), village);
+    t.chat.reply(OPEN);
+    const result = await fake.settle(t.run(intent === undefined ? {} : { intent }), 70_000);
+    assert.deepEqual(result, { status: "failed", detail: "Theo did not come", reason: "did_not_come" });
+    assert.equal(t.spoken.length, 1);
+    assert.equal(t.spoken[0]?.shout, true, "the call is shouted");
+    assert.deepEqual(t.runtime.submitted.map((call) => call.tool), [], "no walk");
+  });
+}
+
+test("a walk without a proposable move that ends out of talk range opens as today: one line, then follow", async () => {
+  const fake = createFakeClock({ mode: "mocked" });
+  using _timers = fake.install();
+  const t = setup(true, theoAt(30), villageOffering(true, false));
+  t.runtime.durations.navigate = 5;
+  t.chat.reply(OPEN);
+  // Out of sight from the walk until the talk is open (the opening's own line), then back in view for the follow.
+  const status = t.runtime.status.bind(t.runtime);
+  t.runtime.status = async () => {
+    const snapshot = await status();
+    const walking = t.runtime.submitted.some((call) => call.tool === "navigate") && t.talks.current === null;
+    return walking ? { ...snapshot, players: THEO_FAR } : snapshot;
+  };
+  const running = t.run();
+  // The walk is one navigate; the follow that comes after it is a navigate too (the follow skill walks to the partner).
+  await advanceUntil(fake, () => t.runtime.submitted.length >= 2);
+  assert.deepEqual(t.runtime.submitted.slice(0, 2).map((call) => call.tool), ["navigate", "navigate"]);
+  assert.equal(t.spoken.length, 1, "one opening line");
+  t.talks.end("out_of_range");
+  assert.equal((await fake.settle(running, 20_000)).status, "done");
 });

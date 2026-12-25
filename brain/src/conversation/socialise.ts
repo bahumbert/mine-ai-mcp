@@ -53,6 +53,8 @@ export interface SocialiseDeps {
   readonly openWaitMs?: number;
   /** Monotonic: the call's wait deadline; default {@link monotonicClock}. */
   readonly clock?: Clock;
+  /** Logs the routine's choice between walking and calling (default none). */
+  readonly log?: (line: string) => void;
 }
 
 /** The first partner the objective names as a word, else the nearest one with a position, else the first. */
@@ -73,6 +75,11 @@ export function positionOf(snapshot: BotSnapshot, partner: string): Position | n
   return snapshot.players.find((player) => player.username.toLowerCase() === partner.toLowerCase())?.position ?? null;
 }
 
+/** Out of earshot: no position (out of sight), or further away than the talk range. */
+function beyondTalk(snapshot: BotSnapshot, at: Position | null, talkRange: number): boolean {
+  return at === null || manhattan(snapshot.position, at) > talkRange;
+}
+
 /**
  * The `socialising` routine (a code routine like the night shelter: its steps are fixed, a model call per step would
  * only cost latency): call or walk up to the partner, open the conversation, stay with them until it ends.
@@ -90,7 +97,26 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
   let position = positionOf(snapshot, partner);
   // Their line may open the talk while the model thinks, and the bot's own is then not said: that is the talk it came for.
   const opened = async (): Promise<boolean> => (await talks.openSocial(partner, position, { ...openFacts, snapshot }, signal, deps.openWaitMs)) || talks.isMember(partner);
-  if (position === null || manhattan(snapshot.position, position) > limits.talkRange) {
+  const log = deps.log ?? (() => undefined);
+  // Out of earshot a call goes out, unless a move can be proposed to them: then they are walked to, so the proposal is
+  // said close by (plan 2026-12-23-collab-s1-move-in Task 9c).
+  const proposable = talks.mayPropose(partner, { ...openFacts, snapshot });
+  let calls = position === null || (beyondTalk(snapshot, position, limits.talkRange) && !proposable);
+  if (!calls && position !== null && manhattan(snapshot.position, position) > limits.openingDistance) {
+    if (beyondTalk(snapshot, position, limits.talkRange)) log(`socialise: walking to ${partner}, ${manhattan(snapshot.position, position)} blocks, not calling: a move can be proposed`);
+    const walked = await runStep({ skill: "go_to_player", player: partner }, context);
+    if (signal.aborted) return stopped;
+    snapshot = await runtime.status();
+    position = positionOf(snapshot, partner);
+    // The move is read again once the walk ends: it may no longer be proposable (plan step 2).
+    if (beyondTalk(snapshot, position, limits.talkRange) && talks.mayPropose(partner, { ...openFacts, snapshot })) {
+      log(`socialise: ${partner} not reached: calling`);
+      calls = true;
+    } else if (walked.status !== "done") {
+      return walked;
+    }
+  }
+  if (calls) {
     // Out of earshot: the opening line calls them over, then they are waited for.
     if (!(await opened())) return signal.aborted ? stopped : noOpening(talks, partner);
     // A proposal whispered to them carries any distance: they are not waited for at their position (plan 2026-12-23-collab-s1-move-in Task 5g).
@@ -109,11 +135,6 @@ export async function socialise(deps: SocialiseDeps): Promise<SkillResult> {
         return { status: "failed", detail: `${partner} did not come`, reason: "did_not_come" };
       }
     }
-  } else if (manhattan(snapshot.position, position) > limits.openingDistance) {
-    const walked = await runStep({ skill: "go_to_player", player: partner }, context);
-    if (walked.status !== "done") return walked;
-    snapshot = await runtime.status();
-    position = positionOf(snapshot, partner);
   }
   if (talks.current !== null || signal.aborted) {
     // Opened while they came (or by their own line): nothing more to say first.

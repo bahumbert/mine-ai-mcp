@@ -194,6 +194,7 @@ async function routineStep(host: TradeWorkHost, work: Work, activity: "socialisi
       runtime,
       signal,
       talks,
+      log,
       since: work.startedAt, sinceMonotonic: work.startedAtMonotonic,
       context: { runtime, body: host.body, signal, self: persona.username },
       limits: { openingDistance: persona.settings.conversation.openingDistance, talkRange, maxMinutes: persona.settings.conversation.maxMinutes },

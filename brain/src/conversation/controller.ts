@@ -155,6 +155,15 @@ export class ConversationController {
     return this.open("chance", near.map((player) => nearby(this.talks, player.username, player.distance, wallNow)), o, false, null, signal);
   }
 
+  /**
+   * Whether a move can be proposed to `partner` by a whisper that reaches any distance: a village is there, the opening
+   * is not a trade, and the village has a proposable move for them (plan 2026-12-23-collab-s1-move-in Task 9c).
+   */
+  mayPropose(partner: string, o: OpenFacts): boolean {
+    const village = this.deps.village;
+    return village !== undefined && o.intent === undefined && openingFacts([partner], o.snapshot, village) !== undefined;
+  }
+
   /** Why the last deliberate opening that returned false was blocked: `model busy`, `conversation limit` or `in a talk with <names>`; null when nothing blocked it. */
   get openRefusal(): string | null {
     return this.refusal;
@@ -290,7 +299,8 @@ export class ConversationController {
       return;
     }
     // Two characters opened to each other at once: one conversation. The later username takes the other as opener.
-    if (c.opener === self && this.holdsBudget && c.lines === 1 && isMember(c, speaker) && namesHer && speaker.toLowerCase() < self.toLowerCase()) {
+    // Their line on our call or our whispered proposal answers it, it is not a second opening: its caller keeps the record.
+    if (c.opener === self && this.holdsBudget && c.lines === 1 && c.waitUntil === null && !c.whisper && isMember(c, speaker) && namesHer && speaker.toLowerCase() < self.toLowerCase()) {
       this.deps.log(`conversation: ${speaker} opened to me at the same time, so they are the opener`);
       c.opener = speaker;
       c.planned = null;

@@ -422,6 +422,29 @@ test("simultaneous openings: the username that sorts first keeps its record and 
   assert.equal(t.controller.current?.lines, 2);
 });
 
+test("simultaneous openings: the partner's line answering Ayla's call keeps Ayla as opener, topic and plan", async () => {
+  const t = setup({ decision: { ...OPEN, to: ["Abe"], say: "Abe, a word?" } });
+  assert.equal(await t.controller.openSocial("Abe", null, t.facts(t.snapshotWith([])), signal), true);
+  assert.notEqual(t.controller.current?.waitUntil, null, "a call waits for its answer");
+  t.controller.heard("Abe", "Ayla, coming!", ["Ayla"], "chat");
+  assert.equal(t.controller.current?.opener, "Ayla");
+  assert.equal(t.controller.current?.topic, "the mine");
+  assert.equal(t.controller.current?.planned, "short");
+  assert.equal(t.budget.active, 1, "the call's budget slot is held");
+});
+
+test("simultaneous openings: the partner's whisper answering Ayla's whispered proposal keeps Ayla as opener, topic and plan", async () => {
+  const village = { chatInput: (name: string) => (name === "Abe" ? { facts: "Abe's facts.", offered: false, proposable: true } : undefined), speaking: (decision: { say: string }) => ({ say: decision.say, whisper: true }) };
+  const t = setup({ village, decision: { ...PROPOSE, to: ["Abe"], topic: "living together", say: "Abe, shall we live together?" } });
+  assert.equal(await t.controller.openSocial("Abe", { x: 40, y: 64, z: 0 }, t.facts(t.snapshotWith([{ username: "Abe", position: { x: 40, y: 64, z: 0 } }])), signal), true);
+  assert.equal(t.controller.current?.whisper, true);
+  t.controller.heard("Abe", "Ayla, yes!", ["Ayla"], "whisper");
+  assert.equal(t.controller.current?.opener, "Ayla");
+  assert.equal(t.controller.current?.topic, "living together");
+  assert.equal(t.controller.current?.planned, "short");
+  assert.equal(t.budget.active, 1, "the whispered proposal's budget slot is held");
+});
+
 test("a nameless line from someone within talk range joins; from farther away or unknown, it does not", () => {
   const t = setup();
   t.controller.heard("Theo", "Ayla, hi", ["Ayla"], "chat");
