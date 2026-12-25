@@ -286,21 +286,24 @@ test("the ordinary work worst with the longer pen line (bring and cull), the use
 });
 
 /**
- * The longest wall list: five stretches (four listed) at five-digit coordinates, each held by another 16-character member who
- * dislikes building (plan 2026-12-23-collab-s5-walls Task 16), and each short of the longest full block name (Task 18b: a
- * short count names its block, so a stretch entry is now longer than a gate's). More members who love or dislike building
- * would each add their own words: the list bounds its entries, not the village.
+ * The longest wall list: five stretches (four listed) at five-digit coordinates, three held by another 16-character member
+ * who dislikes building and the fourth free with its step written whole (plan 2026-12-23-collab-s5-walls Tasks 16 and 18c),
+ * each short of the longest full block name (Task 18b: a short count names its block, so a stretch entry is longer than a
+ * gate's). A list with a missing gate is shorter (no step for a stretch then), and old stretches due beside stretches to
+ * build need cut gates. More members who love or dislike building would each add their own words: the list bounds its
+ * entries, not the village.
  */
 function longestWallList(): string {
   const members = ["A", "B", "C", "D"].map((first) => `${first}bcdefghijklmnop`);
   const runs = [1, 2, 3, 4, 5].map((i): WallRun => ({ id: `north -3000${i},-30000`, from: { x: -30000 - i, z: -30000 }, to: { x: -30000 - i, z: -29994 }, state: "to_build", fill: 21, partlyStanding: false }));
-  const holders = new Map(runs.slice(0, 4).map((run, index) => [run.id, members[index]!]));
-  const carries = { block: 1, blockName: "waxed_weathered_chiseled_copper", gate: 0 };
+  const holders = new Map(runs.slice(0, 3).map((run, index) => [run.id, members[index]!]));
+  const carries = { blocks: [{ name: "waxed_weathered_chiseled_copper", count: 1 }], gates: [] };
   const list = wallStretchList({ member: true, skill: true, wall: { gates: [], standing: [], runs, complete: true, closed: false, old: [], takeDownDue: false } }, { at: { x: 0, z: 0 }, holderOf: (run) => holders.get(run.id), feelingOf: () => "dislikes", members, carries });
   assert.ok(list !== undefined, "the longest list is listed");
-  for (const name of members) assert.ok(list.includes(`${name} is building it`), `${name}'s entry, the name whole`);
+  for (const name of members.slice(0, 3)) assert.ok(list.includes(`${name} is building it`), `${name}'s entry, the name whole`);
   assert.equal(list.split(" dislikes building").length - 1, 4, "each member's taste once");
   assert.ok(list.includes("; ..; "), "the fifth run is '; ..'");
+  assert.equal(list.split("step for ").length - 1, 1, "the free stretch's step");
   return list;
 }
 
@@ -903,9 +906,12 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // 10850, 2026-12-25); the budget rose 10604 -> 10638. A short count then names its block, so the worst is four short
 // stretches of the longest block name: the edge moves to 10667 (a scan in steps of 1 from 10600 to 10900, 2026-12-25);
 // the budget rose 10638 -> 10667.
-const DEATH_TRIP_FACTS_EDGE = 10667;
+// The list now opens with which step builds this wall and writes that step whole once per kind (plan 2026-12-23-collab-s5-walls
+// Task 18c; a step on every entry moves the edge to 10780): the edge moves to 10728 (a scan in steps of 1 from 10500,
+// 2026-12-25); the budget rose 10667 -> 10728.
+const DEATH_TRIP_FACTS_EDGE = 10728;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 10667);
+  assert.equal(PROMPT_BUDGET.work, 10728);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const partner = "Abcdefghijklmnop";

@@ -67,7 +67,8 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The wall list's true worst (four gates at five-digit coordinates and a fifth run, four 16-character holders who dislike building): the edge moves to 10604 (a scan in steps of 1 from 10400 to 10900, 2026-12-25); raise 10589 -> 10604.
   // Each entry of that list says what it takes and whether the bot carries it (plan 2026-12-23-collab-s5-walls Task 18b): the edge moves to 10638 (a scan in steps of 1 from 10550 to 10850, 2026-12-25); raise 10604 -> 10638.
   // A short count names its block (the same task's review): four short stretches of the longest block name move the edge to 10667 (a scan in steps of 1 from 10600 to 10900, 2026-12-25); raise 10638 -> 10667.
-  work: 10667,
+  // The wall list opens with which step builds this wall and writes that step whole once per kind (the same plan's Task 18c; on every entry the edge is 10780): the edge moves to 10728 (a scan in steps of 1 from 10500, 2026-12-25); raise 10667 -> 10728.
+  work: 10728,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

@@ -77,13 +77,29 @@ function partsOf(site: WallSite, facts: WallFacts, memo: WallMemo): Part[] {
   return [...gates, ...runs];
 }
 
+/** Ids as a refusal lists them, at most {@link SHOWN_IDS}: each in quotes, as an id holds spaces and a comma of its own. */
+function idList(named: readonly { readonly id: string }[]): string {
+  const left = named.length - SHOWN_IDS;
+  return `${named.slice(0, SHOWN_IDS).map(({ id }) => `"${id}"`).join(", ")}${left > 0 ? ` and ${left} more` : ""}`;
+}
+
 /** The parts with something to build as a refusal lists them: the gates first, then the stretches nearest first. */
 function openList(parts: readonly Part[], at: BotSnapshot["position"]): string {
   const away = (part: Part) => Math.min(...part.columns.map((column) => Math.hypot(column.x - at.x, column.z - at.z)));
   const open = parts.filter((part) => part.needs > 0).sort((a, b) => Number(b.gate) - Number(a.gate) || away(a) - away(b));
   if (open.length === 0) return "nothing of the wall is left to build; do something else";
-  const left = open.length - SHOWN_IDS;
-  return `open: ${open.slice(0, SHOWN_IDS).map((part) => part.id).join(", ")}${left > 0 ? ` and ${left} more` : ""}`;
+  return `open: ${idList(open)}`;
+}
+
+/**
+ * The refusal of a `stretch` that names no gate or stretch of the line: the open ids, and the old ones while they are due
+ * to be taken down, as the model may have meant one of them.
+ */
+function unknownRefusal(id: string, facts: WallFacts, parts: readonly Part[], at: BotSnapshot["position"]): string {
+  const unknown = `there is no wall stretch or gate "${id}"`;
+  if (!facts.takeDownDue || facts.old.length === 0) return `${unknown}; ${openList(parts, at)}`;
+  const open = parts.some((part) => part.needs > 0) ? `${openList(parts, at)}; ` : "";
+  return `${unknown}; ${open}old: ${idList(facts.old)}, taken down with "take_down": true alone`;
 }
 
 /**
@@ -92,7 +108,7 @@ function openList(parts: readonly Part[], at: BotSnapshot["position"]): string {
  */
 function trapRefusal({ facts, parts, part, staysOpen }: Judged): string | null {
   const missing = facts.gates.filter((gate) => !gate.standing);
-  if (missing.length > 0) return `put the gates in first: ${missing.map((gate) => gate.id).join(", ")}`;
+  if (missing.length > 0) return `put the gates in first: ${idList(missing)}`;
   const otherOpen = parts.some((other) => other.id !== part.id && staysOpen(other));
   if (facts.gates.some((gate) => gate.leadsOut) || part.needs === 0 || otherOpen) return null;
   return "not built: no gate leads out and this is the last open stretch, closing it would shut members in; do something else";
@@ -159,10 +175,7 @@ function jobOf(context: SkillContext, { read, site, host }: Member, memo: WallMe
 /** Why the old stretch named may not be taken down now, null when it may: there is none, the id is unknown, or the new line is not built. */
 function oldRefusal(id: string, facts: WallFacts, parts: readonly Part[], at: BotSnapshot["position"]): string | null {
   if (facts.old.length === 0) return `there is no old wall to take down; ${openList(parts, at)}`;
-  if (!facts.old.some((stretch) => stretch.id === id)) {
-    const left = facts.old.length - SHOWN_IDS;
-    return `there is no old wall stretch "${id}"; old: ${facts.old.slice(0, SHOWN_IDS).map((stretch) => stretch.id).join(", ")}${left > 0 ? ` and ${left} more` : ""}`;
-  }
+  if (!facts.old.some((stretch) => stretch.id === id)) return `there is no old wall stretch "${id}"; old: ${idList(facts.old)}`;
   return facts.takeDownDue ? null : `old stretches are taken down once the new wall is built; ${openList(parts, at)}`;
 }
 
@@ -205,7 +218,7 @@ export async function wall(context: SkillContext, step: WallStep): Promise<Skill
   const parts = partsOf(site, facts, memo);
   const part = parts.find((candidate) => candidate.id === step.stretch);
   if (part === undefined && facts.old.some((stretch) => stretch.id === step.stretch)) return failed(`"${step.stretch}" is an old stretch: send it with "take_down": true alone`);
-  if (part === undefined) return failed(`there is no wall stretch or gate "${step.stretch}"; ${openList(parts, status.position)}`);
+  if (part === undefined) return failed(unknownRefusal(step.stretch, facts, parts, status.position));
   const holder = holderOf(host.board, read, part);
   if (holder !== undefined) return failed(`"${holder}" is building it: pick another stretch or gate, or do something else`);
   const staysOpen = keepsOpen(host.board, read, missed);

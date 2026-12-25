@@ -103,7 +103,7 @@ test("only what the bot noted and still holds its block is dug, a noted gate too
 test("a take-down is refused while a buildable stretch is open: nothing is sent or claimed", async () => {
   const w = walledWorld(range(-10, -4).map((x) => ({ x, z: 10 })));
   await watched(w);
-  assert.equal(await refused(w, takeDown()), "old stretches are taken down once the new wall is built; open: south -10,10");
+  assert.equal(await refused(w, takeDown()), `old stretches are taken down once the new wall is built; open: "south -10,10"`);
   assert.equal(w.runtime.submitted.length, 0);
   assert.deepEqual(w.board.heldColumns(DIM), []);
 });
@@ -120,7 +120,7 @@ test("a line stretch broken since the watch read it keeps the take-down refused"
   const w = walledWorld();
   await watched(w);
   for (const x of range(-10, -4)) for (const y of [64, 65]) set(w.runtime, { x, z: 10 }, y, "air");
-  assert.equal(await refused(w, takeDown()), "old stretches are taken down once the new wall is built; open: south -10,10");
+  assert.equal(await refused(w, takeDown()), `old stretches are taken down once the new wall is built; open: "south -10,10"`);
   assert.equal(buildCalls(w.runtime).length, 0);
 });
 
@@ -130,7 +130,7 @@ test("a stretch with a water gap is still listed for its other columns; once the
   for (const y of [62, 63]) set(w.runtime, open[0]!, y, "water");
   carry(w.runtime, { name: "cobblestone", count: 64 });
   assert.deepEqual(wallHint({ member: true, skill: true, wall: await watched(w) }).map((hint) => hint.text), ["your village's wall is open: 1 partly standing (south -10,10, takes 2 blocks)"]);
-  assert.equal(await refused(w, takeDown()), "old stretches are taken down once the new wall is built; open: south -10,10");
+  assert.equal(await refused(w, takeDown()), `old stretches are taken down once the new wall is built; open: "south -10,10"`);
   await run(w, wallStep({ stretch: "south -10,10", block: "cobblestone" }));
   assert.equal(at(w.runtime, -4, 64, 10), "cobblestone");
   const result = await next(w, takeDown());
@@ -158,10 +158,18 @@ test("an unknown old id lists eight old stretches and counts the rest", async ()
   };
   const all = await ask(shared);
   assert.ok(all.old.length > 8, `${all.old.length} old stretches`);
-  assert.equal(all.detail, `there is no old wall stretch "old 0,0"; old: ${all.old.slice(0, 8).map((s) => s.id).join(", ")} and ${all.old.length - 8} more`);
+  const quoted = (stretches: readonly { id: string }[]) => stretches.map((s) => `"${s.id}"`).join(", ");
+  assert.equal(all.detail, `there is no old wall stretch "old 0,0"; old: ${quoted(all.old.slice(0, 8))} and ${all.old.length - 8} more`);
   const eight = await ask(all.old.slice(0, 8).flatMap((s) => s.columns));
-  assert.equal(eight.detail, `there is no old wall stretch "old 0,0"; old: ${eight.old.map((s) => s.id).join(", ")}`);
+  assert.equal(eight.detail, `there is no old wall stretch "old 0,0"; old: ${quoted(eight.old)}`);
   assert.equal(eight.old.length, 8);
+});
+
+test("an unknown stretch id while old stretches are due: the old ids are listed, with how to send them", async () => {
+  const w = walledWorld();
+  await watched(w);
+  assert.equal(await refused(w, wallStep({ stretch: "old 10,-9 7", block: "cobblestone" })), `there is no wall stretch or gate "old 10,-9 7"; old: "${OLD}", "old 10,-2", "old 10,5", taken down with "take_down": true alone`);
+  assert.equal(w.runtime.submitted.length, 0);
 });
 
 test("no old wall, an id that is no old stretch, and an old id sent as a stretch to build: each says what there is", async () => {
@@ -170,7 +178,7 @@ test("no old wall, an id that is no old stretch, and an old id sent as a stretch
   assert.equal(await refused(none, takeDown()), "there is no old wall to take down; nothing of the wall is left to build; do something else");
   const w = walledWorld();
   await watched(w);
-  assert.equal(await refused(w, takeDown("old 10,99")), `there is no old wall stretch "old 10,99"; old: ${OLD}, old 10,-2, old 10,5`);
+  assert.equal(await refused(w, takeDown("old 10,99")), `there is no old wall stretch "old 10,99"; old: "${OLD}", "old 10,-2", "old 10,5"`);
   assert.equal(await refused(w, wallStep({ stretch: OLD, block: "cobblestone" })), `"${OLD}" is an old stretch: send it with "take_down": true alone`);
   assert.equal(w.runtime.submitted.length, 0);
 });

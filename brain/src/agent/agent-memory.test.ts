@@ -1048,7 +1048,7 @@ test("a member's work call names the wall stretches it can build, whatever its o
   await until(() => agent["memory"].wall.facts !== undefined);
   release();
   await until(() => action.requests.length > 0);
-  assert.match(action.requests[0]?.[1]?.content ?? "", /^- Wall: .* long takes \d+ (?:blocks?|fence gates?), nothing to fetch/mu);
+  assert.match(action.requests[0]?.[1]?.content ?? "", /^- Wall: .*"[^"]+" \(\d+ long, takes \d+ (?:blocks?|fence gates?), nothing to fetch\), step for a /mu);
   assert.doesNotMatch(action.requests[0]?.[1]?.content ?? "", /more to fetch/u);
 });
 

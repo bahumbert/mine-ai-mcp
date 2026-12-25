@@ -51,7 +51,7 @@ test("an id that is no stretch or gate of the line: refused, listing the open id
   const w = village();
   const detail = await refused(w, build("north 99,99"));
   assert.match(detail, /^there is no wall stretch or gate "north 99,99"/u);
-  assert.match(detail, new RegExp(`open: ${GATE}, `, "u"));
+  assert.match(detail, new RegExp(`open: "${GATE}", `, "u"));
   assert.match(detail, /and \d+ more/u);
   assert.deepEqual(w.board.heldColumns(DIM), []);
   const built = village();
@@ -67,12 +67,13 @@ test("an id with a control character or a line break is no step", () => {
 
 test("the refusal lists 8 open ids, and counts the ones past 8", async () => {
   const eight = ["south -10,10", "south -3,10", "south 4,10", "south 11,10", "south 18,10", "south 25,10", "north 1,-10", "north 8,-10"];
-  for (const [open, end] of [[eight, /[0-9],-?10$/u], [[...eight, "north 15,-10"], / and 1 more$/u]] as const) {
+  for (const [open, end] of [[eight, /[0-9],-?10"$/u], [[...eight, "north 15,-10"], /" and 1 more$/u]] as const) {
     const w = village();
     walledBut(w, open, AT_DOOR);
     const detail = await refused(w, build("north 99,99"));
     assert.match(detail, end);
-    assert.equal(detail.split("open: ")[1]!.split(/, | and 1 more/u).filter((id) => id !== "").length, 8);
+    // An id holds a comma, so only the quotes part one from the next.
+    assert.match(detail.split("open: ")[1]!.replace(" and 1 more", ""), /^"[a-z]+ -?\d+,-?\d+"(, "[a-z]+ -?\d+,-?\d+"){7}$/u);
   }
 });
 
@@ -80,7 +81,7 @@ test("the open stretches are listed nearest first", async () => {
   const w = village();
   walledBut(w, ["south -10,10", "south 18,10"], AT_DOOR);
   w.runtime.snapshot = { ...w.runtime.snapshot, position: { x: 24, y: 64, z: 0 } };
-  assert.match(await refused(w, build("north 99,99")), /open: south 18,10, south -10,10$/u);
+  assert.match(await refused(w, build("north 99,99")), /open: "south 18,10", "south -10,10"$/u);
 });
 
 test("a stretch another member holds is refused with their name; the bot's own hold is none", async () => {
@@ -97,7 +98,7 @@ test("a stretch another member holds is refused with their name; the bot's own h
 test("a stretch while a gate is not standing: the gates go in first; the gate itself is not refused", async () => {
   const w = village();
   carry(w.runtime, { name: "cobblestone", count: 64 }, { name: "oak_fence_gate", count: 1 });
-  assert.equal(await refused(w, build(STRETCH)), `put the gates in first: ${GATE}`);
+  assert.equal(await refused(w, build(STRETCH)), `put the gates in first: "${GATE}"`);
   await passes(w, putGate(GATE));
 });
 
@@ -302,7 +303,7 @@ test("a gate broken since the watch read it is seen: the gates go in first", asy
   carry(w.runtime, { name: "cobblestone", count: 64 });
   await watched(w);
   w.runtime.world.delete(areaKey(0, 64, -10));
-  assert.equal(await refused(w, build(STRETCH)), `put the gates in first: ${GATE}`);
+  assert.equal(await refused(w, build(STRETCH)), `put the gates in first: "${GATE}"`);
 });
 
 test("a stretch part built since the watch read it counts what it needs now", async () => {
@@ -880,12 +881,12 @@ test("a stretch while the cut gate is missing: the gates go in first, the cut on
   ownWall(line);
   carryGate(line.runtime);
   await watched(line);
-  assert.match(await refused(line, build(MEMBER_STRETCH)), /^put the gates in first: .*gate north 0,-10/u);
+  assert.match(await refused(line, build(MEMBER_STRETCH)), /^put the gates in first: .*"gate north 0,-10"/u);
   const inner = village();
   innerCutWall(inner, [MEMBER_STRETCH]);
   carryGate(inner.runtime);
   await watched(inner);
-  assert.equal(await refused(inner, build(MEMBER_STRETCH)), `put the gates in first: ${INNER_GATE}`);
+  assert.equal(await refused(inner, build(MEMBER_STRETCH)), `put the gates in first: "${INNER_GATE}"`);
   assert.equal(buildCalls(inner.runtime).length, 0);
 });
 
