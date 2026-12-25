@@ -4,6 +4,7 @@ import { plotBox, sameOwner } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { isTemporaryHouse } from "../building/house-facts.ts";
 import { bareDimension, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { band } from "../relations/score.ts";
 import type { Position } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
@@ -99,19 +100,22 @@ export class VillageKnowledge {
   /** The best friend a move may be offered to now, or null (spec D4 "Offered to P about Q"; a member's is an invitation, S3 D5). */
   offerPartner(): string | null {
     const members = villageMembers(this.deps.memory.areas, this.deps.self);
-    const invite = members.length === 0 ? undefined : this.invitation(members);
+    const invites = members.length > 0 && this.mayInvite();
     // An invitation goes to a bot with no village of its own: a member never moves.
-    const candidates = invite === undefined ? this.candidates()
+    const candidates = !invites ? this.candidates()
       : this.candidates().filter(({ name }) => !members.some((member) => sameOwner(member, name)) && this.deps.board.membersOf(name).length <= 1);
-    const found = offerFor({ member: members.length > 0, pending: this.view().note.pending !== null, hasHome: this.deps.memory.home !== null, ...(invite !== undefined && { invite }), candidates });
+    const found = offerFor({ member: members.length > 0, pending: this.view().note.pending !== null, hasHome: this.deps.memory.home !== null, invites, candidates });
     return "partner" in found ? found.partner : null;
   }
 
-  /** What a member invites with: its village's size, once it knows a free house in this dimension and its home is signed. */
-  private invitation(members: readonly string[]): { readonly size: number } | undefined {
-    const { memory, self, board } = this.deps;
-    if (!this.signedHome() || freeTold(memory.villageFree, this.view().dimension).length === 0) return undefined;
-    return { size: board.votes.voteSize([self, ...members]) };
+  /** A member invites once it knows a free house in this dimension and its home is signed. */
+  private mayInvite(): boolean {
+    return this.signedHome() && freeTold(this.deps.memory.villageFree, this.view().dimension).length > 0;
+  }
+
+  /** Whether the village refused to take `name` by a vote this bot was asked in, lately: it invites it to nothing (spec S4 D4). */
+  votedOut(name: string): boolean {
+    return this.deps.board.votes.refusedLately(name, this.deps.self, (this.deps.now ?? monotonicNow)());
   }
 
   /**
@@ -250,7 +254,7 @@ export class VillageKnowledge {
         // The shown (rounded) score: two records drift apart by their ages, and a tie is broken by the nearer home.
         name, band: this.bandOf(name), score: Math.round(this.deps.rating(name)),
         homeDistance: home === null || mine === undefined ? null : Math.hypot(home.x - mine.x, home.z - mine.z),
-        reachable: this.view().online.has(name.toLowerCase()), refusedLately: this.refusedLately(name),
+        reachable: this.view().online.has(name.toLowerCase()), refusedLately: this.refusedLately(name) || this.votedOut(name),
         knowsHome: home !== null,
       };
     });

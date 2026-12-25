@@ -1,7 +1,8 @@
 // A join put to the vote (collaboration S4, spec D1-D6, D9): from three members on, the proposer opens the vote and
 // whispers the voters, the host casts its answer and acts on the result, and both are told what the vote changes in the
 // move. The controller (controller.ts) holds the note and answers the offers; this file holds what a vote adds to them.
-// The count, the deadline and what a closed vote keeps are the board's (vote-board.ts).
+// The count, the deadline and what a closed vote keeps are the board's (vote-board.ts). An invitation's vote
+// (invite-vote.ts) asks its voters through this file too.
 import { MAX_WHISPER_LENGTH } from "../../../src/actions/send-message/contract.ts";
 import { sameOwner } from "../../../src/world/plots.ts";
 import { toChatLines } from "../body.ts";
@@ -74,16 +75,16 @@ export class JoinVotes {
 
   /**
    * Journals the opened vote of this asker, then whispers the proposal's line to each voter in the game but the host,
-   * which gets it with the proposal. The vote's clock starts at the end, over those whose whisper was not refused; never
-   * rejects.
+   * which gets it with the proposal (an invitation's host is the asker itself). The vote's clock starts at the end, over
+   * those whose whisper was not refused; never rejects. `invitation`: the words of an invitation, which has no offer yet.
    */
-  async ask(vote: Vote): Promise<void> {
+  async ask(vote: Vote, invitation?: string): Promise<void> {
     const { board, self, journal } = this.owner.deps;
     const isHost = (name: string) => vote.host !== null && sameOwner(name, vote.host);
     const voters = vote.asked.filter((name) => isHost(name) || this.owner.online().has(name.toLowerCase()));
     journal({ kind: "village", event: "vote_opened", id: vote.id, voteKind: vote.kind, candidate: vote.candidate, voters, size: vote.size });
     const offer = vote.host === null ? null : board.offerBetween(self, vote.host);
-    const words = offer === null ? undefined : this.words.get(offer.id);
+    const words = invitation ?? (offer === null ? undefined : this.words.get(offer.id));
     const told = vote.asked.filter(isHost);
     try {
       for (const name of voters) {
@@ -168,17 +169,23 @@ export class JoinVotes {
 
   /** The passed vote runs the accept with every check, on the newcomer's facts as they are now; a failure lapses the offer. */
   private accept(offer: VillageOffer, voteId: string): void {
-    const { board, self } = this.owner.deps;
+    const { board } = this.owner.deps;
     const newcomer = offer.proposer;
     const passed = board.passOffer(offer.id, voteId);
-    // A bot's own list of players holds the others only: each side is asked whether it sees the other in the game.
-    const together = this.owner.online().has(newcomer.toLowerCase()) && board.sees(newcomer, self);
-    const theirs = together ? board.factsOf(newcomer, self) : null;
+    const theirs = this.factsInGame(newcomer);
     if (passed === null || theirs === null) return this.lapse(offer, `${newcomer} and its host are not both in the game`);
     const current: VillageOffer = { ...passed, proposerFacts: theirs };
     const refusal = acceptRefusal(current, this.owner.knows.facts(newcomer));
     if (refusal !== null) return this.lapse(offer, refusal);
     this.owner.agree(current);
+  }
+
+  /** `name`'s own facts about a move with this bot, while both are in the game; null otherwise. */
+  factsInGame(name: string): VillageFacts | null {
+    const { board, self } = this.owner.deps;
+    // A bot's own list of players holds the others only: each side is asked whether it sees the other in the game.
+    const together = this.owner.online().has(name.toLowerCase()) && board.sees(name, self);
+    return together ? board.factsOf(name, self) : null;
   }
 
   private lapse(offer: VillageOffer, why: string): void {
@@ -254,7 +261,8 @@ export class JoinVotes {
     return (this.owner.deps.now ?? monotonicNow)();
   }
 
-  private async whisper(words: string, to: string): Promise<boolean> {
+  /** Whispers `words` to `to` (a voter, or the friend of a passed invitation): false, and logged, when a line did not go. */
+  async whisper(words: string, to: string): Promise<boolean> {
     const { runtime, log, recordOwnWhisper } = this.owner.deps;
     try {
       for (const line of toChatLines(words, MAX_WHISPER_LENGTH)) {
@@ -263,12 +271,12 @@ export class JoinVotes {
           recordOwnWhisper?.(line, to);
           continue;
         }
-        log(`village: the vote is not asked of ${to}: the whisper ${said.status} (${said.error ?? "no reason"})`);
+        log(`village: ${to} is not told: the whisper ${said.status} (${said.error ?? "no reason"})`);
         return false;
       }
       return true;
     } catch (error) {
-      log(`village: the vote is not asked of ${to}: ${error instanceof Error ? error.message : String(error)}`);
+      log(`village: ${to} is not told: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
   }

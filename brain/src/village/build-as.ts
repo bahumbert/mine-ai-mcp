@@ -28,7 +28,6 @@ import { columnsOf, firstLoaded } from "./move.ts";
 import type { Need } from "./need.ts";
 import { addFreeHouse, endFreeHouse, warehouseNoteOf, type FreeHouseNote, type WarehouseNote } from "./places-note.ts";
 import type { VillageRows } from "./rows.ts";
-import { needsVote } from "./vote.ts";
 
 /** What a build and the prompts need of the village's warehouse (`VillageController.warehouse`). */
 export interface VillageWarehouse {
@@ -71,8 +70,8 @@ export interface VillageFreeHouses {
   /** This bot claimed the house at `door` (`builder`: undefined for a player's): `gone`, written in the journal and told. */
   claimed(door: Position, builder: string | undefined): void;
   /**
-   * The free houses standing, when building one is offered to this bot (S3 D4): a member that likes building, in a
-   * village of fewer than three; else null. An unfinished one of its own is the caller's to check.
+   * The free houses standing, when building one is offered to this bot (S3 D4): a member that likes building, whatever
+   * its village's size; else null. An unfinished one of its own is the caller's to check.
    */
   offered(): number | null;
 }
@@ -80,11 +79,11 @@ export interface VillageFreeHouses {
 /** One bot's free houses: the controller's own, and the rows that keep the note and tell its change. */
 export class BuilderFreeHouses implements VillageFreeHouses {
   /** `tell` sends the cards that say this bot claimed the house at `door`, to its members and the builder. */
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "board" | "memory" | "tastes" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">, private readonly isMember: () => boolean, private readonly tell: (door: Position, builder: string | undefined) => void) {}
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "memory" | "tastes" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">, private readonly isMember: () => boolean, private readonly tell: (door: Position, builder: string | undefined) => void) {}
 
   offered(): number | null {
-    const { board, self, tastes, memory } = this.deps;
-    if (!likesBuilding(tastes) || !this.isMember() || needsVote(board.votes.voteSize([self, ...villageMembers(memory.areas, self)]))) return null;
+    const { tastes, memory } = this.deps;
+    if (!likesBuilding(tastes) || !this.isMember()) return null;
     return memory.villageFree.houses.length;
   }
 

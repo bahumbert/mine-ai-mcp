@@ -67,8 +67,8 @@ export interface OwnFacts {
 /** The candidates in board order. */
 export interface OfferFacts extends OwnFacts {
   readonly candidates: readonly Candidate[];
-  /** A member that knows a free house and has a signed home: its village's size. Absent: it invites nobody. */
-  readonly invite?: { readonly size: number };
+  /** A member that knows a free house and has a signed home: it may invite a friend. */
+  readonly invites?: boolean;
 }
 
 /** The best-liked friend among the friend band: highest score, then the nearer known home, then board order. */
@@ -89,12 +89,11 @@ function nearer(a: Candidate, b: Candidate): boolean {
 
 /**
  * The partner to offer a move to, or the reason none is offered (spec D4 "Offered to P about Q"). A member is offered
- * one only as an invitation: it knows a free house and its village has room without a vote (S3 D5); the other side
- * then moves.
+ * one only as an invitation: it knows a free house (S3 D5); the other side then moves. A village of three or more is
+ * offered it too: its members vote before the friend hears of it (collaboration S4).
  */
 export function offerFor(facts: OfferFacts): { partner: string } | { no: string } {
-  const invites = facts.invite !== undefined && !needsVote(facts.invite.size);
-  if ((facts.member && !invites) || facts.pending) return { no: "a member, or waiting on a move" };
+  if ((facts.member && facts.invites !== true) || facts.pending) return { no: "a member, or waiting on a move" };
   const best = bestFriend(facts.candidates);
   if (best === null) return { no: "no friend at the friend band" };
   if (!best.reachable) return { no: "not on the board or offline" };
@@ -128,6 +127,18 @@ export function joinRefusal(offer: VillageOffer, mine: VillageFacts): string | n
 /** What a proposer that moves is answered before a vote is opened, from the host's facts as the host told them; or null. */
 export function proposalRefusal(offer: VillageOffer, host: VillageFacts): string | null {
   return host.pending ? "it is waiting on another move" : joinRefusal(offer, host);
+}
+
+/**
+ * Why a member's invitation is not put to its village, or not posted once it passed, or null (spec S4 D1: the checks a
+ * vote does not waive). The inviter is the host, its facts are `proposerFacts`; `invited` are the friend's, as it tells them.
+ */
+export function invitationRefusal(offer: VillageOffer, invited: VillageFacts): string | null {
+  if (offer.proposerFacts.pending) return "you are waiting on another move";
+  if (!offer.proposerFacts.signedHome) return "your home has no sign yet";
+  if (invited.member) return "it is a member of a village";
+  if (invited.pending) return "it is waiting on another move";
+  return invited.partnerIsBest ? null : "it does not count you as its closest friend";
 }
 
 /** What a claim of a free house is offered on (S3 D6), from what the bot keeps and reads (`claim-facts.ts`). */

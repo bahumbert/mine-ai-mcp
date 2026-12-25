@@ -52,6 +52,8 @@ export class ConversationController {
   private readonly askedAt = new Map<string, number>();
   /** Why the last {@link openSocial} that returned false was blocked (null: it was not). */
   private refusal: string | null = null;
+  /** Whether the last {@link openSocial} put an invitation to the village's vote instead of saying it. */
+  private putToVote = false;
 
   constructor(private readonly deps: ControllerDeps) {
     this.limits = { ...deps.persona.settings.conversation, talkRange: deps.talkRange };
@@ -169,6 +171,11 @@ export class ConversationController {
     return this.refusal;
   }
 
+  /** Whether the last deliberate opening that returned false put an invitation to the village's vote: done, not failed. */
+  get openPutToVote(): boolean {
+    return this.putToVote;
+  }
+
   /**
    * A deliberate opening (the socialising and trading activities): no chance draw, no cooldown. It waits up to `waitMs`
    * of real time (`performance.now`) for what blocks it (the bot's own talk, a model slot, a conversation slot), then leaves the reason in
@@ -176,6 +183,7 @@ export class ConversationController {
    */
   async openSocial(partner: string, partnerPosition: Position | null, o: OpenFacts, signal: AbortSignal, waitMs = 0): Promise<boolean> {
     this.refusal = null;
+    this.putToVote = false;
     const deadline = performance.now() + waitMs;
     for (;;) {
       if (signal.aborted) return false;
@@ -266,7 +274,9 @@ export class ConversationController {
   private openProposal(decision: OpeningDecision, partner: string, village: Pick<MoveTalk, "speaking">, snapshot: BotSnapshot, kind: ConversationKind, now: number, wallNow: number): boolean {
     const line = village.speaking({ say: decision.say, route: "talk", request: "", village: decision.village }, partner, undefined, snapshot);
     if (!line.whisper) {
-      this.refusal = "the proposal to live together was not sent";
+      // With voters being asked, it is an invitation put to the village, not one that failed (collaboration S4).
+      this.putToVote = line.asking !== undefined;
+      this.refusal = this.putToVote ? null : "the proposal to live together was not sent";
       this.deps.budget.give();
       return false;
     }

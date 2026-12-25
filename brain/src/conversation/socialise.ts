@@ -197,6 +197,8 @@ function talked(talk: { readonly topic: string; readonly gist: string } | null, 
 
 /** The routine could not open (reason `no_talk`, which trading reads), then why the controller held back (when it was not the model that had nothing to say). */
 function noOpening(talks: ConversationController, partner: string): SkillResult {
+  // An invitation put to the village's vote is done, though no talk opened (collaboration S4).
+  if (talks.openPutToVote) return { status: "done", detail: `put inviting ${partner} to a vote of your village` };
   const why = talks.openRefusal;
   return { status: "failed", detail: `had nothing to say to ${partner}${why === null ? "" : ` (${why})`}`, reason: "no_talk" };
 }

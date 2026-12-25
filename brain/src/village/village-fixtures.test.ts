@@ -1,5 +1,6 @@
 // Helpers shared by the village controller tests: each bot is a controller of its own over its own fake runtime, on one
 // shared board.
+import assert from "node:assert/strict";
 import type { BrainEvent } from "../brain-log.ts";
 import type { Memory } from "../memory.ts";
 import type { ChatDecision, HomeRecord, KnownPlace } from "../mind.ts";
@@ -105,6 +106,21 @@ export type Villager = ReturnType<typeof villager>;
 
 export const talk = (village: ChatDecision["village"], say = "Let us do that."): ChatDecision => ({ say, route: "talk", request: "", ...(village !== undefined && { village }) });
 export const journaled = (bot: Villager): string[] => bot.events.map((event) => event.event);
+
+/** The vote `asker` has open; a test whose act opened none fails here. */
+export function openVoteOf(world: World, asker: string) {
+  const vote = world.board.votes.openVoteOf(asker);
+  assert.ok(vote, `${asker} has an open vote`);
+  return vote;
+}
+
+/** Each voter named says yes (true) or no to the vote `id`. */
+export function answers(world: World, id: string, said: Readonly<Record<string, boolean>>): void {
+  for (const [voter, yes] of Object.entries(said)) world.board.votes.answerVote(id, voter, yes, world.time);
+}
+
+/** The lines the bot sent, each with whom it was whispered to. */
+export const whispers = (bot: Villager) => bot.runtime.submitted.flatMap((sent) => sent.tool === "send_message" ? [sent.input] : []);
 
 /** Ayla and Dirk, best friends at 70, each with a signed home. */
 export function friends(o: { readonly ayla?: Spec; readonly dirk?: Spec } = {}) {

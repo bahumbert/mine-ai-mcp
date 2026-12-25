@@ -8,12 +8,13 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { acceptProblem, unsaid } from "./answer-line.ts";
 import type { VillageDeps } from "./controller.ts";
+import type { InviteVotes } from "./invite-vote.ts";
 import type { JoinVotes } from "./join-vote.ts";
 import type { VillageKnowledge } from "./knowledge.ts";
 import { villageMembers } from "./land.ts";
 import type { VillageMove, VillageNote } from "./memory-note.ts";
-import { acceptRefusal, defaultMover, type VillageOffer } from "./offer.ts";
-import { acceptHint, PROPOSABLE_LINE, villageFactsText, voteClashText } from "./prompts.ts";
+import { acceptRefusal, defaultMover, type VillageFacts, type VillageOffer } from "./offer.ts";
+import { acceptHint, inviteRefusedText, PROPOSABLE_LINE, villageFactsText, voteClashText, votesFirstFact } from "./prompts.ts";
 import { needsVote } from "./vote.ts";
 
 /** What a line being sent says about the move: the words to say (none when it is not sent) and whether it goes by whisper. */
@@ -29,6 +30,7 @@ export interface MoveTalkHost {
   readonly deps: VillageDeps;
   readonly knows: VillageKnowledge;
   readonly joins: JoinVotes;
+  readonly invites: InviteVotes;
   readonly note: () => VillageNote;
   readonly save: (note: VillageNote) => void;
   /** Where the bot stood at its last status; null before the first. */
@@ -72,8 +74,21 @@ export class MoveTalk {
     if (offer !== null && sameOwner(offer.partner, deps.self)) return this.offeredInput(offer, snapshot);
     const pending = this.host.note().pending;
     if (pending !== null && sameOwner(pending.partner, speaker)) return { facts: this.pendingLine(pending), offered: false };
-    if (offer === null && !same(knows.offerPartner(), speaker)) return undefined;
-    return { facts: [this.factsLine(speaker, this.partnerPosition(speaker, snapshot)), ...(offer === null ? [PROPOSABLE_LINE] : [])].join(" "), offered: false, proposable: offer === null };
+    if (offer === null && this.host.invites.openOn(speaker) === undefined && !same(knows.offerPartner(), speaker)) return undefined;
+    return this.proposerInput(speaker, snapshot, offer);
+  }
+
+  /** What may be proposed to `speaker`, with what a member's village does with an invitation of theirs (spec S4 D3). */
+  private proposerInput(speaker: string, snapshot: BotSnapshot, offer: VillageOffer | null): NonNullable<ChatInput["village"]> {
+    const { invites } = this.host;
+    const voting = invites.openOn(speaker) !== undefined;
+    const proposable = offer === null && !voting;
+    const facts = [
+      this.factsLine(speaker, this.partnerPosition(speaker, snapshot)),
+      ...(proposable ? [PROPOSABLE_LINE] : []),
+      ...(voting || (proposable && invites.tellsMembers(speaker)) ? [votesFirstFact(speaker)] : []),
+    ];
+    return { facts: facts.join(" "), offered: false, proposable };
   }
 
   private offeredInput(offer: VillageOffer, snapshot: BotSnapshot): NonNullable<ChatInput["village"]> {
@@ -192,6 +207,8 @@ export class MoveTalk {
     if (action === undefined || decision.say.trim() === "" || !this.host.knows.isBot(speaker)) return plain;
     this.host.saw(snapshot);
     if (action === "cancel") {
+      // An invitation still voted on was never told to them: its cancel is not said either (spec S4 D4).
+      if (this.host.invites.cancel(speaker)) return { say: "", whisper: false };
       this.cancel(speaker);
       return plain;
     }
@@ -207,6 +224,9 @@ export class MoveTalk {
       deps.memory.rememberOwnOutcome(joins.counted(partner) ? `Your answer on ${partner} is counted: the members are still voting.` : `${partner} already proposed living together: answer with "village" "accept" or "refuse".`);
       return { say, whisper: true };
     }
+    if (knows.votedOut(partner)) return this.unsent(inviteRefusedText(partner));
+    // Under their invitation's vote a proposal is not a plain line: they are told nothing before it passes.
+    if (this.host.invites.openOn(partner) !== undefined) return this.unsent(voteClashText("asker", partner));
     if (!same(knows.offerPartner(), partner)) {
       deps.log(`village: no move can be offered to ${partner} now: the line is a plain one`);
       return { say, whisper: false };
@@ -214,7 +234,7 @@ export class MoveTalk {
     if (deps.board.votes.openVoteOf(deps.self) !== undefined) return this.unsent(voteClashText("asker", partner));
     const mine = knows.facts(partner);
     const theirs = knows.landOf(partner);
-    const host = deps.board.factsOf(partner, deps.self);
+    const host = deps.board.factsOf(partner, deps.self); // the partner's own facts: it hosts when this bot moves
     const member = host?.member === true;
     if (member && named === "them") return this.unsent(`${partner} is a member of a village and does not move: propose that you move beside its land.`);
     // A member's proposal is an invitation (S3 D5): the other side moves.
@@ -230,17 +250,27 @@ export class MoveTalk {
       const opened = joins.propose(offer, host, say);
       return "no" in opened ? this.unsent(opened.no) : { say, whisper: true, asking: opened.asking };
     }
+    if (host !== null && this.host.invites.votesOn(partner) && deps.board.offerBetween(deps.self, partner) === null) return this.invite(offer, host, say);
     const posted = deps.board.propose(offer);
-    if (posted === "not_best_friend") {
-      deps.memory.rememberOwnOutcome(`${partner} does not count you as its closest friend, so it cannot move beside you.`);
-      this.host.save({ ...this.host.note(), refusedBy: { partner, at: new Date(knows.wall()).toISOString() } });
-      return { say: "", whisper: false };
-    }
+    if (posted === "not_best_friend") return this.notTheirBest(partner);
     if (posted === "posted") {
       joins.proposed(offer.id, say);
       this.host.journal(mine.member ? "invited" : "proposed", partner);
     }
     return { say, whisper: true };
+  }
+
+  /** A member's proposal in a village that votes: nothing is said to `offer.partner`, the members are asked (spec S4 D3). */
+  private invite(offer: VillageOffer, theirs: VillageFacts, say: string): VillageLine {
+    if (!theirs.partnerIsBest) return this.notTheirBest(offer.partner);
+    const opened = this.host.invites.invite(offer, theirs, say);
+    return "no" in opened ? this.unsent(opened.no) : { say: "", whisper: false, asking: opened.asking };
+  }
+
+  /** A partner that would have to move counts another closer: nothing is posted, and it is not asked again for a while. */
+  private notTheirBest(partner: string): VillageLine {
+    this.host.save({ ...this.host.note(), refusedBy: { partner, at: new Date(this.host.knows.wall()).toISOString() } });
+    return this.unsent(`${partner} does not count you as its closest friend, so it cannot move beside you.`);
   }
 
   /** A line that is not sent: nothing was posted, and the bot is told why. */

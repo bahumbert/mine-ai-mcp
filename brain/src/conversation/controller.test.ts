@@ -352,6 +352,14 @@ test("a proposal the board will not take is not said: no line, no record, the bu
   assert.equal(t.controller.openRefusal, "the proposal to live together was not sent");
 });
 
+test("an invitation the village votes on first is not said, and reads as put to the vote, not refused", async () => {
+  const village = { ...villageOffering("plain").village, speaking: () => ({ say: "", whisper: false, asking: Promise.resolve() }) };
+  const t = setup({ village, decision: PROPOSE });
+  assert.equal(await t.controller.openSocial("Dirk", null, t.facts(t.snapshotWith([{ username: "Dirk", position: { x: 40, y: 64, z: 0 } }])), signal), false);
+  assert.deepEqual([t.spoken, t.controller.current, t.budget.active], [[], null, 0]);
+  assert.deepEqual([t.controller.openPutToVote, t.controller.openRefusal], [true, null]);
+});
+
 test("a proposal whose line does not name its partner is dropped: the line is said as today, the board is not asked", async () => {
   const { village, speaking } = villageOffering("whisper");
   const t = setup({ village, decision: { ...PROPOSE, to: ["Theo"], say: "Theo! Shall we live together?" } });

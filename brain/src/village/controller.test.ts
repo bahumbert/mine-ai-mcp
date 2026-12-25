@@ -433,13 +433,12 @@ test("a member that likes building is offered to build a free house, with the co
   assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true, buildFree: { standing: 1 }, invite: { partner: "Tom" } }, "Theo, rated higher, is a member");
 });
 
-test("a village of three is offered neither a free house to build nor an invitation", () => {
+test("a village of three is offered a free house to build and an invitation, as a smaller one", () => {
   const { ayla } = inviting();
   ayla.controller.freeHouses.built(freeTold("Ayla"), DIM);
   holdsVillageHome(ayla, 51, "Dirk", { x: -21, y: 64, z: 0 });
-  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true });
-  assert.equal(ayla.controller.talk.speaking(talk({ action: "propose" }), "Tom", undefined, ayla.snapshot()).whisper, false);
-  assert.equal(ayla.controller.talk.chatInput("Tom", ayla.snapshot()), undefined);
+  assert.deepEqual(ayla.controller.opportunityFacts(ayla.snapshot()), { warehouse: true, buildFree: { standing: 1 }, invite: { partner: "Tom" } });
+  assert.equal(ayla.controller.talk.chatInput("Tom", ayla.snapshot())?.proposable, true);
 });
 
 test("a member whose home has no claim sign yet invites nobody", () => {

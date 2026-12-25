@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptRefusal, claimOffered, claimUsage, defaultMover, mayClaim, offerFor, proposalRefusal, type Candidate, type ClaimFacts, type VillageFacts, type VillageOffer } from "./offer.ts";
+import { acceptRefusal, claimOffered, claimUsage, defaultMover, invitationRefusal, mayClaim, offerFor, proposalRefusal, type Candidate, type ClaimFacts, type VillageFacts, type VillageOffer } from "./offer.ts";
 
 const friend = (name: string, over: Partial<Candidate> = {}): Candidate => ({
   name, band: "friend", score: 80, homeDistance: 10, reachable: true, refusedLately: false, knowsHome: true, ...over,
@@ -179,15 +179,24 @@ test("a free house a sign offers is one more free house: offered to one that may
   assert.deepEqual(claimOffered(claim({ claimDoor: BEGUN, freeSigns })), [BEGUN]);
 });
 
-test("a member that knows a free house, in a village of fewer than three, is offered to invite a friend", () => {
+test("a member that knows a free house is offered to invite a friend, whatever its village's size", () => {
   const member = { member: true, pending: false, hasHome: true };
-  for (const size of [1, 2]) assert.deepEqual(offerFor({ ...member, invite: { size }, candidates: [friend("Tom")] }), { partner: "Tom" }, `size ${size}`);
-  for (const size of [3, 4]) assert.ok("no" in offerFor({ ...member, invite: { size }, candidates: [friend("Tom")] }), `size ${size}`);
+  assert.deepEqual(offerFor({ ...member, invites: true, candidates: [friend("Tom")] }), { partner: "Tom" });
   assert.ok("no" in offerFor({ ...member, candidates: [friend("Tom")] }), "a member that knows no free house");
-  assert.ok("no" in offerFor({ ...member, pending: true, invite: { size: 2 }, candidates: [friend("Tom")] }), "waiting on a move");
-  assert.ok("no" in offerFor({ ...member, invite: { size: 2 }, candidates: [friend("Tom", { band: "like", score: 50 })] }), "no friend at the friend band");
-  assert.ok("no" in offerFor({ ...member, invite: { size: 2 }, candidates: [friend("Tom", { refusedLately: true })] }));
-  assert.ok("no" in offerFor({ ...member, invite: { size: 2 }, candidates: [friend("Tom", { reachable: false })] }));
+  assert.ok("no" in offerFor({ ...member, pending: true, invites: true, candidates: [friend("Tom")] }), "waiting on a move");
+  assert.ok("no" in offerFor({ ...member, invites: true, candidates: [friend("Tom", { band: "like", score: 50 })] }), "no friend at the friend band");
+  assert.ok("no" in offerFor({ ...member, invites: true, candidates: [friend("Tom", { refusedLately: true })] }));
+  assert.ok("no" in offerFor({ ...member, invites: true, candidates: [friend("Tom", { reachable: false })] }));
+});
+
+test("an invitation is refused for the inviter's own pending move and unsigned home, and for the friend's village, move and closest friend", () => {
+  const invitation = (inviter: Partial<VillageFacts> = {}) => offer({ proposer: "Hana", partner: "Tom", mover: "partner", proposerFacts: facts({ member: true, members: 3, ...inviter }) });
+  assert.equal(invitationRefusal(invitation(), facts()), null);
+  assert.equal(invitationRefusal(invitation({ pending: true }), facts()), "you are waiting on another move");
+  assert.equal(invitationRefusal(invitation({ signedHome: false }), facts()), "your home has no sign yet");
+  assert.equal(invitationRefusal(invitation(), facts({ member: true })), "it is a member of a village");
+  assert.equal(invitationRefusal(invitation(), facts({ pending: true })), "it is waiting on another move");
+  assert.equal(invitationRefusal(invitation(), facts({ partnerIsBest: false })), "it does not count you as its closest friend");
 });
 
 test("the claim_house line names the first door to send, and the other doors beside it", () => {

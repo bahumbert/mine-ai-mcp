@@ -234,11 +234,13 @@ export class VillageBoard {
   }
 
   /**
-   * A bot leaves: each open move it is in ends (the other bot is told, as `end` does), each need it posted or takes ends
-   * at once, lapsed (spec D4: "taker or poster leaves the game: over at once"; the leaver is not told, its journal still
-   * gets the line), the board forgets its peer, and the wall columns it claimed are freed (`releaseColumns`).
+   * A bot leaves: each open move it is in ends (the other bot is told, as `end` does), the vote it asks is cancelled, each
+   * need it posted or takes ends at once, lapsed (spec D4: "taker or poster leaves the game: over at once"; the leaver is
+   * not told, its journal still gets the line), the board forgets its peer, and the wall columns it claimed are freed
+   * (`releaseColumns`).
    */
   leave(name: string): void {
+    this.votes.cancelLeaver(name); // first: ending an offer lapses the board, and a vote with no offer has no other side
     for (const offer of [...this.offers.values()]) {
       if (same(offer.proposer, name) || same(offer.partner, name)) this.end(offer.id, name, "cancelled");
     }

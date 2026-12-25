@@ -5,7 +5,7 @@ import test from "node:test";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { testPersona } from "../testing.ts";
 import { createVillage } from "./controller.ts";
-import { agreed, AYLA_DOOR, DIRK_DOOR, friends, journaled, MINUTE, plotRow, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
+import { agreed, answers, AYLA_DOOR, DIRK_DOOR, friends, journaled, MINUTE, openVoteOf as voteOf, plotRow, talk, villager, whispers, World, type Villager } from "./village-fixtures.test.ts";
 
 const HANA_DOOR = DIRK_DOOR;
 const SAID = "Let us do that.";
@@ -52,17 +52,6 @@ async function hostSays(host: Villager, newcomer: string, action: "accept" | "re
   return seen;
 }
 
-function voteOf(world: World, asker: string) {
-  const vote = world.board.votes.openVoteOf(asker);
-  assert.ok(vote, `${asker} has an open vote`);
-  return vote;
-}
-
-function answers(world: World, id: string, said: Readonly<Record<string, boolean>>): void {
-  for (const [voter, yes] of Object.entries(said)) world.board.votes.answerVote(id, voter, yes, world.time);
-}
-
-const whispers = (bot: Villager) => bot.runtime.submitted.flatMap((sent) => sent.tool === "send_message" ? [sent.input] : []);
 const offerBetween = (world: World, a = "Ayla", b = "Hana") => world.board.offerBetween(a, b);
 const voteEvents = (bot: Villager) => bot.votes.map((line) => line.event);
 const closedLine = (bot: Villager) => bot.votes.find((line) => line.event === "vote_closed");

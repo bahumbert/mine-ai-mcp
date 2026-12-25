@@ -333,6 +333,15 @@ for (const [where, players] of [["out of earshot", THEO_FAR], ["within earshot",
   });
 }
 
+test("an invitation the village votes on first is a step done, though no talk opened", async () => {
+  const village: ControllerDeps["village"] = { ...villageOffering(true)!, speaking: () => ({ say: "", whisper: false, asking: Promise.resolve() }) };
+  const t = setup(true, theoAt(3), village);
+  t.chat.reply(PROPOSE);
+  const result = await t.run({ clock: t.clock });
+  assert.deepEqual(result, { status: "done", detail: "put inviting Theo to a vote of your village" });
+  assert.deepEqual([t.spoken, t.talks.current], [[], null]);
+});
+
 test("a shouted call, with a village that could propose but no proposal in the opening, is waited for as before: did not come", async () => {
   const t = setup(true, THEO_FAR, villageOffering(true));
   t.chat.reply(OPEN);

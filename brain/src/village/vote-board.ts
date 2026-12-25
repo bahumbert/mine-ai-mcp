@@ -129,6 +129,15 @@ export class VoteBook {
     if (vote !== undefined) this.close(vote, "cancelled", now);
   }
 
+  /**
+   * Cancels the invitation or claim vote of a bot that leaves, before anything is lapsed: an overdue one must not pass for
+   * it. A join vote goes with its offer (`JoinVotes.withdraw`).
+   */
+  cancelLeaver(asker: string): void {
+    const vote = this.askedBy(asker);
+    if (vote !== undefined && vote.kind !== "join") this.close(vote, "cancelled", this.board.now());
+  }
+
   /** Closes each vote past its deadline, by the answers it has, and drops what is kept longer than `offersForgetMinutes`. */
   lapse(now: number): void {
     for (const vote of [...this.open.values()]) {

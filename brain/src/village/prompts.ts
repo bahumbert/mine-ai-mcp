@@ -194,6 +194,38 @@ export function votesFirstFact(candidate: string): string {
   return `Your village votes first: your words go to the members, not to ${quotedSignText(candidate)}.`;
 }
 
+// What an inviter is told of the vote on the friend it asked for (spec S4 D4, D5): the friend is told nothing before a
+// pass, and nobody who voted how.
+
+/** An invitation while the village votes on another newcomer. */
+export const OWN_VILLAGE_VOTING_TEXT = "Your village is voting on another newcomer: try again later.";
+
+/** An invitation of a bot the village voted down lately, whether it was to be invited or had asked to join. */
+export function inviteRefusedText(candidate: string): string {
+  return `Your village voted against ${quotedSignText(candidate)} living with you lately: you cannot invite them again yet.`;
+}
+
+export function inviteVotedNoText(candidate: string, counts: VoteCounts): string {
+  return `Your village voted no on inviting ${quotedSignText(candidate)} (${counts.yes} yes, ${counts.no} no): you cannot invite them again yet.`;
+}
+
+export function inviteCancelledText(candidate: string): string {
+  return `Your invitation of ${quotedSignText(candidate)} is cancelled: ${candidate} was told nothing.`;
+}
+
+export function inviteUnfriendedText(candidate: string): string {
+  return `Your invitation of ${quotedSignText(candidate)} is cancelled, and ${candidate} was told nothing: you no longer count them a friend.`;
+}
+
+/** A passed invitation whose checks no longer hold. */
+export function inviteLapsedText(candidate: string, why: string): string {
+  return `Your village said yes to inviting ${quotedSignText(candidate)}, but the invitation lapses: ${why}. You may propose it again later.`;
+}
+
+export function inviteUntoldText(candidate: string): string {
+  return `${quotedSignText(candidate)} could not be told of the invitation: it lapses. You may propose it again later.`;
+}
+
 // The answers to a proposal or a claim under a vote (spec S4 D4, D5).
 
 /** A proposal that opened a vote. */
