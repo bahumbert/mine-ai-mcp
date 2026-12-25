@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Position, SignClaimFact } from "../runtime-client.ts";
+import { plotBox } from "../../../src/world/plots.ts";
+import { situationParts } from "../prompt-parts.ts";
+import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { FakeRuntime } from "../testing.ts";
 import { livesWith } from "./shared-lands.ts";
 
 /** A house claim whose door stands at `x` (on the z = 0 line, y 64), with the given sign lines and dimension. */
@@ -81,6 +84,17 @@ test("unnamed houses are one land from 4 shared blocks of side, not from 3", () 
   const at = (z: number): SignClaimFact => ({ ...claim("Dirk", 21), door: { x: 21, y: 64, z } });
   assert.deepEqual(livesOf([theo, at(17)], theo), ["Dirk"]);
   assert.deepEqual(livesOf([theo, at(18)], theo), []);
+});
+
+test("a claim whose door lies in a warehouse plot is no home: the prompt says nobody lives with the house beside it", () => {
+  const theo = claim("Theo", 0);
+  const dirk = claim("Dirk", 17);
+  const centre = { x: 17, y: 64, z: 0 };
+  const warehouse: ProtectedArea = { regionId: 1, label: "Dirk's warehouse", owner: "Dirk", ...plotBox("warehouse", centre), plot: { kind: "warehouse", centre }, landId: 1, village: true };
+  const claimsLine = (areas: readonly ProtectedArea[]): string =>
+    situationParts(new FakeRuntime().snapshot, "idle", [], { areas, self: "Ada", claims: [theo, dirk] }, []).find((part) => part.key === "claims")!.render(0);
+  assert.match(claimsLine([]), /lives with/u, "with no warehouse row the two houses are one land");
+  assert.doesNotMatch(claimsLine([warehouse]), /lives with/u);
 });
 
 test("the first house's sign naming the second joins them too", () => {

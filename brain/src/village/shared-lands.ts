@@ -4,8 +4,8 @@
 import { PLOT_SIDE, plotBox, plotGap, sameOwner, type PlotBox } from "../../../src/world/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { namesWord } from "../chat-addressing.ts";
-import type { SignClaimFact } from "../runtime-client.ts";
-import { meetsPlot } from "./land.ts";
+import type { ProtectedArea, SignClaimFact } from "../runtime-client.ts";
+import { isWarehouseDoor, meetsPlot, warehousePlots } from "./land.ts";
 
 /** A claim that has a door, with the home plot its door stands for. */
 interface Home {
@@ -32,10 +32,12 @@ function sameLand(a: Home, b: Home): boolean {
 
 /**
  * For each claim with a door, the other owners of its land, one each, in name order (none for a claim whose land has one
- * owner; names compare as `sameOwner` does, without case). A claim without a door has no entry.
+ * owner; names compare as `sameOwner` does, without case). A claim without a door has no entry, and neither has one whose
+ * door lies in a warehouse plot of `areas` (a warehouse is no home, S3 D1).
  */
-export function livesWith(claims: readonly SignClaimFact[]): ReadonlyMap<SignClaimFact, readonly string[]> {
-  const homes: Home[] = claims.flatMap((claim) => (claim.door === undefined ? [] : [{ claim, box: plotBox("home", claim.door) }]));
+export function livesWith(claims: readonly SignClaimFact[], areas: readonly ProtectedArea[] = []): ReadonlyMap<SignClaimFact, readonly string[]> {
+  const homes: Home[] = claims.flatMap((claim) => (claim.door === undefined || isWarehouseDoor(claim.door, warehousePlots(areas, claim.dimension))
+    ? [] : [{ claim, box: plotBox("home", claim.door) }]));
   // Union-find over the homes: a land is the chain of joined homes.
   const parent = homes.map((_, index) => index);
   const landOf = (index: number): number => {

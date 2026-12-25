@@ -4,9 +4,10 @@ import { PLOT_CONTACT, plotGap, sameOwner, sharedSide } from "../../../src/world
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
-import { writeCard, type LandCard } from "./card.ts";
+import { isSecondWarehouse, writeCard, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
-import { memberHouses, villageMembers, type LandWriter } from "./land.ts";
+import { memberHouses, releaseRow, villageMembers, warehousePlots, type LandWriter } from "./land.ts";
+import { endWarehouse, mergeWarehouse, type WarehouseNote, warehouseNoteOf, warehouseNoteOfRow } from "./places-note.ts";
 
 export class VillageRows {
   /** What each card was last written from: an unchanged card with an unchanged village writes nothing again. */
@@ -25,6 +26,7 @@ export class VillageRows {
     this.queue(async () => {
       const { owners, moveTo } = told();
       for (const owner of owners) await this.writeCardOf(owner, moveTo !== null && sameOwner(moveTo, owner), dimension);
+      this.noteWarehouseRow(dimension);
     });
     return this.applying.then(() => undefined);
   }
@@ -41,18 +43,29 @@ export class VillageRows {
       && rows.some((row) => sameDimension(area, row.dimension ?? dimension) && (plotGap(area, row) === -1 || sharedSide(area, row) >= PLOT_CONTACT)));
   }
 
-  /** Releases the village rows written for a dropped move, keeping the house rows a claim near the bot's own land keeps. */
+  /**
+   * Releases the village rows written for a dropped move, keeping the house rows a claim near the bot's own land keeps. The
+   * village's warehouse goes from the note too, unless the bot built it: a dropped mover passes on no word of it.
+   */
   releaseMove(dimension: string): void {
+    this.forgetVillageWarehouse(); // at once: the cancel line is said with this bot's card, before the releases run
     this.queue(async () => {
       const { memory, self } = this.deps;
       const own = memory.areas.flatMap((area) => (sameOwner(area.owner, self) ? plotOf(area) ?? [] : []));
-      const kept = memberHouses({ land: own, claims: memory.claims, self, dimension });
+      const kept = memberHouses({ land: own, claims: memory.claims, self, dimension, warehouses: warehousePlots(memory.areas, dimension) });
       // A seen row (a sign's land, not told to the store) is not this bot's to give back: only its owner may open it.
       for (const row of memory.areas.filter((area) => area.village === true && area.seen !== true)) {
         if (kept.some((house) => sameOwner(house.owner, row.owner) && holdsDoor(row, house.door))) continue;
         await this.release(row);
       }
+      this.forgetVillageWarehouse(); // a card queued before this one may have noted it again
     });
+  }
+
+  /** Clears a warehouse of the note that the bot did not build. */
+  private forgetVillageWarehouse(): void {
+    const { villagePlaces } = this.deps.memory;
+    if (villagePlaces !== null && villagePlaces.source !== "built") this.setVillagePlaces(null);
   }
 
   private async writeCardOf(owner: string, mover: boolean, dimension: string): Promise<void> {
@@ -61,12 +74,46 @@ export class VillageRows {
     if (card === null) return;
     // Only the mover takes homes from a card (they are not yet on the land to see); everyone else learns a home from its sign.
     const used: LandCard = mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] };
-    const signature = JSON.stringify([used, mover, villageMembers(memory.areas, self)]);
+    // Whether its warehouse is held back is part of it: that one is written once the older has ended. No other row is, so a
+    // card still telling an ended warehouse is not applied again.
+    const held = card.warehouse !== undefined && isSecondWarehouse({ areas: memory.areas, dimension }, owner, card.warehouse);
+    const signature = JSON.stringify([used, mover, villageMembers(memory.areas, self), held]);
     if (this.written.get(owner.toLowerCase()) === signature) return;
-    const writer: LandWriter = { runtime, areas: memory.areas, self, dimension, log };
-    if ((await writeCard(writer, used)) === "kept") return;
+    const writer: LandWriter = { runtime, areas: memory.areas, self, dimension, log, claims: memory.claims };
+    const result = await writeCard(writer, used);
+    if (result === "kept") return;
+    this.keepWarehouse(card, owner);
     await this.releaseUntold(card, dimension);
-    this.written.set(owner.toLowerCase(), signature);
+    // An unfinished card (its warehouse not yet written) is tried again at the next status, not taken as done.
+    if (result === "written") this.written.set(owner.toLowerCase(), signature);
+  }
+
+  /** Keeps the warehouse a card tells in the note: the builder's own word as told, a relayed one as relayed; its end clears it. */
+  private keepWarehouse(card: LandCard, owner: string): void {
+    const { warehouse } = card;
+    const { areas, villagePlaces } = this.deps.memory;
+    if (warehouse === undefined || isSecondWarehouse({ areas, dimension: card.dimension }, owner, warehouse)) return;
+    const next = "ended" in warehouse
+      ? endWarehouse(villagePlaces, warehouse.ended)
+      : mergeWarehouse(villagePlaces, warehouseNoteOf(warehouse, sameOwner(warehouse.builder, owner) ? "told" : "relayed"));
+    this.setVillagePlaces(next);
+  }
+
+  /** A village warehouse row of `dimension` that no card wrote (the note is empty) gives the note its door from the row's centre. */
+  private noteWarehouseRow(dimension: string): void {
+    if (this.deps.memory.villagePlaces !== null) return;
+    for (const row of this.deps.memory.areas) {
+      const note = sameDimension(row, dimension) ? warehouseNoteOfRow(row) : null;
+      if (note !== null) return this.setVillagePlaces(note);
+    }
+  }
+
+  /** Keeps the note as `next` and saves it, when it changed. */
+  private setVillagePlaces(next: WarehouseNote | null): void {
+    const { memory } = this.deps;
+    if (JSON.stringify(next) === JSON.stringify(memory.villagePlaces)) return;
+    memory.villagePlaces = next;
+    void memory.memorize({ kind: "village_places", warehouse: next });
   }
 
   /** Releases the village farms and pens of a card's owner, in its dimension, that the card no longer lists. */
@@ -80,13 +127,8 @@ export class VillageRows {
   }
 
   private async release(row: ProtectedArea): Promise<void> {
-    const outcome = await this.deps.runtime.unprotectRegion(row.regionId);
-    if (outcome.status === "failed") {
-      this.deps.log(`village: could not release ${row.owner}'s row #${row.regionId}: ${outcome.error}`);
-      return;
-    }
-    const at = this.deps.memory.areas.indexOf(row);
-    if (at !== -1) this.deps.memory.areas.splice(at, 1);
+    const refused = await releaseRow({ runtime: this.deps.runtime, areas: this.deps.memory.areas }, row);
+    if (refused !== null) this.deps.log(`village: could not release ${row.owner}'s row #${row.regionId}: ${refused}`);
   }
 
   private queue(step: () => Promise<void>): void {

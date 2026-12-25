@@ -15,7 +15,7 @@ import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { areaNamed } from "../skills/protected-areas.ts";
 import { walkKeeping } from "../walks.ts";
-import { villageLand } from "./land.ts";
+import { isWarehouseDoor, villageLand, warehousePlots } from "./land.ts";
 
 /** The move this bot agreed to make and has not ended. `door`: the partner's home door when known from the agreement. */
 export interface PendingVillageMove {
@@ -83,7 +83,7 @@ function partnerLand(move: PendingVillageMove, known: MoveFacts): PartnerLand | 
   }
   // The agreement's door is their home, whatever else they signed; it is not read in another dimension.
   const agreed = theirs.length === here.length && (move.dimension === undefined || sameDimensionName(move.dimension, dimension)) ? move.door : null;
-  const door = agreed ?? claims.find((claim) => claim.door !== undefined && sameOwner(claim.owner, partner) && sameDimensionName(claim.dimension, dimension))?.door ?? null;
+  const door = agreed ?? claims.find((claim) => claim.door !== undefined && sameOwner(claim.owner, partner) && sameDimensionName(claim.dimension, dimension) && !isWarehouseDoor(claim.door, warehousePlots(areas, dimension)))?.door ?? null;
   const plots = here.flatMap((area) => plotOf(area) ?? []);
   if (door === null) return plots.length === 0 ? null : { partner, plots, owners, keptClear: [] };
   const standIn: Plot = { regionId: UNWRITTEN_HOME, kind: "home", centre: door, landId: UNWRITTEN_HOME, ...plotBox("home", door) };

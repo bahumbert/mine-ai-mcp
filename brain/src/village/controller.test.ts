@@ -2,6 +2,7 @@
 // refusal, the goal facts and the answer-only rule.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../../src/world/plots.ts";
 import type { ChatDecision } from "../mind.ts";
 import type { Preferences } from "../persona.ts";
 import type { Position } from "../runtime-client.ts";
@@ -321,6 +322,81 @@ test("a bot that leaves the board and joins again is told the cards again, as th
   ayla.memory.areas.push(plotRow(100, "farm", farm, "Ayla"));
   villager(world, "Dirk", { door: DIRK_DOOR });
   assert.deepEqual(world.board.cardOf("Dirk", "Ayla")?.plots, [{ kind: "farm", centre: farm, owner: "Ayla" }]);
+});
+
+// A warehouse the builder built (its note, as the bot that built it keeps it) is written on the host's land, kept there in the
+// host's note and passed on in the host's card: the host is not the builder (collaboration S3 Task 3).
+test("three bots, the host not the builder: the builder's warehouse is written on the host's land, kept in its note, and told on in its card", async () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const warehouse = { x: 0, y: 64, z: 17 };
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR, rates: { Ayla: 70 } });
+  dirk.memory.villagePlaces = { builder: "Dirk", door: warehouse, ...plotBox("warehouse", warehouse), facing: "south", ready: true, template: "store", stock: [{ item: "oak_planks", count: 3 }], source: "built" };
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70 } });
+  // Dirk is a member of the host's land: its house stands there, beside the warehouse, so the warehouse touches a village row.
+  const house = plotRow(70, "home", { x: 17, y: 64, z: 17 }, "Dirk", { village: true });
+  ayla.runtime.areas.push(house);
+  ayla.memory.areas.push(house);
+  const tom = villager(world, "Tom", { door: TOM_DOOR });
+  await dirk.controller.startRun(dirk.snapshot());
+  await ayla.controller.startRun(ayla.snapshot());
+  await tom.controller.startRun(tom.snapshot());
+  const rows = ayla.memory.areas.filter((area) => area.village === true && area.plot?.kind === "warehouse");
+  assert.equal(rows.length, 1, "the host writes one warehouse row on its land");
+  assert.equal(rows[0]?.owner, "Dirk", "the row is the builder's");
+  assert.equal(ayla.memory.villagePlaces?.builder, "Dirk", "the host keeps the builder's warehouse in its note");
+  assert.equal(ayla.memory.villagePlaces?.source, "told", "a warehouse the builder told itself is kept as told, not relayed");
+  assert.equal(ayla.memory.villagePlaces?.template, "store", "the host keeps the template of the builder's note");
+  assert.deepEqual(ayla.memory.villagePlaces?.stock, [{ item: "oak_planks", count: 3 }], "the host keeps the stock of the builder's note");
+  const passed = world.board.cardOf("Tom", "Ayla")?.warehouse;
+  assert.ok(passed !== undefined && "builder" in passed && passed.builder === "Dirk", "the host's card passes the warehouse on to Tom");
+  assert.ok(passed !== undefined && "template" in passed && passed.template === "store", "the template is passed on too");
+  assert.deepEqual(passed !== undefined && "stock" in passed ? passed.stock : null, [{ item: "oak_planks", count: 3 }], "and the stock");
+});
+
+test("a warehouse told again at the next start makes no store request", async () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const warehouse = { x: 0, y: 64, z: 17 };
+  const dirk = villager(world, "Dirk", { door: DIRK_DOOR, rates: { Ayla: 70 } });
+  dirk.memory.villagePlaces = { builder: "Dirk", door: warehouse, ...plotBox("warehouse", warehouse), facing: "south", ready: true, source: "built" };
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70 } });
+  const house = plotRow(70, "home", { x: 17, y: 64, z: 17 }, "Dirk", { village: true });
+  ayla.runtime.areas.push(house);
+  ayla.memory.areas.push(house);
+  const requests = () => ayla.runtime.submitted.filter((entry) => entry.tool === "protect_region" || entry.tool === "unprotect_region").length;
+  await dirk.controller.startRun(dirk.snapshot());
+  await ayla.controller.startRun(ayla.snapshot());
+  assert.equal(ayla.memory.areas.filter((area) => area.plot?.kind === "warehouse").length, 1, "the warehouse is written at the first start");
+  const before = requests();
+  await ayla.controller.startRun(ayla.snapshot());
+  assert.equal(requests(), before, "told again, the same warehouse is neither released nor written again");
+  assert.equal(ayla.memory.areas.filter((area) => area.plot?.kind === "warehouse").length, 1);
+});
+
+test("a house's door under a warehouse of its own owner is no house: the card tells the home's door", async () => {
+  const world = new World(["Ayla", "Dirk"]);
+  const ayla = villager(world, "Ayla", { door: AYLA_DOOR, rates: { Dirk: 70 } });
+  // Dirk's village home (21, 0) and its warehouse (17, 17). Its claims name the warehouse's door first, then the home's.
+  const home = plotRow(70, "home", { x: 21, y: 64, z: 0 }, "Dirk", { village: true });
+  const warehouse = plotRow(71, "warehouse", { x: 17, y: 64, z: 17 }, "Dirk", { village: true });
+  ayla.runtime.areas.push(home, warehouse);
+  ayla.memory.areas.push(home, warehouse);
+  const claim = (door: Position) => ({ owner: "Dirk", kind: "structure" as const, pending: false, dimension: DIM, min: { x: door.x - 1, y: 64, z: door.z - 1 }, max: { x: door.x + 1, y: 67, z: door.z + 1 }, sign: { x: door.x - 1, y: 65, z: door.z }, lines: [], door });
+  ayla.memory.claims.push(claim({ x: 17, y: 64, z: 17 }), claim({ x: 21, y: 64, z: 0 }));
+  await ayla.controller.startRun(ayla.snapshot());
+  assert.deepEqual(world.board.cardOf("Dirk", "Ayla")?.houses, [{ owner: "Dirk", door: { x: 21, y: 64, z: 0 } }], "the warehouse's door is no house of Dirk's");
+});
+
+test("a village warehouse row of the bot's dimension with no card is noted from its centre: its door, its owner as builder, relayed", async () => {
+  const world = new World(["Ayla", "Dirk", "Tom"]);
+  const tom = villager(world, "Tom", { door: TOM_DOOR });
+  const centre = { x: 0, y: 64, z: 17 };
+  const elsewhere = { x: 500, y: 64, z: 17 };
+  tom.memory.areas.push({ ...plotRow(59, "warehouse", elsewhere, "Ayla", { village: true }), dimension: "the_nether" });
+  tom.memory.areas.push({ regionId: 60, label: "Dirk's warehouse", owner: "Dirk", ...plotBox("warehouse", centre), plot: { kind: "warehouse", centre }, landId: 60, village: true });
+  await tom.controller.startRun(tom.snapshot());
+  assert.deepEqual(tom.memory.villagePlaces?.door, centre, "the note takes the door from the row's centre");
+  assert.equal(tom.memory.villagePlaces?.builder, "Dirk");
+  assert.equal(tom.memory.villagePlaces?.source, "relayed");
 });
 
 test("three bots on one land: each member's house is told the card once, when it first stands there", async () => {

@@ -10,11 +10,18 @@ import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
 import { VillageBoard } from "./board.ts";
 import { VillageController } from "./controller.ts";
 import type { NeedJournalEvent } from "./notes.ts";
+import type { WarehouseNote } from "./places-note.ts";
+import type { LandCard } from "./card.ts";
 
 export const DIM = "minecraft:overworld";
 export const AYLA_DOOR: Position = { x: 0, y: 64, z: 0 };
 export const DIRK_DOOR: Position = { x: 100, y: 64, z: 0 };
 export const MINUTE = 60_000;
+
+/** A card of `owner` in the overworld with no home, no houses and no plots, with the fields given. */
+export function cardOf(owner: string, fields: Partial<LandCard> = {}): LandCard {
+  return { owner, dimension: DIM, door: null, temporary: false, houses: [], plots: [], ...fields };
+}
 type VillageEvent = Extract<BrainEvent, { kind: "village"; partner: string }>;
 
 /** A signed home of the small house at `door`; `materials` with a role makes it a temporary house. */
@@ -70,6 +77,7 @@ export function villager(world: World, name: string, spec: Spec = {}) {
     claims: [] as Awaited<ReturnType<FakeRuntime["signClaims"]>>[number][],
     home: spec.home ?? (spec.door === undefined ? null : homeAt(spec.door)),
     places: [] as KnownPlace[],
+    villagePlaces: null as WarehouseNote | null,
     memorize: async (memory: Memory) => { notes.push(memory); return true; },
     rememberOwnOutcome: (line: string) => { told.push(line); },
   };

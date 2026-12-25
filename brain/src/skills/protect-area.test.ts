@@ -79,6 +79,17 @@ for (const [row, name, requester, opens] of [
   });
 }
 
+// A village warehouse of another member is refused with its own words (collaboration S3 Task 3): a warehouse, not a house or farm.
+test("release_area of a village warehouse of Dirk, asked by Tom: refused with the warehouse words, nothing removed", async () => {
+  const runtime = new FakeRuntime();
+  const centre = { x: 21, y: 64, z: 0 };
+  runtime.areas.push({ regionId: 6, label: "Dirk's warehouse", owner: "Dirk", ...plotBox("warehouse", centre), plot: { kind: "warehouse", centre }, landId: 6, village: true });
+  const result = await runStep({ skill: "release_area", area: 6 }, contextFor(runtime, { self: "Ayla", requester: "Tom" }));
+  assert.deepEqual(result, { status: "failed", detail: 'that is a warehouse of "Dirk" on your shared land: it stays protected' });
+  assert.equal(runtime.submitted.some((call) => call.tool === "unprotect_region"), false);
+  assert.equal(runtime.areas.length, 1);
+});
+
 test("protect_area for Tom is not answered already protected by his seen farm after the store refuses the plot", async () => {
   const runtime = withTomInView(new FakeRuntime());
   const farm = plotBox("farm", { x: 20, y: 64, z: 0 });

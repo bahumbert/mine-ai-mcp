@@ -10,8 +10,10 @@ import { placeKey, type HomeRecord, type KnownPlace } from "./mind.ts";
 import type { Body } from "./body.ts";
 import type { Position } from "./runtime-client.ts";
 import type { ActivityTime } from "./time-spent.ts";
-import { position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
+import { describePen, penSchema } from "./pen-memory.ts";
+import { facing, position, villageMemorySchema, villageSentence, type VillageMemory, type VillageNote } from "./village/memory-note.ts";
 import { describeVillageNote, haulNoteSchema, helpNoteSchema, unlitNoteSchema, wallNoteSchema, type HaulNote, type HelpNote, type UnlitNote, type WallNote } from "./village/notes.ts";
+import { describePlacesNote, placesNoteSchema, type PlacesNote, type WarehouseNote } from "./village/places-note.ts";
 import { describeRelation, relationNote, relationSchema, versioned } from "./relations/record.ts";
 import type { Relation, Scoring } from "./relations/types.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -171,7 +173,9 @@ export type Memory =
   /** The village wall as the bot last read it; written only when the runs change. Not in KINDS: the monitor reads it (see notes.ts). */
   | WallNote
   /** Monitor only: the unlit ground of a member's village area, written when a list changes (see notes.ts). */
-  | UnlitNote;
+  | UnlitNote
+  /** The village warehouse the bot knows; the newest note wins (see places-note.ts). */
+  | ({ readonly kind: "village_places" } & PlacesNote);
 
 export interface PastConversation {
   readonly id: string;
@@ -194,6 +198,7 @@ export interface Recalled {
   readonly home: HomeRecord | null;
   /** The latest village note's move state, or null when none was ever noted (see memory-note.ts). */
   readonly village: VillageNote | null;
+  readonly villagePlaces: WarehouseNote | null;
   /** Oldest first. */
   readonly lately: readonly string[];
   readonly unfinished: UnfinishedHouse | null;
@@ -236,33 +241,8 @@ export interface RecallLimits {
 }
 
 const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "village", "animal_use", "pen", "pens", "herd"] as const; // not "shelter": the monitor reads those notes
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "conversation", "relation:", "combat_stance", "home", "village", "animal_use", "pen", "pens", "herd", "village_places"] as const; // not "shelter": the monitor reads those notes
 
-const facing = z.enum(["north", "south", "east", "west"]);
-const penCensus = z.object({
-  seenAt: z.string(),
-  changedAt: z.string(),
-  animals: z.array(z.object({ name: z.string().min(1), adults: z.number().int().min(0), young: z.number().int().min(0) })),
-  gateOpen: z.boolean().nullable(),
-  gateMissing: z.number().int().min(0),
-  gone: z.number().int().min(0),
-});
-const penSchema = z.object({
-  state: z.enum(["building", "ready"]),
-  box: z.object({ min: position, max: position }),
-  gate: position,
-  facing,
-  size: z.number().int().positive(),
-  dimension: z.string().min(1),
-  madeAt: z.string(),
-  homeDoor: position,
-  regionId: z.number().int().optional(),
-  animal: z.string().min(1).optional(),
-  gates: z.union([z.literal(1), z.literal(2)]).optional(),
-  census: penCensus.optional(),
-  previous: penCensus.optional(),
-  lastBrought: z.object({ animal: z.string().min(1), inside: z.number().int().min(0), lost: z.number().int().min(0), at: z.string() }).optional(),
-});
 const materials = z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1));
 const shapes = z.partialRecord(z.enum(BUILD_ROLES), z.partialRecord(z.enum(SHAPES), z.string().min(1)));
 const claimFields = {
@@ -368,6 +348,7 @@ const memorySchema = z.discriminatedUnion("kind", [
   haulNoteSchema,
   wallNoteSchema,
   unlitNoteSchema,
+  placesNoteSchema,
   z.object({ kind: z.literal("pen"), pen: penSchema.nullable() }),
   z.object({ kind: z.literal("pens"), pens: z.array(penSchema) }),
 ]);
@@ -438,13 +419,8 @@ function describe(memory: Memory, scoring: Scoring | undefined): string {
     case "pen": return memory.pen === null ? "I have no pen any more." : describePen(memory.pen);
     case "pens": return memory.pens.length === 0 ? "I have no pen any more." : memory.pens.map(describePen).join(" ");
     case "help": case "haul": case "village_wall": case "village_unlit": return describeVillageNote(memory);
+    case "village_places": return describePlacesNote(memory);
   }
-}
-
-/** One pen as a sentence: its size, its animal when it has one, its gate and whether it is built. */
-function describePen(pen: KnownPen): string {
-  const kind = pen.animal === undefined ? "" : `${pen.animal} `;
-  return `My size ${pen.size} ${kind}pen, ${pen.gates === 2 ? "two gates from" : "gate"} ${pen.gate.x} ${pen.gate.y} ${pen.gate.z} facing ${pen.facing}, is ${pen.state === "ready" ? "built" : "being built"} (${pen.madeAt}).`;
 }
 
 /**
@@ -459,7 +435,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
       `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
   };
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("conversation", CONVERSATIONS_RECALLED), latest("relation:", RELATION_NOTES_READ), latest("combat_stance", 1), latest("home", 1), latest("village", 1), latest("village_places", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
 }
 
 /**
@@ -478,7 +454,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
   const relations = new Map<string, Relation>();
   let skipped = 0;
   let combatStance: string | undefined;
-  let home: HomeRecord | undefined, village: VillageNote | undefined;
+  let home: HomeRecord | undefined, village: VillageNote | undefined, placesWarehouse: WarehouseNote | null | undefined;
   const animalUses = new Map<string, AnimalUse>();
   const herds: KnownHerd[] = [];
   let pens: readonly KnownPen[] | undefined;
@@ -494,6 +470,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "home" && home === undefined) home = memory.home;
     if (memory.kind === "village" && village === undefined) village = { pending: memory.pending, refusedBy: memory.refusedBy };
+    if (memory.kind === "village_places" && placesWarehouse === undefined) placesWarehouse = memory.warehouse;
     if (memory.kind === "place" && !places.has(placeKey(memory.place)) && places.size < limits.places) places.set(placeKey(memory.place), memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) {
@@ -522,7 +499,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits, templa
     }
   }
   const recent = [...relations.values()].sort((a, b) => b.lastDealt - a.lastDealt).slice(0, RELATIONS_RECALLED);
-  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
+  return { conversations, places: [...places.values()].reverse(), home: home ?? null, village: village ?? null, villagePlaces: placesWarehouse ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, gone, farms: [...farms.values()].reverse(), times: times.reverse(), relations: recent, skipped, combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 function parse(context: string): Memory | null {

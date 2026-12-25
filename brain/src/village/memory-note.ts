@@ -31,6 +31,8 @@ export type VillageMemory = { readonly kind: "village" } & VillageNote;
 
 /** A block position, as memory.ts stores it (the one schema of a position in the memory). */
 export const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
+/** A horizontal side a door, a gate or a sign faces, as the memory stores it. */
+export const facing = z.enum(["north", "south", "east", "west"]);
 
 /** The schema of a stored note (memory.ts reads it with the other kinds). */
 export const villageMemorySchema = z.object({

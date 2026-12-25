@@ -8,8 +8,9 @@ import { band } from "../relations/score.ts";
 import type { Position } from "../runtime-client.ts";
 import type { LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
-import { homeSigned, villageMembers, workedPlots } from "./land.ts";
+import { homeSigned, isWarehouseDoor, villageMembers, warehousePlots, workedPlots } from "./land.ts";
 import type { VillageNote } from "./memory-note.ts";
+import { warehouseTold } from "./places-note.ts";
 import { offerFor, type Candidate, type VillageFacts } from "./offer.ts";
 import type { VillageLand } from "./prompts.ts";
 
@@ -114,10 +115,12 @@ export class VillageKnowledge {
     });
     const dimension = home?.dimension ?? this.view().dimension;
     const tastes = this.deps.tastes;
+    // The warehouse this bot built or was told of goes on in its card (a note with no facing tells none).
+    const warehouse = memory.villagePlaces ? warehouseTold(memory.villagePlaces) : null;
     return {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
-      ...(tastes !== undefined && { tastes }),
+      ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }),
     };
   }
 
@@ -148,7 +151,8 @@ export class VillageKnowledge {
   }
 
   private houseDoorOf(name: string): Position | null {
-    const claim = this.deps.memory.claims.find((found) => sameOwner(found.owner, name) && found.door !== undefined);
+    const { areas, claims } = this.deps.memory;
+    const claim = claims.find((found) => sameOwner(found.owner, name) && found.door !== undefined && !isWarehouseDoor(found.door, warehousePlots(areas, found.dimension)));
     if (claim?.door !== undefined) return claim.door;
     const row = this.deps.memory.areas.find((area) => area.village === true && sameOwner(area.owner, name) && area.plot?.kind === "home");
     return row?.plot?.centre ?? null;

@@ -62,6 +62,33 @@ test("the village note comes back through recallQuery, past nine newer place not
   assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).village, { pending, refusedBy: null });
 });
 
+const WAREHOUSE = { builder: "Dirk", door: { x: 21, y: 64, z: 0 }, min: { x: 15, y: 63, z: -6 }, max: { x: 27, y: 70, z: 6 }, facing: "south" as const, ready: true, template: "store", stock: [{ item: "oak_planks", count: 3 }], source: "told" as const };
+
+test("village_places: the warehouse note comes back as data with its template and stock; a null one clears it", () => {
+  const { note, context } = memoryNote({ kind: "village_places", warehouse: WAREHOUSE });
+  assert.match(note, /Dirk/u, "the builder is named in the sentence");
+  assert.deepEqual(recall([context], LIMITS).villagePlaces, WAREHOUSE);
+  const cleared = memoryNote({ kind: "village_places", warehouse: null }).context;
+  assert.equal(recall([cleared, context], LIMITS).villagePlaces, null, "the newest row read, a null one, clears the warehouse");
+  assert.deepEqual(recall([context, cleared], LIMITS).villagePlaces, WAREHOUSE, "the first row read is the latest");
+  assert.equal(recall([], LIMITS).villagePlaces, null);
+});
+
+test("village_places: through recallQuery the newest note is read, a told warehouse over an older cleared one", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const cleared = memoryNote({ kind: "village_places", warehouse: null }).context;
+  const told = memoryNote({ kind: "village_places", warehouse: WAREHOUSE }).context;
+  const places = Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context);
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, ?, 'overworld', 0, 64, 0, NULL)");
+    insert.run(cleared, "2026-12-23T00:00:00.000Z");
+    insert.run(told, "2026-12-24T00:00:00.000Z");
+    for (const context of places) insert.run(context, "2026-12-22T00:00:00.000Z");
+  });
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).villagePlaces, WAREHOUSE, "the newer told note is the one read");
+});
+
 test("a host's village note says the mover comes beside its land, a refusal names the partner without a move", () => {
   const pending = { partner: "Theo", role: "host" as const, door: null, at: "2026-12-23T10:00:00.000Z" };
   const { note, context } = memoryNote({ kind: "village", pending, refusedBy: null });

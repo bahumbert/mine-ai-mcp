@@ -14,6 +14,7 @@ import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-pl
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
+import type { WarehouseNote } from "../village/places-note.ts";
 import { newWallReader, readVillageWall } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
 import { countingUnreadCells } from "./unread-cells.ts";
@@ -94,6 +95,8 @@ export class AgentMemory {
    * {@link refreshClaims}: a running skill's context holds this list and sees the latest read.
    */
   readonly claims: SignClaimFact[] = [];
+  /** The village warehouse the bot built, was told of, or reads from its land (the last `village_places` note): its card tells it on. */
+  villagePlaces: WarehouseNote | null = null;
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   /** Saves the unfinished house to memory when it changed (also while a step runs: a throw skips the save after it). */
   readonly unfinishedSaver = new UnfinishedHouseSaver((house) => this.memorize({ kind: "unfinished_house", house }), () => this.building.unfinished);
@@ -527,6 +530,7 @@ export class AgentMemory {
       this.building.unfinished = recalled.unfinished;
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
+      this.villagePlaces = recalled.villagePlaces;
       this.shelter = recallShelter(await this.options.runtime.queryBotData(shelterNotesQuery(this.options.persona.username)));
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);

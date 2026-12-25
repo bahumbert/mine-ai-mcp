@@ -31,7 +31,7 @@ export interface VillageDeps {
   readonly settings: Pick<EngineSettings["relations"], "offersForgetMinutes" | "score">;
   readonly board: VillageBoard;
   readonly runtime: BotRuntime;
-  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "memorize" | "rememberOwnOutcome">;
+  readonly memory: Pick<AgentMemory, "areas" | "claims" | "home" | "places" | "villagePlaces" | "memorize" | "rememberOwnOutcome">;
   /** How this bot rates another now (its own relation record, drifted). */
   readonly rating: (name: string) => number;
   readonly otherAgents: () => readonly string[];

@@ -7,6 +7,7 @@ import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { byRegionId, homeLand, ownPlots, plotOf, sameCentre, sameDimension, type Plot } from "../land/plots.ts";
 import { protectPlot } from "../land/reserve.ts";
+import { plotBoxesFor } from "../../../src/world/protected-regions.ts";
 import type { BotRuntime, Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { noteArea } from "../skills/protected-areas.ts";
@@ -19,6 +20,8 @@ export interface LandWriter {
   readonly self: string;
   readonly dimension: string;
   readonly log: (line: string) => void;
+  /** The sign claims the bot reads: a village row whose owner has a claim at its door was written from that claim (S3 D2). */
+  readonly claims?: readonly SignClaimFact[];
 }
 
 /** A member's house: its claim's owner and door, and the box its claim gives (the house as built). */
@@ -39,14 +42,17 @@ export interface HouseOutcome {
 
 /**
  * The houses among `claims` in the bot's dimension: a claim with a door whose home plot touches a plot of `land` by
- * PLOT_CONTACT blocks of side or overlaps one. The bot's own name is never a member's house, in any case.
+ * PLOT_CONTACT blocks of side or overlaps one. The bot's own name is never a member's house, in any case. A door inside one
+ * of the `warehouses` boxes is no house (a warehouse is a plot of its own, S3 D2).
  */
-export function memberHouses(options: { readonly land: readonly Plot[]; readonly claims: readonly SignClaimFact[]; readonly self: string; readonly dimension: string }): HouseSeen[] {
+export function memberHouses(options: { readonly land: readonly Plot[]; readonly claims: readonly SignClaimFact[]; readonly self: string; readonly dimension: string; readonly warehouses: readonly PlotBox[] }): HouseSeen[] {
   const houses: HouseSeen[] = [];
   for (const claim of options.claims) {
     if (claim.door === undefined || sameOwner(claim.owner, options.self) || !sameDimensionName(claim.dimension, options.dimension)) continue;
-    const home = plotBox("home", claim.door);
-    if (options.land.some((plot) => meetsPlot(home, plot))) houses.push({ owner: claim.owner, door: claim.door, min: claim.min, max: claim.max });
+    const door = claim.door;
+    if (isWarehouseDoor(door, options.warehouses)) continue;
+    const home = plotBox("home", door);
+    if (options.land.some((plot) => meetsPlot(home, plot))) houses.push({ owner: claim.owner, door, min: claim.min, max: claim.max });
   }
   return houses;
 }
@@ -79,7 +85,7 @@ export function homeSigned(places: readonly KnownPlace[], home: HomeRecord): boo
 export async function writeMemberHouses(writer: LandWriter, claims: readonly SignClaimFact[], home: HomeRecord | null, places: readonly KnownPlace[]): Promise<void> {
   if (home === null || !homeSigned(places, home) || !sameDimensionName(home.dimension, writer.dimension)) return;
   try {
-    const houses = memberHouses({ land: workedPlots(writer.areas, writer.self, writer.dimension, home), claims, self: writer.self, dimension: writer.dimension });
+    const houses = memberHouses({ land: workedPlots(writer.areas, writer.self, writer.dimension, home), claims, self: writer.self, dimension: writer.dimension, warehouses: warehousePlots(writer.areas, writer.dimension) });
     if (houses.length > 0) await writeHouses(writer, houses);
   } catch (error) {
     writer.log(`could not write the village houses: ${String(error)}`);
@@ -198,13 +204,11 @@ async function writeHouse(writer: LandWriter, house: HouseSeen): Promise<HouseWr
   const held = writer.areas.filter((area) => area.village === true && area.seen !== true && sameDimension(area, writer.dimension) && isDoorRow(area, house.door));
   if (held.length > 0 && held.every((area) => holdsHouse(area, house))) return "kept";
   for (const area of held) {
-    const outcome = await writer.runtime.unprotectRegion(area.regionId);
-    if (outcome.status === "failed") {
-      writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: ${outcome.error}`);
+    const refused = await releaseRow(writer, area);
+    if (refused !== null) {
+      writer.log(`${house.owner}'s house at ${placeText(house.door)} is refused: ${refused}`);
       return "refused";
     }
-    const at = writer.areas.findIndex((known) => known.regionId === area.regionId);
-    if (at !== -1) writer.areas.splice(at, 1);
   }
   const home = plotBox("home", house.door);
   const clash = writer.areas.some((area) => area.seen !== true && sameDimension(area, writer.dimension) && plotGap(home, area) === -1);
@@ -239,11 +243,33 @@ function holdsHouse(area: ProtectedArea, house: HouseSeen): boolean {
   return sameCentre(area.min, house.min) && sameCentre(area.max, house.max);
 }
 
+/** The boxes of the warehouse rows (own or village) in `dimension`: a door inside one is a warehouse's, not a house's. */
+export function warehousePlots(areas: readonly ProtectedArea[], dimension: string): readonly PlotBox[] {
+  return plotBoxesFor(areas.filter((area) => sameDimension(area, dimension))).stores;
+}
+
+/** Whether a door lies in one of the warehouse `boxes` (of its dimension): a door there is a warehouse's, never a house's (S3 D1). */
+export function isWarehouseDoor(door: Position, boxes: readonly PlotBox[]): boolean {
+  return boxes.some((box) => insideColumns({ min: door, max: door }, box));
+}
+
+/**
+ * Releases one row in the store and drops it from `writer.areas`; returns the store's refusal, or null when it is released.
+ * The one release of a village row (a house, a warehouse, a farm or pen) that the writers share.
+ */
+export async function releaseRow(writer: Pick<LandWriter, "runtime" | "areas">, area: ProtectedArea): Promise<string | null> {
+  const outcome = await writer.runtime.unprotectRegion(area.regionId);
+  if (outcome.status === "failed") return outcome.error;
+  const at = writer.areas.findIndex((known) => known.regionId === area.regionId);
+  if (at !== -1) writer.areas.splice(at, 1);
+  return null;
+}
+
 /**
  * Whether a village row is the row of `door`: a home plot centred on it, or (with no plot) a claim box holding it. A farm,
  * a pen, or another door's home plot is never the row of `door`, however close its box comes.
  */
-function isDoorRow(area: ProtectedArea, door: Position): boolean {
+export function isDoorRow(area: ProtectedArea, door: Position): boolean {
   if (area.plot !== undefined) return area.plot.kind === "home" && sameCentre(area.plot.centre, door);
   return containsPoint(area, door);
 }

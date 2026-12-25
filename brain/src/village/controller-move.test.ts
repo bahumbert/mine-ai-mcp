@@ -2,6 +2,8 @@
 // another writes.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../../src/world/plots.ts";
+import { memoryNote, recall } from "../memory.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import { agreed, AYLA_DOOR, DIM, DIRK_DOOR, friends, homeAt, journaled, plotRow, talk, villager, World, type Villager } from "./village-fixtures.test.ts";
@@ -26,6 +28,35 @@ for (const who of ["mover", "host"] as const) {
     assert.equal(journaled(to).at(-1), "cancelled");
   });
 }
+
+test("a dropped mover keeps no word of the host's warehouse: after a recall and a new start nothing is passed on, no warehouse row is written, and its own warehouse stays", async () => {
+  const { world, ayla, dirk } = friends();
+  const door = { x: 0, y: 64, z: -17 };
+  ayla.memory.villagePlaces = { builder: "Ayla", door, ...plotBox("warehouse", door), facing: "south", ready: true, source: "built" };
+  const own = plotRow(200, "warehouse", { x: 100, y: 64, z: 17 }, "Dirk");
+  dirk.memory.areas.push(own);
+  dirk.runtime.areas.push(own);
+  await agreed(world, ayla, dirk);
+  await dirk.controller.atStatus(dirk.snapshot());
+  assert.equal(dirk.memory.villagePlaces?.builder, "Ayla", "the mover was told the host's warehouse");
+  assert.ok(dirk.villageRows().some((area) => area.plot?.kind === "warehouse"), "and wrote its row");
+  dirk.controller.speaking(talk({ action: "cancel" }), "Ayla", undefined, dirk.snapshot());
+  dirk.controller.told(["Ayla"]); // the cancel line is said at once, with the card
+  assert.equal(world.board.cardOf("Ayla", "Dirk")?.warehouse, undefined, "the card of the cancel line passes no warehouse on");
+  await dirk.controller.atStatus(dirk.snapshot());
+  const saved = dirk.notes.map((memory) => memoryNote(memory).context).reverse(); // newest first, as the query reads them
+  const recalled = recall(saved, { places: 8, lately: 5, farms: 4, times: 3 });
+  const after = new World(["Ayla", "Dirk"]);
+  const restarted = villager(after, "Dirk", { door: DIRK_DOOR, rates: { Ayla: 70 } });
+  restarted.memory.areas.splice(0, restarted.memory.areas.length, ...dirk.memory.areas);
+  restarted.memory.villagePlaces = recalled.villagePlaces;
+  restarted.controller.load(recalled.village);
+  villager(after, "Ayla", { door: AYLA_DOOR });
+  await restarted.controller.startRun(restarted.snapshot());
+  assert.equal(after.board.cardOf("Ayla", "Dirk")?.warehouse, undefined, "nothing of the host's warehouse is passed on");
+  assert.equal(restarted.memory.villagePlaces, null, "the note is cleared");
+  assert.deepEqual(restarted.memory.areas.filter((area) => area.plot?.kind === "warehouse").map((area) => area.regionId), [200], "no warehouse row is written again, and its own stays");
+});
 
 test("a cancel keeps a row a claim keeps: a house touching the mover's own land", async () => {
   const { world, ayla, dirk } = friends();

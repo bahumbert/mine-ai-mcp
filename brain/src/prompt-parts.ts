@@ -203,11 +203,11 @@ const describeLand = (area: ProtectedArea) => `#${area.regionId} ${area.label} (
  * the writer's word; no line when it knows none. Each names the other owners of its land (collaboration S4 D7), left
  * out at the last shrink level and while a situation event decides.
  */
-export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[], situationEvent = false): PromptPart {
+export function claimsPart(snapshot: BotSnapshot, claims: readonly SignClaimFact[], situationEvent = false, areas: readonly ProtectedArea[] = []): PromptPart {
   const away = (claim: SignClaimFact) => Math.hypot(claimCentre(claim).x - snapshot.position.x, claimCentre(claim).z - snapshot.position.z);
   // Only the dimension it stands in: a situation raised after a portal shows the last list read, from the other side.
   const ordered = claims.filter((claim) => sameDimension(claim.dimension, snapshot.dimension)).sort((a, b) => away(a) - away(b));
-  const lives: ReadonlyMap<SignClaimFact, readonly string[]> = situationEvent ? new Map() : livesWith(claims);
+  const lives: ReadonlyMap<SignClaimFact, readonly string[]> = situationEvent ? new Map() : livesWith(claims, areas);
   const render = (level: number): string => {
     if (ordered.length === 0) return "";
     const showLives = level < CLAIMS_SHOWN.length - 1;
@@ -253,7 +253,7 @@ export function situationParts(snapshot: BotSnapshot, activity: string, places: 
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
     areasPart(snapshot, areas, self),
-    claimsPart(snapshot, claims, situationEvent === true),
+    claimsPart(snapshot, claims, situationEvent === true, areas),
     fixedPart("doing", `- Currently doing: ${activity}.`),
   ];
 }

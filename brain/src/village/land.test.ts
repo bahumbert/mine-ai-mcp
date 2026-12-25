@@ -5,8 +5,9 @@ import type { Plot } from "../land/plots.ts";
 import { homeLand, ownPlots } from "../land/plots.ts";
 import type { Position, ProtectedArea, SignClaimFact } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { landBoxes, litPlots, memberHouses, onVillageLand, villageLand, villageMembers, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
-import { writeCard, type LandCard } from "./card.ts";
+import { landBoxes, litPlots, memberHouses, onVillageLand, villageLand, villageMembers, warehousePlots, workedPlots, writeHouses, type HouseSeen, type LandWriter } from "./land.ts";
+import { writeCard } from "./card.ts";
+import { cardOf } from "./village-fixtures.test.ts";
 import { wallLine } from "./wall-line.ts";
 
 const DIM = "minecraft:overworld";
@@ -38,11 +39,6 @@ function writerOf(runtime: FakeRuntime, notes: string[] = [], dimension = DIM): 
   return { runtime, areas: [...runtime.areas], self: "self", dimension, log: (line) => notes.push(line) };
 }
 
-/** A card of `owner` in the overworld with no home, no houses and no plots, with the fields given. */
-function cardOf(owner: string, fields: Partial<LandCard> = {}): LandCard {
-  return { owner, dimension: DIM, door: null, temporary: false, houses: [], plots: [], ...fields };
-}
-
 test("memberHouses: a claim's home plot is a house when it touches or overlaps the host's land by PLOT_CONTACT (4) blocks of side, and no other claim is", () => {
   // Each row: the case, the claims, the owners of the houses found. The boundary rows are 4 (in) and 3 or one block off (out).
   const cases: Array<[string, ReturnType<typeof claim>[], string[]]> = [
@@ -56,8 +52,21 @@ test("memberHouses: a claim's home plot is a house when it touches or overlaps t
     ["is in another dimension", [claim("Dirk", { x: 21, y: 64, z: 0 }, "minecraft:the_nether")], []],
   ];
   for (const [name, claims, owners] of cases) {
-    assert.deepEqual(memberHouses({ land: [hostHome()], claims, self: "self", dimension: DIM }).map((house) => house.owner), owners, `a claim that ${name}`);
+    assert.deepEqual(memberHouses({ land: [hostHome()], claims, self: "self", dimension: DIM, warehouses: [] }).map((house) => house.owner), owners, `a claim that ${name}`);
   }
+});
+
+test("memberHouses: a claim whose door lies in a warehouse plot, the bot's own or a village one, gives no house (S3 D2)", () => {
+  // The claim's home plot touches the host's land; its door (21, 0) is inside a warehouse row of 13 blocks centred on it, or
+  // outside one centred at 28 (x 22..34). The boxes are read from the rows, as the callers read them (`warehousePlots`).
+  const claims = [claim("Dirk", { x: 21, y: 64, z: 0 })];
+  const warehouseAt = (owner: string, centre: Position, village: true | undefined): ProtectedArea[] => [plotRow(2, "warehouse", centre, owner, { village })];
+  for (const [owner, village] of [["self", undefined], ["Ayla", true]] as const) {
+    const inWarehouse = memberHouses({ land: [hostHome()], claims, self: "self", dimension: DIM, warehouses: warehousePlots(warehouseAt(owner, { x: 21, y: 64, z: 0 }, village), DIM) });
+    assert.deepEqual(inWarehouse.map((house) => house.owner), [], `a door inside the warehouse row of ${owner} is no house`);
+  }
+  const beside = memberHouses({ land: [hostHome()], claims, self: "self", dimension: DIM, warehouses: warehousePlots(warehouseAt("Ayla", { x: 28, y: 64, z: 0 }, true), DIM) });
+  assert.deepEqual(beside.map((house) => house.owner), ["Dirk"], "a door beside the warehouse row is still a house");
 });
 
 test("writeHouses: a house touching the land gets a home plot flagged village", async () => {
