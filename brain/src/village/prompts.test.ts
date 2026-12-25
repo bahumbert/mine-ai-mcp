@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { replyExample } from "../chat-reply.ts";
 import { chatParts, chatSystemPrompt } from "../llm-mind.ts";
 import type { ChatInput } from "../mind.ts";
 import { fitPrompt } from "../prompt-budget.ts";
 import { chatP50 } from "../prompt-fixtures.ts";
 import { testPersona } from "../testing-model.ts";
-import { acceptHint, claimAskedText, claimLostFact, claimPassedFact, claimRefusedText, CLAIM_STILL_OPEN_TEXT, helpReplyFields, MEMBERS_VOTING_TEXT, needLine, NOBODY_TO_ASK_TEXT, openOfferLine, parseVillage, refusedFact, villageFactsText, villageInstructions, villageOfferBlock, villageReplyFields, villageSizeFact, voteBlock, voteClashText, voteReplyFields, votesFirstFact, votingFact } from "./prompts.ts";
+import { acceptHint, answerInstructions, claimAskedText,claimLostFact, claimPassedFact, claimRefusedText, CLAIM_STILL_OPEN_TEXT, helpReplyFields, MEMBERS_VOTING_TEXT, needLine, NOBODY_TO_ASK_TEXT, openOfferLine, parseVillage, refusedFact, villageFactsText, villageInstructions, villageOfferBlock, villageReplyFields, villageSizeFact, voteBlock, voteClashText, voteReplyFields, votesFirstFact, votingFact } from "./prompts.ts";
 
 const PROPOSER = "Ayla_the_builder";
 const NEED: NonNullable<ChatInput["need"]> = { from: "Theo", list: [{ item: "spruce_log", count: 64 }], work: "woodcutting", theirs: "hates", mine: "loves", held: 1 };
@@ -124,6 +125,20 @@ test("with no village field the chat prompts are byte-equal to today's, and the 
   assert.equal(chatSystemPrompt(testPersona()), on.replace(`${villageInstructions()}\n`, ""));
   assert.ok(!chatText(chatP50()).includes("Living together"));
   assert.equal(chatText(chatP50()), chatText({ ...chatP50(), village: { facts: "", offered: false } }));
+});
+
+test("the answer fields are one line with each field's values, asked also beside an ignored or empty reply", () => {
+  const line = answerInstructions();
+  assert.equal(line.split("\n").length, 1);
+  assert.match(line, /"help" and "vote" "yes" or "no"/u);
+  assert.match(line, /"lend" "yes", "no" or "stop"/u);
+  // Bench 2026-12-25: a vote was left out beside an ignored or empty reply.
+  assert.match(line, /also when "route" is "ignore" or "say" is ""/u);
+});
+
+test("the reply example with the work and talk fields lists the asked field between \"work\" and \"say\"", () => {
+  const expected = `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "work": "...", "lend": null, "say": "...", "close": false, "starts_now": true, "route": "...", "place": "...", "request": "..."}`;
+  assert.equal(replyExample(true, ` "close": false,`, ["lend"]), expected);
 });
 
 // The village vote of spec 2026-12-23-collab-s4-votes D2-D6: the line a voter reads, the facts of the two sides and the texts that answer a claim.

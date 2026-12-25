@@ -133,10 +133,10 @@ test("the need is posted before the first whisper and whispered after the last, 
   const need = openWood(w);
   assert.deepEqual([need?.poster, need?.items, need?.to, need?.bounds], ["Finn", [{ item: "spruce_log", count: 64 }], ["Theo", "Ayla"], bounds]);
   assert.deepEqual(w.journal.map((line) => [line.event, line.poster, line.activity, line.items, line.to]), [["need", "Finn", "woodcutting", [{ item: "spruce_log", count: 64 }], ["Theo", "Ayla"]]]);
-  assert.deepEqual(result, { status: "done", detail: `asked "Theo" and "Ayla" for 64 spruce_log: go on with something else, or say "done" for now. With no yes in 2 minutes, get it yourself.` });
+  assert.deepEqual(result, { status: "done", detail: `asked "Theo" and "Ayla" for 64 spruce_log: no yes yet. The ask for these is made; your other work is open to go on with, or say "done" for now. With no yes in 2 minutes the ask is over.` });
   const oneMinute = world({ members: { Theo: tastes(["woodcutting"]) } });
   const said = await run(oneMinute, askStep(), { help: { ...oneMinute.host, bounds: { ...bounds, answerMs: minute } } });
-  assert.equal(said.status === "done" && said.detail.endsWith("With no yes in 1 minute, get it yourself."), true, JSON.stringify(said));
+  assert.equal(said.status === "done" && said.detail.endsWith("With no yes in 1 minute the ask is over."), true, JSON.stringify(said));
 });
 
 test("a whisper the server refuses drops that helper from the need; all refused ends it failed and says so", async () => {
@@ -304,7 +304,7 @@ for (const [home, place] of [[{ x: 10, y: 64, z: -3 }, " (their home: 10 64 -3)"
     const shown = shownNeed(w.theo, "Finn", mine)!;
     assert.deepEqual([answerNeed(undefined, "yes", shown, w.log), answerNeed(w.theo, "yes", undefined, w.log)], [null, null], "no village, or no need shown");
     assert.deepEqual(answerNeed(w.theo, "yes", shown, w.log), {
-      text: `"Finn" asked you for 64 spruce_log and you said yes: get them, then give_item them to "Finn"${place}`,
+      text: `"Finn" asked you for 64 spruce_log and you said yes: get them, then give_item them to "Finn"${place}. give_item walks to "Finn" by itself, so call it without a go_to first; when it cannot reach them, its result says what to do.`,
       requester: null, purpose: "woodcutting", errand: { needId: "n1", poster: "Finn", items: [{ item: "spruce_log", count: 64 }] },
     });
   });

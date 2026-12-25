@@ -12,6 +12,7 @@ import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { familiesOf, TEMPLATES } from "./building/templates.ts";
 import { FakeRuntime, ScriptedModel, scriptedMind, testPersona, untrustingPersona } from "./testing.ts";
+import { answerInstructions } from "./village/prompts.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
 import { ModelQueue } from "./model-queue.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
@@ -2352,7 +2353,30 @@ const askedNeed: ChatInput["need"] = { from: "Steve", list: [{ item: "spruce_log
 /** A need's whisper naming nobody, as the chat tier reads it when the need is shown. */
 const needWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "could someone fetch me some wood?", addressed: false }, need: askedNeed });
 
-test("a chat with a need shows its line in the user message only and the reply's help comes back on the decision; with no need shown the help is dropped", async () => {
+for (const [shown, question, keys] of [
+  ["a need", { need: askedNeed }, ` "help": null,`],
+  ["a vote", { vote: { id: "vote-1", kind: "join", asker: "Steve", candidate: "Steve", size: 3 } }, ` "vote": null,`],
+  ["a chest ask", { chest: askedChest }, ` "lend": null,`],
+  ["a need and a chest ask", { need: askedNeed, chest: askedChest }, ` "help": null, "lend": null,`],
+] as const) {
+  test(`a chat that shows ${shown} lists the asked field right before "say" in the reply example and names the fields in one line, and only that chat`, async () => {
+    const { chat, mind } = scriptedMind();
+    const reply = { spoken_to: "Ayla", route: "talk", say: "sure" };
+    chat.reply(reply, reply, reply, reply);
+    const bare = chatInput("Ayla, hi");
+    await mind.chat({ ...bare, ...question }, signal);
+    await mind.chat(bare, signal);
+    await mind.chat({ ...bare, chest: {} }, signal);
+    await mind.chat({ ...bare, chest: { lentOpen: { list: [{ item: "bread", count: 3 }] } } }, signal);
+    const [asked = "", plain = "", emptyChest = "", openGrant = ""] = chat.requests.map((request) => request[0]?.content ?? "");
+    assert.ok(asked.includes(`${keys} "say": "...",`), "the example lists the asked field before \"say\"");
+    assert.equal(asked.replace(`${answerInstructions()}\n`, "").replace(keys, ""), plain, "the system prompt gains that line and those keys, nothing else");
+    assert.equal(emptyChest, plain, "a chest block with neither an ask nor a grant shows no question");
+    assert.equal(openGrant, plain, "an open grant asks nothing: its \"stop\" is offered by the user line alone, as before");
+  });
+}
+
+test("a chat with a need shows its line in the user message and the reply's help comes back on the decision; with no need shown the help is dropped", async () => {
   const { chat, mind } = scriptedMind();
   const reply = { spoken_to: "Ayla", route: "talk", say: "sure", help: "yes" };
   chat.reply(reply, reply);
@@ -2360,7 +2384,6 @@ test("a chat with a need shows its line in the user message only and the reply's
   const asked = await mind.chat(needWhisper(), signal);
   const unasked = await mind.chat(bare, signal);
   assert.match(chat.requests[0]?.[1]?.content ?? "", /"Steve" asks you for 64 spruce_log \(woodcutting: they hate it, you love it\)\. You hold 0 such requests\. Say in "help": "yes" or "no"\./u);
-  assert.equal(chat.requests[0]?.[0]?.content, chat.requests[1]?.[0]?.content, "the need leaves the system prompt as it was");
   assert.doesNotMatch(chat.requests[1]?.[1]?.content ?? "", /"help"/u);
   assert.equal(asked.help, "yes");
   assert.equal(unasked.help, undefined, "help is dropped with no need shown");
@@ -2406,7 +2429,7 @@ const askedVote: ChatInput["vote"] ={ id: "vote-1", kind: "join", asker: "Steve"
 /** A vote's whisper naming nobody, as the chat tier reads it when the vote is shown. */
 const voteWhisper = (): ChatInput => ({ ...chatInput(""), message: { username: "Steve", channel: "whisper", message: "may I live by your village?", addressed: false }, vote: askedVote });
 
-test("a chat with a vote shows its line in the user message only and the reply's vote comes back on the decision; with no vote shown both prompts are as before and the vote is dropped, as is one neither yes nor no", async () => {
+test("a chat with a vote shows its line in the user message and the reply's vote comes back on the decision; with no vote shown the user message is as before and the vote is dropped, as is one neither yes nor no", async () => {
   const { chat, mind } = scriptedMind();
   const reply = { spoken_to: "Ayla", route: "talk", say: "", vote: "yes" };
   chat.reply(reply, reply);
@@ -2417,7 +2440,6 @@ test("a chat with a vote shows its line in the user message only and the reply's
   const shown = chat.requests[0]?.[1]?.content ?? "";
   const plain = chat.requests[1]?.[1]?.content ?? "";
   assert.ok(shown.split("\n").includes(line), shown);
-  assert.equal(chat.requests[0]?.[0]?.content, chat.requests[1]?.[0]?.content, "the vote leaves the system prompt as it was");
   assert.equal(plain, shown.replace(`${line}\n\n`, ""), "the user message gains the line and its separator, nothing else");
   assert.equal(asked.vote, "yes");
   assert.equal(unasked.vote, undefined, "vote is dropped with no vote shown");

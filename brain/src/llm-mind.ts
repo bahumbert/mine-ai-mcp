@@ -12,7 +12,6 @@ import { describeGist, describeOpening,gistSystemPrompt, openingSystemPrompt } f
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
 import { askFieldsInstructions, parseAsks, parseGistPartners, tradeInstructions } from "./relations/prompts.ts";
 import { AcceptHold } from "./village/answer-line.ts";
-import { villageInstructions } from "./village/prompts.ts";
 import { chatParts } from "./chat-parts.ts";
 export { chatParts } from "./chat-parts.ts";
 import { warehouseUsage } from "./village/build-as.ts";
@@ -24,7 +23,7 @@ import { plotStepNotice } from "./land/plot-step-notice.ts";
 import { ask, SendBack } from "./model-ask.ts";
 import { orderCapSendBack } from "./chat-limit-notes.ts";
 import { checkReplyAgainstFacts, ListenerHold, MessageTypeHold } from "./chat-reply-checks.ts";
-import { addressees, answerFields, answersShownQuestion, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, readListeners, speaksTo } from "./chat-reply.ts";
+import { addressees, answerFields, answersShownQuestion, answersAsked, carriesTrade, chatDecisionOf, chatReplySchema, messageTypeInstructions, optionalFieldBullets, readListeners, replyExample, speaksTo, type AnswerField } from "./chat-reply.ts";
 import { answeredElsewhere, calledOthers, callsHer, conversationGoingOn, knownByEarlierExplore, mayBeHers, namesSomeoneElse, namesWord, othersChatting, talkingWithHer } from "./chat-addressing.ts";
 export { calledNames, describeConversation, namesWord, talkingWithHer } from "./chat-addressing.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
@@ -143,7 +142,7 @@ export class LlmMind implements Mind {
     // (review 2026-10-19: the greeting the nearest bot claimed went unanswered by all after one send-back).
     let claimed: boolean | undefined;
     const claimEveryoneLine = (): boolean => (claimed ??= input.claimEveryoneLine?.() === true);
-    const decision = await this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true, input.village !== undefined), parts, signal, (json): ChatDecision => {
+    const decision = await this.ask("chat", this.models.chat, chatSystemPrompt(input.persona, canWait, this.localizedChat, inTalk, input.relations?.tradeOn === true, input.village !== undefined, answersAsked(input)), parts, signal, (json): ChatDecision => {
       const reply = chatReplySchema.parse(json);
       const { given, listeners, to } = readListeners(reply.spoken_to, message.username);
       // Not addressed and no conversation going on: hers only when read as spoken to everyone around, and not when the
@@ -400,7 +399,7 @@ export const capabilities = (persona: Persona, farmOffered = true): string => `W
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
  * 2026-10-01); offered while she was on her own goal, qwen3 kept routing plain orders "later" and replying "just a sec to finish this one first" (live 2026-10-02), even with a prompt rule against it.
  */
-export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, tradeOn = false, villageOn = false): string {
+export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat?: LocalizedChat, inConversation = false, tradeOn = false, villageOn = false, asked: readonly AnswerField[] = []): string {
   // Shouting is only for calling someone over, never offered inside a conversation (spec 2026-10-18).
   const shouts = localizedChat !== undefined && !inConversation;
   const shoutField = (shouts ? ` "shout": false,` : "") + (inConversation ? ` "close": false,` : "");
@@ -408,7 +407,7 @@ export function chatSystemPrompt(persona: Persona, canWait = true, localizedChat
   return `${personaPrompt(persona)}
 
 ${capabilities(persona)}
-For each message you hear, reply with only a JSON object ${persona.preferences === undefined ? `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "say": "...",${shoutField} "starts_now": true, "route": "...", "place": "...", "request": "..."}` : `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...", "work": "...", "say": "...",${shoutField} "starts_now": true, "route": "...", "place": "...", "request": "..."}`}.
+For each message you hear, reply with only a JSON object ${replyExample(persona.preferences !== undefined, shoutField, asked)}.
 - "spoken_to": first, who the message speaks to (its listeners, never the player who says it), read from the whole message and
   the recent chat: the names it addresses, wherever they are ("${persona.username}, ...", "... thanks ${persona.username}",
   "@Name"), several when its sentences speak to several; ["everyone"] when it speaks to all around ("anyone", "someone",
@@ -477,8 +476,7 @@ ${persona.preferences === undefined ? "" : `- "work": first, the kind of work th
   grudgingly, bargaining, or declining) is yours, in character, as you feel about who asks; never bargain or decline an order you must obey.
 `}${tradeOn ? `${tradeInstructions()}
 ${askFieldsInstructions()}
-` : ""}${villageOn ? `${villageInstructions()}
-` : ""}Understand casual phrasing, typos, slang and other languages.`;
+` : ""}${optionalFieldBullets(villageOn, asked)}Understand casual phrasing, typos, slang and other languages.`;
 }
 
 export function narrateSystemPrompt(persona: Persona): string {

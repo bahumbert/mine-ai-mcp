@@ -4,7 +4,7 @@ import { MESSAGE_TYPES, PLACES, ROUTES, type ChatDecision, type ChatInput, type 
 import { othersNamed } from "./chat-addressing.ts";
 import { ADDRESSEE_WORDS } from "./persona.ts";
 import { chestReplyFields, relationReplyFields } from "./relations/prompts.ts";
-import { helpReplyFields, villageReplyFields, voteReplyFields } from "./village/prompts.ts";
+import { answerInstructions, helpReplyFields, villageInstructions, villageReplyFields, voteReplyFields } from "./village/prompts.ts";
 
 export const chatReplySchema = z.object({
   // Asked first in every reply; one without it is read as saying nothing about who (the check below then passes).
@@ -80,6 +80,30 @@ export function answerFields(input: ChatInput, reply: ChatReply): Pick<ChatDecis
   return { ...villageReplyFields(input, reply), ...chestReplyFields(input, reply), ...helpReplyFields(input, reply), ...voteReplyFields(input, reply) };
 }
 
+/** A reply field that answers a question shown in the message. */
+export type AnswerField = "help" | "vote" | "lend";
+
+/**
+ * The answer fields the message asks for: a member's need, a village vote or a chest ask. The system prompt names them
+ * only then. An open grant asks nothing (its "stop" is offered by the user line), and an offer to live together has its
+ * own `village` bullet.
+ */
+export function answersAsked(input: ChatInput): AnswerField[] {
+  const lend = input.chest?.asked !== undefined;
+  return [...(input.need !== undefined ? ["help" as const] : []), ...(input.vote !== undefined ? ["vote" as const] : []), ...(lend ? ["lend" as const] : [])];
+}
+
+/**
+ * The reply example of the chat system prompt: every key the model is to write, in the order it writes them. The model
+ * writes a key reliably only when the example lists it (bench 2026-12-25: a field named by a bullet alone was left out);
+ * an asked field stands before "say", so the choice is made first and the words follow it. `work`: a persona with
+ * preferences names the work first; `talkFields`: the keys a conversation or a server that limits talk adds.
+ */
+export function replyExample(work: boolean, talkFields: string, asked: readonly AnswerField[]): string {
+  const answers = asked.map((field) => ` "${field}": null,`).join("");
+  return `{"spoken_to": [...], "asks": "...", "type": "...", "language": "...",${work ? ` "work": "...",` : ""}${answers} "say": "...",${talkFields} "starts_now": true, "route": "...", "place": "...", "request": "..."}`;
+}
+
 /**
  * Whether the reply answers a question the call showed: a village vote, a member's need, a chest ask or grant, or an offer
  * to live together (its accept or refuse). Such a line is hers to answer though it may name another bot. What an answer does
@@ -130,6 +154,11 @@ function withPlace(request: string, place: Place | undefined, input: ChatInput):
   const others = othersNamed(input, request);
   if (others.length === 0) return `${request} (at ${spot}, where ${input.message.username} stands)`;
   return `${request} (${input.message.username} said this at ${spot}: "here" is there, not where ${others.join(" or ")} is)`;
+}
+
+/** The chat system prompt's bullets for the fields only some calls show: `village`, then the asked answer fields; "" when neither. */
+export function optionalFieldBullets(villageOn: boolean, asked: readonly AnswerField[]): string {
+  return `${villageOn ? `${villageInstructions()}\n` : ""}${asked.length > 0 ? `${answerInstructions()}\n` : ""}`;
 }
 
 /** The chat prompt's "type" bullet: the four kinds of message, so only a request is taken on (spec 2026-11-18-complaint-not-order A). */

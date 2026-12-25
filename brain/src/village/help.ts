@@ -131,7 +131,7 @@ function askedResult(host: HelpHost, asked: { id: string; activity: Activity; it
   const goOn = `go on with something else, or say "done" for now.`;
   if (open.taker !== null) return { status: "done", detail: `${JSON.stringify(open.taker)} already said yes to fetching ${what}: ${goOn}` };
   const minutes = host.bounds.answerMs / MINUTE_MS;
-  return { status: "done", detail: `asked ${quoted(open.to)} for ${what}: ${goOn} With no yes in ${minutes} ${minutes === 1 ? "minute" : "minutes"}, get it yourself.` };
+  return { status: "done", detail: `asked ${quoted(open.to)} for ${what}: no yes yet. The ask for these is made; your other work is open to go on with, or say "done" for now. With no yes in ${minutes} ${minutes === 1 ? "minute" : "minutes"} the ask is over.` };
 }
 
 /** The need a chat call is shown: its id, which alone a "help" answer applies to, and what its line says. */
@@ -171,11 +171,15 @@ export function answerNeed(host: HelpHost | undefined, answer: ChatDecision["hel
   return { text: errandText(from, list, host.board.cardOf(host.self, from)?.door ?? null), requester: null, purpose: work, errand: { needId: id, poster: from, items: list } };
 }
 
-/** The errand's objective as the model reads it; `home` is the door of the poster's card, null when it told none. */
+/**
+ * The errand's objective as the model reads it; `home` is the door of the poster's card, null when it told none. It says
+ * that give_item walks to a player it sees (`give-item.ts`): told only the home, the model went there first (bench,
+ * 25 Dec). Out of sight, the failed result carries the next step.
+ */
 export function errandText(poster: string, items: readonly ItemCount[], home: Position | null): string {
   const to = quoted([poster]);
   const place = home === null ? "" : ` (their home: ${home.x} ${home.y} ${home.z})`;
-  return `${to} asked you for ${describeItemList(items)} and you said yes: get them, then give_item them to ${to}${place}`;
+  return `${to} asked you for ${describeItemList(items)} and you said yes: get them, then give_item them to ${to}${place}. give_item walks to ${to} by itself, so call it without a go_to first; when it cannot reach them, its result says what to do.`;
 }
 
 /**

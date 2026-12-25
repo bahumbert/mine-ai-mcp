@@ -30,6 +30,15 @@ export function villageInstructions(): string {
   return `- "village" (after "route"; only when your line proposes living together, answers an open offer, or cancels a move): {"action": "propose" | "accept" | "refuse" | "cancel", "mover": "me" | "them"}. "mover" is who moves; left out, the one named after "By default" moves.`;
 }
 
+/**
+ * The system prompt's bullet for the three answer fields, shown only with a message that asks one of them (plan
+ * 2026-12-23-collab-s2b-needs Task 11b): a field the reply object never named was answered in words instead. The reply
+ * example lists the asked one before "say" (`replyExample`, `chat-reply.ts`).
+ */
+export function answerInstructions(): string {
+  return `- "help", "vote", "lend" (before "say"): your answer to the line of the message that names it, also when "route" is "ignore" or "say" is "": "help" and "vote" "yes" or "no", "lend" "yes", "no" or "stop"; null gives no answer.`;
+}
+
 /** A bot's land as the facts line shows it: its home (none, a temporary house or a real one), farms and pens. */
 export interface VillageLand {
   readonly home: "none" | "temporary" | "real";

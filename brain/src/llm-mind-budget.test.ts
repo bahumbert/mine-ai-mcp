@@ -4,6 +4,7 @@ import type { ModelCall } from "./brain-log.ts";
 import type { ChatInput } from "./mind.ts";
 import type { ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
+import { answersAsked } from "./chat-reply.ts";
 import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 import { chestLines } from "./relations/prompts.ts";
@@ -15,7 +16,7 @@ import { ROOM_PLACES } from "./land/places.ts";
 import { withVillageRooms } from "./village/move.ts";
 import { wallStretchList } from "./village/wall-facts.ts";
 import type { WallRun } from "./village/wall-read.ts";
-import { acceptHint, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
+import { acceptHint, answerInstructions, openOfferLine, refusedFact, villageFactsText, villageInstructions, villageSizeFact, voteBlock } from "./village/prompts.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { offerText, openNeedText } from "./village/help-notice.ts";
 import type { Need } from "./village/need.ts";
@@ -516,7 +517,9 @@ test("the worst chat prompt with village facts, an offer, both chest lines and a
     need: { from: speaker, list: twoItems, work: "woodcutting", theirs: "dislikes", mine: "likes", held: 9 },
   };
   const line = `"${speaker}" asks you for 64 stripped_dark_oak_log, 64 stripped_dark_oak_log (woodcutting: they dislike it, you like it). You hold 9 such requests. Say in "help": "yes" or "no".`;
-  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, false, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  const system = chatSystemPrompt(input.persona, true, undefined, false, false, true, answersAsked(input));
+  const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(system.includes(answerInstructions()) && system.includes(`"help": null, "lend": null, "say"`), "the worst chat carries the answer fields' line and keys");
   assert.equal(PROMPT_BUDGET.chat, 6000);
   assert.ok(fitted.text.includes(line), "the need line is whole");
   assert.ok(fitted.text.includes(facts) && fitted.text.includes(`${openOfferLine(speaker, "them")}\n${hint}`), "the village facts, offer and hint are whole");
@@ -559,7 +562,9 @@ function villageWorst(speaker: string): ChatInput {
 
 /** `input` fitted as the chat tier sends it with the village field, and held to the chat room. */
 function fitVillageChat(input: ChatInput): string {
-  const fitted = fitPrompt(chatSystemPrompt(input.persona, true, undefined, false, false, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  const system = chatSystemPrompt(input.persona, true, undefined, false, false, true, answersAsked(input));
+  const fitted = fitPrompt(system, chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(system.includes(answerInstructions()), "the worst chat carries the answer fields' line");
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
   console.log(`chat worst of a village vote: ${fitted.estimated}/${room("chat")}, shrunk ${fitted.shrunk.join(", ") || "nothing"}`);
   return fitted.text;
