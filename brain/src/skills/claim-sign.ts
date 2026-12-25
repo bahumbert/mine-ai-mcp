@@ -280,7 +280,7 @@ async function claimFromReading(run: ClaimRun, options: ClaimOptions): Promise<C
 }
 
 /** Shipped block tags identify attachment without guessing from a block's name. */
-async function observedAttachment(runtime: BotRuntime, reading: SignReading): Promise<Attachment | null> {
+export async function observedAttachment(runtime: BotRuntime, reading: SignReading): Promise<Attachment | null> {
   const tags = (await runtime.blockKinds([reading.block]))[reading.block]?.tags ?? [];
   return tags.includes("wall_signs") ? "wall" : tags.includes("standing_signs") ? "ground" : null;
 }

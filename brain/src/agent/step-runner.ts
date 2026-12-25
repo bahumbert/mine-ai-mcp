@@ -109,6 +109,12 @@ function chestContext(host: StepRunnerHost): Pick<SkillContext, "chestBoard" | "
   return { chestBoard, ...(recordOwnWhisper !== undefined && { recordOwnWhisper }) };
 }
 
+/** What the bot's move of house and its claim of a free one need: the pending move (with a village only) and the memory. */
+function moveContext(host: StepRunnerHost): Pick<SkillContext, "villageMove" | "houseClaim"> {
+  const { memory, options, villageMove } = host;
+  return { houseClaim: { memory, log: options.log }, ...(villageMove != null && { villageMove }) };
+}
+
 /** What `ask_help` needs: the village to ask, and whether the goal is the bot's own. Left out with no village. */
 function helpContext(host: StepRunnerHost, work: Work): Pick<SkillContext, "help" | "ownObjective"> {
   return host.help === undefined ? {} : { help: host.help, ownObjective: isOwnGoal(work) };
@@ -383,7 +389,7 @@ export class StepRunner {
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
-      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...(this.host.villageMove != null && { villageMove: this.host.villageMove }),
+      ...chestContext(this.host), tellCard: (to) => this.host.village?.told([to]), ...helpContext(this.host, work), ...wallContext(this.host), ...moveContext(this.host),
       style: persona.style,
       lightBlock: persona.settings.light.block,
       homeLightStale: () => memory.markHomeLightStale(),

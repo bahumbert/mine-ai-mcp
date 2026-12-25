@@ -1,9 +1,11 @@
 // Tests of the work tier's decision for one objective's next step: what its input reads of the agent's memory.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plotBox } from "../../../src/world/plots.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { plotRow } from "../village/village-fixtures.test.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { decideStep, type DecideStepHost } from "./decide-step.ts";
 import { FailedSteps } from "./failed-steps.ts";
@@ -42,6 +44,34 @@ test("a claim seen since the last step is in the next decision's input", async (
   assert.match(prompt(1), /house claimed by "Tom" 29 blocks east/u);
   assert.deepEqual(reads.map((entry) => entry.self), [persona.username, persona.username]);
   assert.deepEqual(reads[1]?.at, { position: second.position, dimension: second.dimension });
+});
+
+test("a member with no house is offered claim_house for the free house it knows; with no village row it is not", async () => {
+  const runtime = new FakeRuntime();
+  const { mind, action } = scriptedMind();
+  const persona = testPersona();
+  const options = { runtime, persona, mind, otherAgents: { names: () => [] }, log: () => {} };
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  const signal = new AbortController().signal;
+  const memory = new AgentMemory(options, new Body(runtime, () => {}, INSTANT_TYPING));
+  const host: DecideStepHost = {
+    options, stack: [work], memory, failedSteps: new FailedSteps(),
+    settled: async () => {}, questionOpen: () => false, beginCall: () => new WorkCalls().begin(), laterInput: async () => undefined, runSignal: () => signal, resetModelFailures: () => {}, finish: () => {}, workExtras: async () => ({}), bodyAwayError: () => null,
+  };
+  const prompt = (index: number) => (action.requests[index] ?? []).map((turn) => turn.content).join("\n");
+  const step = { step: { skill: "collect_block", block: "oak_log", count: 16 } };
+  action.reply(step, step);
+  const status = await runtime.status();
+  const door = { x: 40, y: 64, z: 9 };
+  const box = plotBox("home", door);
+  memory.villageFree = { houses: [{ builder: "Dirk", door, facing: "south", min: box.min, max: box.max, materials: {} }], ended: [] };
+
+  await decideStep(host, work, status);
+  assert.doesNotMatch(prompt(0), /claim_house/u, "a bot in no village is offered none");
+
+  runtime.areas = [plotRow(1, "home", { x: 19, y: 64, z: 9 }, "Dirk", { village: true })];
+  await decideStep(host, work, status);
+  assert.match(prompt(1), /\{"skill":"claim_house","x":40,"y":64,"z":9\}/u);
 });
 
 test("the next decision's input holds her own areas and another bot's near her; memory.areas stays hers", async () => {

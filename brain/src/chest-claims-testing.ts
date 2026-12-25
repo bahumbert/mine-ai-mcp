@@ -21,11 +21,11 @@ export function runtimeOver(data: SqlBotData, username = "Tester"): McpBotRuntim
   return McpBotRuntime.over(client, username);
 }
 
-/** A claim of `owner` on the real store (`observed_claims`): its box and its door; `signKey` (default `overworld|x|y|z` of the door) orders it. */
-export function claimOn(data: SqlBotData, owner: string, box: Box, door: Position, signKey = `overworld|${door.x}|${door.y}|${door.z}`): void {
+/** A claim of `owner` on the real store (`observed_claims`): its box, door and kind; `signKey` (default `overworld|x|y|z` of the door) orders it. */
+export function claimOn(data: SqlBotData, owner: string, box: Box, door: Position, signKey = `overworld|${door.x}|${door.y}|${door.z}`, kind: "structure" | "area" = "structure"): void {
   data.transaction((database) =>
     database
-      .prepare("INSERT INTO observed_claims (sign_key, dimension, owner, kind, pending, min_x, min_y, min_z, max_x, max_y, max_z, door_x, door_y, door_z, claimed_at, checked_at) VALUES (?, 'overworld', ?, 'structure', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-12-23T10:00:00.000Z', '2026-12-23T10:00:00.000Z')")
-      .run(signKey, owner, box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z, door.x, door.y, door.z),
+      .prepare("INSERT INTO observed_claims (sign_key, dimension, owner, kind, pending, min_x, min_y, min_z, max_x, max_y, max_z, door_x, door_y, door_z, claimed_at, checked_at) VALUES (?, 'overworld', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-12-23T10:00:00.000Z', '2026-12-23T10:00:00.000Z')")
+      .run(signKey, owner, kind, box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z, door.x, door.y, door.z),
   );
 }

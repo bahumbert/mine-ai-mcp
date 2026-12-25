@@ -53,6 +53,28 @@ export function signClaimsQuery(self: string, at: { readonly position: Position;
     `ORDER BY ${squared}, c.sign_key LIMIT ${CLAIMS_READ}`;
 }
 
+/**
+ * The statement listing the doors of the claims in `dimension` (either spelling) whose owner line is `self` (any case),
+ * on a sign `self` did not place: a sign it placed is a house of its own, given up or forgotten ones too (a claim of a
+ * free house places none). Rows: door x y z.
+ */
+export function namingDoorsQuery(self: string, dimension: string): string {
+  return "SELECT c.door_x, c.door_y, c.door_z FROM observed_claims c LEFT JOIN observed_signs s USING (sign_key) " +
+    `WHERE replace(c.dimension, 'minecraft:', '') = replace(${sqlText(dimension)}, 'minecraft:', '') ` +
+    `AND c.owner = ${sqlText(self)} COLLATE NOCASE AND coalesce(s.placed_by_bot_id, '') <> ${sqlText(self)} ` +
+    `AND c.door_x IS NOT NULL ORDER BY c.sign_key LIMIT ${CLAIMS_READ}`;
+}
+
+/**
+ * The statement giving the claim of `self` (any case) at the door `door` in `dimension` (either spelling): its own claim
+ * is in no other read. Rows: kind, min x y z, max x y z.
+ */
+export function claimAtDoorQuery(self: string, dimension: string, door: Position): string {
+  return "SELECT kind, min_x, min_y, min_z, max_x, max_y, max_z FROM observed_claims " +
+    `WHERE replace(dimension, 'minecraft:', '') = replace(${sqlText(dimension)}, 'minecraft:', '') AND owner = ${sqlText(self)} COLLATE NOCASE ` +
+    `AND door_x = ${Math.floor(door.x)} AND door_y = ${Math.floor(door.y)} AND door_z = ${Math.floor(door.z)} ORDER BY sign_key LIMIT 1`;
+}
+
 /** One row of {@link signClaimsQuery} (the schema keeps `front_json` a valid JSON array); lines not four texts read as none. */
 export function signClaimOfRow(row: readonly (string | number | null)[]): SignClaimFact {
   const lines = signLinesSchema.safeParse(JSON.parse(String(row[13] ?? "[]")));

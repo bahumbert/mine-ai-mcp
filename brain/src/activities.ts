@@ -171,6 +171,7 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "protect_area":
     case "release_area":
     case "set_home":
+    case "claim_house":
     case "wait": return null;
   }
 }
@@ -217,6 +218,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   release_area: [],
   wait: [],
   set_home: [],
+  claim_house: [],
 };
 
 /**

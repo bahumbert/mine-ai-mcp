@@ -129,6 +129,7 @@ test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the
     { skill: "fight_player", player: "Tom" },
     { skill: "call_off_fight", player: "Tom" },
     { skill: "ask_help", items: [{ item: "spruce_log", count: 64 }], say: "Logs?" },
+    { skill: "claim_house", x: 40, y: 64, z: 9 },
   ];
   // Asking is no work of its own: the fetch is the helper's, and the asker's time is not counted for any activity.
   assert.deepEqual([SKILL_ACTIVITIES.ask_help, activityOf({ skill: "ask_help", cancel: true }, [], facts)], [[], null]);

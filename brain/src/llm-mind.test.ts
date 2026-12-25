@@ -2184,6 +2184,60 @@ test("the work reply takes an ask_help step though no line offers it, and a refu
   assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", /ask_help is a skill that is not offered now/u);
 });
 
+/** Every system and user prompt of one chat, goal and work call, the work call's input changed by `work`. */
+async function sentPrompts(persona: ReturnType<typeof testPersona>, work: Partial<WorkInput> = {}): Promise<string> {
+  const models = scriptedMind();
+  models.chat.reply({ say: "Sure!", route: "talk", request: "" });
+  models.planner.reply({ objective: "gather wood", for: "none" });
+  models.action.reply({ done: "rested" });
+  await models.mind.chat({ ...chatInput("Ayla, hello"), persona }, signal);
+  await models.mind.chooseObjective(goalInput({ persona }), signal);
+  await models.mind.next({ ...workInput("build a house", work), persona }, signal);
+  return JSON.stringify([models.chat.requests, models.planner.requests, models.action.requests]);
+}
+
+/** The work system prompt of one work call, its input changed by `work`. */
+async function workSystemSent(work: Partial<WorkInput>): Promise<string> {
+  const models = scriptedMind();
+  models.action.reply({ done: "rested" });
+  await models.mind.next(workInput("build a house", work), signal);
+  return models.action.requests[0]?.[0]?.content ?? "";
+}
+
+const FREE_DOOR = { x: 40, y: 64, z: 9 };
+
+test("with no claim offered no prompt names claim_house, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s3-warehouse Task 11)", async () => {
+  assert.ok((SKILL_NAMES as readonly string[]).includes("claim_house"));
+  const persona = testPersona();
+  const without = { ...persona, skills: SKILL_NAMES.filter((skill) => skill !== "claim_house") };
+  const prompts = await sentPrompts(persona);
+  assert.doesNotMatch(prompts, /claim_house|claim house/u);
+  assert.equal(prompts, await sentPrompts(without));
+  assert.equal(await sentPrompts(persona, { claimHouse: [] }), prompts, "an empty list offers nothing");
+});
+
+test("an offered claim adds one claim_house line with the door to the work prompt only, and none while a situation event decides", async () => {
+  const offered = await workSystemSent({ claimHouse: [FREE_DOOR] });
+  const line = '- {"skill":"claim_house","x":40,"y":64,"z":9}  make the free house with that door your home';
+  assert.equal(offered.split("\n").filter((each) => each.includes("claim_house")).join(), line);
+  assert.equal(offered.replace(`${line}\n`, ""), await workSystemSent({}), "nothing else changes");
+  const persona = testPersona();
+  assert.doesNotMatch(capabilities(persona), /claim house/u);
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  const deciding = await workSystemSent({ claimHouse: [FREE_DOOR], situation: { info, view, objective: null, running: null, deciding: true } });
+  assert.doesNotMatch(deciding, /claim_house/u);
+});
+
+test("a refused field naming claim_house is told its line while it is offered, else that it is not", async () => {
+  for (const [work, told] of [[{}, /claim_house is a skill that is not offered now/u], [{ claimHouse: [FREE_DOOR] }, /claim_house is a skill: \{"skill":"claim_house","x":40,"y":64,"z":9\}/u]] as const) {
+    const { action, mind } = scriptedMind();
+    action.reply({ step: { skill: "build", structure: "claim_house" } }, { step: { skill: "sleep" } });
+    await mind.next(workInput("build a house", work), signal);
+    assert.match(action.requests.at(-1)?.at(-1)?.content ?? "", told);
+  }
+});
+
 test("with no village no system or user prompt names wall, and each is byte-equal to one without the skill (plan 2026-12-23-collab-s5-walls Task 13)", async () => {
   assert.ok((SKILL_NAMES as readonly string[]).includes("wall"));
   const persona = testPersona();

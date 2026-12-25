@@ -293,7 +293,7 @@ test("a visit that places the carried sign: the step's after inventory no longer
 
 /** A free house the bot built and remembers: visited with the free lines while its note holds it (S3 D4). */
 const FREE_PLACE: KnownPlace = { name: "the small medieval house you built, free for a newcomer", detail: "a house", house: { size: "small", style: "medieval", door: DOOR, facing: "north", materials: {}, owner: "Ayla", dimension: "overworld", as: "free" } };
-const holding = (held: boolean) => ({ pendingMove: () => null, moveDone: () => undefined, freeHouses: { holds: () => held, built: () => undefined, released: () => undefined } });
+const holding = (held: boolean) => ({ pendingMove: () => null, moveDone: () => undefined, freeHouses: { holds: () => held, built: () => undefined, released: () => undefined, gone: () => undefined, claimed: () => undefined } });
 
 /** A visit of the bot's free house (or `places`), with the model giving `lines` and the signs as they stand. */
 function freeVisit(options: { readonly lines?: string[]; readonly signs?: readonly SignReading[]; readonly held?: boolean; readonly places?: readonly KnownPlace[]; readonly unfinished?: boolean } = {}) {

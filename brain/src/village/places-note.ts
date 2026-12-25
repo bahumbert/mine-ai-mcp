@@ -94,6 +94,24 @@ const freeHouseSchema = z.object({
 
 export const placesNoteSchema = z.object({ kind: z.literal("village_places"), warehouse: warehouseSchema.nullable(), ended: endedSchema.optional(), free: z.array(freeHouseSchema).optional(), freeEnded: z.array(endedSchema).optional() });
 
+/**
+ * The claim of a free house begun and not finished (S3 D6, kind `claim`): the house as it was told, null once finished. The
+ * newest note is the state; a claim cut anywhere after it is offered again from it.
+ */
+export interface ClaimNote {
+  readonly claim: FreeHouseNote | null;
+}
+
+export const claimNoteSchema = z.object({ kind: z.literal("claim"), claim: freeHouseSchema.nullable() });
+
+/** The claim note in words for the model. */
+export function describeClaimNote({ claim }: ClaimNote): string {
+  if (claim === null) return "I have no claim of a house begun.";
+  // No template: a player's house whose sign names the bot, of which no builder was told.
+  const house = claim.template === undefined ? "the house with its door" : `the free house ${claim.builder} built, its door`;
+  return `I am claiming ${house} at ${placeText(claim.door)}.`;
+}
+
 /** The free houses of a note as recall reads it; none for no note, or one kept before notes had them. */
 export function freeHousesOf(note: PlacesNote | undefined): FreeHouses {
   return { houses: note?.free ?? [], ended: note?.freeEnded ?? [] };

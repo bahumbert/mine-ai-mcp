@@ -34,6 +34,8 @@ test("each skill has its activity, hunting by the mob's category, errands none",
   assert.equal(activityOf({ skill: "level_area", radius: 5 }, [], facts), "terraforming");
   assert.equal(activityOf({ skill: "wall", stretch: "north 40,12", block: "cobblestone" }, [], facts), "building");
   assert.deepEqual(SKILL_ACTIVITIES.wall, ["building"]);
+  // Claiming a house is moving home, as set_home: no work of its own.
+  assert.deepEqual([activityOf({ skill: "claim_house", x: 1, y: 64, z: 1 }, [], facts), SKILL_ACTIVITIES.claim_house], [null, []]);
   assert.equal(activityOf({ skill: "farm", size: 9 }, [], facts), "farming");
   assert.equal(activityOf({ skill: "hunt", mob: "cow", drop: "beef", count: 1 }, [], facts), "hunting");
   assert.equal(activityOf({ skill: "hunt", mob: "zombie", drop: "rotten_flesh", count: 1 }, [], facts), "mob_combat");

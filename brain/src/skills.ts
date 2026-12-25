@@ -40,6 +40,7 @@ import { levelArea } from "./skills/level-area.ts";
 import type { LightZone } from "./skills/light-plan.ts";
 import { lightZone } from "./skills/light-zone.ts";
 import { moveThings } from "./skills/move-things.ts";
+import { claimFreeHouse } from "./village/claim-house.ts";
 import type { BreedAnimalsReceipt } from "#src/actions/breed-animals/contract.js";
 import { breed } from "./skills/breed.ts";
 import { pen } from "./skills/pen.ts";
@@ -101,6 +102,8 @@ export interface SkillContext {
   readonly setHome?: (home: HomeRecord) => void;
   /** The village agreement: the move beside a partner a `build` makes, and its end (`village/move.ts`). Absent: no move. */
   readonly villageMove?: import("./village/move.ts").VillageMoveState;
+  /** What `claim_house` reads and keeps of the memory (`village/claim-house.ts`). Absent: the step cannot run. */
+  readonly houseClaim?: import("./village/claim-house.ts").HouseClaimKeep;
   /** The light block, the same for every character (`light.block`): what `light_zone` places when the step names none. */
   readonly lightBlock?: string;
   /** Told when a `light_zone` step placed light blocks: the agent's read of its home's light is out of date. */
@@ -352,6 +355,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "improve_house": return await improveHouse(context, step);
       case "abandon_house": return await abandonHouse(context);
       case "set_home": return await setHome(context);
+      case "claim_house": return await claimFreeHouse(context, { x: step.x, y: step.y, z: step.z });
       case "light_zone": return await lightZone(context, step);
       case "use_on": return await useOn(context, step, why);
       case "farm": return await farm(context, step);

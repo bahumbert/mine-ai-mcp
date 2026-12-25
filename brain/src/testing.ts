@@ -125,7 +125,12 @@ export class FakeRuntime implements BotRuntime {
   /** Scripted sign readings, keyed by cell; reads are recorded for callers' tests. */
   signs: readonly SignReading[] = [];
   readonly signReads: Position[] = [];
-  async readSigns(at: Position): Promise<readonly SignReading[]> {
+  async readSigns(at: Position | number): Promise<readonly SignReading[]> {
+    // `read_signs` with no cell (`src/actions/read-signs/read-signs.ts`): the signs within that distance of the bot.
+    if (typeof at === "number") {
+      const here = this.snapshot.position;
+      return this.signs.filter(({ position }) => Math.hypot(position.x - here.x, position.y - here.y, position.z - here.z) <= at);
+    }
     this.signReads.push(at);
     return this.signs.filter(({ position }) => position.x === at.x && position.y === at.y && position.z === at.z);
   }
@@ -162,8 +167,8 @@ export class FakeRuntime implements BotRuntime {
   dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly recipient?: { readonly collected: boolean; readonly collectedCount: number; readonly settled?: boolean }; readonly droppedAt?: { readonly x: number; readonly y: number; readonly z: number } | null; readonly effect?: () => void }[] = [];
   /** Returned by the next submit instead of accepting it. */
   refuseNext: Extract<ForegroundState, { state: "refused" }> | null = null;
-  /** The next call settles once with this error/status after `effect` (what it got done before stopping). */
-  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** The next call settles once with this error/status after `effect` (what it got done before stopping); `cancelled` with no cancel of the caller's: the body was taken. */
+  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial" | "cancelled";readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
   /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
   succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /**

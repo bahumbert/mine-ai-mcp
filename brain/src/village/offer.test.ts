@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptRefusal, defaultMover, offerFor, proposalRefusal, type Candidate, type VillageFacts, type VillageOffer } from "./offer.ts";
+import { acceptRefusal, claimOffered, claimUsage, defaultMover, mayClaim, offerFor, proposalRefusal, type Candidate, type ClaimFacts, type VillageFacts, type VillageOffer } from "./offer.ts";
 
 const friend = (name: string, over: Partial<Candidate> = {}): Candidate => ({
   name, band: "friend", score: 80, homeDistance: 10, reachable: true, refusedLately: false, knowsHome: true, ...over,
@@ -132,4 +132,42 @@ test("three bots at 70: after one agreement neither its mover nor its host is of
   for (const [pending, member] of [[true, false], [false, true]] as const) {
     assert.ok("no" in offerFor({ member, pending, hasHome: true, candidates: [friend("Third", { score: 70 })] }), "the mover or the host");
   }
+});
+
+const FREE = { x: 40, y: 64, z: 9 };
+const BEGUN = { x: 3, y: 64, z: 9 };
+const NAMED = { x: -12, y: 70, z: 5 };
+
+/** A member with no house on the village land that knows one free house, with the facts given changed. */
+const claim = (over: Partial<ClaimFacts> = {}): ClaimFacts => ({
+  pendingMover: false, member: true, freeDoors: [FREE], realHouseOnLand: false, claimDoor: null, namedDoors: [], ...over,
+});
+
+test("a member or a pending mover may claim (the agreement or the membership is the acceptance); another bot is told why not", () => {
+  assert.equal(mayClaim({ member: true, pendingMover: false }), null);
+  assert.equal(mayClaim({ member: false, pendingMover: true }), null);
+  assert.equal(mayClaim({ member: false, pendingMover: false }), "you are no member of a village and agreed no move: a free house is for its newcomer; do something else");
+});
+
+test("a free house is offered to a member or a pending mover with no real house on the village land", () => {
+  assert.deepEqual(claimOffered(claim()), [FREE]);
+  assert.deepEqual(claimOffered(claim({ member: false, pendingMover: true })), [FREE]);
+  assert.deepEqual(claimOffered(claim({ realHouseOnLand: true })), [], "it has a real house there");
+  assert.deepEqual(claimOffered(claim({ member: false })), [], "neither a member nor a mover");
+  assert.deepEqual(claimOffered(claim({ freeDoors: [] })), [], "no free house known");
+});
+
+test("a claim begun is offered whatever else holds, and alone: it is finished first", () => {
+  assert.deepEqual(claimOffered(claim({ member: false, realHouseOnLand: true, freeDoors: [], claimDoor: BEGUN })), [BEGUN]);
+  assert.deepEqual(claimOffered(claim({ claimDoor: BEGUN, namedDoors: [NAMED] })), [BEGUN]);
+});
+
+test("a sign naming the bot is offered whatever else holds, before the free houses it may claim, each door once", () => {
+  assert.deepEqual(claimOffered(claim({ member: false, realHouseOnLand: true, namedDoors: [NAMED] })), [NAMED]);
+  assert.deepEqual(claimOffered(claim({ namedDoors: [NAMED] })), [NAMED, FREE]);
+  assert.deepEqual(claimOffered(claim({ namedDoors: [{ ...FREE }] })), [FREE]);
+});
+
+test("the claim_house line names the first door to send, and the other doors beside it", () => {
+  assert.equal(claimUsage([FREE, NAMED]), '{"skill":"claim_house","x":40,"y":64,"z":9}  make the free house with that door your home (other such doors: x=-12 y=70 z=5)');
 });

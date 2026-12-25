@@ -54,6 +54,15 @@ export function noteOldDoor(state: VillageMoveState | undefined, previous: HomeR
   state.saveHaul({ kind: "haul", oldDoor: previous.door, carried: note?.carried ?? [], released: note?.released ?? { doors: [], centres: [] } });
 }
 
+/**
+ * The one change of home of a move (S1 D6), a house built beside the partner or a free house claimed: the old home is
+ * noted for `move_things` (S2b D8), and the new one is marked moved.
+ */
+export function moveHome(context: Pick<SkillContext, "villageMove" | "home" | "setHome">, home: HomeRecord): void {
+  noteOldDoor(context.villageMove, context.home?.() ?? null, home);
+  context.setHome?.({ ...home, moved: true });
+}
+
 /** What the partner's land is read from. */
 export interface MoveFacts {
   readonly areas: readonly ProtectedArea[];

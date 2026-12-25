@@ -3,7 +3,7 @@ import { builtWith } from "../building/house-facts.ts";
 import { houseBox } from "../building/house-site.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext } from "../skills.ts";
-import { noteOldDoor } from "../village/move.ts";
+import { moveHome } from "../village/move.ts";
 import type { SitePlan } from "./build-house.ts";
 import type { ClaimResult } from "./claim-sign.ts";
 
@@ -27,9 +27,9 @@ export async function rememberHouse(context: SkillContext, { own: built, moving,
   context.remember?.({ name, detail: `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`, ...(own && { own: true }), house });
   if (firstOwn || moving) {
     const dimension = identity.dimension ?? (await context.runtime.status()).dimension;
-    // The old house is noted before the move's house replaces it: `move_things` empties it.
-    if (moving) noteOldDoor(context.villageMove, context.home?.() ?? null, { door, dimension });
-    context.setHome?.({ name, door, facing, dimension, ...houseBox(plan.batches.flat()), house, ...(moving && { moved: true }) });
+    const home = { name, door, facing, dimension, ...houseBox(plan.batches.flat()), house };
+    if (moving) moveHome(context, home);
+    else context.setHome?.(home);
   }
   if (moving && written) context.villageMove?.moveDone(door);
 }

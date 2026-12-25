@@ -229,6 +229,20 @@ test("readSigns parses four lines a side and preserves unknown text", async () =
   }
 });
 
+test("readSigns with a distance reads the signs round the bot with no cell, at most 32; a read that did not finish throws", async () => {
+  const reading = { position: { x: 3, y: 64, z: -2 }, block: "oak_sign", known: true, front: ["", "free", "", ""], back: ["", "", "", ""] };
+  const sent: unknown[] = [];
+  const answer = (result: object): ToolClient => ({
+    callTool: async (input) => {
+      sent.push([input.name, input.arguments?.x, input.arguments?.max_distance, input.arguments?.limit]);
+      return { structuredContent: { response: { format: "json", data: { result } } } };
+    }, close: async () => {},
+  });
+  assert.deepEqual(await runtimeOver(answer({ status: "succeeded", signs: [reading] })).readSigns(8), [reading]);
+  assert.deepEqual(sent, [["read_signs", undefined, 8, 32]]);
+  await assert.rejects(runtimeOver(answer({ status: "failed", error: "[READ_SIGNS_UNLOADED] no", signs: [] })).readSigns(8), /READ_SIGNS_UNLOADED/u);
+});
+
 test("callOffFight calls call_off_fight with the player and reads wasMarked and fightEnded; a failed result throws its error (plan pvp-by-relationship-w2 T1)", async () => {
   const answers: unknown[] = [
     { result: { status: "succeeded", player: "Tom", wasMarked: true, fightEnded: false } },

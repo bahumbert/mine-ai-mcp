@@ -4,17 +4,16 @@ import { sameDimension } from "../bot-data-sql.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
 import { READING_GAP_MS, type Near } from "../farming/growth.ts";
-import { unfinishedName } from "../building/house-facts.ts";
+import { isTemporaryHouse, unfinishedName } from "../building/house-facts.ts";
 import { STRUCTURE_WORDS } from "../building/structures.ts";
-import { resumeStep, templateOfHouse } from "../building/templates.ts";
-import { temporaryRoles } from "../building/materials.ts";
+import { resumeStep } from "../building/templates.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
 import { lightSpacing, type LightPlan, type LightZone } from "../skills/light-plan.ts";
 import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { landOutOfReach } from "../land/plots.ts";
 import { isHomePlace, litPlots, onVillageLand, writeMemberHouses } from "../village/land.ts";
-import { type EndedWarehouse, type FreeHouses, NO_FREE_HOUSES, type WarehouseNote } from "../village/places-note.ts";
+import { type EndedWarehouse, type FreeHouseNote, type FreeHouses, NO_FREE_HOUSES, type WarehouseNote } from "../village/places-note.ts";
 import type { BuiltCell } from "../village/notes.ts";
 import { addBuiltCells, forgetBuiltCells, newWallReader, readVillageWall, standingCellsOf } from "../village/wall-watch.ts";
 import { AreaRefresh } from "./area-refresh.ts";
@@ -99,7 +98,7 @@ export class AgentMemory {
   readonly claims: SignClaimFact[] = [];
   villagePlaces: WarehouseNote | null = null; // with the two below, the last `village_places` note: the card tells it on
   villageWarehouseEnded: EndedWarehouse | null = null;
-  villageFree: FreeHouses = NO_FREE_HOUSES;
+  villageFree: FreeHouses = NO_FREE_HOUSES; villageClaim: FreeHouseNote | null = null; // villageClaim: the claim begun and not finished (the `claim` note)
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
   /** Saves the unfinished house to memory when it changed (also while a step runs: a throw skips the save after it). */
   readonly unfinishedSaver = new UnfinishedHouseSaver((house) => this.memorize({ kind: "unfinished_house", house }), () => this.building.unfinished);
@@ -370,9 +369,7 @@ export class AgentMemory {
    */
   houseToImprove(): KnownPlace | null {
     const home = this.homePlace();
-    const house = home?.house;
-    const template = house === undefined ? undefined : templateOfHouse(house);
-    if (house !== undefined && template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0) return home;
+    if (home?.house !== undefined && isTemporaryHouse(home.house)) return home;
     return this.temporaryHouse();
   }
 
@@ -538,7 +535,7 @@ export class AgentMemory {
       this.building.unfinished = recalled.unfinished;
       this.unfinishedSaver.known(recalled.unfinished);
       this.combatStance = recalled.combatStance;
-      [this.villagePlaces, this.villageWarehouseEnded, this.villageFree] = [recalled.villagePlaces, recalled.villageWarehouseEnded, recalled.villageFree];
+      [this.villagePlaces, this.villageWarehouseEnded, this.villageFree, this.villageClaim] = [recalled.villagePlaces, recalled.villageWarehouseEnded, recalled.villageFree, recalled.villageClaim];
       this.shelter = await recallApartNotes(this.noteSaver(), this.wall);
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}${recalled.gone.map((line) => `; ${line}`).join("")}`);

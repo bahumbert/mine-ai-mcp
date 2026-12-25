@@ -5,7 +5,9 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, SignClaimFact } from "../runtime-client.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import { warehouseRoom } from "../village/build-as.ts";
+import { readClaimFacts } from "../village/claim-facts.ts";
 import { villageMoveLines, type VillageMoveState } from "../village/move.ts";
+import { claimOffered } from "../village/offer.ts";
 import { storeInput } from "../village/warehouse.ts";
 import type { AgentOptions } from "./agent-options.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -60,6 +62,17 @@ export function villageInput(host: DecideStepHost, snapshot: BotSnapshot, claims
   return { ...(villageMove !== undefined && { villageMove }), ...(villageWarehouse !== undefined && { villageWarehouse }), ...(sharedWarehouse !== undefined && { sharedWarehouse }) };
 }
 
+/** The work input's doors `claim_house` is offered for (`claimOffered`); no field with none. */
+async function claimInput(host: DecideStepHost, snapshot: BotSnapshot): Promise<Pick<WorkInput, "claimHouse">> {
+  const { memory, options: { persona, runtime, log } } = host;
+  const doors = claimOffered(await readClaimFacts({
+    memory, self: persona.username, dimension: snapshot.dimension,
+    pendingMover: (host.villageMove?.pendingMove() ?? null) !== null,
+    query: (sql) => runtime.queryBotData(sql), log,
+  }));
+  return doors.length === 0 ? {} : { claimHouse: doors };
+}
+
 /**
  * The model's decision for the next step of `work`. Null when the call gave none: an unusable reply is counted
  * against the objective (two in a row, or too many send-backs, end it), or the agent is stopping, a night or bedtime
@@ -82,7 +95,7 @@ export async function decideStep(host: DecideStepHost, work: Work, snapshot: Bot
     const paused = stack.slice(0, -1).map((below) => below.objective);
     const claims = await memory.refreshClaims(snapshot);
     const extras = await host.workExtras(work, snapshot);
-    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
+    const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: memory.stay.view(), made: madeSoFar(work, monotonicNow()), ...extras, ...villageInput(host, snapshot, claims), ...await claimInput(host, snapshot), combatStance: snapshot.combatStance, places: memory.knownPlaces(), areas: [...await memory.areasToShow(snapshot)], claims, steps: [...work.steps], paused, earlierFailures: host.failedSteps.earlier(snapshot), ownsTemporaryHouse: memory.houseToImprove() !== null, hasHome: memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await host.laterInput(work, snapshot) }, signal);
     await host.settled();
     if (host.runSignal().aborted || stack.at(-1) !== work) return null;
     validation.commit();

@@ -65,11 +65,16 @@ export interface VillageFreeHouses {
   built(told: HouseTold, dimension?: string): void;
   /** Its plot is released: when it was a noted free house of this bot, dropped from the note and its end told. */
   released(door: Position): void;
+  /** The free house of `builder` at `door` is taken: dropped from the note, its end kept to be passed on. */
+  gone(door: Position, builder: string): void;
+  /** This bot claimed the house at `door` (`builder`: undefined for a player's): `gone`, written in the journal and told. */
+  claimed(door: Position, builder: string | undefined): void;
 }
 
 /** One bot's free houses: the controller's own, and the rows that keep the note and tell its change. */
 export class BuilderFreeHouses implements VillageFreeHouses {
-  constructor(private readonly deps: Pick<VillageDeps, "self" | "memory" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">) {}
+  /** `tell` sends the cards that say this bot claimed the house at `door`, to its members and the builder. */
+  constructor(private readonly deps: Pick<VillageDeps, "self" | "memory" | "journal">, private readonly rows: Pick<VillageRows, "keepFree">, private readonly tell: (door: Position, builder: string | undefined) => void) {}
 
   holds(door: Position): boolean {
     return this.own(door) !== undefined;
@@ -83,7 +88,17 @@ export class BuilderFreeHouses implements VillageFreeHouses {
   }
 
   released(door: Position): void {
-    if (this.holds(door)) this.rows.keepFree(endFreeHouse(this.deps.memory.villageFree, { ended: door, builder: this.deps.self }));
+    if (this.holds(door)) this.gone(door, this.deps.self);
+  }
+
+  gone(door: Position, builder: string): void {
+    this.rows.keepFree(endFreeHouse(this.deps.memory.villageFree, { ended: door, builder }));
+  }
+
+  claimed(door: Position, builder: string | undefined): void {
+    if (builder !== undefined) this.gone(door, builder);
+    this.deps.journal({ kind: "village", event: "claimed", detail: placeText(door) });
+    this.tell(door, builder);
   }
 
   private own(door: Position): FreeHouseNote | undefined {

@@ -3,6 +3,7 @@
 import { PLOT_CONTACT, plotGap, sameOwner, sharedSide } from "../../../src/world/plots.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import { plotOf, sameCentre, sameDimension } from "../land/plots.ts";
+import type { HomeRecord } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { isSecondWarehouse, writeCard, type LandCard } from "./card.ts";
 import type { VillageDeps } from "./controller.ts";
@@ -79,7 +80,7 @@ export class VillageRows {
     const card = board.cardOf(self, owner);
     if (card === null) return;
     // Only the mover takes homes from a card (they are not yet on the land to see); everyone else learns a home from its sign.
-    const used: LandCard = withoutEndedPlaces(mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] }, owner, memory.villageWarehouseEnded, memory.villageFree.ended);
+    const used: LandCard = withoutHomeDoor(withoutEndedPlaces(mover ? { ...card, temporary: false } : { ...card, door: null, houses: [] }, owner, memory.villageWarehouseEnded, memory.villageFree.ended), memory.home);
     // Whether its warehouse is held back is part of it: that one is written once the older has ended. No other row is, so a
     // card still telling an ended warehouse is not applied again.
     const held = card.warehouse !== undefined && isSecondWarehouse({ areas: memory.areas, dimension }, owner, card.warehouse);
@@ -186,6 +187,17 @@ function withoutEndedPlaces(card: LandCard, teller: string, ended: EndedWarehous
   const kept = ended !== null && warehouse !== undefined && !("ended" in warehouse) && isStale(warehouse, ended) ? undefined : warehouse;
   const houses = free?.filter((house) => !freeEnded.some((known) => isStale(house, known)));
   return { ...rest, ...(kept !== undefined && { warehouse: kept }), ...(houses !== undefined && { free: houses }) };
+}
+
+/**
+ * A card without another's house or free house at the door of this bot's own home: a builder's card told before this bot
+ * claimed the house names it still, and would be written over it.
+ */
+function withoutHomeDoor(card: LandCard, home: HomeRecord | null): LandCard {
+  if (home === null || !sameDimensionName(home.dimension, card.dimension)) return card;
+  const elsewhere = (place: { readonly door: Position }) => !sameCentre(place.door, home.door);
+  const { houses, free, ...rest } = card;
+  return { ...rest, houses: houses.filter(elsewhere), ...(free !== undefined && { free: free.filter(elsewhere) }) };
 }
 
 /** Whether a row is the house of `door`: a home plot centred on it, or a box holding it. */

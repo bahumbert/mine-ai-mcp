@@ -167,7 +167,7 @@ export function onVillageLand(areas: readonly ProtectedArea[], self: string, dim
 }
 
 /** Whether a plot is a village row (its stored row carries the village flag). */
-function isVillagePlot(areas: readonly ProtectedArea[], plot: Plot): boolean {
+export function isVillagePlot(areas: readonly ProtectedArea[], plot: Plot): boolean {
   return rowOf(areas, plot.regionId)?.village === true;
 }
 

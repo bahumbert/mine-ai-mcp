@@ -76,8 +76,8 @@ export interface BotRuntime extends WorldReadsRuntime, SurfaceReadsRuntime, Side
   onBodyBack?: () => void;
   /** Registry members of an item family, in registry order. */
   itemFamily(family: string): Promise<readonly string[]>;
-  /** Read a sign at one loaded cell. */
-  readSigns(at: Position): Promise<readonly SignReading[]>;
+  /** Read a sign at one loaded cell, or, given a distance, the loaded signs that close to the bot (at most 32). */
+  readSigns(at: Position | number): Promise<readonly SignReading[]>;
   /**
    * What crafting these items would take from the current inventory; crafts nothing. `prefer`: materials to plan with,
    * in order, where recipes accept several and none is carried (the woods growing nearby).
@@ -236,8 +236,8 @@ export class McpBotRuntime implements BotRuntime {
     return result.members;
   }
 
-  async readSigns(at: Position): Promise<readonly SignReading[]> {
-    const { result } = readSignsSchema.parse(await this.call("read_signs", { ...at }, "Read the sign at this cell."));
+  async readSigns(at: Position | number): Promise<readonly SignReading[]> {
+    const { result } = readSignsSchema.parse(await this.call("read_signs", typeof at === "number" ? { max_distance: at, limit: 32 } : { ...at }, "Read the sign at this cell."));
     if (result.status !== "succeeded") throw new Error(result.error ?? "The sign read did not finish; move closer and read again.");
     return result.signs;
   }

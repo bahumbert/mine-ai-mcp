@@ -114,7 +114,7 @@ export class VillageController implements VillagePeer {
       deps, knows: this.knows, online: () => this.online, note: () => this.state,
       agree: (offer) => this.agree(offer), told: (names) => this.told(names), journal: (event, partner, detail) => this.journal(event, partner, detail),
     });
-    [this.warehouse, this.freeHouses] = [new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored)), new BuilderFreeHouses(deps, this.rows)];
+    [this.warehouse, this.freeHouses] = [new BuilderWarehouse(deps, this.rows, () => this.pendingMove()?.partner ?? null, (stored) => this.tellMembers(stored)), new BuilderFreeHouses(deps, this.rows, (door, builder) => { this.knows.claimed = { door }; this.tellMembers(); if (builder !== undefined) this.told([builder]); })];
     this.needs = new NeedPart(deps, (name) => this.knows.bandOf(name));
     deps.board.join(deps.self, this);
   }

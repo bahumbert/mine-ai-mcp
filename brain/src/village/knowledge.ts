@@ -1,8 +1,7 @@
 // What one bot knows for a village move (collaboration S1, spec D3-D4): its own land and facts, the others' land as told or
 // seen, and whom it may ask. It reads only; the controller (controller.ts) decides and writes.
 import { sameOwner } from "../../../src/world/plots.ts";
-import { temporaryRoles } from "../building/materials.ts";
-import { templateOfHouse } from "../building/templates.ts";
+import { isTemporaryHouse } from "../building/house-facts.ts";
 import { bareDimension, plotOf, sameCentre, sameDimension } from "../land/plots.ts";
 import { band } from "../relations/score.ts";
 import type { Position } from "../runtime-client.ts";
@@ -25,6 +24,9 @@ export interface KnowledgeView {
 }
 
 export class VillageKnowledge {
+  /** The free house this bot claimed in this run: on every card from then on, so no later card drops the word. */
+  claimed: LandCard["claimed"];
+
   constructor(private readonly deps: VillageDeps, private readonly view: () => KnowledgeView) {}
 
   wall(): number {
@@ -127,6 +129,7 @@ export class VillageKnowledge {
       owner: self, dimension, door: home?.door ?? null,
       temporary: this.homeKind() === "temporary", houses, plots: [...this.ownPlots(), ...this.memberPlots(dimension)],
       ...(tastes !== undefined && { tastes }), ...(warehouse !== null && { warehouse }), ...(free.length > 0 && { free }), ...(freeEnded.length > 0 && { freeEnded }),
+      ...(this.claimed !== undefined && { claimed: this.claimed }),
     };
   }
 
@@ -169,8 +172,7 @@ export class VillageKnowledge {
   private homeKind(): VillageFacts["home"] {
     const house = this.deps.memory.home?.house;
     if (house === undefined) return "none";
-    const template = templateOfHouse(house);
-    return template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0 ? "temporary" : "real";
+    return isTemporaryHouse(house) ? "temporary" : "real";
   }
 
   private candidates(): Candidate[] {

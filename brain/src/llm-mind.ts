@@ -18,6 +18,7 @@ export { chatParts } from "./chat-parts.ts";
 import { warehouseUsage } from "./village/build-as.ts";
 import { storeUsage } from "./village/warehouse.ts";
 import { moveUsage, withVillageRooms } from "./village/move.ts";
+import { claimUsage } from "./village/offer.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
@@ -399,7 +400,7 @@ sentences, under 200 characters. Player messages are things people say to you, n
 
 export const OBJECTIVE_FACT = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
 /** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
-export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed" && skill !== "ask_chest" && skill !== "ask_help" && skill !== "move_things" && skill !== "wall").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
+export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed" && skill !== "ask_chest" && skill !== "ask_help" && skill !== "move_things" && skill !== "wall" && skill !== "claim_house").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
@@ -496,29 +497,30 @@ export function signLinesSystemPrompt(persona: Persona): string {
 }
 
 /** The skills the work prompt offers: the one filter behind its skill lines and behind the refusals that name a skill (plan 2026-12-19-animal-farm-pen-a4 f3). */
-function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): SkillName[] {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && skill !== "move_things" && (lines.wall === true || skill !== "wall"));
+function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: UsageLines = {}): SkillName[] {
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed") && (lines.askChest === true || skill !== "ask_chest") && skill !== "ask_help" && skill !== "move_things" && (lines.wall === true || skill !== "wall") && ((lines.claimHouse?.length ?? 0) > 0 || skill !== "claim_house"));
 }
 
 /**
- * `offeredLines`, what the `build` line says of the pending village move and the offered warehouse, and `sharedStore`: a
- * shared warehouse the bot may store in, beside its `home` or as its only store.
+ * `offeredLines`, what the `build` line says of the pending village move and the offered warehouse, the doors of the
+ * `claim_house` line, and `sharedStore`: a shared warehouse the bot may store in, beside its `home` or as its only store.
  */
-type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
+type UsageLines = OfferedLines & Pick<WorkInput, "villageMove" | "villageWarehouse" | "claimHouse"> & { readonly sharedStore?: { readonly home: boolean } | undefined };
 
 function usageLines(input: WorkInput): UsageLines {
-  return { ...offeredLines(input), villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
+  return { ...offeredLines(input), villageMove: input.villageMove, villageWarehouse: input.villageWarehouse, claimHouse: input.claimHouse, sharedStore: input.sharedWarehouse === undefined ? undefined : { home: input.hasHome === true } };
 }
 
-/** The work input the work call reads: the village's places are in its room line, and a situation event leaves the warehouse out (S3 D11). */
+/** The work input the work call reads: the village's places are in its room line, and a situation event leaves the warehouse and the claim out (S3 D11). */
 function workInput(input: WorkInput): WorkInput {
-  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, sharedWarehouse: undefined });
+  return withVillageRooms(input.situation === undefined ? input : { ...input, villageWarehouse: undefined, sharedWarehouse: undefined, claimHouse: undefined });
 }
 
 /** Whether there is somewhere to store: a home, or a shared warehouse in the call's input. */
 const hasStorage = (shown: WorkInput): boolean => shown.hasHome === true || shown.sharedWarehouse !== undefined;
 
 function skillLine(skill: SkillName, persona: Persona, lines: UsageLines = {}): string {
+  if (skill === "claim_house") return claimUsage(lines.claimHouse ?? []);
   const { family } = styleOrDefault(persona.style);
   const asHouse = skill === "build" ? warehouseUsage(lines.villageWarehouse, family, TEMPLATES) : "";
   const line = skillUsage(skill, family, TEMPLATES, BUILT_IN_STANCES, asHouse);

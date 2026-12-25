@@ -57,6 +57,12 @@ export function boxOfHouse(house: NonNullable<KnownPlace["house"]>, templates?: 
   return houseBox(planTemplate(template, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles).batches.flat());
 }
 
+/** Whether a house has parts of other blocks than its template's; false for one whose template is no longer known. */
+export function isTemporaryHouse(house: NonNullable<KnownPlace["house"]>): boolean {
+  const template = templateOfHouse(house);
+  return template !== undefined && temporaryRoles(house.materials, template, house.plainRoles).length > 0;
+}
+
 /** The item kinds an unfinished house is built of; none for a house nobody has a template for any more (never throws: read every step). */
 export function houseBillItems(house: UnfinishedHouseRecord | null): string[] {
   return (house === null ? null : unfinishedHousePlan(house))?.bill.map((entry) => entry.item) ?? [];

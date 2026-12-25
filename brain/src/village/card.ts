@@ -74,6 +74,8 @@ export interface LandCard {
   readonly warehouse?: WarehouseTold | EndedWarehouse;
   readonly free?: readonly HouseTold[];
   readonly freeEnded?: readonly EndedPlace[];
+  /** The door of the free house the owner claimed (S3 D6): its builder lets that house go. */
+  readonly claimed?: { readonly door: Position };
   /** Told once after the owner stored in the warehouse or took from it (`[]` for a take): what it put in (L3 keeps a tally of it). */
   readonly stored?: readonly ItemCount[];
   /** The owner's own persona lists (spec D1: not stored; absent when its persona has none). */
